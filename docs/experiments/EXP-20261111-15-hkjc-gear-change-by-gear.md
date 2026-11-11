@@ -64,10 +64,21 @@
 重戴（市場高估約 4pp）、鼻箍任何變動（差）。全部係對市場嘅 cohort 差距，Holm 後唔顯著，亦未驗證喺模型之上有冇剩餘訊號。
 
 **決定**：MEASUREMENT（唔改模型；配備維持只做顯示）
-**commit**：見分支 `claude-hkjc-gear-events-20261111`
+**commit**：727afa6d（記錄＋一次性腳本）；每週追蹤見下面。
+
+## 已接入每週 review（2026-11-11，Kelvin 要求）
+- 量度邏輯搬咗去 `.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_gear_tracking.py`（純 Python，冇 numpy；
+  路徑經 `wongchoi_paths.HK_RACING`，另加排程 worktree 自己嗰份 `.hkjc_cache`；壞 JSON 會跳過）。
+- `hkjc_daily_schedule.run_weekly` 尾多一段「🔧 配備變動追蹤」：三種變動合計，再列 CI 唔跨零嘅配備格（最多 6 個）。
+  失敗只少一段。每週結果寫入 `<HK_RACING>/HKJC_Gear_Events.jsonl`（同日重跑覆蓋）。
+- 每週段用 1,000 次 bootstrap、冇做 Holm，所以「CI 唔跨零」只係提示，唔係判決。
+- **只做診斷**：呢啲數字唔准用嚟加規則或者調權重；要入分就另開實驗行 model-regression-gate。
+- `patches/hkjc_gear_events/gear_events.py` 留低做呢份記錄嘅重跑腳本（有 Holm、對自己輸距、分段）。
 
 ## 重跑
 ```bash
+python3 .agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_gear_tracking.py           # 每週 review 嗰段
+python3 .agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_gear_tracking.py --table   # 完整逐格表
 S=docs/experiments/patches/hkjc_gear_events
 PYTHONDONTWRITEBYTECODE=1 python3 $S/gear_events.py --json $S/result_all.json
 PYTHONDONTWRITEBYTECODE=1 python3 $S/gear_events.py --until 2025-08-31 --min-n 60

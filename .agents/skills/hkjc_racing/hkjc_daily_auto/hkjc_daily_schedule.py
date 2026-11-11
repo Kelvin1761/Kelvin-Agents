@@ -2027,6 +2027,16 @@ def win_tracking_section() -> str:
         return f"\n\n🏁 頭馬追蹤計唔到：{type(exc).__name__}: {exc}"
 
 
+def gear_tracking_section() -> str:
+    """逐個配備嘅換配備追蹤（EXP-20261111-15）。只做診斷，唔入分；失敗只少一段。"""
+    try:
+        import hkjc_gear_tracking
+        return hkjc_gear_tracking.section(HK_RACING, write_ledger=True)
+    except Exception as exc:  # noqa: BLE001
+        log(f"gear tracking section failed (non-blocking): {exc}")
+        return ""
+
+
 def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
     code, output = run_cmd([sys.executable, str(WEIGHT_REVIEW), "--json"])
     if code != 0:
@@ -2078,6 +2088,7 @@ def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
     message += official_injury_forward_section(state)
     message += forward_tracker_section(state, state_path)
     message += win_tracking_section()
+    message += gear_tracking_section()
     notify(message)
     state["last_weekly_review"] = stamp()
     save_state(state_path, state)

@@ -32,6 +32,9 @@ import，所以**呢份文件係唯一真源** —— 新規則加喺呢度，�
   分做「輸入有問題／分數擠迫／模型判錯」，寫入 `Miss_Autopsy.json` 同
   `<資料根>/<平台>_Miss_Autopsy.jsonl`。AU 同 HKJC 排程都會自動跑。
 - 兩樣嘢嘅摘要每星期發一次 Telegram（AU 經 healthcheck，HKJC 經 weekly review）。
+- `hkjc_daily_auto/hkjc_gear_tracking.py`：HKJC 逐個配備嘅換配備追蹤（初戴／除去／重戴，對市場入位），
+  每週 review 多一段，結果寫入 `<資料根>/HKJC_Gear_Events.jsonl`。**只做診斷，配備唔入分**
+  （EXP-20261111-15：初戴嘅進步係均值回歸）；同失手體檢一樣，唔准用嚟加規則或者調權重。
 - **失手體檢嘅結果唔准用嚟擇參、調權重或者揀 leaf。** EXP-20261013-01 已經證實
   失手共識搬去下一段 dev 會蝕。佢嘅用途係搵數據 bug。
 
