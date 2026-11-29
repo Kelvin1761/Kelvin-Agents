@@ -607,7 +607,14 @@ def _tennis_coverage(connection: sqlite3.Connection, analysis_date: str) -> Dict
             if not re.search(r"\bdoubles\b", str(row["tournament_name"] or ""), re.IGNORECASE)
         }
 
-    latest_run_started = None
+    # `run_daily_source_errors` is written at the END of a Tennis daily run (`tennis_wc.run._record_run`,
+    # since the 2026-11-06 rebuild), after its predictions. Filtering predictions `>= latest marker`
+    # counted 0 modelled matches every day, so every feed after 2026-11-20 was "unavailable" and the
+    # live dashboard stayed on tennis:2026-11-20 (Kelvin 2026-11-29). Count every prediction for the
+    # date up to the latest COMPLETED run: a match modelled by an earlier run that day (e.g. before a
+    # rerun that skips started matches) is still modelled (Sol 2026-11-29). An in-progress run's rows
+    # newer than the latest marker wait for its marker.
+    latest_run_started = None   # kept for the panel: the latest completed run's marker
     if _table_exists(connection, "raw_api_responses"):
         row = connection.execute(
             """
@@ -623,15 +630,16 @@ def _tennis_coverage(connection: sqlite3.Connection, analysis_date: str) -> Dict
         ).fetchone()
         latest_run_started = row[0] if row else None
 
+    def _run_window(alias: str) -> tuple[str, tuple[Any, ...]]:
+        if not latest_run_started:
+            return "", ()
+        return f" AND {alias}.created_at <= ?", (latest_run_started,)
+
     modelled_match_ids: set[int] = set()
     latest_analysis = None
     if _table_exists(connection, "predictions"):
-        time_clause = " AND p.created_at >= ?" if latest_run_started else ""
-        params: tuple[Any, ...] = (
-            (analysis_date, latest_run_started)
-            if latest_run_started
-            else (analysis_date,)
-        )
+        time_clause, window = _run_window("p")
+        params: tuple[Any, ...] = (analysis_date, *window)
         modelled_rows = connection.execute(
             f"""
             SELECT DISTINCT p.match_id, p.created_at
@@ -647,12 +655,8 @@ def _tennis_coverage(connection: sqlite3.Connection, analysis_date: str) -> Dict
             default=None,
         )
     elif _table_exists(connection, "feature_snapshots"):
-        time_clause = " AND f.created_at >= ?" if latest_run_started else ""
-        params = (
-            (analysis_date, latest_run_started)
-            if latest_run_started
-            else (analysis_date,)
-        )
+        time_clause, window = _run_window("f")
+        params = (analysis_date, *window)
         modelled_rows = connection.execute(
             f"""
             SELECT DISTINCT f.match_id, f.created_at
