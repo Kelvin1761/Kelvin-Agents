@@ -261,6 +261,9 @@ class TestSnapshotShape(unittest.TestCase):
         self.assertNotEqual(S.snapshot_signature(none), S.snapshot_signature(priced))
         self.assertEqual(S.snapshot_signature(priced), S.snapshot_signature(moved))
         self.assertNotEqual(S.snapshot_signature(moved), S.snapshot_signature(with_bf))
+        # ≤4 匹冇位置盤：由冇價變有獨贏都要重新發佈
+        blank = snap({"market_win_odds": None, "market_place_odds": None})
+        self.assertNotEqual(S.snapshot_signature(blank), S.snapshot_signature(none))
 
     def test_signature_notices_a_new_race(self):
         a = {"meetings": [], "races": {"k": {"races_by_analyst": {"K": [{"race_number": 1}]}}}}

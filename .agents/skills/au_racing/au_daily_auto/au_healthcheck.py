@@ -29,7 +29,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[3]))
 
-from odds_quality import has_snapshot, misfiled_snapshots, snapshot_day, split_unopened_markets  # noqa: E402
+from odds_quality import (  # noqa: E402
+    has_snapshot, misfiled_snapshots, snapshot_day, split_unopened_markets, starter_count)
 
 LIVE_URL = "https://wongchoi-dashboard.pages.dev/dashboard-data.json"
 RUNNER = HERE / "run_au_daily_schedule.sh"
@@ -199,9 +200,10 @@ def local_quality_issues(day: str, *, root: Path | None = None,
                     missing_artifacts.append(f"R{race} {label}")
 
             snapshots = (odds.get(str(race)) or {}) if isinstance(odds, dict) else {}
-            if not has_snapshot(snapshots):
+            starters = starter_count(folder, race)   # ≤4 匹冇位置盤，同排程同一口徑
+            if not has_snapshot(snapshots, field_size=starters):
                 missing_odds.append(race)
-            if require_morning and not has_snapshot(snapshots, day=day):
+            if require_morning and not has_snapshot(snapshots, day=day, field_size=starters):
                 stale_odds.append(race)
 
             logic = folder / f"Race_{race}_Logic.json"

@@ -126,7 +126,8 @@ def test_lost_then_pending_then_void_never_counts(tmp_path, monkeypatch):
     ev = module()
     monkeypatch.setattr(ev.helpers, 'production_games', fixture_games)
     monkeypatch.setattr(ev, '_review_price', lambda *args: (2.5, 'current'))
-    day = datetime.now(ev.helpers.SYDNEY).date().isoformat()
+    # 兩日前：快照 created_at 係 day T20:00Z（= 悉尼翌日朝早），用今日會喺悉尼上晝變「未來快照」被濾走（2026-11-30 時間炸彈）
+    day = (datetime.now(ev.helpers.SYDNEY).date() - timedelta(days=2)).isoformat()
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
     snap = root / f'{day} NBA Analysis' / '_prediction_snapshots' / 'prod'

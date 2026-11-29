@@ -10,7 +10,7 @@ import sys
 
 # 入錯場守衛同落注單／排程用同一份（一樣嘢只准有一個標準）。
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents/skills/au_racing/au_daily_auto"))
-from odds_quality import outside_field  # noqa: E402
+from odds_quality import NO_PLACE_MAX_RUNNERS, outside_field  # noqa: E402
 
 
 def _price(raw):
@@ -123,12 +123,13 @@ def enrich_au_market_odds(meeting, races_by_analyst, *, now=None):
             if not valid:
                 continue
             captured, prices = max(valid, key=lambda item: item[0])
+            no_place = len(race.horses) <= NO_PLACE_MAX_RUNNERS
             for horse in race.horses:
                 pair = prices.get(str(horse.horse_number))
                 if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                     continue
                 win, place = map(_price, pair)
-                if win is None or place is None:
+                if win is None or (place is None and not no_place):
                     continue
                 horse.market_win_odds = win
                 horse.market_place_odds = place

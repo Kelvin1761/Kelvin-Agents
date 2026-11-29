@@ -3522,7 +3522,7 @@ def earliest_odds(folder: Path, race_no: int) -> tuple[str, dict] | None:
 
 def missing_race_day_odds(folder: Path, day: str) -> list[int]:
     """Races that have no odds snapshot timestamped on their own race day."""
-    from odds_quality import has_snapshot
+    from odds_quality import has_snapshot, starter_count
 
     expected = race_numbers(folder)
     try:
@@ -3532,7 +3532,8 @@ def missing_race_day_odds(folder: Path, day: str) -> list[int]:
     if not isinstance(hist, dict):
         hist = {}
     return [race for race in expected
-            if not has_snapshot(hist.get(str(race)), day=day)]
+            if not has_snapshot(hist.get(str(race)), day=day,
+                                field_size=starter_count(folder, race))]
 
 
 def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) -> bool:
@@ -3848,8 +3849,9 @@ def race_content_fingerprint(entry: object) -> list:
             # 賠率重建 dashboard，之後修好咗都冇再發佈（指紋淨係睇排名），全日 0 匹有賠率。
             # 食覆蓋數唔食價錢 → 有／冇價變咗先發佈，價錢郁唔會令每個 run 都發佈。
             horses = [h for h in (race.get("horses") or []) if isinstance(h, dict)]
-            sb_priced = sum(bool(h.get("market_win_odds") and h.get("market_place_odds"))
-                            for h in horses)
+            # 獨贏同位置分開數：≤4 匹場冇位置盤，補到獨贏都要令指紋變（2026-11-30）
+            sb_priced = [sum(bool(h.get("market_win_odds")) for h in horses),
+                         sum(bool(h.get("market_place_odds")) for h in horses)]
             bf_priced = sum(bool(h.get("betfair_win_odds") or h.get("betfair_place_odds"))
                             for h in horses)
             out.append([analyst, str(race.get("race_number")),
@@ -4217,7 +4219,29 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
         problems.append("snapshot 冇任何場次")
 
     from odds_quality import split_unopened_markets
-    odds_issues, odds_not_open = split_unopened_markets(payload)
+    abandoned_venues: list[str] = []
+    seen_abandoned: set[str] = set()
+    for step_entry in runlog.data.get("steps") or []:
+        if (step_entry.get("step") == "discover"
+                and step_entry.get("status") == "allracing-abandoned"):
+            day_text = str(step_entry.get("day") or "").strip()
+            for venue in step_entry.get("venues") or []:
+                name = str(venue).strip()
+                norm = (day_text, normalise(name))
+                if norm[1] and norm not in seen_abandoned:
+                    seen_abandoned.add(norm)
+                    abandoned_venues.append(f"{day_text}|{name}" if day_text else name)
+    odds_issues, odds_not_open = split_unopened_markets(
+        payload, abandoned=abandoned_venues)
+    snapshot_au = {
+        (str(m.get("date") or ""), normalise(m.get("venue") or ""))
+        for m in meetings
+        if str(m.get("region") or "").upper() == "AU"
+    }
+    for item in abandoned_venues:
+        day_text, _, name = item.rpartition("|")
+        if any(normalise(name) == v and (not day_text or day_text == d) for d, v in snapshot_au):
+            runlog.warn(f"{item}: 已取消（AllRacing），唔驗賠率")
     for issue in odds_issues:
         runlog.warn(issue)
     for key in odds_not_open:   # 未開盤唔係 run 失敗；照記低，下一次 run 會再睇
