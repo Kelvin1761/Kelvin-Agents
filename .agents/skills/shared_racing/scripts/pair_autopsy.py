@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""逐對深入覆盤（自學循環 L1.5 Phase P1，設計 docs/plans/2026-11-27-deep-autopsy.md §1 Case A）。
+"""逐對深入覆盤（自學循環 L1.5 Phase P1–P2，設計 docs/plans/2026-11-27-deep-autopsy.md §1）。
 
-只做診斷：回答「大熱贏咗但模型排第 2，點解我哋首選分數高過大熱」。
+只做診斷：回答「大熱贏但排第 2（Case a）」、「大場頭兩揀上名但第三匹漏出前四（Case b）」、
+「冷門上名漏出前四（Case c）」，以及全部配對嘅部件排啱／排錯分母同反事實單項追分。
 絕對唔會改模型、調權重、或者揀 leaf。
 
 輸出：
   select_case_a(race_rows, results) -> (cases, counters)
+  select_case_b(race_rows, results) -> (cases, counters)
+  select_case_c(race_rows, results, longshot_sp=10.0) -> (cases, counters)
   decompose_au(pa_top, pa_win, decision_trace=None) -> dict
   decompose_hkjc(pa_top, pa_win, field_pas=None) -> dict
+  counterfactual(platform, pa_below, target_score, decomposition=None) -> dict
+  component_ledger(platform, race_logic, race_results) -> dict
+  ledger_day(platform, day, root=None) -> dict
   autopsy_meeting(platform, meeting_dir) -> dict
   autopsy_day(platform, day, root=None) -> dict
   render_md(result) -> str
@@ -17,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+from itertools import combinations
 import json
 import math
 import re
@@ -34,7 +41,7 @@ for _p in (str(HERE), str(SHARED), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-VERSION = "pair-autopsy-v1"
+VERSION = "pair-autopsy-v2"
 VERSION_GUARD_TOL = 0.05
 RESIDUAL_UNEXPLAINED_TOL = 0.05
 DEFAULT_60_TOL = 0.005
@@ -198,6 +205,38 @@ def _empty_counters() -> dict[str, Any]:
     }
 
 
+def _empty_b_counters() -> dict[str, Any]:
+    return {
+        "b_races": 0,
+        "b_third_unranked": 0,
+        "b_top2_placed": 0,
+        "b_third_rank3": 0,
+        "b_third_rank4": 0,
+        "b_third_rank5plus": 0,
+        "dead_heat": [],
+        "notes": [],
+    }
+
+
+def _empty_c_counters() -> dict[str, Any]:
+    return {
+        "c_races": 0,
+        "c_longshot_placers": 0,
+        "c_in_top4": 0,
+        "c_missed": 0,
+        "c_missed_unranked": 0,
+        "notes": [],
+    }
+
+
+def _empty_ledger() -> dict[str, Any]:
+    return {
+        "pairs": 0,
+        "right": 0,
+        "components": {},
+    }
+
+
 def _prov_is_weak(prov: Any) -> bool:
     if not prov:
         return False
@@ -229,35 +268,78 @@ def _ev_is_weak(ev: Any) -> bool:
     return bool(ev.get("default_60") or ev.get("weak") or ev.get("state") in WEAK_EVIDENCE_STATES)
 
 
-# ---------------------------------------------------------------- Case A selection
+# ---------------------------------------------------------------- Shared race-selection helpers
+
+def _race_sort_key(k: Any) -> tuple[int, str]:
+    ik = _int_or_none(k)
+    return (ik if ik is not None else 999999, str(k))
+
+
+def _started_rows(res_entry: Any) -> list[dict[str, Any]]:
+    raw_rows = res_entry.get("results") if isinstance(res_entry, dict) else res_entry
+    scratched = (
+        {_int_or_none(h) for h in (res_entry.get("scratched_horse_numbers") or []) if _int_or_none(h) is not None}
+        if isinstance(res_entry, dict)
+        else set()
+    )
+    return [
+        r for r in (raw_rows or [])
+        if isinstance(r, dict)
+        and not r.get("is_scratched")
+        and _int_or_none(r.get("horse_no")) is not None
+        and _int_or_none(r.get("horse_no")) not in scratched
+    ]
+
+
+def _row_sp(row: dict[str, Any] | None) -> float | None:
+    if not isinstance(row, dict):
+        return None
+    raw_sp = row.get("odds") if row.get("odds") is not None else row.get("sp")
+    return _sp_or_none(raw_sp)
+
+
+def _published_ranks(race_rows: dict[Any, list[dict[str, Any]]], race_num: int) -> dict[int, int]:
+    preds = race_rows.get(race_num)
+    if preds is None:
+        preds = race_rows.get(str(race_num)) or []
+    published: dict[int, int] = {}
+    for p in preds:
+        hno = _int_or_none(p.get("horse_no"))
+        rk = _published_rank(p)
+        if hno is not None and rk is not None:
+            published[hno] = rk
+    return published
+
+
+def _effective_ranks(published: dict[int, int], starter_nos: set[int]) -> tuple[dict[int, int], dict[int, int]]:
+    """只計真係有跑嘅馬：賽前靠前馬匹臨場退出時，改用有跑嘅馬入面嘅次序（Hydrogen 2026-11-27）。"""
+    starters = sorted((rk, h) for h, rk in published.items() if h in starter_nos)
+    rank_by_horse = {h: i + 1 for i, (_rk, h) in enumerate(starters)}
+    horse_by_rank = {i + 1: h for i, (_rk, h) in enumerate(starters)}
+    return rank_by_horse, horse_by_rank
+
+
+def _raw_runner_info(hno: int, rank: int | None, res_row: dict[str, Any] | None) -> dict[str, Any]:
+    return {
+        "no": hno,
+        "rank": rank,
+        "sp": _row_sp(res_row),
+        "pos": _int_or_none((res_row or {}).get("placing")),
+    }
+
+
+# ---------------------------------------------------------------- Case A / B / C selection
 
 def select_case_a(race_rows: dict[Any, list[dict[str, Any]]], results: dict[Any, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """揀出「大熱贏但模型排第 2」嘅場次（Case A）同當日統計計數。"""
     counters = _empty_counters()
     cases: list[dict[str, Any]] = []
 
-    def _race_sort_key(k: Any) -> tuple[int, str]:
-        ik = _int_or_none(k)
-        return (ik if ik is not None else 999999, str(k))
-
     for race_key in sorted(results, key=_race_sort_key):
         race_num = _int_or_none(race_key)
         if race_num is None:
             continue
-        res_entry = results[race_key]
-        raw_rows = res_entry.get("results") if isinstance(res_entry, dict) else res_entry
-        scratched = (
-            {_int_or_none(h) for h in (res_entry.get("scratched_horse_numbers") or []) if _int_or_none(h) is not None}
-            if isinstance(res_entry, dict)
-            else set()
-        )
-        started = [
-            r for r in (raw_rows or [])
-            if isinstance(r, dict)
-            and not r.get("is_scratched")
-            and _int_or_none(r.get("horse_no")) is not None
-            and _int_or_none(r.get("horse_no")) not in scratched
-        ]
+        started = _started_rows(results[race_key])
         if not started:
             continue
 
@@ -278,8 +360,7 @@ def select_case_a(race_rows: dict[Any, list[dict[str, Any]]], results: dict[Any,
         missing_any = False
         for r in started:
             hno = _int_or_none(r.get("horse_no"))
-            raw_sp = r.get("odds") if r.get("odds") is not None else r.get("sp")
-            sp_val = _sp_or_none(raw_sp)
+            sp_val = _row_sp(r)
             if hno is None or sp_val is None:
                 missing_any = True
                 break
@@ -295,24 +376,14 @@ def select_case_a(race_rows: dict[Any, list[dict[str, Any]]], results: dict[Any,
         if winner_no not in favs:
             continue
 
-        preds = race_rows.get(race_num)
-        if preds is None:
-            preds = race_rows.get(str(race_num)) or []
-        published: dict[int, int] = {}
-        for p in preds:
-            hno = _int_or_none(p.get("horse_no"))
-            rk = _published_rank(p)
-            if hno is not None and rk is not None:
-                published[hno] = rk
-        # 只計真係有跑嘅馬：賽前首選臨場退出，就用「有跑嘅馬入面」嘅次序（Hydrogen 2026-11-27）
-        starters = sorted((rk, h) for h, rk in published.items() if h in sp_by_horse)
-        rank_by_horse = {h: i + 1 for i, (_rk, h) in enumerate(starters)}
+        published = _published_ranks(race_rows, race_num)
+        rank_by_horse, horse_by_rank = _effective_ranks(published, set(sp_by_horse))
         if rank_by_horse.get(winner_no) is None:
             counters["winner_unranked"] += 1
             continue
         if any(published[h] != rank_by_horse[h] for h in rank_by_horse if rank_by_horse[h] <= 2):
             counters["notes"].append({"race": race_num, "note": "rank_shifted_by_scratching"})
-        top_pick_no = next((h for h, r in rank_by_horse.items() if r == 1), None)
+        top_pick_no = horse_by_rank.get(1)
         counters["fav_won"] += 1
         winner_rank = rank_by_horse[winner_no]
         if winner_rank == 1:
@@ -329,6 +400,156 @@ def select_case_a(race_rows: dict[Any, list[dict[str, Any]]], results: dict[Any,
             })
         else:
             counters["fav_won_rank3plus"] += 1
+
+    return cases, counters
+
+
+def select_case_b(race_rows: dict[Any, list[dict[str, Any]]], results: dict[Any, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """揀出「≥9 匹、模型有效第 1 同第 2 都入前三，而第三匹上名馬排第 5 或之後」嘅場次（Case B）。"""
+    counters = _empty_b_counters()
+    cases: list[dict[str, Any]] = []
+
+    for race_key in sorted(results, key=_race_sort_key):
+        race_num = _int_or_none(race_key)
+        if race_num is None:
+            continue
+        started = _started_rows(results[race_key])
+        if len(started) < 9:
+            continue
+
+        counters["b_races"] += 1
+
+        placers = [
+            r for r in started
+            if (p := _int_or_none(r.get("placing"))) is not None and 1 <= p <= 3
+        ]
+        third_count = sum(1 for r in placers if _int_or_none(r.get("placing")) == 3)
+        if len(placers) > 3 or third_count > 1:
+            counters["dead_heat"].append(race_num)
+            counters["notes"].append({"race": race_num, "note": "dead_heat"})
+            continue
+        if len(placers) < 3:
+            counters["notes"].append({"race": race_num, "note": "incomplete_placers"})
+            continue
+
+        res_by_horse = {_int_or_none(r.get("horse_no")): r for r in started if _int_or_none(r.get("horse_no")) is not None}
+        published = _published_ranks(race_rows, race_num)
+        rank_by_horse, horse_by_rank = _effective_ranks(published, set(res_by_horse))
+        h1, h2 = horse_by_rank.get(1), horse_by_rank.get(2)
+        placer_nos = {_int_or_none(r.get("horse_no")) for r in placers}
+        if h1 is None or h2 is None or h1 not in placer_nos or h2 not in placer_nos:
+            continue
+
+        r_nos = placer_nos - {h1, h2}
+        if len(r_nos) != 1:
+            continue
+        r_no = next(iter(r_nos))
+        if r_no is None:
+            continue
+        r_rank = rank_by_horse.get(r_no)
+        counters["b_top2_placed"] += 1
+        if r_rank is None:
+            # 冇排名（冇賽前預測）都係「我哋冇揀中佢」：入分母，另計，唔可以靜靜跌出（Sol 2026-11-29）
+            counters["b_third_unranked"] += 1
+            counters["notes"].append({"race": race_num, "horse_no": r_no, "note": "placer_unranked"})
+            continue
+        if r_rank == 3:
+            counters["b_third_rank3"] += 1
+        elif r_rank == 4:
+            counters["b_third_rank4"] += 1
+        else:
+            counters["b_third_rank5plus"] += 1
+            r_info = _raw_runner_info(r_no, r_rank, res_by_horse.get(r_no))
+            h3, h4 = horse_by_rank.get(3), horse_by_rank.get(4)
+            m3_info = _raw_runner_info(h3, 3, res_by_horse.get(h3)) if h3 is not None else None
+            m4_info = _raw_runner_info(h4, 4, res_by_horse.get(h4)) if h4 is not None else None
+            pairs: list[dict[str, Any]] = []
+            if m3_info is not None:
+                pairs.append({"above": m3_info, "below": r_info})
+            if m4_info is not None:
+                pairs.append({"above": m4_info, "below": r_info})
+            cases.append({
+                "race": race_num,
+                "field_size": len(started),
+                "remaining_placer": r_info,
+                "model_3": m3_info,
+                "model_4": m4_info,
+                "pairs": pairs,
+            })
+
+    return cases, counters
+
+
+def select_case_c(
+    race_rows: dict[Any, list[dict[str, Any]]],
+    results: dict[Any, Any],
+    longshot_sp: float = 10.0,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """揀出「冷門上名（pos 1–3，SP ≥ longshot_sp）但漏出模型前四」嘅場次（Case C）。"""
+    counters = _empty_c_counters()
+    cases: list[dict[str, Any]] = []
+
+    for race_key in sorted(results, key=_race_sort_key):
+        race_num = _int_or_none(race_key)
+        if race_num is None:
+            continue
+        started = _started_rows(results[race_key])
+        if not started:
+            continue
+
+        counters["c_races"] += 1
+
+        res_by_horse = {_int_or_none(r.get("horse_no")): r for r in started if _int_or_none(r.get("horse_no")) is not None}
+        published = _published_ranks(race_rows, race_num)
+        rank_by_horse, horse_by_rank = _effective_ranks(published, set(res_by_horse))
+
+        longshots = sorted(
+            (
+                (p, _int_or_none(r.get("horse_no")), r)
+                for r in started
+                if (p := _int_or_none(r.get("placing"))) is not None
+                and 1 <= p <= 3
+                and (sp := _row_sp(r)) is not None
+                and sp >= float(longshot_sp)
+            ),
+            key=lambda item: (item[0], item[1] or 0),
+        )
+        for _pos, ls_no, ls_row in longshots:
+            if ls_no is None:
+                continue
+            ls_rank = rank_by_horse.get(ls_no)
+            counters["c_longshot_placers"] += 1
+            if ls_rank is None:
+                # 冇排名嘅冷門上名馬一樣係漏咗：入分母同 c_missed，另計 c_missed_unranked（冇得拆分）（Sol 2026-11-29）
+                counters["c_missed"] += 1
+                counters["c_missed_unranked"] += 1
+                counters["notes"].append({"race": race_num, "horse_no": ls_no, "note": "longshot_unranked"})
+                continue
+            if ls_rank <= 4:
+                counters["c_in_top4"] += 1
+                continue
+
+            counters["c_missed"] += 1
+            top4 = []
+            for rk in (1, 2, 3, 4):
+                hno = horse_by_rank.get(rk)
+                if hno is None:
+                    continue
+                pos = _int_or_none((res_by_horse.get(hno) or {}).get("placing"))
+                pos_key = pos if (pos is not None and 1 <= pos < 99) else 999
+                top4.append({"rank": rk, "no": hno, "pos_key": pos_key})
+            if not top4:
+                counters["notes"].append({"race": race_num, "horse_no": ls_no, "note": "missing_top4_gatekeeper"})
+                continue
+            gk = min(top4, key=lambda item: (-item["pos_key"], item["rank"]))
+            gk_no = gk["no"]
+            cases.append({
+                "race": race_num,
+                "field_size": len(started),
+                "above": _raw_runner_info(gk_no, gk["rank"], res_by_horse.get(gk_no)),
+                "below": _raw_runner_info(ls_no, ls_rank, ls_row),
+                "model_4_no": horse_by_rank.get(4),
+            })
 
     return cases, counters
 
@@ -737,6 +958,413 @@ def decompose_hkjc(
     )
 
 
+# ---------------------------------------------------------------- Counterfactual & Ledger
+
+def _runner_model_score(platform: str, pa: dict[str, Any]) -> float:
+    pa = _unwrap_pa(pa)
+    if platform == "au":
+        val = pa.get("final_rank_score") if pa.get("final_rank_score") is not None else pa.get("ability_score")
+    else:
+        val = pa.get("ability_score_raw") if pa.get("ability_score_raw") is not None else pa.get("ability_score")
+    f = _float_or_none(val)
+    return 60.0 if f is None else f
+
+
+def _decompose_pair(
+    platform: str,
+    pa_above: dict[str, Any],
+    pa_below: dict[str, Any],
+    *,
+    logic: dict[str, Any] | None = None,
+    field_pas: list[dict[str, Any]] | None = None,
+    above_rank: int | None = None,
+    above_no: int | None = None,
+    below_no: int | None = None,
+) -> dict[str, Any]:
+    if platform == "au":
+        dtrace = None
+        if isinstance(logic, dict) and above_rank is not None and above_rank <= 2:
+            raw_dt = (logic.get("python_auto_verdict") or {}).get("decision_trace")
+            if isinstance(raw_dt, dict) and raw_dt.get("changed"):
+                ts = raw_dt.get("thin_evidence_swap") or {}
+                involved = {_int_or_none(ts.get("demoted")), _int_or_none(ts.get("promoted"))}
+                if not ts or above_no in involved or below_no in involved:
+                    dtrace = raw_dt
+        return decompose_au(pa_above, pa_below, decision_trace=dtrace)
+    return decompose_hkjc(pa_above, pa_below, field_pas)
+
+
+def _attach_labels(decomp: dict[str, Any], labels: dict[str, str]) -> None:
+    for key in ("parts", "top_reasons", "against", "weak_evidence_reasons"):
+        for p in decomp.get(key) or []:
+            p.setdefault("label", labels.get(p.get("key"), p.get("key")))
+
+
+def counterfactual(
+    platform: str,
+    pa_below: dict[str, Any],
+    target_score: float,
+    decomposition: dict[str, Any] | None = None,
+    *,
+    labels: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """反事實單項追分：固定其他輸入，淨改落後馬邊一個 leaf 先夠將總分推上 target_score。"""
+    below = _unwrap_pa(pa_below)
+    below_score = _runner_model_score(platform, below)
+    target = float(target_score)
+    gap_to_target = target - below_score
+    approx = platform == "hkjc"
+
+    leaf_level_valid = True if decomposition is None else bool(decomposition.get("leaf_level_valid", True))
+    if not leaf_level_valid:
+        return {
+            "feasible": False,
+            "leaf_level_valid": False,
+            "target_score": target,
+            "below_score": below_score,
+            "gap_to_target": gap_to_target,
+            "approx": approx,
+            "candidates": [],
+            "top_feasible": [],
+            "cheapest_is_weak_evidence": False,
+        }
+
+    label_map = labels if labels is not None else _labels(platform)
+    snap_w = _snapshot_weights(below)
+    candidates: list[dict[str, Any]] = []
+
+    if platform == "au":
+        au_dim, au_mm, _au_ren, au_sco = _au_engine()
+        feats = au_mm.with_form_quality(below.get("feature_scores") or {})
+        dim_keys = list(dict.fromkeys([*snap_w, *au_dim.MATRIX_WEIGHTS])) if snap_w else list(au_dim.MATRIX_WEIGHTS)
+        for dim_key in dim_keys:
+            dim_w = float(snap_w.get(dim_key, 0.0)) if snap_w else float(au_dim.MATRIX_WEIGHTS.get(dim_key, 0.0))
+            if dim_w <= 1e-12:
+                continue
+            components = au_dim.MATRIX_FORMULAS.get(dim_key, ())
+            if not components:
+                continue
+            dim_raw = 60.0 + sum((au_sco.clip_score(feats.get(n, 60.0)) - 60.0) * float(w) for n, w in components)
+            for leaf_key, leaf_w in components:
+                lw = float(leaf_w)
+                k = dim_w * lw
+                if k <= 1e-12:
+                    continue
+                cur_val = au_sco.clip_score(feats.get(leaf_key, 60.0))
+                delta = ((target - below_score + 1e-6) / k) if below_score <= target else 0.0
+                needed_val = cur_val + delta
+                new_dim_raw = dim_raw + lw * delta
+                if needed_val < -1e-9 or needed_val > 100.0 + 1e-9 or (delta > 0 and needed_val > 100.0):
+                    is_feasible, reason = False, "leaf_out_of_range"
+                elif new_dim_raw < -1e-9 or new_dim_raw > 100.0 + 1e-9 or (delta > 0 and new_dim_raw > 100.0):
+                    is_feasible, reason = False, "dimension_clipped"
+                else:
+                    is_feasible, reason = True, None
+                ev = _leaf_evidence(below, leaf_key, cur_val, has_evidence_state=True)
+                candidates.append({
+                    "key": leaf_key,
+                    "label": label_map.get(leaf_key, leaf_key),
+                    "dimension": dim_key,
+                    "coefficient": k,
+                    "current_value": cur_val,
+                    "needed_value": needed_val,
+                    "delta": delta,
+                    "feasible": is_feasible,
+                    "infeasible_reason": reason,
+                    "current_evidence": ev,
+                })
+    else:
+        hkjc_dim, hkjc_mm, _hkjc_ren, hkjc_sco = _hkjc_engine()
+        below_debut = _hkjc_is_debut(below)
+        feats = _hkjc_all_features(below, hkjc_sco)
+        w_base = hkjc_sco.DEBUT_MATRIX_WEIGHTS if below_debut else hkjc_sco.MATRIX_WEIGHTS
+        w_cent = hkjc_sco.CENTRED_MATRIX_WEIGHTS
+        formulas = hkjc_mm.DEBUT_MATRIX_FORMULAS if below_debut else hkjc_mm.MATRIX_FORMULAS
+        for dim_key in hkjc_dim.all_keys():
+            dim_w = (
+                float(snap_w.get(dim_key, 0.0))
+                if snap_w
+                else (float(w_base.get(dim_key, 0.0)) + (0.0 if below_debut else float(w_cent.get(dim_key, 0.0))))
+            )
+            if dim_w <= 1e-12:
+                continue
+            components = formulas.get(dim_key, ())
+            if not components:
+                continue
+            dim_raw = sum(
+                (float(feats.get(n, 60.0)) if n == "distance_fit_score" else hkjc_sco.clip_score(feats.get(n, 60.0)))
+                * float(w)
+                for n, w in components
+            )
+            for leaf_key, leaf_w in components:
+                lw = float(leaf_w)
+                k = dim_w * lw
+                if k <= 1e-12:
+                    continue
+                cur_val = (
+                    float(feats.get(leaf_key, 60.0))
+                    if leaf_key == "distance_fit_score"
+                    else hkjc_sco.clip_score(feats.get(leaf_key, 60.0))
+                )
+                delta = ((target - below_score + 1e-6) / k) if below_score <= target else 0.0
+                needed_val = cur_val + delta
+                new_dim_raw = dim_raw + lw * delta
+                if needed_val < -1e-9 or needed_val > 100.0 + 1e-9 or (delta > 0 and needed_val > 100.0):
+                    is_feasible, reason = False, "leaf_out_of_range"
+                elif new_dim_raw < -1e-9 or new_dim_raw > 100.0 + 1e-9 or (delta > 0 and new_dim_raw > 100.0):
+                    is_feasible, reason = False, "dimension_clipped"
+                elif dim_key == "race_shape":
+                    # 走位分會再被全場封頂（場內中位數 ±10），線性估算會話「可行」但實際分數唔郁（Sol 2026-11-29）→ 唔當可行
+                    is_feasible, reason = False, "field_capped_race_shape"
+                else:
+                    is_feasible, reason = True, None
+                ev = _leaf_evidence(below, leaf_key, cur_val, has_evidence_state=False)
+                candidates.append({
+                    "key": leaf_key,
+                    "label": label_map.get(leaf_key, leaf_key),
+                    "dimension": dim_key,
+                    "coefficient": k,
+                    "current_value": cur_val,
+                    "needed_value": needed_val,
+                    "delta": delta,
+                    "feasible": is_feasible,
+                    "infeasible_reason": reason,
+                    "current_evidence": ev,
+                })
+
+    candidates.sort(key=lambda c: (not c["feasible"], abs(c["delta"]), c["key"]))
+    top_feasible = [c for c in candidates if c["feasible"]][:3]
+    cheapest_weak = bool(top_feasible and _ev_is_weak(top_feasible[0]["current_evidence"]))
+    return {
+        "feasible": bool(top_feasible),
+        "leaf_level_valid": True,
+        "target_score": target,
+        "below_score": below_score,
+        "gap_to_target": gap_to_target,
+        "approx": approx,
+        "candidates": candidates,
+        "top_feasible": top_feasible,
+        "cheapest_is_weak_evidence": cheapest_weak,
+    }
+
+
+def _logic_ranks(platform: str, race_logic: dict[str, Any], horses: dict[int, dict[str, Any]]) -> dict[int, int]:
+    """由 Race_X_Logic.json 還原模型先後次序（優先讀 python_auto.rank，否則用 verdict / 正式分）。"""
+    verdict_order: dict[int, int] = {}
+    ranking = ((race_logic.get("python_auto_verdict") or {}).get("ranking")) or []
+    for idx, item in enumerate(ranking, start=1):
+        if isinstance(item, dict):
+            hno = _int_or_none(item.get("horse_number") or item.get("horse_no"))
+            if hno is not None:
+                verdict_order[hno] = idx
+
+    items: list[tuple[int, int, float, int]] = []
+    for hno, h in horses.items():
+        pa = h.get("python_auto")
+        if not isinstance(pa, dict):
+            continue
+        rk = _int_or_none(pa.get("rank"))
+        rk_key = rk if (rk is not None and 0 < rk < 999) else 999999
+        v_key = verdict_order.get(hno, 999999)
+        if platform == "au":
+            sc = _runner_model_score(platform, pa)
+        else:
+            off = _float_or_none(pa.get("official_ranking_score", pa.get("ability_score")))
+            sc = off if off is not None else _runner_model_score(platform, pa)
+        items.append((rk_key, v_key, -sc, hno))
+
+    items.sort()
+    return {hno: idx for idx, (_rk, _vk, _sc, hno) in enumerate(items, start=1)}
+
+
+def _merge_ledger(dst: dict[str, Any], src: dict[str, Any]) -> None:
+    dst["pairs"] += int(src.get("pairs") or 0)
+    dst["right"] += int(src.get("right") or 0)
+    dst_comps = dst.setdefault("components", {})
+    for key, s_comp in (src.get("components") or {}).items():
+        d_comp = dst_comps.get(key)
+        if d_comp is None:
+            dst_comps[key] = dict(s_comp)
+        else:
+            for field in (
+                "helped_right",
+                "helped_wrong",
+                "against_right",
+                "against_wrong",
+                "decisive_right",
+                "decisive_wrong",
+            ):
+                d_comp[field] += int(s_comp.get(field) or 0)
+
+
+def component_ledger(
+    platform: str,
+    race_logic: dict[str, Any],
+    race_results: Any,
+    *,
+    labels: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """統計單場所有有效完賽馬對（排除平頭同未完賽）嘅部件排啱／排錯分母帳本。"""
+    started = _started_rows(race_results)
+    pos_by_horse: dict[int, int] = {}
+    for r in started:
+        hno = _int_or_none(r.get("horse_no"))
+        pos = _int_or_none(r.get("placing"))
+        if hno is not None and pos is not None and 1 <= pos < 99:
+            pos_by_horse[hno] = pos
+
+    horses = _horses_by_no(race_logic or {})
+    pa_by_horse: dict[int, dict[str, Any]] = {
+        hno: h["python_auto"]
+        for hno, h in horses.items()
+        if hno in pos_by_horse and isinstance(h.get("python_auto"), dict)
+    }
+    if len(pa_by_horse) < 2:
+        return _empty_ledger()
+
+    ranks = _logic_ranks(platform, race_logic or {}, horses)
+    eligible = sorted(hno for hno in pa_by_horse if hno in ranks)
+    label_map = labels if labels is not None else _labels(platform)
+    field_pas = (
+        [h["python_auto"] for h in horses.values() if isinstance(h.get("python_auto"), dict)]
+        if platform == "hkjc"
+        else None
+    )
+
+    pairs = 0
+    right_count = 0
+    components: dict[str, dict[str, Any]] = {}
+
+    for h1, h2 in combinations(eligible, 2):
+        if pos_by_horse[h1] == pos_by_horse[h2]:
+            continue  # 同場平頭名次：呢一對唔計
+        a_no, b_no = (h1, h2) if ranks[h1] < ranks[h2] else (h2, h1)
+        right = pos_by_horse[a_no] < pos_by_horse[b_no]
+        pairs += 1
+        if right:
+            right_count += 1
+
+        decomp = _decompose_pair(
+            platform,
+            pa_by_horse[a_no],
+            pa_by_horse[b_no],
+            logic=race_logic,
+            field_pas=field_pas,
+            above_rank=ranks[a_no],
+            above_no=a_no,
+            below_no=b_no,
+        )
+        total_gap = float(decomp["total_gap"])
+        seen_in_pair: set[str] = set()
+        for p in decomp.get("parts") or []:
+            c_k = float(p.get("contribution") or 0.0)
+            if abs(c_k) <= 1e-9:
+                continue
+            key = str(p["key"])
+            if key in seen_in_pair:
+                continue
+            seen_in_pair.add(key)
+            entry = components.get(key)
+            if entry is None:
+                entry = {
+                    "label": p.get("label") or label_map.get(key, key),
+                    "kind": p.get("kind"),
+                    "helped_right": 0,
+                    "helped_wrong": 0,
+                    "against_right": 0,
+                    "against_wrong": 0,
+                    "decisive_right": 0,
+                    "decisive_wrong": 0,
+                }
+                components[key] = entry
+            if c_k > 1e-9:
+                if right:
+                    entry["helped_right"] += 1
+                    if total_gap >= 0.0 and c_k > total_gap:
+                        entry["decisive_right"] += 1
+                else:
+                    entry["helped_wrong"] += 1
+                    if total_gap >= 0.0 and c_k > total_gap:
+                        entry["decisive_wrong"] += 1
+            elif c_k < -1e-9:
+                if right:
+                    entry["against_right"] += 1
+                else:
+                    entry["against_wrong"] += 1
+
+    return {
+        "pairs": pairs,
+        "right": right_count,
+        "components": components,
+    }
+
+
+def _iter_day_meetings(platform: str, day: str, root: Path | str | None = None) -> list[Path]:
+    import model_probability as M
+
+    data_root = Path(root) if root is not None else M.default_root(platform)
+    out: list[Path] = []
+    for m in sorted(M.meeting_list(platform, data_root), key=lambda p: p.name):
+        if m.name[:10] != day:
+            continue
+        try:   # 已知無效嘅 live 紀錄（例如 2026-10-07 跑馬地）一律剔走，同 model_probability 一樣（Hydrogen 2026-11-27）
+            from live_record_exclusions import is_excluded
+            if is_excluded(platform, m.name):
+                continue
+        except ImportError:
+            pass
+        out.append(m)
+    return out
+
+
+def _open_meeting_prerace(platform: str, meeting_dir: Path) -> tuple[str | None, dict[Any, Any] | None, Path | None]:
+    from wongchoi_paths import SnapshotArchiveOffline
+
+    core = _core()
+    results_file = (
+        (sorted(meeting_dir.glob("*全日賽果.json")) or [None])[0]
+        if platform == "hkjc"
+        else core.find_existing_results_file(platform, meeting_dir)
+    )
+    if not results_file:
+        return "no_results", None, None
+
+    results = core.load_structured_results(platform, Path(results_file))
+    try:
+        snapshot, _created, cutoff = core.select_prerace_snapshot(meeting_dir, platform)
+    except SnapshotArchiveOffline:
+        return "offline", results, None
+    if cutoff is None:
+        return "缺開跑時間", results, None
+    if snapshot is None:
+        return "no_snapshot", results, None
+    return None, results, Path(snapshot)
+
+
+def ledger_day(platform: str, day: str, root: Path | str | None = None) -> dict[str, Any]:
+    """跨日彙總所有場次嘅部件排啱／排錯分母帳本（遵守 live_record_exclusions，只讀賽前快照）。"""
+    day_ledger = _empty_ledger()
+    labels = _labels(platform)
+    for m in _iter_day_meetings(platform, day, root):
+        reason, results, snapshot_dir = _open_meeting_prerace(platform, m)
+        if reason or results is None or snapshot_dir is None:
+            continue
+        for race_key in sorted(results, key=_race_sort_key):
+            race_num = _int_or_none(race_key)
+            if race_num is None:
+                continue
+            logic = _load_logic_race(snapshot_dir, race_num)
+            if not logic:
+                continue
+            _merge_ledger(day_ledger, component_ledger(platform, logic, results[race_key], labels=labels))
+    return {
+        "version": VERSION,
+        "platform": platform,
+        "date": day,
+        **day_ledger,
+    }
+
+
 # ---------------------------------------------------------------- Meeting / Day IO
 
 def _load_logic_race(snapshot_dir: Path, race_num: int) -> dict[str, Any] | None:
@@ -819,38 +1447,210 @@ def _runner_summary(
     }
 
 
+def _build_b_cases(
+    platform: str,
+    raw_cases_b: list[dict[str, Any]],
+    counters_b: dict[str, Any],
+    *,
+    get_logic: Any,
+    preds: dict[Any, list[dict[str, Any]]],
+    results: dict[Any, Any],
+    labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    detailed: list[dict[str, Any]] = []
+    for case in raw_cases_b:
+        race_num = int(case["race"])
+        logic = get_logic(race_num)
+        if not logic:
+            counters_b["notes"].append({"race": race_num, "note": "missing_logic_json"})
+            continue
+
+        horses = _horses_by_no(logic)
+        pred_map = _pred_lookup(preds.get(race_num) or preds.get(str(race_num)) or [])
+        res_map = _result_lookup(results.get(race_num) or results.get(str(race_num)) or {})
+        field_pas = (
+            [h["python_auto"] for h in horses.values() if isinstance(h.get("python_auto"), dict)]
+            if platform == "hkjc"
+            else None
+        )
+
+        r_info = case["remaining_placer"]
+        r_no, r_rank = r_info["no"], r_info["rank"]
+        r_h = horses.get(r_no)
+        pa_r = (r_h or {}).get("python_auto")
+        if not isinstance(pa_r, dict):
+            counters_b["notes"].append({"race": race_num, "note": "missing_python_auto"})
+            continue
+        r_summary = _runner_summary(
+            r_no, rank=r_rank, pa=pa_r, horse_obj=r_h,
+            pred_row=pred_map.get(r_no), res_row=res_map.get(r_no), platform=platform,
+        )
+
+        summaries_by_rank: dict[int, dict[str, Any] | None] = {3: None, 4: None}
+        detailed_pairs: list[dict[str, Any]] = []
+        for pair in case.get("pairs") or []:
+            ab_info = pair["above"]
+            ab_no, ab_rank = ab_info["no"], ab_info["rank"]
+            ab_h = horses.get(ab_no)
+            pa_ab = (ab_h or {}).get("python_auto")
+            if not isinstance(pa_ab, dict):
+                continue
+            ab_summary = _runner_summary(
+                ab_no, rank=ab_rank, pa=pa_ab, horse_obj=ab_h,
+                pred_row=pred_map.get(ab_no), res_row=res_map.get(ab_no), platform=platform,
+            )
+            if ab_rank in summaries_by_rank:
+                summaries_by_rank[ab_rank] = ab_summary
+            decomp = _decompose_pair(
+                platform, pa_ab, pa_r, logic=logic, field_pas=field_pas,
+                above_rank=ab_rank, above_no=ab_no, below_no=r_no,
+            )
+            _attach_labels(decomp, labels)
+            cf = (
+                counterfactual(platform, pa_r, ab_summary["score"], decomp, labels=labels)
+                if ab_summary.get("score") is not None
+                else None
+            )
+            detailed_pairs.append({
+                "above": ab_summary,
+                "below": r_summary,
+                **decomp,
+                "counterfactual": cf,
+            })
+
+        if not detailed_pairs:
+            counters_b["notes"].append({"race": race_num, "note": "missing_python_auto"})
+            continue
+
+        cf_vs_4 = next((p["counterfactual"] for p in detailed_pairs if (p.get("above") or {}).get("rank") == 4), None)
+        cf_vs_3 = next((p["counterfactual"] for p in detailed_pairs if (p.get("above") or {}).get("rank") == 3), None)
+        detailed.append({
+            "race": race_num,
+            "field_size": case["field_size"],
+            "remaining_placer": r_summary,
+            "model_3": summaries_by_rank[3],
+            "model_4": summaries_by_rank[4],
+            "pairs": detailed_pairs,
+            "counterfactual": cf_vs_4,
+            "counterfactual_vs_3": cf_vs_3,
+        })
+    return detailed
+
+
+def _build_c_cases(
+    platform: str,
+    raw_cases_c: list[dict[str, Any]],
+    counters_c: dict[str, Any],
+    *,
+    get_logic: Any,
+    preds: dict[Any, list[dict[str, Any]]],
+    results: dict[Any, Any],
+    labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    detailed: list[dict[str, Any]] = []
+    for case in raw_cases_c:
+        race_num = int(case["race"])
+        logic = get_logic(race_num)
+        if not logic:
+            counters_c["notes"].append({"race": race_num, "note": "missing_logic_json"})
+            continue
+
+        horses = _horses_by_no(logic)
+        pred_map = _pred_lookup(preds.get(race_num) or preds.get(str(race_num)) or [])
+        res_map = _result_lookup(results.get(race_num) or results.get(str(race_num)) or {})
+        field_pas = (
+            [h["python_auto"] for h in horses.values() if isinstance(h.get("python_auto"), dict)]
+            if platform == "hkjc"
+            else None
+        )
+
+        ab_no, ab_rank = case["above"]["no"], case["above"]["rank"]
+        bl_no, bl_rank = case["below"]["no"], case["below"]["rank"]
+        ab_h, bl_h = horses.get(ab_no), horses.get(bl_no)
+        pa_ab = (ab_h or {}).get("python_auto")
+        pa_bl = (bl_h or {}).get("python_auto")
+        if not isinstance(pa_ab, dict) or not isinstance(pa_bl, dict):
+            counters_c["notes"].append({"race": race_num, "note": "missing_python_auto"})
+            continue
+
+        ab_summary = _runner_summary(
+            ab_no, rank=ab_rank, pa=pa_ab, horse_obj=ab_h,
+            pred_row=pred_map.get(ab_no), res_row=res_map.get(ab_no), platform=platform,
+        )
+        bl_summary = _runner_summary(
+            bl_no, rank=bl_rank, pa=pa_bl, horse_obj=bl_h,
+            pred_row=pred_map.get(bl_no), res_row=res_map.get(bl_no), platform=platform,
+        )
+        m4_no = case.get("model_4_no")
+        m4_h = horses.get(m4_no) if m4_no is not None else None
+        pa_m4 = (m4_h or {}).get("python_auto")
+        m4_summary = (
+            _runner_summary(
+                m4_no, rank=4, pa=pa_m4 if isinstance(pa_m4, dict) else None, horse_obj=m4_h,
+                pred_row=pred_map.get(m4_no), res_row=res_map.get(m4_no), platform=platform,
+            )
+            if m4_no is not None
+            else None
+        )
+
+        decomp = _decompose_pair(
+            platform, pa_ab, pa_bl, logic=logic, field_pas=field_pas,
+            above_rank=ab_rank, above_no=ab_no, below_no=bl_no,
+        )
+        _attach_labels(decomp, labels)
+        target_score = (
+            m4_summary["score"]
+            if m4_summary and m4_summary.get("score") is not None
+            else ab_summary.get("score")
+        )
+        cf = (
+            counterfactual(platform, pa_bl, target_score, decomp, labels=labels)
+            if target_score is not None
+            else None
+        )
+        detailed.append({
+            "race": race_num,
+            "field_size": case["field_size"],
+            "above": ab_summary,
+            "below": bl_summary,
+            "model_4": m4_summary,
+            **decomp,
+            "counterfactual": cf,
+        })
+    return detailed
+
+
 def autopsy_meeting(platform: str, meeting_dir: Path | str) -> dict[str, Any]:
-    """對單個賽日場次執行 Case A 逐對拆解（只讀賽前快照）。"""
-    from wongchoi_paths import SnapshotArchiveOffline
-
+    """對單個賽日場次執行 Case A / B / C 逐對拆解同部件分母帳本（只讀賽前快照）。"""
     meeting_dir = Path(meeting_dir)
+    reason, results, snapshot_dir = _open_meeting_prerace(platform, meeting_dir)
+    if reason or results is None or snapshot_dir is None:
+        return {
+            "meeting": meeting_dir.name,
+            "reason": reason or "no_snapshot",
+            "counters": _empty_counters(),
+            "cases": [],
+            "case_b": {"counters": _empty_b_counters(), "cases": []},
+            "case_c": {"counters": _empty_c_counters(), "cases": []},
+            "component_ledger": _empty_ledger(),
+        }
+
     core = _core()
-    results_file = (
-        (sorted(meeting_dir.glob("*全日賽果.json")) or [None])[0]
-        if platform == "hkjc"
-        else core.find_existing_results_file(platform, meeting_dir)
-    )
-    if not results_file:
-        return {"meeting": meeting_dir.name, "reason": "no_results", "counters": _empty_counters(), "cases": []}
-
-    results = core.load_structured_results(platform, Path(results_file))
-    try:
-        snapshot, _created, cutoff = core.select_prerace_snapshot(meeting_dir, platform)
-    except SnapshotArchiveOffline:
-        return {"meeting": meeting_dir.name, "reason": "offline", "counters": _empty_counters(), "cases": []}
-    if cutoff is None:
-        return {"meeting": meeting_dir.name, "reason": "缺開跑時間", "counters": _empty_counters(), "cases": []}
-    if snapshot is None:
-        return {"meeting": meeting_dir.name, "reason": "no_snapshot", "counters": _empty_counters(), "cases": []}
-
-    snapshot_dir = Path(snapshot)
     preds = core.load_prediction_rows(snapshot_dir, platform)
-    raw_cases, counters = select_case_a(preds, results)
+    labels = _labels(platform)
 
+    logic_cache: dict[int, dict[str, Any] | None] = {}
+
+    def _get_logic(race_num: int) -> dict[str, Any] | None:
+        if race_num not in logic_cache:
+            logic_cache[race_num] = _load_logic_race(snapshot_dir, race_num)
+        return logic_cache[race_num]
+
+    raw_cases, counters = select_case_a(preds, results)
     detailed_cases: list[dict[str, Any]] = []
     for case in raw_cases:
         race_num = int(case["race"])
-        logic = _load_logic_race(snapshot_dir, race_num)
+        logic = _get_logic(race_num)
         if not logic:
             counters["notes"].append({"race": race_num, "note": "missing_logic_json"})
             continue
@@ -897,32 +1697,53 @@ def autopsy_meeting(platform: str, meeting_dir: Path | str) -> dict[str, Any]:
             **decomp,
         })
 
+    raw_cases_b, counters_b = select_case_b(preds, results)
+    detailed_cases_b = _build_b_cases(
+        platform, raw_cases_b, counters_b,
+        get_logic=_get_logic, preds=preds, results=results, labels=labels,
+    )
+
+    raw_cases_c, counters_c = select_case_c(preds, results)
+    detailed_cases_c = _build_c_cases(
+        platform, raw_cases_c, counters_c,
+        get_logic=_get_logic, preds=preds, results=results, labels=labels,
+    )
+
+    meeting_ledger = _empty_ledger()
+    for race_key in sorted(results, key=_race_sort_key):
+        race_num = _int_or_none(race_key)
+        if race_num is None:
+            continue
+        logic = _get_logic(race_num)
+        if logic:
+            _merge_ledger(meeting_ledger, component_ledger(platform, logic, results[race_key], labels=labels))
+
     return {
         "meeting": meeting_dir.name,
         "reason": None,
         "counters": counters,
         "cases": detailed_cases,
+        "case_b": {"counters": counters_b, "cases": detailed_cases_b},
+        "case_c": {"counters": counters_c, "cases": detailed_cases_c},
+        "component_ledger": meeting_ledger,
     }
 
 
 def autopsy_day(platform: str, day: str, root: Path | str | None = None) -> dict[str, Any]:
-    """對指定日期所有場次執行 Case A 逐對拆解。"""
-    import model_probability as M
-
-    data_root = Path(root) if root is not None else M.default_root(platform)
+    """對指定日期所有場次執行 Case A / B / C 逐對拆解同部件分母帳本。"""
     meetings_out: list[dict[str, Any]] = []
     total_counters = _empty_counters()
     all_cases: list[dict[str, Any]] = []
 
-    for m in sorted(M.meeting_list(platform, data_root), key=lambda p: p.name):
-        if m.name[:10] != day:
-            continue
-        try:   # 已知無效嘅 live 紀錄（例如 2026-10-07 跑馬地）一律剔走，同 model_probability 一樣（Hydrogen 2026-11-27）
-            from live_record_exclusions import is_excluded
-            if is_excluded(platform, m.name):
-                continue
-        except ImportError:
-            pass
+    total_b_counters = _empty_b_counters()
+    all_b_cases: list[dict[str, Any]] = []
+
+    total_c_counters = _empty_c_counters()
+    all_c_cases: list[dict[str, Any]] = []
+
+    total_ledger = _empty_ledger()
+
+    for m in _iter_day_meetings(platform, day, root):
         res = autopsy_meeting(platform, m)
         meetings_out.append(res)
         c = res["counters"]
@@ -935,11 +1756,36 @@ def autopsy_day(platform: str, day: str, root: Path | str | None = None) -> dict
         for case in res["cases"]:
             all_cases.append({"meeting": res["meeting"], **case})
 
+        cb_wrap = res.get("case_b") or {}
+        cb = cb_wrap.get("counters") or {}
+        for k in ("b_races", "b_top2_placed", "b_third_rank3", "b_third_rank4", "b_third_rank5plus", "b_third_unranked"):
+            total_b_counters[k] += int(cb.get(k) or 0)
+        for r in cb.get("dead_heat") or []:
+            total_b_counters["dead_heat"].append({"meeting": res["meeting"], "race": r})
+        for n in cb.get("notes") or []:
+            total_b_counters["notes"].append({"meeting": res["meeting"], **n})
+        for case in cb_wrap.get("cases") or []:
+            all_b_cases.append({"meeting": res["meeting"], **case})
+
+        cc_wrap = res.get("case_c") or {}
+        cc = cc_wrap.get("counters") or {}
+        for k in ("c_races", "c_longshot_placers", "c_in_top4", "c_missed", "c_missed_unranked"):
+            total_c_counters[k] += int(cc.get(k) or 0)
+        for n in cc.get("notes") or []:
+            total_c_counters["notes"].append({"meeting": res["meeting"], **n})
+        for case in cc_wrap.get("cases") or []:
+            all_c_cases.append({"meeting": res["meeting"], **case})
+
+        _merge_ledger(total_ledger, res.get("component_ledger") or {})
+
     labels = _labels(platform)
     for case in all_cases:
-        for key in ("parts", "top_reasons", "against", "weak_evidence_reasons"):
-            for p in case.get(key) or []:
-                p.setdefault("label", labels.get(p.get("key"), p.get("key")))
+        _attach_labels(case, labels)
+    for case in all_b_cases:
+        for pair in case.get("pairs") or []:
+            _attach_labels(pair, labels)
+    for case in all_c_cases:
+        _attach_labels(case, labels)
 
     return {
         "version": VERSION,
@@ -948,6 +1794,9 @@ def autopsy_day(platform: str, day: str, root: Path | str | None = None) -> dict
         "counters": total_counters,
         "meetings": meetings_out,
         "cases": all_cases,
+        "case_b": {"counters": total_b_counters, "cases": all_b_cases},
+        "case_c": {"counters": total_c_counters, "cases": all_c_cases},
+        "component_ledger": total_ledger,
     }
 
 
@@ -973,10 +1822,16 @@ def _fmt_part(p: dict[str, Any], labels: dict[str, str]) -> str:
     return f"{name} {p['contribution']:+.2f}"
 
 
-def _fmt_weak_part(p: dict[str, Any], labels: dict[str, str]) -> str:
+def _fmt_weak_part(
+    p: dict[str, Any],
+    labels: dict[str, str],
+    *,
+    top_label: str = "首選",
+    win_label: str = "大熱",
+) -> str:
     name = labels.get(p["key"], p["key"])
     tags = []
-    for who, ev in (("首選", p.get("top_evidence")), ("大熱", p.get("win_evidence"))):
+    for who, ev in ((top_label, p.get("top_evidence")), (win_label, p.get("win_evidence"))):
         if _ev_is_weak(ev):
             if ev.get("default_60"):
                 tags.append(f"{who}預設60")
@@ -986,11 +1841,61 @@ def _fmt_weak_part(p: dict[str, Any], labels: dict[str, str]) -> str:
     return f"{name} {p['contribution']:+.2f}{suffix}"
 
 
+def _fmt_flags(case: dict[str, Any], *, include_fav_tied: bool = False) -> str:
+    flags: list[str] = []
+    if include_fav_tied and case.get("fav_tied"):
+        flags.append("並列大熱")
+    swap = case.get("swap")
+    if isinstance(swap, dict) and swap.get("changed"):
+        ts = swap.get("thin_evidence_swap") or {}
+        if ts:
+            flags.append(f"⚠️ 安全欄對調（原首選 #{ts.get('demoted')} 有 {ts.get('default_leaf_count')} 個預設 60，同 #{ts.get('promoted')} 互換）")
+        else:
+            flags.append(f"⚠️ 排名曾對調（{swap.get('reason') or 'decision_trace'}）")
+    if case.get("nonlinear"):
+        flags.append("⚠️ 含薄證據乘數收窄（非線性）")
+    if not case.get("leaf_level_valid", True):
+        flags.append("舊版快照（僅維度層）")
+    if case.get("unexplained"):
+        flags.append(f"⚠️ 未解釋殘差 {float(case.get('residual', 0.0)):+.2f}")
+    return (" [" + "；".join(flags) + "]") if flags else ""
+
+
+def _fmt_gap(case: dict[str, Any], platform: str) -> str:
+    gap_str = f"{float(case['total_gap']):+.2f}"
+    if platform == "hkjc" and case.get("official_gap") is not None:
+        gap_str += f"（顯示尺 {float(case['official_gap']):+.2f}）"
+    return gap_str
+
+
+def _fmt_counterfactual(cf: dict[str, Any] | None, labels: dict[str, str], *, goal_label: str = "追過") -> str:
+    if not isinstance(cf, dict):
+        return ""
+    if not cf.get("leaf_level_valid", True):
+        return "反事實：舊版快照無法拆至 leaf。"
+    top_f = cf.get("top_feasible") or []
+    approx_txt = "（近似，未計全場置中修正）" if cf.get("approx") else ""
+    if not top_f:
+        return f"反事實{goal_label}{approx_txt}：單改一個 leaf 追唔到（差 {float(cf.get('gap_to_target') or 0.0):+.2f}）。"
+    parts = [
+        f"{labels.get(c['key'], c['key'])} {float(c['current_value']):.1f}→{float(c['needed_value']):.1f}（{float(c['delta']):+.1f}）"
+        for c in top_f
+    ]
+    weak_note = " ⚠️ 最平項現屬預設60／弱證據（數據缺口）" if cf.get("cheapest_is_weak_evidence") else ""
+    return f"反事實{goal_label}{approx_txt}：{'；'.join(parts)}。{weak_note}"
+
+
 def _detect_platform(result: dict[str, Any]) -> str:
     if result.get("platform") in ("au", "hkjc"):
         return result["platform"]
-    for case in result.get("cases") or []:
-        if "top_debut" in case or "nonlinear" in case and case.get("official_gap") != case.get("total_gap"):
+    candidates = list(result.get("cases") or [])
+    candidates.extend((result.get("case_c") or {}).get("cases") or [])
+    for cb in (result.get("case_b") or {}).get("cases") or []:
+        candidates.extend(cb.get("pairs") or [])
+    for case in candidates:
+        if "top_debut" in case or ("nonlinear" in case and case.get("official_gap") != case.get("total_gap")):
+            return "hkjc"
+        if isinstance(case.get("counterfactual"), dict) and case["counterfactual"].get("approx"):
             return "hkjc"
     return "au"
 
@@ -1005,10 +1910,12 @@ def render_md(result: dict[str, Any]) -> str:
         title_tail = result.get("date") or ""
         cases = result.get("cases") or []
         skipped = [m for m in result.get("meetings") or [] if m.get("reason")]
+        default_meeting = ""
     else:
         title_tail = result.get("meeting") or ""
         cases = [dict(c, meeting=result.get("meeting", "")) for c in (result.get("cases") or [])]
         skipped = [result] if result.get("reason") else []
+        default_meeting = result.get("meeting") or ""
 
     c = result.get("counters") or {}
     dh_count = len(c.get("dead_heat") or [])
@@ -1033,47 +1940,147 @@ def render_md(result: dict[str, Any]) -> str:
 
     if not cases:
         lines.append("今期冇符合 Case A（大熱贏但模型排第 2）嘅場次。")
-        return "\n".join(lines) + "\n"
+    else:
+        for case in cases:
+            venue = _venue_label(str(case.get("meeting") or default_meeting))
+            top = case.get("top_pick") or {}
+            win = case.get("winner") or {}
+            win_sp = _fmt_sp(win.get("sp"))
+            top_sp = _fmt_sp(top.get("sp"))
+            top_pos = f"第 {top['pos']}" if top.get("pos") else "無名次"
+            gap_str = _fmt_gap(case, platform)
 
-    for case in cases:
-        venue = _venue_label(str(case.get("meeting") or result.get("meeting") or ""))
-        top = case.get("top_pick") or {}
-        win = case.get("winner") or {}
-        win_sp = _fmt_sp(win.get("sp"))
-        top_sp = _fmt_sp(top.get("sp"))
-        top_pos = f"第 {top['pos']}" if top.get("pos") else "無名次"
-        gap_str = f"{float(case['total_gap']):+.2f}"
-        if platform == "hkjc" and case.get("official_gap") is not None:
-            gap_str += f"（顯示尺 {float(case['official_gap']):+.2f}）"
+            top_r = "、".join(_fmt_part(p, labels) for p in (case.get("top_reasons") or [])) or "無"
+            agn_r = "、".join(_fmt_part(p, labels) for p in (case.get("against") or [])) or "無"
+            weak_r = "、".join(_fmt_weak_part(p, labels) for p in (case.get("weak_evidence_reasons") or [])) or "無"
+            flag_txt = _fmt_flags(case, include_fav_tied=True)
+            block = (
+                f"R{case['race']} {venue}：大熱 {win.get('name', '?')}（SP {win_sp}，模型第 2）贏；"
+                f"我哋首選 {top.get('name', '?')}（SP {top_sp}，{top_pos}）。"
+                f"分差 {gap_str}。拉高首選：{top_r}；幫大熱：{agn_r}；證據薄：{weak_r}。{flag_txt}"
+            )
+            lines.append(f"- {block}")
 
-        top_r = "、".join(_fmt_part(p, labels) for p in (case.get("top_reasons") or [])) or "無"
-        agn_r = "、".join(_fmt_part(p, labels) for p in (case.get("against") or [])) or "無"
-        weak_r = "、".join(_fmt_weak_part(p, labels) for p in (case.get("weak_evidence_reasons") or [])) or "無"
+    if "case_b" in result:
+        cb_wrap = result.get("case_b") or {}
+        cb = cb_wrap.get("counters") or {}
+        b_cases = cb_wrap.get("cases") or []
+        lines.extend([
+            "",
+            "## 個案 b（≥9 匹頭兩揀上名，第三匹上名馬）",
+            "",
+            (
+                f"統計：≥9 匹有賽果 {cb.get('b_races', 0)} 場；"
+                f"頭兩揀都上名 {cb.get('b_top2_placed', 0)} 場"
+                f"（第三匹上名馬排第 3：{cb.get('b_third_rank3', 0)}、"
+                f"第 4：{cb.get('b_third_rank4', 0)}、"
+                f"第 5+：{cb.get('b_third_rank5plus', 0)}；"
+                f"平頭：{len(cb.get('dead_heat') or [])} 場）。"
+            ),
+            "",
+        ])
+        if not b_cases:
+            lines.append("今期冇符合個案 b（≥9 匹頭兩揀上名而第三匹上名馬排第 5 或之後）嘅場次。")
+        else:
+            for case in b_cases:
+                venue = _venue_label(str(case.get("meeting") or default_meeting))
+                rp = case.get("remaining_placer") or {}
+                lines.append(
+                    f"- R{case['race']} {venue}（{case['field_size']} 匹）："
+                    f"#1、#2 已上名，第三匹上名馬 {rp.get('name', '?')}"
+                    f"（第 {rp.get('pos', '?')} 名，SP {_fmt_sp(rp.get('sp'))}，模型第 {rp.get('rank', '?')}）。"
+                )
+                for pair in case.get("pairs") or []:
+                    ab = pair.get("above") or {}
+                    ab_pos = f"第 {ab['pos']} 名" if ab.get("pos") else "無名次"
+                    gap_str = _fmt_gap(pair, platform)
+                    top_r = "、".join(_fmt_part(p, labels) for p in (pair.get("top_reasons") or [])) or "無"
+                    agn_r = "、".join(_fmt_part(p, labels) for p in (pair.get("against") or [])) or "無"
+                    weak_r = "、".join(
+                        _fmt_weak_part(p, labels, top_label=f"#{ab.get('rank', '?')}", win_label="上名馬")
+                        for p in (pair.get("weak_evidence_reasons") or [])
+                    ) or "無"
+                    goal = "（入前四）" if ab.get("rank") == 4 else f"（過 #{ab.get('rank', '?')}）"
+                    cf_txt = _fmt_counterfactual(pair.get("counterfactual"), labels, goal_label=goal)
+                    flag_txt = _fmt_flags(pair)
+                    lines.append(
+                        f"  - 對模型 #{ab.get('rank', '?')} {ab.get('name', '?')}（{ab_pos}，SP {_fmt_sp(ab.get('sp'))}）："
+                        f"分差 {gap_str}。拉高排前：{top_r}；幫上名馬：{agn_r}；證據薄：{weak_r}。{cf_txt}{flag_txt}"
+                    )
 
-        flags: list[str] = []
-        if case.get("fav_tied"):
-            flags.append("並列大熱")
-        swap = case.get("swap")
-        if isinstance(swap, dict) and swap.get("changed"):
-            ts = swap.get("thin_evidence_swap") or {}
-            if ts:
-                flags.append(f"⚠️ 安全欄對調（原首選 #{ts.get('demoted')} 有 {ts.get('default_leaf_count')} 個預設 60，同 #{ts.get('promoted')} 互換）")
-            else:
-                flags.append(f"⚠️ 排名曾對調（{swap.get('reason') or 'decision_trace'}）")
-        if case.get("nonlinear"):
-            flags.append("⚠️ 含薄證據乘數收窄（非線性）")
-        if not case.get("leaf_level_valid", True):
-            flags.append("舊版快照（僅維度層）")
-        if case.get("unexplained"):
-            flags.append(f"⚠️ 未解釋殘差 {float(case.get('residual', 0.0)):+.2f}")
+    if "case_c" in result:
+        cc_wrap = result.get("case_c") or {}
+        cc = cc_wrap.get("counters") or {}
+        c_cases = cc_wrap.get("cases") or []
+        lines.extend([
+            "",
+            "## 個案 c（冷門上名 SP ≥10）",
+            "",
+            (
+                f"統計：冷門上名 {cc.get('c_longshot_placers', 0)} 匹"
+                f"（入模型前四：{cc.get('c_in_top4', 0)}、漏出前四：{cc.get('c_missed', 0)}）。"
+            ),
+            "",
+        ])
+        if not c_cases:
+            lines.append("今期冇符合個案 c（冷門上名漏出模型前四）嘅場次。")
+        else:
+            for case in c_cases:
+                venue = _venue_label(str(case.get("meeting") or default_meeting))
+                ab = case.get("above") or {}
+                bl = case.get("below") or {}
+                ab_pos = f"第 {ab['pos']} 名" if ab.get("pos") else "無名次"
+                gap_str = _fmt_gap(case, platform)
+                top_r = "、".join(_fmt_part(p, labels) for p in (case.get("top_reasons") or [])) or "無"
+                agn_r = "、".join(_fmt_part(p, labels) for p in (case.get("against") or [])) or "無"
+                weak_r = "、".join(
+                    _fmt_weak_part(p, labels, top_label="守門員", win_label="冷門")
+                    for p in (case.get("weak_evidence_reasons") or [])
+                ) or "無"
+                cf_txt = _fmt_counterfactual(case.get("counterfactual"), labels, goal_label="（入前四）")
+                flag_txt = _fmt_flags(case)
+                lines.append(
+                    f"- R{case['race']} {venue}（{case['field_size']} 匹）："
+                    f"冷門 {bl.get('name', '?')}（SP {_fmt_sp(bl.get('sp'))}，第 {bl.get('pos', '?')} 名，模型第 {bl.get('rank', '?')}）漏出前四；"
+                    f"守門員 #{ab.get('rank', '?')} {ab.get('name', '?')}（SP {_fmt_sp(ab.get('sp'))}，{ab_pos}）。"
+                    f"分差 {gap_str}。拉高守門員：{top_r}；幫冷門：{agn_r}；證據薄：{weak_r}。{cf_txt}{flag_txt}"
+                )
 
-        flag_txt = (" [" + "；".join(flags) + "]") if flags else ""
-        block = (
-            f"R{case['race']} {venue}：大熱 {win.get('name', '?')}（SP {win_sp}，模型第 2）贏；"
-            f"我哋首選 {top.get('name', '?')}（SP {top_sp}，{top_pos}）。"
-            f"分差 {gap_str}。拉高首選：{top_r}；幫大熱：{agn_r}；證據薄：{weak_r}。{flag_txt}"
-        )
-        lines.append(f"- {block}")
+    if "component_ledger" in result:
+        lg = result.get("component_ledger") or {}
+        pairs = int(lg.get("pairs") or 0)
+        right = int(lg.get("right") or 0)
+        acc_str = f"{(right / pairs * 100):.1f}%" if pairs else "—"
+        lines.extend([
+            "",
+            "## 部件排啱／排錯（分母）",
+            "",
+            f"整體配對準確率（基準率）：{right}/{pairs}（{acc_str}）。",
+            "⚠️ 注意：以下數字只作診斷參考，嚴禁用作調權重或者揀 leaf（EXP-20261013-01）。",
+            "",
+        ])
+        comps = lg.get("components") or {}
+        active = [
+            (k, v) for k, v in comps.items()
+            if (v.get("helped_right", 0) + v.get("helped_wrong", 0) + v.get("against_right", 0) + v.get("against_wrong", 0)) > 0
+        ]
+        if not active:
+            lines.append("今期未有足夠配對紀錄。")
+        else:
+            kind_cn = {"dimension": "維度", "leaf": "leaf", "overlay": "overlay", "adjustment": "調整"}
+            active.sort(key=lambda kv: (-(kv[1].get("helped_wrong", 0) + kv[1].get("helped_right", 0)), kv[0]))
+            lines.extend([
+                "| 部件 | 類型 | 排錯 (N) | 排啱 (M) | 足以翻位(錯/啱) | 反向(啱/錯) |",
+                "|---|---|---:|---:|---:|---:|",
+            ])
+            for k, v in active:
+                lbl = v.get("label") or labels.get(k, k)
+                knd = kind_cn.get(str(v.get("kind") or ""), str(v.get("kind") or ""))
+                lines.append(
+                    f"| {lbl} | {knd} | {v.get('helped_wrong', 0)} | {v.get('helped_right', 0)} | "
+                    f"{v.get('decisive_wrong', 0)}/{v.get('decisive_right', 0)} | "
+                    f"{v.get('against_right', 0)}/{v.get('against_wrong', 0)} |"
+                )
 
     return "\n".join(lines) + "\n"
 

@@ -1,4 +1,4 @@
-"""逐對深入覆盤（Case A：大熱贏但模型排第 2）單元測試。全部用合成 Logic 字典，唔讀真實資料。"""
+"""逐對深入覆盤（Case A / B / C、反事實、部件分母帳本）單元測試。全部用合成 Logic 字典，唔讀真實資料。"""
 from __future__ import annotations
 
 import json
@@ -431,10 +431,6 @@ class MeetingDayAndRenderTests(unittest.TestCase):
             self.assertEqual(PA.autopsy_meeting("hkjc", hk_nocut)["reason"], "缺開跑時間")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ScratchedTopPickTests(unittest.TestCase):
     def test_scratched_published_top_pick_uses_order_among_starters(self):
         """賽前首選臨場退出：有跑嘅馬入面大熱其實係我哋第 1 —— 唔可以將退出馬同頭馬對比（Hydrogen 2026-11-27）。"""
@@ -451,3 +447,278 @@ class ScratchedTopPickTests(unittest.TestCase):
         results = {1: {"results": [{"horse_no": 9, "placing": 1, "odds": 1.5}, {"horse_no": 3, "placing": 2, "odds": 4.0}]}}
         cases, counters = PA.select_case_a(preds, results)
         self.assertEqual((cases, counters["fav_won"], counters["winner_unranked"]), ([], 0, 1))
+
+
+def _field_9(r_rank: int, *, dead_heat_third: bool = False, n_starters: int = 9) -> tuple[dict, dict]:
+    """建一個 n_starters 匹、有效 #1 同 #2 都上名、第三匹上名馬排 r_rank 嘅測試賽果。"""
+    pred_list = [{"horse_no": i, "rank": i} for i in range(1, n_starters + 1)]
+    res_rows = [
+        {"horse_no": 1, "placing": 1, "odds": 2.2},
+        {"horse_no": 2, "placing": 2, "odds": 3.8},
+    ]
+    next_pos = 4
+    for h in range(3, n_starters + 1):
+        if h == r_rank:
+            res_rows.append({"horse_no": h, "placing": 3, "odds": 7.5})
+        elif dead_heat_third and next_pos == 4:
+            res_rows.append({"horse_no": h, "placing": 3, "odds": 9.0})
+            next_pos += 1
+        else:
+            res_rows.append({"horse_no": h, "placing": next_pos, "odds": 11.0 + h})
+            next_pos += 1
+    return {1: pred_list}, {1: {"results": res_rows}}
+
+
+class SelectCaseBTests(unittest.TestCase):
+    def test_9_starters_r_at_rank_3_4_6(self):
+        preds3, res3 = _field_9(3)
+        cases3, c3 = PA.select_case_b(preds3, res3)
+        self.assertEqual(cases3, [])
+        self.assertEqual((c3["b_races"], c3["b_top2_placed"], c3["b_third_rank3"]), (1, 1, 1))
+
+        preds4, res4 = _field_9(4)
+        cases4, c4 = PA.select_case_b(preds4, res4)
+        self.assertEqual(cases4, [])
+        self.assertEqual((c4["b_races"], c4["b_top2_placed"], c4["b_third_rank4"]), (1, 1, 1))
+
+        preds6, res6 = _field_9(6)
+        cases6, c6 = PA.select_case_b(preds6, res6)
+        self.assertEqual((c6["b_races"], c6["b_top2_placed"], c6["b_third_rank5plus"]), (1, 1, 1))
+        self.assertEqual(len(cases6), 1)
+        case = cases6[0]
+        self.assertEqual(case["race"], 1)
+        self.assertEqual(case["field_size"], 9)
+        self.assertEqual(case["remaining_placer"], {"no": 6, "rank": 6, "sp": 7.5, "pos": 3})
+        self.assertEqual(case["model_3"], {"no": 3, "rank": 3, "sp": 14.0, "pos": 4})
+        self.assertEqual(case["model_4"], {"no": 4, "rank": 4, "sp": 15.0, "pos": 5})
+        self.assertEqual(len(case["pairs"]), 2)
+        self.assertEqual(case["pairs"][0]["above"]["no"], 3)
+        self.assertEqual(case["pairs"][1]["above"]["no"], 4)
+        self.assertEqual(case["pairs"][0]["below"]["no"], 6)
+
+    def test_8_starters_not_counted(self):
+        preds, res = _field_9(6, n_starters=8)
+        cases, c = PA.select_case_b(preds, res)
+        self.assertEqual(cases, [])
+        self.assertEqual(c["b_races"], 0)
+        self.assertEqual(c["b_top2_placed"], 0)
+
+    def test_dead_heat_for_third_skipped_with_note(self):
+        preds, res = _field_9(6, dead_heat_third=True)
+        cases, c = PA.select_case_b(preds, res)
+        self.assertEqual(cases, [])
+        self.assertEqual(c["b_races"], 1)
+        self.assertEqual(c["dead_heat"], [1])
+        self.assertIn({"race": 1, "note": "dead_heat"}, c["notes"])
+
+
+class UnrankedPlacerTests(unittest.TestCase):
+    """冇賽前排名嘅上名馬一樣係「我哋冇揀中」：要入分母（Sol 2026-11-29）。"""
+
+    def test_case_b_unranked_third_placer_counts(self):
+        preds, res = _field_9(6)
+        preds[1] = [p for p in preds[1] if p["horse_no"] != 6]          # 第三匹上名馬冇預測
+        cases, c = PA.select_case_b(preds, res)
+        self.assertEqual(cases, [])
+        self.assertEqual((c["b_top2_placed"], c["b_third_unranked"]), (1, 1))
+
+    def test_case_c_unranked_longshot_counts_as_missed(self):
+        preds = {1: [{"horse_no": i, "rank": i} for i in range(1, 5)]}
+        results = {1: {"results": [{"horse_no": 9, "placing": 1, "odds": 15.0}, {"horse_no": 1, "placing": 2, "odds": 2.0},
+                                   {"horse_no": 2, "placing": 3, "odds": 4.0}, {"horse_no": 3, "placing": 4, "odds": 5.0},
+                                   {"horse_no": 4, "placing": 5, "odds": 6.0}]}}
+        cases, c = PA.select_case_c(preds, results)
+        self.assertEqual(cases, [])
+        self.assertEqual((c["c_longshot_placers"], c["c_missed"], c["c_missed_unranked"]), (1, 1, 1))
+
+
+class SelectCaseCTests(unittest.TestCase):
+    def test_longshot_in_top4_and_missed_with_gatekeeper_and_sp_below_threshold(self):
+        preds = {
+            1: [{"horse_no": i, "rank": i} for i in range(1, 6)],
+            2: [{"horse_no": i, "rank": i} for i in range(1, 9)],
+            3: [{"horse_no": i, "rank": i} for i in range(1, 6)],
+        }
+        results = {
+            # Race 1: SP 12.0 placer at rank 2 -> c_in_top4
+            1: {"results": [
+                {"horse_no": 2, "placing": 1, "odds": 12.0},
+                {"horse_no": 1, "placing": 2, "odds": 2.0},
+                {"horse_no": 3, "placing": 3, "odds": 4.0},
+            ]},
+            # Race 2: SP 12.0 placer at rank 7 -> missed; top 4 finishes: #1->2, #2->8, #3->8, #4->4
+            # Worst finish among top 4 is pos=8 (tie between #2 and #3 -> #2 wins tiebreak)
+            2: {"results": [
+                {"horse_no": 7, "placing": 1, "odds": 12.0},
+                {"horse_no": 1, "placing": 2, "odds": 2.2},
+                {"horse_no": 5, "placing": 3, "odds": 5.0},
+                {"horse_no": 4, "placing": 4, "odds": 6.0},
+                {"horse_no": 2, "placing": 8, "odds": 3.5},
+                {"horse_no": 3, "placing": 8, "odds": 4.5},
+                {"horse_no": 6, "placing": 6, "odds": 9.0},
+                {"horse_no": 8, "placing": 7, "odds": 20.0},
+            ]},
+            # Race 3: SP 9.9 placer at rank 5 -> ignored (< 10.0)
+            3: {"results": [
+                {"horse_no": 5, "placing": 2, "odds": 9.9},
+                {"horse_no": 1, "placing": 1, "odds": 2.0},
+                {"horse_no": 2, "placing": 3, "odds": 4.0},
+            ]},
+        }
+        cases, c = PA.select_case_c(preds, results, longshot_sp=10.0)
+        self.assertEqual(c["c_longshot_placers"], 2)
+        self.assertEqual(c["c_in_top4"], 1)
+        self.assertEqual(c["c_missed"], 1)
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0]["race"], 2)
+        self.assertEqual(cases[0]["above"], {"no": 2, "rank": 2, "sp": 3.5, "pos": 8})
+        self.assertEqual(cases[0]["below"], {"no": 7, "rank": 7, "sp": 12.0, "pos": 1})
+        self.assertEqual(cases[0]["model_4_no"], 4)
+
+
+class CounterfactualTests(unittest.TestCase):
+    def test_linear_delta_and_weak_evidence_flag_on_au_pair(self):
+        pa_above = _make_au_pa({"form_quality_score": 70.0}, rank=4)
+        pa_below = _make_au_pa(
+            {"form_quality_score": 60.0},
+            evidence_state={"form_quality_score": "missing"},
+            provenance={"form_quality_score": "missing_neutral"},
+            rank=6,
+        )
+        decomp = PA.decompose_au(pa_above, pa_below)
+        target = pa_above["final_rank_score"]
+        cf = PA.counterfactual("au", pa_below, target, decomp)
+
+        self.assertTrue(cf["feasible"])
+        self.assertFalse(cf["approx"])
+        self.assertAlmostEqual(cf["gap_to_target"], target - pa_below["final_rank_score"], places=6)
+        self.assertEqual(len(cf["top_feasible"]), 3)
+        cheapest = cf["top_feasible"][0]
+        self.assertEqual(cheapest["key"], "form_quality_score")
+        au_dim, _mm, _ren, _sco = PA._au_engine()
+        expected_k = float(au_dim.MATRIX_WEIGHTS["stability"]) * 1.0
+        expected_delta = (target - pa_below["final_rank_score"] + 1e-6) / expected_k
+        self.assertAlmostEqual(cheapest["delta"], expected_delta, places=5)
+        self.assertAlmostEqual(cheapest["needed_value"], 60.0 + expected_delta, places=5)
+        self.assertTrue(cheapest["feasible"])
+        self.assertTrue(cf["cheapest_is_weak_evidence"])
+
+    def test_infeasible_when_needed_value_exceeds_100(self):
+        pa_below = _make_au_pa({"form_quality_score": 95.0, "track_score": 95.0}, rank=6)
+        # Need +10.0 on form_quality_score -> 105.0 > 100
+        au_dim, _mm, _ren, _sco = PA._au_engine()
+        target = pa_below["final_rank_score"] + float(au_dim.MATRIX_WEIGHTS["stability"]) * 10.0
+        cf = PA.counterfactual("au", pa_below, target, {"leaf_level_valid": True})
+        fq = next(c for c in cf["candidates"] if c["key"] == "form_quality_score")
+        self.assertFalse(fq["feasible"])
+        self.assertGreater(fq["needed_value"], 100.0)
+        self.assertEqual(fq["infeasible_reason"], "leaf_out_of_range")
+
+    def test_hkjc_counterfactual_sets_approx_true(self):
+        pa_above = _make_hkjc_pa({"jockey_score": 76.0}, rank=4)
+        pa_below = _make_hkjc_pa({"jockey_score": 60.0}, rank=6)
+        decomp = PA.decompose_hkjc(pa_above, pa_below, [pa_above, pa_below])
+        cf = PA.counterfactual("hkjc", pa_below, pa_above["ability_score_raw"], decomp)
+        self.assertTrue(cf["approx"])
+        self.assertTrue(cf["feasible"])
+        # 走位分會被全場封頂（中位數 ±10），線性追法唔准當可行（Sol 2026-11-29）
+        self.assertNotIn("race_shape", [c["dimension"] for c in cf["top_feasible"]])
+        shape = [c for c in cf["candidates"] if c["dimension"] == "race_shape"]
+        self.assertTrue(shape and all(c["infeasible_reason"] == "field_capped_race_shape" for c in shape))
+        self.assertIn("jockey_score", [c["key"] for c in cf["top_feasible"]])
+
+
+class ComponentLedgerTests(unittest.TestCase):
+    def test_three_horse_race_hand_checked_tallies_and_decisive_wrong(self):
+        pa1 = _make_au_pa({"form_quality_score": 80.0, "jockey_score": 55.0}, rank=1)
+        pa2 = _make_au_pa({"form_quality_score": 60.0, "jockey_score": 65.0}, rank=2)
+        pa3 = _make_au_pa({"form_quality_score": 55.0, "jockey_score": 60.0}, rank=3)
+        logic = {
+            "horses": {
+                "1": {"horse_number": 1, "horse_name": "H1", "python_auto": pa1},
+                "2": {"horse_number": 2, "horse_name": "H2", "python_auto": pa2},
+                "3": {"horse_number": 3, "horse_name": "H3", "python_auto": pa3},
+            }
+        }
+        race_results = {"results": [
+            {"horse_no": 2, "placing": 1, "odds": 3.0},
+            {"horse_no": 1, "placing": 2, "odds": 2.0},
+            {"horse_no": 3, "placing": 3, "odds": 8.0},
+            {"horse_no": 4, "placing": 99, "odds": 15.0},  # non-finisher, no pred -> ignored
+        ]}
+        ledger = PA.component_ledger("au", logic, race_results)
+        self.assertEqual(ledger["pairs"], 3)
+        self.assertEqual(ledger["right"], 2)
+
+        fq = ledger["components"]["form_quality_score"]
+        self.assertEqual(fq["kind"], "leaf")
+        self.assertEqual(fq["helped_right"], 2)
+        self.assertEqual(fq["helped_wrong"], 1)
+        self.assertEqual(fq["against_right"], 0)
+        self.assertEqual(fq["against_wrong"], 0)
+        self.assertEqual(fq["decisive_right"], 1)
+        self.assertEqual(fq["decisive_wrong"], 1)
+
+        jk = ledger["components"]["jockey_score"]
+        self.assertEqual(jk["helped_right"], 1)
+        self.assertEqual(jk["helped_wrong"], 0)
+        self.assertEqual(jk["against_right"], 1)
+        self.assertEqual(jk["against_wrong"], 1)
+        self.assertEqual(jk["decisive_right"], 0)
+        self.assertEqual(jk["decisive_wrong"], 0)
+
+
+class P2IntegrationAndRenderTests(unittest.TestCase):
+    def test_autopsy_day_ledger_day_and_render_md_sections(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            meeting = root / "2026-11-26 Hawkesbury Race 1-1"
+            snap = meeting / "_prediction_snapshots" / "20261126T100000+1100-abc"
+            snap.mkdir(parents=True)
+            (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-11-26T10:00:00+11:00"}), encoding="utf-8")
+
+            csv_lines = ["race_number,horse_number,horse_name,rank,ability_score"]
+            horses_dict = {}
+            res_lines = ["## Race 1"]
+            # 9 runners; rank 1->pos 1, rank 2->pos 2, rank 6 (SP 14.0)->pos 3 (both Case b & Case c!)
+            # gatekeeper among top 4 is #3 (pos 9)
+            placings = {1: 1, 2: 2, 6: 3, 4: 4, 5: 5, 7: 6, 8: 7, 9: 8, 3: 9}
+            sps = {1: 2.1, 2: 3.5, 3: 4.5, 4: 6.0, 5: 8.0, 6: 14.0, 7: 18.0, 8: 25.0, 9: 30.0}
+            for i in range(1, 10):
+                fq = 72.0 - i * 1.5
+                pa = _make_au_pa({"form_quality_score": fq}, rank=i)
+                csv_lines.append(f"1,{i},Horse{i},{i},{pa['ability_score']}")
+                horses_dict[str(i)] = {"horse_number": i, "horse_name": f"Horse{i}", "python_auto": pa}
+            for hno, pos in sorted(placings.items(), key=lambda kv: kv[1]):
+                suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(pos, f"{pos}th")
+                res_lines.append(f"{suffix}: #{hno} Horse{hno} (1.0L) SP${sps[hno]:.2f}")
+
+            (snap / "Race_1_Auto_Scoring.csv").write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
+            (snap / "Race_1_Logic.json").write_text(
+                json.dumps({"horses": horses_dict}, ensure_ascii=False), encoding="utf-8"
+            )
+            (meeting / "Race_Results_Reflector.md").write_text("\n".join(res_lines) + "\n", encoding="utf-8")
+
+            day_res = PA.autopsy_day("au", "2026-11-26", root=root)
+            self.assertEqual(day_res["case_b"]["counters"]["b_third_rank5plus"], 1)
+            self.assertEqual(len(day_res["case_b"]["cases"]), 1)
+            self.assertEqual(day_res["case_c"]["counters"]["c_missed"], 1)
+            self.assertEqual(len(day_res["case_c"]["cases"]), 1)
+            self.assertEqual(day_res["case_c"]["cases"][0]["above"]["no"], 3)
+            self.assertEqual(day_res["case_c"]["cases"][0]["below"]["no"], 6)
+            self.assertEqual(day_res["component_ledger"]["pairs"], 36)
+
+            ld = PA.ledger_day("au", "2026-11-26", root=root)
+            self.assertEqual(ld["pairs"], 36)
+            self.assertEqual(ld["right"], day_res["component_ledger"]["right"])
+
+            md = PA.render_md(day_res)
+            self.assertIn("## 個案 b（≥9 匹頭兩揀上名，第三匹上名馬）", md)
+            self.assertIn("## 個案 c（冷門上名 SP ≥10）", md)
+            self.assertIn("## 部件排啱／排錯（分母）", md)
+            self.assertIn("嚴禁用作調權重", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

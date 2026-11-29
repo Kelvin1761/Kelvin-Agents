@@ -4488,6 +4488,33 @@ function lbDayHtml(key, d, open) {
         + (c.leaf_level_valid === false ? `<div class="lb-coh__read"><small>舊版引擎快照：只拆到維度層</small></div>` : '')
         + `</li>`).join('')}</ul>` : '<p class="calib-card__meta">今日冇（大熱贏而我哋排第二）</p>')
     : '';
+  // 深入覆盤 L1.5 P2（2026-11-29）：個案 b／c＋部件排啱／排錯分母。只係解釋，唔准用嚟調權重（EXP-20261013-01）。
+  const db = d.deep_bc;
+  const dbH = h => `<b>${esc(h.name || '')}</b>（SP ${lbN(h.sp)}・我哋第 ${lbN(h.rank)}・跑第 ${lbN(h.pos)}）`;
+  // 反事實係線性估算（固定其他輸入、淨改一項）；HKJC 有全場修正，標「約數」（Sol 2026-11-29）
+  const dbCf = x => !x ? '' : x.leaf_level_valid === false ? `<div class="lb-coh__read"><small>舊版引擎快照：計唔到單項追法（差 ${lbN(x.gap)} 分）</small></div>`
+    : (x.fixes || []).length ? `<div class="lb-coh__read">單一項要改幾多先追入頭四${x.approx ? '（約數）' : ''}（差 ${lbN(x.gap)} 分）：${x.fixes.map(f => `<span class="lb-tag lb-tag--wide ${f.weak ? 'lb-tag--warn' : ''}">${esc(f.label)} ${lbN(f.from)}→${lbN(f.to)}${f.weak ? '（而家冇數據／後備值）' : ''}</span>`).join(' ')}</div>`
+    : x.gap > 0 && x.any_candidates ? `<div class="lb-coh__read"><small>單一項（線性估算）改到盡都追唔入頭四（差 ${lbN(x.gap)} 分）</small></div>` : '';
+  const dbRace = c => `${esc((c.meeting || '').replace(/^\d{4}-\d{2}-\d{2}[ _]/, '').replace(/\s+Race\s+\d+(-\d+)?$/i, ''))} R${lbN(c.race)}`;
+  const dbB = db && db.b && db.b.counters ? `<p class="calib-card__meta lb-coh-help">≥9 匹場 ${lbN(db.b.counters.b_races)} 場；頭兩揀都上名 ${lbN(db.b.counters.b_top2_placed)} 場：第三匹上名馬我哋排第 3 ${lbN(db.b.counters.b_third_rank3)}、第 4 ${lbN(db.b.counters.b_third_rank4)}、第 5 或之後 <b>${lbN(db.b.counters.b_third_rank5plus)}</b>${db.b.counters.b_third_unranked ? `、冇排名 ${lbN(db.b.counters.b_third_unranked)}` : ''}</p>`
+      + ((db.b.cases || []).length ? `<ul class="lb-cohs">${db.b.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${dbRace(c)}</b><span class="lb-coh__today">${lbN(c.field_size)} 匹</span></div>`
+        + `<div class="lb-coh__trail">第三匹上名：${dbH(c.placer)}</div><div class="lb-coh__trail">我哋第 ${lbN(c.model_4.rank)}：${dbH(c.model_4)}・分差 ${lbN(c.vs_4 && c.vs_4.gap)}</div>`
+        + `<div class="lb-coh__read">推高我哋第 ${lbN(c.model_4.rank)}：${((c.vs_4 && c.vs_4.top_reasons) || []).map(p => fsPart(p, 'top')).join(' ') || '—'}</div>` + dbCf(c.cf) + `</li>`).join('')}</ul>` : '') : '';
+  const dbC = db && db.c && db.c.counters ? `<p class="calib-card__meta lb-coh-help">冷門（SP ≥10）上名 ${lbN(db.c.counters.c_longshot_placers)} 匹：我哋頭四有 ${lbN(db.c.counters.c_in_top4)}、漏咗 <b>${lbN(db.c.counters.c_missed)}</b>${db.c.counters.c_missed_unranked ? `（其中冇排名 ${lbN(db.c.counters.c_missed_unranked)}）` : ''}；最平嗰項係「冇數據」嘅 ${lbN(db.c.weak_cheapest)} 匹（下面只列最接近追到嗰 10 匹）</p>`
+      + ((db.c.cases || []).length ? `<ul class="lb-cohs">${db.c.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${dbRace(c)}</b><span class="lb-coh__today">分差 ${lbN(c.gap)}</span></div>`
+        + `<div class="lb-coh__trail">冷門上名：${dbH(c.below)}</div><div class="lb-coh__trail">守住頭四嘅：${dbH(c.above)}</div>`
+        + `<div class="lb-coh__read">幫冷門：${(c.against || []).map(p => fsPart(p, 'win')).join(' ') || '—'}</div>` + dbCf(c.cf) + `</li>`).join('')}</ul>` : '') : '';
+  const dbL = db && db.ledger && (db.ledger.rows || []).length ? `<p class="calib-card__meta lb-coh-help">今日 ${lbN(db.ledger.pairs)} 對馬（兩兩比），我哋排啱先後 ${lbN(db.ledger.right)} 對（${db.ledger.pairs ? (100 * db.ledger.right / db.ledger.pairs).toFixed(1) : '—'}% ＝基準）。「單獨決定」＝淨係呢項令我哋排咗呢個次序。<b>只係描述，唔准用嚟調權重。</b></p>`
+      + `<ul class="lb-cohs">${db.ledger.rows.map(r => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${esc(r.label)}</b><span class="lb-coh__today">幫啱 ${(100 * r.share).toFixed(1)}%</span></div>`
+        + `<div class="lb-coh__trail">推高嗰邊：排啱 ${lbN(r.helped_right)}／排錯 ${lbN(r.helped_wrong)}</div>`
+        + `<div class="lb-coh__read">單獨決定：啱 ${lbN(r.decisive_right)}／錯 <b>${lbN(r.decisive_wrong)}</b>${r.decisive_wrong > r.decisive_right ? ' <span class="lb-tag lb-tag--warn">單獨決定時錯多過啱</span>' : ''}</div></li>`).join('')}</ul>` : '';
+  // AI 調查員（2026-11-29）：Hydrogen 讀賽前原文搵線索，Python 核實每條引文；只係線索，唔改模型。
+  const iv = d.investigate;
+  const ivRef = r => r.leg ? `${esc(r.event || '')}：${esc(r.leg)}` : `${esc(String(r.meeting || '').replace(/^\d{4}-\d{2}-\d{2}[ _]/, '').replace(/\s+Race\s+\d+(-\d+)?$/i, ''))} R${lbN(r.race)}${r.kind ? `（個案 ${esc(r.kind)}）` : ''}`;
+  const ivHtml = iv && (iv.cases || []).length ? `<p class="calib-card__meta lb-coh-help">讀咗 ${lbN((iv.summary || {}).cases)} 個個案；每條都有原文出處，對唔上嘅已刪（${lbN((iv.summary || {}).dropped || 0)} 條）。「抽取錯誤」同「數據缺口」會交去修數據，唔係調權重。</p>`
+      + `<ul class="lb-cohs">${iv.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${ivRef(c.ref || {})}</b></div>`
+        + (c.findings || []).map(f => `<div class="lb-coh__read"><span class="lb-tag lb-tag--wide ${f.type === '抽取錯誤' || f.type === '數據缺口' ? 'lb-tag--warn' : ''}">${esc(f.type)}</span> ${esc(f.claim)} <small>${esc((f.evidence || []).join('、'))}</small></div>`).join('') + `</li>`).join('')}</ul>`
+    : iv ? '<p class="calib-card__meta">AI 調查員今日冇搵到有出處嘅線索</p>' : '';
   // NBA SGM 組合覆盤（2026-11-27，Kelvin「same level of details and harshness」）：正式停損中＝紙上。只係描述，唔改模型、唔郁停損。
   const sg = d.sgm;
   const sgPct = v => v == null ? '—' : `${(100 * Number(v)).toFixed(1)}%`;
@@ -4510,6 +4537,10 @@ function lbDayHtml(key, d, open) {
     <div class="lb-kpis">${kpis}</div>${ai}
     ${misses ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">失手場（每場一匹高估／低估）</h4><ul class="lb-list">${misses}</ul>` : ''}
     ${favSecond ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🔬 大熱贏、我哋排第二：點解冇揀佢（逐項拆分差；只係解釋，唔改模型）</h4>${favSecond}` : ''}
+    ${ivHtml ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🔎 AI 調查員（Hydrogen 讀賽前原文、Python 核引文；只係線索）</h4>${ivHtml}` : ''}
+    ${dbB ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🥉 ≥9 匹頭兩揀上名：第三匹上名馬點解唔喺我哋頭四</h4>${dbB}` : ''}
+    ${dbC ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🎯 冷門上名（SP ≥10）：有冇線索</h4>${dbC}` : ''}
+    ${dbL ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">⚖️ 部件排啱／排錯（分母）</h4>${dbL}` : ''}
     ${sgmHtml ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🎰 SGM 組合覆盤（正式停損中＝紙上；只係描述，唔改模型）</h4>${sgmHtml}` : ''}
     ${cohorts ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">今日組別 vs 之前 live 日（描述，唔係判決）</h4><p class="calib-card__meta lb-coh-help">「今日」= 入前三數同模型預期嘅差（+ 即模型低估）；「之前 live 日」= 同一組別跨日偏差同 95% 區間。</p>${cohorts}` : ''}
     ${hyps ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">AI 提出嘅假設（${esc(d.ai.reviewer ? (d.ai.reviewer === 'sol' ? 'Sol 審' : d.ai.reviewer === 'sonnet' ? 'Sonnet 審' : d.ai.reviewer) : '未審')}）</h4>${hyps}` : ''}

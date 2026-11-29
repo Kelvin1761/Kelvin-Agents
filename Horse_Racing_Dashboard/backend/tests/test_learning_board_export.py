@@ -79,3 +79,48 @@ def test_sgm_export():
     assert s["day"]["lost"] == 1 and s["trail_research"]["combos"] == 3 and len(s["combos"]) == 12
     assert "why" not in s["combos"][0]["legs"][0] and s["combos"][0]["legs"][0]["miss"] == "模型判錯"
     assert _sgm({}) is None and _day("nba", rv, None)["sgm"]["day"]["combos"] == 1 and "sgm" not in _day("au", rv, None)
+
+
+def test_deep_bc_export():
+    """L1.5 P2：個案 b／c、反事實、部件分母（唔帶 parts，leaf 唔入分母表，單獨決定錯多過啱排先）。"""
+    from services.learning_board_export import _day, _deep_bc
+    ev = {"weak": True}
+    cand = {"key": "form_quality_score", "label": "近績質素分", "feasible": True, "current_value": 60.0,
+            "needed_value": 73.9, "current_evidence": ev}
+    pair = {"total_gap": 4.68, "top_reasons": [{"label": "騎師分", "contribution": 2.0}], "against": [], "parts": [1] * 50}
+    rv = {"pair_autopsy": {
+        "case_b": {"counters": {"b_races": 30, "b_top2_placed": 8, "b_third_rank5plus": 4},
+                   "cases": [{"meeting": "2026-11-26 Geraldton Race 1-8", "race": 1, "field_size": 11,
+                              "remaining_placer": {"name": "Cavalleria", "rank": 5, "sp": 3.6, "pos": 3},
+                              "model_4": {"name": "N", "rank": 4}, "pairs": [pair, pair],
+                              "counterfactual": {"gap_to_target": 4.68, "top_feasible": [cand], "cheapest_is_weak_evidence": True}}]},
+        "case_c": {"counters": {"c_longshot_placers": 5, "c_in_top4": 1, "c_missed": 4},
+                   "cases": [dict(pair, below={"name": "Far"}, above={"name": "Near"}, counterfactual={"gap_to_target": 30}),
+                             dict(pair, below={"name": "Close"}, above={"name": "X"},
+                                  counterfactual={"gap_to_target": 1.2, "top_feasible": [cand], "cheapest_is_weak_evidence": True})]},
+        "component_ledger": {"pairs": 100, "right": 65, "components": {
+            "stability": {"label": "近績穩定性", "kind": "dimension", "helped_right": 60, "helped_wrong": 20, "decisive_right": 9, "decisive_wrong": 5},
+            "draw_feature": {"label": "大場次檔位", "kind": "overlay", "helped_right": 30, "helped_wrong": 20, "decisive_right": 4, "decisive_wrong": 9},
+            "form_quality_score": {"label": "近績質素分", "kind": "leaf", "helped_right": 60, "helped_wrong": 20}}}}}
+    d = _deep_bc(rv)
+    assert d["b"]["cases"][0]["cf"]["fixes"][0] == {"label": "近績質素分", "from": 60.0, "to": 73.9, "weak": True}
+    assert "parts" not in d["b"]["cases"][0]["vs_4"]
+    assert [x["below"]["name"] for x in d["c"]["cases"]] == ["Close", "Far"] and d["c"]["weak_cheapest"] == 1
+    assert [r["label"] for r in d["ledger"]["rows"]] == ["大場次檔位", "近績穩定性"]
+    assert _deep_bc({}) is None and _day("hkjc", rv, None)["deep_bc"]["ledger"]["pairs"] == 100
+
+
+def test_investigate_export_keeps_only_verified_findings():
+    from services.learning_board_export import _investigate
+    inv = {"status": "ok", "version": "review-investigator-v3", "summary": {"cases": 2, "dropped": 1}, "cases": [
+        {"case_ref": {"kind": "a", "meeting": "2026-11-26 Mornington Race 1-8", "race": 1},
+         "findings_kept": [{"type": "extraction_error", "claim": "強組比例 9/7", "confidence": "high",
+                            "evidence": [{"file": "PRE_horse_7.md", "line": 34, "quote": "x"}]},
+                           {"type": "nothing_found", "claim": "-", "evidence": []}],
+         "findings_dropped": [{"reason": "quote"}]},
+        {"case_ref": {"event": "BKN @ MIL", "leg": "A REB 4+"}, "findings_kept": [{"type": "nothing_found"}]}]}
+    out = _investigate(inv)
+    assert len(out["cases"]) == 1 and out["cases"][0]["findings"][0]["type"] == "抽取錯誤"
+    assert out["cases"][0]["findings"][0]["evidence"] == ["PRE_horse_7.md:34"]
+    assert _investigate(None) is None and _investigate({"cases": "x"}) is None
+    assert _investigate(dict(inv, version="review-investigator-v1")) is None      # 舊版核實較鬆，唔顯示

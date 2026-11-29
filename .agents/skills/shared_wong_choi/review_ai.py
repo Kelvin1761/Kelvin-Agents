@@ -673,6 +673,20 @@ def spawn_daily(domain: str, day: str) -> None:
         pass
 
 
+def _investigate_after(domain: str, day: str, output_dir: str | None) -> None:
+    """AI 調查員（Kelvin 2026-11-29「reflection 要識諗」）：AI 解讀做完，同一個背景程序跟住跑（兩樣都用 Gemini，
+    順序跑唔好並行）。Hydrogen 讀賽前原文搵線索、Python 核引文；只係線索，唔改模型。失敗唔影響覆盤。"""
+    if (domain not in ("au", "hkjc", "nba") or os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("WC_DISABLE_INVESTIGATOR")):
+        return
+    try:
+        import review_investigator as RI
+        res = RI.investigate_day(domain, day, out_dir=Path(output_dir) if output_dir else None)
+        print(json.dumps({"investigator": res.get("status"), "summary": res.get("summary")}, ensure_ascii=False)[:400])
+    except Exception as exc:  # noqa: BLE001 —— 調查員出錯唔可以令覆盤失敗
+        print(f"investigator 失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -693,6 +707,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "daily":
         r = daily(a.domain, a.date, a.telegram, Path(a.output_dir) if a.output_dir else None, a.force)
+        if r.get("status") != "busy":          # 另一個程序做緊同一日：唔好疊住開調查員（Sol 2026-11-29）
+            _investigate_after(a.domain, a.date, a.output_dir)
     elif a.cmd == "weekly":
         r = weekly(a.telegram)
     elif a.cmd == "retry-pending":
