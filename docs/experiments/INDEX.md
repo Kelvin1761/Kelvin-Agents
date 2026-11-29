@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) | 2026-11-29 | NBA | SGM 揀腳改用 C（MS2 聯合機率最高）上線，B2 做 shadow，真報價比 ROI | **協議（上線前 commit）**：C 報價 ≥2.0 先出注、停損由零分開計；60 日＋C 150 注判一次；功效低，主要睇 C 會唔會明顯蝕多過 B2 |
 | [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) | 2026-11-27 | NBA | SGM（B2）揀腳改用 MS2 會唔會好啲（事後回測） | **探索，冇改 code**：只換 edge 冇分別（1 對 2）；揀 MS2 聯合機率最高全中 44.7% 對 32.1%（12 對 2），但組合平啲（2.12 對 2.45），粗略兩個都蝕；冇真 SGM 報價唔判。B2 池單腳 MS2 log-loss −0.0047 [−0.0078,−0.0016] |
 | [EXP-20261127-41](EXP-20261127-41-nba-ms2-golive-profit-forward-protocol.md) | 2026-11-27 | NBA | MS2 上線後盈利有冇改善（live MS2 對 shadow 舊 MS，同一張盤） | **協議（上線前 commit）**：p_final 改 MS2、舊 MS 做 `p_legacy` shadow；現有 forward 改讀 `p_legacy` 樣本唔斷；主指標全部 edge≥5pp 大細盤 ROI 差，28 日＋600 注判一次 |
 | [EXP-20261127-33](EXP-20261127-33-au-weight-walkforward-results.md) | 2026-11-27 | AU | 排名權重 walk-forward refit（預先登記，v3＋市場尺），新工具 `au_weight_walkforward.py` | **REJECT（primary_regression）**：3,581 場樣本外，Gold +0.14、Good 0.00（時間塊 3/6，要 4）、NDCG +0.24 CI 正；同市場差距 SP／BSP 都收窄 −0.0027 [−0.0043,−0.0011]（追近市場），市場尺 B FAIL；冇改權重，工具保留 |
@@ -682,3 +683,4 @@
 - [EXP-20261127-71](EXP-20261127-71-tennis-te-identity-link-results.md) — 網球 TE 縮寫名連結：受影響 2,340 場 log-loss −0.0249 [−0.0302,−0.0199] KEEP 候選；ITF −0.022、UTR −0.079、Challenger 0；剔重播日期洩漏（TE 記早一日）後仍 −0.022；模型仍輸市場；開關 TENNIS_ABBREV_LINK 預設關等 Kelvin
 - [EXP-20261127-80](EXP-20261127-80-hkjc-scenario-magnitude-by-surface.md) — HKJC 情境幅度分草地／全天候量：全天候樣本細（CI ±8pp+），預先登記得守中過（反向）；Kelvin 揀全天候利放頭 ±6pp（量到 +10pp，未過 holdout）。另揭 2024–25 季賽果 `course` 全空（168 場全天候當草地）。
 - [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) — NBA SGM 揀腳用 MS2 回測：換 edge 冇用；揀聯合機率最高中得多但組合平啲，要真報價 shadow 先判。
+- [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) — NBA SGM 改用 C 上線協議＋真報價 forward（C vs B2 shadow，60 日／150 注）。
