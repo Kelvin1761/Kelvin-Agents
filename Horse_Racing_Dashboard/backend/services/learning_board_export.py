@@ -2,6 +2,7 @@
 
 AGENTS.md：Kelvin 睇得到嘅改動一定要有 dashboard 顯示。呢度只係抄 `<WongChoiControl>` 入面已經寫好嘅檔，唔重計：
   * `reviews/<au|hkjc|nba|tennis>/<日>.json`（Python 每日覆盤）＋`<日>.ai.json`（AI 解讀：Gemini 寫、Python 核、Sonnet 審）
+  * `<日>.investigate.json`（AI 調查員：Hydrogen 讀賽前原文、Python 核引文，2026-11-29）
   * `learning/hypotheses.jsonl`（假設帳）
   * `health_sweep/<日>.json`（每週健康巡查）
   * `reviews/weekly/<日>.json`（每週 Opus 總結）
@@ -113,6 +114,87 @@ def _sgm(rv: dict) -> dict | None:
             "trail_research": pick(trail.get("research")), "trail_days": s.get("trail_days"), "combos": combos}
 
 
+def _deep_bc(rv: dict) -> dict | None:
+    """深入覆盤 L1.5 P2（Kelvin 2026-11-29）：個案 b（≥9 匹頭兩揀上名，第三匹上名馬）、個案 c（冷門 SP ≥10 上名）、
+    部件排啱／排錯分母。只抄 post_review 寫好嘅 pair_autopsy；只係解釋，唔准用嚟調權重。"""
+    pa = rv.get("pair_autopsy")
+    if not isinstance(pa, dict) or pa.get("error") or not (pa.get("case_b") or pa.get("case_c") or pa.get("component_ledger")):
+        return None
+
+    def horse(h: dict | None) -> dict:
+        return {k: (h or {}).get(k) for k in ("name", "rank", "sp", "pos")}
+
+    def part(p: dict) -> dict:
+        ev_t, ev_w = p.get("top_evidence"), p.get("win_evidence")
+        return {"label": p.get("label") or p.get("key"), "contribution": round(float(p.get("contribution") or 0), 2),
+                "top_weak": bool(isinstance(ev_t, dict) and ev_t.get("weak")),
+                "win_weak": bool(isinstance(ev_w, dict) and ev_w.get("weak"))}
+
+    def cf(x: dict | None) -> dict | None:
+        if not isinstance(x, dict):
+            return None
+        top = [c for c in (x.get("top_feasible") or x.get("candidates") or []) if c.get("feasible")][:2]
+        return {"gap": round(float(x.get("gap_to_target") or 0), 2), "cheapest_is_weak": bool(x.get("cheapest_is_weak_evidence")),
+                "leaf_level_valid": x.get("leaf_level_valid", True) is not False, "approx": bool(x.get("approx")),
+                "any_candidates": bool(x.get("candidates")),
+                "fixes": [{"label": c.get("label") or c.get("key"), "from": round(float(c.get("current_value") or 0), 1),
+                           "to": round(float(c.get("needed_value") or 0), 1),
+                           "weak": bool((c.get("current_evidence") or {}).get("weak"))} for c in top]}
+
+    def pair(c: dict) -> dict:
+        return {"gap": round(float(c.get("total_gap") or 0), 2), "top_reasons": [part(p) for p in c.get("top_reasons") or []],
+                "against": [part(p) for p in c.get("against") or []]}
+
+    b = pa.get("case_b") or {}
+    c = pa.get("case_c") or {}
+    # 對手＝最後一對嘅 above（通常係我哋第 4；第 4 冇快照就係第 3），唔好一律叫「第 4」（Sol 2026-11-29）
+    b_cases = [{"meeting": x.get("meeting"), "race": x.get("race"), "field_size": x.get("field_size"),
+                "placer": horse(x.get("remaining_placer")),
+                "model_4": horse(((x.get("pairs") or [{}])[-1].get("above")) or x.get("model_4")),
+                "vs_4": pair((x.get("pairs") or [{}])[-1]), "cf": cf(x.get("counterfactual"))}
+               for x in (b.get("cases") or [])[:10]]
+    c_all = sorted(c.get("cases") or [], key=lambda x: float((x.get("counterfactual") or {}).get("gap_to_target") or 1e9))
+    c_cases = [{"meeting": x.get("meeting"), "race": x.get("race"), "below": horse(x.get("below")),
+                "above": horse(x.get("above")), **pair(x), "cf": cf(x.get("counterfactual"))} for x in c_all[:10]]
+    led = pa.get("component_ledger") or {}
+    rows = []
+    for key, v in (led.get("components") or {}).items():
+        hr, hw = int(v.get("helped_right") or 0), int(v.get("helped_wrong") or 0)
+        if v.get("kind") == "leaf" or hr + hw == 0:
+            continue
+        rows.append({"label": v.get("label") or key, "helped_right": hr, "helped_wrong": hw,
+                     "share": round(hr / (hr + hw), 3), "decisive_right": int(v.get("decisive_right") or 0),
+                     "decisive_wrong": int(v.get("decisive_wrong") or 0)})
+    rows.sort(key=lambda r: (r["decisive_wrong"] - r["decisive_right"]), reverse=True)
+    keys_b = ("b_races", "b_top2_placed", "b_third_rank3", "b_third_rank4", "b_third_rank5plus", "b_third_unranked")
+    keys_c = ("c_longshot_placers", "c_in_top4", "c_missed", "c_missed_unranked")
+    return {"b": {"counters": {k: (b.get("counters") or {}).get(k) for k in keys_b}, "cases": b_cases},
+            "c": {"counters": {k: (c.get("counters") or {}).get(k) for k in keys_c}, "cases": c_cases,
+                  "weak_cheapest": sum(1 for x in c.get("cases") or [] if (x.get("counterfactual") or {}).get("cheapest_is_weak_evidence"))},
+            "ledger": {"pairs": led.get("pairs"), "right": led.get("right"), "rows": rows[:8]}}
+
+
+def _investigate(inv: dict | None) -> dict | None:
+    """AI 調查員（2026-11-29）：Hydrogen 讀賽前原文、Python 核引文。只抄保留咗嘅發現（每條帶引文），唔帶被刪嘅。"""
+    if not isinstance(inv, dict) or not isinstance(inv.get("cases"), list):
+        return None
+    if inv.get("version") in (None, "review-investigator-v1", "review-investigator-v2"):   # 舊版核實較鬆，唔顯示（Sol）
+        return None
+    zh = {"pre_race_hint": "賽前線索", "data_gap": "數據缺口", "extraction_error": "抽取錯誤",
+          "model_misuse": "模型用錯", "post_race_explanation": "賽後解釋"}
+    cases = []
+    for c in inv["cases"]:
+        kept = [f for f in c.get("findings_kept") or [] if f.get("type") in zh]
+        if not kept:
+            continue
+        ref = c.get("case_ref") or {}
+        cases.append({"ref": ref, "findings": [{"type": zh[f["type"]], "claim": str(f.get("claim") or "")[:200],
+                                                 "confidence": f.get("confidence"),
+                                                 "evidence": [f"{e.get('file')}:{e.get('line')}" for e in (f.get("evidence") or [])[:4]]}
+                                                for f in kept[:4]]})
+    return {"summary": inv.get("summary"), "status": inv.get("status"), "version": inv.get("version"), "cases": cases[:15]}
+
+
 def _day(domain: str, rv: dict, ai: dict | None) -> dict:
     out = {"date": rv.get("date"), "summary": rv.get("summary") or {}, "cohorts": _cohorts(rv),
            "reconciliation_ok": (rv.get("reconciliation") or {}).get("ok")}
@@ -124,6 +206,7 @@ def _day(domain: str, rv: dict, ai: dict | None) -> dict:
                 labels[k] = labels.get(k, 0) + v
         out["labels"] = labels
         out["fav_second"] = _fav_second(rv)
+        out["deep_bc"] = _deep_bc(rv)
     else:
         out["featured_summary"] = rv.get("featured_summary")
         out["confident_miss_classes"] = rv.get("confident_miss_classes")
@@ -159,7 +242,9 @@ def export_learning_board(root: Path | None = None) -> dict:
             rv = _read(p)
             if isinstance(rv, dict):
                 try:      # 壞檔唔好拖死成個匯出（Sol）
-                    days.append(_day(key, rv, _read(p.with_suffix(".ai.json"))))
+                    day = _day(key, rv, _read(p.with_suffix(".ai.json")))
+                    day["investigate"] = _investigate(_read(p.with_suffix(".investigate.json")))
+                    days.append(day)
                 except Exception:  # noqa: BLE001
                     days.append({"date": rv.get("date"), "summary": {}, "error": "覆盤檔格式唔啱"})
         domains[key] = {"label": label, "days": days}

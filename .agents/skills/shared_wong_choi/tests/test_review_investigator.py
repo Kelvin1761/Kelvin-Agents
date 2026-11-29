@@ -1,0 +1,374 @@
+"""覆盤 AI 調查員單元測試（全部用合成暫存目錄＋注入 runner，唔會呼叫真實 Gemini 或讀真實資料）。"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[1]))
+
+import review_investigator as RI  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolate_control_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+
+
+def _make_au_meeting(root: Path, name: str = "2026-11-26 Hawkesbury Race 1-1", *, extra_text: str = "") -> Path:
+    meeting = root / name
+    snap = meeting / "_prediction_snapshots" / "20261126T100000+1100-abc"
+    snap.mkdir(parents=True)
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-11-26T10:00:00+11:00"}), encoding="utf-8")
+    (snap / "Race_1_Auto_Scoring.csv").write_text(
+        "race_number,horse_number,horse_name,rank,ability_score\n"
+        "1,3,TopHorse,1,70.0\n"
+        "1,5,Ruptured,2,67.0\n",
+        encoding="utf-8",
+    )
+    logic = {
+        "horses": {
+            "3": {
+                "horse_number": 3,
+                "horse_name": "TopHorse",
+                "python_auto": {
+                    "rank": 1,
+                    "final_rank_score": 70.0,
+                    "ability_score": 70.0,
+                    "matrix_scores": {"form": 74.0, "track": 60.0},
+                    "feature_scores": {"form_quality_score": 76.0, "track_score": 60.0},
+                    "score_provenance": {"form_quality_score": "observed", "track_score": "missing_neutral"},
+                    "feature_evidence_state": {"form_quality_score": "observed", "track_score": "missing"},
+                    "reason_codes": ["strong_form"],
+                    "risk_flags": [],
+                },
+            },
+            "5": {
+                "horse_number": 5,
+                "horse_name": "Ruptured",
+                "python_auto": {
+                    "rank": 2,
+                    "final_rank_score": 67.0,
+                    "ability_score": 67.0,
+                    "matrix_scores": {"form": 60.0, "jockey": 72.0},
+                    "feature_scores": {"form_quality_score": 60.0, "jockey_score": 72.0},
+                    "score_provenance": {"form_quality_score": "missing_neutral", "jockey_score": "observed"},
+                    "feature_evidence_state": {"form_quality_score": "missing", "jockey_score": "observed"},
+                    "reason_codes": [],
+                    "risk_flags": ["form_missing"],
+                },
+            },
+        }
+    }
+    (snap / "Race_1_Logic.json").write_text(json.dumps(logic, ensure_ascii=False), encoding="utf-8")
+    (snap / "11-26 Race 1 Facts.md").write_text(
+        "# RACE 1 — 1200m | BM64\n"
+        "步速預判：前速偏快，檔位內欄有利。\n\n"
+        "### 馬匹 #3 TopHorse (檔位 1) | 騎師: A Rider | 練馬師: A Trainer | 負重: 58kg\n"
+        "- 近績穩定，上仗 1200m 勝出。\n"
+        f"{extra_text}\n"
+        "### 馬匹 #5 Ruptured (檔位 2) | 騎師: B Rider | 練馬師: B Trainer | 負重: 59kg\n"
+        "- 上仗喺同程軟地造出快末段，只輸 0.4L。\n"
+        "- 試閘輕鬆追上跑第二。\n",
+        encoding="utf-8",
+    )
+    (snap / "11-26 Race 1 Formguide.md").write_text(
+        "RACE 1 — 1200m | BM64\n"
+        "Track: Good | Weather: Fine\n"
+        "============================================================\n"
+        "[3] TopHorse (1)\n"
+        "4yo | Sire: Fastnet | Dam: Demo\n"
+        "1st Up: 2:1-0-0 | Distance: 4:1-1-0\n\n"
+        "[5] Ruptured (2)\n"
+        "5yo | Sire: Zoustar | Dam: Demo2\n"
+        "1st Up: 3:2-1-0 | Distance: 5:2-1-1\n",
+        encoding="utf-8",
+    )
+    (meeting / "Race_Results_Reflector.md").write_text(
+        "## Race 1\n"
+        "1st: #5 Ruptured (1.2L) SP$2.10\n"
+        "2nd: #3 TopHorse (1.2L) SP$4.20\n",
+        encoding="utf-8",
+    )
+    return meeting
+
+
+def _make_hkjc_meeting(root: Path, name: str = "2026-11-26_HappyValley") -> Path:
+    meeting = root / name
+    snap = meeting / "Prediction_Snapshots" / "20261126T170000+0800-xyz"
+    snap.mkdir(parents=True)
+    (meeting / "2026-11-26 Race 1 排位表.md").write_text(
+        "# Race 1\n開跑時間: 19:15\n",
+        encoding="utf-8",
+    )
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-11-26T17:00:00+08:00"}), encoding="utf-8")
+    (snap / "Race_1_Auto_Scoring.csv").write_text(
+        "race_number,horse_number,horse_name,rank,ability_score\n"
+        "1,2,高瞻遠矚,1,68.5\n"
+        "1,4,豪邁先登,2,66.2\n",
+        encoding="utf-8",
+    )
+    logic = {
+        "horses": {
+            "2": {
+                "horse_number": 2,
+                "horse_name": "高瞻遠矚",
+                "python_auto": {
+                    "rank": 1,
+                    "ability_score_raw": 68.5,
+                    "ability_score": 68.5,
+                    "official_ranking_score": 68.5,
+                    "matrix_scores": {"recent_form": 70.0},
+                    "feature_scores": {"recent_form_score": 70.0},
+                    "derived_feature_scores": {"trackwork_trend_score": 62.0},
+                    "score_provenance": {"recent_form_score": "observed"},
+                    "reason_codes": [],
+                    "risk_flags": [],
+                },
+            },
+            "4": {
+                "horse_number": 4,
+                "horse_name": "豪邁先登",
+                "python_auto": {
+                    "rank": 2,
+                    "ability_score_raw": 66.2,
+                    "ability_score": 66.2,
+                    "official_ranking_score": 66.2,
+                    "matrix_scores": {"recent_form": 60.0},
+                    "feature_scores": {"recent_form_score": 60.0},
+                    "derived_feature_scores": {"trackwork_trend_score": 64.0},
+                    "score_provenance": {"recent_form_score": "missing_neutral"},
+                    "reason_codes": ["debut_or_thin"],
+                    "risk_flags": [],
+                },
+            },
+        }
+    }
+    (snap / "Race_1_Logic.json").write_text(json.dumps(logic, ensure_ascii=False), encoding="utf-8")
+    (snap / "11-26 Race 1 Facts.md").write_text(
+        "# Race 1 沙田/跑馬地 1200m\n"
+        "形勢分析：預計步速正常。\n\n"
+        "### 馬號 2 — 高瞻遠矚 | 騎師: 潘頓 | 練馬師: 蔡約翰 | 負磅: 126 | 檔位: 4\n"
+        "- 近三仗兩次入位。\n\n"
+        "### 馬號 4 — 豪邁先登 | 騎師: 布文 | 練馬師: 呂健威 | 負磅: 124 | 檔位: 1\n"
+        "- 上仗直路受阻仍追近第四。\n",
+        encoding="utf-8",
+    )
+    (meeting / "2026-11-26 Race 1 晨操.md").write_text(
+        "# 晨操資料 — Race 1\n"
+        "數據範圍: 近 21 日\n\n"
+        "### 馬號 2 — 高瞻遠矚 | 騎師: 潘頓 | 練馬師: 蔡約翰\n"
+        "- 近21日: 快操 3、試閘 0\n\n"
+        "### 馬號 4 — 豪邁先登 | 騎師: 布文 | 練馬師: 呂健威\n"
+        "- 近21日: 快操 5、試閘 1、操練加強\n",
+        encoding="utf-8",
+    )
+    (meeting / "2026-11-26_HappyValley_全日賽果.json").write_text(
+        json.dumps(
+            {
+                "1": {
+                    "race_no": 1,
+                    "venue": "跑馬地",
+                    "incident_report": "1 4 豪邁先登 (J104) 勝出。 4 2 高瞻遠矚 (H202) 末段受擠迫勒避。",
+                    "results": [
+                        {"pos": "1", "horse_no": "4", "horse_name": "豪邁先登 (J104)", "lbw": "-", "win_odds": "2.3", "finish_time": "1.09.50"},
+                        {"pos": "4", "horse_no": "2", "horse_name": "高瞻遠矚 (H202)", "lbw": "2-1/4", "win_odds": "5.6", "finish_time": "1.09.88"},
+                    ],
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return meeting
+
+
+AU_CASE = {"meeting": "2026-11-26 Hawkesbury Race 1-1", "race": 1,
+           "top_pick": {"no": 3, "name": "TopHorse", "rank": 1, "sp": 4.2, "pos": 2, "score": 70.0},
+           "winner": {"no": 5, "name": "Ruptured", "rank": 2, "sp": 2.1, "pos": 1, "score": 67.0},
+           "total_gap": 3.0, "top_reasons": [{"label": "近績質素分", "contribution": 4.8, "top_value": 76, "win_value": 60}],
+           "against": [{"label": "騎師分", "contribution": -1.8}]}
+HK_CASE = {"meeting": "2026-11-26_HappyValley", "race": 1,
+           "top_pick": {"no": 2, "name": "高瞻遠矚", "rank": 1, "sp": 5.6, "pos": 4},
+           "winner": {"no": 4, "name": "豪邁先登", "rank": 2, "sp": 2.3, "pos": 1}, "total_gap": 2.3}
+
+
+def test_pre_packet_has_no_result_details_and_has_manifest(tmp_path):
+    """賽前封包：只有快照入面嘅賽前資料；CASE 冇 SP／名次（防後見之明）；有檔案白名單；AU 冇賽後階段。"""
+    m = _make_au_meeting(tmp_path / "au")
+    pkt = RI.build_packet(AU_CASE, "au", m, tmp_path / "pkt", kind="a")
+    pre = pkt / "pre"
+    case = json.loads((pre / "CASE.json").read_text(encoding="utf-8"))
+    text = json.dumps(case, ensure_ascii=False)
+    assert "4.2" not in text and "2.1" not in text and '"pos"' not in text and '"sp"' not in text
+    assert case["ranked_higher"]["no"] == 3 and case["ranked_lower"]["no"] == 5 and "大熱" in case["framing"]
+    assert "步速預判" in (pre / "PRE_race.md").read_text(encoding="utf-8")
+    h5 = (pre / "PRE_horse_5.md").read_text(encoding="utf-8")
+    assert "### 馬匹 #5 Ruptured" in h5 and "1st Up: 3:2-1-0" in h5 and "TopHorse" not in h5
+    manifest = set((pre / RI.MANIFEST).read_text(encoding="utf-8").split())
+    assert {"CASE.json", "PRE_horse_5.md", "PRE_model_5.json"} <= manifest
+    assert not (pkt / "post").exists()                      # AU 冇競賽報告 → 冇賽後階段
+
+
+def test_hkjc_trackwork_only_from_snapshot_and_post_phase_with_incidents(tmp_path):
+    m = _make_hkjc_meeting(tmp_path / "hk")
+    pkt = RI.build_packet(HK_CASE, "hkjc", m, tmp_path / "pkt", kind="a")
+    assert not (pkt / "pre" / "PRE_trackwork_4.md").exists()     # 晨操只喺場次目錄（可以賽後重寫）→ 唔讀
+    snap = next((m / "Prediction_Snapshots").iterdir())
+    (snap / "2026-11-26 Race 1 晨操.md").write_text((m / "2026-11-26 Race 1 晨操.md").read_text(encoding="utf-8"),
+                                                    encoding="utf-8")
+    pkt2 = RI.build_packet(HK_CASE, "hkjc", m, tmp_path / "pkt2", kind="a")
+    assert "快操 5、試閘 1" in (pkt2 / "pre" / "PRE_trackwork_4.md").read_text(encoding="utf-8")
+    post = (pkt2 / "post" / "POST_result.md").read_text(encoding="utf-8")
+    assert "末段受擠迫勒避" in post
+    assert not any(n.startswith("POST_") for n in (pkt2 / "pre" / RI.MANIFEST).read_text(encoding="utf-8").split())
+
+
+def test_case_b_uses_model4_and_remaining_placer(tmp_path):
+    m = _make_au_meeting(tmp_path / "au")
+    case_b = {"meeting": m.name, "race": 1, "field_size": 11,
+              "remaining_placer": {"no": 5, "rank": 6}, "model_3": {"no": 9, "rank": 3}, "model_4": {"no": 3, "rank": 4},
+              "pairs": [{"above": {"no": 9, "rank": 3}, "below": {"no": 5, "rank": 6}, "total_gap": 4.0},
+                        {"above": {"no": 3, "rank": 4}, "below": {"no": 5, "rank": 6}, "total_gap": 3.0,
+                         "top_reasons": [{"label": "近績質素分", "contribution": 3.1}]}]}
+    assert RI._case_horse_numbers(case_b) == [3, 5]
+    pkt = RI.build_packet(case_b, "au", m, tmp_path / "pkt", kind="b")
+    case = json.loads((pkt / "pre" / "CASE.json").read_text(encoding="utf-8"))
+    assert case["score_gap"] == 3.0 and case["what_pushed_ranked_higher"][0]["label"] == "近績質素分"
+    assert (pkt / "pre" / "PRE_horse_5.md").is_file() and (pkt / "pre" / "PRE_horse_3.md").is_file()
+
+
+def test_truncation_keeps_packet_under_budget(tmp_path):
+    huge = "\n".join(f"- 測試超長往績紀錄第 {i} 行：場地 Good 1200m 時間 1:10.{i:03d}" for i in range(1200))
+    m = _make_au_meeting(tmp_path / "big", extra_text=huge)
+    pre = RI.build_packet(AU_CASE, "au", m, tmp_path / "pkt").joinpath("pre")
+    assert sum(p.stat().st_size for p in pre.iterdir() if p.is_file() and p.name != RI.MANIFEST) <= RI.MAX_PACKET_BYTES
+    assert "TRUNCATED" in (pre / "PRE_horse_3.md").read_text(encoding="utf-8")
+
+
+def _verify_pkt(tmp_path):
+    pkt = tmp_path / "v"
+    pkt.mkdir()
+    (pkt / "PRE_horse_5.md").write_text("### 馬匹 #5 Ruptured\n- 上仗喺同程軟地造出快末段，只輸 0.4L。\n- 試閘輕鬆追上跑第二。\n",
+                                        encoding="utf-8")
+    (pkt / "CASE.json").write_text('{"framing": "我哋將 #3 排喺 #5 前面"}\n', encoding="utf-8")
+    (pkt / "POST_result.md").write_text("POST-RACE\n- #2 末段受擠迫勒避，損失位置\n", encoding="utf-8")
+    (pkt / RI.MANIFEST).write_text("PRE_horse_5.md\nCASE.json\nPOST_result.md\n", encoding="utf-8")
+    (pkt / "PRE_fake.md").write_text("上仗喺同程軟地造出快末段，只輸 0.4L。\n", encoding="utf-8")   # 唔喺白名單
+    return pkt
+
+
+def _f(t, file, line, quote, **kw):
+    return dict({"type": t, "claim": "c", "evidence": [{"file": file, "line": line, "quote": quote}], "confidence": "high"}, **kw)
+
+
+def test_verify_whitelist_quote_length_line_fix_and_phase(tmp_path):
+    pkt = _verify_pkt(tmp_path)
+    good = _f("pre_race_hint", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段")
+    near = _f("data_gap", "PRE_horse_5.md", 3, "上仗喺同程軟地造出快末段")          # 實際喺第 2 行 → 改正
+    short = _f("pre_race_hint", "PRE_horse_5.md", 2, "軟地快末段")                  # 少過 10 字
+    squash = _f("pre_race_hint", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段只輸0.4L")  # 空白唔可以全刪去夾
+    case_cite = _f("pre_race_hint", "CASE.json", 1, "我哋將 #3 排喺 #5 前面")
+    not_listed = _f("pre_race_hint", "PRE_fake.md", 1, "上仗喺同程軟地造出快末段")
+    post_in_pre = _f("post_race_explanation", "POST_result.md", 2, "末段受擠迫勒避，損失位置")
+    weird = {"type": ["pre_race_hint"], "evidence": []}
+    bad_conf = _f("pre_race_hint", "PRE_horse_5.md", 3, "- 試閘輕鬆追上跑第二。", confidence=["high"])
+    kept, dropped = RI.verify([good, near, short, squash, case_cite, not_listed, post_in_pre, weird, bad_conf], pkt, "pre")
+    assert [(k["type"], k["evidence"][0]["line"]) for k in kept] == [("pre_race_hint", 2), ("data_gap", 2), ("pre_race_hint", 3)]
+    assert kept[2]["confidence"] == "low" and len(dropped) == 6
+    hashy = _f("pre_race_hint", "PRE_horse_5.md", 1, "馬匹 5 Ruptured")         # 原文係「馬匹 #5」，唔准刪 # 去夾
+    nothing = {"type": "nothing_found", "claim": "冇線索"}
+    k2, d2 = RI.verify([hashy, nothing], pkt, "pre")
+    assert [k["type"] for k in k2] == ["nothing_found"] and len(d2) == 1
+    kept_post, _ = RI.verify([post_in_pre, good], pkt, "post")
+    assert [k["type"] for k in kept_post] == ["post_race_explanation"]
+    (pkt / RI.MANIFEST).unlink()
+    assert RI.verify([good], pkt, "pre")[0] == []                        # 冇白名單一條都唔信
+
+
+def _write_review(out: Path, day: str, cases: list, extra: dict | None = None):
+    out.mkdir(parents=True, exist_ok=True)
+    rv = {"date": day, "pair_autopsy": dict({"cases": cases}, **(extra or {}))}
+    (out / f"{day}.json").write_text(json.dumps(rv, ensure_ascii=False), encoding="utf-8")
+
+
+def test_investigate_day_racing_phases_checkpoint_idempotent_and_stops(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    _make_au_meeting(root)
+    out = tmp_path / "out"
+    swapped = dict(AU_CASE, top_pick=AU_CASE["winner"], winner=AU_CASE["top_pick"])
+    _write_review(out, "2026-11-26", [AU_CASE, AU_CASE, swapped])        # 頭兩個重複 → 去重得 2 個
+    seen = []
+
+    def ok_runner(pkt_dir, timeout, task):
+        seen.append((pkt_dir.name, "PRE" if "賽前" in task else "POST"))
+        return {"findings": [_f("pre_race_hint", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段")]}, ""
+
+    r = RI.investigate_day("au", "2026-11-26", max_cases=2, out_dir=out, runner=ok_runner, data_root=root)
+    assert r["status"] == "ok" and r["summary"]["cases"] == 2 and r["summary"]["with_findings"] == 2
+    assert seen == [("pre", "PRE"), ("pre", "PRE")]                 # AU 冇賽後階段
+    assert json.loads((out / "2026-11-26.investigate.json").read_text(encoding="utf-8"))["status"] == "ok"
+
+    def boom(*_a, **_k):
+        raise AssertionError("冪等跳過唔應該再叫 runner")
+    assert RI.investigate_day("au", "2026-11-26", out_dir=out, runner=boom, data_root=root)["skipped"]
+
+    calls = {"n": 0}
+
+    def stop_second(pkt_dir, timeout, task):
+        calls["n"] += 1
+        return (None, "Gemini 429 quota") if calls["n"] == 2 else ({"findings": []}, "")
+    r2 = RI.investigate_day("au", "2026-11-26", out_dir=out, runner=stop_second, data_root=root, force=True)
+    assert r2["status"] == "stopped" and r2["summary"]["cases"] == 2
+
+    monkeypatch.setattr(RI, "TIME_BUDGET_SECONDS", -1)
+    r3 = RI.investigate_day("au", "2026-11-26", out_dir=out, runner=ok_runner, data_root=root, force=True)
+    assert r3["stopped_reason"] == "time_budget" and r3["summary"]["cases"] == 0
+
+
+def test_lock_is_token_guarded(tmp_path):
+    out = tmp_path / "out"
+    _write_review(out, "2026-11-26", [])
+    lock = out / ".2026-11-26.investigate.lock"
+    lock.write_text("someone-else", encoding="utf-8")
+    assert RI.investigate_day("au", "2026-11-26", out_dir=out, runner=lambda *a: ({}, ""))["status"] == "busy"
+    assert lock.read_text(encoding="utf-8") == "someone-else"       # 唔會刪人哋嘅鎖
+
+
+def test_nba_pre_has_no_post_game_fields(tmp_path):
+    combo = {"id": "c1", "event": "BKN @ MIL", "state": "lost", "diagnosis": {"busted_legs": 1, "one_leg_away": True},
+             "legs": [{"selection": "A REB 4+", "player": "A", "line": 4, "side": "over", "state": "lost", "actual": 3,
+                       "act_minutes": 12, "joined": True, "model_p": 0.7, "price": 1.3, "exp_minutes": 29,
+                       "why": {"p_market": 0.77, "actual": 3, "expect": {"minutes": 29}}}]}
+    pkt = RI.build_nba_packet(combo, combo["legs"][0], tmp_path / "n")
+    pre_leg = json.loads((pkt / "pre" / "PRE_leg.json").read_text(encoding="utf-8"))
+    assert "joined" not in pre_leg and "actual" not in pre_leg and "actual" not in pre_leg["why"]
+    assert "act_minutes" not in json.dumps(pre_leg) and pre_leg["exp_minutes"] == 29
+    assert "實際分鐘：12" in (pkt / "post" / "POST_box.md").read_text(encoding="utf-8")
+
+
+def test_pytest_guard_and_run_hydrogen_subprocess(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _write_review(out, "2026-11-26", [AU_CASE])
+    with pytest.raises(RuntimeError):
+        RI.investigate_day("au", "2026-11-26", out_dir=out)
+    captured = {}
+
+    class P:
+        returncode = 0
+        stdout = stderr = ""
+
+    def fake_run(cmd, **_kwargs):
+        captured["cmd"] = cmd
+        Path(cmd[cmd.index("--out") + 1]).write_text('{"findings": []}', encoding="utf-8")
+        return P()
+
+    monkeypatch.setattr(RI.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError):                                    # 直接叫都有 pytest guard
+        RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    data, err = RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
+    assert data == {"findings": []} and err == "" and captured["cmd"][3] == "third"
