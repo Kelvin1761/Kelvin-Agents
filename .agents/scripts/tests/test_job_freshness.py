@@ -125,6 +125,26 @@ class JobFreshnessTests(unittest.TestCase):
         self._manifest("blocked", "blocked", "skipped_locked")
         self.assertEqual(jf.classify("x.manifest", 0)[0], "warn")
 
+    def _hkjc_locked(self, skips):
+        d = self.t / "runs" / "2026-11-29"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "attempt-1.json").write_text(json.dumps({"state": "blocked", "operations": [
+            {"operation": "discover", "status": "blocked", "detail": {"exit_code": 0, "source_payload": {
+                "status": "blocked", "reason": "scheduler_locked", "consecutive_skips": skips,
+                "holder": "prerace（pid 1）霸住"}}}]}))
+
+    def test_hkjc_scheduler_locked_is_warn_until_starved(self):
+        """HKJC lineup 撞賽日 prerace 鎖 = 撞鎖跳過（2026-11-29 假警報）；連續 ≥5 次或者冇有效計數先當失敗。"""
+        self._hkjc_locked(1)
+        self.assertEqual(jf.classify("x.manifest", 0)[0], "warn")
+        self._hkjc_locked(4)
+        self.assertEqual(jf.classify("x.manifest", 0)[0], "warn")
+        self._hkjc_locked(5)
+        self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
+        for bad in (None, "bad", 0, True):                   # Tennis 冇計數／壞計數 → 照舊失敗，唔可以拋錯
+            self._hkjc_locked(bad)
+            self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
+
     def test_other_blocked_or_failed_stay_bad(self):
         self._manifest("blocked", "blocked", "firewall_blocked")
         self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
