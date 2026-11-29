@@ -9,7 +9,7 @@
   * 冇登記（冇可靠每次都寫嘅檔，例如 hkjc live、開機 job）→ 照舊睇退出碼。
   * 從未寫過輸出、而 plist 裝咗未夠最大年齡 → ✅「新裝、未到第一次排程」（2026-11-26：astra-audit
     11-25 裝、每週一先跑，被報 ❌）。一有輸出、或者 plist 舊過最大年齡，就照舊判。
-  * 最新 manifest 係 blocked、而 run 自己報 skipped_locked → ⚠️「撞鎖跳過」（下一轉會做返）；
+  * 最新 manifest 係 blocked、而 run 自己報 skipped_locked（或 HKJC 嘅 scheduler_locked＋有效計數、連續 <5 次）→ ⚠️「撞鎖跳過」（下一轉會做返）；
     其他 failed／partial／blocked 照舊 ❌。
 對照表由逐個 plist 追到 Python 入口查出嚟（2026-11-25），每項嘅最大年齡 = 排程最長間隔＋run 時間＋餘量。
 
@@ -137,6 +137,14 @@ def skipped_locked(path: str) -> bool:
         payload = (op.get("detail") or {}).get("source_payload") if isinstance(op.get("detail"), dict) else None
         if op.get("status") == "skipped_locked" or (isinstance(payload, dict) and payload.get("status") == "skipped_locked"):
             return True
+        # HKJC 叫法唔同：blocked＋reason scheduler_locked＋consecutive_skips（只有 HKJC 寫呢個計數）＝另一個 HKJC job
+        # 揸住鎖（例如賽日 prerace 跑近兩個鐘），下一轉會做返（Kelvin 2026-11-29：lineup 假警報）。
+        # 冇計數（Tennis 都會報 scheduler_locked）或者計數唔係正整數 → 照舊當失敗，唔可以靜靜收埋長期撞鎖；
+        # 連續 ≥5 次（30 分鐘一轉 ≈ 2.5 個鐘）＝真係餓死緊，照舊報（Sol 2026-11-29）。
+        if isinstance(payload, dict) and payload.get("reason") == "scheduler_locked":
+            skips = payload.get("consecutive_skips")
+            if isinstance(skips, int) and not isinstance(skips, bool) and 1 <= skips < 5:
+                return True
     return False
 
 

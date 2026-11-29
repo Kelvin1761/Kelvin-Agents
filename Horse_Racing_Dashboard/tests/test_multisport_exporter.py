@@ -821,3 +821,62 @@ class TennisHonestPanelTests(unittest.TestCase):
             conn.row_factory = sqlite3.Row
             self.assertEqual(_tennis_verified_record(conn), {})
             conn.close()
+
+
+class TennisRunWindowTests(unittest.TestCase):
+    """`run_daily_source_errors` is written at the END of a Tennis run (after its predictions).
+    Counting predictions `>= latest marker` gave 0 modelled matches every day, so the live feed
+    froze on tennis:2026-11-20 and recovery alerted twice a day (Kelvin 2026-11-29)."""
+
+    def test_latest_run_predictions_are_between_previous_and_latest_marker(self):
+        from backend.services.multisport_exporter import _tennis_coverage
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(
+            "CREATE TABLE tournaments (id INTEGER PRIMARY KEY, name TEXT);"
+            "CREATE TABLE matches (id INTEGER PRIMARY KEY, match_date TEXT, tournament_id INTEGER);"
+            "CREATE TABLE odds_snapshots (match_id INTEGER, fetched_at TEXT, source_provider TEXT);"
+            "CREATE TABLE predictions (match_id INTEGER, created_at TEXT);"
+            "CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, entity_type TEXT,"
+            " entity_external_id TEXT, fetched_at TEXT);"
+            "INSERT INTO tournaments VALUES (1, 'ATP Test');"
+            "INSERT INTO matches VALUES (1, '2026-11-29', 1), (2, '2026-11-29', 1), (3, '2026-11-29', 1);"
+            "INSERT INTO odds_snapshots VALUES (1,'2026-11-28T22:00:00Z','sportsbet'),"
+            " (2,'2026-11-28T22:00:00Z','sportsbet'), (3,'2026-11-28T22:00:00Z','sportsbet');"
+            # run 1 (ends 12:40) priced match 3; run 2 (ends 22:47) priced matches 1 and 2 just before its marker
+            "INSERT INTO predictions VALUES (3,'2026-11-28T12:40:00Z'), (1,'2026-11-28T22:44:00Z'),"
+            " (2,'2026-11-28T22:46:59Z');"
+            "INSERT INTO raw_api_responses VALUES"
+            " (1,'tennis_wc_pipeline','run_daily_source_errors','2026-11-29','2026-11-28T12:40:54Z'),"
+            " (2,'tennis_wc_pipeline','run_daily_source_errors','2026-11-29','2026-11-28T22:47:08Z');"
+        )
+        cov = _tennis_coverage(conn, "2026-11-29")
+        conn.close()
+        # all three: match 3 was modelled by the earlier run and is still modelled (Sol: a rerun that
+        # skips started matches must not shrink coverage to the latest run's subset)
+        self.assertEqual(cov["modelled_matches"], 3)
+        self.assertEqual(cov["latest_run_started"], "2026-11-28T22:47:08Z")
+
+    def test_prediction_newer_than_latest_marker_waits_for_its_run(self):
+        from backend.services.multisport_exporter import _tennis_coverage
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(
+            "CREATE TABLE tournaments (id INTEGER PRIMARY KEY, name TEXT);"
+            "CREATE TABLE matches (id INTEGER PRIMARY KEY, match_date TEXT, tournament_id INTEGER);"
+            "CREATE TABLE odds_snapshots (match_id INTEGER, fetched_at TEXT, source_provider TEXT);"
+            "CREATE TABLE predictions (match_id INTEGER, created_at TEXT);"
+            "CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, entity_type TEXT,"
+            " entity_external_id TEXT, fetched_at TEXT);"
+            "INSERT INTO tournaments VALUES (1, 'ATP Test');"
+            "INSERT INTO matches VALUES (1, '2026-11-29', 1), (2, '2026-11-29', 1);"
+            "INSERT INTO odds_snapshots VALUES (1,'2026-11-28T12:00:00Z','sportsbet'), (2,'2026-11-28T12:00:00Z','sportsbet');"
+            "INSERT INTO predictions VALUES (1,'2026-11-28T12:40:00Z'), (2,'2026-11-28T23:30:00Z');"
+            "INSERT INTO raw_api_responses VALUES"
+            " (1,'tennis_wc_pipeline','run_daily_source_errors','2026-11-29','2026-11-28T12:40:54Z');"
+        )
+        cov = _tennis_coverage(conn, "2026-11-29")
+        conn.close()
+        self.assertEqual(cov["modelled_matches"], 1)
