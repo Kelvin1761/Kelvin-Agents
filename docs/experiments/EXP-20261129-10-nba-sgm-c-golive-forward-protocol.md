@@ -33,3 +33,12 @@
 
 ## 唔准
 - 唔准改門檻、改窗、改規則再判；唔准提早停。改 C 規則 = 開新版本。
+
+## 修訂 1（2026-11-29 晚，上線同任何 C 數據之前；Sol 四輪覆核後）
+- **上線日**：第一個 C 嘅 21:00 production run = 2026-11-30 晚（target_date 2026-12-01）。11-29 晚嗰輪（target 11-30）仍然係 B2。
+  朝早 final refresh 只可以更新同一規則嘅紀錄：B2 production 嘅場次唔會被 C refresh 改寫或者新增 C 紀錄，停損跟 production 嘅規則。
+- **母體**：逐場揀最早、開波前、通過 dashboard 發佈驗證嘅 production 快照（21:00 部分＋21:45 補場都收）；排除 `no_prediction`；只有含 C 規則場次嘅日子計入；START = 第一日有 C 場次。
+- **結算**：同 dashboard SGM 結算一樣（任何一腳 void = 成張 void），但 forward 要等晒每隻腳有結果先計（一腳輸、一腳未結算 = 等，唔先記 −1u）；
+  過咗 target 日＋3 日（悉尼時間，按 `settled_at`）仍未結算嘅注剔走，之後補返都唔再計。
+- **停損**：C policy 只計每隻腳都有結果嘅組合，避免「一腳輸先記 −1u、之後另一腳 void」留低錯誤暫停。
+- **報價**：C 先報；B2 同腳就共用報價，唔同先第二次報；任何報價錯誤（缺欄、None）= 嗰邊 NO BET，唔會令場次分析失敗。B2 shadow 唔出 dashboard feed。

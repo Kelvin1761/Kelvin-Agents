@@ -637,7 +637,7 @@ Deploy wrapper：
 |---|---|
 | `model.py` + `config.json` | 三條公式：C（市場＋L10）、S（季度產出率，NB 分佈，唔睇價）、**MS（市場＋S，發佈用嘅 `p_final`）**；S 計唔到就用 C |
 | `legs.py` | Sportsbet milestone 線 + ESPN package → 每條腿一行 |
-| `banker.py` | 正式穩膽 = steady B2 規則（L10/L5 ≥80%、緩衝、CoV…，fallback 70%），真 SGM 報價 ≥2.0 先出注 |
+| `banker.py` | 正式穩膽用 C（MS2 聯合機率最高），B2 做 shadow；真 SGM 報價 ≥2.0 先出注 |
 | `report.py` | 寫 `Game_<tag>_Full_Analysis.md`（人睇）+ `.market_legs.json`（機器讀，見下面 Current reality） |
 | `publish.py` | 發佈防火牆：sidecar 對得上報告、報價有效 ≥2.0、腿仲喺盤、傷停名單新鮮 |
 | `run.py` | 單場入口（同舊 `generate_nba_reports.py` 一樣嘅參數） |

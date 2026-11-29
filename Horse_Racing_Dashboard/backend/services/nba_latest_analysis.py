@@ -101,7 +101,7 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
                                            or sidecar.get('odds_extraction_time')),
                             market_count=len(markets), positive_ev_count=sum(row['expected_value'] > 0 for row in markets),
                             formal_sgm_count=len(sidecar.get('combos', [])),
-                            diagnostics=sidecar.get('selection_diagnostics', {}), review_candidates=reviews,
+                            diagnostics={k: v for k, v in (sidecar.get('selection_diagnostics') or {}).items() if k not in {'research_shadow', 'research_shadow_error'}}, review_candidates=reviews,
                             player_markets=markets, report_markdown=content[:100000],
                             injuries=(sidecar.get('availability') or {}).get('injuries', {}),
                             source_files=[str(report.relative_to(folder)), str(odds_path.relative_to(folder))])

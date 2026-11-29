@@ -230,7 +230,9 @@ def nba_combos(
         (row.get("player"), row.get("market"), row.get("line")): row
         for row in sidecar.get("legs") or [] if isinstance(row, dict)
     }
-    insight = (NBA_STEADY_INSIGHT if sidecar.get("strategy_profile") == NBA_STEADY_POLICY
+    insight = (NBA_STEADY_INSIGHT.replace("B2，EXP-20261027-21", "C，EXP-20261129-10")
+               if sidecar.get("strategy_profile") == "banker-steady-c-ms2-v1" else
+               NBA_STEADY_INSIGHT if sidecar.get("strategy_profile") == NBA_STEADY_POLICY
                else "由 NBA Wong Choi Python Auto-Selection 正式報告直接匯出。")
     recommendations = []
     for combo in sidecar.get("combos") or []:

@@ -405,3 +405,47 @@ def test_featured_forward_board_counts(tmp_path, monkeypatch):
     assert nba_tracking._featured_forward_counts() == {'featured_250': 240, 'featured_1000': 240}
     (tmp_path / 'nba.json').write_text('{')
     assert nba_tracking._featured_forward_counts() == {}
+
+
+def test_c_tracking_uses_published_combo_not_b2_shadow(tmp_path):
+    folder = publication(tmp_path)
+    path = folder / f'Game_{TAG}_Full_Analysis.md.market_legs.json'
+    side = json.loads(path.read_text())
+    side.update(strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1',
+                selection_diagnostics={'research_shadow': {'legs': [{'player': 'Shadow Only'}]}})
+    content = json.dumps(side)
+    path.write_text(content)
+    manifest_path = folder / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    entry = next(f for f in manifest['files'] if f['name'] == path.name)
+    entry.update(bytes=len(content.encode()), sha256=hashlib.sha256(content.encode()).hexdigest())
+    manifest_path.write_text(json.dumps(manifest))
+    results(tmp_path)
+    rows = build(tmp_path)['records']
+    assert len(rows) == 1 and rows[0]['rule'] == 'banker-c-ms2-v1'
+    assert rows[0]['model_version'] == 'banker-c-ms2-v1'
+    assert rows[0]['strategy_profile'] == 'banker-steady-c-ms2-v1'
+    assert {l['player'] for l in rows[0]['legs']} == {'First Player', 'Second Player'}
+
+
+def test_refresh_rule_boundary_preserves_production_policy(tmp_path):
+    first = publication(tmp_path, 'z-2100')
+    _patch_sidecar(first, strategy_profile='banker-steady-b2-v1')
+    refresh = publication(tmp_path, 'a-0830', role='final_refresh', created='2026-10-24T21:30:00+00:00')
+    _swap_leg(refresh)
+    _patch_sidecar(refresh, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
+    results(tmp_path)
+    row = build(tmp_path)['records'][0]
+    assert row['snapshot_id'] == 'z-2100' and row['rule'] == 'banker-b2-v1'
+    assert row['strategy_profile'] == 'banker-steady-b2-v1' and 'morning_update' not in row
+    from nba_steady_policy import counted, POLICY, C_POLICY
+    assert counted([row], policy=POLICY) == [row]
+    assert counted([row], policy=C_POLICY) == []
+
+
+def test_refresh_different_policy_cannot_create_record_after_no_bet(tmp_path):
+    prod = publication(tmp_path, 'z-prod', probability=.2)
+    _patch_sidecar(prod, sgm_rule='banker-b2-v1')
+    refresh = publication(tmp_path, 'a-refresh', role='final_refresh', created='2026-10-24T21:30:00+00:00')
+    _patch_sidecar(refresh, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
+    assert build(tmp_path)['records'] == []

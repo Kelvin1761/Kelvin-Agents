@@ -123,6 +123,31 @@ def test_b2_falls_back_then_gives_up():
     assert banker.select_b2([leg("A", hit_l10=0.5)]) == ([], "none")
 
 
+def test_c_maximises_probability_with_structural_constraints():
+    legs = [leg("A", team="AAA", stat="AST", p=0.99),
+            leg("B", team="AAA", stat="AST", p=0.98),
+            leg("C", team="AAA", stat="REB", p=0.90),
+            leg("D", team="BBB", stat="REB", p=0.80)]
+    combo, rule = banker.select_c(legs)
+    assert rule == "banker_c"
+    assert {l.player for l in combo} == {"A", "C"}
+    assert banker.allowed(combo) and banker.product(combo) >= 2
+
+
+def test_c_breaks_probability_ties_by_fewer_legs_then_price():
+    legs = [leg("A", price=1.5, p=1), leg("B", price=1.5, p=1),
+            leg("C", team="BBB", price=1.6, p=1)]
+    combo, _ = banker.select_c(legs)
+    assert len(combo) == 2
+    assert banker.product(combo) == pytest.approx(2.4)
+
+
+def test_c_fallback_and_no_combo():
+    legs = [leg(f"P{i}", hit_l10=0.7, hit_l5=0.7) for i in range(2)]
+    assert banker.select_c(legs)[1] == "banker_c_fallback"
+    assert banker.select_c(legs[:1]) == ([], "none")
+
+
 # --- end to end ------------------------------------------------------------------
 def game():
     gamelog = {"PTS": [25.0] * 10, "REB": [8.0] * 10, "AST": [5.0] * 10, "FG3M": [2.0] * 10, "MIN": [34.0] * 10,
@@ -293,3 +318,75 @@ def test_featured_legacy_uses_old_probability():
 def test_legacy_probability_model_id():
     from nba_engine import model
     assert model.legacy_probability_model_id() == "nba_engine:ms:a140747bfae0c724"
+
+
+def test_c_published_with_separately_quoted_b2_shadow():
+    odds, package = game()
+    calls = []
+    def quote(o, payload):
+        calls.append(payload)
+        return Quoted({'status': 'ok', 'decimal_odds': 2.2})
+    legs, combo, q, diag = analyse(odds, package, quote=quote, valid=lambda *a: True)
+    c, _ = banker.select_c(legs, package['meta'].get('season_phase'))
+    b2, _ = banker.select_b2(legs, package['meta'].get('season_phase'))
+    assert combo == c and len(calls) == 2
+    assert diag['sgm_rule'] == banker.C_RULE
+    assert [x['player'] for x in diag['research_shadow']['legs']] == [x.player for x in b2]
+    payload = report.sidecar(report.render(odds, package, legs, combo, q, diag), odds, package, legs, combo, q, diag)
+    assert payload['sgm_rule'] == banker.C_RULE and len(payload['review_candidates']) == 1
+    assert payload['selection_diagnostics']['research_shadow'] == diag['research_shadow']
+
+
+def test_failed_shadow_quote_does_not_block_c():
+    odds, package = game()
+    calls = []
+    def quote(o, payload):
+        calls.append(payload)
+        if len(calls) == 2:
+            raise RuntimeError('shadow unavailable')
+        return Quoted({'status': 'ok', 'decimal_odds': 2.2})
+    _, combo, _, diag = analyse(odds, package, quote=quote, valid=lambda *a: True)
+    assert combo and diag['research_shadow']['sgm_quote']['status'] == 'quote_error:RuntimeError' and len(calls) == 2
+
+
+def test_quote_keyerror_fails_closed_and_reuses_failure():
+    odds, package = game()
+    calls = []
+    def missing_outcome(o, payload):
+        calls.append(payload)
+        raise KeyError('outcome_external_id')
+    _, combo, q, diag = analyse(odds, package, quote=missing_outcome)
+    assert not combo and q['status'] == 'quote_error:KeyError'
+    assert 'quote_error:KeyError' in diag['no_bet_reason']
+    assert diag['research_shadow']['sgm_quote']['status'] == 'quote_error:KeyError'
+    assert len(calls) == 2
+
+
+def test_identical_shadow_reuses_c_quote(monkeypatch):
+    import nba_engine.run as run
+    monkeypatch.setattr(run, 'select_b2', lambda legs, phase: run.select_c(legs, phase))
+    odds, package = game()
+    calls = []
+    def quote(o, payload):
+        calls.append(payload)
+        return Quoted({'status': 'ok', 'decimal_odds': 2.2})
+    _, combo, _, diag = run.analyse(odds, package, quote=quote, valid=lambda *a: True)
+    assert combo and len(calls) == 1 and diag['research_shadow']['sgm_quote']['status'] == 'ok'
+
+
+def test_missing_outcome_id_writes_report_and_sidecar(tmp_path):
+    from pathlib import Path
+    from nba_engine import run, report
+    odds, package = game()
+    legs, _ = run.build_legs(odds, package)
+    pricing = {'class_external_id': 'c', 'competition_external_id': 'p', 'event_external_id': 'e', 'outcomes': {}}
+    for leg in legs:
+        pricing['outcomes'].setdefault({'PTS': 'points', 'REB': 'rebounds', 'AST': 'assists', '3PM': 'threes_made'}[leg.stat], {}).setdefault(leg.player, {})[f'{leg.line:g}'] = {'market_external_id': 'm'}
+    odds['sgm_pricing'] = pricing
+    odds['event_start_time'] = '2099-01-01T00:00:00+00:00'
+    legs, combo, quote, diag = run.analyse(odds, package)
+    assert not combo and quote['status'] == 'quote_error:KeyError'
+    rendered = report.render(odds, package, legs, combo, quote, diag)
+    path = tmp_path / 'report.md'
+    report.write(str(path), rendered, report.sidecar(rendered, odds, package, legs, combo, quote, diag))
+    assert path.exists() and Path(str(path) + '.market_legs.json').exists()

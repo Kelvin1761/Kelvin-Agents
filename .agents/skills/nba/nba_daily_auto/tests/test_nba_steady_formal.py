@@ -20,7 +20,7 @@ def state(tmp_path, monkeypatch):
 
 def records(profits, policy=steady.POLICY, prob=0.34):
     return [{'day': f'2026-11-{1 + i // 7:02d}', 'state': 'won' if p > 0 else 'lost', 'profit': p,
-             'strategy_profile': policy, 'model_probability': prob} for i, p in enumerate(profits)]
+             'strategy_profile': policy, 'model_probability': prob, 'odds': 2.1} for i, p in enumerate(profits)]
 
 
 def test_s1_cumulative_loss_pauses_once_and_never_resumes_itself(state):
@@ -78,7 +78,8 @@ def _schedule():
     return schedule
 
 
-def test_betting_card_discloses_negative_ev_and_pause(state):
+def test_betting_card_discloses_negative_ev_and_pause(state, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_NBA_STEADY_STATE_C', str(state))
     schedule = _schedule()
     no_bet = {'validation_status': 'blocked', 'warnings': ['no_validated_nba_combos'], 'recommendations': []}
     assert '模型預期 EV 為負' in schedule.nba_betting_message('2026-11-01', no_bet)
@@ -88,10 +89,11 @@ def test_betting_card_discloses_negative_ev_and_pause(state):
 
 
 def test_postgame_stop_check_pauses_and_notifies_once(state, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_NBA_STEADY_STATE_C', str(state))
     schedule = _schedule()
     import services.nba_tracking as tracking
     sent = []
-    monkeypatch.setattr(tracking, 'export_tracking', lambda root: {'status': 'valid', 'records': records([-1] * 11)})
+    monkeypatch.setattr(tracking, 'export_tracking', lambda root: {'status': 'valid', 'records': records([-1] * 11, policy=steady.C_POLICY)})
     monkeypatch.setattr(schedule, 'notify_once', lambda key, message, **kw: sent.append((key, message)))
     log = _Log()
     text = schedule._steady_stop_text('2026-11-02', log)
@@ -107,3 +109,23 @@ def test_postgame_stop_check_never_pauses_on_missing_tracking(state, monkeypatch
     monkeypatch.setattr(tracking, 'export_tracking', lambda root: {'status': 'unavailable', 'records': []})
     assert '冇檢查' in schedule._steady_stop_text('2026-11-02', _Log())
     assert not state.exists()
+
+
+def test_c_and_b2_stop_states_are_independent(tmp_path, monkeypatch):
+    b2, c = tmp_path / 'b2.json', tmp_path / 'c.json'
+    monkeypatch.setenv('WONGCHOI_NBA_STEADY_STATE', str(b2))
+    monkeypatch.setenv('WONGCHOI_NBA_STEADY_STATE_C', str(c))
+    steady.check(records([-1] * 10))
+    before = b2.read_bytes()
+    assert steady.paused_reason() and steady.paused_reason(policy=steady.C_POLICY) is None
+    _, newly, metrics = steady.check(records([-1] * 10) + records([-1] * 10, policy=steady.C_POLICY), policy=steady.C_POLICY)
+    assert newly and metrics['bets'] == 10 and b2.read_bytes() == before
+    assert steady.paused_reason(policy=steady.C_POLICY)
+
+
+def test_c_stop_ignores_low_or_missing_quotes():
+    rows = records([-1] * 10, policy=steady.C_POLICY)
+    rows[0]['odds'] = 1.9
+    rows[1]['odds'] = None
+    assert steady.evaluate(rows, policy=steady.C_POLICY)['bets'] == 8
+    assert steady.evaluate(rows, policy=steady.C_POLICY)['stop'] is None

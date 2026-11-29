@@ -5,11 +5,13 @@ import argparse
 import json
 import math
 import random
+import re
 import sys
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / '.agents/skills/nba'))
@@ -31,8 +33,8 @@ def day_folders(analysis=None):
     if str(backend) not in sys.path:
         sys.path.insert(0, str(backend))
     from services.nba_tracking import _tracking_roots
-    tracking = [Path(p) for p in _tracking_roots(REPO)]
-    root = Path(analysis) if analysis is not None else None
+    tracking = [Path(p).resolve() for p in _tracking_roots(REPO)]
+    root = Path(analysis).resolve() if analysis is not None else None
     roots = list(dict.fromkeys(([root] if root is not None else []) +
                                (tracking if root is None or root in tracking else [])))
     folders = defaultdict(list)
@@ -57,6 +59,55 @@ def snapshot(day_dir, day):
     return min(candidates)[2] if candidates else None
 
 
+def production_games(directories, day, ledger):
+    """First verified, pre-tip production publication for each non-excluded game."""
+    from services.nba_tracking import verified_published_reports, _firewall
+    excluded = set()
+    path = Path(ledger) / f'{day}.jsonl'
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                if row.get('target_date') == day and row.get('row_type') == 'no_prediction':
+                    excluded.add(row.get('game_tag'))
+            except (ValueError, TypeError):
+                continue
+    if None in excluded:
+        return []
+    publications = []
+    for directory in directories:
+        publications.extend(verified_published_reports(directory, day, _firewall(), all_publications=True))
+    chosen = {}
+    for tag, report, odds, published in sorted(publications, key=lambda r: (r[3], str(r[1]))):
+        try:
+            manifest = json.loads((report.parent / 'manifest.json').read_text())
+            if manifest.get('snapshot_role') != 'production' or tag in excluded:
+                continue
+            chosen.setdefault(tag, (tag, report, odds, published))
+        except (OSError, ValueError):
+            continue
+    return list(chosen.values())
+
+
+SYDNEY = ZoneInfo('Australia/Sydney')
+
+
+def grace_state(row, day, grace=SETTLE_GRACE_DAYS):
+    """Compare settlement instants against the end of the Sydney grace day."""
+    deadline_day = date.fromisoformat(day) + timedelta(days=grace + 1)
+    deadline = datetime.combine(deadline_day, datetime.min.time(), tzinfo=SYDNEY)
+    value = (row or {}).get('settled_at')
+    try:
+        settled = datetime.fromisoformat(value.replace('Z', '+00:00')) if value else None
+        if settled is not None and settled.utcoffset() is None:
+            settled = None
+    except (ValueError, TypeError, AttributeError):
+        settled = None
+    if settled is not None:
+        return 'timely' if settled < deadline else 'late'
+    return 'late' if datetime.now(SYDNEY) >= deadline else 'pending'
+
+
 def availability_for(root, day, legacy=False):
     backend = REPO / 'Horse_Racing_Dashboard/backend'
     if str(backend) not in sys.path:
@@ -66,17 +117,46 @@ def availability_for(root, day, legacy=False):
     return _withdrawn(sources, legacy=legacy)
 
 
+def _valid_settlement(r, day):
+    """A ledger settlement row exactly as the settlement writer produces it; anything else is ignored."""
+    if r.get('row_type') != 'settlement' or r.get('target_date') != day or r.get('line') is None:
+        return None
+    sha = r.get('results_sha256')
+    if not (isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{64}', sha)):
+        return None
+    try:
+        settled = datetime.fromisoformat(str(r.get('settled_at')).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if settled.tzinfo is None or settled > datetime.now(timezone.utc):
+        return None
+    actual = r.get('actual')
+    if r.get('outcome') == 'void':
+        ok = r.get('y') is None
+    else:
+        ok = r.get('y') in (0, 1) and isinstance(actual, (int, float)) and not isinstance(actual, bool)
+    return settled if ok else None
+
+
 def settlements(ledger, day):
-    out = {}
+    """One valid row per leg; if a leg has several, the earliest settled_at wins (append-only ledger)."""
+    out, when = {}, {}
     path = Path(ledger) / f'{day}.jsonl'
     if path.exists():
         with path.open() as f:
             for line in f:
                 if '"settlement"' not in line:
                     continue
-                r = json.loads(line)
-                if r.get('row_type') == 'settlement' and r.get('line') is not None:
-                    out.setdefault((r['game_tag'], r['player'], r['market'], float(r['line'])), r)
+                try:
+                    r = json.loads(line)
+                    settled = _valid_settlement(r, day)
+                    if settled is None:
+                        continue
+                    key = (r['game_tag'], r['player'], r['market'], float(r['line']))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if key not in when or settled < when[key]:
+                    out[key], when[key] = r, settled
     return out
 
 
@@ -99,16 +179,20 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
         directory = directories.get(day)
         if directory is None:      # no NBA games that day: nothing to count, never blocks the window
             continue
-        snap = snapshot(directory, day)
-        if snap is None:
-            if (date.today() - date.fromisoformat(day)).days <= SETTLE_GRACE_DAYS:
-                diagnostics['pending'].append(day)
-                break
-            diagnostics['skipped'].append({'day': day, 'reason': 'missing production snapshot'})
+        games = production_games(directory, day, ledger)
+        if not games:
+            if snapshot(directory, day) is None:
+                if grace_state({}, day) == 'pending':
+                    diagnostics['pending'].append(day)
+                    break
+                diagnostics['skipped'].append({'day': day, 'reason': 'missing production snapshot'})
+            else:
+                diagnostics['skipped'].append({'day': day, 'reason': 'no verified production games'})
             continue
-        sidecars = sorted(snap.glob('*.market_legs.json'))
-        if not sidecars or any('p_legacy' not in leg for path in sidecars
-                               for leg in json.loads(path.read_text()).get('legs', [])):
+        sidecars = [(tag, Path(str(report) + '.market_legs.json'), odds)
+                    for tag, report, odds, _ in games]
+        if any('p_legacy' not in leg for _, path, _ in sidecars
+               for leg in json.loads(path.read_text()).get('legs', [])):
             diagnostics['skipped'].append({'day': day, 'reason': 'production snapshot missing p_legacy'})
             continue
         settled = settlements(ledger, day)
@@ -117,9 +201,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
         arms = {'live': [], 'shadow': []}
         cards = {'live': [], 'shadow': []}
         losses = []
-        for side in sidecars:
-            tag = side.name.split('_Full')[0].replace('Game_', '', 1)
-            odds_path = snap / f'Sportsbet_Odds_{tag}.json'
+        for tag, side, odds_path in sidecars:
             if not odds_path.exists():   # permanent gap in a frozen snapshot: skip the game, don't stall
                 diagnostics['skipped'].append({'day': day, 'reason': f'missing odds {tag}'})
                 continue
@@ -136,7 +218,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 leg_objs.append(obj)
                 row = settled.get((tag, obj.player, leg['market'], line), {})
                 y = row.get('y')
-                if row.get('outcome') != 'void' and y in (0, 1) and leg.get('p_ms2') is not None and obj.p_final is not None and obj.p_legacy is not None:
+                if grace_state(row, day) == 'timely' and row.get('outcome') != 'void' and y in (0, 1) and leg.get('p_ms2') is not None and obj.p_final is not None and obj.p_legacy is not None:
                     def loss(p):
                         p = min(max(float(p), 1e-15), 1 - 1e-15)
                         return -math.log(p if y else 1-p)
@@ -153,11 +235,11 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
         all_picks = [p for group in (arms, cards) for picks in group.values() for p in picks]
         def unsettled(p):
             row = settled.get((p['game_tag'], p['player'], p['market'], float(p['milestone_line'])), {})
-            return row.get('outcome') != 'void' and row.get('y') not in (0, 1)
+            return grace_state(row, day) == 'pending'
         if any(unsettled(p) for p in all_picks):
             # Pre-registered (before any MS2 data): wait up to SETTLE_GRACE_DAYS for late settlements; after that
             # a still-unsettled pick is dropped from both counts (like a void) so one lost result cannot stall the test.
-            if (date.today() - date.fromisoformat(day)).days <= SETTLE_GRACE_DAYS:
+            if grace_state({}, day) == 'pending':
                 diagnostics['pending'].append(day)
                 break
             dropped = sum(unsettled(p) for p in all_picks)
@@ -167,7 +249,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
             for p in picks:
                 row = settled.get((p['game_tag'], p['player'], p['market'], float(p['milestone_line'])), {})
                 y = row.get('y')
-                if row.get('outcome') == 'void' or y not in (0, 1):
+                if grace_state(row, day) != 'timely' or row.get('outcome') == 'void' or y not in (0, 1):
                     continue
                 win = y == (1 if p['side'] == 'over' else 0)
                 out.append({'pnl': p['price'] - 1 if win else -1.0, 'stat': p['market']})

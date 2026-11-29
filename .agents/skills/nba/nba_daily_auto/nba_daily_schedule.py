@@ -445,12 +445,12 @@ def nba_betting_message(target_date: str, snapshot: dict[str, Any]) -> str:
         raise ValueError("telegram_betting_card_blocked:valid:no_valid_bet_rows")
 
     if safe_no_bet:
-        paused = steady_policy.paused_reason()
+        paused = steady_policy.paused_reason(policy=steady_policy.C_POLICY)
         return (
             f"🏀 NBA 旺財投注卡｜{target_date}\n"
             "⛔ 今日 NO BET\n"
-            + (f"⛔ 正式穩膽停損暫停中：{paused}；恢復要你決定（{steady_policy.PROTOCOL}）。\n" if paused else "")
-            + "正式策略：steady 穩膽（B2）；真實 SGM 價 ≥2.0，冇 EV 閘，模型預期 EV 為負。\n"
+            + (f"⛔ 正式穩膽 C 停損暫停中：{paused}；恢復要你決定（{steady_policy.C_PROTOCOL}）。\n" if paused else "")
+            + "正式策略：steady 穩膽（C）；真實 SGM 價 ≥2.0，冇 EV 閘，模型預期 EV 為負。\n"
             + _no_banker_diagnostics(snapshot)
             + "\n" + nba_reliability.selection_message(snapshot.get("selection_health") or {})
             + "\n零出手亦需檢查機率、門檻及市場價；唔等於已證明模型有盈利優勢。"
@@ -458,7 +458,7 @@ def nba_betting_message(target_date: str, snapshot: dict[str, Any]) -> str:
 
     bankers = [row for row in recommendations if row.get("category") == "banker"]
     combos = [row for row in recommendations if row.get("bet_type") == "combo"]
-    lines = [f"🏀 NBA 旺財投注卡｜{target_date}", "✅ 只列已驗證 BET", f"📌 {steady_policy.DISCLAIMER}"]
+    lines = [f"🏀 NBA 旺財投注卡｜{target_date}", "✅ 只列已驗證 BET", f"📌 正式穩膽 C（EXP-20261129-10）：真報價 ≥2.0，固定 $1 平注，獨立停損。"]
     for row in bankers:
         metrics = row.get("metrics") or {}
         lines.extend(
@@ -1711,24 +1711,24 @@ def _steady_stop_text(target_date: str, log: RunLog) -> str:
         if tracking.get("status") != "valid":
             log.step("steady_stop", "skipped", reason=f"tracking_{tracking.get('status')}")
             return "🛡️ 穩膽停損：追蹤記錄未齊，今次冇檢查；狀態不變。"
-        state, newly, metrics = steady_policy.check(tracking.get("records") or [])
+        state, newly, metrics = steady_policy.check(tracking.get("records") or [], policy=steady_policy.C_POLICY)
         log.step("steady_stop", state["status"], newly_paused=newly, bets=metrics["bets"],
                  profit=metrics["profit"], roi_upper_ci=metrics["roi_upper_ci"])
         if newly:
             notify_once(
                 f"nba_steady_paused:{state.get('paused_at')}",
-                f"⛔ NBA 正式穩膽已自動暫停（{steady_policy.PROTOCOL}）\n原因：{state.get('reason')}\n"
+                f"⛔ NBA 正式穩膽 C 已自動暫停（{steady_policy.C_PROTOCOL}）\n原因：{state.get('reason')}\n"
                 f"之後正式組合 1 一律 NO BET；研究記錄照寫。唔會自動恢復。\n"
-                f"恢復：python3 .agents/skills/nba/nba_steady_policy.py --resume --actor <名> --reason \"…\"",
+                f"恢復：python3 .agents/skills/nba/nba_steady_policy.py --resume --policy c --actor <名> --reason \"…\"",
             )
         if metrics["review"]:
             notify_once(
-                f"nba_steady_review:{steady_policy.POLICY}:{state.get('since') or 'start'}",
-                f"🔎 NBA 正式穩膽需要審查（{steady_policy.PROTOCOL} S3）：{metrics['review']}。"
+                f"nba_steady_review:{steady_policy.C_POLICY}:{state.get('since') or 'start'}",
+                f"🔎 NBA 正式穩膽 C 需要審查（{steady_policy.C_PROTOCOL} S3）：{metrics['review']}。"
                 "唔會自動暫停；模型可能高估命中率。",
             )
         status = f"⛔ 暫停（{state.get('reason')}）" if state["status"] == "paused" else "✅ 運行中"
-        return (f"🛡️ 正式穩膽 {steady_policy.POLICY}：{metrics['bets']} 注中 {metrics['hits']}，"
+        return (f"🛡️ 正式穩膽 {steady_policy.C_POLICY}：{metrics['bets']} 注中 {metrics['hits']}，"
                 f"{metrics['profit']:+.2f}u；停損 {steady_policy.STOP_UNITS:g}u｜{status}")
     except Exception as exc:  # noqa: BLE001 — a monitoring add-on must not fail postgame
         log.step("steady_stop", "failed", error=f"{type(exc).__name__}: {exc}")

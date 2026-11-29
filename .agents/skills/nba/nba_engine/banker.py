@@ -19,6 +19,7 @@ Hit rates and edges are in percent, as the rule was written. Edge = C - 1/price.
 from __future__ import annotations
 
 import math
+import itertools
 from collections import Counter
 
 from .legs import Leg
@@ -31,6 +32,8 @@ PLAYOFF_PHASES = {"PLAYOFFS", "PLAY_IN"}
 SEEDS = 20
 TOLERANCE = 1.2
 MIN_LEGS, MAX_LEGS = 2, 4
+C_RULE = "banker-c-ms2-v1"
+C_TOP = 25
 
 
 def pct(x):
@@ -149,3 +152,23 @@ def select_b2(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str
         return combo, "banker"
     combo = build(pool(legs, FALLBACK, phase), *FALLBACK["target"])
     return combo, ("banker_fallback" if combo else "none")
+
+
+def select_c(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str]:
+    """Select the highest joint MS2 probability within the frozen B2 pools."""
+    for pool_rule, name in ((STRICT, "banker_c"), (FALLBACK, "banker_c_fallback")):
+        candidates = pool(legs, pool_rule, phase)[:C_TOP]
+        lo, hi = pool_rule["target"]
+        best = None
+        for n in range(MIN_LEGS, MAX_LEGS + 1):
+            for combo in itertools.combinations(candidates, n):
+                if not allowed(combo) or max(Counter(l.team for l in combo).values()) > 3:
+                    continue
+                price = product(combo)
+                if lo <= price <= hi * TOLERANCE:
+                    rank = (math.prod(l.p_final for l in combo), -n, price)
+                    if best is None or rank > best[0]:
+                        best = (rank, combo)
+        if best:
+            return list(best[1]), name
+    return [], "none"

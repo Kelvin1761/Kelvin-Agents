@@ -18,11 +18,11 @@ if __package__ in (None, ""):          # `python3 nba_engine/run.py` as well as 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = "nba_engine"
 
-from nba_sgm_quote import quote_combo, quote_valid  # noqa: E402
+from nba_sgm_quote import legs_identity, quote_combo, quote_valid  # noqa: E402
 import nba_steady_policy  # noqa: E402
 
 from . import report  # noqa: E402
-from .banker import pool_sizes, select_b2  # noqa: E402
+from .banker import C_RULE, pool_sizes, select_b2, select_c  # noqa: E402
 from .legs import MARKET, build_legs  # noqa: E402
 from . import featured  # noqa: E402
 
@@ -37,14 +37,15 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
     """(legs, combo, quote or None, diagnostics). The combo is non-empty only with a valid
     Sportsbet SGM quote >= 2.0 and the steady stop-loss not paused.
 
-    The B2 pick is quoted even when it cannot be bet (stop-loss pause, quote under 2.0):
+    The C pick is quoted even when it cannot be bet (stop-loss pause, quote under 2.0):
     diagnostics["research"] carries it as the OBSERVE record dashboard tracking follows
-    (EXP-20261027-21 keeps counting B2 while paused).
+    the B2 comparator is recorded separately.
     """
     legs, skipped = build_legs(odds, package)
     phase = (package.get("meta") or {}).get("season_phase")
-    proposal, rule = select_b2(legs, phase)
-    diagnostics = {"rule": rule, "skipped": skipped, "candidates": len(legs), "banker_pool": pool_sizes(legs, phase),
+    proposal, rule = select_c(legs, phase)
+    b2, b2_rule = select_b2(legs, phase)
+    diagnostics = {"sgm_rule": C_RULE, "rule": rule, "skipped": skipped, "candidates": len(legs), "banker_pool": pool_sizes(legs, phase),
                    "flags": dict(Counter(f for l in legs for f in l.flags))}
     # EXP-20261110-01 大細盤精選（紙上盤）: independent of B2 / SGM, never a bet.
     diagnostics["featured"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs)
@@ -52,12 +53,28 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
     if phase == "PRESEASON":
         diagnostics["no_bet_reason"] = "preseason_shadow_only"
         return legs, [], None, diagnostics
+    def safe_quote(payload):
+        try:
+            result = getattr(quote(odds, payload), "quote", None)
+            if not isinstance(result, dict):
+                return {"status": "quote_missing"}, False
+            return result, bool(valid(result, odds, payload))
+        except Exception as exc:
+            return {"status": f"quote_error:{type(exc).__name__}"}, False
+
+    q, verified = (None, False)
+    if proposal:
+        payload = quote_payload(proposal)
+        q, verified = safe_quote(payload)
+    if b2:
+        shadow_payload = quote_payload(b2)
+        shadow_quote, shadow_verified = ((q, verified) if proposal and legs_identity(payload) == legs_identity(shadow_payload)
+                                           else safe_quote(shadow_payload))
+        shadow_paused = nba_steady_policy.paused_reason()
+        diagnostics["research_shadow"] = {**report.research_record(b2, shadow_quote, shadow_verified, shadow_paused), "rule": b2_rule}
     if not proposal:
-        diagnostics["no_bet_reason"] = "no_b2_combo"
+        diagnostics["no_bet_reason"] = "no_c_combo"
         return legs, [], None, diagnostics
-    payload = quote_payload(proposal)
-    q = quote(odds, payload).quote
-    verified = bool(valid(q, odds, payload))
     diagnostics["research"] = report.research_record(proposal, q, verified, paused)
     if paused:
         diagnostics["no_bet_reason"] = f"steady_paused:{paused}"
@@ -76,7 +93,7 @@ def main(argv=None) -> int:
     args, _ = parser.parse_known_args(argv)   # tolerate the old generator's extra flags
     odds = json.loads(Path(args.sportsbet).read_text(encoding="utf-8"))
     package = json.loads(Path(args.extractor).read_text(encoding="utf-8"))
-    paused = nba_steady_policy.paused_reason()
+    paused = nba_steady_policy.paused_reason(policy=nba_steady_policy.C_POLICY)
     legs, combo, q, diagnostics = analyse(odds, package, paused=paused)
     text = report.render(odds, package, legs, combo, q, diagnostics, paused=paused)
     report.write(args.output, text, report.sidecar(text, odds, package, legs, combo, q, diagnostics))

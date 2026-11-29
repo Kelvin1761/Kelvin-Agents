@@ -11,8 +11,23 @@ def module(name, path):
     return obj
 
 
+def fixture_games(dirs, day, ledger):
+    games = {}
+    for directory in dirs:
+        for side in directory.glob('_prediction_snapshots/*/Game_*_Full_Analysis.market_legs.json'):
+            manifest = json.loads((side.parent / 'manifest.json').read_text())
+            if manifest.get('snapshot_role') != 'production':
+                continue
+            tag = side.name.split('_Full')[0].replace('Game_', '', 1)
+            row = (tag, Path(str(side)[:-len('.market_legs.json')]), side.parent / f'Sportsbet_Odds_{tag}.json', manifest['created_at'])
+            if tag not in games or row[3] < games[tag][3]:
+                games[tag] = row
+    return list(games.values())
+
+
 def test_profit_and_legacy_fixture(tmp_path, monkeypatch):
     ev = module('mp_test', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    monkeypatch.setattr(ev, 'production_games', fixture_games)
     f = module('featured_test', 'docs/experiments/patches/nba_featured/evaluate.py')
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
@@ -24,7 +39,7 @@ def test_profit_and_legacy_fixture(tmp_path, monkeypatch):
         leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7}
         (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured_legacy': [pick]}))
         (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
-        (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'y': 1, 'outcome': 'hit'})+'\n')
+        (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a'*64, 'outcome': 'hit'})+'\n')
     monkeypatch.setattr(ev, 'START', '2026-11-28')
     days = ev.load(ledger, root)
     assert ev.status(days=days)['MP']['ready'] is False
@@ -55,6 +70,7 @@ def test_snapshot_manifest_and_missing_legacy(tmp_path):
 
 def test_partial_settlement_and_frozen_result(tmp_path, monkeypatch):
     ev = module('mp_partial_test', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    monkeypatch.setattr(ev, 'production_games', fixture_games)
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
     for day in ('2026-11-29', '2026-11-30'):
@@ -66,11 +82,12 @@ def test_partial_settlement_and_frozen_result(tmp_path, monkeypatch):
         pick = {'player': 'A', 'market': 'pts', 'milestone_line': 10, 'ou_line': 9.5, 'side': 'over', 'price': 2., 'edge': .2}
         (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured': [pick], 'featured_legacy': [pick]}))
         (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
-    row = {'row_type': 'settlement', 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'y': 1}
+    row = {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a'*64}
     (ledger / '2026-11-30.jsonl').write_text(json.dumps(row) + '\n')
     state = ev.status(ledger, root)['MP']
     assert state['days'] == 0 and state['pending'] == ['2026-11-29']
     monkeypatch.setattr(ev, 'CHECKPOINT', {'days': 1, 'bets': 1})
+    row['target_date'] = '2026-11-29'
     (ledger / '2026-11-29.jsonl').write_text(json.dumps(row) + '\n')
     frozen = ev.evaluate(ledger, root, tmp_path / 'out')
     row['y'] = 0
@@ -81,6 +98,7 @@ def test_partial_settlement_and_frozen_result(tmp_path, monkeypatch):
 
 def test_roots_partial_and_legacy(tmp_path, monkeypatch):
     ev = module('mp_roots', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    monkeypatch.setattr(ev, 'production_games', fixture_games)
     f = module('f_roots', 'docs/experiments/patches/nba_featured/evaluate.py')
     from services import nba_tracking
     a, b, ledger = tmp_path / 'runtime', tmp_path / 'archive', tmp_path / 'ledger'
@@ -97,7 +115,7 @@ def test_roots_partial_and_legacy(tmp_path, monkeypatch):
     leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7}
     (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured_legacy': [pick]}))
     (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
-    (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'y': 1}) + '\n')
+    (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a'*64}) + '\n')
     monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda repo: [a, b])
     assert ev.load(ledger, b)[0]['day'] == day
     assert len(f.legacy_records(ledger, b)) == 1
@@ -107,6 +125,7 @@ def test_roots_partial_and_legacy(tmp_path, monkeypatch):
 def test_missing_snapshot_grace_empty_and_window(tmp_path, monkeypatch):
     from datetime import date, timedelta
     ev = module('mp_window', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    monkeypatch.setattr(ev, 'production_games', fixture_games)
     today = date.today()
     recent = today.isoformat()
     old = (today - timedelta(days=5)).isoformat()
@@ -127,3 +146,75 @@ def test_missing_snapshot_grace_empty_and_window(tmp_path, monkeypatch):
     state = ev.progress(days)
     assert (state['days'], state['bets'], state['available_days'], state['available_bets']) == (2, 2, 3, 3)
     assert ev.judge(days)['days'] == state['days']
+
+
+def test_production_games_first_per_game_and_excluded(tmp_path, monkeypatch):
+    ev = module('mp_games', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    from services import nba_tracking
+    folder = tmp_path / 'day'
+    folder.mkdir()
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    day = '2026-11-29'
+    pubs = []
+    for name, tag, when in [('one', 'A', '01'), ('two', 'A', '02'), ('two', 'B', '02'), ('two', 'C', '02')]:
+        snap = folder / name
+        snap.mkdir(exist_ok=True)
+        (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production'}))
+        pubs.append((tag, snap / f'Game_{tag}.md', snap / f'{tag}.json', f'{day}T{when}:00:00+00:00'))
+    (ledger / f'{day}.jsonl').write_text(json.dumps({'target_date': day, 'row_type': 'no_prediction', 'game_tag': 'C'})+'\n')
+    monkeypatch.setattr(nba_tracking, 'verified_published_reports', lambda *a, **k: pubs)
+    games = ev.production_games([folder], day, ledger)
+    assert [(g[0], g[1].parent.name) for g in games] == [('A', 'one'), ('B', 'two')]
+
+
+def test_grace_and_default_frozen_guard(tmp_path, monkeypatch):
+    import pytest
+    ev = module('mp_grace', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    assert ev.grace_state({'settled_at': '2026-12-02T12:59:59+00:00'}, '2026-11-29') == 'timely'
+    assert ev.grace_state({'settled_at': '2026-12-02T23:59:59+11:00'}, '2026-11-29') == 'timely'
+    assert ev.grace_state({'settled_at': '2026-12-02T13:00:00+00:00'}, '2026-11-29') == 'late'
+    monkeypatch.setattr(ev, 'REPORTS', tmp_path)
+    path = tmp_path / f'{ev.EXPERIMENT}-MP-result.json'
+    path.write_text('{}')
+    assert ev.evaluate(days=[])['MP'] == {}
+    assert ev.evaluate(force=True, days=[])['MP']['status'] == 'not_ready'
+
+
+def test_settlement_filters_before_keying(tmp_path):
+    ev = module('mp_keys', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    day = '2026-11-29'
+    base = {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'actual': 12, 'results_sha256': 'a'*64, 'settled_at': '2026-11-29T01:00:00+00:00'}
+    rows = [{**base, 'target_date': '2026-11-28', 'y': 0}, {**base, 'y': None}, {**base, 'y': 1}]
+    (tmp_path / f'{day}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert ev.settlements(tmp_path, day)[('X', 'A', 'pts', 10.0)]['y'] == 1
+
+
+def test_resolved_tracking_roots_union(tmp_path, monkeypatch):
+    import services.nba_tracking as tracking
+    ev = module('mp_resolved', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    a, b, alias = tmp_path / 'a', tmp_path / 'b', tmp_path / 'alias'
+    a.mkdir(); b.mkdir(); alias.symlink_to(a, target_is_directory=True)
+    (b / '2026-11-29 NBA Analysis').mkdir()
+    monkeypatch.setattr(tracking, '_tracking_roots', lambda repo: [a, b])
+    assert ev.day_folders(alias)['2026-11-29'] == [b / '2026-11-29 NBA Analysis']
+
+
+def test_unverified_settlement_does_not_mask_verified_row(tmp_path):
+    ev = module('mp_unverified', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    day = '2026-11-29'
+    base = {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00'}
+    rows = [{**base, 'y': 0}, {**base, 'y': 1, 'actual': 12, 'results_sha256': 'a'*64}]
+    (tmp_path / f'{day}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert ev.settlements(tmp_path, day)[('X', 'A', 'pts', 10.0)]['y'] == 1
+
+
+def test_malformed_or_future_settlement_ignored(tmp_path):
+    ev = module('mp_malformed', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    day = '2026-11-29'
+    base = {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10,
+            'settled_at': '2026-11-29T01:00:00+00:00', 'results_sha256': 'a' * 64}
+    rows = [{**base, 'y': 0, 'actual': 'bad'}, {**base, 'y': 0, 'actual': 3, 'settled_at': '2099-01-01T00:00:00+00:00'},
+            {**base, 'y': 0, 'actual': 3, 'results_sha256': 'abc'}, {**base, 'y': 1, 'actual': 12}]
+    (tmp_path / f'{day}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert ev.settlements(tmp_path, day)[('X', 'A', 'pts', 10.0)]['y'] == 1

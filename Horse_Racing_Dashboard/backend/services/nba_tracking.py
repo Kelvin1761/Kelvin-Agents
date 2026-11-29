@@ -15,7 +15,7 @@ from .nba_published_analysis import verified_published_reports
 
 
 TRACKING_START_DATE = "2026-10-25"
-STEADY_POLICY = "banker-steady-b2-v1"  # mirrors nba_steady_policy.POLICY
+STEADY_POLICIES = {"banker-steady-b2-v1", "banker-steady-c-ms2-v1"}
 
 
 def _number(value):
@@ -36,6 +36,14 @@ def _key(tag, leg):
     market = str(leg.get('stat') or leg.get('market') or '').lower().replace('3pm', 'fg3m')
     line = leg.get('line')
     return (tag, leg.get('player'), market, float(line) if _number(line) else None, leg.get('side') or 'over')
+
+
+def settle_sgm(odds, states):
+    """Apply the dashboard's whole-slip void and settlement policy."""
+    state = ('unpriced' if not _number(odds) else 'void' if 'void' in states
+             else 'lost' if 'lost' in states else 'pending' if 'pending' in states else 'won')
+    profit = round(odds - 1, 2) if state == 'won' else -1 if state == 'lost' else None
+    return state, profit
 
 
 def _research_card(sidecar, odds, day, tag, published):
@@ -246,7 +254,7 @@ def build_tracking(roots, ledger_root, firewall):
         publications = []
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
-        selected, featured_seen, day_picks = {}, set(), []
+        selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
         for tag, report, odds_path, published in sorted(publications, key=lambda r:(r[3],str(r[1]))):
             if tag in excluded:
                 continue
@@ -258,11 +266,17 @@ def build_tracking(roots, ledger_root, firewall):
                     for pick in sidecar.get('featured') or []:
                         if _valid_pick(pick):
                             day_picks.append((pick, tag, report, odds, published))
+                role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                rule = sidecar.get('sgm_rule') or 'banker-b2-v1'
+                if role == 'production':
+                    production_rules.setdefault(tag, rule)
+                elif role == 'final_refresh' and production_rules.get(tag) != rule:
+                    continue
                 # Formal combos only from a sidecar bound to this exact report.
                 cards = nba_combos(sidecar, day, tag, []) if nba_report_sidecar(report) else []
                 # EXP-20261027-21: under the steady policy combo 1 IS the B2
                 # selection and carries a disclosed negative EV.
-                steady = sidecar.get('strategy_profile') == STEADY_POLICY
+                steady = sidecar.get('strategy_profile') in STEADY_POLICIES
                 card = next((c for c in cards if c['id'].endswith(':combo:1')
                              and c.get('decision') == 'BET' and c.get('odds_status') == 'sportsbet_sgm_quoted'
                              and _number(c.get('odds')) and c['odds'] >= 2
@@ -279,6 +293,8 @@ def build_tracking(roots, ledger_root, firewall):
                     # Kelvin 2026-11-11: a morning refresh that changes a slip replaces it;
                     # the record keeps what the 21:00 slip was. Same legs = no update.
                     old = records[prior]
+                    if (sidecar.get('sgm_rule') or 'banker-b2-v1') != old['rule']:
+                        continue
                     first = (old.get('morning_update') or {}).get('from') or _slip(old)
                     if not card:
                         if not (old.get('morning_update') or {}).get('cancelled'):
@@ -310,15 +326,14 @@ def build_tracking(roots, ledger_root, firewall):
                 # Any void leg makes the whole slip 作廢, even beside a lost leg: kept
                 # as a record, never counted as a bet (no assumed refund, no repriced
                 # win) — Kelvin 2026-11-03.
-                state = ('unpriced' if not _number(card.get('odds')) else 'void' if 'void' in states
-                         else 'lost' if 'lost' in states else 'pending' if 'pending' in states else 'won')
-                profit = round(card['odds']-1, 2) if state=='won' else -1 if state=='lost' else None
+                state, profit = settle_sgm(card.get('odds'), states)
                 records.append({'id':card['id'], 'day':day, 'event_name':card['event_name'], 'game_tag':tag,
                                 'start_time_utc':odds.get('event_start_time'), 'published_at':published,
                                 'snapshot_id':report.parent.name, 'odds':card['odds'], 'stake':1,
-                                'tracking_kind':card['tracking_kind'], 'model_version':card.get('model_version'),
+                                'tracking_kind':card['tracking_kind'], 'model_version':sidecar.get('sgm_rule') or card.get('model_version'),
+                                'rule': sidecar.get('sgm_rule') or 'banker-b2-v1',
                                 # Stop-loss scope (EXP-20261027-21) is the formal policy in force at publication.
-                                'strategy_profile':sidecar.get('strategy_profile'),
+                                'strategy_profile': ('banker-steady-c-ms2-v1' if sidecar.get('sgm_rule') == 'banker-c-ms2-v1' else 'banker-steady-b2-v1') if sidecar.get('strategy_profile') in STEADY_POLICIES else sidecar.get('strategy_profile'),
                                 'model_probability':card.get('model_probability', card.get('metrics',{}).get('model_probability')),
                                 'state':state, 'profit':profit, 'legs':legs,
                                 'settled_at':max((l.get('settled_at') or '' for l in legs),default='') or None})

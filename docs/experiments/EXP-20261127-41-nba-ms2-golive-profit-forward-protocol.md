@@ -51,3 +51,9 @@
 - **任何一個 arm 0 注** → 判 `insufficient`，唔係「冇分別」。
 - **精選次要**：直接用 sidecar 已發佈嘅 `featured`／`featured_legacy`＋每日頭 10，扣走撤盤（shadow 用 `Featured_Availability_Legacy.json`，唔發通知）。log-loss 次要只計有 `p_ms2` 嘅腿。
 - **S2 舊測試**：`nba_s2_forward/evaluate.py` 加 `END = 2026-11-28`，佢嘅窗唔會混入 MS2 數據（判決早已凍結）。
+
+## 修訂 2（2026-11-29，MP 仲未判；Sol 覆核 EXP-20261129-10 時順帶捉到）
+- 快照改為**逐場**揀最早、開波前、通過 dashboard 發佈驗證嘅 production 快照（之前係每日最早一份，21:45 補嘅場會漏）；排除 `no_prediction`。
+- 結算行要同結算程式寫出嚟嘅格式一樣先收：64 位 hash、`settled_at` 唔可以喺未來、非 void 要有數字 `actual`；同一隻腳有幾行就用最早嗰行。
+- 3 日寬限按悉尼時間同 `settled_at` 計，結果唔會因為幾時掃描而變。
+- 呢啲只係令數據母體同 dashboard 一致；判決規則、門檻、arm 全部冇變。11-29 已有 1 日／21 注，修改前後一樣。

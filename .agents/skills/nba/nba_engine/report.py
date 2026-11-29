@@ -17,9 +17,9 @@ from .legs import MARKET, Leg
 
 SCHEMA = "nba-market-eval-legs/v1"
 ENGINE_ID = "nba_engine:ms2+b2"
-STRATEGY_PROFILE = "banker-steady-b2-v1"   # the dashboard/ledger key for the formal banker line
+STRATEGY_PROFILE = "banker-steady-c-ms2-v1"   # the dashboard/ledger key for the formal banker line
 STEADY_MARKER = f"正式穩膽政策：{STRATEGY_PROFILE}"
-DISCLAIMER = ("正式穩膽 = steady（B2，EXP-20261027-21）：命中率產品線，模型預期 EV 為負；"
+DISCLAIMER = ("正式穩膽 = steady（C，EXP-20261129-10）：命中率產品線，模型預期 EV 為負；"
               "固定 $1 平注；累計 −10u 或 60 注後 ROI 上限 <0 自動暫停。")
 
 
@@ -104,10 +104,10 @@ RESEARCH_VERSION = "banker-ev-shadow-v1"
 
 
 def research_record(proposal, quote, verified, paused=None) -> dict:
-    """The B2 pick as an OBSERVE record, bet or not, with its real SGM quote."""
+    """A quoted OBSERVE record for either the published or shadow selection."""
     p = joint(proposal)
     price = (quote or {}).get("decimal_odds") if verified else None
-    reasons = ["穩膽研究記錄：同正式組合 1（steady／B2）同一套揀法，用嚟追蹤；停損暫停期間照記錄。正式注以組合 1 為準。"]
+    reasons = ["穩膽研究記錄：保留揀選組合同報價；停損暫停期間照記錄。正式注以組合 1 為準。"]
     if not verified:
         reasons.append("未取得有效 Sportsbet 組合報價。")
     elif price < 2.0:
@@ -154,6 +154,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "event_start_time": odds.get("event_start_time"),
         "game_date": meta.get("date"), "away": odds["away_team"], "home": odds["home_team"],
         "season_phase": meta.get("season_phase"), "strategy_profile": STRATEGY_PROFILE,
+        "sgm_rule": diagnostics.get("sgm_rule"),
         "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "line": l.line, "side": "over",
                   "price": l.price, "p_final": _round(l.p_final), "p_market": _round(l.market),
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
