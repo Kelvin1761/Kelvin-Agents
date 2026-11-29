@@ -38,6 +38,17 @@ def _key(tag, leg):
     return (tag, leg.get('player'), market, float(line) if _number(line) else None, leg.get('side') or 'over')
 
 
+# EXP-20261129-10 修訂 2 (Kelvin 2026-11-29「use it for tonight's analysis for tmr's games」): on the switch day a
+# morning refresh under C may replace (or, after a B2 NO BET, create) the slip of a B2 21:00 publication. One direction
+# only: a C publication is never replaced by a B2 refresh. The record then carries C's rule and stop-loss policy.
+SGM_UPGRADES = {('banker-b2-v1', 'banker-c-ms2-v1')}
+SGM_SWITCH_DAY = '2026-11-30'   # the only target date whose B2 21:00 slips may be upgraded by a C morning refresh
+
+
+def _upgrade(published_rule, refresh_rule, day, role):
+    return role == 'final_refresh' and day == SGM_SWITCH_DAY and (published_rule, refresh_rule) in SGM_UPGRADES
+
+
 def settle_sgm(odds, states):
     """Apply the dashboard's whole-slip void and settlement policy."""
     state = ('unpriced' if not _number(odds) else 'void' if 'void' in states
@@ -270,7 +281,7 @@ def build_tracking(roots, ledger_root, firewall):
                 rule = sidecar.get('sgm_rule') or 'banker-b2-v1'
                 if role == 'production':
                     production_rules.setdefault(tag, rule)
-                elif role == 'final_refresh' and production_rules.get(tag) != rule:
+                elif role == 'final_refresh' and production_rules.get(tag) != rule and not _upgrade(production_rules.get(tag), rule, day, role):
                     continue
                 # Formal combos only from a sidecar bound to this exact report.
                 cards = nba_combos(sidecar, day, tag, []) if nba_report_sidecar(report) else []
@@ -293,10 +304,13 @@ def build_tracking(roots, ledger_root, firewall):
                     # Kelvin 2026-11-11: a morning refresh that changes a slip replaces it;
                     # the record keeps what the 21:00 slip was. Same legs = no update.
                     old = records[prior]
-                    if (sidecar.get('sgm_rule') or 'banker-b2-v1') != old['rule']:
+                    cross = rule != old['rule']
+                    if cross and not _upgrade(old['rule'], rule, day, role):
                         continue
                     first = (old.get('morning_update') or {}).get('from') or _slip(old)
                     if not card:
+                        if cross:   # a C NO BET never voids the B2 slip it would have replaced
+                            continue
                         if not (old.get('morning_update') or {}).get('cancelled'):
                             records[prior] = {**old, 'state':'void', 'profit':None,
                                               'morning_update':{'at':published, 'from':first, 'cancelled':True}}

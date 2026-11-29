@@ -428,7 +428,10 @@ def test_c_tracking_uses_published_combo_not_b2_shadow(tmp_path):
     assert {l['player'] for l in rows[0]['legs']} == {'First Player', 'Second Player'}
 
 
-def test_refresh_rule_boundary_preserves_production_policy(tmp_path):
+def test_switch_day_c_refresh_replaces_b2_slip_with_c_policy(tmp_path, monkeypatch):
+    from services import nba_tracking
+    monkeypatch.setattr(nba_tracking, 'SGM_SWITCH_DAY', '2026-10-25')
+    # EXP-20261129-10 修訂 2: B2 21:00 publication, C morning refresh with different legs -> C replaces it.
     first = publication(tmp_path, 'z-2100')
     _patch_sidecar(first, strategy_profile='banker-steady-b2-v1')
     refresh = publication(tmp_path, 'a-0830', role='final_refresh', created='2026-10-24T21:30:00+00:00')
@@ -436,16 +439,43 @@ def test_refresh_rule_boundary_preserves_production_policy(tmp_path):
     _patch_sidecar(refresh, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
     results(tmp_path)
     row = build(tmp_path)['records'][0]
-    assert row['snapshot_id'] == 'z-2100' and row['rule'] == 'banker-b2-v1'
-    assert row['strategy_profile'] == 'banker-steady-b2-v1' and 'morning_update' not in row
+    assert row['snapshot_id'] == 'a-0830' and row['rule'] == 'banker-c-ms2-v1'
+    assert row['strategy_profile'] == 'banker-steady-c-ms2-v1' and row['morning_update']['from']
     from nba_steady_policy import counted, POLICY, C_POLICY
-    assert counted([row], policy=POLICY) == [row]
-    assert counted([row], policy=C_POLICY) == []
+    assert counted([row], policy=POLICY) == []
 
 
-def test_refresh_different_policy_cannot_create_record_after_no_bet(tmp_path):
+def test_switch_day_c_refresh_may_create_record_after_b2_no_bet(tmp_path, monkeypatch):
+    from services import nba_tracking
+    monkeypatch.setattr(nba_tracking, 'SGM_SWITCH_DAY', '2026-10-25')
     prod = publication(tmp_path, 'z-prod', probability=.2)
     _patch_sidecar(prod, sgm_rule='banker-b2-v1')
     refresh = publication(tmp_path, 'a-refresh', role='final_refresh', created='2026-10-24T21:30:00+00:00')
     _patch_sidecar(refresh, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
-    assert build(tmp_path)['records'] == []
+    rows = build(tmp_path)['records']
+    assert len(rows) == 1 and rows[0]['rule'] == 'banker-c-ms2-v1'
+
+
+def test_b2_refresh_never_replaces_c_publication(tmp_path):
+    first = publication(tmp_path, 'z-2100')
+    _patch_sidecar(first, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
+    refresh = publication(tmp_path, 'a-0830', role='final_refresh', created='2026-10-24T21:30:00+00:00')
+    _swap_leg(refresh)
+    _patch_sidecar(refresh, strategy_profile='banker-steady-b2-v1', sgm_rule='banker-b2-v1')
+    results(tmp_path)
+    row = build(tmp_path)['records'][0]
+    assert row['snapshot_id'] == 'z-2100' and row['rule'] == 'banker-c-ms2-v1' and 'morning_update' not in row
+
+
+def test_upgrade_only_on_switch_day_and_c_no_bet_keeps_b2(tmp_path, monkeypatch):
+    from services import nba_tracking
+    first = publication(tmp_path, 'z-2100')
+    _patch_sidecar(first, strategy_profile='banker-steady-b2-v1')
+    refresh = publication(tmp_path, 'a-0830', role='final_refresh', created='2026-10-24T21:30:00+00:00', probability=.2)
+    _patch_sidecar(refresh, strategy_profile='banker-steady-c-ms2-v1', sgm_rule='banker-c-ms2-v1')
+    results(tmp_path)
+    monkeypatch.setattr(nba_tracking, 'SGM_SWITCH_DAY', '2026-10-25')
+    row = build(tmp_path)['records'][0]          # C refresh has no slip -> B2 slip kept, not voided
+    assert row['rule'] == 'banker-b2-v1' and row['state'] != 'void' and 'morning_update' not in row
+    assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', '2026-12-01', 'final_refresh') is False
+    assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', nba_tracking.SGM_SWITCH_DAY, 'production') is False

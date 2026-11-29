@@ -42,3 +42,11 @@
   過咗 target 日＋3 日（悉尼時間，按 `settled_at`）仍未結算嘅注剔走，之後補返都唔再計。
 - **停損**：C policy 只計每隻腳都有結果嘅組合，避免「一腳輸先記 −1u、之後另一腳 void」留低錯誤暫停。
 - **報價**：C 先報；B2 同腳就共用報價，唔同先第二次報；任何報價錯誤（缺欄、None）= 嗰邊 NO BET，唔會令場次分析失敗。B2 shadow 唔出 dashboard feed。
+
+## 修訂 2（2026-11-29 21:45，11-30 比賽開波同朝早 refresh 之前；Kelvin「can we use it for tonight's analysis for tmr's games」）
+- C 已經喺 e63a4307 上線（21:39 activated）。11-29 21:07 嗰份 production（target 11-30）係 B2。
+- **切換日例外**：朝早 final refresh（06:30 起，用 C）可以**單向**取代 B2 21:00 嘅 SGM 注單（腿唔同先換；B2 NO BET 嘅場次 C 可以新增紀錄），
+  紀錄改用 C 規則同 C 停損 policy；C 注單永遠唔會被 B2 refresh 取代。**只限 target 2026-11-30、只限 final_refresh**（`nba_tracking.SGM_SWITCH_DAY`）；C 朝早 NO BET 唔會作廢原本嘅 B2 注單（Sol 覆核）。SGM 唔發 Telegram，精選唔跟朝早更新（凍結 21:00），所以唔會重發精選 card。
+- **Forward（SC）唔變**：母體只用 production 快照，11-30 嘅 production 係 B2 → 11-30 唔計；START 仍然係第一日有 C production 場次 = 12-01。
+  11-30 嘅 C 朝早注單只喺 dashboard 追蹤同 C 停損入面出現。
+- C 停損由 11-30 嘅 C 朝早注單開始計（只計每隻腳都有結果嘅組合）。
