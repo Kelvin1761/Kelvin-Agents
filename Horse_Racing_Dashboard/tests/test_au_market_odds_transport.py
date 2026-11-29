@@ -78,3 +78,38 @@ def test_misfiled_snapshot_is_skipped_and_previous_price_shown(tmp_path):
     enrich_au_market_odds(meeting, {"Kelvin": [race]}, now=datetime(2026, 11, 21, 12, tzinfo=ZoneInfo("Australia/Sydney")))
     assert (horses[2].market_win_odds, horses[2].market_place_odds) == (1.6, 1.06)
     assert horses[2].market_odds_captured_at.startswith("2026-11-20T22:00:00")
+
+
+def test_small_field_writes_win_odds_without_place_while_larger_field_skips(tmp_path):
+    """澳洲 ≤4 匹冇位置盤：4 匹場照寫獨贏同時間、位置留 None；8 匹場缺位置兩個都唔寫。"""
+    now = datetime(2026, 11, 29, 11, tzinfo=ZoneInfo("Australia/Sydney"))
+
+    small_dir = tmp_path / "small"
+    small_dir.mkdir()
+    small_horses = [SimpleNamespace(horse_number=n, market_win_odds=None, market_place_odds=None)
+                    for n in range(1, 5)]
+    (small_dir / "odds_history.json").write_text(json.dumps({
+        "2": {"2026-11-29T10:00:00|morning-refresh": {
+            str(n): [str(2.0 + n), None] for n in range(1, 5)
+        }}
+    }))
+    small_meeting = SimpleNamespace(region=Region.AU, date="2026-11-29", folder_paths={"auto": str(small_dir)})
+    enrich_au_market_odds(small_meeting, {"auto": [SimpleNamespace(race_number=2, horses=small_horses)]}, now=now)
+    assert [(h.market_win_odds, h.market_place_odds) for h in small_horses] == [
+        (3.0, None), (4.0, None), (5.0, None), (6.0, None)
+    ]
+    assert all(h.market_odds_captured_at.startswith("2026-11-29T10:00:00") for h in small_horses)
+
+    big_dir = tmp_path / "big"
+    big_dir.mkdir()
+    big_horses = [SimpleNamespace(horse_number=n, market_win_odds=None, market_place_odds=None)
+                  for n in range(1, 9)]
+    (big_dir / "odds_history.json").write_text(json.dumps({
+        "3": {"2026-11-29T10:00:00|morning-refresh": {
+            str(n): [str(2.0 + n), None] for n in range(1, 9)
+        }}
+    }))
+    big_meeting = SimpleNamespace(region=Region.AU, date="2026-11-29", folder_paths={"auto": str(big_dir)})
+    enrich_au_market_odds(big_meeting, {"auto": [SimpleNamespace(race_number=3, horses=big_horses)]}, now=now)
+    assert all(h.market_win_odds is None and h.market_place_odds is None for h in big_horses)
+    assert all(not hasattr(h, "market_odds_captured_at") for h in big_horses)

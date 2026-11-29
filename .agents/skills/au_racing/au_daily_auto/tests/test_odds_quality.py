@@ -14,8 +14,9 @@ from odds_quality import dashboard_odds_issues, has_snapshot, snapshot_day
 def test_empty_placeholder_and_nonfinite_prices_do_not_prove_capture():
     key = "2026-10-16T10:00:00|morning-refresh"
     for prices in ({}, {"1": ["W", "P"]}, {"1": ["NaN", "1.4"]},
-                   {"1": ["3", "Infinity"]}, {"1": [True, "1.4"]},
-                   {"1": ["3", "-"]}, [], None):
+                   {str(n): ["3", "Infinity"] for n in range(1, 6)},   # 5 匹場要位置價；≤4 匹獨贏就算（has_prices）
+                    {"1": [True, "1.4"]},
+                   {str(n): ["3", "-"] for n in range(1, 6)}, [], None):
         assert not has_snapshot({key: prices}, day="2026-10-16")
     assert has_snapshot({key: {"1": ["3", "1.4"]}}, day="2026-10-16")
 
@@ -87,7 +88,8 @@ def _payload(meetings):
 def test_unopened_meeting_is_not_a_real_issue():
     """2026-11-25：晚更睇下一日、細郊區場冇定額盤 —— 成個場次 0 價、其他場次正常 = 未開盤，唔令 run partial。"""
     from odds_quality import split_unopened_markets
-    p = _payload({"Wyong": [[(3.0, 1.5), (5.0, 2.0)]], "Geelong": [[(None, None), (None, None)], [(None, None)]]})
+    p = _payload({"Wyong": [[(3.0, 1.5), (5.0, 2.0), (6.0, 2.2), (8.0, 2.6), (11.0, 3.0)]],   # 證明場要 >4 匹
+                  "Geelong": [[(None, None), (None, None)], [(None, None)]]})
     real, unopened = split_unopened_markets(p)
     assert unopened == ["2026-11-25|Geelong"] and real == []
 
@@ -100,3 +102,85 @@ def test_partly_priced_race_and_all_unpriced_stay_real():
     broken = _payload({"Wyong": [[(None, None)]], "Geelong": [[(None, None)]]})
     real, unopened = split_unopened_markets(broken)
     assert unopened == [] and len(real) == 2            # 全部冇價 = 抓價壞咗，照報
+
+
+def test_four_runners_win_only_is_ok_but_five_runners_missing_place_still_fails():
+    """澳洲 ≤4 匹冇位置盤（Sportsbet 唔開 Fixed Place），只要有獨贏就唔算問題；>4 匹缺位置照報。"""
+    from odds_quality import split_unopened_markets
+    four = _payload({"Sunshine Coast": [[(2.1, None), (3.5, None), (5.0, None), (8.0, None)]]})
+    assert dashboard_odds_issues(four) == []
+    assert split_unopened_markets(four) == ([], [])
+
+    five = _payload({"Sunshine Coast": [[(2.1, 1.2), (3.5, 1.5), (5.0, 2.0), (8.0, 2.8), (11.0, None)]]})
+    issues = dashboard_odds_issues(five)
+    assert len(issues) == 1 and "4/5 runners" in issues[0]
+    real, unopened = split_unopened_markets(five)
+    assert real == issues and unopened == []
+
+
+def test_abandoned_venue_is_exempted_while_other_venues_still_checked():
+    """AllRacing 標記全場取消嘅 venue 唔報缺價；其他 venue 照驗，預設 abandoned=() 行為不變。"""
+    from odds_quality import split_unopened_markets
+    p = _payload({
+        "Grafton": [[(3.0, 1.5), (None, None)]],
+        "Wyong": [[(4.0, 1.8), (None, None)]],
+    })
+    assert len(dashboard_odds_issues(p)) == 2
+    assert len(split_unopened_markets(p)[0]) == 2
+
+    issues = dashboard_odds_issues(p, abandoned=["Grafton"])
+    assert len(issues) == 1 and "Wyong" in issues[0]
+    real, unopened = split_unopened_markets(p, abandoned=["Grafton"])
+    assert real == issues and unopened == []
+
+    all_zero_abandoned = _payload({
+        "Grafton": [[(None, None), (None, None)]],
+        "Wyong": [[(3.0, 1.5), (5.0, 2.0)]],
+    })
+    assert split_unopened_markets(all_zero_abandoned, abandoned=["Grafton"]) == ([], [])
+
+
+def test_dated_abandoned_only_exempts_that_day():
+    """"日期|venue" 只豁免嗰日；同名馬場另一日照驗（排程傳嘅係呢個格式）。"""
+    from odds_quality import split_unopened_markets
+    p = _payload({"Grafton": [[(3.0, 1.5), (None, None)]]})
+    day = p["meetings"][0]["date"]
+    assert split_unopened_markets(p, abandoned=[f"{day}|Grafton"]) == ([], [])
+    assert len(split_unopened_markets(p, abandoned=["1999-01-01|Grafton"])[0]) == 1
+
+
+def test_has_prices_accepts_win_only_for_small_fields():
+    """≤4 匹冇位置盤：快照有獨贏就算有價；5 匹以上照要贏＋位。"""
+    from odds_quality import has_prices
+    four = {"1": [2.0, None], "2": [3.0, None], "3": [5.0, None], "4": [9.0, None]}
+    assert has_prices(four, field_size=4)
+    assert not has_prices(four)                          # 唔知馬數 → 照舊要贏＋位
+    assert not has_prices({str(n): [2.0 + n, None] for n in range(1, 6)}, field_size=5)
+    assert has_prices({str(n): [2.0 + n, 1.5] for n in range(1, 6)}, field_size=5)
+    # 稀疏快照：5 匹場只記到 1 匹獨贏（快照只寫有價嘅馬）→ 唔可以當 ≤4 匹
+    assert not has_prices({"1": [2.0, None]}, field_size=5)
+
+
+def test_small_field_only_meeting_does_not_prove_place_prices_work():
+    """淨係細場獨贏齊嘅場次唔可以證明抓價冇壞，令大場全缺位置價被當未開盤。"""
+    from odds_quality import split_unopened_markets
+    p = _payload({
+        "Tiny": [[(2.0, None), (3.0, None), (5.0, None)]],
+        "Big": [[(2.0, None), (3.0, None), (5.0, None), (8.0, None), (12.0, None)]],
+    })
+    real, unopened = split_unopened_markets(p)
+    assert unopened == [] and len(real) == 1 and "Big" in real[0]
+
+
+def test_starter_count_excludes_scratched(tmp_path):
+    """Racecard 列 8 匹、4 匹 status:Scratched → 實際 4 匹（2026-11-29 Sunshine Coast R2）。"""
+    from odds_quality import starter_count
+    card = "\n".join(
+        f"{n}. Horse {n}" + (" - status:Scratched" if n in (1, 2, 4, 8) else f" ({n})")
+        for n in range(1, 9))
+    (tmp_path / "2026-11-29 Sunshine Coast Race 2 Racecard.md").write_text(card + "\n", encoding="utf-8")
+    assert starter_count(tmp_path, 2) == 4
+    assert starter_count(tmp_path, 3) is None
+    from unittest.mock import patch as _patch
+    with _patch("pathlib.Path.read_text", side_effect=PermissionError("denied")):
+        assert starter_count(tmp_path, 2) is None       # 讀唔到 → 唔知馬數，唔中止掃描

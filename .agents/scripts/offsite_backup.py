@@ -365,6 +365,15 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _zstd() -> str:
+    """zstd 絕對路徑。launchd PATH 好細（冇 Homebrew），淨係寫 `zstd` 會 command not found（2026-11-26～29 備份連續失敗）。"""
+    found = shutil.which("zstd") or next(
+        (p for p in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd") if os.access(p, os.X_OK)), None)
+    if not found:
+        raise BackupError("搵唔到 zstd（brew install zstd）")
+    return shlex.quote(found)
+
+
 def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[Path]:
     """tar（只包 file_list 列出嘅檔）→ zstd → openssl → 切舊。→ 每舊嘅路徑。"""
     listing = workdir / "files.txt"
@@ -372,7 +381,7 @@ def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[P
     prefix = workdir / "part."
     pipeline = (
         f"tar -C {shlex.quote(group['base'])} --null -cf - -T {shlex.quote(str(listing))}"
-        f" | zstd -q -T0 -10"
+        f" | {_zstd()} -q -T0 -10"
         f" | openssl enc -aes-256-cbc -pbkdf2 -iter {PBKDF2_ITER} -salt -pass file:{shlex.quote(key_file)}"
         f" | split -b {PART_BYTES} -a 3 - {shlex.quote(str(prefix))}"
     )
@@ -388,7 +397,7 @@ def unpack(parts: list[Path], key_file: str, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     cat = " ".join(shlex.quote(str(p)) for p in parts)
     pipeline = (f"cat {cat} | openssl enc -d -aes-256-cbc -pbkdf2 -iter {PBKDF2_ITER} -pass file:{shlex.quote(key_file)}"
-                f" | zstd -q -d | tar -C {shlex.quote(str(dest))} -xf -")
+                f" | {_zstd()} -q -d | tar -C {shlex.quote(str(dest))} -xf -")
     proc = subprocess.run(["/bin/bash", "-o", "pipefail", "-c", pipeline], capture_output=True,
                           encoding="utf-8", errors="replace")
     if proc.returncode != 0:
