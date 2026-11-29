@@ -61,13 +61,13 @@ def test_production_start_settlement_and_void(tmp_path, monkeypatch):
 
 
 def test_pending_day_stops_window_and_void_after_grace(tmp_path, monkeypatch):
-    from datetime import date, timedelta
+    from datetime import datetime, timedelta
     ev = module()
     monkeypatch.setattr(ev.helpers, 'production_games', fixture_games)
     monkeypatch.setattr(ev, '_review_price', lambda candidate, odds: (2.5, 'current'))
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
-    day = (date.today() - timedelta(days=1)).isoformat()
+    day = (datetime.now(ev.helpers.SYDNEY).date() - timedelta(days=1)).isoformat()  # grace is Sydney days, not host days
     snap = root / f'{day} NBA Analysis' / '_prediction_snapshots' / 'prod'
     snap.mkdir(parents=True)
     (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production', 'target_date': day, 'completeness': 'partial', 'created_at': day + 'T23:00:00+00:00'}))
@@ -122,11 +122,14 @@ def test_force_cannot_overwrite_default_frozen_result(tmp_path, monkeypatch):
 
 
 def test_lost_then_pending_then_void_never_counts(tmp_path, monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     ev = module()
     monkeypatch.setattr(ev.helpers, 'production_games', fixture_games)
     monkeypatch.setattr(ev, '_review_price', lambda *args: (2.5, 'current'))
     day = datetime.now(ev.helpers.SYDNEY).date().isoformat()
+    # settled_at must be in the past at any wall-clock time: _verified_settlement rejects future rows, so a fixed
+    # f'{day}T01:00Z' (= 12:00 AEDT / 11:00 AEST) failed every Sydney morning. Still inside the grace window.
+    settled_at = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
     snap = root / f'{day} NBA Analysis' / '_prediction_snapshots' / 'prod'
@@ -137,7 +140,7 @@ def test_lost_then_pending_then_void_never_counts(tmp_path, monkeypatch):
     (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'sgm_rule': ev.RULE, 'review_candidates': [candidate]}))
     (snap / 'Sportsbet_Odds_X.json').write_text('{}')
     def row(leg, outcome):
-        return {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', **leg, 'outcome': outcome, 'actual': 9, 'settled_at': day + 'T01:00:00+00:00', 'results_sha256': 'a'*64}
+        return {'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', **leg, 'outcome': outcome, 'actual': 9, 'settled_at': settled_at, 'results_sha256': 'a'*64}
     path = ledger / f'{day}.jsonl'
     path.write_text(json.dumps(row(legs[0], 'miss')) + '\n')
     details = {}
