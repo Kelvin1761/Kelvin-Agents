@@ -19,7 +19,7 @@
 腳本改為 `course` ＋ `sectional_times` 一齊睇之後重跑（下面係修正後結果）。
 
 **副作用（另案）**：`hkjc_racing_engine/performance_figure.py:77` 用 `course` 判泥地 → 2024–25 全天候往績冇入「泥地分段」（`tags.py` 嘅泥地表現標籤，**未入分**）。
-主表現數字係每場自己比較、直路 1000m 分段唔受影響（全天候冇 1000m）。未修，另開。
+主表現數字係每場自己比較、直路 1000m 分段唔受影響（全天候冇 1000m）。**已修（2026-11-29，見下）。**
 
 ## 結果（修正後；強 − 平常日，pp；門檻 +10pp）
 | 類 | 草地 全（CI） | 全天候 dev | 全天候 holdout | 全天候 全（CI） | 全天候 n強 | 判決 |
@@ -53,3 +53,10 @@ Kelvin：「手動揀嘅預設情境唔需要樣本啦，照做住先」，揀�
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 docs/experiments/patches/hkjc_scenario_check/diag_scenario_magnitude_surface.py "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/analysis/replay_all/v4/cons/base_venue_age.jsonl"
 ```
+
+## 數據修補（Kelvin 2026-11-29「修埋佢」）
+- 根源：`fast_extract_results.py` 2026-10-10（d2f581d91）先開始寫 `course`／`going`；之前嘅賽果檔從來冇補。
+- `hkjc_race_extractor/scripts/backfill_course_going.py`：用寫入端同一個 `race_conditions` 由 `sectional_times` 解析，只補缺欄、可重跑。
+  已跑：184 檔、1,786 場（175 場全天候）；原檔備份喺 `/Volumes/Kelvin Hardisk 1/WongChoi-Archive/backups/hkjc-results-course-backfill-20261129/`。
+- 驗證（補數前後 `performance_figure`，2025-06-01／2026-11-26／2026-11-29）：主表現數字同直路分段**逐匹一樣**（入分冇變）；
+  泥地分段 3,880 → 5,293 仗（2,143 仗由田草改返泥地），即「泥地表現」標籤（未入分）用返齊兩季全天候往績。
