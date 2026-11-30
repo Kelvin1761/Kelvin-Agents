@@ -22,13 +22,13 @@
 
 | # | 項目 | 狀態 | 備註 |
 |---|---|---|---|
-| B1 | **Tennis／NBA 死來源、死欄位盤點** → 剷走冇用嘅 | 🟡 | 先盤點：每個來源最後更新、每個欄位填充率、有冇入模型 |
-| B2 | 用穩定新來源補返數據；加新而有用嘅數據 | ⏸ 盤點後列方案 | 每個新欄位要做洩漏檢查（落注嗰刻拎唔拎得到） |
-| B3 | **每日數據健康總檢腳本**（評分 leaf、數據欄位、來源新鮮度、排程輸出）四個 domain | 🟡 | 一樣嘢一個標準：整合現有 field_health、data_contract、field_health_sports、job_freshness、health_sweep，唔重寫門檻 |
+| B1 | **Tennis／NBA 死來源、死欄位盤點** → 剷走冇用嘅 | 🟡 | 盤點完：**WTA 官方發球數據 11-05 起死（11-06 重建誤剷 ingest_wta_stats）→ 搬返（Hydrogen，分支 claude-wta-20261130）**；jeff_sackmann 6 月停（上游停更，已退役）；composite player-stats 7-30 停（mock，已冇用）；NBA 26 個退役欄仍寫 null → 停寫（Hydrogen，分支 claude-nbaclean-20261130）。發球 profile 65%：Challenger 男子 TML 已有（98%）；缺 WTA（修緊）＋WTA125／ITF（冇免費穩定來源） |
+| B2 | 用穩定新來源補返數據；加新而有用嘅數據 | ⏸ | 網球：WTA 搬返後補 11-05→今日；ITF／WTA125 發球只有付費來源（Matchstat／Sportradar／Statscore／Apify-TennisAbstract）→ **等 Kelvin 決定畀唔畀錢**。NBA 候選（未研究）：盤口隱含球隊總分／讓分做情境、ESPN box 自建對位防守（重建 team_dvp）、節奏、休息／背靠背／旅程、球證。每個要洩漏檢查 |
+| B3 | **每日數據健康總檢腳本**（來源新鮮度＋欄位＋排程＋覆蓋缺口）四個 domain | 🟡 Sol 覆核排隊 | `.agents/scripts/data_health_daily.py`＋launchd 07:45＋健康.sh 一節（695c6dbc，分支 claude-data-health-daily-20261130）。第一次跑即捉到 WTA ❌ |
 | B4 | 數據補返之後 Tennis／NBA 重新 fit／調整模型 | ⏸ 等 B2 | 一定過 model-regression-gate；網球重播、NBA evaluate.py |
-| B5 | **四個 forward tracker 核實有冇正常計數** | 🟡 | 已見：Tennis Sportsbet 對 Betfair 0/1000（11-16 起）；HKJC EXP-20261016-53 計數 None；AU EXP-20261125-08 0/7；HKJC EXP-20261008-03 137/80 同 NBA S2 14/14 夠數未判；HKJC 11-23/24 嘅只計到 11 場 |
+| B5 | **四個 forward tracker 核實有冇正常計數** | 🟡 | Hydrogen 核實：HKJC 1016-53 count 寫死 None（bug）；NBA S2、HKJC 1008-03 已判但總板仲 ready（顯示 bug）→ 修緊（分支 claude-fwdfix-20261130）；網球 Sportsbet 對 Betfair 71 場得 1 注＝條件近乎冇樣本（設計問題，⏸ Kelvin 決定改唔改）；HKJC 11-23/24 arm 由 11-26 先計（正常）；AU 幾個少見條件（正常）。原記錄：Tennis Sportsbet 對 Betfair 0/1000（11-16 起）；HKJC EXP-20261016-53 計數 None；AU EXP-20261125-08 0/7；HKJC EXP-20261008-03 137/80 同 NBA S2 14/14 夠數未判；HKJC 11-23/24 嘅只計到 11 場 |
 | B6 | Portfolio 自學面板保留期 | 🟡 | 頁面維持 7 日；原始覆盤檔 >14 日歸檔（唔刪，假設證據要追溯） |
-| B7 | 改善空間（gap_report）四個 domain 逐項做＋更新頁面 | 🟡 | AU／HKJC／Tennis 缺口多 |
+| B7 | 改善空間（gap_report）四個 domain 逐項做＋更新頁面 | 🟡 | 第一步清假缺口（未成熟週、網球欄名夾真 ID、HKJC 換騎係事件欄、quote.line 按盤口類型）→ Hydrogen（分支 claude-gapclean-20261130）。真缺口：AU 試閘證據弱 63%、網球發球 profile 65%／場地分層 15%、HKJC 人馬歷史（A8 A/B）|
 | B8 | 假設帳全部有人跟 | 🟡 | 19 條：重標後 watching 由 L3 自動判；AU 4 條加修正 arm（A9）；網球合併做收縮 forward（A10）；NBA 助攻／三分 forward（A10）；HKJC 2 條部分覆蓋，L3 判 bias |
 
 ## C. 決策紀錄
