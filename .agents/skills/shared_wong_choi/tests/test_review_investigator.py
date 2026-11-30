@@ -403,3 +403,13 @@ def test_run_hydrogen_both_fail_keeps_quota_signal(tmp_path, monkeypatch):
     monkeypatch.setattr(RI.review_ai, "_claude", lambda *a, **k: ("", "claude down"))
     data, err = RI.run_hydrogen(tmp_path)
     assert data is None and RI._is_quota_stop(err)
+
+
+def test_investigate_finds_archived_review(tmp_path):
+    out = tmp_path / "reviews" / "au"
+    out.mkdir(parents=True)
+    arch = tmp_path / "reviews" / "_archive" / "au" / "2026-11"
+    arch.mkdir(parents=True)
+    (arch / "2026-11-05.json").write_text(json.dumps({"date": "2026-11-05", "pair_autopsy": {"cases": []}}))
+    r = RI.investigate_day("au", "2026-11-05", out_dir=out, runner=lambda *a, **k: ("", ""))
+    assert r.get("status") != "no_review"

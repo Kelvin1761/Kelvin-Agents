@@ -167,3 +167,10 @@ def test_gate_comparison_skips_days_with_pending_and_uses_union_of_days():
     old = [_row("2026-12-01", -1.0), _row("2026-12-02", 1.0), _row("2026-12-03", 1.0)]
     cmp = featured.gate_comparison(live, old)
     assert cmp["days"] == 2 and cmp["total_diff"] == pytest.approx(2.0 - 1.0)       # 12-01: 1-(-1)=2；12-03: 0-1=-1；12-02 未結算剔走
+
+
+def test_card_carries_model_edge_notice():
+    # Kelvin 2026-12-01：照發精選但加備註
+    perf = featured.performance([])
+    msg = featured.telegram_message("2026-12-02", [], kind="main", perf=perf)
+    assert featured.MODEL_EDGE_NOTICE in msg

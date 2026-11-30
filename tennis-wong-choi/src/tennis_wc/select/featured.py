@@ -122,6 +122,10 @@ def choose(candidates: list[Candidate], already_featured_matches: set[int],
 
 MIN_DATA_QUALITY = 0.65
 
+# Kelvin 2026-12-01：照發精選，但講清楚（EXP-20261201-04／-09）：引擎自己按市場擬合嘅模型權重近期 ≈ 0，
+# 即係模型對市場未有證據有額外資訊；精選用原始模型 edge 揀，edge 可能主要係模型偏差。Dashboard 同一句。
+MODEL_EDGE_NOTICE = "⚠️ 模型對市場未有證據有優勢（系統校準權重 ≈ 0），精選 edge 可能係模型偏差；紙上測試中。"
+
 # 數據完整度門檻（Kelvin 2026-11-30，live；EXP-20261130-01）：兩位球員嘅發球 profile 都要「可用」先可以上精選。
 # 「可用」只用引擎自己嘅定義（serve.MIN_SAMPLES 場、有 hold_rate），唔另立門檻。WTA 125／ITF 冇免費逐場發球數據，
 # 自然被排除。冇門檻嘅舊規則由 featured_shadow 嘅 `no_data_gate` arm 紙上追蹤。
@@ -475,7 +479,7 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         head = [f"🎾 Tennis Wong Choi｜補充精選｜{match_date}",
                 f"新增 {len(picks)} 注（之前未開盤）"]
     verdict = forward_verdict(perf)
-    footer = ["", _progress_line(perf, gated_perf),
+    footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]
     return "\n".join(head + _pick_lines(picks) + footer)

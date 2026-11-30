@@ -272,3 +272,60 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
     assert item["count"] == 1 and item["status"] == "collecting"
+
+
+def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
+    _meeting(tmp_path, "2026-10-11_ShaTin", 10)
+    _meeting(tmp_path, "2026-10-18_ShaTin", 9)
+    _meeting(tmp_path, "2026-10-25_ShaTin", 8)
+    test = _test("first_section")
+    got = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert got["count"] == 17 and got["status"] == "collecting"
+    state = {"first_section_forward_final": {"line": "REVERT"}}
+    got = tracker.progress(test, root=tmp_path, ledger={}, state=state)
+    assert got["count"] is None and got["status"] == "decided"      # 定案唔再跟賽果場數增長
+
+
+def test_shadow_profile_with_rollback_gate_decision_is_decided(tmp_path):
+    key = "race_shape_legacy_unbounded"
+    base = {"active_races": 137, "races": 140}
+    for gate in ({"status": "retain_experimental_live"}, {"verdict": "retain_experimental_live"}):
+        ledger = {key: {**base, "rollback_gate": gate}}
+        got = tracker.progress(_test(key), root=tmp_path, ledger=ledger, state={})
+        assert got["status"] == "decided" and got["verdict"] == "retain_experimental_live"
+        assert "retain_experimental_live" in got["note"]
+    got = tracker.progress(_test(key), root=tmp_path, ledger={key: base}, state={})
+    assert got["status"] == "ready"
+
+
+def test_rollback_gate_first_enough_still_notifies_once(tmp_path):
+    key = "race_shape_legacy_unbounded"
+    ledger_path = _ledger(tmp_path / "l.json", {key: {"active_races": 137, "races": 140,
+                                                      "rollback_gate": {"status": "retain_experimental_live"}}}, [])
+    state, sent = {}, []
+    tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
+    assert any("rollback gate 有判決" in m and "retain_experimental_live" in m for m in sent)
+    n = len(sent)
+    tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == n                                    # 只提一次
+    # 舊 state 已經因「夠數」標 ready 提過 → 唔重複
+    old = {tracker.STATE_KEY: {"notified": {key: "ready"}}}
+    sent2 = []
+    tracker.remind(old, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent2.append(m) or True)
+    assert not sent2
+
+
+def test_decided_state_judge_uses_frozen_count_and_undecided_is_rough(tmp_path):
+    _meeting(tmp_path, "2026-10-18_ShaTin", 9)
+    _meeting(tmp_path, "2026-10-25_ShaTin", 8)
+    test = _test("first_section")
+    rough = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert rough["count"] == 17 and rough["rough"] and "粗計" in rough["note"]
+    assert "約17" in tracker._line(test, rough)
+    frozen = {"first_section_forward_final": {"line": "前速：12 場｜判定 REVERT", "races": 12}}
+    got = tracker.progress(test, root=tmp_path, ledger={}, state=frozen)      # 賽果已有 17 場，定案用凍結 12
+    assert got["status"] == "decided" and got["count"] == 12
+    legacy = {"first_section_forward_final": {"line": "前速：13 場｜判定 REVERT"}}   # 舊檔冇 races → 解 line
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=legacy)["count"] == 13
+    got = tracker.progress(test, root=tmp_path, ledger={}, state={"first_section_forward_final": {"line": "REVERT"}})
+    assert got["count"] is None                                              # 冇樣本數就唔扮有

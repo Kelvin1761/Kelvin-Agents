@@ -166,3 +166,18 @@ def test_mp_progress_and_verdict():
     assert tracker._verdict({"test": "MP", "verdict": "worse"}) == "建議退返舊 MS"
     row = tracker._board_row(tracker._forward_board(), test, progress)
     assert row["count"] == 12 and row["minimum"] == 28 and row["unit"] == "日"
+
+
+def test_s2_frozen_verdict_shows_decided_on_board():
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == "S2")
+    fb = tracker._forward_board()
+    cp = {"days": 28, "flagged_legs": 300}
+    decided = tracker._board_row(fb, test, {"days": 30, "flagged_legs": 320, "checkpoint": cp,
+                                            "ready": True, "verdict": "✅ PASS（訊號成立）"})
+    assert decided["status"] == "decided" and decided["verdict"] == "✅ PASS（訊號成立）"
+    ready = tracker._board_row(fb, test, {"days": 30, "flagged_legs": 320, "checkpoint": cp, "ready": True})
+    assert ready["status"] == "ready"
+    interim = next(t for t in tracker.FORWARD_TESTS if t.test == "F250")
+    row = tracker._board_row(fb, interim, {"bets": 260, "checkpoint": {"bets": 250}, "ready": True,
+                                           "verdict": "➡️ 繼續（中期唔判 PASS）"})
+    assert row["status"] == "ready"

@@ -55,14 +55,16 @@ def ledger_file(domain: str) -> Path:
     return control_root() / "field_health" / f"{domain}.jsonl"
 
 
-def flatten(d: dict, prefix: str = "", depth: int = 0) -> dict:
-    """攤平；純數字 key（球員 id 等）按出現次序變 <id1>、<id2>，令每行欄名一致又唔會互相覆蓋（Sol 2026-11-26）。"""
+def flatten(d: dict, prefix: str = "", depth: int = 0, ids: dict | None = None) -> dict:
+    """攤平；純數字 key（球員 id 等，包括單位數如 7、5）喺**每個 dict 自己嗰層**按數值排序變 <id1>、<id2>，
+    所以同一欄名唔受分支／key 出現次序影響（調換兩個 evidence 分支、或者 dict 插入次序唔同，欄名都一樣，基線唔會拆）。
+    `ids` 參數只為舊呼叫相容，已唔使用。
+    （2026-11-30：舊 regex `\\d{2,}` 漏咗單位數 id；之後「整份 evidence 首次出現次序」令欄名跟分支次序，Sol 搵到。）"""
     out = {}
-    n_ids = 0
+    numeric = sorted((k for k in (d or {}) if re.fullmatch(r"\d+", str(k))), key=lambda k: (int(str(k)), str(k)))
+    slot = {str(k): f"<id{n}>" for n, k in enumerate(numeric, 1)}
     for k, v in (d or {}).items():
-        if re.fullmatch(r"\d{2,}", str(k)):
-            n_ids += 1
-            k = f"<id{n_ids}>"
+        k = slot.get(str(k), k)
         key = f"{prefix}{k}"
         if isinstance(v, dict):
             if depth < 5:
@@ -110,7 +112,7 @@ def nba_rows(day: str) -> list[dict]:
     out = [dict(flatten(r), _kind="model") for r in by_leg.values()]
     out += [dict(flatten({"settle": {k: r.get(k) for k in ("actual", "minutes", "outcome", "y")}}), _kind="settle")
             for r in rows if r.get("row_type") == "settlement"]
-    out += [dict(flatten({"availability": {k: r.get(k) for k in ("espn_level", "espn_status", "official_level", "team")}}),
+    out += [dict(flatten({"availability": {k: r[k] for k in ("espn_level", "espn_status", "official_level", "team") if k in r}}),
                  _kind="availability") for r in rows if r.get("row_type") == "availability_obs"]
     for x in out:
         x.pop("_kind", None)
