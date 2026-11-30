@@ -251,9 +251,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分；否則維持只顯示",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     ForwardTest("first_section", "頭段速度（已退回）", "EXP-20261016-53", "state_judge", 150,
-                state_key="first_section_forward_final", action="每週自動判，見前速 forward 一段"),
+                since="2026-10-17", state_key="first_section_forward_final", action="每週自動判，見前速 forward 一段"),
     ForwardTest("official_injury", "官方傷患紀錄 B1", "EXP-20261020-02", "state_judge", 60,
-                state_key="official_injury_forward_final", action="每週自動判，見傷患記錄一段"),
+                since="2026-10-21", state_key="official_injury_forward_final", action="每週自動判，見傷患記錄一段"),
     ForwardTest("awt_experience", "冇泥地經驗（AWT）", "EXP-20261027-03", "awt_races", 30,
                 since="2026-10-28", action="夠數之後重跑分層加權差（預先登記），正數而且 CI 下界 > 0 先開排名候選"),
     # EXP-20261029-01 喺 36 個賽日再篩六個訊號（試閘、距最後一課、上仗後負荷、同日同場地快操速度、
@@ -457,6 +457,17 @@ def _ledger_summary(ledger_path: Path | None) -> dict:
     return summary
 
 
+ROUGH_NOTE = "粗計：有賽果場數，包括判定器可能剔除嘅場次"
+
+
+def _frozen_races(frozen: dict) -> int | None:
+    """凍結判決入面嘅樣本數：優先 `races` 欄，舊檔就由 line 入面「N 場」解返。"""
+    if isinstance(frozen.get("races"), int):
+        return frozen["races"]
+    m = re.search(r"(\d+)\s*場", str(frozen.get("line", "")))
+    return int(m.group(1)) if m else None
+
+
 def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dict:
     """{count, minimum, status, note} — status: collecting | ready | stalled | decided | unknown."""
     if test.decided:
@@ -469,8 +480,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
-            return {"count": None, "minimum": test.minimum, "status": "decided", "note": frozen["line"]}
-        return {"count": None, "minimum": test.minimum, "status": "collecting", "note": test.action}
+            # 定案：用凍結嗰刻判定器真係用咗幾多場，唔再跟住賽果場數增長（Sol 2026-11-30）
+            return {"count": _frozen_races(frozen), "minimum": test.minimum, "status": "decided",
+                    "note": frozen["line"]}
+        count = _race_count(root, test.since) if test.since else None
+        return {"count": count, "minimum": test.minimum, "status": "collecting",
+                "note": f"{ROUGH_NOTE}｜{test.action}" if count is not None else test.action, "rough": count is not None}
     if test.kind == "shadow_profile":
         item = ledger.get(test.profile)
         if not item:
@@ -478,8 +493,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         count = int(item.get("active_races") or 0)
         note = ""
         gate = item.get("rollback_gate") or {}
-        if gate.get("status"):
-            note = f"rollback gate：{gate['status']}"
+        gate_status = gate.get("status") or gate.get("verdict")
+        if gate_status:
+            note = f"rollback gate：{gate_status}"
         recorded = int(item.get("races") or 0)
         if count == 0 and recorded >= STALLED_AFTER_ROWS:
             return {"count": 0, "minimum": test.minimum, "status": "stalled",
@@ -487,9 +503,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if recorded == 0 and int(item.get("_ledger_rows") or 0) >= STALLED_AFTER_ROWS:
             return {"count": 0, "minimum": test.minimum, "status": "stalled",
                     "note": "ledger 有其他 profile 嘅記錄，呢個一場都冇 —— 唔喺預設 shadow 清單？要決定撤定駁返"}
+        if count >= test.minimum and gate_status and gate_status not in {"collecting", "pending", "not_ready"}:
+            return {"count": count, "minimum": test.minimum, "status": "decided",
+                    "note": note, "verdict": str(gate_status), "first_enough_notify": True}
     elif test.kind == "harness_ab":
         count = _harness_count(test, root)
-        note = ""
+        note = ROUGH_NOTE
     elif test.kind == "awt_races":
         count = _awt_race_count(root, test.since)
         note = ""
@@ -520,14 +539,17 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     else:
         return {"count": None, "minimum": test.minimum, "status": "unknown", "note": f"未知 kind {test.kind}"}
     status = "ready" if count >= test.minimum else "collecting"
-    return {"count": count, "minimum": test.minimum, "status": status, "note": note}
+    out = {"count": count, "minimum": test.minimum, "status": status, "note": note}
+    if test.kind == "harness_ab":
+        out["rough"] = True
+    return out
 
 
 ICON = {"collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "✅", "unknown": "❔"}
 
 
 def _line(test: ForwardTest, item: dict) -> str:
-    count = "—" if item["count"] is None else str(item["count"])
+    count = "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
     text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{count}/{item['minimum']}"
     if item["status"] == "ready":
         text += f" —— 夠數：{test.action}"
@@ -559,12 +581,18 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     for test in FORWARD_TESTS:
         item = progress(test, root=root, ledger=ledger, state=state)
         rows.append((test, item))
-        if item["status"] not in {"ready", "stalled"}:
+        first_decided = item["status"] == "decided" and item.get("first_enough_notify")
+        if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
-        marker = item["status"]
-        if sent.get(test.key) == marker:
-            continue
-        if item["status"] == "ready":
+        marker = "decided" if first_decided else item["status"]
+        already = {marker, "ready"} if first_decided else {marker}      # 舊 state 因「夠數」標咗 ready = 已提過
+        if sent.get(test.key) in already:
+            continue      # 已經因為「夠數」提過就唔重複（舊 state 標 ready）
+        if first_decided:
+            message = (f"⏰ Forward 測試夠數兼 rollback gate 有判決：{test.label}（{test.experiment}）"
+                       f"{item['count']}/{item['minimum']}｜{item.get('verdict')}\n"
+                       f"要做：Kelvin 決定留／退（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
+        elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"要做：{test.action}\n記錄：docs/experiments/{test.experiment}*.md")
         else:
@@ -576,7 +604,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="場",
                                    status={"unknown": "error"}.get(i["status"], i["status"]),
-                                   note=i["note"] or (t.action if i["status"] == "ready" else ""))
+                                   note=i["note"] or (t.action if i["status"] == "ready" else ""),
+                                   verdict=i.get("verdict"))
                             for t, i in rows])
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")

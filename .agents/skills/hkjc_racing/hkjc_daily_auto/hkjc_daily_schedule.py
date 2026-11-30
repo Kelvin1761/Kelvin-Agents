@@ -1999,7 +1999,7 @@ def first_section_forward_section(state: dict, out_dir: Path | None = None) -> s
             line += (f"\n✅ forward 夠 150 場同方向 —— 可以考慮重新上線（arm 權重寫返 scoring.py，用 保存.sh 發佈）；"
                      f"見 {FIRST_SECTION_EXP_DOC}")
         if verdict_text.startswith("REVERT") or int(races) >= FIRST_SECTION_FINAL_RACES:
-            state["first_section_forward_final"] = {"line": line, "decided_at": stamp()}
+            state["first_section_forward_final"] = {"line": line, "decided_at": stamp(), "races": int(races)}
         return "\n\n" + line
     except Exception as exc:  # noqa: BLE001
         log(f"first-section forward check failed: {exc}")
@@ -2060,7 +2060,7 @@ def official_injury_forward_section(state: dict, out_dir: Path | None = None) ->
             line += (f"\n✅ 預先登記確認條件達到。唔會自動轉 —— 你決定；做法見 {INJURY_EXP_DOC}"
                      "（OFFICIAL_INJURY_SCORING 改做 \"issue\"，用 保存.sh 發佈）")
         if not verdict_text.startswith("WAIT"):
-            state["official_injury_forward_final"] = {"line": line, "decided_at": stamp()}
+            state["official_injury_forward_final"] = {"line": line, "decided_at": stamp(), "races": int(races)}
         return "\n\n" + line
     except Exception as exc:  # noqa: BLE001
         log(f"official-injury forward check failed: {exc}")
