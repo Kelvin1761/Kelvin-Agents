@@ -47,6 +47,11 @@
 | B19 | NBA 助攻／三分 forward（EXP 草稿 B/C，評估腳本＋tracker 接好，20 測試過） | 🟡 待收貨＋改 EXP 編號（撞號） | 分支 claude-fwd-20261130 |
 | B20 | Astra 設計 AU 首次可見日期閘：三步（Formguide 擷取時寫 append-only 首見表 → 兩個評分器共用 as-of 查詢 → 對分後切 live） | 🟡 設計收到，待實作 | |
 
+| B21 | NBA 比賽情境特徵（總分線／隱含隊總分、節奏、按位置防守） | ❌ REJECT（EXP-20261201-01）：S 層變差（log loss +0.0034 CI 唔包 0）、MS 冇分別；唔入 main | 分支 claude-nbactx-20261130 |
+| B22 | 網球收縮 forward（EXP-20261201-04） | ❌ 唔開：功效 ~1%；發佈 model_prob 已經係 market.blend；真正問題喺揀注用原始 edge → 建議新精選 shadow arm「收縮後 edge 揀注」（未開，等 Kelvin） | 分支 claude-tennis-shrink-fwd-20261201 |
+| B23 | 異地備份 5 日冇成功（上載卡死） | 🟡 發佈緊（細舊＋按大細逾時＋續傳＋單組失敗唔拖垮）；⏸ Kelvin：rclone 共用 Google client_id 2026 年內停用，要自己建 client_id | 分支 claude-offsite-timeout-20261201 |
+| B24 | 每日數據健康第二輪（Sol 8 項 FIX＋網球 D−2 誤報） | 🟡 Sol 再覆核 | 8b314e85 |
+
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
 | 要求 | 狀態 | 去咗邊 |
