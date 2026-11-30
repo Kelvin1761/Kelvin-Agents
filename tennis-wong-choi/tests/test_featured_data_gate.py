@@ -70,3 +70,10 @@ def test_gate_off_before_cutover_and_complete_passes(monkeypatch):
     conn2 = _db()
     _seed(conn2, "2026-12-02", complete=True)
     assert [c.prop_id for c in featured.candidates(conn2, "2026-12-02", _now("2026-12-02"))] == [1]
+
+
+def test_card_carries_model_edge_notice():
+    # Kelvin 2026-12-01：照發精選但加備註
+    perf = featured.performance([])
+    msg = featured.telegram_message("2026-12-02", [], kind="main", perf=perf)
+    assert featured.MODEL_EDGE_NOTICE in msg
