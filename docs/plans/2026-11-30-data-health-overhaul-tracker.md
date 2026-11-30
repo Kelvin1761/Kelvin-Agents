@@ -67,7 +67,8 @@
 6. **Tennis 身份歷史修復**（claude-tennis-identity-20261130）：根因修咗（停止覆寫姓名）未發；歷史修復未做（事件 ID 含雙方 ID，要重設計）。
 7. **HKJC 人馬歷史／騎練組合 A/B**：未做（兩季表未證 PIT；騎練組合實際加減分要 ≥40 仗）。
 8. **週審 #2–#5 AU 首次可見日期閘**：Astra 三步設計已收，未實作。
-9. **⏸ Kelvin**：rclone 共用 Google client_id 要換自己嘅（https://rclone.org/drive/#making-your-own-client-id）。
+9. **網球停 Sportsbet 對 Betfair forward＋Betfair CLV 診斷**（claude-sharpclv-20261130，EXP-20261201-10，602 測試過）：Kelvin 已批停，未覆核、未發佈。現時數字：Betfair 收市 log loss 0.5929 好過模型 0.6462（99 場）。
+10. **⏸ Kelvin**：rclone 共用 Google client_id 要換自己嘅（https://rclone.org/drive/#making-your-own-client-id）。
 
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
