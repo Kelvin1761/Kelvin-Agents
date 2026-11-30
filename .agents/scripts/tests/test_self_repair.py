@@ -925,7 +925,7 @@ class Round4Tests(Round3Tests):
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         reports = []
         for n in range(5):
-            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 1,
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 0,
                                 "run_at": sr._iso(NOW + n * 1800)}
             reports.append(self.make(fake, now=NOW + n * 1800 + 60).run())
         self.assertTrue(all(not r.unknown for r in reports[:4]))
@@ -984,6 +984,82 @@ class Round4Tests(Round3Tests):
         self.make(fake, now=NOW + 1800).run()
         self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))   # 重試成功唔改起點
         self.assertEqual(since_args[-1], f"--since={sr._iso(NOW)}")
+
+
+class Round5Tests(Round3Tests):
+    """Sol round 5 覆核 FIX 項。"""
+
+    def test_a_diagnosis_bundle_uses_manifest_chosen_by_health_check(self):
+        mpath = str(self.tmp / "m-failed.json")
+        other = str(self.tmp / "m-later.json")
+        t0 = NOW - 600
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        fake.outputs = (NOW, other)                       # 舊做法會按 mtime 揀呢個
+        fake.jsons = {mpath: {"started_at": sr._iso(t0), "completed_at": sr._iso(t0 + 60)},
+                      other: {"started_at": sr._iso(t0 + 300), "completed_at": sr._iso(t0 + 360)}}
+        fake.tails = {mpath: "{}", other: "{}"}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "manifest_path": mpath,
+                            "started_at": sr._iso(t0), "completed_at": sr._iso(t0 + 60)}
+        rep = self.make(fake).run()
+        bundle = json.loads(Path(rep.unknown[0]["bundle"]).read_text())
+        self.assertEqual(bundle["manifest"]["path"], mpath)
+        self.assertEqual(bundle["manifest"]["started_at"], sr._iso(t0))
+        self.assertEqual(bundle["manifest"]["completed_at"], sr._iso(t0 + 60))
+
+    def test_c1_manifest_streak_is_authoritative_alternating_success_blocked(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        for n in range(8):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 1,
+                                "run_at": sr._iso(NOW + n * 1800)}
+            rep = self.make(fake, now=NOW + n * 1800 + 60).run()
+            self.assertFalse(rep.unknown, n)
+
+    def test_c1_cumulative_resets_when_non_blocked_observed(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        seq = ["blocked"] * 3 + ["succeeded"] + ["blocked"] * 3
+        for n, st in enumerate(seq):
+            self.fresh[SLOT] = {"fresh": True, "state": st, "skipped_locked": st == "blocked",
+                                "lock_streak": 0, "run_at": sr._iso(NOW + n * 1800)}
+            rep = self.make(fake, now=NOW + n * 1800 + 60).run()
+            self.assertFalse(rep.unknown, n)
+
+    def test_d_locked_run_never_fails_or_verifies_even_at_fifth_skip(self):
+        for extra in ({"skipped_locked": False, "lock_blocked": True},      # HKJC 第 5 次：skipped_locked 已關
+                      {"skipped_locked": True, "lock_blocked": True}):
+            fake = self.run_pending({"fresh": True, "state": "blocked", **extra, **span(NOW + 1800)})
+            self.assertFalse(fake.telegrams, extra)
+            self.assertIn(SLOT, self.state()["pending_verification"], extra)
+            self.assertNotIn("fix1234567", (self.state().get("rejected_commits") or {}).get(SLOT, []))
+
+    def test_e_recurrence_after_verified_does_not_reuse_old_notified_day(self):
+        since_args = []
+
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    since_args.append([c for c in cmd if str(c).startswith("--since=")][0])
+                    return 0, "oldsha1234\n"
+                return 0, ""
+        old_day = self.today_of(NOW - 3 * 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps(
+            {"first_seen_migrated": True, "notified": {old_day: [SLOT]}}))
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(since_args[-1], f"--since={sr._iso(NOW)}")
+
+    def test_e_legacy_state_backfills_once(self):
+        old_day = self.today_of(NOW - 3 * 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps({"notified": {old_day: [SLOT]}}))
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], f"{old_day}T00:00:00")
+        self.assertTrue(self.state()["first_seen_migrated"])
 
 
 if __name__ == "__main__":

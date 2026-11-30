@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -379,6 +380,44 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertEqual(c["state"], "succeeded")
         self.assertEqual(c["started_at"], "2026-11-30T01:00:00+00:00")
         self.assertTrue(c["fresh_manifest"])
+
+    def test_round5_fresh_stdout_does_not_lend_freshness_to_old_manifest_state(self):
+        """Sol round 5：48 小時前 manifest ＋ 新 stdout，狀態證據要當未知。"""
+        d = self.t / "runs" / "old"
+        d.mkdir(parents=True)
+        log = self.t / "prod2.log"
+        log.write_text("fresh stdout\n")
+        jf.REGISTRY["x.both2"] = ([str(self.t / "runs" / "*" / "attempt-*.json"), str(log)], 28)
+        man = d / "attempt-1.json"
+        old = time.time() - 48 * 3600
+        for state, code, want in (("succeeded", 75, "warn"), ("failed", 0, "ok")):
+            man.write_text(json.dumps({"state": state}))
+            os.utime(man, (old, old))
+            c = jf.check("x.both2")
+            self.assertTrue(c["fresh"])
+            self.assertFalse(c["fresh_manifest"])
+            self.assertIsNone(c["state"])
+            self.assertEqual(jf.classify("x.both2", code)[0], want, state)
+        # manifest 本身夠新就照用
+        os.utime(man, None)
+        man.write_text(json.dumps({"state": "failed"}))
+        self.assertEqual(jf.classify("x.both2", 0)[0], "bad")
+
+    def test_round5_alternating_success_and_blocked_streak_stays_one(self):
+        d = self.t / "runs" / "alt"
+        d.mkdir(parents=True)
+        base = time.time() - 3600
+        for i in range(6):
+            blocked = i % 2 == 1
+            ts = datetime.fromtimestamp(base + i * 600).astimezone().isoformat()
+            body = {"state": "blocked" if blocked else "succeeded", "mode": "postgame",
+                    "target_date": "2026-11-30", "scheduled_slot": f"s{i}", "completed_at": ts}
+            if blocked:
+                body["operations"] = [{"status": "skipped_locked", "detail": {}}]
+            f = d / f"attempt-{i}.json"
+            f.write_text(json.dumps(body))
+            os.utime(f, (base + i * 600, base + i * 600))
+        self.assertEqual(jf.check("x.manifest")["lock_streak"], 1)
 
 
 if __name__ == "__main__":

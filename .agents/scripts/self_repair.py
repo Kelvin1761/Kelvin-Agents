@@ -607,7 +607,8 @@ class SelfRepair:
                       lambda label=label: self.sys.kickstart(label))
 
     def _lock_streak(self, label: str, fresh: dict) -> int:
-        """連續見到「新」撞鎖 run 嘅輪數（同一個 run 唔重覆數；中間有正常 run 會喺 check_jobs 歸零）。"""
+        """撞鎖連續輪數。manifest 有可靠連續數（job_freshness.lock_streak > 0）就以佢為準；
+        冇（無工作範圍 / 無計數）先用跨巡查累計（同一個 run 唔重覆數；見到任何非撞鎖 run 喺 check_jobs 歸零）。"""
         shared = fresh.get("lock_streak")
         shared = shared if isinstance(shared, int) and not isinstance(shared, bool) and shared > 0 else 0
         streaks = self.state.setdefault("lock_streak", {})
@@ -616,7 +617,10 @@ class SelfRepair:
         if marker != cur.get("last"):
             cur = {"n": int(cur.get("n") or 0) + 1, "last": marker}
         streaks[label] = cur
-        return max(shared, cur["n"])                 # manifest／磁碟定義同跨巡查累計，取較大者
+        if shared > 0:                               # 有可靠 manifest 連續數 = 權威（交替成功／撞鎖唔會被累計誤升級）
+            streaks[label] = {"n": 0, "last": marker}
+            return shared
+        return cur["n"]                              # 冇 manifest 連續數嘅 job 先用跨巡查累計（見到非撞鎖 run 會歸零）
 
     def _resolve_llm(self, label: str) -> None:
         """事故解決 → 清走 LLM 去重指紋，之後同一個 job 再出事會重新診斷。"""
@@ -718,11 +722,17 @@ class SelfRepair:
         except (OSError, plistlib.InvalidFileException, ValueError):
             pass
         manifest = None
-        hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
+        chosen = (fresh or {}).get("manifest_path")
+        hit = None
+        if chosen:                                           # 沿用健康檢查揀中嘅 manifest（唔好再按 mtime 重揀）
+            hit = (0.0, str(chosen))
+        else:
+            hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
         if hit and hit[1].endswith(".json"):
             data = self.sys.read_json(hit[1]) or {}          # 讀成個 manifest（唔係尾 200 行，會截斷）
             manifest = {"path": hit[1], "text": self.sys.tail(Path(hit[1]), 200),
-                        "started_at": data.get("started_at"), "completed_at": data.get("completed_at")}
+                        "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
+                        "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
         elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
             manifest = {"path": hit[1], "approx_end": hit[0]}
         err_log = (recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path)))
@@ -854,6 +864,11 @@ class SelfRepair:
                 _wait(wait)
                 continue
             benign = self._fresh_benign(label, fresh)
+            # 先判斷有冇實跑：撞鎖跳過（無論連續第幾次）都未執行待驗證工作，只可以繼續等，唔可以驗證或者判無效。
+            # 撞鎖嘅告警級別由 check_jobs 另外處理。
+            if state == "blocked" and (fresh.get("lock_blocked") or fresh.get("skipped_locked")):
+                _wait("新 run 撞鎖跳過（未實跑），等下一次實跑")
+                continue
             last_exit = info.get("last_exit") if isinstance(info, dict) else None
             exit_ok = last_exit == 0 or (last_exit == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
             fresh_ok = fresh.get("fresh_manifest", fresh.get("fresh"))
@@ -895,17 +910,25 @@ class SelfRepair:
                     notified_today.append(label)
 
         just_seen: set[str] = set()
-        # incident_first_seen = 第一次偵測到嘅時間（搵修正 commit 嘅起點），同告警送達狀態無關
+        # incident_first_seen = 第一次偵測到嘅時間（搵修正 commit 嘅起點），同告警送達狀態無關。
+        # 舊 state（冇 incident_first_seen）靠 notified 補值只做一次（遷移）；之後復發一律用本次偵測時間，
+        # 否則舊 SHA 會被重新揀入 pending，吞咗新告警（Sol round 5 (e)）。
+        migrate = not self.state.get("first_seen_migrated")
         for u in self.report.unknown:
             lab = u["label"]
             if lab not in first_seen and lab not in pending:
-                for day, labs in sorted(notified_days.items()):
-                    if lab in (labs or []):
-                        first_seen[lab] = f"{day}T00:00:00"
-                        break
+                if migrate:
+                    for day, labs in sorted(notified_days.items()):
+                        if lab in (labs or []):
+                            first_seen[lab] = f"{day}T00:00:00"
+                            break
+                    else:
+                        first_seen[lab] = _iso(self.now)
+                        just_seen.add(lab)
                 else:
                     first_seen[lab] = _iso(self.now)
                     just_seen.add(lab)
+        self.state["first_seen_migrated"] = True
 
         for label, since_iso in list(first_seen.items()):
             if label in pending or label in just_seen:    # 今輪先偵測到：修正一定喺之後，下輪先搵

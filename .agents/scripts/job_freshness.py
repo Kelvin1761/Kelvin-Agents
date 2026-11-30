@@ -417,19 +417,25 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = _read_json(mhit[1]) if mhit else None
     manifest_age = None if mhit is None else (now - mhit[0]) / 3600
+    # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
+    # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
+    manifest_ok = manifest_age is not None and manifest_age <= max_age
+    sdata = data if manifest_ok else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
-    benign = benign_failure(label, data, _run_ts=mhit[0]) if (mhit and data) else None
+    benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
+    sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
+    lock_blocked = bool(sdata) and sstate == "blocked" and _is_lock_blocked(sdata)
     return {"label": label, "registered": True, "max_age_hours": max_age,
             "age_hours": None if age is None else round(age, 2),
             "fresh": age is not None and age <= max_age,
             "pending_first_run": pending,
-            "state": run_state(mhit[1]) if mhit else None,
-            "skipped_locked": bool(mhit) and skipped_locked(mhit[1]),
-            "fresh_manifest": manifest_age is not None and manifest_age <= max_age,
+            "state": run_state(mhit[1]) if (mhit and manifest_ok) else None,
+            "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
+            "lock_blocked": lock_blocked,
+            "fresh_manifest": manifest_ok,
+            "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,
             "benign": benign,
-            "lock_streak": (lock_streak(label, data, _run_ts=mhit[0])
-                            if (mhit and data and str(data.get("state") or data.get("status") or "").lower() == "blocked"
-                                and _is_lock_blocked(data)) else 0),
+            "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0]) if lock_blocked else 0,
             "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
             "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
