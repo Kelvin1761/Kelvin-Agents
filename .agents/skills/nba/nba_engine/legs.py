@@ -13,6 +13,7 @@ from nba_availability import classify_injury_status
 from nba_identity import player_name_key
 from nba_minutes import minutes_ratio
 from nba_schedule import canonical_team_abbr
+import nba_game_context
 
 from . import model
 
@@ -52,6 +53,10 @@ class Leg:
     p_ms2: float | None = None
     minutes_ratio: float | None = None
     expect: dict | None = None   # display only: S's mean and its factors (model.season_fit), rounded
+    # SHADOW game context (Kelvin 2026-11-30, phase 1): recorded, never in p_final / selection.
+    ctx: dict | None = None      # nba_game_context.leg_context numbers (ctx_* names)
+    p_ctx: float | None = None   # S with mu x ctx_factor
+    p_ms_ctx: float | None = None  # market + p_ctx through the MS layer
 
     @property
     def p_final(self) -> float | None:
@@ -169,12 +174,20 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
                 "per_minute": None if fit["per_minute"] is None else round(fit["per_minute"], 4),
                 "opponent_factor": round(fit["opponent_factor"], 3), "games": fit["games"]}
+            try:   # shadow only: a context failure must never touch a leg
+                ctx = nba_game_context.leg_context(package.get("game_context"), team, opponent, stat,
+                                                   str(p.get("position") or "")[:1].upper())
+            except Exception:
+                ctx = None
             for line_text, price_text in (entry.get("lines") or {}).items():
                 line, price = float(line_text), float(price_text)
                 if not line.is_integer() or line < 1 or price < 1.01:
                     continue
                 hit10 = _rate(l10, line)
                 p_s = model.s_prob(gamelog.get("season_log"), stat, line, opp_ctx, season, team)
+                ctx_factor = (ctx or {}).get("ctx_factor")
+                p_ctx = None if ctx_factor is None else model.ctx_prob(
+                    gamelog.get("season_log"), stat, line, opp_ctx, season, team, ctx_factor)
                 p_s2 = None if ratio is None else model.s2_prob(
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio)
                 legs.append(Leg(
@@ -186,5 +199,6 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     p_s=p_s, p_ms=model.ms_prob(stat, price, p_s),
                     availability=level, flags=list(flags),
                     p_s2=p_s2, p_ms2=model.ms2_prob(stat, price, p_s2),
-                    minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect))
+                    minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
+                    ctx=ctx, p_ctx=p_ctx, p_ms_ctx=model.ms_prob(stat, price, p_ctx)))
     return legs, skipped

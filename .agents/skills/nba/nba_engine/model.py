@@ -226,6 +226,13 @@ def s2_prob(season_log, stat, line, opponent, season, team, ratio, cfg=None) -> 
     return nb_tail(line, mu, s["dispersion_k"][stat] * scale * (max(mu, 0.3) / ref) ** power)
 
 
+def ctx_prob(season_log, stat, line, opponent, season, team, factor, cfg=None) -> float | None:
+    """SHADOW p_ctx (Kelvin 2026-11-30): S with its mean multiplied by the game-context factor
+    (team-total / pace / positional DvP, see nba_game_context.leg_context). Same arithmetic as the
+    S2 mean scaling, a different multiplier. Never published; None when S or the factor is missing."""
+    return s2_prob(season_log, stat, line, opponent, season, team, factor, cfg)
+
+
 def s_prob(season_log, stat, line, opponent, season, team, cfg=None) -> float | None:
     try:
         line = float(line)

@@ -511,3 +511,16 @@ def test_engine_components_are_recorded_from_the_sidecar(root, tmp_path):
         (0.5556, 0.61, 0.66, 0.62)
     assert rows[25.0]["p_s"] is None          # absent in the sidecar -> null, never invented
     assert "p_s" not in ledger.MODEL_VARIANTS  # recorded only; evaluate() unchanged
+
+
+def test_shadow_game_context_is_recorded_beside_engine_components_never_evaluated(root, tmp_path):
+    legs = [dict(LEGS[0], p_s=0.5, ctx_game_total=225.5, ctx_team_total=113.0, ctx_pace=99.0,
+                 ctx_total_ratio=1.01, ctx_pace_ratio=0.99, ctx_dvp_factor=1.03, ctx_factor=1.04,
+                 p_ctx=0.55, p_ms_ctx=0.6, ctx_odds_captured_at="2026-10-21T20:00:00+00:00")]
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-22 00:30:00", legs=legs)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    (row,) = [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs"]
+    assert row["ctx_game_total"] == 225.5 and row["p_ctx"] == 0.55 and row["ctx_odds_captured_at"]
+    assert set(ledger.CTX_COMPONENTS) <= set(row)
+    assert not set(ledger.CTX_COMPONENTS) & set(ledger.MODEL_VARIANTS)

@@ -733,6 +733,14 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
             history_cutoff_day(game_info.get('date')), (away_abbr, home_abbr))
     except Exception as exc:  # shadow data must never break extraction
         package["minutes_context"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    # SHADOW game context (Kelvin 2026-11-30): total / pace / positional DvP. Never feeds p_final.
+    try:
+        import nba_game_context
+        package["game_context"] = nba_game_context.build_package_context(
+            season=statistics_season, event_day=history_cutoff_day(game_info.get('date')),
+            away=away_abbr, home=home_abbr, team_stats=team_stats)
+    except Exception as exc:  # shadow data must never break extraction
+        package["game_context"] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     package["meta"]["stat_source"] = stat_source(package)
     return apply_availability(package, availability_maps)
 
