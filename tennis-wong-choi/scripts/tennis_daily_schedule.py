@@ -269,6 +269,11 @@ def daily(today: date) -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"Betfair sharp forward milestone check skipped: {exc}")
     try:
+        from tennis_wc.publish.telegram import shrink_forward_milestone
+        shrink_forward_milestone(LOG_DIR)
+    except Exception as exc:  # noqa: BLE001
+        log(f"向市場收縮 forward milestone skipped: {exc}")
+    try:
         from tennis_wc.publish.telegram import publish_forward_board
         publish_forward_board(LOG_DIR)
     except Exception as exc:  # noqa: BLE001

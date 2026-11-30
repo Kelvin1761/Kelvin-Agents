@@ -72,9 +72,22 @@ def main(argv: list[str] | None = None) -> None:
         _print(record_live_prop_bet(prop_id=args.prop_id, odds_taken=args.odds, stake_aud=args.stake_aud,
                                     placed_at=args.placed_at, notes=args.notes))
 
+    def shrink_status(_args):
+        """Read-only (mode=ro): counts only until the verdict is locked (EXP-20261201-04)."""
+        import sqlite3
+        from tennis_wc.select import shrink_forward as sf
+        from tennis_wc.store.db import get_db_path
+        conn = sqlite3.connect(f"file:{get_db_path()}?mode=ro", uri=True, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            _print(sf.status(conn, date.today().isoformat()))
+        finally:
+            conn.close()
+
     day = (("--date",), {"required": True})
     add("init-db", init_db)
     add("config-check", config_check)
+    add("shrink-status", shrink_status)
     add("network-check", network_check)
     add("price", price, day)
     add("review", review, day)

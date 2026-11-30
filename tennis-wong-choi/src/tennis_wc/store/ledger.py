@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from tennis_wc.store import shrink_obs
+
 POINT_IN_TIME, POST_START, UNVERIFIABLE = 1, 0, None
 
 
@@ -27,6 +29,7 @@ def classify_point_in_time(recorded_at: str | None, start_time_utc: str | None) 
 def record_rows(conn, rows: list[dict], now: str) -> int:
     """Upsert priced rows (from ``pricing.props.price_date``); returns rows written."""
     written = 0
+    shrink_obs.ensure_schema(conn)
     for row in rows:
         fixture = conn.execute("SELECT player_a_id, player_b_id, fixture_status, start_time_utc "
                                "FROM matches WHERE id=?", (row["match_id"],)).fetchone()
@@ -40,6 +43,14 @@ def record_rows(conn, rows: list[dict], now: str) -> int:
         if fixture["fixture_status"] != "ACTIVE":
             raise ValueError(f"Prop fixture is inactive: {row['match_id']}")
         point_in_time = classify_point_in_time(now, fixture["start_time_utc"])
+        prop_key = f"{row['match_id']}|{row['market_key']}|{row['selection']}"
+        # EXP-20261201-04: freeze the FIRST pricing before the upsert below overwrites it.
+        first_seen = conn.execute("SELECT 1 FROM prop_tracker WHERE prop_key=?", (prop_key,)).fetchone() is None
+        if first_seen:
+            shrink_obs.capture(conn, prop_key=prop_key, row=row, priced_at=now, point_in_time=point_in_time,
+                               start_time_utc=fixture["start_time_utc"], captured_at=now)
+        else:
+            shrink_obs.capture_unrevised_existing(conn, prop_key, now)
         conn.execute("""
             INSERT INTO prop_tracker (
                 prop_key, match_id, match_date, match_label, market_key, line, selection,
@@ -69,7 +80,7 @@ def record_rows(conn, rows: list[dict], now: str) -> int:
             WHERE prop_tracker.result_status = 'PENDING'
               AND NOT (prop_tracker.is_point_in_time = 1 AND excluded.is_point_in_time = 0)
             """, (
-            f"{row['match_id']}|{row['market_key']}|{row['selection']}", row["match_id"],
+            prop_key, row["match_id"],
             row["match_date"], row["match_label"], row["market_key"], row["line"], row["selection"],
             row["side"], row["prop_scope"], row["subject_player_id"], row["decimal_odds"],
             row["model_prob"], row["model_prob_raw"], row["temper_strength"],

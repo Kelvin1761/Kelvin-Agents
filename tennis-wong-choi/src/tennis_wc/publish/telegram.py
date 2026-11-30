@@ -282,6 +282,39 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
     return verdict
 
 
+def shrink_forward_milestone(log_dir: Path, today: str | None = None) -> str | None:
+    """Telegram (primary) once, when the shrink-to-market test (EXP-20261201-04) is judged. Blind until then."""
+    from tennis_wc.select import shrink_forward as sf
+    from tennis_wc.store import shrink_obs
+    from tennis_wc.store.db import get_connection
+
+    today = today or datetime.now().date().isoformat()
+    with get_connection() as conn:
+        shrink_obs.backfill_unrevised(conn, sf.START_DATE, datetime.now().isoformat())
+        sf.judge_if_due(conn, today)
+        locked = sf.locked_verdict(conn)
+    state_path = log_dir / FORWARD_STATE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    key = f"shrink:{sf.MIN_DAYS}"
+    if locked is None or key in state:
+        return None
+    d = locked["detail"]
+
+    def fmt(x):
+        return f"{x['mean']:+.5f} [{x['ci'][0]:+.5f}, {x['ci'][1]:+.5f}]" if x else "—"
+
+    message = (f"🎾 Tennis 向市場收縮 forward 已判決（{locked['n_days']} 個樣本日）\n"
+               f"判決：{locked['verdict']}（{locked['reason']}）｜{locked['n_obs']} 個 prop\n"
+               f"候選−現行模型（Brier）：{fmt(d.get('d_model'))}\n"
+               f"候選−純市場（Brier）：{fmt(d.get('d_market'))}\n"
+               f"{sf.EXPERIMENT}。紙上測試，永遠唔自動改模型，由 Kelvin 決定。")
+    if notify(message, audience="primary"):
+        state[key] = {"verdict": locked["verdict"], "n_days": locked["n_days"],
+                      "sent_at": datetime.now().isoformat()}
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    return locked["verdict"]
+
+
 def publish_forward_board(log_dir: Path) -> int:
     """共用 forward 總板（系統升級第 5 項）：精選、shadow arms、Sportsbet 對 Betfair 一份快照。唔推 Telegram。"""
     import importlib.util
@@ -325,5 +358,13 @@ def publish_forward_board(log_dir: Path) -> int:
                            status=status(p["settled"], sharp_forward.FINAL_VERDICT,
                                          f"sharp:{sharp_forward.FINAL_VERDICT}"),
                            **perf_fields(p, sharp_forward.verdict)))
+        from tennis_wc.select import shrink_forward as sf
+        st = sf.status(conn, datetime.now().date().isoformat())
+        rows.append(fb.row("shrink", "網球向市場收縮（全盤 prop，Brier）", sf.EXPERIMENT, count=st["sample_days"],
+                           minimum=sf.MIN_DAYS, unit="日",
+                           status="decided" if st["state"] == "judged" else
+                           ("ready" if st["sample_days"] >= sf.MIN_DAYS else "collecting"),
+                           verdict=st.get("verdict"),
+                           note=f"已凍結 {st['obs_frozen']}／已結算 {st['obs_settled']} prop；未判前盲（只報數量）"))
     fb.publish("tennis", rows)
     return len(rows)

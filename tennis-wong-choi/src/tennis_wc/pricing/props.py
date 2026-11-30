@@ -225,7 +225,7 @@ class _Side:
                 "blended_prob": blended_a,
                 "edge": round(self.raw_a - self.fair_a, 4) if a_value else 0.0,
                 "ev": round(self.raw_a * self.odds_a - 1, 4) if a_value else 0.0,
-                "stake_units": 1.0 if a_value else 0.0, "is_value": a_value}]
+                "stake_units": 1.0 if a_value else 0.0, "is_value": a_value, "scorecard_row": True}]
         if self.value == "b":
             raw_b, fair_b = 1 - self.raw_a, 1 - self.fair_a
             out.append({**base, **common, **b, "decimal_odds": round(self.odds_b, 3),
@@ -234,7 +234,7 @@ class _Side:
                         "market_prob_fair": round(1 - fair_a, 4),
                         "blended_prob": round(1 - self.blended_a, 4),
                         "edge": round(raw_b - fair_b, 4), "ev": round(raw_b * self.odds_b - 1, 4),
-                        "stake_units": 1.0, "is_value": True})
+                        "stake_units": 1.0, "is_value": True, "scorecard_row": False})
         return out
 
 
