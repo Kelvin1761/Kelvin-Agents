@@ -72,7 +72,7 @@ def test_milestone_sends_once_per_arm(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
     assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
-    assert len(sent) == len(S.ARMS) and all(audience == "primary" for _, audience in sent)
+    assert len(sent) == len(S.ARMS) - 1 and all(audience == "primary" for _, audience in sent)
     assert any("cap3" in msg for msg, _ in sent)
     assert "cap3:250" in json.loads((tmp_path / T.FORWARD_STATE).read_text())
 

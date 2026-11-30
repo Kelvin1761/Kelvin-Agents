@@ -101,29 +101,29 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
     so the dashboard already shows the picks when the message arrives.
     """
     from tennis_wc.store.db import get_connection
-    from tennis_wc.select import featured
+    from tennis_wc.select import featured, featured_shadow
 
     with get_connection() as conn:
         added = featured.record(conn, match_date, run_label)
         try:
             # Paper-only shadow arms (EXP-20261116-14); never sent, never block 精選.
-            from tennis_wc.select import featured_shadow
             featured_shadow.record(conn, match_date, run_label)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
         today = featured.picks_with_results(conn, since=match_date, until=match_date)
-        perf = featured.performance(featured.picks_with_results(conn))
+        perf = featured.performance(featured_shadow.old_rule_series(conn))
+        gated_perf = featured.performance(featured_shadow.gated_live_series(conn))
     _LOG.info("精選 %s @ %s: +%d (total %d)", match_date, run_label, len(added), len(today))
     if before_send is not None:
         before_send()
     if not send:
         return added
     if main:
-        message = featured.telegram_message(match_date, today, kind="main", perf=perf)
+        message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf)
     elif added:
         new_ids = {row["prop_id"] for row in added}
         message = featured.telegram_message(match_date, [r for r in today if r["prop_id"] in new_ids],
-                                            kind="topup", perf=perf)
+                                            kind="topup", perf=perf, gated_perf=gated_perf)
     else:
         return added
     if os.environ.get("TENNIS_NOTIFY_BETS") == "1":
@@ -182,12 +182,13 @@ def send_roi_board(match_date: str, today: str) -> bool:
 
 
 def forward_milestone(log_dir: Path) -> str | None:
-    """Telegram once when the 精選 forward test first reaches 250, and again at 600."""
+    """Telegram once when the 精選 forward test (old-rule series) first reaches 250, and again at 600."""
     from tennis_wc.store.db import get_connection
-    from tennis_wc.select import featured
+    from tennis_wc.select import featured, featured_shadow
 
     with get_connection() as conn:
-        perf = featured.performance(featured.picks_with_results(conn))
+        # EXP-20261105-10 舊規則序列：切換前 live ＋ 切換後 no_data_gate（Kelvin 2026-11-30 數據門檻決定）
+        perf = featured.performance(featured_shadow.old_rule_series(conn))
     state_path = log_dir / FORWARD_STATE
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     settled = perf["settled"]
@@ -218,6 +219,8 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     with get_connection() as conn:
         for arm in featured_shadow.ARMS.values():
+            if arm.name == "no_data_gate":
+                continue  # 判法係同日整個 arm 盈虧比較，見 gate_forward_milestone
             rows = featured_shadow.picks_with_results(conn, arm.name)
             perf = featured.performance(rows)
             settled = perf["settled"]
@@ -247,6 +250,31 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
             out[arm.name] = verdict
     return out
+
+
+def gate_forward_milestone(log_dir: Path) -> str | None:
+    """EXP-20261130-01：門檻後 live 夠 600 注已結算，第一次判一次（同日整個 arm 盈虧比較）。"""
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.select import featured, featured_shadow
+
+    with get_connection() as conn:
+        cmp = featured_shadow.gate_comparison(conn)
+    key = f"no_data_gate:{featured.GATE_FINAL_VERDICT}"
+    state_path = log_dir / FORWARD_STATE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if cmp["verdict"] is None or key in state:
+        return None
+    ci = f"[{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u/日"
+    message = (f"🎾 Tennis 精選數據門檻判決夠數（門檻後 live {cmp['live_settled']} 注）\n"
+               f"同日比較（門檻後 live − 舊規則 no_data_gate）：{cmp['days']} 日｜總差 {cmp['total_diff']:+.2f}u｜"
+               f"平均 {cmp['mean_daily_diff']:+.3f}u/日｜95% CI {ci}\n"
+               f"預先登記判決：{cmp['verdict']}（GATE_HURTS＝門檻蝕底；GATE_HELPS＝門檻有幫助）\n"
+               f"{featured.GATE_EXPERIMENT}。系統唔會自動改規則，由 Kelvin 決定。")
+    if notify(message, audience="primary"):
+        state[key] = {"verdict": cmp["verdict"], "settled": cmp["live_settled"],
+                      "sent_at": datetime.now().isoformat()}
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    return cmp["verdict"]
 
 
 def sharp_forward_milestone(log_dir: Path) -> str | None:
@@ -306,13 +334,21 @@ def publish_forward_board(log_dir: Path) -> int:
 
     rows = []
     with get_connection() as conn:
-        perf = featured.performance(featured.picks_with_results(conn))
-        rows.append(fb.row("featured", "網球精選前向測試", "EXP-20261105-10", count=perf["settled"],
+        perf = featured.performance(featured_shadow.old_rule_series(conn))
+        rows.append(fb.row("featured", "網球精選前向測試（舊規則序列）", "EXP-20261105-10", count=perf["settled"],
                            minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
                            status=status(perf["settled"], featured.FORWARD_FINAL_VERDICT,
                                          str(featured.FORWARD_FINAL_VERDICT)),
                            **perf_fields(perf, featured.forward_verdict)))
+        gp = featured.performance(featured_shadow.gated_live_series(conn))
+        rows.append(fb.row("featured_gated", "網球精選（數據門檻後 live，獨立序列）", featured.GATE_EXPERIMENT,
+                           count=gp["settled"], minimum=featured.GATE_FINAL_VERDICT, unit="注",
+                           status=status(gp["settled"], featured.GATE_FINAL_VERDICT,
+                                         f"no_data_gate:{featured.GATE_FINAL_VERDICT}"),
+                           **perf_fields(gp, lambda _p: featured_shadow.gate_comparison(conn)["verdict"])))
         for arm in featured_shadow.ARMS.values():
+            if arm.name == "no_data_gate":
+                continue  # 判決已併入 featured_gated（同日整個 arm 比較）
             p = featured.performance(featured_shadow.picks_with_results(conn, arm.name))
             rows.append(fb.row(f"shadow_{arm.name}", f"精選 shadow：{arm.label or arm.name}", arm.experiment,
                                count=p["settled"], minimum=featured.FORWARD_FINAL_VERDICT, unit="注",

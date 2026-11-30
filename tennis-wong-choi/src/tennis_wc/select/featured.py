@@ -129,26 +129,36 @@ DATA_GATE_SINCE = "2026-12-01"
 
 
 def data_complete(evidence_json, player_ids) -> bool:
-    """賽前定價證據入面，指定兩位球員嘅 serve profile 都達到引擎「可用」標準。"""
+    """賽前定價證據入面，指定兩位球員嘅 serve profile 都達到引擎「可用」標準。
+
+    所有玩法一律要求（定價時每場必寫雙方 profile，唔依賴同場其他盤口）。畸形證據 → False，唔拋錯。
+    """
     from tennis_wc.model.serve import MIN_SAMPLES
     from tennis_wc.store.evidence import read_evidence
 
-    evidence = read_evidence(evidence_json) or {}
-    profiles = ((evidence.get("profiles") or {}).get("serve_return") or {})
-    ids = [str(i) for i in player_ids if i is not None]
-    if len(ids) != 2:
+    try:
+        evidence = read_evidence(evidence_json)
+        if not isinstance(evidence, dict):
+            return False
+        profiles_root = evidence.get("profiles")
+        profiles = profiles_root.get("serve_return") if isinstance(profiles_root, dict) else None
+        if not isinstance(profiles, dict):
+            return False
+        ids = [str(i) for i in player_ids if i is not None]
+        if len(ids) != 2:
+            return False
+        for pid in ids:
+            prof = profiles.get(pid)
+            if not isinstance(prof, dict):
+                return False
+            serve = prof.get("serve")
+            if not isinstance(serve, dict) or serve.get("hold_rate") is None:
+                return False
+            if int(prof.get("matches") or 0) < MIN_SAMPLES:
+                return False
+        return True
+    except (TypeError, ValueError, AttributeError):
         return False
-    for pid in ids:
-        prof = profiles.get(pid)
-        if not isinstance(prof, dict):
-            return False
-        try:
-            matches = int(prof.get("matches") or 0)
-        except (TypeError, ValueError):
-            return False
-        if matches < MIN_SAMPLES or (prof.get("serve") or {}).get("hold_rate") is None:
-            return False
-    return True
 
 
 def _quality(value) -> float:
@@ -328,6 +338,61 @@ def performance(rows: list[dict]) -> dict:
     return out
 
 
+GATE_EXPERIMENT = "EXP-20261130-01"
+GATE_FINAL_VERDICT = FORWARD_FINAL_VERDICT  # 分母 = 門檻後 live 已結算注數
+
+
+def split_by_gate(live_rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(切換前 live, 切換後 live)；切換日 = DATA_GATE_SINCE（按賽日）。"""
+    pre = [r for r in live_rows if r["match_date"] < DATA_GATE_SINCE]
+    post = [r for r in live_rows if r["match_date"] >= DATA_GATE_SINCE]
+    return pre, post
+
+
+def _day_profit(rows: list[dict]) -> tuple[dict[str, float], set[str]]:
+    """逐日已結算（唔計 VOID）盈虧；有未結算注嘅日子另外列出。"""
+    profit: dict[str, float] = {}
+    pending: set[str] = set()
+    for r in rows:
+        day = r["match_date"]
+        profit.setdefault(day, 0.0)
+        if r["unit_profit"] is None:
+            pending.add(day)
+        elif r.get("result_status") != "VOID":
+            profit[day] += r["unit_profit"]
+    return profit, pending
+
+
+def gate_comparison(live_post: list[dict], shadow_post: list[dict]) -> dict:
+    """EXP-20261130-01：同日整個 arm 盈虧比較（門檻後 live − no_data_gate），按日 cluster bootstrap。
+
+    分母 = 門檻後 live 已結算注數（要 GATE_FINAL_VERDICT）。兩邊都有注、而且兩邊全部已結算嘅日子先入比較；
+    日差 = live 當日盈虧 − no_data_gate 當日盈虧（單位），統計量 = 平均日差。
+    CI 上限 < 0 = 門檻傷害（GATE_HURTS）；下限 > 0 = 門檻有幫助（GATE_HELPS）；否則 UNDECIDED。
+    """
+    live_settled = sum(1 for r in live_post if r["unit_profit"] is not None and r.get("result_status") != "VOID")
+    live_day, live_pending = _day_profit(live_post)
+    old_day, old_pending = _day_profit(shadow_post)
+    days = sorted((set(live_day) | set(old_day)) - live_pending - old_pending)
+    diffs = [live_day.get(d, 0.0) - old_day.get(d, 0.0) for d in days]
+    out = {"live_settled": live_settled, "days": len(days), "mean_daily_diff": None,
+           "total_diff": round(sum(diffs), 3) if diffs else None,
+           "ci_low": None, "ci_high": None, "verdict": None}
+    if not diffs:
+        return out
+    n = len(diffs)
+    out["mean_daily_diff"] = sum(diffs) / n
+    if n >= 10:
+        rng = random.Random(BOOTSTRAP_SEED)
+        draws = sorted(sum(rng.choice(diffs) for _ in range(n)) / n for _ in range(BOOTSTRAP_DRAWS))
+        out["ci_low"] = draws[int(0.025 * BOOTSTRAP_DRAWS)]
+        out["ci_high"] = draws[int(0.975 * BOOTSTRAP_DRAWS) - 1]
+    if live_settled >= GATE_FINAL_VERDICT and out["ci_low"] is not None:
+        out["verdict"] = ("GATE_HURTS" if out["ci_high"] < 0
+                          else "GATE_HELPS" if out["ci_low"] > 0 else "UNDECIDED")
+    return out
+
+
 def forward_verdict(perf: dict) -> str | None:
     """Pre-registered decision; None until the first verdict point."""
     n = perf["settled"]
@@ -379,16 +444,23 @@ def _pick_lines(picks: list[dict]) -> list[str]:
     return lines
 
 
-def _progress_line(perf: dict) -> str:
+def _progress_line(perf: dict, gated: dict | None = None) -> str:
+    """perf = 舊規則連續序列（切換前 live＋切換後 no_data_gate；EXP-20261105-10）；gated = 門檻後 live（獨立序列）。"""
     if not perf["settled"]:
-        return "前向測試：暫時未有已結算精選。"
-    roi = f"{perf['roi']:+.1%}" if perf["roi"] is not None else "—"
-    ci = (f"｜95% CI [{perf['ci_low']:+.1%}, {perf['ci_high']:+.1%}]"
-          if perf["ci_low"] is not None else "")
-    return f"前向測試：{perf['settled']}／{FORWARD_FIRST_VERDICT} 注已結算｜ROI {roi}{ci}"
+        line = "前向測試：暫時未有已結算精選。"
+    else:
+        roi = f"{perf['roi']:+.1%}" if perf["roi"] is not None else "—"
+        ci = (f"｜95% CI [{perf['ci_low']:+.1%}, {perf['ci_high']:+.1%}]"
+              if perf["ci_low"] is not None else "")
+        line = f"前向測試（舊規則序列）：{perf['settled']}／{FORWARD_FIRST_VERDICT} 注已結算｜ROI {roi}{ci}"
+    if gated is not None and gated["settled"]:
+        groi = f"{gated['roi']:+.1%}" if gated["roi"] is not None else "—"
+        line += f"\n數據門檻後精選（獨立序列）：{gated['settled']}／{GATE_FINAL_VERDICT} 注已結算｜ROI {groi}"
+    return line
 
 
-def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dict) -> str:
+def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dict,
+                     gated_perf: dict | None = None) -> str:
     """kind: 'main' (23:00, always sent) or 'topup' (09:00, new picks only).
 
     The main card lists every pick frozen for the date so far, the silent
@@ -403,7 +475,7 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         head = [f"🎾 Tennis Wong Choi｜補充精選｜{match_date}",
                 f"新增 {len(picks)} 注（之前未開盤）"]
     verdict = forward_verdict(perf)
-    footer = ["", _progress_line(perf),
+    footer = ["", _progress_line(perf, gated_perf),
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]
     return "\n".join(head + _pick_lines(picks) + footer)

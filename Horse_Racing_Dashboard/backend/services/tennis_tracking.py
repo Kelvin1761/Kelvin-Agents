@@ -162,10 +162,17 @@ def _shadow_arms(c):
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
         perf = featured.performance(shadow)
+        verdict = featured.forward_verdict(perf)
+        target = featured.FORWARD_FIRST_VERDICT
+        if arm.name == "no_data_gate":
+            # EXP-20261130-01：判法係同日整個 arm 盈虧比較（門檻後 live 對 no_data_gate），分母 = live 已結算注數
+            live_post = [r for r in real if r["match_date"] >= featured.DATA_GATE_SINCE]
+            cmp = featured.gate_comparison(live_post, shadow)
+            verdict, target = cmp["verdict"], featured.GATE_FINAL_VERDICT
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
-            "since": dates[0] if dates else None, "target": featured.FORWARD_FIRST_VERDICT,
-            "verdict": featured.forward_verdict(perf),
+            "since": dates[0] if dates else None, "target": target,
+            "verdict": verdict,
             "shadow": summary(perf), "real_same_dates": summary(featured.performance(real)),
         })
     return arms

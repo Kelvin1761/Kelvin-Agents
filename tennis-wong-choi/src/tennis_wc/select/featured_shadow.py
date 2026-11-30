@@ -50,6 +50,7 @@ class ShadowArm:
     excluded_families: frozenset = frozenset()
     label: str = ""  # one line for the dashboard; the rule itself is the fields above
     max_disagreement: float | None = None  # keep only edge <= this (None = no limit)
+    since: str | None = None  # no rows for match dates before this (None = no limit)
 
 
 ARM_LABELS = {
@@ -67,7 +68,8 @@ ARMS: dict[str, ShadowArm] = {
     "max_disagree20": ShadowArm("max_disagree20", float("inf"), "EXP-20261125-10",
                                 label=ARM_LABELS["max_disagree20"], max_disagreement=0.20),
     # 2026-11-30：live 加數據完整度門檻之後，紙上追蹤「冇門檻會揀咩」。
-    "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"]),
+    "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"],
+                                since=featured.DATA_GATE_SINCE),
 }
 
 SCHEMA = """
@@ -119,6 +121,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
     added: dict[str, list[dict]] = {}
     for arm in ARMS.values():
+        if arm.since and match_date < arm.since:
+            added[arm.name] = []
+            continue
         existing = conn.execute(
             "SELECT match_id, rank FROM featured_shadow_picks WHERE arm = ? AND match_date = ?",
             (arm.name, match_date),
@@ -168,3 +173,22 @@ def real_arm_same_dates(conn, shadow_rows: list[dict]) -> dict:
     real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1])
             if r["match_date"] in set(dates)]
     return featured.performance(real)
+
+
+def old_rule_series(conn) -> list[dict]:
+    """EXP-20261105-10 舊規則連續序列：切換前 live 精選 ＋ 切換日起嘅 no_data_gate 紙上注。"""
+    pre, _ = featured.split_by_gate(featured.picks_with_results(conn))
+    return pre + [r for r in picks_with_results(conn, "no_data_gate")
+                  if r["match_date"] >= featured.DATA_GATE_SINCE]
+
+
+def gated_live_series(conn) -> list[dict]:
+    """門檻後 live 精選（新規則，獨立序列）。"""
+    return featured.split_by_gate(featured.picks_with_results(conn))[1]
+
+
+def gate_comparison(conn) -> dict:
+    """EXP-20261130-01 判決資料：門檻後 live 對同日 no_data_gate（見 featured.gate_comparison）。"""
+    return featured.gate_comparison(
+        gated_live_series(conn),
+        [r for r in picks_with_results(conn, "no_data_gate") if r["match_date"] >= featured.DATA_GATE_SINCE])
