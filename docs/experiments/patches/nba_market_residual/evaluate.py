@@ -2,8 +2,10 @@
 from __future__ import annotations
 import json
 import math
+import os
 import random
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -30,7 +32,7 @@ def legs(root=None):
             except ValueError:
                 continue
             key = ledger_api._leg_key(r)
-            if r.get('row_type') == 'model_obs':
+            if r.get('row_type') in ('model_obs', 'ou_model_obs'):
                 models[key].append(r)
             elif r.get('row_type') == 'settlement':
                 settlements.setdefault(key, r)
@@ -38,13 +40,15 @@ def legs(root=None):
             sid = ledger_api._choose_snapshot(observations)
             m = next((r for r in observations if sid is not None and r.get('snapshot_id') == sid and ledger_api._pre_tip(r)), None)
             s = settlements.get(key, {})
-            if not m or m.get('market') not in ('ast', 'fg3m') or s.get('outcome') == 'void' or s.get('y') not in (0, 1):
+            if (not m or m.get('market') not in ('ast', 'fg3m')
+                    or s.get('outcome') == 'void' or s.get('y') not in (0, 1)):
                 continue
             try:
                 p = float(m['p_final'])
+                line = float(m['line'])
             except (TypeError, ValueError, KeyError):
                 continue
-            if not 0 <= p <= 1:
+            if not 0 <= p <= 1 or not math.isfinite(line) or line % 1 != .5:
                 continue
             out.append({'d': path.stem, 'market': m['market'], 'side': m.get('side') or 'over', 'p': p, 'y': s['y']})
     return out
@@ -118,11 +122,20 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None):
             continue
         result = _judge(selected, test)
         path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = None
         try:
-            with path.open('x', encoding='utf-8') as f:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                             prefix=f'.{path.name}.', delete=False) as f:
+                tmp = Path(f.name)
                 json.dump(result, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.link(tmp, path)
         except FileExistsError:
             result = json.loads(path.read_text(encoding='utf-8'))
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
         out[test] = result
     return out
 

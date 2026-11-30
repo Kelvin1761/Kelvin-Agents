@@ -166,7 +166,7 @@ def _row_key(row: Mapping[str, Any]) -> tuple:
             return (kind, *leg, row.get("captured_at"), row.get("price"),
                     "ou_two_way", row.get("complement_price"))
         return (kind, *leg, row.get("captured_at"), row.get("price"))
-    if kind == "model_obs":
+    if kind in {"model_obs", "ou_model_obs"}:
         return (kind, row.get("snapshot_id"), *leg)
     if kind == "sgm_obs":
         return (kind, row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))
@@ -480,13 +480,15 @@ def record_snapshot(
                                           and price == _float(quote.get("decimal_odds")) and price >= 2.0),
                          "sportsbet_sgm_status": "ok" if verified else "unverified"})
         rows.extend(availability_rows(payload.get("availability"), base, flags))
-        for leg in payload.get("legs") or []:
+        model_legs = [(leg, "model_obs") for leg in payload.get("legs") or []]
+        model_legs += [(leg, "ou_model_obs") for leg in payload.get("two_way_legs") or []]
+        for leg, row_type in model_legs:
             line = _float(leg.get("line"))
             price = _float(leg.get("price"))
             if line is None or price is None:
                 continue
             rows.append({
-                "row_type": "model_obs", **base, **flags,
+                "row_type": row_type, **base, **flags,
                 "player": leg.get("player"), "team": leg.get("team"),
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
@@ -761,7 +763,7 @@ def settle(
     for row in rows:
         if _excluded(row, exclusions):
             continue
-        if row.get("row_type") == "model_obs":
+        if row.get("row_type") in {"model_obs", "ou_model_obs"}:
             legs = [row]
         elif row.get("row_type") == "sgm_obs":
             legs = [{**leg, "game_tag": row.get("game_tag")} for leg in row.get("legs") or []]
@@ -788,6 +790,8 @@ def settle(
             continue
         verified = verify_legs([{"player": player, "stat": market, "line": line}], game)[0]
         cleared = verified.get("cleared")
+        if side == "under" and cleared is not None:
+            cleared = not cleared
         outcome = (
             "void" if verified.get("outcome") == "void"
             else "hit" if cleared is True
@@ -803,7 +807,8 @@ def settle(
             "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
             "actual": verified.get("actual"), "minutes": verified.get("minutes"),
             "outcome": outcome, "y": 1 if outcome == "hit" else 0 if outcome == "miss" else None,
-            "verify_status": verified.get("status"),
+            "verify_status": ("✅ HIT" if cleared else "❌ MISS") if side == "under" and cleared is not None
+                             else verified.get("status"),
             "results_path": Path(results_path).name, "results_sha256": sha,
             "settled_at": _iso(now),
         })

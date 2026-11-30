@@ -153,7 +153,11 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         report[test.key] = progress
         if not progress.get("ready"):
             continue
-        result = module.evaluate(ledger, analysis, reports, only=test.test)[test.test]
+        try:
+            result = module.evaluate(ledger, analysis, reports, only=test.test)[test.test]
+        except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
+            report[test.key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
+            continue
         progress["verdict"] = _verdict(result)   # forward 總板：判決點嘅預先登記判決（STOP／REJECT → ⛔）
         notify(f"forward-ready:{test.key}",
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"

@@ -12,7 +12,7 @@ import json
 import math
 import os
 
-from . import model
+from . import featured, model
 from .legs import MARKET, Leg
 
 SCHEMA = "nba-market-eval-legs/v1"
@@ -150,6 +150,11 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "schema_version": SCHEMA, "engine": ENGINE_ID,
         "report_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         "odds_extraction_time": odds.get("extraction_time"),
+        "two_way_legs": [{"player": c["player"], "team": c["team"], "market": c["market"],
+                          "line": c["ou_line"], "side": c["side"], "price": c["price"],
+                          "p_final": c["p_model"], "engine": ENGINE_ID,
+                          "probability_model_id": model_id}
+                         for c in featured.candidates(odds, legs)],
         "sportsbet_event_id": odds.get("sportsbet_event_id"),
         "event_start_time": odds.get("event_start_time"),
         "game_date": meta.get("date"), "away": odds["away_team"], "home": odds["home_team"],
