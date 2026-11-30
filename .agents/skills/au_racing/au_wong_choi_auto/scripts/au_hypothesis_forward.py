@@ -174,7 +174,7 @@ ARMS: dict[str, Arm] = {
         (Term("days36_89", "ind", "days_since_last", bin="隔 36–89 日"),)),
     "EXP-20261201-08": Arm(
         "EXP-20261201-08", "大幅縮程 修正（trip_change 縮程，模型高估）", "H-au-2026-11-27-1",
-        "EXP-20261201-08.frozen.json", "4fe28139db44d870a57a32e5846dec7ae2567b61ea633e7f1ede5120c776a7d5", "2026-12-01", 60, 2000,
+        "EXP-20261201-08.frozen.json", "83300b01911b644717ee75a707381f69f31df4797c9d864dbcf014561e9bd502", "2026-12-01", 60, 2000,
         (Term("trip_cut", "ind", "trip_cut", ">=", 1.0),)),
 }
 
@@ -271,15 +271,15 @@ def _logic_value(horse: dict, field: str, race: dict | None = None):
 NEEDS_FORM_QUALITY_RUNS = ("trip_cut",)
 
 
-def _backfill_form_quality_runs(doc: dict, meeting_dir: Path, race_num: int) -> None:
+def _backfill_form_quality_runs(doc: dict, snapshot: Path, meeting_date: str, race_num: int) -> None:
     """舊快照（≈2026-10 中之前）冇存 `_data.form_quality_runs`（引擎賽前由 Formguide 即場重算，嗰陣未落盤）。
     要補就叫引擎自己嗰個 `refresh_form_quality`（同 live／au_dump_engine_leaves 一份 code），喺記憶體 copy 重算；
-    只用 date < 賽日 嘅往績，所以賽後 Formguide 多咗嘅賽事唔會漏入。冇 Formguide = 唔補（該馬冇值）。"""
+    只讀選定快照內封存嘅 Formguide，並只用 date < 賽日 嘅往績；冇封存來源就記缺值。"""
     import copy
     from au_racing_engine.data_prep import refresh_form_quality
-    date = Path(meeting_dir).name[:10]
     fresh = copy.deepcopy(doc)
-    refresh_form_quality(fresh, Path(meeting_dir) / f"{date[5:]} Race {race_num} Facts.md")
+    refresh_form_quality(fresh, Path(snapshot) / f"{meeting_date[5:]} Race {race_num} Facts.md",
+                         meeting_date=meeting_date)
     for key, h in (doc.get("horses") or {}).items():
         d = h.get("_data") if isinstance(h, dict) else None
         if isinstance(d, dict) and "form_quality_runs" not in d:       # 已經存咗嘅馬唔郁
@@ -303,7 +303,7 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
             isinstance(h, dict) and "form_quality_runs" not in (h.get("_data") if isinstance(h.get("_data"), dict) else {})
             for h in horses.values()):
         try:
-            _backfill_form_quality_runs(doc, Path(meeting_dir), race_num)
+            _backfill_form_quality_runs(doc, Path(snapshot), Path(meeting_dir).name[:10], race_num)
         except Exception:  # noqa: BLE001 — 補唔到 = 冇值（唔喺組別），唔令成個場次死
             pass
     out = {}
@@ -466,7 +466,101 @@ def evaluate(arm: Arm, races: list[dict], *, nnull: int = 200) -> dict:
             "evaluated_at": datetime.now(timezone.utc).isoformat()}
 
 
+# ---------------------------------------------------------------- 修正 arm 家族（Holm，預先登記 2026-12-01）
+# 四個 arm（EXP-20261201-05…08）係**同一批賽日、同一個家族**：
+#   * 家族主指標 = 各 arm 排名尺 v2 嘅單邊賽日 cluster bootstrap p（H0：Δlogloss ≥ 0；`p_dlogloss_ge0_boot`），m 固定 = 4。
+#   * Holm step-down，家族 α = 0.05（調整後 p ≤ 0.05 先算家族層面成立）。
+#   * arm 要 PASS，**三樣同時成立**：Holm 成立 ∧ 原有 arm 層判決（排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0，即 v2 護欄＋市場差距閘）。
+#   * 家族一次過判：四個 arm 全部夠數（各自 cutoff）先判，一次寫晒四個 arm 嘅判決鎖＋家族鎖；之前任何 arm 都唔單獨封判決，
+#     所以唔存在「睇晒結果先揀邊個 PASS」。同一批數據唔准重判。
+#   * 功效 < 50%（power_precheck，EXP-20261201-05 §功效）嘅 arm 標 low_power，照留喺家族（m 唔減），PASS 率低係預期。
+CORRECTION_FAMILY = ("EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07", "EXP-20261201-08")
+FAMILY_ID = "EXP-20261201-FAMILY"
+FAMILY_ALPHA = 0.05
+# power_precheck（2026-12-01，S2_LIVE，seeds 5）：以「發現窗外」實測組別差做預期效應（唔用發現窗入面嗰個，免贏家詛咒）——
+# 05 0.78pp／06 0.63pp／07 0.13pp 通過率全部 0%；08 5.69pp 通過率 60%。所以 05／06／07 = 低功效。登記後唔准改。
+LOW_POWER_ARMS: frozenset = frozenset({"EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07"})
+
+
+def holm(pvals: dict[str, float], alpha: float = FAMILY_ALPHA) -> dict[str, dict]:
+    """Holm step-down。→ {id: {"p", "p_holm", "reject"}}；m = len(pvals)。"""
+    m = len(pvals)
+    order = sorted(pvals, key=lambda k: (pvals[k], k))
+    out, run = {}, 0.0
+    for i, k in enumerate(order):
+        run = max(run, min(1.0, (m - i) * pvals[k]))
+        out[k] = {"p": pvals[k], "p_holm": run, "reject": run <= alpha}
+    return out
+
+
+def family_verdicts(evals: dict[str, dict], alpha: float = FAMILY_ALPHA) -> dict[str, dict]:
+    """四個 arm 嘅 evaluate() 結果 → 家族判決。缺 arm／缺 p = 該 arm 當 p=1（唔會令其他 arm 變易過）。"""
+    if set(evals) != set(CORRECTION_FAMILY):
+        raise ValueError(f"家族要齊 {CORRECTION_FAMILY}，收到 {sorted(evals)}")
+    pv = {}
+    for k, ev in evals.items():
+        p = ((ev.get("ranking_ruler") or {}).get("p_dlogloss_ge0_boot"))
+        pv[k] = 1.0 if p is None else float(p)
+    h = holm(pv, alpha)
+    out = {}
+    for k, ev in evals.items():
+        arm_level = ev["verdict"]
+        passed = arm_level == "PASS" and h[k]["reject"]
+        out[k] = dict(ev, verdict="PASS" if passed else "FAIL", arm_level_verdict=arm_level,
+                      family={"id": FAMILY_ID, "m": len(evals), "alpha": alpha, "method": "Holm step-down（單邊 bootstrap p，Δlogloss<0）",
+                              "p": h[k]["p"], "p_holm": h[k]["p_holm"], "holm_reject": h[k]["reject"],
+                              "all_p": {a: h[a]["p"] for a in h}, "low_power": k in LOW_POWER_ARMS},
+                      rule="m3 追市場軌＋家族 Holm：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0")
+    return out
+
+
+def family_lock_path() -> Path:
+    from wongchoi_paths import DATA_ROOT
+    return Path(DATA_ROOT) / "WongChoiControl" / "forward_verdicts" / f"{FAMILY_ID}.json"
+
+
+def judge_family(root: Path, production_root: Path | None = None, **kw) -> dict:
+    """四個修正 arm 一次過判（見上面規則）。→ {"state": evaluated|waiting_family|blocked_offline, ...}。"""
+    if production_root is None or Path(root).resolve() != Path(production_root).resolve():
+        raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
+    if family_lock_path().exists() or any(verdict_path(ARMS[a]).exists() for a in CORRECTION_FAMILY):
+        raise AlreadyJudged(f"{FAMILY_ID} 已經判過")
+    per, waiting, offline = {}, [], []
+    for aid in CORRECTION_FAMILY:
+        arm = ARMS[aid]
+        races, sources = collect(arm, H1.meeting_list(root, CALIBRATION_SINCE), load_frozen(arm))
+        offline += sources["offline"]
+        if forward_counts(arm, races)["cutoff"] is None:
+            waiting.append(aid)
+        per[aid] = races
+    if offline:
+        return {"state": "blocked_offline", "blocked": offline[:20]}
+    if waiting:
+        return {"state": "waiting_family", "waiting_for": waiting}
+    verdicts = family_verdicts({a: evaluate(ARMS[a], per[a], **kw) for a in CORRECTION_FAMILY})
+    lock = family_lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=lock.parent, prefix=f".{FAMILY_ID}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"family": FAMILY_ID, "arms": {a: {"verdict": v["verdict"], "family": v["family"]} for a, v in verdicts.items()}},
+                      fh, ensure_ascii=False, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(tmp, lock)
+        except FileExistsError as exc:
+            raise AlreadyJudged(f"{lock} 已經有判決") from exc
+    finally:
+        os.unlink(tmp)
+    for a, v in verdicts.items():
+        write_verdict_once(ARMS[a], v)
+    return {"state": "evaluated", "evaluations": verdicts}
+
+
 def judge_once(arm: Arm, races: list[dict], **kw) -> dict:
+    if arm.id in CORRECTION_FAMILY:
+        raise RuntimeError("修正 arm 唔准單獨判決：必須經 judge_family（家族 Holm，四個 arm 一次過）")
     if verdict_path(arm).exists():
         raise AlreadyJudged(f"{arm.id} 已經判過")
     ev = evaluate(arm, races, **kw)
@@ -496,7 +590,16 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     races, sources = collect(arm, H1.meeting_list(root, since), weights)
     st = status(arm, races, sources, weights)
     st["verdict_file"] = str(verdict_path(arm))
-    if command == "evaluate" and st["ready"]:
+    if command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
+        fam = judge_family(root, production_root)
+        if fam["state"] == "evaluated":
+            st["evaluation"] = fam["evaluations"][arm.id]
+            st["outcomes_visible"] = True
+            st["state"] = "evaluated"
+        else:
+            st["state"] = fam["state"]
+            st.update({k: v for k, v in fam.items() if k != "state"})
+    elif command == "evaluate" and st["ready"]:
         if production_root is None or Path(root).resolve() != Path(production_root).resolve():
             raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
         if sources["offline"]:

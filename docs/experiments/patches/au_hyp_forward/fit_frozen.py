@@ -84,6 +84,8 @@ def main():
     ap.add_argument("out")
     a = ap.parse_args()
     arm = F.ARMS[a.arm]
+    if a.until >= arm.start:
+        ap.error("--until 必須早於 arm START")
     base, out = Path(a.base), Path(a.out)
     until = a.until
     races = [r for r in L.eligible(json.loads(base.read_text())["races"]) if r["date"] <= until]

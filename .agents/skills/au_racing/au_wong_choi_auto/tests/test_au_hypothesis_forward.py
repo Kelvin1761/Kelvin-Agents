@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -388,3 +389,115 @@ def test_backfill_form_quality_runs_keeps_persisted_horses(tmp_path):
     got = F.load_logic_fields(snap, 1, ("trip_cut",), m)                  # 冇 Formguide：補唔到 = 冇值，唔死
     assert got[1]["trip_cut"] == 1.0 and got[2]["trip_cut"] is None
     assert F.load_logic_fields(snap, 1, ("trip_cut",))[1]["trip_cut"] == 1.0   # 唔畀 meeting_dir = 唔補
+
+
+def test_backfill_uses_snapshot_and_explicit_meeting_date(tmp_path, monkeypatch):
+    from au_racing_engine import data_prep
+    meeting = tmp_path / "2026-09-05 Randwick"
+    snap = tmp_path / "offloaded" / "snapshot"
+    meeting.mkdir()
+    snap.mkdir(parents=True)
+    (snap / "Race_1_Logic.json").write_text(json.dumps({"race_analysis": RACE, "horses": {"1": {}}}))
+    (meeting / "09-05 Race 1 Formguide.md").write_text("1600")
+    archived = snap / "09-05 Race 1 Formguide.md"
+    archived.write_text("1600")
+
+    def refresh(doc, facts, *, meeting_date):
+        assert facts.parent == snap and meeting_date == "2026-09-05"
+        source = facts.with_name(facts.name.replace("Facts", "Formguide"))
+        doc["horses"]["1"]["_data"] = {"form_quality_runs": [{"distance": int(source.read_text())}] if source.exists() else []}
+    monkeypatch.setattr(data_prep, "refresh_form_quality", refresh)
+    read = lambda: F.load_logic_fields(snap, 1, ("trip_cut",), meeting)[1]["trip_cut"]
+    assert read() == 1.0
+    (meeting / "09-05 Race 1 Formguide.md").write_text("1200")
+    assert read() == 1.0
+    archived.unlink()
+    assert read() is None
+
+
+def test_fit_refuses_start_or_later_before_reading_source(tmp_path):
+    script = F.REPO / "docs/experiments/patches/au_hyp_forward/fit_frozen.py"
+    for until in ("2026-12-01", "2026-12-02"):
+        result = subprocess.run([sys.executable, str(script), "--arm", "EXP-20261201-05", "--until", until,
+                                 str(tmp_path / "missing.json"), str(tmp_path / "out.json")], capture_output=True, text=True)
+        assert result.returncode != 0 and "必須早於 arm START" in result.stderr
+        assert not (tmp_path / "out.json").exists()
+
+
+def test_correction_arm_cannot_be_judged_alone():
+    for arm in CORR.values():
+        with pytest.raises(RuntimeError, match="judge_family"):
+            F.judge_once(arm, [])
+
+
+def test_holm_step_down_values():
+    h = F.holm({"a": 0.01, "b": 0.02, "c": 0.03, "d": 0.04})
+    assert [round(h[k]["p_holm"], 6) for k in "abcd"] == [0.04, 0.06, 0.06, 0.06]
+    assert [h[k]["reject"] for k in "abcd"] == [True, False, False, False]
+    h2 = F.holm({"a": 0.30, "b": 0.001})                     # 次序唔影響；m = 2
+    assert h2["b"]["p_holm"] == 0.002 and h2["b"]["reject"] and not h2["a"]["reject"]
+
+
+def _ev(p, verdict="PASS", gap=-0.001):
+    return {"verdict": verdict, "ranking_ruler": {"verdict": verdict, "p_dlogloss_ge0_boot": p},
+            "market_ruler": {"gap_change": {"dll_per_race": gap}}}
+
+
+def test_family_verdict_needs_holm_and_arm_level_guard():
+    ids = F.CORRECTION_FAMILY
+    # 四個全部 arm 層 PASS，但 p 都係 0.03：未校正都過 0.05，Holm 之後最細 p×4 = 0.12 → 全部 FAIL（睇晒先揀一個 PASS 呢條路被綁死）
+    v = F.family_verdicts({k: _ev(0.03) for k in ids})
+    assert {x["verdict"] for x in v.values()} == {"FAIL"}
+    assert all(x["arm_level_verdict"] == "PASS" and not x["family"]["holm_reject"] for x in v.values())
+    # 一個 p 夠細（0.004×4 = 0.016）而且 arm 層 PASS → 只有佢 PASS
+    evs = {k: _ev(0.5, "FAIL") for k in ids}
+    evs[ids[0]] = _ev(0.004)
+    v = F.family_verdicts(evs)
+    assert v[ids[0]]["verdict"] == "PASS" and v[ids[0]]["family"]["p_holm"] == pytest.approx(0.016)
+    assert all(v[k]["verdict"] == "FAIL" for k in ids[1:])
+    # Holm 成立但 arm 層護欄／市場閘冇過 = FAIL
+    evs[ids[0]] = _ev(0.004, "FAIL")
+    assert F.family_verdicts(evs)[ids[0]]["verdict"] == "FAIL"
+    with pytest.raises(ValueError):
+        F.family_verdicts({ids[0]: _ev(0.01)})                   # 唔齊 = 唔判
+
+
+def test_judge_family_waits_then_judges_once_for_all_four(tmp_path, monkeypatch):
+    root = tmp_path / "au"
+    root.mkdir()
+    monkeypatch.setattr(F, "family_lock_path", lambda: tmp_path / "lock" / f"{F.FAMILY_ID}.json")
+    monkeypatch.setattr(F, "load_frozen", lambda arm: {})
+    monkeypatch.setattr(F.H1, "meeting_list", lambda r, s: [])
+    ready = {"ids": set(F.CORRECTION_FAMILY[:3])}
+    monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([{"arm": arm.id}], {"offline": []}))
+    monkeypatch.setattr(F, "forward_counts", lambda arm, races: {"cutoff": "2027-02-01" if arm.id in ready["ids"] else None})
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.004 if arm.id.endswith("08") else 0.4,
+                                                                    "PASS" if arm.id.endswith("08") else "FAIL"))
+    with pytest.raises(F.NonProductionJudge):
+        F.judge_family(root, tmp_path / "other")
+    got = F.judge_family(root, root)
+    assert got["state"] == "waiting_family" and got["waiting_for"] == [F.CORRECTION_FAMILY[3]]
+    assert not any(F.verdict_path(F.ARMS[a]).exists() for a in F.CORRECTION_FAMILY)       # 未齊 = 一個都唔封
+    ready["ids"] = set(F.CORRECTION_FAMILY)
+    got = F.judge_family(root, root)
+    assert got["state"] == "evaluated"
+    assert all(F.verdict_path(F.ARMS[a]).exists() for a in F.CORRECTION_FAMILY)
+    assert got["evaluations"]["EXP-20261201-08"]["verdict"] == "PASS"
+    assert got["evaluations"]["EXP-20261201-05"]["verdict"] == "FAIL"
+    with pytest.raises(F.AlreadyJudged):
+        F.judge_family(root, root)
+
+
+def test_ruler_reports_one_sided_bootstrap_p():
+    import au_logloss_ruler as L
+    rng = np.random.default_rng(3)
+    races = []
+    for d in range(45):
+        for k in range(6):
+            rows = [{"n": i + 1, "ability": float(rng.normal(60, 3)), "sp": float(rng.uniform(2, 30)), "pos": 0} for i in range(8)]
+            for x, p in zip(rows, rng.permutation(8) + 1):
+                x["pos"] = int(p)
+            races.append({"date": (date(2026, 8, 5) + timedelta(days=d)).isoformat(), "meeting": f"m{d}", "race": k + 1, "rows": rows})
+    cand = [dict(r, rows=[dict(x, ability=x["ability"] + 0.5 * (x["n"] == 1)) for x in r["rows"]]) for r in races]
+    out = L.evaluate(races, cand, nnull=5, version="v2")
+    assert 0 < out["p_dlogloss_ge0_boot"] <= 1
