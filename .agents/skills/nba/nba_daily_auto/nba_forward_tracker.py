@@ -28,6 +28,8 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
                 "EXP-20261109-04 M", "docs/experiments/patches/nba_forward_mt/evaluate.py", "M",
                 "結果已凍結；pass 只證明模型高估呢類腿，改揀腿規則要另外預先登記同過 model-regression-gate"),
@@ -80,6 +82,8 @@ def _load(script: str):
 def _verdict(result: dict) -> str:
     if result.get("status") == "not_ready":
         return "未夠數"
+    if result.get("test") in ("AST", "FG3"):
+        return {"supported": "SUPPORTED", "rejected": "REJECT", "undecided": "UNDECIDED"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("MP", "SC"):
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("F250", "V2_250"):
@@ -90,6 +94,12 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
+    if test.test in ("AST", "FG3"):
+        sides = result.get("sides", {})
+        return (f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} "
+                f"[{fmt(ci[0])}, {fmt(ci[1])}]；" + "；".join(
+                    f"{side} {sides.get(side, {}).get('n', 0)} 腿 {fmt(sides.get(side, {}).get('residual'))}"
+                    for side in ('over', 'under')))
     if test.test.startswith(("F", "V2_")):
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         hit = result.get("hit_rate")
@@ -174,6 +184,11 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
     cp = item.get("checkpoint") or {}
+    if test.test in ("AST", "FG3"):
+        return fb.row(test.key, test.label, test.experiment, count=item.get("days"), minimum=cp.get("days"),
+                      unit="日", status="ready" if item.get("ready") else "collecting",
+                      note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
+                      verdict=_board_verdict(item.get("verdict")))
     fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "注"), ("days", "日"), ("events", "宗"))
     for field, unit in fields:
         if field in cp:
@@ -195,7 +210,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("MP", "SC"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("M", "S2", "RC"):
+        elif test.test in ("M", "S2", "RC", "AST", "FG3"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"{item.get('flagged_legs')}/{item['checkpoint']['flagged_legs']} 腿"
                          + (" ✅" if item.get("ready") else ""))

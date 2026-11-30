@@ -684,3 +684,5 @@
 - [EXP-20261127-80](EXP-20261127-80-hkjc-scenario-magnitude-by-surface.md) — HKJC 情境幅度分草地／全天候量：全天候樣本細（CI ±8pp+），預先登記得守中過（反向）；Kelvin 揀全天候利放頭 ±6pp（量到 +10pp，未過 holdout）。另揭 2024–25 季賽果 `course` 全空（168 場全天候當草地）。
 - [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) — NBA SGM 揀腳用 MS2 回測：換 edge 冇用；揀聯合機率最高中得多但組合平啲，要真報價 shadow 先判。
 - [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) — NBA SGM 改用 C 上線協議＋真報價 forward（C vs B2 shadow，60 日／150 注）。
+- [EXP-20261201-02](EXP-20261201-02-nba-assists-residual-forward.md) — NBA 助攻大細腿殘差 forward：3,000 腿及 30 日後一次判決。
+- [EXP-20261201-03](EXP-20261201-03-nba-threes-residual-forward.md) — NBA 三分大細腿殘差 forward：3,000 腿及 30 日後一次判決。
