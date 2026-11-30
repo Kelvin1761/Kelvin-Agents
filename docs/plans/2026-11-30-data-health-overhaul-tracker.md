@@ -32,15 +32,20 @@
 | B8 | 假設帳全部有人跟 | 🟡 | 19 條：重標後 watching 由 L3 自動判；AU 4 條加修正 arm（A9）；網球合併做收縮 forward（A10）；NBA 助攻／三分 forward（A10）；HKJC 2 條部分覆蓋，L3 判 bias |
 
 | B9 | 分工模式加 Sonnet／Haiku 層（Gemini／Codex 之後、Opus 之前；覆核設計唔落）；Gemini 429 按真重置停派；TeamSplitTest 隔離（Gemini 停派令所有 release gate 紅） | 🟡 發佈緊 | 分支 claude-balance-sonnet-haiku-20261130 |
-| B10 | WTA 官方發球數據搬返（含 serve profile 讀 wta_match_stats、CLI 補數） | 🟡 一個測試紅，Sonnet 修緊；之後重播＋model gate＋補 11-05→今日 | 分支 claude-wta-20261130 |
+| B10 | ~~WTA 官方發球數據搬返~~ | ❌ **唔發**：更正 —— 唔係誤剷。EXP-20261026-04 試過接入定價，Brier 0.2645→0.2760 變差 REJECT；11-06 係刻意剷（EXP-20261127-70）。分支保留做記錄 | 分支 claude-wta-20261130（棄用） |
 
-| B11 | **網球精選數據完整度門檻（live，12-01 起）**＋`no_data_gate` shadow（EXP-20261130-01） | 🟡 發佈緊；Sol 重置後補審 | 分支 claude-tennis-data-gate-20261130 |
-| B12 | 每日覆盤 AI 解讀＋調查員 Sonnet 後備（Gemini 停到 12-03） | 🟡 發佈緊 | 分支 claude-review-fallback-20261130 |
+| B11 | **網球精選數據完整度門檻（live，12-01 起）**＋`no_data_gate` shadow（EXP-20261130-01） | ✅ 76e6c3c2；Sol 補審做緊 | 分支 claude-tennis-data-gate-20261130 |
+| B12 | 每日覆盤 AI 解讀＋調查員 Sonnet 後備（Gemini 停到 12-03） | ✅ d1895c29 | 分支 claude-review-fallback-20261130 |
 | B13 | 改善空間清假缺口（AU 12→1、HKJC 2→1、網球 52→33） | 🟡 已推分支，待發佈 | 分支 claude-gapclean-20261130 |
 | B14 | 分工模式 Sonnet／Haiku 層＋Gemini 429 真重置＋測試隔離 | ✅ | 7b692bdc |
 
 | B15 | NBA 情境特徵（全場總分線／隱含隊總分、Pace、按位置防守）shadow＋回測 | 🟡 Sonnet 做緊（第一步：收集＋shadow＋回測；第二步：過 model gate 先入分） | 分支 claude-nbactx-20261130 |
 | B16 | 網球 Sportsbet 對 Betfair forward 停（Kelvin 決定）；Betfair 改做精選 CLV 基準 | 🟡 Sonnet 做緊 | 分支 claude-sharpclv-20261130 |
+
+| B17 | 12-01 00:00 收貨：Sol 判 FIX 嘅 learning（round 3）、週審 #1#6#10（round 3）、每日數據健康（round 2，連 WTA 改已退役）→ Sonnet 改緊；Sol 補審三個（精選門檻、四條細分支批次、自動維修 r3）做緊（--force） | 🟡 | |
+| B18 | Terra 做唔完（Codex 沙盒寫唔到外置碟／數據唔夠）：AU 四 arm（歷史快照冇 tags）、網球身份修復（事件 ID 含雙方 ID，要重設計）、HKJC A/B（兩季表未證 PIT；騎練組合加減分實際要 ≥40 仗）、網球收縮 forward（首次模型＋最早報價未還原）、WTA 評估（作廢）→ 改交 Sonnet 逐項重做 | 🟡 | |
+| B19 | NBA 助攻／三分 forward（EXP 草稿 B/C，評估腳本＋tracker 接好，20 測試過） | 🟡 待收貨＋改 EXP 編號（撞號） | 分支 claude-fwd-20261130 |
+| B20 | Astra 設計 AU 首次可見日期閘：三步（Formguide 擷取時寫 append-only 首見表 → 兩個評分器共用 as-of 查詢 → 對分後切 live） | 🟡 設計收到，待實作 | |
 
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
