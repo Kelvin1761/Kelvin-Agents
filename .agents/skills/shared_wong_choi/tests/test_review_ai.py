@@ -294,3 +294,97 @@ def test_unknown_cohort_cannot_reach_reviewer(monkeypatch):
     monkeypatch.setattr(R, "sol_review", lambda *a: (_ for _ in ()).throw(AssertionError("leak")))
     reviewed, _, error = R.review_hypotheses("tennis", "2026-11-25", [{"cohort": ["close:price"]}])
     assert not error and reviewed[0]["review"]["leak"] is True
+
+
+def test_archive_old_reviews_moves_protects_and_is_idempotent(tmp_path):
+    au = tmp_path / "reviews" / "au"
+    hk = tmp_path / "reviews" / "hkjc"
+    wk = tmp_path / "reviews" / "weekly"
+    for d in (au, hk, wk, tmp_path / "learning"):
+        d.mkdir(parents=True)
+
+    # 2026-11-30 基準：14 日內保留（2026-11-16 age=14），>14 日歸檔（2026-11-15 age=15）
+    for ext in ("json", "md", "ai.json", "investigate.json"):
+        (au / f"2026-11-15.{ext}").write_text(f"old-{ext}", encoding="utf-8")
+        (au / f"2026-11-16.{ext}").write_text(f"keep-{ext}", encoding="utf-8")
+    (au / "review_ai.log").write_text("log", encoding="utf-8")
+    (au / ".2026-11-15.telegram-sent").write_text("sent", encoding="utf-8")
+
+    # 假設帳例外：watching／未判 source_day 唔搬；已判／covered／void／其他 domain 照搬
+    for ext in ("json", "ai.json"):
+        (au / f"2026-11-01.{ext}").write_text("watching", encoding="utf-8")
+        (au / f"2026-11-02.{ext}").write_text("unjudged", encoding="utf-8")
+        (au / f"2026-11-03.{ext}").write_text("rejected", encoding="utf-8")
+        (hk / f"2026-11-01.{ext}").write_text("other-domain", encoding="utf-8")
+    (tmp_path / "learning" / "hypotheses.jsonl").write_text(
+        "\n".join([
+            json.dumps({"id": "H1", "domain": "au", "state": "watching", "born": "2026-11-10", "source_day": "2026-11-01"}),
+            json.dumps({"id": "H2", "domain": "au", "source_day": "2026-11-02"}),
+            json.dumps({"id": "H3", "domain": "au", "state": "rejected", "judged_at": "2026-11-29", "source_day": "2026-11-03"}),
+            "{bad-json",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # weekly 留 8 週（56 日）：2026-10-05 age=56 保留；2026-10-04 age=57 歸檔
+    (wk / "2026-10-05.json").write_text("wk-keep", encoding="utf-8")
+    (wk / "2026-10-04.json").write_text("wk-old", encoding="utf-8")
+    (wk / "2026-10-04.failed.log").write_text("wk-log", encoding="utf-8")
+
+    # 同名唔覆蓋：目的地已有同名檔
+    conflict_dest = tmp_path / "reviews" / "_archive" / "au" / "2026-10" / "2026-10-10.json"
+    conflict_dest.parent.mkdir(parents=True)
+    conflict_dest.write_text("existing-archive", encoding="utf-8")
+    (au / "2026-10-10.json").write_text("new-source", encoding="utf-8")
+
+    res1 = R.archive_old_reviews(tmp_path, keep_days=14, today="2026-11-30")
+    assert res1["moved_count"] == 10  # 4 (au 11-15) + 2 (au 11-03) + 2 (hk 11-01) + 2 (weekly 10-04)
+
+    # 11-15 搬入 _archive/au/2026-11/，11-16 同 log／marker 留原位
+    for ext in ("json", "md", "ai.json", "investigate.json"):
+        assert not (au / f"2026-11-15.{ext}").exists()
+        assert (tmp_path / "reviews" / "_archive" / "au" / "2026-11" / f"2026-11-15.{ext}").read_text() == f"old-{ext}"
+        assert (au / f"2026-11-16.{ext}").exists()
+    assert (au / "review_ai.log").exists() and (au / ".2026-11-15.telegram-sent").exists()
+
+    # 假設帳例外留原位，非例外／其他 domain 已搬
+    assert (au / "2026-11-01.json").exists() and (au / "2026-11-02.json").exists()
+    assert not (au / "2026-11-03.json").exists()
+    assert (tmp_path / "reviews" / "_archive" / "au" / "2026-11" / "2026-11-03.json").exists()
+    assert not (hk / "2026-11-01.json").exists()
+    assert (tmp_path / "reviews" / "_archive" / "hkjc" / "2026-11" / "2026-11-01.json").exists()
+
+    # weekly 保留 8 週
+    assert (wk / "2026-10-05.json").exists()
+    assert not (wk / "2026-10-04.json").exists() and not (wk / "2026-10-04.failed.log").exists()
+    assert (tmp_path / "reviews" / "_archive" / "weekly" / "2026-10" / "2026-10-04.json").exists()
+
+    # 同名唔覆蓋
+    assert conflict_dest.read_text() == "existing-archive"
+    assert (au / "2026-10-10.json").read_text() == "new-source"
+    assert len(res1["skipped_conflict"]) == 1
+
+    # manifest 記錄原路徑 -> 新路徑，且再跑一次冪等
+    manifest = tmp_path / "reviews" / "_archive" / "manifest.jsonl"
+    rows1 = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert len(rows1) == 10
+    assert all(Path(r["source"]).name == Path(r["destination"]).name and Path(r["destination"]).exists() for r in rows1)
+
+    res2 = R.archive_old_reviews(tmp_path, keep_days=14, today="2026-11-30")
+    assert res2["moved_count"] == 0 and len(res2["skipped_conflict"]) == 1
+    assert len(manifest.read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_archive_after_warns_on_error_and_daily_wires_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(R.PR, "output_dir", lambda d: tmp_path / "reviews" / d)
+    seen = []
+    monkeypatch.setattr(R, "archive_old_reviews", lambda root, **k: seen.append(root) or {"moved_count": 0})
+    monkeypatch.setattr(R, "daily", lambda *a, **k: {"status": "ok"})
+    monkeypatch.setattr(R, "_investigate_after", lambda *a, **k: None)
+    assert R.main(["daily", "--domain", "au", "--date", "2026-11-30"]) == 0
+    assert seen == [tmp_path]
+
+    monkeypatch.setattr(R, "archive_old_reviews", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.warns(RuntimeWarning, match="archive_old_reviews 失敗"):
+        R._archive_after(None)
