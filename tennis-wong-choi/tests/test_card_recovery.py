@@ -133,6 +133,10 @@ def test_completed_card_already_live_does_nothing(tmp_path, monkeypatch, capsys)
     payload = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert payload["status"] == "dormant"
     assert payload["reason"] == "card_and_dashboard_current"
+    # job_freshness 睇 state 檔：健康路徑都要寫，否則報「輸出過期」假警報（2026-11-30）
+    state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert state["day"] == "2026-08-13" and state["last_outcome"] == "dormant"
+    assert state["dashboard_attempts"] == 0
 
 
 CONTROL_DUPLICATE = json.dumps({
