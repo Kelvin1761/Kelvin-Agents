@@ -31,6 +31,7 @@ Playwright 202）。Sportsbet 用返我哋一直用嗰套 `curl_cffi` chrome120 
 import argparse
 import hashlib
 import html as _html
+import io
 import json
 import re
 import time
@@ -1129,7 +1130,7 @@ def _resolve_pit_mode(pit_mode, date_str):
 
 
 def write_meeting(races, out_dir, date_str, venue, verbose=True,
-                  speedmaps=None, odds=None, pit_mode=None):
+                  speedmaps=None, odds=None, pit_mode=None, record_first_seen=True):
     """寫下游兼容嘅 Sportsbet meeting 檔。`races` = [(race_no, parsed, blocks)]。
 
     格式**唔可以自創** —— 下游 `inject_fact_anchors` 同引擎逐行 regex 食佢。
@@ -1204,7 +1205,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         first_seen_runs = []
         kept_ratings = existing_ratings(rc_path)
         with open(rc_path, "w", encoding="utf-8") as f_rc, \
-                open(fg_path, "w", encoding="utf-8") as f_fg:
+                io.StringIO() as f_fg:
             for f in (f_rc, f_fg):
                 f.write(f"{hdr}\n")
                 f.write(f"Track: {cond} | Weather: {meta.get('weather','Unknown')} "
@@ -1339,9 +1340,12 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                                             run.get("margin"), h.get("going"), h.get("cls")))
                     kept += 1
                 f_fg.write("=" * 60 + "\n\n")
+            formguide_content = f_fg.getvalue().encode("utf-8")
+        fg_path.write_bytes(formguide_content)
         try:
-            from au_formguide_first_seen import record_formguide
-            record_formguide(fg_path, date_str, venue, race_no, first_seen_runs)
+            if record_first_seen:
+                from au_formguide_first_seen import record_formguide
+                record_formguide(fg_path, formguide_content, date_str, venue, race_no, first_seen_runs)
         except Exception as exc:  # noqa: BLE001 — recording must never stop extraction
             print(f"   ⚠️ Formguide 首見紀錄失敗 R{race_no}：{type(exc).__name__}: {exc}")
         idx.append(f"- Race {race_no}: {dist}m — {rc_path.name} / {fg_path.name}\n")
@@ -1757,7 +1761,7 @@ def main():
             print(f"   🗺️ 官方 Speedmap：{len(speedmaps)}/{len(out)} 場由 cache 攞到")
         write_meeting(out, args.out_dir, args.date or "2026-01-01",
                       args.venue or (out[0][1]["meta"].get("venue") or "Unknown"),
-                      speedmaps=speedmaps)
+                      speedmaps=speedmaps, record_first_seen=bool(args.date))
         # 馬匹往績索引：抽取嘅副產品，賽績線靠佢查對手後續走勢。
         # 每個 runner block 已經帶埋成個往績清單，所以呢度**唔會多打一個請求**。
         try:

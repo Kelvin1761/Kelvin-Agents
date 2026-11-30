@@ -12,9 +12,8 @@ import wongchoi_paths  # noqa: E402
 DB_NAME = "AU_Formguide_First_Seen.sqlite"
 
 
-def record_formguide(path, meeting_date, venue, race_no, runs):
+def record_formguide(path, content, meeting_date, venue, race_no, runs):
     """Commit one complete source version and its written history atomically."""
-    content = Path(path).read_bytes()
     digest = hashlib.sha256(content).hexdigest()
     history_digest = hashlib.sha256(json.dumps(runs, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
     observed = datetime.now(timezone.utc).isoformat()

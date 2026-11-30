@@ -71,6 +71,11 @@ def test_partial_write_rolls_back_and_retry_completes(paths, capsys):
                    "WHEN NEW.ordinal = 1 BEGIN SELECT RAISE(ABORT, 'injected'); END")
     write(tmp, margin="2.5", second=True)
     assert "首見紀錄失敗" in capsys.readouterr().out
+    out = tmp / "2026-12-01"
+    assert "2.5" in (out / "12-01 Race 1 Formguide.md").read_text()
+    assert "Race 1" in (out / "12-01 Formguide_Index.md").read_text()
+    assert "2 races" not in (out / "Meeting_Summary.md").read_text()
+    assert "1 races extracted" in (out / "Meeting_Summary.md").read_text()
     assert len(query(root, "SELECT * FROM formguide_versions")) == 1
     assert len(query(root, "SELECT * FROM formguide_history")) == 1
     with sqlite3.connect(root / store.DB_NAME) as db:
@@ -90,7 +95,7 @@ def test_data_root_override_used_in_fresh_process(tmp_path):
     env = {**os.environ, "WONGCHOI_AU_DATA_ROOT": str(root),
            "WONGCHOI_CONTROL_STATE_ROOT": str(tmp_path / "control"), "PYTHONDONTWRITEBYTECODE": "1"}
     code = ("import sys; sys.path.insert(0, sys.argv[1]); "
-            "import au_formguide_first_seen as s; s.record_formguide(sys.argv[2], '2026-12-01', 'Test', 1, [])")
+            "import au_formguide_first_seen as s; s.record_formguide(sys.argv[2], b'form', '2026-12-01', 'Test', 1, [])")
     subprocess.run([sys.executable, "-c", code, str(ROOT / ".agents/skills/au_racing"), str(source)],
                    env=env, cwd=ROOT, check=True)
     assert (root / store.DB_NAME).exists()
@@ -101,6 +106,66 @@ def test_changed_history_is_versioned_even_if_rendered_file_is_unchanged(paths):
     source = tmp / "form.md"
     source.write_text("same rendered form", encoding="utf-8")
     row = ("Track", "2026-11-01", "2", "1200", "Horse", "1:10.2", "1.5", "Good", "BM64")
-    store.record_formguide(source, "2026-12-01", "Test", 1, [row])
-    store.record_formguide(source, "2026-12-01", "Test", 1, [(*row[:-1], "BM  64")])
+    store.record_formguide(source, b"same rendered form", "2026-12-01", "Test", 1, [row])
+    store.record_formguide(source, b"same rendered form", "2026-12-01", "Test", 1, [(*row[:-1], "BM  64")])
     assert len(query(root, "SELECT * FROM formguide_versions")) == 2
+
+
+def test_overwritten_path_does_not_change_recorded_content(paths):
+    tmp, root = paths
+    original = store.record_formguide
+
+    def overwrite_then_record(path, content, *args):
+        Path(path).write_bytes(b"other extraction")
+        original(path, content, *args)
+
+    with patch.object(store, "record_formguide", side_effect=overwrite_then_record):
+        write(tmp, margin="1.5")
+    digest, content = query(root, "SELECT sha256, content FROM formguide_versions")[0]
+    assert b"other extraction" not in content
+    assert b"1.5" in content
+    assert hashlib.sha256(content).hexdigest() == digest
+    assert query(root, "SELECT margin FROM formguide_history") == [("1.5",)]
+
+
+def test_cli_without_date_writes_legacy_files_without_recording(paths, monkeypatch):
+    from types import SimpleNamespace
+    tmp, root = paths
+    parsed = {"meta": {"distance": 1200, "odds": {1: {"Sportsbet-FixedWin": 2}}},
+              "overview": {1: {"name": "Horse"}}}
+    fetcher = SimpleNamespace(get=lambda url: "html", get_cached=lambda url: None,
+                              _cache_path=lambda url: tmp / "cache")
+    monkeypatch.setattr(sys, "argv", ["claw", "--meeting-url", "https://x/123/1/",
+                                     "--races", "1", "--out-dir", str(tmp / "out")])
+    with patch.object(claw, "SportsbetFormFetcher", return_value=fetcher), \
+         patch.object(claw, "parse_race", return_value=parsed), \
+         patch.object(claw, "parse_runner_blocks", return_value=[]), \
+         patch.dict(sys.modules, {"sb_expert_tips": SimpleNamespace(capture=lambda *a, **k: False),
+                                  "sb_horse_index": SimpleNamespace(update=lambda x: {"runs_added": 0, "index_size": 0})}), \
+         patch("sb_people_stats.load_cache", return_value={}):
+        assert claw.main() == 0
+    assert (tmp / "out/01-01 Race 1 Formguide.md").exists()
+    assert (tmp / "out/01-01 Formguide_Index.md").exists()
+    assert (tmp / "out/Meeting_Summary.md").exists()
+    assert not (root / store.DB_NAME).exists()
+
+
+@pytest.mark.parametrize("name", ["test_sportsbet_point_in_time", "test_sportsbet_extended_fields",
+                                  "test_au_future_append_invariance"])
+def test_legacy_module_setup_isolates_first_seen(paths, name):
+    import importlib.util
+    tmp, root = paths
+    filename = ROOT / ".agents/skills/au_racing/au_wong_choi_auto/tests" / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name + "_isolation_check", filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.setUpModule()
+    try:
+        isolated = Path(store.wongchoi_paths.AU_RACING)
+        assert isolated != root
+        store.record_formguide(tmp / "form.md", b"form", "2026-12-01", "Test", 1, [])
+        assert (isolated / store.DB_NAME).exists()
+        assert not (root / store.DB_NAME).exists()
+    finally:
+        module.tearDownModule()
+    assert store.wongchoi_paths.AU_RACING == root
