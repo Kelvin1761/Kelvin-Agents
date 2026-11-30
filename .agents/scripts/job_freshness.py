@@ -258,13 +258,14 @@ def _same_scope(a: tuple, b: tuple) -> bool:
 
 
 def _blocked_streak(label: str, scope: tuple, t0: float) -> int:
-    """同一範圍、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。"""
+    """同一 label＋mode＋target_date、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。
+    **唔睇 slot**：NBA postgame 呢類 job 每輪 slot 都唔同，按 slot 計永遠 =1（Sol 覆核 2026-11-30）。"""
     runs = []
     for pat in REGISTRY.get(label, ([], 0))[0]:
         for path in glob.iglob(pat):
             other = _read_json(path)
             sc = _scope(other) if other else None
-            if not sc or not _same_scope(scope, sc):
+            if not sc or sc[0] != scope[0] or sc[1] != scope[1]:
                 continue
             ts = _run_timestamp(other, fallback_ts=None)
             if ts is not None and ts <= t0:
@@ -410,18 +411,24 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
         pending = installed is not None and installed <= max_age
-    data = _read_json(hit[1]) if hit else None
-    run_ts = _run_timestamp(data, fallback_ts=hit[0]) if hit else None
-    benign = benign_failure(label, data, _run_ts=hit[0]) if (hit and data) else None
+    # 有 stdout 又有 manifest 嘅 job（NBA production）：run 資料一定讀 manifest，唔好俾較新嘅 stdout 遮住
+    mhit = hit
+    if hit and not hit[1].endswith(".json"):
+        mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
+    data = _read_json(mhit[1]) if mhit else None
+    manifest_age = None if mhit is None else (now - mhit[0]) / 3600
+    run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
+    benign = benign_failure(label, data, _run_ts=mhit[0]) if (mhit and data) else None
     return {"label": label, "registered": True, "max_age_hours": max_age,
             "age_hours": None if age is None else round(age, 2),
             "fresh": age is not None and age <= max_age,
             "pending_first_run": pending,
-            "state": run_state(hit[1]) if hit else None,
-            "skipped_locked": bool(hit) and skipped_locked(hit[1]),
+            "state": run_state(mhit[1]) if mhit else None,
+            "skipped_locked": bool(mhit) and skipped_locked(mhit[1]),
+            "fresh_manifest": manifest_age is not None and manifest_age <= max_age,
             "benign": benign,
-            "lock_streak": (lock_streak(label, data, _run_ts=hit[0])
-                            if (hit and data and str(data.get("state") or data.get("status") or "").lower() == "blocked"
+            "lock_streak": (lock_streak(label, data, _run_ts=mhit[0])
+                            if (mhit and data and str(data.get("state") or data.get("status") or "").lower() == "blocked"
                                 and _is_lock_blocked(data)) else 0),
             "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
             "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
@@ -444,6 +451,9 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     if c.get("benign"):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
+        streak = c.get("lock_streak") or 0
+        if streak >= LOCK_STARVATION_STREAK:
+            return "bad", f"{label} 連續 {streak} 輪撞鎖跳過（{age}；主排程長期揸住鎖，餓死緊）"
         return "warn", f"{label} 最新 run 撞鎖跳過（{age}；另一個 run 揸住鎖，下一轉會做返）"
     if (c.get("state") or "").lower() in FAILED_STATES:
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）

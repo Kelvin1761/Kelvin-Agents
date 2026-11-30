@@ -339,6 +339,47 @@ class JobFreshnessTests(unittest.TestCase):
         os.utime(d / "attempt-b4.json", None)
         self.assertEqual(jf.check("x.manifest")["lock_streak"], 5)
 
+    def test_round4_varying_slots_still_escalate_and_health_classify_agrees(self):
+        """Sol round 4 (c1)：NBA postgame 每輪 slot 都唔同，連 5 輪撞鎖都要升級；健康.sh classify 同一個定義。"""
+        d = self.t / "runs" / "g"
+        d.mkdir(parents=True)
+
+        def blocked(i):
+            return {"state": "blocked", "mode": "postgame", "target_date": "2026-11-30",
+                    "scheduled_slot": f"0{i}:15",
+                    "completed_at": f"2026-11-30T0{i}:20:00+00:00",
+                    "operations": [{"status": "skipped_locked", "detail": {}}]}
+        for i in range(1, 6):
+            (d / f"attempt-b{i}.json").write_text(json.dumps(blocked(i)))
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(5)), 5)
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked(5)))
+        c = jf.check("x.manifest")
+        self.assertEqual(c["lock_streak"], 5)
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "bad", msg)
+        self.assertIn("連續 5 輪", msg)
+        (d / "attempt-b5.json").unlink()
+        os.utime(d / "attempt-b4.json", None)
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "warn", msg)
+
+    def test_round4_newer_stdout_does_not_mask_same_run_manifest(self):
+        """Sol round 4 (d)：stdout 較新都要讀 manifest 嘅 state／起訖。"""
+        d = self.t / "runs" / "h"
+        d.mkdir(parents=True)
+        man = d / "attempt-1.json"
+        man.write_text(json.dumps({"state": "succeeded", "mode": "pregame", "target_date": "2026-11-30",
+                                   "started_at": "2026-11-30T01:00:00+00:00",
+                                   "completed_at": "2026-11-30T01:05:00+00:00"}))
+        log = self.t / "prod.log"
+        log.write_text("later stdout\n")
+        os.utime(man, (time.time() - 60, time.time() - 60))
+        jf.REGISTRY["x.both"] = ([str(self.t / "runs" / "*" / "attempt-*.json"), str(log)], 2)
+        c = jf.check("x.both")
+        self.assertEqual(c["state"], "succeeded")
+        self.assertEqual(c["started_at"], "2026-11-30T01:00:00+00:00")
+        self.assertTrue(c["fresh_manifest"])
+
 
 if __name__ == "__main__":
     unittest.main()

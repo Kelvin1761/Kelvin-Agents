@@ -478,9 +478,6 @@ class SelfRepairTests(unittest.TestCase):
         self.assertIn("今日：benign 0｜等驗證 1｜已驗證 0｜要 Opus 1｜自動動作 1", fake.telegrams[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class RepairNewBehaviorTests(unittest.TestCase):
     def test_recent_log_excludes_older_and_untimed_lines(self):
         manifest = {"text": json.dumps({"started_at": "2026-11-30T10:00:00+00:00"})}
@@ -909,3 +906,85 @@ class Round3Tests(unittest.TestCase):
         self.make(fake, now=NOW + 1800, summary_hour=0).run()
         self.assertEqual(len(fake.telegrams), 1)
         self.assertIn("今日：", fake.telegrams[0])
+
+class Round4Tests(Round3Tests):
+    """Sol round 4 覆核 FIX 項。（繼承 Round3Tests 嘅 helper；重跑嗰批測試無害。）"""
+
+    def test_a_no_lead_lines_before_started_at(self):
+        start, end = NOW, NOW + 120
+        local = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")     # noqa: E731
+        text = "\n".join([f"{local(start - 2)} ERROR ValueError: previous run",
+                          f"{local(start)} INFO this run",
+                          f"{local(end)} ERROR KeyError: this run"])
+        out = sr.recent_log(text, {"started_at": sr._iso(start), "completed_at": sr._iso(end)})
+        self.assertNotIn("ValueError", out)
+        self.assertIn("this run", out)
+        self.assertEqual(sr.error_class(out), "KeyError")
+
+    def test_c1_varying_slots_cumulative_fallback_escalates(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        reports = []
+        for n in range(5):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 1,
+                                "run_at": sr._iso(NOW + n * 1800)}
+            reports.append(self.make(fake, now=NOW + n * 1800 + 60).run())
+        self.assertTrue(all(not r.unknown for r in reports[:4]))
+        self.assertEqual([u["label"] for u in reports[4].unknown], [SLOT])
+
+    def test_d_blocked_unknown_exit_or_stale_completed_attempt_expires_after_deadline(self):
+        late = NOW + 57 * 3600                       # morning max 28h → 限期 56h
+        run = span(NOW + 3600)                       # 限期內完成嘅 attempt
+        cases = [
+            ({"fresh": True, "state": "blocked", "skipped_locked": True, **run}, loaded()),
+            ({"fresh": True, "state": "succeeded", **run}, _info(last_exit=None)),
+            ({"fresh": False, "state": "succeeded", **run}, loaded()),
+        ]
+        for fresh, info in cases:
+            fake = self.run_pending(fresh, info, now=late)
+            self.assertNotIn(SLOT, self.state()["pending_verification"], fresh)
+            self.assertTrue(any("逾時" in t for t in fake.telegrams), fresh)
+            # 未過限期仍然等
+            fake = self.run_pending(fresh, info, now=NOW + 7200)
+            self.assertIn(SLOT, self.state()["pending_verification"], fresh)
+
+    def test_d_completed_before_started_never_verifies(self):
+        bad = {"fresh": True, "state": "succeeded", "started_at": sr._iso(NOW + 500),
+               "completed_at": sr._iso(NOW + 400), "run_at": sr._iso(NOW + 400)}
+        fake = self.run_pending(bad)
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        fake = self.run_pending(bad, now=NOW + 57 * 3600)
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+
+    def test_d_verification_uses_manifest_freshness_not_newer_stdout(self):
+        ok = {"fresh": True, "fresh_manifest": False, "state": "succeeded", **span(NOW + 1800)}
+        fake = self.run_pending(ok)
+        self.assertFalse(fake.telegrams)
+        ok["fresh_manifest"] = True
+        fake = self.run_pending(ok)
+        self.assertIn("修正已驗證", fake.telegrams[0])
+
+    def test_e_first_seen_recorded_at_detection_even_if_first_alert_fails(self):
+        since_args = []
+
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    since_args.append([c for c in cmd if str(c).startswith("--since=")][0])
+                    return 0, "abc1234deadbeef\n"
+                return 0, ""
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        fake.telegram_result = {"ok": False, "status": "request_failed", "sent_parts": 0}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["notified"].get(self.today_of(NOW), []))
+        fake.telegram_result = {"ok": True, "status": "sent", "sent_parts": 1}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))   # 重試成功唔改起點
+        self.assertEqual(since_args[-1], f"--since={sr._iso(NOW)}")
+
+
+if __name__ == "__main__":
+    unittest.main()
