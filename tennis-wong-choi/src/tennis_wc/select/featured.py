@@ -122,6 +122,34 @@ def choose(candidates: list[Candidate], already_featured_matches: set[int],
 
 MIN_DATA_QUALITY = 0.65
 
+# 數據完整度門檻（Kelvin 2026-11-30，live；EXP-20261130-01）：兩位球員嘅發球 profile 都要「可用」先可以上精選。
+# 「可用」只用引擎自己嘅定義（serve.MIN_SAMPLES 場、有 hold_rate），唔另立門檻。WTA 125／ITF 冇免費逐場發球數據，
+# 自然被排除。冇門檻嘅舊規則由 featured_shadow 嘅 `no_data_gate` arm 紙上追蹤。
+DATA_GATE_SINCE = "2026-12-01"
+
+
+def data_complete(evidence_json, player_ids) -> bool:
+    """賽前定價證據入面，指定兩位球員嘅 serve profile 都達到引擎「可用」標準。"""
+    from tennis_wc.model.serve import MIN_SAMPLES
+    from tennis_wc.store.evidence import read_evidence
+
+    evidence = read_evidence(evidence_json) or {}
+    profiles = ((evidence.get("profiles") or {}).get("serve_return") or {})
+    ids = [str(i) for i in player_ids if i is not None]
+    if len(ids) != 2:
+        return False
+    for pid in ids:
+        prof = profiles.get(pid)
+        if not isinstance(prof, dict):
+            return False
+        try:
+            matches = int(prof.get("matches") or 0)
+        except (TypeError, ValueError):
+            return False
+        if matches < MIN_SAMPLES or (prof.get("serve") or {}).get("hold_rate") is None:
+            return False
+    return True
+
 
 def _quality(value) -> float:
     try:
@@ -156,11 +184,15 @@ def _live_quality(evidence_json) -> float | None:
     return evidence.get("source_quality") if evidence else None
 
 
-def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = True) -> list[Candidate]:
+def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = True,
+               require_complete: bool | None = None) -> list[Candidate]:
     """Value props for the date that are bettable right now under the formal profile.
 
     ``pending_only=False`` is for replays of past dates only.
+    ``require_complete``：數據完整度門檻；預設 = 賽日 >= DATA_GATE_SINCE 先開（舊日子重播唔受影響）。
     """
+    if require_complete is None:
+        require_complete = match_date >= DATA_GATE_SINCE
     from tennis_wc.pricing.families import family_for_market
 
     rows = conn.execute(
@@ -169,7 +201,8 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
                p.feed_market_name, p.feed_selection_name,
                p.decimal_odds, p.edge, p.ev, p.model_prob_raw, p.blended_prob,
                p.pricing_evidence_json, p.priced_at, p.recorded_at,
-               m.start_time_utc, m.fixture_status, m.source_provider
+               m.start_time_utc, m.fixture_status, m.source_provider,
+               m.player_a_id, m.player_b_id
         FROM prop_tracker p
         JOIN matches m ON m.id = p.match_id
         WHERE p.match_date = ? AND p.is_value = 1
@@ -191,6 +224,8 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             r["market_key"], r["model_prob_raw"], r["blended_prob"], r["decimal_odds"],
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
+            continue
+        if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
             continue
         out.append(Candidate(
             prop_id=int(r["id"]), match_id=int(r["match_id"]),
