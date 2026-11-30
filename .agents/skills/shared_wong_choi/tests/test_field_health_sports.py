@@ -108,3 +108,15 @@ def test_known_frozen_source_not_alerted():
              "fill_rate": 1.0, "distinct": 1, "mean": 178.0 + i} for i in range(14)]
     hist.append({"date": day, "field": "source_lag.jeff_sackmann", "n": 1, "fill_rate": 1, "distinct": 1, "mean": 192.0, "last_date": "x"})
     assert F.alerts("tennis", day, hist) == []
+
+
+def test_nba_rows_skips_absent_official_level(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("WONGCHOI_NBA_MARKET_LEDGER_ROOT", str(tmp_path))
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "ledger" / "2026-11-30.jsonl").write_text(json.dumps({
+        "row_type": "availability_obs", "team": "BOS", "espn_level": "dtd", "espn_status": "Questionable",
+    }) + "\n", encoding="utf-8")
+    assert F.nba_rows("2026-11-30") == [
+        {"availability.espn_level": "dtd", "availability.espn_status": "Questionable", "availability.team": "BOS"}
+    ]
