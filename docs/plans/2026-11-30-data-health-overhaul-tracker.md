@@ -56,6 +56,19 @@
 
 | B26 | 12-01 06:45 進度：✅ NBA 清死欄 be32e15c、覆盤歸檔 4a97683e、改善空間清假缺口 fdd1f11c（已用生產 code 重新生成：AU 12→1、HKJC 2→1、網球 52→33）、forward 總板 59e90f57、自學循環 5208a2a3（Sol 四輪 SHIP）＋真假設帳 retag 已 apply（備份 .bak_2026-12-01；13 watching、6 merged、1 void、0 covered）；異地備份新 code 跑緊（23 組已上載，網球 DB 上載中）。🟡 Sol 最後覆核：週審 #1#6#10、自動維修 r5、精選門檻跟進 r2；Sonnet：數據健康＋AU arm；NBA 助攻／三分 forward 分支待 Sol | 🟡 | |
 
+| B27 | 12-01 08:45：✅ 週審 #1#6#10（異地備份 profile＋續傳 journal 跟 profile、AU 回退原子、週審清單）已發佈；異地備份 04:00 run 上載完 4 個鐘後 manifest 加密失敗（舊 code 吞原因）→ 加密改內置碟暫存＋重試＋保留 stderr，發佈中；聽朝 04:00 會全部重傳一次 | 🟡 | |
+
+### 重置之後（Kelvin：Codex 用盡後重置、返 balance 模式）要接住做
+1. **精選門檻跟進第三輪**（wt-gate2，HEAD 8d2671f4，網球 636 測試過）：重播（Sonnet 撞 5 小時上限中斷）要重跑；冇數值差異就 Opus 覆核後發佈。
+2. **每日數據健康**（wt-dh，d8b02c30）：Sol 最後一輪 FIX —— 網球／AU 活躍訊號要用 run 自己嘅目標賽日（tennis daily 18:00、AU discover.race_day）、AU discover 回空當失敗唔當零場、HKJC watch 見過嘅賽日、TML 匯入結果、退出碼 2＋舊成功唔可以判自癒。
+3. **自動維修**（wt-repair，0bcc7ed1）：Sol FIX —— 新 stdout＋昨日 manifest＋exit 75 唔可以判自癒；pending 分支唔可以跳過已 bad 嘅告警升級；舊格式回填一次後空 first_seen 要用今次偵測時間。
+4. **AU 修正 arm**（wt-auarms）：Terra 做緊最後修正（家族原子封存、NaN p 值當 FAIL、功效說明）；之後 Sol 覆核＋發佈。
+5. **NBA 助攻／三分 forward**（claude-fwd-20261130，2e9fc8be）：未 Sol 覆核、未發佈。
+6. **Tennis 身份歷史修復**（claude-tennis-identity-20261130）：根因修咗（停止覆寫姓名）未發；歷史修復未做（事件 ID 含雙方 ID，要重設計）。
+7. **HKJC 人馬歷史／騎練組合 A/B**：未做（兩季表未證 PIT；騎練組合實際加減分要 ≥40 仗）。
+8. **週審 #2–#5 AU 首次可見日期閘**：Astra 三步設計已收，未實作。
+9. **⏸ Kelvin**：rclone 共用 Google client_id 要換自己嘅（https://rclone.org/drive/#making-your-own-client-id）。
+
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
 | 要求 | 狀態 | 去咗邊 |
