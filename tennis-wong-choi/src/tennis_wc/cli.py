@@ -5,6 +5,7 @@
   tennis-wc price  --date YYYY-MM-DD     the full analysis for one date
   tennis-wc review --date YYYY-MM-DD     fetch results and settle
   tennis-wc featured --date D --label L  record 精選 for a date (no Telegram)
+  tennis-wc betfair-clv --since D        精選 vs Betfair 收市價診斷（只診斷）
   tennis-wc record-live-prop-bet ...     record a wager Kelvin placed by hand
 """
 from __future__ import annotations
@@ -72,6 +73,12 @@ def main(argv: list[str] | None = None) -> None:
         _print(record_live_prop_bet(prop_id=args.prop_id, odds_taken=args.odds, stake_aud=args.stake_aud,
                                     placed_at=args.placed_at, notes=args.notes))
 
+    def betfair_clv(args):
+        from tennis_wc.select import betfair_clv as clv
+        from tennis_wc.store.db import get_connection
+        with get_connection() as conn:
+            print(clv.format_summary(clv.summary(conn, args.since)))
+
     day = (("--date",), {"required": True})
     add("init-db", init_db)
     add("config-check", config_check)
@@ -79,6 +86,7 @@ def main(argv: list[str] | None = None) -> None:
     add("price", price, day)
     add("review", review, day)
     add("featured", featured, day, (("--label",), {"default": "manual"}))
+    add("betfair-clv", betfair_clv, (("--since",), {"default": "2000-01-01"}))
     add("record-live-prop-bet", live_bet,
         (("--prop-id",), {"required": True, "type": int}), (("--odds",), {"required": True, "type": float}),
         (("--stake-aud",), {"required": True, "type": float}), (("--placed-at",), {}), (("--notes",), {}))

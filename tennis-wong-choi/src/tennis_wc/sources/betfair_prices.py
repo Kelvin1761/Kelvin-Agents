@@ -169,6 +169,15 @@ def price_at(conn, market_id: str, moment: datetime, tolerance: timedelta) -> di
     return dict(row) if row else None
 
 
+def price_before(conn, market_id: str, moment: datetime, max_age: timedelta) -> dict | None:
+    """Nearest price at/before `moment` (never after) that was still being seen within `max_age` of it."""
+    row = conn.execute(
+        "SELECT * FROM betfair_price_snapshots WHERE market_id = ? AND fetched_at <= ? "
+        "AND last_seen_at >= ? AND in_play = 0 ORDER BY fetched_at DESC LIMIT 1",
+        (market_id, iso(moment), iso(moment - max_age))).fetchone()
+    return dict(row) if row else None
+
+
 def last_before(conn, market_id: str, moment: datetime) -> dict | None:
     row = conn.execute(
         "SELECT * FROM betfair_price_snapshots WHERE market_id = ? AND fetched_at < ? AND in_play = 0 "

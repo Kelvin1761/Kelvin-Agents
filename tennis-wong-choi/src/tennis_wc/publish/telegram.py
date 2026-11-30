@@ -254,6 +254,8 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
     from tennis_wc.store.db import get_connection
     from tennis_wc.select import featured, sharp_forward
 
+    if sharp_forward.STOPPED:  # Kelvin 2026-11-30: stopped, no further pushes
+        return None
     with get_connection() as conn:
         rows = sharp_forward.picks_with_results(conn)
         counts = sharp_forward.decision_counts(conn)
@@ -320,10 +322,15 @@ def publish_forward_board(log_dir: Path) -> int:
                                              f"{arm.name}:{featured.FORWARD_FINAL_VERDICT}"),
                                **perf_fields(p, featured.forward_verdict)))
         p = featured.performance(sharp_forward.picks_with_results(conn))
-        rows.append(fb.row("sharp", "Sportsbet 對 Betfair 紙上測試", sharp_forward.EXPERIMENT, count=p["settled"],
-                           minimum=sharp_forward.FINAL_VERDICT, unit="注",
-                           status=status(p["settled"], sharp_forward.FINAL_VERDICT,
-                                         f"sharp:{sharp_forward.FINAL_VERDICT}"),
-                           **perf_fields(p, sharp_forward.verdict)))
+        if sharp_forward.STOPPED:
+            rows.append(fb.row("sharp", "Sportsbet 對 Betfair 紙上測試", sharp_forward.EXPERIMENT,
+                               count=p["settled"], minimum=sharp_forward.FINAL_VERDICT, unit="注",
+                               status="stop", note=sharp_forward.STOP_REASON))
+        else:
+            rows.append(fb.row("sharp", "Sportsbet 對 Betfair 紙上測試", sharp_forward.EXPERIMENT,
+                               count=p["settled"], minimum=sharp_forward.FINAL_VERDICT, unit="注",
+                               status=status(p["settled"], sharp_forward.FINAL_VERDICT,
+                                             f"sharp:{sharp_forward.FINAL_VERDICT}"),
+                               **perf_fields(p, sharp_forward.verdict)))
     fb.publish("tennis", rows)
     return len(rows)

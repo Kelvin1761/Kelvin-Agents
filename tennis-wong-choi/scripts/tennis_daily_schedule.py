@@ -241,8 +241,7 @@ def card(today: date) -> None:
 def daily(today: date) -> None:
     """18:00: review + settle yesterday, ROI board, archive; warm tomorrow."""
     from tennis_wc import run
-    from tennis_wc.publish.telegram import (forward_milestone, send_roi_board, shadow_forward_milestones,
-                                           sharp_forward_milestone)
+    from tennis_wc.publish.telegram import forward_milestone, send_roi_board, shadow_forward_milestones
 
     yesterday = (today - timedelta(days=1)).isoformat()
     preflight()
@@ -265,9 +264,12 @@ def daily(today: date) -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"精選 shadow milestone check skipped: {exc}")
     try:
-        sharp_forward_milestone(LOG_DIR)
+        from tennis_wc.select import betfair_clv
+        from tennis_wc.store.db import get_connection
+        with get_connection() as clv_conn:
+            log(f"Betfair CLV diagnostic: {betfair_clv.record(clv_conn)}")
     except Exception as exc:  # noqa: BLE001
-        log(f"Betfair sharp forward milestone check skipped: {exc}")
+        log(f"Betfair CLV diagnostic skipped: {exc}")
     try:
         from tennis_wc.publish.telegram import publish_forward_board
         publish_forward_board(LOG_DIR)
