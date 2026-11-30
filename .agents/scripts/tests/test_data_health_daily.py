@@ -1,5 +1,6 @@
 """每日數據健康總檢（2026-11-30，Sol 覆核後修正版）：獨立活躍訊號、逐產物賽程檢查、匯入結果、唔當休季嘅錯誤、Telegram 去重。"""
 import json
+from datetime import date as Date
 import os
 import sqlite3
 import sys
@@ -54,33 +55,80 @@ def test_never_written_source_with_active_domain_is_dead():
     assert st(rows) == ["dead"] and rows[0]["age_h"] is None
 
 
-def _manifest(runs, domain, day, slot, state, completed):
-    p = runs / domain / day / "mode" / slot
+def _manifest(runs, domain, day, slot, state, completed, mode="mode", payload=None):
+    p = runs / domain / day / mode / slot
     p.mkdir(parents=True, exist_ok=True)
-    (p / "attempt-1.json").write_text(json.dumps({"state": state, "completed_at": completed.isoformat()}))
+    op = {"detail": {"source_payload": payload}} if payload is not None else {}
+    (p / "attempt-1.json").write_text(json.dumps({"state": state, "completed_at": completed.isoformat(),
+                                                  "operations": [op] if op else []}))
+    return p / "attempt-1.json"
+
+
+def _local_day(dt):
+    return datetime.fromtimestamp(dt.timestamp()).date().isoformat()
 
 
 def test_manifest_activity(tmp_path):
     now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
     ts = now.timestamp()
-    day = datetime.fromtimestamp(ts).date().isoformat()
+    day = _local_day(now)
     runs = tmp_path
     assert D.manifest_activity("nba", ts, runs)[0] is None                     # 冇 manifest = 未能確認
-    _manifest(runs, "nba", day, "a", "dormant", now - timedelta(hours=2))
+    _manifest(runs, "nba", day, "a", "dormant", now - timedelta(hours=2), "pregame")
     assert D.manifest_activity("nba", ts, runs)[0] is False
-    _manifest(runs, "nba", day, "b", "succeeded", now - timedelta(hours=1))
+    _manifest(runs, "nba", day, "b", "succeeded", now - timedelta(hours=1), "pregame")
     assert D.manifest_activity("nba", ts, runs)[0] is True
-    _manifest(runs, "tennis", day, "a", "failed", now - timedelta(hours=1))
+    _manifest(runs, "tennis", day, "a", "failed", now - timedelta(hours=1), "daily")
     assert D.manifest_activity("tennis", ts, runs)[0] is None                  # 全部失敗 = 未能確認，唔係休季
-    _manifest(runs, "au", day, "a", "partial", now - timedelta(hours=1))
+    _manifest(runs, "au", day, "a", "partial", now - timedelta(hours=1), "morning")
     assert D.manifest_activity("au", ts, runs)[0] is True
 
 
 def test_old_manifest_does_not_count(tmp_path):
     now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-    day = datetime.fromtimestamp(now.timestamp()).date().isoformat()
-    _manifest(tmp_path, "nba", day, "a", "succeeded", now - timedelta(hours=60))
+    _manifest(tmp_path, "nba", _local_day(now - timedelta(hours=60)), "a", "succeeded", now - timedelta(hours=60), "pregame")
     assert D.manifest_activity("nba", now.timestamp(), tmp_path)[0] is None
+
+
+def test_todays_dormant_beats_yesterdays_success(tmp_path):
+    # Sol 1：07:45 今日 NBA 休眠，昨日 21:00 succeeded —— 最新有效訊號話事 = 休眠
+    now = datetime(2026, 12, 1, 7, 45)                                   # 本機（悉尼）時間
+    ts = now.timestamp()
+    yest = datetime.fromtimestamp(ts) - timedelta(hours=11)
+    _manifest(tmp_path, "nba", yest.date().isoformat(), "21:00", "succeeded", yest.astimezone(timezone.utc), "pregame")
+    _manifest(tmp_path, "nba", now.date().isoformat(), "06:30", "dormant",
+              (now - timedelta(hours=1)).astimezone(timezone.utc), "pregame")
+    assert D.manifest_activity("nba", ts, tmp_path)[0] is False
+
+
+def test_manifest_34h_ago_across_calendar_days_is_read(tmp_path):
+    # Sol 1：34 鐘前嘅 manifest 跨兩個日曆日資料夾，按時間戳揀，唔係按日曆日
+    now = datetime(2026, 12, 2, 7, 45)
+    ts = now.timestamp()
+    old = datetime.fromtimestamp(ts) - timedelta(hours=34)
+    _manifest(tmp_path, "tennis", old.date().isoformat(), "x", "succeeded", old.astimezone(timezone.utc), "daily")
+    assert (now.date() - old.date()).days == 2
+    assert D.manifest_activity("tennis", ts, tmp_path)[0] is True
+
+
+def test_only_relevant_modes_count(tmp_path):
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    day = _local_day(now)
+    _manifest(tmp_path, "nba", day, "a", "dormant", now - timedelta(hours=1), "pregame")
+    _manifest(tmp_path, "nba", day, "b", "succeeded", now - timedelta(minutes=10), "health")      # 唔係資料抓取
+    assert D.manifest_activity("nba", now.timestamp(), tmp_path)[0] is False
+
+
+def test_unreadable_newer_manifest_is_not_silently_ignored(tmp_path):
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    day = _local_day(now)
+    _manifest(tmp_path, "nba", day, "a", "succeeded", now - timedelta(hours=5), "pregame")
+    bad = tmp_path / "nba" / day / "pregame" / "z" / "attempt-1.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("{not json")
+    os.utime(bad, (now.timestamp() - 60, now.timestamp() - 60))
+    act, why = D.manifest_activity("nba", now.timestamp(), tmp_path)
+    assert act is None and "讀唔到" in why
 
 
 # ---- 2. 逐產物、按賽程 ----------------------------------------------------------
@@ -92,65 +140,160 @@ def _touch(p, mtime=None):
         os.utime(p, (mtime, mtime))
 
 
-def test_au_each_expected_meeting_needs_racecard_and_formguide(tmp_path, monkeypatch):
+def _au_manifest(runs, now, meetings, unopened=(), state="succeeded"):
+    dt = datetime.fromtimestamp(now - 3600, timezone.utc)
+    return _manifest(runs, "au", _local_day(dt), "10:00", state, dt, "morning",
+                     {"steps": [{"step": "discover", "status": "ok", "race_day": datetime.fromtimestamp(now).date().isoformat(), "api_venues": [k.split("|")[1] for k in meetings if k.split("|")[0] == datetime.fromtimestamp(now).date().isoformat() and k.split("|")[1] not in D.HK_VENUES]}], "dashboard_validation": {"meetings": meetings, "odds_not_open": list(unopened)}})
+
+
+def _au_rows(tmp_path, monkeypatch, runs):
+    monkeypatch.setattr(D, "_au_root", lambda: tmp_path)
+    monkeypatch.setattr(D, "_hk_root", lambda: tmp_path / "hk")
+    return {r["source"]: r for r in D.check_sources(D.build_sources(NOW, runs), NOW, {"au": (True, "t"), "hkjc": (True, "t")})
+            if r["domain"] == "au"}
+
+
+def test_au_each_confirmed_meeting_needs_racecard_and_formguide(tmp_path, monkeypatch):
     day = datetime.fromtimestamp(NOW).date()
+    runs = tmp_path / "runs"
+    _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth", f"{day - timedelta(days=1)}|Old", f"{day}|ShaTin"])
     a = tmp_path / f"{day} Bendigo Race 1-8"
     b = tmp_path / "Archive" / f"{day} Tamworth Race 1-7"
     _touch(a / "Race 1 Racecard.md", NOW - 2 * H)
     _touch(a / "Race 1 Formguide.md", NOW - 2 * H)
     _touch(b / "Race 1 Racecard.md", NOW - 3 * H)                    # Tamworth 冇 Formguide
     _touch(tmp_path / f"{day - timedelta(days=1)} Old Race 1-8" / "Race 1 Formguide.md", NOW - 1 * H)   # 舊場次新 Formguide 唔可以掩蓋
-    monkeypatch.setattr(D, "_au_root", lambda: tmp_path)
-    monkeypatch.setattr(D, "_hk_root", lambda: tmp_path / "hk")
-    rows = {r["source"]: r for r in D.check_sources(D.build_sources(NOW), NOW, {"au": (True, "t"), "hkjc": (True, "t")})
-            if r["domain"] == "au"}
+    rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Racecard（每個今日場次都要有）"]["status"] == "ok"
     assert rows["Formguide（每個今日場次都要有）"]["status"] == "dead"      # 一個場次冇 Formguide
 
 
-def _hk(tmp_path, *dates):
-    for d in dates:
-        (tmp_path / f"{d}_ShaTin").mkdir(parents=True, exist_ok=True)
+def test_au_confirmed_meeting_with_no_folder_is_dead(tmp_path, monkeypatch):
+    # Sol 2：整個場次冇建目錄，舊制由「已存在目錄」推斷 → 漏報
+    day = datetime.fromtimestamp(NOW).date()
+    runs = tmp_path / "runs"
+    _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth"])
+    for v in ("Bendigo",):
+        for n in ("Racecard", "Formguide"):
+            _touch(tmp_path / f"{day} {v} Race 1-8" / f"Race 1 {n}.md", NOW - H)
+    rows = _au_rows(tmp_path, monkeypatch, runs)
+    assert rows["Racecard（每個今日場次都要有）"]["status"] == "dead"
+    assert rows["Formguide（每個今日場次都要有）"]["status"] == "dead"
+
+
+def test_au_prices_per_meeting_with_unopened_exemption(tmp_path, monkeypatch):
+    # Sol 2：兩個場次只有一個有價，Sportsbet／Betfair 都唔可以報 ok；未開盤場次（run 自己算嘅 odds_not_open）豁免
+    day = datetime.fromtimestamp(NOW).date()
+    runs = tmp_path / "runs"
+    _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth"])
+    for v in ("Bendigo", "Tamworth"):
+        d = tmp_path / f"{day} {v} Race 1-8"
+        _touch(d / "Race 1 Racecard.md", NOW - H)
+        _touch(d / "Race 1 Formguide.md", NOW - H)
+    d = tmp_path / f"{day} Bendigo Race 1-8"
+    _touch(d / "odds_history.json", NOW - H)
+    _touch(d / "betfair_odds_history.json", NOW - H)
+    rows = _au_rows(tmp_path, monkeypatch, runs)
+    assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場；未開盤場次豁免）"]["status"] == "dead"
+    import shutil
+    shutil.rmtree(runs)
+    _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth"], unopened=[f"{day}|Tamworth"])
+    rows = _au_rows(tmp_path, monkeypatch, runs)
+    assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "ok"
+
+
+def test_au_yesterdays_validation_does_not_prove_no_meetings_today(tmp_path, monkeypatch):
+    day = datetime.fromtimestamp(NOW).date()
+    runs = tmp_path / "runs"
+    dt = datetime.fromtimestamp(NOW - 20 * H, timezone.utc)                       # 20 鐘前（昨日）嘅 run，淨係列昨日場次
+    _manifest(runs, "au", _local_day(dt), "10:00", "succeeded", dt, "morning",
+              {"dashboard_validation": {"meetings": [f"{day - timedelta(days=1)}|Old"], "odds_not_open": []}})
+    rows = _au_rows(tmp_path, monkeypatch, runs)
+    assert rows["Racecard（每個今日場次都要有）"]["status"] == "error"
+
+
+def test_au_unknown_schedule_is_error_not_ok(tmp_path, monkeypatch):
+    rows = _au_rows(tmp_path, monkeypatch, tmp_path / "runs")
+    assert rows["Racecard（每個今日場次都要有）"]["status"] == "error"
 
 
 def _hk_ts(y, m, d, h=12):
     return datetime(y, m, d, h, tzinfo=ZoneInfo("Asia/Hong_Kong")).timestamp()
 
 
-def test_hk_gap_120h_between_meetings_not_dormant(tmp_path):
-    # 上一賽日 11-22，今日 11-28（6 日後），下一賽日 11-29 排位表缺失 = 要報；舊制 120 小時會當休季
-    _hk(tmp_path, "2026-11-22")
-    c = D.hk_context(tmp_path, _hk_ts(2026, 11, 28))
-    assert c["next"] is None and c["expect_card"] is True
-    _hk(tmp_path, "2026-11-29")
-    c = D.hk_context(tmp_path, _hk_ts(2026, 11, 28))
-    assert c["next"][0].isoformat() == "2026-11-29" and c["expect_card"] is True
+def _hk_watch(runs, now, meeting=None, state="succeeded"):
+    dt = datetime.fromtimestamp(now - 3600, timezone.utc)
+    payload = {"meeting": meeting} if meeting else {"reason": "no_future_racecard"}
+    return _manifest(runs, "hkjc", _local_day(dt), "21:15", "dormant" if not meeting else state, dt, "watch", payload)
 
 
-def test_hk_off_season_and_early_gap_not_expected(tmp_path):
-    _hk(tmp_path, "2026-06-28")
-    assert D.hk_context(tmp_path, _hk_ts(2026, 8, 20))["expect_card"] is False       # 休季
-    assert D.hk_context(tmp_path, _hk_ts(2026, 6, 30))["expect_card"] is False       # 剛賽完
-
-
-def test_hk_products_read_from_next_meeting_and_sections_file(tmp_path, monkeypatch):
-    now = _hk_ts(2026, 12, 1)
-    hk = tmp_path / "hk"
-    nxt = hk / "2026-12-02_HappyValley"
-    _touch(nxt / "12-02 Race 1 排位表.md", now - 3600)
-    _touch(nxt / "12-02 Race 1 賽績.md", now - 3600)
-    (hk / "2026-11-29_ShaTin").mkdir(parents=True)
-    _touch(hk / "HKJC_Sections" / "barrier_trials.json", now - 3600)           # 其他檔新唔代表 pit_sections 新
-    _touch(hk / "HKJC_Sections" / "pit_sections.json", _hk_ts(2026, 11, 28))   # 上一賽日 11-29 之前就冇重建過
+def _hk_rows(now, runs, hk, monkeypatch, tmp_path):
     monkeypatch.setattr(D, "_au_root", lambda: tmp_path / "au")
     monkeypatch.setattr(D, "_hk_root", lambda: hk)
-    rows = {r["source"]: r for r in D.check_sources(D.build_sources(now), now, {"hkjc": (True, "t")}) if r["domain"] == "hkjc"}
+    monkeypatch.setenv("WC_HKJC_STATE", str(tmp_path / "no-state.json"))       # 預設冇排程 state（唔讀真嘢）
+    return {r["source"]: r for r in D.check_sources(D.build_sources(now, runs), now, {"hkjc": (True, "t")}) if r["domain"] == "hkjc"}
+
+
+SEC = "HKJC 逐駒分段（pit_sections.json last_date；賽後重建）"
+
+
+def test_hk_cards_follow_scheduler_fixture_even_when_dir_missing(tmp_path, monkeypatch):
+    # Sol 3：下一賽日目錄缺失 + 上次賽後第 3 日；排程 watch 已見到 12-02 賽日 → 排位表要報 dead
+    now = _hk_ts(2026, 12, 1)
+    runs, hk = tmp_path / "runs", tmp_path / "hk"
+    (hk / "2026-11-29_ShaTin").mkdir(parents=True)
+    _hk_watch(runs, now, "2026-12-02|HappyValley")
+    rows = _hk_rows(now, runs, hk, monkeypatch, tmp_path)
+    assert rows["HKJC 排位表（下一賽日）"]["status"] == "dead"
+    _touch(hk / "2026-12-02_HappyValley" / "12-02 Race 1 排位表.md", now - 3600)
+    _touch(hk / "2026-12-02_HappyValley" / "12-02 Race 1 賽績.md", now - 3600)
+    rows = _hk_rows(now, runs, hk, monkeypatch, tmp_path)
     assert rows["HKJC 排位表（下一賽日）"]["status"] == "ok"
-    assert rows["HKJC 晨操（下一賽日；賽前 1 日內）"]["status"] == "dead"          # 賽前 1 日冇晨操
-    assert rows["HKJC 逐駒分段（pit_sections.json；賽後重建）"]["status"] == "dead"
-    os.utime(hk / "HKJC_Sections" / "pit_sections.json", (_hk_ts(2026, 11, 30), _hk_ts(2026, 11, 30)))
-    rows = {r["source"]: r for r in D.check_sources(D.build_sources(now), now, {"hkjc": (True, "t")}) if r["domain"] == "hkjc"}
-    assert rows["HKJC 逐駒分段（pit_sections.json；賽後重建）"]["status"] == "ok"
+    assert rows["HKJC 晨操（下一賽日；賽前 1 日內）"]["status"] == "dead"
+
+
+def test_hk_far_fixture_and_offseason_not_expected(tmp_path, monkeypatch):
+    now = _hk_ts(2026, 12, 1)
+    runs, hk = tmp_path / "runs", tmp_path / "hk"
+    hk.mkdir()
+    _hk_watch(runs, now, "2026-12-09|ShaTin")                                  # 8 日後：未到出排位
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)["HKJC 排位表（下一賽日）"]["status"] == "dormant"
+    import shutil
+    shutil.rmtree(runs)
+    _hk_watch(runs, now, None)                                                 # 官方站冇未來排位表 = 休季
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)["HKJC 排位表（下一賽日）"]["status"] == "dormant"
+    shutil.rmtree(runs)
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)["HKJC 排位表（下一賽日）"]["status"] == "error"   # 冇 watch = 未能確認
+
+
+def test_hk_sections_judged_by_last_date_content(tmp_path, monkeypatch):
+    # Sol 3：超過 14 日冇更新 pit_sections 唔可以由 dead 變 ok；檔案重寫（mtime 新）但 last_date 冇前進都唔算
+    now = _hk_ts(2026, 12, 20)
+    runs, hk = tmp_path / "runs", tmp_path / "hk"
+    (hk / "2026-11-29_ShaTin").mkdir(parents=True)
+    (hk / "2026-12-13_ShaTin").mkdir()
+    _hk_watch(runs, now, None)
+    sec = hk / "HKJC_Sections" / "pit_sections.json"
+    sec.parent.mkdir()
+    sec.write_text(json.dumps({"last_date": "2026-11-29"}))                    # mtime 係而家，但冇覆蓋 12-13
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)[SEC]["status"] == "dead"
+    sec.write_text(json.dumps({"last_date": "2026-12-13"}))
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)[SEC]["status"] == "ok"
+    sec.write_text("{broken")
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)[SEC]["status"] == "error"
+
+
+def test_hk_sections_grace_after_race_day(tmp_path, monkeypatch):
+    now = _hk_ts(2026, 12, 1)                                                  # 11-29 賽後第 2 日
+    runs, hk = tmp_path / "runs", tmp_path / "hk"
+    (hk / "2026-11-29_ShaTin").mkdir(parents=True)
+    (hk / "2026-11-26_HappyValley").mkdir()
+    _hk_watch(runs, now, None)
+    sec = hk / "HKJC_Sections" / "pit_sections.json"
+    sec.parent.mkdir()
+    sec.write_text(json.dumps({"last_date": "2026-11-26"}))
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)[SEC]["status"] == "dead"     # 11-29 已過緩衝仲未入庫
 
 
 def test_hk_today_uses_hong_kong_date():
@@ -165,8 +308,8 @@ def _db(tmp_path):
     db = tmp_path / "t.db"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, endpoint TEXT, status_code INT, fetched_at TEXT)")
-    con.execute("CREATE TABLE player_match_history (id INTEGER PRIMARY KEY, source_provider TEXT, created_at TEXT, "
-                "UNIQUE(source_provider, id))")
+    con.execute("CREATE TABLE player_match_history (id INTEGER PRIMARY KEY, source_provider TEXT, provider_match_id TEXT, "
+                "player_id INT, tour TEXT, match_date TEXT, created_at TEXT, tournament_level TEXT, UNIQUE(source_provider, provider_match_id, player_id))")
     con.execute("CREATE TABLE betfair_price_snapshots (id INTEGER PRIMARY KEY, market_id TEXT, fetched_at TEXT)")
     con.commit()
     return db, con
@@ -180,29 +323,91 @@ def test_tennis_provider_last_ignores_errors(tmp_path):
     assert D.tennis_provider_last("p", db=db) == D._iso_ts("2026-11-05T07:01:28Z")
 
 
-def test_tml_http_200_does_not_hide_failed_import(tmp_path):
+def test_provider_last_not_lost_when_other_providers_push_ids_up(tmp_path, monkeypatch):
+    # Sol 5：一筆只舊一分鐘嘅成功記錄，因其他 provider 推高 id 越出窗口而被當冇數據
+    monkeypatch.setattr(D, "SQL_ID_WINDOW", 10)
     db, con = _db(tmp_path)
-    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at) VALUES ('tennismylife_history','/c',200,'2026-11-30T12:00:00Z')")
-    con.execute("INSERT INTO player_match_history (source_provider,created_at) VALUES ('tennismylife_history','2026-11-20T01:00:00Z')")
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at) VALUES ('tml','/c',200,'2026-11-30T11:59:00Z')")
+    con.executemany("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at) VALUES ('other','/c',200,'2026-11-30T12:00:00Z')",
+                    [()] * 50)
     con.commit()
-    fetch = D.tennis_provider_last("tennismylife_history", db=db)
-    imp = D.tennis_import_last("tennismylife_history", db=db)
+    assert D.tennis_provider_last("tml", db=db) == D._iso_ts("2026-11-30T11:59:00Z")
+    assert D.tennis_provider_last("never", db=db) is None
+
+
+def test_tml_coverage_advances_even_without_new_rows(tmp_path):
+    # Sol 4：成功匯入相同資料冇新 created_at —— 睇覆蓋（最新 match_date）而唔係 created_at
+    db, con = _db(tmp_path)
+    con.executemany("INSERT INTO player_match_history (source_provider,provider_match_id,player_id,tour,match_date,created_at) VALUES (?,?,?,?,?,?)", [
+        ("tennismylife_history", "m1", 1, "ATP", "2026-11-28", "2026-10-01T00:00:00Z"),      # created_at 好舊
+        ("tennismylife_history", "m0", 1, "ATP", "2026-11-01", "2026-10-01T00:00:00Z"),
+        ("tennismylife_history", "w1", 2, "WTA", "2026-01-01", "2026-10-01T00:00:00Z"),
+        ("other", "x", 3, "ATP", "2026-11-30", "2026-11-30T00:00:00Z")])
+    con.commit()
+    cov = D.tennis_history_coverage("tennismylife_history", "ATP", db=db)
+    assert cov == D._iso_ts("2026-11-28T00:00:00Z")
     now = D._iso_ts("2026-11-30T13:00:00Z")
-    rows = D.check_sources([D.Source("x", "抓取", 30, lambda: fetch), D.Source("x", "匯入", 72, lambda: imp)], now, ACT)
-    assert st(rows) == ["ok", "dead"]            # 抓取新鮮、匯入 10 日冇新行 → 報
+    assert st(D.check_sources([D.Source("x", "覆蓋", D.TML_COVERAGE_MAX_LAG_DAYS * 24, lambda: cov)], now, ACT)) == ["ok"]
+    stuck = D._iso_ts("2026-10-20T00:00:00Z")                                        # 覆蓋 41 日冇前進
+    assert st(D.check_sources([D.Source("x", "覆蓋", D.TML_COVERAGE_MAX_LAG_DAYS * 24, lambda: stuck)], now, ACT)) == ["dead"]
+    plan = " ".join(r[3] for r in D._ro(db).execute(
+        "EXPLAIN QUERY PLAN SELECT MAX(match_date) FROM player_match_history WHERE source_provider=? AND COALESCE(tournament_level,'') <> 'CHALLENGER'", ("a",)))
+    assert "source_provider=?" in plan                                               # 用 per-source 索引 prefix，唔係全表
 
 
-def test_sqlite_queries_are_rowid_bounded_and_readonly(tmp_path):
+def test_tml_atp_and_challenger_coverage_judged_separately(tmp_path):
+    # Sol 4：ATP 同 Challenger 各自覆蓋；Challenger 停咗唔可以被 ATP 前進蓋住（反之亦然）
     db, con = _db(tmp_path)
+    con.executemany("INSERT INTO player_match_history (source_provider,provider_match_id,player_id,tour,match_date,tournament_level) VALUES (?,?,?,?,?,?)", [
+        ("tennismylife_history", "a1", 1, "ATP", "2026-11-22", "ATP_FINALS"),
+        ("tennismylife_history", "a2", 1, "ATP", "2026-11-10", "ATP_500"),
+        ("tennismylife_history", "u1", 1, "ATP", "2026-09-01", None),
+        ("tennismylife_history", "c1", 2, "ATP", "2026-10-01", "CHALLENGER"),     # Challenger 停咗 60 日
+        ("other", "c9", 3, "ATP", "2026-11-30", "CHALLENGER")])
     con.commit()
+    atp = D.tennis_history_coverage("tennismylife_history", "ATP", db=db)
+    ch = D.tennis_history_coverage("tennismylife_history", "CHALLENGER", db=db)
+    assert atp == D._iso_ts("2026-11-22T00:00:00Z") and ch == D._iso_ts("2026-10-01T00:00:00Z")
+    now = D._iso_ts("2026-11-30T13:00:00Z")
+    lim = D.TML_COVERAGE_MAX_LAG_DAYS * 24
+    rows = D.check_sources([D.Source("x", "ATP", lim, lambda: atp), D.Source("x", "CH", lim, lambda: ch)], now, ACT)
+    assert st(rows) == ["ok", "dead"]
+    assert any("Challenger" in s.name for s in D.build_sources(now, tmp_path) if s.domain == "tennis")
+
+
+def test_hk_sections_expected_includes_race_day_with_no_folder(tmp_path, monkeypatch):
+    # Sol 3：賽日資料夾整個冇建，排程 state 見過嗰日 → 分段表 last_date 落後要報 dead，唔可以因為淨係睇資料夾就 ok
+    now = _hk_ts(2026, 12, 5)
+    runs, hk = tmp_path / "runs", tmp_path / "hk"
+    (hk / "2026-11-22_ShaTin").mkdir(parents=True)
+    _hk_watch(runs, now, None)
+    sec = hk / "HKJC_Sections" / "pit_sections.json"
+    sec.parent.mkdir()
+    sec.write_text(json.dumps({"last_date": "2026-11-22"}))
+    assert _hk_rows(now, runs, hk, monkeypatch, tmp_path)[SEC]["status"] == "ok"        # 只睇資料夾：以為 11-22 係最新
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"meetings": {"2026-11-29|ShaTin": {}, "2026-11-29_ShaTin": {}, "2026-12-02|HappyValley": {}}}))
+    monkeypatch.setenv("WC_HKJC_STATE", str(state))
+    rows = {r["source"]: r for r in D.check_sources(D.build_sources(now, runs), now, {"hkjc": (True, "t")}) if r["domain"] == "hkjc"}
+    assert rows[SEC]["status"] == "dead"                                                # 排程見過 12-02／11-29 → 要覆蓋
+    assert D.hk_scheduler_race_days() == {Date.fromisoformat("2026-11-29"), Date.fromisoformat("2026-12-02")}
+
+
+def test_sqlite_queries_are_readonly_and_deadlined(tmp_path):
+    db, con = _db(tmp_path)
     ro = D._ro(db)
-    plan = " ".join(r[3] for r in ro.execute(
-        "EXPLAIN QUERY PLAN SELECT fetched_at FROM raw_api_responses NOT INDEXED WHERE id > 0 AND provider_name='p' ORDER BY id DESC LIMIT 1"))
-    assert "SEARCH" in plan and "SCAN" not in plan.replace("SEARCH", "")
     with pytest.raises(sqlite3.OperationalError):
         ro.execute("INSERT INTO betfair_price_snapshots (market_id) VALUES ('m')")
     ro.close()
     assert D.tennis_latest_row("betfair_price_snapshots", "fetched_at", db=db) is None
+
+
+def test_sqlite_deadline_interrupts_slow_query(tmp_path, monkeypatch):
+    db, con = _db(tmp_path)
+    monkeypatch.setattr(D, "SQL_DEADLINE_S", -1.0)                       # 死線已過 → 下一次 progress callback 即中斷
+    ro = D._ro(db)
+    with pytest.raises(sqlite3.OperationalError):
+        ro.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<5000000) SELECT count(*) FROM c").fetchone()
 
 
 def test_sqlite_lock_is_error_not_dormant(tmp_path, monkeypatch):
@@ -210,10 +415,12 @@ def test_sqlite_lock_is_error_not_dormant(tmp_path, monkeypatch):
     con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,status_code,fetched_at) VALUES ('p','/',200,'2026-11-30T00:00:00Z')")
     con.commit()
     con.execute("BEGIN EXCLUSIVE")
-    monkeypatch.setattr(D.sqlite3, "connect", lambda *a, **k: sqlite3.connect(*a, **{**k, "timeout": 0.05}))
+    real_connect = sqlite3.connect                                       # 先攞真嘅，唔好令 monkeypatch 遞迴自己
+    monkeypatch.setattr(D.sqlite3, "connect", lambda *a, **k: real_connect(*a, **{**k, "timeout": 0.05}))
     rows = D.check_sources([D.Source("x", "t", 30, lambda: D.tennis_provider_last("p", db=db))], NOW, {"x": (False, "dormant")})
     con.rollback()
     assert st(rows) == ["error"]
+    assert "locked" in rows[0]["error"] and "Recursion" not in rows[0]["error"]
 
 
 # ---- 4. WTA 官方數據唔登記 ------------------------------------------------------
@@ -225,8 +432,8 @@ def test_wta_official_stats_not_registered():
 
 # ---- 6. Telegram 去重 -----------------------------------------------------------
 
-def _rep(rows, jobs=()):
-    return {"date": "2026-11-30", "summary": {"dead_sources": 0, "dormant_domains": [], "field_alerts": 0, "stale_jobs": 0,
+def _rep(rows, jobs=(), levels=None):
+    return {"job_levels": levels or {}, "date": "2026-11-30", "summary": {"dead_sources": 0, "dormant_domains": [], "field_alerts": 0, "stale_jobs": 0,
                                                "error_sources": 0, "check_errors": [], "ok": False},
             "sources": [{"domain": "tennis", "source": n, "status": s, "model_input": True, "max_age_h": 30, "age_h": 600,
                          "note": "", "error": None} for n, s in rows],
@@ -281,6 +488,46 @@ def test_dead_to_dormant_is_not_recovery(tmp_path, monkeypatch):
     assert len(sent) == 2 and "已恢復" in sent[1][0]
 
 
+def test_stale_job_alert_clears_when_job_observed_healthy_and_realerts(tmp_path, monkeypatch):
+    # Sol 6：已告警嘅 job 一定要有「觀察到健康」先清得走；恢復後再過期要再報
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
+    assert len(sent) == 1
+    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
+    assert len(sent) == 1
+    D.write_and_notify(_rep([], levels={"j1": "ok"}), telegram=True)                  # 恢復
+    assert len(sent) == 2 and "已恢復" in sent[1][0] and "j1" in sent[1][0]
+    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)    # 再過期 → 再報
+    assert len(sent) == 3
+
+
+def test_paused_job_clears_open_alert_silently(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
+    D.write_and_notify(_rep([], levels={"j1": "removed"}), telegram=True)
+    assert len(sent) == 1
+    assert json.loads((tmp_path / "data_health" / "alert_state.json").read_text())["open"] == {}
+    D.write_and_notify(_rep([], jobs=["j1"], levels={"j1": "bad"}), telegram=True)
+    assert len(sent) == 2
+
+
+def test_schedule_freshness_records_levels(tmp_path, monkeypatch):
+    import job_freshness as J
+    plist = tmp_path / "Library" / "LaunchAgents"
+    plist.mkdir(parents=True)
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"state": "succeeded"}))
+    monkeypatch.setattr(J, "REGISTRY", {"good": ([str(good)], 24), "paused": ([str(tmp_path / "none")], 24)})
+    (plist / "com.antigravity.good.plist").write_text("x")
+    monkeypatch.setattr(D, "HOME", tmp_path)
+    monkeypatch.setattr(D, "launchd_last_exit", lambda label: 0)
+    levels = {}
+    assert D.schedule_freshness(levels) == []
+    assert levels == {"good": "ok", "paused": "removed"}
+
+
 # ---- 7. 排程判斷、崩潰、import 失敗 ---------------------------------------------
 
 def test_failed_manifest_with_fresh_output_is_reported(tmp_path, monkeypatch):
@@ -292,8 +539,47 @@ def test_failed_manifest_with_fresh_output_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(J, "REGISTRY", {"lab": ([str(out)], 24)})
     (plist / "com.antigravity.lab.plist").write_text("x")
     monkeypatch.setattr(D, "HOME", tmp_path)
+    monkeypatch.setattr(D, "launchd_last_exit", lambda label: 0)
     res = D.schedule_freshness()
     assert [r["label"] for r in res] == ["lab"]
+
+
+def test_real_launchd_exit_code_reaches_classify(tmp_path, monkeypatch):
+    # Sol 7：輸出新鮮但 launchd 話今次崩潰（退出碼 2）、最新 run 冇狀態可證明自癒 → 唔可以報健康
+    import job_freshness as J
+    plist = tmp_path / "Library" / "LaunchAgents"
+    plist.mkdir(parents=True)
+    out = tmp_path / "out.log"
+    out.write_text("old but fresh log")
+    monkeypatch.setattr(J, "REGISTRY", {"lab": ([str(out)], 24)})
+    (plist / "com.antigravity.lab.plist").write_text("x")
+    monkeypatch.setattr(D, "HOME", tmp_path)
+    seen = []
+    real = J.classify
+    monkeypatch.setattr(J, "classify", lambda label, code, *a, **k: seen.append(code) or real(label, code, *a, **k))
+    monkeypatch.setattr(D, "launchd_last_exit", lambda label: 2)
+    levels = {}
+    result = D.schedule_freshness(levels)
+    assert result and result[0]["label"] == "lab"
+    assert seen == [2] and levels["lab"] == "warn"                       # 唔再當 None／0 = ok
+
+
+def test_launchd_last_exit_parses_launchctl(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="x\n\tlast exit code = 78\n"))
+    assert D.launchd_last_exit("lab") == 78
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no launchctl")))
+    assert D.launchd_last_exit("lab") is None
+
+
+def test_per_domain_coverage_error_makes_summary_not_ok(monkeypatch):
+    monkeypatch.setattr(D, "build_sources", lambda *a, **k: [])
+    monkeypatch.setattr(D, "check_sources", lambda *a, **k: [])
+    monkeypatch.setattr(D, "schedule_freshness", lambda levels=None: [])
+    monkeypatch.setattr(D, "field_alerts", lambda day: {"nba": [], "tennis": []})
+    monkeypatch.setattr(D, "coverage_gaps", lambda day: {"nba": {"error": "壞咗"}, "tennis": {"date": "x", "gaps": []}})
+    rep = D.build("2026-11-30", NOW)
+    assert rep["summary"]["ok"] is False and any("coverage[nba]" in e for e in rep["summary"]["check_errors"])
 
 
 def test_field_health_import_failure_is_not_green(monkeypatch):
@@ -302,7 +588,7 @@ def test_field_health_import_failure_is_not_green(monkeypatch):
     assert "error" in rep_fa
     monkeypatch.setattr(D, "check_sources", lambda *a, **k: [])
     monkeypatch.setattr(D, "build_sources", lambda *a, **k: [])
-    monkeypatch.setattr(D, "schedule_freshness", lambda: [])
+    monkeypatch.setattr(D, "schedule_freshness", lambda levels=None: [])
     rep = D.build("2026-11-30", NOW)
     assert rep["summary"]["ok"] is False and rep["summary"]["check_errors"]
 
@@ -347,3 +633,41 @@ def test_field_alerts_judge_latest_recorded_day_not_yesterday(monkeypatch):
     stale = types.SimpleNamespace(load=lambda d: [{"date": "2026-11-25", "field": "x"}], alerts=lambda d, day: [])
     monkeypatch.setitem(sys.modules, "field_health_sports", stale)
     assert D.field_alerts("2026-12-01")["tennis"][0]["kind"] == "empty"
+
+
+def test_au_discovery_includes_meeting_missing_from_dashboard(tmp_path, monkeypatch):
+    day = datetime.fromtimestamp(NOW).date().isoformat()
+    runs = tmp_path / "runs"
+    dt = datetime.fromtimestamp(NOW - H, timezone.utc)
+    _manifest(runs, "au", day, "10:00", "succeeded", dt, "morning", {
+        "steps": [{"step": "discover", "status": "ok", "race_day": day, "api_venues": ["Bendigo", "Tamworth"]}],
+        "dashboard_validation": {"meetings": [f"{day}|Bendigo"], "odds_not_open": []}})
+    for name in ("odds_history.json", "betfair_odds_history.json"):
+        _touch(tmp_path / f"{day} Bendigo Race 1-8" / name, NOW - H)
+    rows = _au_rows(tmp_path, monkeypatch, runs)
+    assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場；未開盤場次豁免）"]["status"] == "dead"
+
+
+def test_manifest_directory_scan_error_is_not_ignored(tmp_path, monkeypatch):
+    d = tmp_path / "nba" / "2026-11-30"
+    d.mkdir(parents=True)
+    original = D.os.scandir
+    def fail(path):
+        if Path(path) == d:
+            raise PermissionError("denied")
+        return original(path)
+    monkeypatch.setattr(D.os, "scandir", fail)
+    with pytest.raises(PermissionError, match="denied"):
+        D.manifest_activity("nba", NOW, tmp_path)
+
+
+def test_activity_ignores_newer_run_for_different_target_date(tmp_path):
+    now = datetime(2026, 12, 1, 12, 0).astimezone()
+    old = _manifest(tmp_path, "nba", "2026-12-01", "a", "dormant", now - timedelta(hours=2), "pregame")
+    newer = _manifest(tmp_path, "nba", "2026-12-02", "b", "succeeded", now - timedelta(hours=1), "pregame")
+    for p, day in ((old, "2026-12-01"), (newer, "2026-12-02")):
+        data = json.loads(p.read_text())
+        data["target_date"] = day
+        p.write_text(json.dumps(data))
+    assert D.manifest_activity("nba", now.timestamp(), tmp_path)[0] is False
