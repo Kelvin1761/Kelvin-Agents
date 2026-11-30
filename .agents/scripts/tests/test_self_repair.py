@@ -1061,6 +1061,54 @@ class Round5Tests(Round3Tests):
         self.assertEqual(self.state()["incident_first_seen"][SLOT], f"{old_day}T00:00:00")
         self.assertTrue(self.state()["first_seen_migrated"])
 
+    def test_round6_unknown_state_with_failed_exit_preserves_incident_and_fingerprint(self):
+        original = sr._iso(NOW - 3600)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {SLOT: original}, "llm_by_label": {SLOT: ["fp"]},
+            "llm_fingerprints": {"fp": NOW - 60}}))
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=75)})
+        self.fresh[SLOT] = {"fresh": True, "fresh_manifest": False, "state": None}
+        report = self.make(fake).run()
+        self.assertTrue(any(u["label"] == SLOT for u in report.unknown))
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], original)
+        self.assertIn("fp", self.state()["llm_fingerprints"])
+
+    def test_round6_pending_fifth_hkjc_lock_alerts_without_rejecting_fix(self):
+        self.seed_pending()
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "lock_blocked": True,
+                            "skipped_locked": False, "lock_streak": 5, **span(NOW + 1800)}
+        report = self.make(fake, now=NOW + 3600).run()
+        self.assertTrue(any(u["label"] == SLOT and "連續 5" in u["reason"] for u in report.unknown))
+        self.assertTrue(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        self.assertNotIn("fix1234567", self.state()["rejected_commits"].get(SLOT, []))
+
+    def test_round6_old_healthy_manifest_cannot_clear_current_failed_exit(self):
+        original = sr._iso(NOW - 3600)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {SLOT: original}}))
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=75)})
+        self.fresh[SLOT] = {"fresh": True, "fresh_manifest": True, "state": "succeeded",
+                            "current_run_evidence": False}
+        report = self.make(fake).run()
+        self.assertTrue(any(u["label"] == SLOT for u in report.unknown))
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], original)
+
+    def test_round6_empty_existing_first_seen_is_not_legacy(self):
+        old_day = self.today_of(NOW - 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {}, "notified": {old_day: [SLOT]}}))
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                return (0, "oldsha1234\n") if "log" in cmd else (0, "")
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+        self.assertTrue(fake.telegrams)
+
 
 if __name__ == "__main__":
     unittest.main()

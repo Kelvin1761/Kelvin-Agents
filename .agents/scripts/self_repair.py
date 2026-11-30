@@ -370,6 +370,9 @@ def _fresh_run_ts(fresh: dict | None, now: float) -> float | None:
 
 
 def prune_state(state: dict, today: str) -> dict:
+    # 舊格式先需要從 notified 遷移；空字典係有效新格式，唔可以重新回填舊事故。
+    if "first_seen_migrated" not in state and "incident_first_seen" in state:
+        state["first_seen_migrated"] = True
     cutoff = (datetime.fromisoformat(today) - timedelta(days=STATE_KEEP_DAYS)).date().isoformat()
     for key in ("actions", "notified", "daily_stats"):
         state[key] = {d: v for d, v in (state.get(key) or {}).items() if d >= cutoff}
@@ -551,6 +554,13 @@ class SelfRepair:
                 else:
                     fresh = self.freshness(label, self.now) if status == "loaded" else None
                     self._pending_probe[label] = (status, info, fresh)
+                    if (fresh and fresh.get("fresh") and fresh.get("state") == "blocked"
+                            and (fresh.get("lock_blocked") or fresh.get("skipped_locked"))
+                            and not self._fresh_benign(label, fresh)):
+                        streak = self._lock_streak(label, fresh)
+                        if streak >= LOCK_STARVATION_STREAK:
+                            self._unknown(label, plist, info, fresh,
+                                          f"連續 {streak} 輪撞鎖跳過（主排程長期揸住鎖，餓死緊）")
                     continue
             if status == "error":
                 self._unknown(label, plist, None, None, f"launchctl 查唔到狀態：{info}")
@@ -567,13 +577,22 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": "新裝、未到第一次排程"})
                 continue
             benign = self._fresh_benign(label, fresh)
-            lock_blocked = bool(fresh.get("fresh") and state == "blocked" and fresh.get("skipped_locked"))
+            exit_code = info.get("last_exit")
+            exit_bad = exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            lock_blocked = bool(fresh.get("fresh") and state == "blocked" and
+                                (fresh.get("lock_blocked") or fresh.get("skipped_locked")))
             if fresh.get("fresh") and not lock_blocked:
                 self.state["lock_streak"].pop(label, None)
-            if fresh.get("fresh") and benign:
+            if fresh.get("fresh") and benign and not (exit_bad and not fresh.get("current_run_evidence", True)):
                 self._record_daily("benign", f"{label}:{fresh.get('run_at') or benign}")
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
+                continue
+            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES) and exit_bad
+                                      and not fresh.get("current_run_evidence", True))
+            if fresh.get("fresh") and uncertain:
+                if exit_bad:
+                    self._unknown(label, plist, info, fresh, f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
                 continue
             if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
                 self.state["incident_first_seen"].pop(label, None)

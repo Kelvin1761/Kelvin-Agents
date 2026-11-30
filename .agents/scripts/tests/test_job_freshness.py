@@ -419,6 +419,19 @@ class JobFreshnessTests(unittest.TestCase):
             os.utime(f, (base + i * 600, base + i * 600))
         self.assertEqual(jf.check("x.manifest")["lock_streak"], 1)
 
+    def test_round6_yesterday_success_cannot_explain_current_failed_exit(self):
+        d = self.t / "runs" / "yesterday"
+        d.mkdir(parents=True)
+        man, log = d / "attempt-1.json", self.t / "production.log"
+        man.write_text(json.dumps({"state": "succeeded"}))
+        log.write_text("current run\n")
+        now = time.time()
+        os.utime(man, (now - 24 * 3600, now - 24 * 3600))
+        os.utime(log, (now - 30, now - 30))
+        jf.REGISTRY["x.production"] = ([str(man), str(log)], 28)
+        self.assertEqual(jf.classify("x.production", 75, now)[0], "warn")
+        self.assertFalse(jf.check("x.production", now)["current_run_evidence"])
+
 
 if __name__ == "__main__":
     unittest.main()

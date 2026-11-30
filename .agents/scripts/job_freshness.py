@@ -420,6 +420,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
     # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
     manifest_ok = manifest_age is not None and manifest_age <= max_age
+    # stdout 可喺 manifest 之後寫幾行；相隔超過 10 分鐘就唔能夠用舊成功證明最新退出已自癒。
+    current_evidence = not (hit and mhit and hit[1] != mhit[1] and hit[0] - mhit[0] > 600)
     sdata = data if manifest_ok else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
@@ -433,6 +435,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,
+            "current_run_evidence": current_evidence,
             "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,
             "benign": benign,
             "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0]) if lock_blocked else 0,
@@ -454,7 +457,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
     if not c["fresh"]:
         return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
-    if c.get("benign"):
+    if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
         streak = c.get("lock_streak") or 0
@@ -467,7 +470,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         return "ok", f"{label}（輸出 {age}）"
     # 退出碼非 0：只有最新 run 自己寫住成功／休眠先算自癒。淨係 log 新鮮唔夠 —— 失敗嗰次都會寫 log（Sol 覆核）。
-    if (c.get("state") or "").lower() in HEALTHY_STATES:
+    if c.get("current_run_evidence") and (c.get("state") or "").lower() in HEALTHY_STATES:
         return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
     return "warn", f"{label} 上次退出碼 {exit_code}（輸出 {age}，但冇 run 狀態可以證明已自癒）"
 
