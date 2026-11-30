@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -63,7 +64,7 @@ LAUNCHCTL_NOT_FOUND = 113  # "Could not find service"
 DISK_MIN_GB = 10.0
 UNLOADED_CONFIRM_SECONDS = 25 * 60
 ACTIVATION_RECENT_SECONDS = 2 * 3600
-DAILY_LIMIT = {"bootstrap": 2, "kickstart": 1, "cleaner": 1, "llm": 1}
+DAILY_LIMIT = {"bootstrap": 2, "kickstart": 1, "cleaner": 1, "llm": 6}
 STATE_KEEP_DAYS = 14
 
 # 唯一可以自動 bootstrap／kickstart 嘅 job：StartInterval／密集日曆 tick，有自己 flock，晚咗開一次唔會雙重做嘢。
@@ -197,6 +198,27 @@ class System:
             proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fh,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         return proc.pid
+
+
+def recent_log(text: str, manifest: dict | None) -> str:
+    """Only retain independently timestamped lines from this run; unknown boundaries fail closed."""
+    try:
+        started = datetime.fromisoformat(json.loads(manifest["text"])["started_at"].replace("Z", "+00:00"))
+        if started.tzinfo is None:
+            return "(無可靠時區，省略 log)"
+    except (TypeError, KeyError, ValueError):
+        return "(無可靠 run 開始時間，省略 log)"
+    lines = []
+    for line in text.splitlines():
+        match = re.search(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})", line)
+        if match:
+            try:
+                stamp = datetime.fromisoformat(match.group().replace("Z", "+00:00"))
+                if stamp >= started:
+                    lines.append(line)
+            except ValueError:
+                continue
+    return "\n".join(lines) if lines else "(無可核實屬於本次 run 嘅 log)"
 
 
 def parse_launchctl_print(text: str) -> dict:
@@ -479,8 +501,8 @@ class SelfRepair:
             manifest = {"path": hit[1], "text": self.sys.tail(Path(hit[1]), 200)}
         payload = {"label": label, "reason": reason, "at": datetime.fromtimestamp(self.now).isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
-                   "stderr_tail": self.sys.tail(Path(err_path)) if err_path else None,
-                   "stdout_tail": self.sys.tail(Path(out_path), 40) if out_path else None,
+                   "stderr_tail": recent_log(self.sys.tail(Path(err_path)), manifest) if err_path else None,
+                   "stdout_tail": recent_log(self.sys.tail(Path(out_path), 40), manifest) if out_path else None,
                    "manifest": manifest}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -501,6 +523,10 @@ class SelfRepair:
         notified = self.state["notified"].setdefault(self.today, [])
         fresh = [u for u in self.report.unknown if u["label"] not in notified]
         if not fresh:
+            if self.allow_llm and self.state_ok and not self.dry_run:
+                for item in self.report.unknown:
+                    if item.get("bundle"):
+                        self._launch_llm(item)
             return
         lines = [f"🛠️ 排程自動維修：{len(fresh)} 個問題唔識自己修"]
         lines.extend(f"• {u['label']}：{u['reason']}" for u in fresh)
@@ -522,12 +548,19 @@ class SelfRepair:
         self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
         notified.extend(u["label"] for u in fresh)
         self._save_state()
-        if self.allow_llm and first and self.state_ok:
-            self._launch_llm(first)
+        if self.allow_llm and self.state_ok:
+            for item in self.report.unknown:
+                if item.get("bundle"):
+                    self._launch_llm(item)
 
     def _launch_llm(self, item: dict) -> None:
+        fingerprint = hashlib.sha256((item["label"] + "\0" + item["reason"]).encode()).hexdigest()
+        diagnosed = self.state.setdefault("llm_fingerprints", {})
+        previous = diagnosed.get(fingerprint)
+        if previous is not None and self.now - previous < 3 * 86400:
+            return
         if not self._allowed("llm", "all"):
-            self.report.notes.append("LLM 診斷今日已開過一次")
+            self.report.notes.append("LLM 診斷今日已達上限")
             return
         wt = self.worktree_for(item["label"])
         if not wt.exists():
@@ -536,6 +569,7 @@ class SelfRepair:
             if rc != 0:
                 self.report.notes.append(f"開 worktree 失敗：{out.strip()[-200:]}")
                 return
+        diagnosed[fingerprint] = self.now
         self._reserve("llm", "all")
         out = Path(item["bundle"]).with_suffix(".diagnosis.md")
         pid = self.sys.spawn_llm(self.diagnosis_command(item["label"], item["bundle"], wt), wt, out.with_suffix(".log"))

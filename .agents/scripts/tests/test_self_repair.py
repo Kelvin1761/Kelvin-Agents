@@ -379,3 +379,21 @@ class SelfRepairTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RepairNewBehaviorTests(unittest.TestCase):
+    def test_recent_log_excludes_older_and_untimed_lines(self):
+        manifest = {"text": json.dumps({"started_at": "2026-11-30T10:00:00+00:00"})}
+        log = "2026-11-29T10:00:00+00:00 old\nold untimed\n2026-11-30T10:01:00+00:00 current"
+        self.assertEqual(sr.recent_log(log, manifest), "2026-11-30T10:01:00+00:00 current")
+        self.assertIn("省略", sr.recent_log(log, None))
+
+    def test_llm_fingerprint_and_daily_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            fake = FakeSystem(path, {})
+            repair = sr.SelfRepair(fake, control=path, now=NOW)
+            for n in range(7):
+                repair._launch_llm({"label": f"job{n}", "reason": "failed", "bundle": str(path / f"{n}.json")})
+            self.assertEqual(len([c for c in fake.calls if c[0] == "llm"]), 6)
+            repair._launch_llm({"label": "job0", "reason": "failed", "bundle": str(path / "0.json")})
+            self.assertEqual(len([c for c in fake.calls if c[0] == "llm"]), 6)
