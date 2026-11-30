@@ -272,3 +272,27 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
     assert item["count"] == 1 and item["status"] == "collecting"
+
+
+def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
+    _meeting(tmp_path, "2026-10-11_ShaTin", 10)
+    _meeting(tmp_path, "2026-10-18_ShaTin", 9)
+    _meeting(tmp_path, "2026-10-25_ShaTin", 8)
+    test = _test("first_section")
+    got = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert got["count"] == 17 and got["status"] == "collecting"
+    state = {"first_section_forward_final": {"line": "REVERT"}}
+    got = tracker.progress(test, root=tmp_path, ledger={}, state=state)
+    assert got["count"] == 17 and got["status"] == "decided"
+
+
+def test_shadow_profile_with_rollback_gate_decision_is_decided(tmp_path):
+    key = "race_shape_legacy_unbounded"
+    base = {"active_races": 137, "races": 140}
+    for gate in ({"status": "retain_experimental_live"}, {"verdict": "retain_experimental_live"}):
+        ledger = {key: {**base, "rollback_gate": gate}}
+        got = tracker.progress(_test(key), root=tmp_path, ledger=ledger, state={})
+        assert got["status"] == "decided" and got["verdict"] == "retain_experimental_live"
+        assert "retain_experimental_live" in got["note"]
+    got = tracker.progress(_test(key), root=tmp_path, ledger={key: base}, state={})
+    assert got["status"] == "ready"
