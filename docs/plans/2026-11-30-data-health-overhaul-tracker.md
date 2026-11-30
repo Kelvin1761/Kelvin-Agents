@@ -54,6 +54,8 @@
 
 | B25 | 12-01 05:00 進度：網球精選備註 ✅ 8656a00b（啟用時 DNS 斷咗一次，但之後排程 run 已部署，live 已見）；異地備份修正 ✅ 42899b20（04:00 run 用新 code 跑緊）；精選數據門檻跟進（統一抽 profile、no_data_gate 起點、舊規則序列、同日比較判法）等網球重播；NBA 清死欄 push_failed → 新分支重發；覆盤歸檔＋forward 總板 Opus 覆核後發佈緊；改善空間等 NBA 清死欄先發（同改 field_health_sports）；Terra 做緊數據健康 r3／週審 r4／AU arm r2；Sol 最後覆核自學循環／自動維修 | 🟡 | |
 
+| B26 | 12-01 06:45 進度：✅ NBA 清死欄 be32e15c、覆盤歸檔 4a97683e、改善空間清假缺口 fdd1f11c（已用生產 code 重新生成：AU 12→1、HKJC 2→1、網球 52→33）、forward 總板 59e90f57、自學循環 5208a2a3（Sol 四輪 SHIP）＋真假設帳 retag 已 apply（備份 .bak_2026-12-01；13 watching、6 merged、1 void、0 covered）；異地備份新 code 跑緊（23 組已上載，網球 DB 上載中）。🟡 Sol 最後覆核：週審 #1#6#10、自動維修 r5、精選門檻跟進 r2；Sonnet：數據健康＋AU arm；NBA 助攻／三分 forward 分支待 Sol | 🟡 | |
+
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
 | 要求 | 狀態 | 去咗邊 |
