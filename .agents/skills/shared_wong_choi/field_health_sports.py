@@ -55,18 +55,19 @@ def ledger_file(domain: str) -> Path:
     return control_root() / "field_health" / f"{domain}.jsonl"
 
 
-def flatten(d: dict, prefix: str = "", depth: int = 0) -> dict:
-    """攤平；純數字 key（球員 id 等）按出現次序變 <id1>、<id2>，令每行欄名一致又唔會互相覆蓋（Sol 2026-11-26）。"""
+def flatten(d: dict, prefix: str = "", depth: int = 0, ids: dict | None = None) -> dict:
+    """攤平；純數字 key（球員 id 等，包括單位數如 7、5）按**整份 evidence 內首次出現次序**變 <id1>、<id2>，
+    令每行欄名一致又唔會互相覆蓋（Sol 2026-11-26）。`ids` 喺遞歸入面共用，同一個 id 喺唔同分支都係同一個代號。
+    （2026-11-30：舊 regex `\\d{2,}` 漏咗單位數 id → 欄名夾真 ID，gap_report 誤報「冇咗」。）"""
     out = {}
-    n_ids = 0
+    ids = {} if ids is None else ids
     for k, v in (d or {}).items():
-        if re.fullmatch(r"\d{2,}", str(k)):
-            n_ids += 1
-            k = f"<id{n_ids}>"
+        if re.fullmatch(r"\d+", str(k)):
+            k = ids.setdefault(str(k), f"<id{len(ids) + 1}>")
         key = f"{prefix}{k}"
         if isinstance(v, dict):
             if depth < 5:
-                out.update(flatten(v, key + ".", depth + 1))
+                out.update(flatten(v, key + ".", depth + 1, ids))
         elif not isinstance(v, list):
             out[key] = v
     return out

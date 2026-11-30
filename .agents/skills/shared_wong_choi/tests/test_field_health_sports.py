@@ -13,6 +13,15 @@ import field_health_sports as F  # noqa: E402
 REPO = HERE.parents[4]
 
 
+def test_flatten_normalises_single_digit_ids_consistently():
+    d = {"profiles": {"serve_return": {"7": {"hold": 0.6}, "5": {"hold": 0.5}}, "form": {"5": {"w": 1}, "7": {"w": 2}}}}
+    out = F.flatten(d, "evidence.")
+    assert out == {"evidence.profiles.serve_return.<id1>.hold": 0.6, "evidence.profiles.serve_return.<id2>.hold": 0.5,
+                   "evidence.profiles.form.<id2>.w": 1, "evidence.profiles.form.<id1>.w": 2}    # 同一個 id 喺唔同分支同一代號
+    d1 = {"profiles": {"serve_return": {"7": {"hold": 0.6}}}}
+    assert not any(any(x.isdigit() for x in k.split(".")) for k in F.flatten(d1))
+
+
 def test_flatten_keeps_both_ids_and_skips_lists():
     d = {"a": 1, "profiles": {"serve_return": {"20833": {"hold": 0.6}, "87": {"hold": 0.5}}}, "xs": [1, 2]}
     assert F.flatten(d) == {"a": 1, "profiles.serve_return.<id1>.hold": 0.6, "profiles.serve_return.<id2>.hold": 0.5}

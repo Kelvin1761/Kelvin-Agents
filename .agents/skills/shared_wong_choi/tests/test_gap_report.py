@@ -87,3 +87,38 @@ def test_source_lag_is_gap():
             {"week": "2026-W48", "source": "daily", "field": "source_lag.te", "n": 1, "fill_rate": 1.0, "mean": 1.0}]
     g = G.field_gaps(rows)
     assert [x["field"] for x in g["gaps"]] == ["source_lag.tml"] and "31 日" in g["gaps"][0]["why"]
+
+
+def _wk(week, field, fill, src="results_csv"):
+    return {"week": week, "source": src, "field": field, "fill_rate": fill, "n": 100}
+
+
+def test_current_unfinished_week_is_ignored():
+    # 2026-11-30 係週一 = W49 未完；W49 得部分欄 → 唔可以當「冇咗」
+    rows = [_wk(w, f, 1.0) for w in ("2026-W47", "2026-W48") for f in ("Horse", "Pos")] + [_wk("2026-W49", "Horse", 1.0)]
+    g = G.field_gaps(rows, today="2026-11-30")
+    assert g["week"] == "2026-W48" and g["gaps"] == []
+    assert G.field_gaps(rows, today="2026-12-07")["gaps_total"] == 1               # W49 完結後 Pos 真係冇咗 → 報
+
+
+def test_lagged_time_only_judged_three_weeks_back():
+    rows = [_wk(w, "Time", 1.0 if w <= "2026-W45" else 0.2) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
+    rows += [_wk(w, "Pos", 1.0) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
+    assert G.field_gaps(rows, today="2026-11-30")["gaps"] == []                    # 最近 W46–48 未補齊唔算
+    rows2 = [_wk(w, "Time", 0.2) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
+    assert [x["field"] for x in G.field_gaps(rows2, today="2026-11-30")["gaps"]] == ["Time"]   # ≥3 週前仍低 = 真缺口
+
+
+def test_numeric_id_segments_never_reported():
+    f = "evidence.profiles.serve_return.7.serve.hold_rate"
+    rows = [_wk("2026-W46", f, 0.9, "daily"), _wk("2026-W47", f, 0.9, "daily"), _wk("2026-W47", "x", 1, "daily"), _wk("2026-W48", "x", 1, "daily")]
+    assert G.field_gaps(rows, today="2026-11-30")["gaps"] == []
+    g = G.field_gaps([_wk("2026-W47", "evidence.profiles.serve_return.<id1>.hold", 0.5, "daily")], today="2026-11-30")
+    assert g["gaps_total"] == 1                                                    # 正規化後嘅 <id1> 欄照報
+
+
+def test_event_and_conditional_fields_not_gaps():
+    rows = (_rows("換騎", [0.5] * 5, src="adjustment") + _rows("人馬歷史", [0.5] * 5, src="adjustment")
+            + _rows("evidence.quote.line", [0.4] * 5, src="daily") + _rows("real", [0.5] * 5, src="adjustment"))
+    # 人馬歷史唔係事件欄：只睇近 6 場係窗口設計，係真缺口（Opus 2026-11-30；A/B 補緊）
+    assert sorted(x["field"] for x in G.field_gaps(rows, today="2026-11-30")["gaps"]) == ["real", "人馬歷史"]
