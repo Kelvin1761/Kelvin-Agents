@@ -55,7 +55,16 @@ STATE = Path(os.environ.get("WC_OFFSITE_STATE",
                             HOME / "WongChoiData" / "WongChoiControl" / "offsite_backup_state.json"))
 ARCHIVE = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive")
 SCRATCH = ARCHIVE / "scratch" / "offsite-backup"
-PART_BYTES = 200 * 1024 * 1024          # wrangler r2 object put 上限 ~300MB
+PART_BYTES = 128 * 1024 * 1024          # 細舊 = 一舊慢或者卡住只輸少少（wrangler r2 上限 ~300MB）
+# 每舊上傳 timeout = 底 + size / 最低速度（家用上行保守 200KB/s）：128MB ≈ 840+600 秒，卡死 20 分鐘內就重試，
+# 唔會再似之前成個鐘先死（固定 3600 秒）。上限仲係 1 個鐘。
+MIN_UPLOAD_BPS = 200 * 1024
+TIMEOUT_BASE_S = 600
+TIMEOUT_CAP_S = 3600
+
+
+def upload_timeout(size_bytes: int) -> int:
+    return int(min(TIMEOUT_CAP_S, TIMEOUT_BASE_S + size_bytes / MIN_UPLOAD_BPS))
 GROUP_SPLIT_BYTES = 1024 ** 3
 KEEP_GENERATIONS = 7
 PBKDF2_ITER = 200_000
@@ -258,25 +267,38 @@ class RcloneBackend:
         if not self.bin:
             raise BackupError("搵唔到 rclone（brew install rclone，再 rclone config 授權 Google Drive）")
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess:
+    # Google Drive 大檔：--drive-chunk-size 64M（預設 8M，resumable upload 每 chunk 一次來回，細 chunk 喺高延遲線慢好多；
+    # 64M × 同時 4 個 transfer 以內都唔食記憶體問題）；--timeout 係「閒置」timeout（連線冇數據 2 分鐘即斷開重試），
+    # 令真正卡死嘅連線由 rclone 自己斷，而唔係傻等到整個 subprocess timeout。
+    TRANSFER_FLAGS = ("--drive-chunk-size=64M", "--timeout=2m", "--contimeout=30s")
+
+    def _run(self, *args: str, timeout: int = 600, flags: tuple = ()) -> subprocess.CompletedProcess:
         last = None
+        err = ""
         for attempt in range(3):
-            last = subprocess.run([self.bin, *args, "--retries", "3", "--low-level-retries", "10"],
-                                  capture_output=True, encoding="utf-8", errors="replace", timeout=3600)
-            if last.returncode == 0:
-                return last
+            try:
+                last = subprocess.run([self.bin, *args, "--retries", "3", "--low-level-retries", "10", *flags],
+                                      capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+            except subprocess.TimeoutExpired:
+                last = None
+                err = f"{timeout} 秒內冇完成（第 {attempt + 1} 次）"
+            else:
+                if last.returncode == 0:
+                    return last
+                err = (last.stderr or last.stdout)[-400:]
             time.sleep(5 * (attempt + 1))
-        raise BackupError(f"rclone {args[0]} 失敗：{(last.stderr or last.stdout)[-400:]}")
+        raise BackupError(f"rclone {args[0]} 失敗：{err}")
 
     def put(self, key: str, path: Path) -> None:
-        self._run("copyto", str(path), f"{self.remote}/{key}")
+        self._run("copyto", str(path), f"{self.remote}/{key}",
+                  timeout=upload_timeout(path.stat().st_size), flags=self.TRANSFER_FLAGS)
 
     def get(self, key: str, path: Path) -> None:
-        self._run("copyto", f"{self.remote}/{key}", str(path))
+        self._run("copyto", f"{self.remote}/{key}", str(path), timeout=3600, flags=self.TRANSFER_FLAGS)
 
     def delete(self, key: str) -> None:
         try:
-            self._run("deletefile", f"{self.remote}/{key}")
+            self._run("deletefile", f"{self.remote}/{key}", timeout=300)
         except BackupError as exc:
             if "not found" not in str(exc).lower():
                 raise
@@ -525,7 +547,9 @@ def _run_locked(dry_run, cfg, be, sources):
                 if g["name"].startswith("tennis/"):
                     g["content_hash"] = _sha256(tdb / "tennis_wc.db")
         manifest = {"generation": gen, "created_at": datetime.now(timezone.utc).isoformat(), "groups": []}
-        uploaded = reused = up_bytes = 0
+        uploaded = reused = resumed = up_bytes = 0
+        failed: list[dict] = []
+        pend = dict(state.get("pending") or {})
         for g in groups:
             files = file_list(g)
             fp = g.get("content_hash") or fingerprint(files)
@@ -537,23 +561,48 @@ def _run_locked(dry_run, cfg, be, sources):
             elif dry_run:
                 entry["objects"] = []
                 uploaded += 1
+            elif (pend.get(g["name"]) or {}).get("fingerprint") == fp:
+                # 上次 run 中途死咗，呢組已經成組上傳完（journal 喺每組上傳完即寫）→ 直接用，唔使由頭再傳
+                entry["objects"] = pend.pop(g["name"])["objects"]
+                resumed += 1
             else:
                 gdir = work / "g"
                 gdir.mkdir()
-                parts = pack(g, files, cfg["key_file"], gdir)
-                objs = []
-                for i, p in enumerate(parts):
-                    key = f"objects/{g['name']}/{gen}.{i:03d}"
-                    be.put(key, p)
-                    objs.append({"key": key, "sha256": _sha256(p), "bytes": p.stat().st_size})
-                    up_bytes += p.stat().st_size
+                objs: list[dict] = []
+                try:
+                    parts = pack(g, files, cfg["key_file"], gdir)
+                    for i, p in enumerate(parts):
+                        key = f"objects/{g['name']}/{gen}.{i:03d}"
+                        be.put(key, p)
+                        objs.append({"key": key, "sha256": _sha256(p), "bytes": p.stat().st_size})
+                        up_bytes += p.stat().st_size
+                except BackupError as exc:
+                    # 一組失敗：manifest 唔可以指住唔存在嘅 object。有上一代版本就帶舊版（fingerprint 唔變，
+                    # 下次 run 會再試）；冇就成組唔入呢代 manifest。其餘組照做，最後 run 報失敗（exit 2）。
+                    failed.append({"name": g["name"], "error": str(exc)[:300]})
+                    shutil.rmtree(gdir, ignore_errors=True)
+                    up_bytes -= sum(o["bytes"] for o in objs)
+                    for o in objs:                       # 已傳咗嘅半組唔入 manifest，刪走免漏
+                        try:
+                            be.delete(o["key"])
+                        except BackupError:
+                            pass
+                    if old and old.get("objects"):
+                        manifest["groups"].append({"name": g["name"], "fingerprint": old["fingerprint"],
+                                                   "files": files, "objects": old["objects"], "stale": True})
+                    continue
                 shutil.rmtree(gdir)
                 entry["objects"] = objs
                 uploaded += 1
+                # journal：撞正 run 中途被殺（launchd／斷電）都唔使由頭傳
+                pend[g["name"]] = {"fingerprint": fp, "objects": objs}
+                state["pending"] = pend
+                write_state(state)
             manifest["groups"].append(entry)
         manifest["groups"].extend(carried)
         summary = {"generation": gen, "groups": len(groups) + len(carried), "uploaded_groups": uploaded,
-                   "reused_groups": reused, "carried_groups": len(carried), "absent_sources": sorted(absent),
+                   "reused_groups": reused, "resumed_groups": resumed, "failed_groups": failed,
+                   "carried_groups": len(carried), "absent_sources": sorted(absent),
                    "uploaded_bytes": up_bytes,
                    "files": sum(len(g["files"]) for g in manifest["groups"])}
         if dry_run:
@@ -575,9 +624,16 @@ def _run_locked(dry_run, cfg, be, sources):
             be.delete(f"manifests/{old_gen}.enc")
         for key in sorted(set(state.get("all_objects") or []) - live):   # 冇保留代引用 = 刪
             be.delete(key)
+        # journal 入面今次冇用到嘅（內容已經變咗／組已消失）= 孤兒 object，刪走；失敗組嘅唔會喺度（冇寫 journal）
+        for ent in pend.values():
+            for o in ent["objects"]:
+                if o["key"] not in live:
+                    be.delete(o["key"])
         state.update({
-            "backend": cfg["backend"], "generations": keep, "last_success": manifest["created_at"],
-            "last_summary": summary,
+            "backend": cfg["backend"], "generations": keep,
+            # 有組失敗 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
+            "last_success": state.get("last_success") if failed else manifest["created_at"],
+            "last_summary": summary, "pending": {},
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
             "gen_objects": gen_objects, "all_objects": sorted(live),
         })
@@ -749,7 +805,15 @@ def main(argv=None) -> int:
             if res["key_created"]:
                 print("⚠️ 即刻將鑰匙檔內容抄去密碼管理器 —— 部 Mac 冇咗就靠佢解密。")
         elif a.cmd == "run":
-            print(json.dumps(cmd_run(a.dry_run), ensure_ascii=False, indent=1))
+            res = cmd_run(a.dry_run)
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+            if res.get("failed_groups"):
+                names = ", ".join(f["name"] for f in res["failed_groups"][:5])
+                print(f"❌ {len(res['failed_groups'])} 組上傳失敗（其餘已入新一代，失敗組帶舊版／下次重試）：{names}",
+                      file=sys.stderr)
+                if a.notify:
+                    _notify(f"⚠️ 異地備份部分失敗：{len(res['failed_groups'])} 組（{names}）")
+                return 2
         elif a.cmd == "drill":
             rep = cmd_drill(a.groups)
             print(json.dumps(rep, ensure_ascii=False, indent=1))
