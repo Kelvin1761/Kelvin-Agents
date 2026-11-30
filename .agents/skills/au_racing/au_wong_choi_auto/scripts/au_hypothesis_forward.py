@@ -229,7 +229,15 @@ def verdict_path(arm: Arm) -> Path:
     return Path(DATA_ROOT) / "WongChoiControl" / "forward_verdicts" / f"{arm.id}.json"
 
 
+def verdict_storage_path(arm: Arm) -> Path:
+    return family_lock_path() if arm.id in CORRECTION_FAMILY else verdict_path(arm)
+
+
 def load_verdict(arm: Arm) -> dict | None:
+    family = verdict_storage_path(arm)
+    if arm.id in CORRECTION_FAMILY and family.exists():
+        record = json.loads(family.read_text(encoding="utf-8"))["arms"][arm.id]
+        return {"experiment": arm.id, **record}
     p = verdict_path(arm)
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
@@ -471,7 +479,7 @@ def evaluate(arm: Arm, races: list[dict], *, nnull: int = 200) -> dict:
 #   * 家族主指標 = 各 arm 排名尺 v2 嘅單邊賽日 cluster bootstrap p（H0：Δlogloss ≥ 0；`p_dlogloss_ge0_boot`），m 固定 = 4。
 #   * Holm step-down，家族 α = 0.05（調整後 p ≤ 0.05 先算家族層面成立）。
 #   * arm 要 PASS，**三樣同時成立**：Holm 成立 ∧ 原有 arm 層判決（排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0，即 v2 護欄＋市場差距閘）。
-#   * 家族一次過判：四個 arm 全部夠數（各自 cutoff）先判，一次寫晒四個 arm 嘅判決鎖＋家族鎖；之前任何 arm 都唔單獨封判決，
+#   * 家族一次過判：四個 arm 全部夠數（各自 cutoff）先判，一次原子封存四個 arm 完整評估喺家族鎖；之前任何 arm 都唔單獨封判決，
 #     所以唔存在「睇晒結果先揀邊個 PASS」。同一批數據唔准重判。
 #   * 功效 < 50%（power_precheck，EXP-20261201-05 §功效）嘅 arm 標 low_power，照留喺家族（m 唔減），PASS 率低係預期。
 CORRECTION_FAMILY = ("EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07", "EXP-20261201-08")
@@ -500,7 +508,7 @@ def family_verdicts(evals: dict[str, dict], alpha: float = FAMILY_ALPHA) -> dict
     pv = {}
     for k, ev in evals.items():
         p = ((ev.get("ranking_ruler") or {}).get("p_dlogloss_ge0_boot"))
-        pv[k] = 1.0 if p is None else float(p)
+        pv[k] = float(p) if p is not None and np.isfinite(p) and 0 <= p <= 1 else 1.0
     h = holm(pv, alpha)
     out = {}
     for k, ev in evals.items():
@@ -543,7 +551,7 @@ def judge_family(root: Path, production_root: Path | None = None, **kw) -> dict:
     fd, tmp = tempfile.mkstemp(dir=lock.parent, prefix=f".{FAMILY_ID}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"family": FAMILY_ID, "arms": {a: {"verdict": v["verdict"], "family": v["family"]} for a, v in verdicts.items()}},
+            json.dump({"family": FAMILY_ID, "arms": {a: {"frozen_sha256": ARMS[a].sha256, "evaluation": v} for a, v in verdicts.items()}},
                       fh, ensure_ascii=False, indent=1)
             fh.flush()
             os.fsync(fh.fileno())
@@ -553,8 +561,6 @@ def judge_family(root: Path, production_root: Path | None = None, **kw) -> dict:
             raise AlreadyJudged(f"{lock} 已經有判決") from exc
     finally:
         os.unlink(tmp)
-    for a, v in verdicts.items():
-        write_verdict_once(ARMS[a], v)
     return {"state": "evaluated", "evaluations": verdicts}
 
 
@@ -581,7 +587,7 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     if locked:
         previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
         st = dict(previous, experiment=arm.id, evaluation=locked["evaluation"], outcomes_visible=True,
-                  state="evaluated", ready=True, verdict_file=str(verdict_path(arm)))
+                  state="evaluated", ready=True, verdict_file=str(verdict_storage_path(arm)))
         if previous != st:
             H1._atomic_write(out_path, st)
         return st
@@ -589,7 +595,7 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     since = arm.start if command == "status" else CALIBRATION_SINCE
     races, sources = collect(arm, H1.meeting_list(root, since), weights)
     st = status(arm, races, sources, weights)
-    st["verdict_file"] = str(verdict_path(arm))
+    st["verdict_file"] = str(verdict_storage_path(arm))
     if command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
         fam = judge_family(root, production_root)
         if fam["state"] == "evaluated":

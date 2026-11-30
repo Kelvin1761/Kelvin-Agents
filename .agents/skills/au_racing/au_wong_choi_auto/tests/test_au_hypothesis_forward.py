@@ -25,6 +25,7 @@ H2, H3 = F.ARMS["EXP-20261126-01"], F.ARMS["EXP-20261126-02"]
 @pytest.fixture(autouse=True)
 def _locks_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "verdict_path", lambda arm: tmp_path / "lock" / f"{arm.id}.json")
+    monkeypatch.setattr(F, "family_lock_path", lambda: tmp_path / "lock" / f"{F.FAMILY_ID}.json")
     return tmp_path / "lock"
 
 
@@ -481,7 +482,9 @@ def test_judge_family_waits_then_judges_once_for_all_four(tmp_path, monkeypatch)
     ready["ids"] = set(F.CORRECTION_FAMILY)
     got = F.judge_family(root, root)
     assert got["state"] == "evaluated"
-    assert all(F.verdict_path(F.ARMS[a]).exists() for a in F.CORRECTION_FAMILY)
+    assert F.family_lock_path().exists()
+    assert all(F.load_verdict(F.ARMS[a])["evaluation"] == got["evaluations"][a] for a in F.CORRECTION_FAMILY)
+    assert not any(F.verdict_path(F.ARMS[a]).exists() for a in F.CORRECTION_FAMILY)
     assert got["evaluations"]["EXP-20261201-08"]["verdict"] == "PASS"
     assert got["evaluations"]["EXP-20261201-05"]["verdict"] == "FAIL"
     with pytest.raises(F.AlreadyJudged):
@@ -501,3 +504,56 @@ def test_ruler_reports_one_sided_bootstrap_p():
     cand = [dict(r, rows=[dict(x, ability=x["ability"] + 0.5 * (x["n"] == 1)) for x in r["rows"]]) for r in races]
     out = L.evaluate(races, cand, nnull=5, version="v2")
     assert 0 < out["p_dlogloss_ge0_boot"] <= 1
+
+
+def test_family_interrupted_second_arm_write_can_retry(tmp_path, monkeypatch):
+    root = tmp_path / "au"
+    root.mkdir()
+    monkeypatch.setattr(F, "load_frozen", lambda arm: {})
+    monkeypatch.setattr(F.H1, "meeting_list", lambda r, s: [])
+    monkeypatch.setattr(F, "collect", lambda arm, m, w: ([{}], {"offline": []}))
+    monkeypatch.setattr(F, "forward_counts", lambda arm, races: {"cutoff": "2027-02-01"})
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.4, "FAIL"))
+    original_dump = F.json.dump
+
+    def fail_on_second_arm(doc, fh, **kwargs):
+        fh.write(json.dumps({F.CORRECTION_FAMILY[0]: doc["arms"][F.CORRECTION_FAMILY[0]]}))
+        fh.write('\n{"second_arm":')
+        raise OSError("simulated second arm write failure")
+
+    monkeypatch.setattr(F.json, "dump", fail_on_second_arm)
+    with pytest.raises(OSError, match="second arm"):
+        F.judge_family(root, root)
+    assert not F.family_lock_path().exists()
+    assert not list((tmp_path / "lock").iterdir())
+    monkeypatch.setattr(F.json, "dump", original_dump)
+    result = F.judge_family(root, root)
+    assert result["state"] == "evaluated"
+    assert all(F.load_verdict(F.ARMS[a])["evaluation"] == result["evaluations"][a] for a in F.CORRECTION_FAMILY)
+    with pytest.raises(F.AlreadyJudged):
+        F.judge_family(root, root)
+
+
+def test_nonfinite_bootstrap_cannot_make_other_arm_pass(monkeypatch):
+    import au_logloss_ruler as L
+    race = {"date": "2026-12-01", "meeting": "m", "race": 1,
+            "rows": [{"ability": float(i), "pos": i + 1} for i in range(4)]}
+    bad = dict(race, rows=[dict(x) for x in race["rows"]])
+    bad["rows"][0]["ability"] = float("nan")
+    monkeypatch.setattr(L, "calibrations", lambda races, version: {race["date"]: (0, 1, 1)})
+    monkeypatch.setattr(L, "BOOTSTRAP", 20)
+    with np.errstate(invalid="ignore"):
+        ranking = L.evaluate([race], [bad], nnull=1)
+    assert ranking["verdict"] == "REJECT"
+    assert ranking["p_dlogloss_ge0_boot"] is None
+    ids = F.CORRECTION_FAMILY
+    evs = {ids[0]: {"verdict": "FAIL", "ranking_ruler": ranking}, ids[1]: _ev(0.015),
+           ids[2]: _ev(0.5, "FAIL"), ids[3]: _ev(0.6, "FAIL")}
+    verdicts = F.family_verdicts(evs)
+    assert verdicts[ids[0]]["family"]["p"] == 1
+    assert verdicts[ids[1]]["family"]["m"] == 4
+    assert verdicts[ids[1]]["verdict"] == "FAIL"
+    assert verdicts[ids[1]]["family"]["p_holm"] == pytest.approx(0.06)
+    for invalid in (float("nan"), float("inf"), -1, 2):
+        evs[ids[0]] = _ev(invalid, "FAIL")
+        assert F.family_verdicts(evs)[ids[1]]["verdict"] == "FAIL"
