@@ -142,8 +142,7 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
             new_t = versions.read_table(live, entry["file"])
             prev_t = versions.read_table(live, prev.get("file") or "")
             if new_t is None or prev_t is None:
-                entry["shadow"] = "version_missing"
-                changed = True
+                status["version_missing"] = True
                 continue
             cutoff = prev.get("as_of")
             while len(done) < WINDOWS and len(days) >= K_DAYS * (len(done) + 1) and not superseded:
@@ -166,19 +165,22 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
     decision = None if ptr.get("pinned") else decide([{**w, "acted": w["result"].get("acted")} for w in windows])
     if decision and decision.get("to"):
         if apply:
-            for w in windows:
-                w["result"]["acted"] = True   # unpin 之後唔會用返同一批窗口即刻再回退
-            versions._write_pointer(live, ptr)
             try:
+                import copy
+                candidate = copy.deepcopy(ptr)
+                for entry in candidate.get("history", []):
+                    for result in entry.get("windows", []):
+                        result["acted"] = True
                 versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
-                                  evidence={k: decision[k] for k in ("rule", "failed", "to")}, now=now)
+                                  evidence={k: decision[k] for k in ("rule", "failed", "to")},
+                                  now=now, pointer=candidate)
+                changed = False
             except (OSError, ValueError) as exc:
                 decision = {**decision, "error": f"{type(exc).__name__}: {exc}"}
-            changed = False
         status["rollback_now"] = {**decision, "applied": apply and "error" not in decision}
     if changed and apply:
         versions._write_pointer(live, ptr)
-    status["state"] = ("rolled_back" if status["rollback_now"] else "pinned" if ptr.get("pinned")
+    status["state"] = ("rolled_back" if (status["rollback_now"] or {}).get("applied") else "pinned" if ptr.get("pinned")
                        else "pending" if any(e.get("shadow") == "pending" for e in history) else "ok")
     return status
 

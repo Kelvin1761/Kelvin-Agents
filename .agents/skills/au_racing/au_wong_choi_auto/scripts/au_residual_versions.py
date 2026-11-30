@@ -195,11 +195,11 @@ def _find_version(live: Path, version: str) -> dict | None:
 
 
 def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None = None,
-             now: datetime | None = None) -> dict:
+             now: datetime | None = None, pointer: dict | None = None) -> dict:
     """指針指返 `to_version` 並鎖定（`pinned`）。唔刪任何版本檔。→ 新指針。"""
     live = Path(live)
     moment = _now(now)
-    ptr = load_pointer(live)
+    ptr = pointer if pointer is not None else load_pointer(live)
     if not ptr:
         raise ValueError("冇版本指針，冇嘢可以回退")
     target = _find_version(live, to_version)

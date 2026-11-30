@@ -206,6 +206,7 @@ def test_run_end_to_end_rolls_back_rewrite_after_window(root, monkeypatch):
     assert status["rollback_now"]["to"] == v1 and status["rollback_now"]["applied"]
     P._resolve_pointer.cache_clear()
     assert P.default_table_path().read_bytes() == d1 and V.load_pointer(live)["pinned"] is True
+    assert V.load_pointer(live)["history"][-2]["windows"][0]["acted"] is True
     again = shadow.run(live, races, apply=True)     # 已鎖定 → 唔再回退
     assert again["rollback_now"] is None and again["state"] == "pinned"
 
@@ -217,3 +218,47 @@ def test_run_without_apply_does_not_touch_pointer(root):
     before = (root / "AU_Trainer_Residual.active.json").read_bytes()
     status = shadow.run(live, [], apply=False, collect=lambda: [])
     assert status["state"] == "ok" and (root / "AU_Trainer_Residual.active.json").read_bytes() == before
+
+
+def test_failed_rollback_remains_retryable(root, monkeypatch):
+    live = root / P.TABLE_NAME
+    ptr = {"version": "new", "history": [{"version": "new", "previous": {"version": "old"},
+           "windows": [{"dlogloss": [0.1, 0.01, 0.2]}]}]}
+    monkeypatch.setattr(V, "load_pointer", lambda _live: ptr)
+    written = []
+    monkeypatch.setattr(V, "_write_pointer", lambda *args: written.append(args))
+    def fail(*args, **kwargs):
+        raise OSError("unreadable")
+    monkeypatch.setattr(V, "rollback", fail)
+    status = shadow.run(live, [], apply=True)
+    assert status["rollback_now"]["applied"] is False
+    assert status["state"] != "rolled_back"
+    assert not ptr["history"][0]["windows"][0].get("acted")
+    assert not written
+
+
+def test_missing_table_remains_pending_for_retry(root, monkeypatch):
+    d1, d2 = _payload(T1, "2026-11-01"), _payload(T2_REWRITE, "2026-11-02")
+    live = _write_live(root, d1)
+    V.commit(live, d1, as_of="2026-11-01", now=NOW1)
+    V.commit(live, d2, as_of="2026-11-02", now=NOW2)
+    monkeypatch.setattr(V, "read_table", lambda *args: None)
+    status = shadow.run(live, [], apply=True)
+    assert status["pending"] == 1
+    assert V.load_pointer(live)["history"][-1]["shadow"] == "pending"
+
+
+def test_rollback_pointer_and_acted_are_one_atomic_write(root, monkeypatch):
+    d1, d2 = _payload(T1, '2026-11-01'), _payload(T2_REWRITE, '2026-11-02')
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of='2026-11-01', now=NOW1)['version']
+    V.commit(live, d2, as_of='2026-11-02', now=NOW2)
+    ptr = V.load_pointer(live)
+    ptr['history'][-1]['windows'] = [{'dlogloss': [0.1, 0.01, 0.2]}]
+    V._write_pointer(live, ptr)
+    before = V._paths(live)[1].read_bytes()
+    monkeypatch.setattr(V, '_write_pointer', lambda *a: (_ for _ in ()).throw(OSError('write failed')))
+    result = shadow.run(live, [], apply=True)
+    assert not result['rollback_now']['applied']
+    assert V._paths(live)[1].read_bytes() == before
+    assert V.load_pointer(live)['version'] != v1

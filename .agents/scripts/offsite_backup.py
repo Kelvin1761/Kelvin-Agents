@@ -497,7 +497,14 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
 
 
 def _run_locked(dry_run, cfg, be, sources):
-    state = read_state()
+    stored = read_state()
+    identity = json.dumps([cfg["backend"], _sha256(Path(cfg["key_file"]))[:16]], separators=(",", ":"))
+    profiles = dict(stored.get("profiles") or {})
+    # Legacy state has no key fingerprint: retain it for inspection but do not
+    # reuse objects whose encryption key cannot be established.
+    if not profiles and stored.get("generations") and not stored.get("profile_id"):
+        profiles["legacy_unverified"] = {k: v for k, v in stored.items() if k != "profiles"}
+    state = dict(profiles.get(identity) or {})
     prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
     work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot()))
@@ -515,8 +522,13 @@ def _run_locked(dry_run, cfg, be, sources):
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
-        if absent and state.get("generations") and not dry_run:
-            _, prev_manifest = _remote_manifest(be, cfg, work)
+        if absent and not state.get("generations") and profiles:
+            raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))
+        if absent and state.get("generations"):
+            # LATEST is shared across keys; read this profile’s own last generation.
+            previous = work / "previous-manifest.enc"
+            be.get(f"manifests/{state['generations'][-1]}.enc", previous)
+            prev_manifest = _decrypt_json(previous, cfg["key_file"])
             carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
         groups = plan_groups([(p, r) for p, r in srcs if r.exists()])
         if tdb:
@@ -581,7 +593,8 @@ def _run_locked(dry_run, cfg, be, sources):
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
             "gen_objects": gen_objects, "all_objects": sorted(live),
         })
-        write_state(state)
+        profiles[identity] = dict(state)
+        write_state({**state, "profile_id": identity, "profiles": profiles})
         return summary
     finally:
         shutil.rmtree(work, ignore_errors=True)
