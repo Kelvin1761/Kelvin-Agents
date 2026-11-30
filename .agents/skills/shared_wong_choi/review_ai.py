@@ -115,7 +115,7 @@ def _json_from(text: str) -> dict | None:
 
 # ---------------------------------------------------------------- 1. Gemini
 
-def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
     work = Path(tempfile.mkdtemp(prefix="review_ai_"))
     try:
         shutil.copy(review_path, work / "review.json")
@@ -134,6 +134,34 @@ def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict
         data = _json_from(reply)
         return (data, "") if data else (None, "Gemini 冇出合法 JSON")
     except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+    """Hydrogen（Gemini）寫；失敗（額度停派／出錯／冇合法 JSON）就退返 Sonnet（Kelvin 2026-11-30：唔好用 Opus）。
+    同一份 brief、同一個 JSON 合約；結果入面 `_writer` = "hydrogen"|"sonnet"。之後 Python 核數字完全一樣。"""
+    data, err = _run_hydrogen_writer(domain, review_path, timeout)
+    if data:
+        return dict(data, _writer="hydrogen"), ""
+    sdata, serr = _run_sonnet_writer(domain, review_path, timeout)
+    if sdata:
+        return dict(sdata, _writer="sonnet"), ""
+    return None, f"Hydrogen: {err}; Sonnet: {serr}"[-400:]
+
+
+def _run_sonnet_writer(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+    work = Path(tempfile.mkdtemp(prefix="review_ai_sonnet_"))
+    try:
+        shutil.copy(review_path, work / "review.json")
+        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json", max_hyp=MAX_HYP)
+        text, err = _claude(prompt, "sonnet", timeout=timeout, read_dirs=(work,))
+        if err or not text:
+            return None, err or "Sonnet 冇回覆"
+        data = _json_from(text)
+        return (data, "") if data else (None, "Sonnet 冇出合法 JSON")
+    except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -357,7 +385,8 @@ def ledger_path() -> Path:
     return PR.output_dir("au").parents[1] / "learning" / "hypotheses.jsonl"
 
 
-def register(domain: str, day: str, hyps: list[dict], today: str | None = None, reviewer: str = "sonnet") -> int:
+def register(domain: str, day: str, hyps: list[dict], today: str | None = None, reviewer: str = "sonnet",
+             writer: str = "gemini") -> int:
     """過咗 AI 審核（明確冇洩漏、值得驗證）嘅先入帳；同 domain 同條件已經喺帳就唔重複。
     `born` = **登記當日**（唔係覆盤日）：補跑舊日子都只可以用登記之後嘅數據驗證（Sol 2026-11-26）。檔案鎖防並行。"""
     import fcntl
@@ -367,13 +396,14 @@ def register(domain: str, day: str, hyps: list[dict], today: str | None = None, 
     lock = open(path.with_suffix(".lock"), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
-        return _register_locked(path, domain, day, born, hyps, reviewer)
+        return _register_locked(path, domain, day, born, hyps, reviewer, writer)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
 
 
-def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[dict], reviewer: str) -> int:
+def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[dict], reviewer: str,
+                     writer: str = "gemini") -> int:
     existing, ids = set(), set()
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -398,7 +428,7 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
                 k += 1
             ids.add(f"H-{domain}-{day}-{k}")
             fh.write(json.dumps({"id": f"H-{domain}-{day}-{k}", "domain": domain, "born": born, "source_day": day,
-                                 "source": f"gemini+{reviewer}",
+                                 "source": f"{writer}+{reviewer}",
                                  "title": h.get("title"), "cohort": sorted(set(h["cohort"])), "direction": h["direction"],
                                  "why": h.get("why"), "done_before": rv.get("done_before"),
                                  # 做過／測緊（Sonnet 搵到 EXP）= 已有測試覆蓋，唔當新假設，避免同一個 idea 開兩次
@@ -521,7 +551,8 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                         data.update(status="partial", review_pending=True, review_error=error)
                         stop = True
                     else:
-                        registered = register(domain, day, reviewed, reviewer=reviewer) if reviewed else 0
+                        registered = register(domain, day, reviewed, reviewer=reviewer,
+                                  writer="sonnet" if data.get("writer") == "sonnet" else "gemini") if reviewed else 0
                         data.update(status="ok", hypotheses=reviewed, reviewer=reviewer, review_pending=False,
                                     review_error=None, sonnet_error=None, registered=registered)
                         counts["healed"] += 1
@@ -578,13 +609,15 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
                 pass
         PR._atomic(existing, json.dumps(result, ensure_ascii=False, indent=1))
         return result
+    writer = "sonnet" if data.get("_writer") == "sonnet" else "hydrogen"
     narrative, dropped = fact_check(str(data.get("narrative") or ""), review)
     ok_h, bad_h = check_hypotheses(data.get("hypotheses") or [], review, domain)
-    result.update(status="partial", narrative=narrative, dropped_sentences=dropped, hypotheses=ok_h,
+    result.update(status="partial", writer=writer, narrative=narrative, dropped_sentences=dropped, hypotheses=ok_h,
                   rejected_hypotheses=bad_h, review_pending=True, registered=0)
     PR._atomic(out / f"{day}.ai.json", json.dumps(result, ensure_ascii=False, indent=1))
     reviewed, reviewer, serr = review_hypotheses(domain, day, ok_h)
-    registered = register(domain, day, reviewed, reviewer=reviewer) if reviewed else 0
+    registered = register(domain, day, reviewed, reviewer=reviewer,
+                          writer="sonnet" if writer == "sonnet" else "gemini") if reviewed else 0
     result.update(status="partial" if (ok_h and serr) else "ok",
                   narrative=narrative, dropped_sentences=dropped, hypotheses=reviewed or ok_h,
                   rejected_hypotheses=bad_h, reviewer=reviewer, review_error=serr or None,
