@@ -399,6 +399,16 @@ class GeminiRunTest(unittest.TestCase):
 class TeamSplitTest(unittest.TestCase):
     """Kelvin 2026-11-25 分工：Hydrogen 做 quick／chore／sprint，Luna／Terra 後備；預算；收貨評分。"""
 
+    def setUp(self):
+        # 唔准讀真嘅控制目錄（gemini_quota.json、記帳）：2026-11-30 Gemini 真係停派 3 日，令呢組測試喺所有 release gate 紅
+        self._tmp = tempfile.TemporaryDirectory()
+        self._env = mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": self._tmp.name})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self._tmp.cleanup()
+
     def limits(self, used=40.0):
         now = time.time()
         return cd.Limits(None, cd.Window(used, 10080, now + 5 * 86400), now)  # 5 日：唔觸發「用得慢」
