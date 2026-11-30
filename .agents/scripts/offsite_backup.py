@@ -522,8 +522,13 @@ def _run_locked(dry_run, cfg, be, sources):
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
-        if absent and state.get("generations") and not dry_run:
-            _, prev_manifest = _remote_manifest(be, cfg, work)
+        if absent and not state.get("generations") and profiles:
+            raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))
+        if absent and state.get("generations"):
+            # LATEST is shared across keys; read this profile’s own last generation.
+            previous = work / "previous-manifest.enc"
+            be.get(f"manifests/{state['generations'][-1]}.enc", previous)
+            prev_manifest = _decrypt_json(previous, cfg["key_file"])
             carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
         groups = plan_groups([(p, r) for p, r in srcs if r.exists()])
         if tdb:

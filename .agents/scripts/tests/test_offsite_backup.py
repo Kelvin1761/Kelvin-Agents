@@ -263,3 +263,29 @@ class SystemStateTests(unittest.TestCase):
             self.assertEqual(oct((new_home / ".wongchoi_notify.env").stat().st_mode & 0o777), "0o600")
             self.assertGreaterEqual(res["placed"], 3)
             self.assertEqual(again["placed"], 0)                                   # 預設唔覆蓋
+
+
+def test_missing_source_after_key_switch_uses_matching_generation(tmp_path, monkeypatch):
+    src = tmp_path / 'source'
+    src.mkdir()
+    (src / 'a').write_text('original')
+    key1, key2 = tmp_path / 'key1', tmp_path / 'key2'
+    key1.write_text('key-one')
+    key2.write_text('key-two')
+    cfg = {'backend': f'local:{tmp_path / "remote"}', 'key_file': str(key1)}
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state.json')
+    monkeypatch.setattr(ob, '_workroot', lambda: tmp_path)
+    sources = [('disk', src)]
+    ob.cmd_run(cfg=cfg, sources=sources)
+    src.rename(tmp_path / 'unplugged')
+    import pytest
+    with pytest.raises(ob.BackupError, match='新備份組合缺少來源'):
+        ob.cmd_run(cfg=cfg | {'key_file': str(key2)}, sources=sources)
+    (tmp_path / 'unplugged').rename(src)
+    ob.cmd_run(cfg=cfg | {'key_file': str(key2)}, sources=sources)
+    src.rename(tmp_path / 'unplugged')
+    assert ob.cmd_run(dry_run=True, cfg=cfg, sources=sources)['carried_groups'] == 1
+    assert ob.cmd_run(cfg=cfg, sources=sources)['carried_groups'] == 1
+    out = tmp_path / 'restore'
+    ob.cmd_restore(out, cfg=cfg)
+    assert (out / 'disk' / 'a').read_text() == 'original'

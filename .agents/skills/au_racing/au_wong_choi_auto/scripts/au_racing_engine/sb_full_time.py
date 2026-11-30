@@ -157,6 +157,10 @@ def build_events(sources) -> tuple[list[dict], dict]:
 # ── live：事件表 → 賽日 lookup → 全場 z ───────────────────────────────────────
 
 def _data_root() -> Path:
+    import sys
+    repo = str(Path(__file__).resolve().parents[6])
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
     from wongchoi_paths import AU_RACING
     return AU_RACING
 

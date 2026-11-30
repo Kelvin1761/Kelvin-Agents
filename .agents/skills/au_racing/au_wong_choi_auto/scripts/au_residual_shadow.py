@@ -166,13 +166,14 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
     if decision and decision.get("to"):
         if apply:
             try:
-                rolled = versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
-                                           evidence={k: decision[k] for k in ("rule", "failed", "to")}, now=now)
-                for w in windows:
-                    w["result"]["acted"] = True
-                # Preserve newly evaluated windows and the rollback event together.
-                rolled["history"] = history + rolled["history"][-1:]
-                versions._write_pointer(live, rolled)
+                import copy
+                candidate = copy.deepcopy(ptr)
+                for entry in candidate.get("history", []):
+                    for result in entry.get("windows", []):
+                        result["acted"] = True
+                versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
+                                  evidence={k: decision[k] for k in ("rule", "failed", "to")},
+                                  now=now, pointer=candidate)
                 changed = False
             except (OSError, ValueError) as exc:
                 decision = {**decision, "error": f"{type(exc).__name__}: {exc}"}

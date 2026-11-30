@@ -89,9 +89,35 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_truncated_batch_advances_only_to_newest_reviewed_commit(monkeypatch):
-    commits = [{'sha': str(i) * 40, 'subject': str(i), 'files': ['x.py']} for i in range(5, 0, -1)]
-    monkeypatch.setattr(aa, 'MAX_COMMITS', 2)
-    rc, state, _ = MainPathsTest().run_main(commits)
-    assert rc == 0
-    assert state['head'] == '2' * 40
+def test_queue_two_truncated_weeks_merge_history_no_repeats(monkeypatch):
+    monkeypatch.setattr(aa, "MAX_COMMITS", 2)
+    def c(sha):
+        return {"sha": sha, "subject": sha, "files": ["x.py"]}
+    queue = aa.extend_queue({"head": "base", "pending": []}, "merge1", [c(x) for x in "edcba"])
+    reviewed = []
+    for head, new in [("merge2", [c("g"), c("f")]), ("merge3", []), ("merge4", [])]:
+        batch = queue["pending"][:aa.MAX_COMMITS]
+        reviewed.extend(x["sha"] for x in batch)
+        queue["pending"] = queue["pending"][len(batch):]
+        queue = aa.extend_queue(queue, head, new)
+    reviewed.extend(x["sha"] for x in queue["pending"])
+    assert reviewed == list("abcdefg")
+
+
+def test_queue_persists_truncated_batches_and_merged_commits(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    def c(sha):
+        return {'sha': sha, 'subject': sha, 'files': ['x.py']}
+    queue = aa.extend_queue(aa.read_queue(), 'merge1', [c(x) for x in 'edcba'])
+    aa.write_queue(queue)
+    seen = []
+    for head, incoming in [('merge2', 'gf'), ('merge3', ''), ('merge4', '')]:
+        queue = aa.read_queue()
+        batch, queue['pending'] = queue['pending'][:2], queue['pending'][2:]
+        seen.extend(item['sha'] for item in batch)
+        queue = aa.extend_queue(queue, head, [c(x) for x in incoming])
+        aa.write_queue(queue)
+    queue = aa.read_queue()
+    seen.extend(item['sha'] for item in queue['pending'])
+    assert seen == list('abcdefg')
+    assert queue['head'] == 'merge4'

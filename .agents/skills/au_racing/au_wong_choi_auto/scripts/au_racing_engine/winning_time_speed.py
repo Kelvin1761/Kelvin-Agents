@@ -153,6 +153,10 @@ def zscores(values: list[float | None]) -> list[float]:
 # ── live：參考表 → 賽日標準 → 全場速度 ────────────────────────────────────────
 
 def _data_root() -> Path:
+    import sys
+    repo = str(Path(__file__).resolve().parents[6])
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
     from wongchoi_paths import AU_RACING
     return AU_RACING
 

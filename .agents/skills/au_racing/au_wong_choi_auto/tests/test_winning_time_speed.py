@@ -85,3 +85,22 @@ def test_shared_au_data_root(monkeypatch, tmp_path):
     monkeypatch.delenv("WC_AU_SB_FULLTIME_EVENTS", raising=False)
     assert W.default_reference_path() == tmp_path / W.REFERENCE_NAME
     assert sb_full_time.default_events_path() == tmp_path / sb_full_time.EVENTS_NAME
+
+
+def test_data_root_from_external_cwd_subprocess(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[1] / 'scripts'
+    env = {**os.environ, 'PYTHONPATH': str(scripts), 'WONGCHOI_AU_DATA_ROOT': str(tmp_path / 'data')}
+    env.pop('WC_AU_SPEED_REFERENCE', None)
+    env.pop('WC_AU_SB_FULLTIME_EVENTS', None)
+    code = ('from au_racing_engine import winning_time_speed as w, sb_full_time as s; '
+            'print(w.default_reference_path()); print(s.default_events_path())')
+    cli = tmp_path / 'probe.py'
+    cli.write_text(code)
+    proc = subprocess.run([sys.executable, str(cli)], cwd=tmp_path, env=env, text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [str(tmp_path / 'data' / 'AU_Speed_Reference.json'),
+                                        str(tmp_path / 'data' / 'AU_SB_FullTime_Events.json.gz')]

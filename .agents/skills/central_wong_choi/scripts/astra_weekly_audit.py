@@ -132,6 +132,39 @@ def write_state(status: str, **extra) -> Path:
     return path
 
 
+def read_queue() -> dict:
+    path = control_root() / "astra_audit" / "queue.json"
+    if not path.exists():
+        return {"head": last_audited_head(), "pending": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data.get("pending"), list):
+        raise ValueError("invalid audit queue")
+    return data
+
+
+def write_queue(queue: dict) -> None:
+    path = control_root() / "astra_audit" / "queue.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".queue-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(queue, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def extend_queue(queue: dict, head: str, commits: list[dict]) -> dict:
+    pending = list(queue["pending"])
+    known = {c["sha"] for c in pending}
+    for commit in reversed(commits):
+        if commit["sha"] not in known and any(is_code(f) for f in commit["files"]):
+            pending.append(commit)
+            known.add(commit["sha"])
+    return {"head": head, "pending": pending}
+
+
 def notify(text: str, dry_run: bool) -> bool:
     if dry_run:
         print("[dry-run Telegram]\n" + text)
@@ -159,23 +192,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         git("fetch", "-q", "origin")
         head = git("rev-parse", "origin/main").strip()
-        commits = weekly_commits(head, last_audited_head())
-    except (subprocess.SubprocessError, OSError) as exc:
+        queue = read_queue()
+        commits = weekly_commits(head, queue.get("head"))
+        queue = extend_queue(queue, head, commits)
+        if not args.dry_run:
+            write_queue(queue)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
         write_state("failed", error=f"git：{exc}"[-300:])
         notify(f"⚠️ Astra 每週審計（{today}）失敗：git fetch／log 出錯（{exc}）"[:500], args.dry_run)
         return 1
-    code_commits = [c for c in commits if any(is_code(f) for f in c["files"])]
+    code_commits = queue["pending"][:MAX_COMMITS]
     if not code_commits:
-        write_state("no_changes", head=head, commits=len(commits))
+        if not args.dry_run:
+            write_state("no_changes", head=head, commits=len(commits))
         notify(f"🔎 Astra 每週審計（{today}）：過去 7 日冇 code 改動，跳過。", args.dry_run)
         return 0
 
-    # git log is newest first: process the oldest batch before advancing the cursor.
-    if len(code_commits) > MAX_COMMITS:
-        reviewed = code_commits[-MAX_COMMITS:]
-        head = reviewed[0]["sha"]
-        commits = commits[commits.index(reviewed[0]):]
-        code_commits = reviewed
+    commits = code_commits
     brief_text = build_brief(commits)
     out_dir = control_root() / "astra_audit"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -219,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     summary = body if len(body) <= 1500 else body[:1500] + "…"
     sent = notify(f"🔎 Astra 每週審計（{today}，{len(code_commits)} 個 code commit）\n{summary}\n\n全文：{report}\n"
            "（只係診斷，未改任何嘢；要修嘅由 Claude 判斷）", args.dry_run)
+    queue["pending"] = queue["pending"][len(code_commits):]
+    write_queue(queue)
     write_state("succeeded", head=head, commits=len(code_commits), report=str(report), notified=sent)
     return 0
 
