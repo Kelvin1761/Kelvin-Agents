@@ -1319,7 +1319,7 @@ def _parse_au_race_header(text: str) -> dict:
     return info
 
 
-def parse_au_analysis(filepath: str) -> Optional[RaceAnalysis]:
+def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optional[RaceAnalysis]:
     """Parse a complete AU Racing Analysis.txt file."""
     path = Path(filepath)
     if not path.exists():
@@ -1409,7 +1409,7 @@ def parse_au_analysis(filepath: str) -> Optional[RaceAnalysis]:
     # 校準機率（shadow · 未入分）：同判決尺同一條公式；條件唔符合就唔掛（見 model_prob_display）
     try:
         from services.model_prob_display import attach as _attach_prob
-        _attach_prob(horses, path.parent / f"Race_{race_number}_Auto_Scoring.csv", "au")
+        _attach_prob(horses, path.parent / f"Race_{race_number}_Auto_Scoring.csv", "au", race_date=race_date)
     except Exception as exc:  # noqa: BLE001 — 純顯示，唔可以令解析失敗
         print(f"   ⚠️ 機率顯示略過：{type(exc).__name__}: {exc}")
     return RaceAnalysis(

@@ -319,7 +319,7 @@ def load_meeting_races(meeting: Meeting) -> dict[str, list[RaceAnalysis]]:
                     for fpath in sorted(search_dir.glob(ext)):
                         if fpath.name not in seen_files:
                             seen_files.add(fpath.name)
-                            race = parse_au_analysis(str(fpath))
+                            race = parse_au_analysis(str(fpath), race_date=meeting.date)
                             if race:
                                 races.append(race)
             
