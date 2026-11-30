@@ -39,6 +39,9 @@
 | B13 | 改善空間清假缺口（AU 12→1、HKJC 2→1、網球 52→33） | 🟡 已推分支，待發佈 | 分支 claude-gapclean-20261130 |
 | B14 | 分工模式 Sonnet／Haiku 層＋Gemini 429 真重置＋測試隔離 | ✅ | 7b692bdc |
 
+| B15 | NBA 情境特徵（全場總分線／隱含隊總分、Pace、按位置防守）shadow＋回測 | 🟡 Sonnet 做緊（第一步：收集＋shadow＋回測；第二步：過 model gate 先入分） | 分支 claude-nbactx-20261130 |
+| B16 | 網球 Sportsbet 對 Betfair forward 停（Kelvin 決定）；Betfair 改做精選 CLV 基準 | 🟡 Sonnet 做緊 | 分支 claude-sharpclv-20261130 |
+
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
 | 要求 | 狀態 | 去咗邊 |
@@ -81,4 +84,8 @@
 - 11-30 Kelvin：多用 Sonnet／Haiku 慳 Opus；唔考慮任何付費數據來源。
 - 11-30：Gemini（Hydrogen）個人額度用晒，12-03 18:33 先重置；期間 Hydrogen 工作改交 Sonnet／Haiku subagent。
 - 11-30 Kelvin：精選「數據唔齊唔上」即刻 live＋紙上追蹤舊規則；賽事級別由 Opus 決定 → 唔另加級別規則（完整度門檻已排除 ITF／WTA125，一個標準）。
+- 11-30 Kelvin：ITF 唔做（冇合法免費數據；精選門檻已排除；比分代理路線放棄）。
+- 11-30 Opus（Kelvin 授權決定）：ESPN 網球持拍手／身高／年齡唔攞 —— Elo＋發球數據已涵蓋大部分，預期幫助細；數據多咗再考慮。
+- 11-30 Kelvin：NBA 總分線／隱含隊總分、Pace、按位置防守 → 收集＋試入分（過 model gate）。
+- 11-30 Kelvin：停網球 Sportsbet 對 Betfair forward（EXP-20261116-23）；Opus 提議 Betfair 數據改做精選 CLV。
 - 規矩：假設只可以用出世之後數據驗證；唔可以由覆盤直接上 live；上線由 Kelvin 決定。
