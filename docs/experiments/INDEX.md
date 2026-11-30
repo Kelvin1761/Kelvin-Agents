@@ -685,3 +685,4 @@
 - [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) — NBA SGM 揀腳用 MS2 回測：換 edge 冇用；揀聯合機率最高中得多但組合平啲，要真報價 shadow 先判。
 - [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) — NBA SGM 改用 C 上線協議＋真報價 forward（C vs B2 shadow，60 日／150 注）。
 - [EXP-20261130-01](EXP-20261130-01-tennis-featured-data-completeness-gate.md) — 網球精選加數據完整度門檻（兩人發球 profile 都可用先上，12-01 live）；冇門檻舊規則由 shadow `no_data_gate` 追蹤。
+- [EXP-20261201-09](EXP-20261201-09-tennis-featured-shrunk-edge-arm.md) — 網球精選 shadow arm `shrunk_edge`：edge／EV 用 blended_prob 重算（門檻＋收縮 edge，對 live）；重播 11-25..30 每日 0 注（model weight≈0 令 blended≈市場）。

@@ -25,6 +25,22 @@ Pre-registered 2026-11-25 (EXP-20261125-10) before any pick was written:
          mostly model noise, and edge >= 0.20 buckets ran ROI ~ -20%. Expected
          to cut losses, not to create an edge.
 
+Pre-registered 2026-12-01 (EXP-20261201-09) before any pick was written:
+
+  shrunk_edge  select with the SHRUNK probability. Same candidate pool and
+         the same live data-completeness gate (featured.data_complete) as the
+         CURRENT live 精選, but a candidate's value flag, edge and EV are
+         re-computed from ``blended_prob`` (market.blend of raw model and the
+         de-vigged fair price) instead of ``model_prob_raw``, with exactly the
+         pricing formulas: edge = blended - fair, ev = blended * odds - 1
+         (both rounded to 4 dp), ``families.is_value_selection`` (min edge,
+         EV > 0, odds band) and ``featured.meets_formal_profile`` (probability
+         floor on the blended probability). Ranked by the blended edge
+         (edge, ev, odds), one per match, 10 a day. NOTE: unlike the other arms
+         (old no-gate pool), this arm is gate + shrunk edge, so it compares to
+         live (gate + raw edge), not to the old rule. Why: the raw model
+         overestimates when above the market (EXP-20261201-04).
+
 A shadow arm is never sent, never shown on the dashboard and never accepts a
 live bet; its picks are written to ``featured_shadow_picks`` at the same
 moment the real 精選 runs (21:00 / 23:00 / 09:00), with the same freeze and
@@ -36,7 +52,7 @@ same match dates. Changing the arm after looking = a new arm with a new name.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from tennis_wc.select import featured
@@ -50,12 +66,14 @@ class ShadowArm:
     excluded_families: frozenset = frozenset()
     label: str = ""  # one line for the dashboard; the rule itself is the fields above
     max_disagreement: float | None = None  # keep only edge <= this (None = no limit)
+    shrunk_edge: bool = False  # re-evaluate edge/EV on blended_prob and require the data gate
 
 
 ARM_LABELS = {
     "cap3": "唔揀賠率 3.0 或以上",
     "no_game_hcp": "唔揀全場讓局",
     "max_disagree20": "唔揀模型同市場差距 >20pp",
+    "shrunk_edge": "用收縮後機率揀注（edge／EV 用 blended_prob 計）",
     "no_data_gate": "冇數據完整度門檻（舊規則；12-01 起 live 要兩位球員發球數據齊）",
 }
 
@@ -68,6 +86,9 @@ ARMS: dict[str, ShadowArm] = {
                                 label=ARM_LABELS["max_disagree20"], max_disagreement=0.20),
     # 2026-11-30：live 加數據完整度門檻之後，紙上追蹤「冇門檻會揀咩」。
     "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"]),
+    # 2026-12-01：同現行 live（數據門檻＋raw edge）比，只換做 blended edge。
+    "shrunk_edge": ShadowArm("shrunk_edge", float("inf"), "EXP-20261201-09", label=ARM_LABELS["shrunk_edge"],
+                             shrunk_edge=True),
 }
 
 SCHEMA = """
@@ -102,9 +123,31 @@ def ensure_schema(conn) -> None:
     )
 
 
+def shrunk_candidates(candidates: list[featured.Candidate]) -> list[featured.Candidate]:
+    """Re-evaluate the pool on blended_prob with the same formulas as pricing/props.py."""
+    from tennis_wc.pricing.families import family_for_market, is_value_selection, value_profile_for_family
+
+    out = []
+    for c in candidates:
+        if c.data_ok is not True or c.blended_prob is None or c.fair_prob is None:
+            continue
+        profile = value_profile_for_family(family_for_market(c.market_key or ""))
+        edge = round(c.blended_prob - c.fair_prob, 4)
+        ev = round(c.blended_prob * c.odds - 1.0, 4)
+        if not is_value_selection(c.blended_prob, c.fair_prob, c.odds, profile):
+            continue
+        # data quality 已經喺候選池過咗同一條線，呢度傳 1.0 避免重複扣。
+        if not featured.meets_formal_profile(c.market_key, c.blended_prob, c.blended_prob, c.odds, 1.0, edge, ev):
+            continue
+        out.append(replace(c, edge=edge, ev=ev, model_prob=c.blended_prob))
+    return out
+
+
 def arm_candidates(arm: ShadowArm, candidates: list[featured.Candidate]) -> list[featured.Candidate]:
     from tennis_wc.pricing.families import family_for_market
 
+    if arm.shrunk_edge:
+        candidates = shrunk_candidates(candidates)
     return [c for c in candidates if c.odds < arm.max_odds_exclusive
             and family_for_market(c.market_key, c.feed_market_name) not in arm.excluded_families
             and (arm.max_disagreement is None or c.edge <= arm.max_disagreement)]

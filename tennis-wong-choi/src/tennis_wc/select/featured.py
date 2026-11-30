@@ -97,6 +97,10 @@ class Candidate:
     model_prob: float | None
     feed_market_name: str = ""
     feed_selection_name: str = ""
+    # 只供 shadow arm 重新評估用（EXP-20261201-09）；預設 None，其他 caller 完全唔受影響。
+    blended_prob: float | None = None
+    fair_prob: float | None = None
+    data_ok: bool | None = None  # 兩位球員發球 profile 達標（data_complete）；None = 未評估
 
 
 def _sort_key(c: Candidate) -> tuple:
@@ -199,7 +203,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
         """
         SELECT p.id, p.match_id, p.market_key, p.selection, p.match_label,
                p.feed_market_name, p.feed_selection_name,
-               p.decimal_odds, p.edge, p.ev, p.model_prob_raw, p.blended_prob,
+               p.decimal_odds, p.edge, p.ev, p.model_prob_raw, p.blended_prob, p.market_prob_fair,
                p.pricing_evidence_json, p.priced_at, p.recorded_at,
                m.start_time_utc, m.fixture_status, m.source_provider,
                m.player_a_id, m.player_b_id
@@ -225,7 +229,8 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
             continue
-        if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
+        complete = data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"]))
+        if require_complete and not complete:
             continue
         out.append(Candidate(
             prop_id=int(r["id"]), match_id=int(r["match_id"]),
@@ -236,6 +241,9 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             model_prob=None if r["model_prob_raw"] is None else float(r["model_prob_raw"]),
             feed_market_name=str(r["feed_market_name"] or ""),
             feed_selection_name=str(r["feed_selection_name"] or ""),
+            blended_prob=None if r["blended_prob"] is None else float(r["blended_prob"]),
+            fair_prob=None if r["market_prob_fair"] is None else float(r["market_prob_fair"]),
+            data_ok=complete,
         ))
     return out
 
