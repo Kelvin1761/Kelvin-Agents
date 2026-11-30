@@ -92,7 +92,7 @@ UNREGISTERED_REASON = {
     "nba-wong-choi.startup": "淨係開機跑",
 }
 # 結束碼 1 = 搵到問題嘅數目（設計如此），唔係 job 壞
-EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health"}
+EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health", "central-wong-choi.data-health"}
 
 
 FAILED_STATES = {"failed", "partial", "blocked", "error"}

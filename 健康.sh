@@ -572,12 +572,16 @@ else warn "forward 總板有 tracker 過期或者讀唔到（睇上面）"; fi
 # ── 每日數據健康總檢（2026-11-30）────────────────────────────────────────────
 # 來源層新鮮度：WTA 官方發球數據 11-06 重建誤剷，25 日冇人知（field_health 只睇欄位由有變冇）。脈搏新鮮而來源過期 = ❌。
 hdr "來源新鮮度（每日數據健康總檢）"
-if DHD=$("$PY" .agents/scripts/data_health_daily.py 2>&1); then
+DHD=$("$PY" .agents/scripts/data_health_daily.py 2>&1); DHD_RC=$?
+if [ "$DHD_RC" -eq 0 ]; then
   printf '%s\n' "$DHD" | sed 's/^/  /'
   ok "所有來源新鮮（或者休季）"
-else
+elif [ "$DHD_RC" -eq 1 ]; then
   printf '%s\n' "$DHD" | grep -E "❌|📝|死來源" | sed 's/^/  /' | head -15
-  note_bad "有死來源／欄位警報／過期排程（data_health_daily.py）"
+  note_bad "有死來源／讀唔到／欄位警報／過期排程（data_health_daily.py）"
+else
+  printf '%s\n' "$DHD" | tail -8 | sed 's/^/  /'
+  note_bad "每日數據健康總檢本身崩潰（exit $DHD_RC）"
 fi
 
 # ── 研究證據完整性（第二輪第 2 項，2026-11-25）────────────────────────────────
