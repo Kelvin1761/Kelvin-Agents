@@ -52,6 +52,8 @@
 | B23 | 異地備份 5 日冇成功（上載卡死） | 🟡 發佈緊（細舊＋按大細逾時＋續傳＋單組失敗唔拖垮）；⏸ Kelvin：rclone 共用 Google client_id 2026 年內停用，要自己建 client_id | 分支 claude-offsite-timeout-20261201 |
 | B24 | 每日數據健康第二輪（Sol 8 項 FIX＋網球 D−2 誤報） | 🟡 Sol 再覆核 | 8b314e85 |
 
+| B25 | 12-01 05:00 進度：網球精選備註 ✅ 8656a00b（啟用時 DNS 斷咗一次，但之後排程 run 已部署，live 已見）；異地備份修正 ✅ 42899b20（04:00 run 用新 code 跑緊）；精選數據門檻跟進（統一抽 profile、no_data_gate 起點、舊規則序列、同日比較判法）等網球重播；NBA 清死欄 push_failed → 新分支重發；覆盤歸檔＋forward 總板 Opus 覆核後發佈緊；改善空間等 NBA 清死欄先發（同改 field_health_sports）；Terra 做緊數據健康 r3／週審 r4／AU arm r2；Sol 最後覆核自學循環／自動維修 | 🟡 | |
+
 ## D. Kelvin 今日要求 → 狀態總表（逐句對返）
 
 | 要求 | 狀態 | 去咗邊 |
