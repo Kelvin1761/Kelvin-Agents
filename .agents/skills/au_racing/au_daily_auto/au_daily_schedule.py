@@ -4680,8 +4680,13 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
                     display_issues=display_issues)
     if (hard_temporary or retryable or missing_odds or display_issues
             or runlog.data.get("publication_rejected")):
+        # 明寫 partial 嘅全部原因（self-repair／job_freshness 只豁免「淨係 odds」嘅 run；2026-11-30 Sol 覆核）
+        reasons = [name for name, on in (
+            ("hard_temporary", hard_temporary), ("retryable", bool(retryable)),
+            ("odds_missing", bool(missing_odds)), ("display_issues", bool(display_issues)),
+            ("publication_rejected", bool(runlog.data.get("publication_rejected")))) if on]
         runlog.step("outcome", "partial", retryable=retryable or None,
-                    detail="下一次排程會接住做")
+                    reasons=reasons, detail="下一次排程會接住做")
         runlog.finish("partial")
         return EXIT_TEMPORARY
     runlog.finish("ok")

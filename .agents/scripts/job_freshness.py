@@ -97,6 +97,8 @@ EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health"}
 FAILED_STATES = {"failed", "partial", "blocked", "error"}
 HEALTHY_STATES = {"succeeded", "dormant", "complete", "completed", "ok", "running"}
 SUPERSEDED_WINDOW_SECONDS = 6 * 3600
+LOCK_STARVATION_STREAK = 5   # 同一工作範圍連續撞鎖 ≥5 次 = 餓死，唔再當 benign
+AU_ODDS_ONLY_REASONS = {"odds_missing", "display_issues"}  # au_daily_schedule.finish_run 寫嘅 partial 原因
 _AU_BAD_MEETING_STATUSES = {
     "pending_extraction", "refresh_deferred", "temporary_failure",
     "reflection_failed", "analysed_partial", "awaiting_source",
@@ -196,7 +198,12 @@ def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
     steps = payload.get("steps")
     if not isinstance(steps, list):
         return False
+    prog = payload.get("progressive_publication")
+    if isinstance(prog, dict) and (prog.get("complete") is not True or prog.get("pending")
+                                   or prog.get("rejected") or prog.get("worker_error")):
+        return False  # 逐批發佈未完成／有 pending／被拒 = 唔係「淨係 odds」
     has_odds_degraded = False
+    reasons_ok = False
     verify_live_ok = False
     for s in steps:
         if not isinstance(s, dict):
@@ -205,8 +212,13 @@ def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
         step_status = s.get("status")
         if step_name == "outcome" and step_status == "odds-degraded":
             has_odds_degraded = True
-        elif step_name == "outcome" and step_status == "partial" and s.get("retryable"):
-            return False
+        elif step_name == "outcome" and step_status == "partial":
+            # producer 一定要明寫全部 partial 原因，而且全部都係 odds；冇寫（舊 run）= 唔豁免
+            reasons = s.get("reasons")
+            if (s.get("retryable") or not isinstance(reasons, list) or not reasons
+                    or not set(reasons) <= AU_ODDS_ONLY_REASONS):
+                return False
+            reasons_ok = True
         elif step_name == "outcome" and step_status == "needs-attention":
             return False
         elif step_name == "site-gate" and step_status == "tripped":
@@ -216,7 +228,7 @@ def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
                 verify_live_ok = True
             elif step_status == "failed":
                 return False
-    if not has_odds_degraded:
+    if not has_odds_degraded or not reasons_ok:
         return False
     for m in payload.get("meetings_processed") or []:
         if isinstance(m, dict) and str(m.get("status") or "").lower() in _AU_BAD_MEETING_STATUSES:
@@ -233,19 +245,70 @@ def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
     return (isinstance(verified, dict) and verified.get("ok") is True) or deploy.get("skipped") == "no-change" or verify_live_ok
 
 
+def _scope(d: dict) -> tuple | None:
+    """工作範圍 = (mode, target_date, slot)。mode／target_date 缺一就冇範圍（fail closed）。"""
+    mode, day = d.get("mode"), d.get("target_date")
+    if not mode or not day:
+        return None
+    return (str(mode), str(day), d.get("scheduled_slot"))
+
+
+def _same_scope(a: tuple, b: tuple) -> bool:
+    return a[0] == b[0] and a[1] == b[1] and (a[2] is None or b[2] is None or a[2] == b[2])
+
+
+def _lock_streak(label: str, scope: tuple, t0: float) -> int:
+    """同一範圍、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。"""
+    runs = []
+    for pat in REGISTRY.get(label, ([], 0))[0]:
+        for path in glob.iglob(pat):
+            other = _read_json(path)
+            sc = _scope(other) if other else None
+            if not sc or not _same_scope(scope, sc):
+                continue
+            ts = _run_timestamp(other, fallback_ts=None)
+            if ts is not None and ts <= t0:
+                st = str(other.get("state") or other.get("status") or "").lower()
+                runs.append((ts, st == "blocked" and _is_lock_blocked(other)))
+    streak = 0
+    for _ts, blocked in sorted(runs, reverse=True):
+        if not blocked:
+            break
+        streak += 1
+    return streak
+
+
+def _payload_skips(run_json: dict) -> int:
+    best = 0
+    for op in run_json.get("operations") or []:
+        detail = op.get("detail") if isinstance(op, dict) else None
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        n = payload.get("consecutive_skips") if isinstance(payload, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool):
+            best = max(best, n)
+    return best
+
+
 def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> str | None:
-    """窄版可忽略失敗：只認 (a) 撞鎖後 6 個鐘內有 ok/succeeded、(b) AU partial 淨係 odds-degraded 且部署驗證成功。"""
+    """窄版可忽略失敗：(a) 撞鎖後 6 個鐘內、**同一工作範圍**（mode＋target_date＋slot）有 ok/succeeded，
+    而且未連續撞鎖 ≥5 次；(b) AU partial 嘅原因（producer 明寫）淨係 odds 且部署驗證成功。"""
     if not isinstance(run_json, dict):
         return None
     state = str(run_json.get("state") or run_json.get("status") or "").lower()
     if state == "blocked" and _is_lock_blocked(run_json):
         t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
-        if t0 is None:
+        scope = _scope(run_json)
+        if t0 is None or scope is None:
+            return None
+        if _payload_skips(run_json) >= LOCK_STARVATION_STREAK or _lock_streak(label, scope, t0) >= LOCK_STARVATION_STREAK:
             return None
         for pat in REGISTRY.get(label, ([], 0))[0]:
             for path in glob.iglob(pat):
                 other = _read_json(path)
                 if not other:
+                    continue
+                other_scope = _scope(other)
+                if other_scope is None or not _same_scope(scope, other_scope):
                     continue
                 other_state = str(other.get("state") or other.get("status") or "").lower()
                 if other_state not in {"ok", "succeeded"}:
@@ -343,6 +406,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "state": run_state(hit[1]) if hit else None,
             "skipped_locked": bool(hit) and skipped_locked(hit[1]),
             "benign": benign,
+            "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
+            "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
