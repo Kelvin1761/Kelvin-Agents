@@ -81,7 +81,9 @@ def ingest_tml_low_tier_history(start_year: int, end_year: int, include_quali: b
         "skipped_invalid_identities": 0,
         "held_identity_conflicts": 0,
         "errors": [],
+        "held_by_identity": [],
     }
+    held_counts = {}
     for kind in kinds:
         for year in range(start_year, end_year + 1):
             url = TML_LOW_TIER_URLS[kind].format(year=year)
@@ -116,8 +118,14 @@ def ingest_tml_low_tier_history(start_year: int, end_year: int, include_quali: b
             imported["skipped_duplicates"] += stats.get("skipped_duplicates", 0)
             imported["skipped_invalid_identities"] += stats["skipped_invalid_identities"]
             imported["held_identity_conflicts"] += stats["held_identity_conflicts"]
-            for held in stats["held"][:20]:
+            for held in stats["held"]:
                 imported["errors"].append({"kind": kind, "year": year, "error": "identity_conflict_held", **held})
+                key = (held.get("provider_id"), held.get("old_name"), held.get("new_name"))
+                held_counts[key] = held_counts.get(key, 0) + 1
+    imported["held_by_identity"] = [
+        {"provider_id": k[0], "old_name": k[1], "new_name": k[2], "count": count}
+        for k, count in held_counts.items()
+    ]
     return imported
 
 
@@ -146,8 +154,11 @@ def _ingest_rows(
             # used to abort the whole season file, so no Challenger / ATP history arrived for a month.
             # Hold that match, keep the rest -- the same policy as ranking identity holds.
             stats["held_identity_conflicts"] += 1
-            stats["held"].append({"tourney_id": row.get("tourney_id"), "winner_id": row.get("winner_id"),
-                                  "loser_id": row.get("loser_id"), "detail": str(exc)})
+            stats["held"].append({"tourney_id": row.get("tourney_id"), "match_num": row.get("match_num"),
+                                  "tourney_date": row.get("tourney_date"), "winner_id": row.get("winner_id"),
+                                  "loser_id": row.get("loser_id"), "provider_id": getattr(exc, "provider_id", None),
+                                  "old_name": exc.old_name, "new_name": getattr(exc, "new_name", None),
+                                  "detail": str(exc)})
     return stats
 
 
@@ -169,22 +180,17 @@ def _ingest_row(tour, row, raw_id, provider, dedup_against_provider, now, stats)
         _normalise_surface(row.get("surface")),
         None,
     )
-    winner_id = get_or_create_player(
-        provider,
-        str(row["winner_id"]),
-        row.get("winner_name") or f"Player {row['winner_id']}",
-        tour,
-        raw_id,
-        current_rank=_int_or_none(row.get("winner_rank")),
-    )
-    loser_id = get_or_create_player(
-        provider,
-        str(row["loser_id"]),
-        row.get("loser_name") or f"Player {row['loser_id']}",
-        tour,
-        raw_id,
-        current_rank=_int_or_none(row.get("loser_rank")),
-    )
+    def resolve(side):
+        provider_id = str(row[f"{side}_id"])
+        name = row.get(f"{side}_name") or f"Player {provider_id}"
+        try:
+            return get_or_create_player(provider, provider_id, name, tour, raw_id,
+                                        current_rank=_int_or_none(row.get(f"{side}_rank")))
+        except PlayerIdentityConflict as exc:
+            exc.provider_id, exc.new_name = provider_id, name
+            raise
+    winner_id = resolve("winner")
+    loser_id = resolve("loser")
     stats["ranking_rows"] += _upsert_rank(winner_id, match_date, tour, row.get("winner_rank"), row.get("winner_rank_points"), raw_id, now, provider)
     stats["ranking_rows"] += _upsert_rank(loser_id, match_date, tour, row.get("loser_rank"), row.get("loser_rank_points"), raw_id, now, provider)
     if dedup_against_provider and _history_pair_exists(dedup_against_provider, winner_id, loser_id, match_date, tour=tour, event=row):

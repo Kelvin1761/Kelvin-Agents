@@ -85,3 +85,23 @@ def test_one_identity_conflict_holds_that_match_and_keeps_the_rest(monkeypatch):
     assert inserted == ["1", "3"]
     assert stats["matches"] == 2 and stats["held_identity_conflicts"] == 1
     assert stats["held"][0]["winner_id"] == "2" and "identity changed" in stats["held"][0]["detail"]
+
+
+def test_all_held_rows_are_reported_and_grouped(monkeypatch):
+    from tennis_wc.sources import ingest_sackmann as s
+    from tennis_wc.sources.entity_mapping import PlayerIdentityConflict
+
+    rows = [{"winner_id": "X", "winner_name": "New Name", "loser_id": "Y",
+             "loser_name": "Other Name", "tourney_id": "2026-1",
+             "tourney_date": "20260101"} for _ in range(25)]
+    monkeypatch.setattr(s, "_download_csv", lambda url: rows)
+    monkeypatch.setattr(s, "store_raw_response", lambda *args: 1)
+    monkeypatch.setattr(s, "upsert_tournament", lambda *args: 1)
+    def conflict(*args, **kwargs):
+        raise PlayerIdentityConflict("changed", old_name="Old Name")
+    monkeypatch.setattr(s, "get_or_create_player", conflict)
+    result = s.ingest_tml_low_tier_history(2026, 2026, include_quali=False)
+    assert result["held_identity_conflicts"] == 50
+    assert len(result["errors"]) == 50
+    assert result["held_by_identity"] == [{"provider_id": "X", "old_name": "Old Name",
+                                           "new_name": "New Name", "count": 50}]

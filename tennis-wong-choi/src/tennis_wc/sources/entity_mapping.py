@@ -24,6 +24,10 @@ _MISSING_PROVIDER_IDS = {"", "none", "null", "tbd", "unknown"}
 class PlayerIdentityConflict(ValueError):
     """A supplied identity disagrees with an existing mapping or merge target."""
 
+    def __init__(self, message, *, old_name=None):
+        super().__init__(message)
+        self.old_name = old_name
+
 
 def _identity_agrees(row, name: str, tour: str, *, allow_middle_omission: bool = False) -> bool:
     from tennis_wc.sources.name_matching import normalise_player_name as identity_name
@@ -103,7 +107,7 @@ def _terminal_player_id(conn, player_id: int, name: str, tour: str) -> int:
             or not _identity_agrees(row, name, tour, allow_middle_omission=True)):
         actual = row["name"] if row else None
         raise PlayerIdentityConflict(
-            f"canonical player identity changed: {player_id} -> {terminal}: {name!r} -> {actual!r}"
+            f"canonical player identity changed: {player_id} -> {terminal}: {name!r} -> {actual!r}", old_name=actual
         )
     return terminal
 
@@ -180,7 +184,7 @@ def _existing_player_choice(conn, provider_name: str, provider_player_id: str, n
         if target is not None:
             return row, target
         raise PlayerIdentityConflict(f"provider player identity changed: {provider_name}/{provider_player_id}: "
-                                     f"{row['name']!r} -> {name!r}")
+                                     f"{row['name']!r} -> {name!r}", old_name=row["name"])
     player_id = int(row["internal_entity_id"])
     canonical = _canonical_player_row(conn, name, tour, exclude_id=player_id)
     if canonical is not None:
@@ -253,14 +257,13 @@ def get_or_create_player(
             conn.execute(
                 """
                 UPDATE players
-                SET name = ?, tour = ?, current_rank = COALESCE(?, current_rank),
+                SET tour = ?, current_rank = COALESCE(?, current_rank),
                     overall_elo = COALESCE(?, overall_elo),
                     surface_elo_json = COALESCE(?, surface_elo_json),
                     raw_response_id = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
-                    name,
                     tour,
                     current_rank,
                     overall_elo,

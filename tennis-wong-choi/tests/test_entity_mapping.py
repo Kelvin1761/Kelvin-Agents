@@ -178,3 +178,16 @@ def test_merge_target_middle_names_are_constrained(tmp_path, monkeypatch, incomi
     else:
         with pytest.raises(PlayerIdentityConflict):
             get_or_create_player("feed", "key", incoming, "ATP", 0)
+
+
+def test_compatible_alias_does_not_overwrite_player_name(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+
+    init_db()
+    player_id = get_or_create_player('feed', 'key', 'Taylor Fritz', 'ATP', 0)
+    assert get_or_create_player('feed', 'key', 'T Fritz', 'ATP', 0) == player_id
+    with get_connection() as conn:
+        assert conn.execute('SELECT name FROM players WHERE id=?', (player_id,)).fetchone()[0] == 'Taylor Fritz'
