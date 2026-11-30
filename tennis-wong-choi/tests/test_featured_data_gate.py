@@ -5,7 +5,7 @@ import pytest
 import sqlite3
 from datetime import datetime, timezone
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from tennis_wc.model.serve import MIN_SAMPLES, ServeReturnProfile, profile_dict_usable
 from tennis_wc.select import featured, featured_shadow
@@ -130,16 +130,16 @@ def _row(day, profit, status=None):
     return {"match_date": day, "unit_profit": profit, "result_status": status}
 
 
-def _insert_live(conn, pid, day, featured_at="2026-12-01T00:00:00Z", label="21:00"):
+def _insert_live(conn, pid, day, featured_at="2026-12-01T00:00:00Z", label="21:00", run_id="r1"):
     conn.execute("""INSERT INTO featured_picks (prop_id, match_id, match_date, rank, run_label, market_key, selection,
                     match_label, start_time_utc, odds, edge, ev, model_prob, featured_at, feed_market_name,
-                    feed_selection_name) VALUES (?,?,?,1,?,'k','s','l','t',2.0,0.1,0.1,0.5,?,'','')""",
-                 (pid, pid, day, label, featured_at))
+                    feed_selection_name, run_id) VALUES (?,?,?,1,?,'k','s','l','t',2.0,0.1,0.1,0.5,?,'','',?)""",
+                 (pid, pid, day, label, featured_at, run_id))
 
 
 def _insert_shadow(conn, pid, day, featured_at="2026-12-01T00:00:00Z"):
     conn.execute("""INSERT INTO featured_shadow_picks (arm, prop_id, match_id, match_date, rank, run_label, market_key,
-                    selection, start_time_utc, odds, featured_at) VALUES ('no_data_gate',?,?,?,1,'x','k','s','t',2.0,?)""",
+                    selection, start_time_utc, odds, featured_at, run_id) VALUES ('no_data_gate',?,?,?,1,'21:00','k','s','t',2.0,?,'r1')""",
                  (pid, pid, day, featured_at))
 
 
@@ -271,8 +271,8 @@ def test_zero_pick_pass_with_run_log_counts_as_paired_zero_day():
 
 def test_record_writes_run_markers_even_with_zero_picks():
     conn = _db()
-    featured.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"))
-    featured_shadow.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"))
+    featured.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"), run_id="r")
+    featured_shadow.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"), run_id="r")
     assert featured_shadow.paired_days(conn) == ["2026-12-02"]
     featured.record(conn, "2026-12-01", "21:00", now=_now("2026-12-01"))
     featured_shadow.record(conn, "2026-12-01", "21:00", now=_now("2026-12-01"))
@@ -375,11 +375,11 @@ def test_rerun_with_new_live_picks_but_no_shadow_rerun_is_unpaired():
     """同 label 重跑出新 live 注、shadow 冇跟跑：舊 log 唔准勾成配對。"""
     conn = _db()
     day = _pair_setup(conn)
-    _insert_live(conn, 1, day, label="21:00")
+    _insert_live(conn, 1, day, label="21:00", run_id="first")
     _run(conn, day, label="21:00", run_id="first")                      # 兩邊第一輪
     assert featured_shadow.paired_days(conn) == [day]
     conn.execute("INSERT OR IGNORE INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", "rerun", f"{day}T05:00:00Z"))
-    _insert_live(conn, 2, day, label="21:00")                           # 重跑多咗注，shadow 冇跟
+    _insert_live(conn, 2, day, label="21:00", run_id="rerun")           # 重跑多咗注，shadow 冇跟
     assert featured_shadow.paired_days(conn) == []
     _run(conn, day, label="21:00", run_id="rerun", live=False)           # shadow 補跑同一輪 → 再配對
     assert featured_shadow.paired_days(conn) == [day]
@@ -441,3 +441,60 @@ def test_frozen_600_gate_verdict_wins_over_recompute():
     assert featured.gate_display_verdict(cmp, state) == "GATE_HELPS"
     assert featured.gate_display_verdict(cmp, {}) == "GATE_HURTS"
     assert featured.gate_display_verdict({"verdict": None}, None) is None
+
+
+def test_real_writes_unique_runs_and_unmatched_live_or_shadow(monkeypatch):
+    monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
+    monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
+    day, now = "2026-12-02", _now("2026-12-02")
+    conn = _db()
+    _seed(conn, day, True)
+    first = featured.default_run_id("21:00", now)
+    featured.record(conn, day, "21:00", now, run_id=first)
+    featured_shadow.record(conn, day, "21:00", now, run_id=first)
+    assert featured_shadow.paired_days(conn) == [day]
+    assert conn.execute("SELECT run_id FROM featured_picks").fetchone()[0] == first
+    assert conn.execute("SELECT run_id FROM featured_shadow_picks WHERE arm='no_data_gate'").fetchone()[0] == first
+    conn.execute("UPDATE featured_picks SET run_id=NULL")
+    assert featured_shadow.paired_days(conn) == []  # old frozen pick cannot borrow a later run
+    conn.execute("UPDATE featured_picks SET run_id=?", (first,))
+    candidate = featured.candidates(conn, day, now)[0]
+    second = replace(candidate, prop_id=2, match_id=2)
+    monkeypatch.setattr(featured, "candidates", lambda *a, **k: [second])
+    assert len(featured.record(conn, day, "21:00", now)) == 1
+    assert featured_shadow.paired_days(conn) == []
+    ids = [r[0] for r in conn.execute("SELECT run_id FROM featured_run_log")]
+    assert len(set(ids)) == 2
+    conn.execute("DELETE FROM featured_picks WHERE prop_id=2")
+    conn.execute("DELETE FROM featured_run_log WHERE run_id != ?", (first,))
+    assert len(featured_shadow.record(conn, day, "21:00", now)["no_data_gate"]) == 1
+    assert featured_shadow.paired_days(conn) == []
+
+
+def test_gate_inputs_uses_single_read_snapshot(tmp_path, monkeypatch):
+    path = tmp_path / "paired.sqlite"
+    source = _db()
+    _schemas(source)
+    _run(source, "2026-12-02")
+    source.commit()
+    reader = sqlite3.connect(path)
+    source.backup(reader)
+    reader.execute("PRAGMA journal_mode=WAL")
+    reader.row_factory = sqlite3.Row
+    writer = sqlite3.connect(path)
+    original = featured_shadow.paired_days
+
+    def concurrent_write(conn):
+        days = original(conn)
+        _insert_live(writer, 1, "2026-12-02", run_id="unmatched")
+        writer.execute("INSERT INTO featured_run_log VALUES ('2026-12-02','21:00','unmatched','t')")
+        writer.commit()
+        return days
+
+    monkeypatch.setattr(featured_shadow, "paired_days", concurrent_write)
+    inp = featured_shadow.gate_inputs(reader)
+    assert inp["paired_days"] == ["2026-12-02"] and inp["live"] == []
+    monkeypatch.setattr(featured_shadow, "paired_days", original)
+    assert featured_shadow.gate_inputs(reader)["paired_days"] == []
+    reader.close()
+    writer.close()

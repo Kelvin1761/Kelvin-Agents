@@ -280,7 +280,7 @@ def _gate_db(path, *, shadow_runs):
         "CREATE TABLE featured_picks(id INTEGER PRIMARY KEY,prop_id INTEGER,match_id INTEGER,"
         "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
         "feed_market_name TEXT,feed_selection_name TEXT,start_time_utc TEXT,odds REAL,edge REAL,"
-        "ev REAL,model_prob REAL,featured_at TEXT)")
+        "ev REAL,model_prob REAL,featured_at TEXT,run_id TEXT)")
     c.execute(
         "CREATE TABLE featured_shadow_picks(id INTEGER PRIMARY KEY,arm TEXT,prop_id INTEGER,match_id INTEGER,"
         "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
@@ -297,7 +297,7 @@ def _gate_db(path, *, shadow_runs):
         for _ in range(10):
             pid += 1
             c.execute("INSERT INTO prop_tracker VALUES(?,1,?,1,'k','s',2.0,1,'WON',1,'t',1)", (pid, day))
-            c.execute("INSERT INTO featured_picks VALUES(?,?,1,?,1,'21:00','k','s','l','m','s','t',2.0,0.1,0.1,0.5,'t')",
+            c.execute("INSERT INTO featured_picks VALUES(?,?,1,?,1,'21:00','k','s','l','m','s','t',2.0,0.1,0.1,0.5,'t','r1')",
                       (pid, pid, day))
     c.commit()
     c.close()
@@ -327,3 +327,19 @@ def test_gate_arm_shows_frozen_600_verdict_not_recompute(tmp_path, monkeypatch):
     monkeypatch.setenv("TENNIS_LOG_DIR", str(logs))
     arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["no_data_gate"]
     assert arm["verdict"] == "GATE_HURTS"                                   # 即時重算係 GATE_HELPS，但已凍結判決優先
+
+
+def test_snapshot_uses_runtime_state_next_to_db(tmp_path, monkeypatch):
+    from services.multisport_exporter import export_tennis_snapshot
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    path = runtime / "tennis_wc.db"
+    _gate_db(path, shadow_runs=True)
+    logs = runtime / "data" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "featured-forward-state.json").write_text('{"no_data_gate:600": {"verdict": "GATE_HURTS"}}')
+    monkeypatch.delenv("TENNIS_LOG_DIR", raising=False)
+    snapshot = export_tennis_snapshot(path)
+    arm = {a["name"]: a for a in snapshot["tracking"]["shadow_arms"]}["no_data_gate"]
+    assert arm["verdict"] == "GATE_HURTS"

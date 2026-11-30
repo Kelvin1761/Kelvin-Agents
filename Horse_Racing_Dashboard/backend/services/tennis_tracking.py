@@ -123,7 +123,7 @@ def _courts(c):
     return {key: str(r.get("surface") or "") for key, r in best.items()}
 
 
-def _shadow_arms(c):
+def _shadow_arms(c, log_dir=None):
     """精選 shadow arms (paper only) beside the real 精選 over the same match dates.
 
     Rules, labels and the verdict ruler come from tennis_wc itself
@@ -171,7 +171,7 @@ def _shadow_arms(c):
             cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
             try:  # 已凍結嘅 no_data_gate:600 判決優先（同總板一樣，唔重算）
                 from tennis_wc.publish.telegram import load_forward_state
-                state = load_forward_state()
+                state = load_forward_state(log_dir)
             except Exception:  # noqa: BLE001
                 state = {}
             verdict, target = featured.gate_display_verdict(cmp, state), featured.GATE_FINAL_VERDICT
@@ -190,7 +190,7 @@ def _shadow_arms(c):
     return arms
 
 
-def export_tennis_tracking(db_path):
+def export_tennis_tracking(db_path, log_dir=None):
     result = {
         "status": "unavailable",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -350,7 +350,7 @@ def export_tennis_tracking(db_path):
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate_tennis_tracking_identity")
             try:
-                result["shadow_arms"] = _shadow_arms(c)
+                result["shadow_arms"] = _shadow_arms(c, log_dir)
             except sqlite3.Error:
                 result["shadow_arms"] = []
             result.update(

@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS featured_shadow_runs (
 
 def ensure_schema(conn) -> None:
     conn.execute(SCHEMA)
+    if "run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_shadow_picks)")}:
+        conn.execute("ALTER TABLE featured_shadow_picks ADD COLUMN run_id TEXT")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(featured_shadow_runs)").fetchall()]
     if cols and "run_id" not in cols:
         conn.execute("DROP TABLE featured_shadow_runs")  # 未上線嘅第一版 run log（冇 run_id），重建
@@ -158,7 +160,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         for offset, c in enumerate(picks):
             row = {
                 "arm": arm.name, "prop_id": c.prop_id, "match_id": c.match_id,
-                "match_date": match_date, "rank": next_rank + offset, "run_label": run_label,
+                "match_date": match_date, "rank": next_rank + offset, "run_label": run_label, "run_id": run_id,
                 "market_key": c.market_key, "selection": c.selection, "match_label": c.match_label,
                 "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge, "ev": c.ev,
                 "model_prob": c.model_prob, "featured_at": featured._iso(now),
@@ -219,8 +221,8 @@ def paired_days(conn) -> list[str]:
     """live 同 no_data_gate 逐輪配對完整嘅賽日（唯讀；EXP-20261130-01）。
 
     配對單位 = 同一輪（run_label ＋ run_id，publish_featured 兩邊用同一個）。一日配對 =
-      * live 跑過嘅每一輪，no_data_gate 都有同一輪完成紀錄（零注 pass 都有 run log，「跑完零注」同「冇紀錄」分得開）；
-      * 嗰日每一注 live 精選都屬於一個有 run log 嘅輪次（run_label 對得上；冇 run log 嘅舊注 → 當未配對）；
+      * live 同 no_data_gate 嘅所有輪次完全相同（包括零注 pass）；
+      * 兩邊每注都記有對應輪次 ID；舊注冇 ID 即無法核實；
       * 非過渡日、門檻日起。
     同 label 重跑出新 live 注但 shadow 冇跟跑 → run_id 對唔上 → 嗰日未配對。
     """
@@ -230,16 +232,23 @@ def paired_days(conn) -> list[str]:
                  (featured.DATA_GATE_SINCE,))
     shadow = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
                          "WHERE arm = 'no_data_gate' AND match_date >= ?", (featured.DATA_GATE_SINCE,))
-    pick_labels: dict[str, set[str]] = {}
-    if _has_table(conn, "featured_picks"):
-        for r in conn.execute("SELECT match_date, run_label FROM featured_picks WHERE match_date >= ?",
-                              (featured.DATA_GATE_SINCE,)).fetchall():
-            pick_labels.setdefault(r[0], set()).add(r[1])
+    # Legacy picks have no provable run identity; reject the entire day.
+    picks = {}
+    for table, where in (("featured_picks", "1=1"),
+                         ("featured_shadow_picks", "arm='no_data_gate'")):
+        if not _has_table(conn, table):
+            continue
+        columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        run_column = "run_id" if "run_id" in columns else "NULL"
+        for day, label, run_id in conn.execute(
+                f"SELECT match_date, run_label, {run_column} FROM {table} WHERE {where} AND match_date >= ?",
+                (featured.DATA_GATE_SINCE,)):
+            picks.setdefault(day, set()).add((label, run_id))
     out = []
     for day, runs in live.items():
-        if day in featured.TRANSITION_DAYS or not runs <= shadow.get(day, set()):
+        if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
             continue
-        if not pick_labels.get(day, set()) <= {label for label, _ in runs}:
+        if not picks.get(day, set()) <= runs:
             continue
         out.append(day)
     return sorted(out)
@@ -250,12 +259,20 @@ def gate_inputs(conn) -> dict:
 
     進度（門檻後 live 已結算注數）、判決、dashboard 同總板全部由呢度出，唔會各自砌。
     """
-    days = paired_days(conn)
-    keep = set(days)
-    live = [r for r in featured.picks_with_results(conn, since=featured.DATA_GATE_SINCE, read_only=True)
-            if r["match_date"] in keep]
-    shadow = [r for r in picks_with_results(conn, "no_data_gate", read_only=True) if r["match_date"] in keep]
-    return {"paired_days": days, "live": live, "shadow": shadow}
+    # Respect an existing caller transaction; otherwise own a read transaction.
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        conn.execute("BEGIN")
+    try:
+        days = paired_days(conn)
+        keep = set(days)
+        live = [r for r in featured.picks_with_results(conn, since=featured.DATA_GATE_SINCE, read_only=True)
+                if r["match_date"] in keep]
+        shadow = [r for r in picks_with_results(conn, "no_data_gate", read_only=True) if r["match_date"] in keep]
+        return {"paired_days": days, "live": live, "shadow": shadow}
+    finally:
+        if own_transaction:
+            conn.rollback()
 
 
 def old_rule_series(conn) -> list[dict]:

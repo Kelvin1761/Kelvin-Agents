@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import random
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -77,6 +78,8 @@ CREATE TABLE IF NOT EXISTS featured_run_log (
 
 def ensure_schema(conn) -> None:
     conn.execute(SCHEMA)
+    if "run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
+        conn.execute("ALTER TABLE featured_picks ADD COLUMN run_id TEXT")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(featured_run_log)").fetchall()]
     if cols and "run_id" not in cols:
         conn.execute("DROP TABLE featured_run_log")  # 未上線嘅第一版 run log（冇 run_id），重建
@@ -271,7 +274,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
 
 
 def default_run_id(run_label: str, now: datetime) -> str:
-    return f"{run_label}@{_iso(now)}"
+    return uuid.uuid4().hex
 
 
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
@@ -293,7 +296,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     added = []
     for offset, c in enumerate(picks):
         row = {
-            "prop_id": c.prop_id, "match_id": c.match_id, "match_date": match_date,
+            "prop_id": c.prop_id, "match_id": c.match_id, "match_date": match_date, "run_id": run_id,
             "rank": next_rank + offset, "run_label": run_label, "market_key": c.market_key,
             "selection": c.selection, "match_label": c.match_label,
             "feed_market_name": c.feed_market_name, "feed_selection_name": c.feed_selection_name,
