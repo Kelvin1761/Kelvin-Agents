@@ -51,7 +51,9 @@ def test_run_locks_and_only_uses_after_born(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     led = tmp_path / "learning" / "hypotheses.jsonl"
     led.parent.mkdir(parents=True)
-    hs = [H, dict(H, id="H2", state="covered"), dict(H, id="H3", born="2027-01-20")]
+    import review_ai
+    monkeypatch.setattr(review_ai, "arm_covers", lambda *a: True)     # H2 有有效 arm 先算 covered
+    hs = [H, dict(H, id="H2", state="covered", arm="a1"), dict(H, id="H3", born="2027-01-20")]
     led.write_text("".join(json.dumps(h, ensure_ascii=False) + "\n" for h in hs))
     seen = []
 
@@ -74,9 +76,11 @@ def test_concurrent_edit_not_overwritten(tmp_path, monkeypatch):
     led = tmp_path / "learning" / "hypotheses.jsonl"
     led.parent.mkdir(parents=True)
     led.write_text(json.dumps(H, ensure_ascii=False) + "\n")
+    import review_ai
+    monkeypatch.setattr(review_ai, "arm_covers", lambda *a: True)
 
     def fake(domain, since, until):      # 計緊嗰陣有人將 H1 改咗 covered
-        led.write_text(json.dumps(dict(H, state="covered"), ensure_ascii=False) + "\n")
+        led.write_text(json.dumps(dict(H, state="covered", arm="a1"), ensure_ascii=False) + "\n")
         return [r for r in _rows(40, 70, 0.45) if since < r["date"] <= until]
     r = J.run("2027-01-15", rows_fn=fake)
     assert r["judged"] == [] and json.loads(led.read_text())["state"] == "covered"
@@ -123,3 +127,34 @@ def test_successful_check_clears_stale_last_error(tmp_path, monkeypatch):
     J.run("2027-01-05", rows_fn=lambda domain, since, until: _rows(10, 5, 0.5))
     saved = json.loads(led.read_text())
     assert "last_error" not in saved and saved["progress"]["days"] == 10 and saved["progress"]["n"] == 50
+
+
+def test_legacy_covered_without_valid_arm_is_judged_as_watching(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    led = tmp_path / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    led.write_text(json.dumps(dict(H, state="covered", arm=None), ensure_ascii=False) + "\n")
+    r = J.run("2027-01-15", rows_fn=lambda d, s_, u: [x for x in _rows(40, 70, 0.45) if s_ < x["date"] <= u])
+    assert [h["id"] for h in r["judged"]] == ["H1"] and json.loads(led.read_text())["state"] == "supported"
+
+
+def test_default_nba_read_entry_point_not_blocked_by_write_isolation(tmp_path, monkeypatch):
+    """唔注入 rows_fn：真 NBA 讀取入口喺 pytest 下唔可以拋 LedgerIsolationError；寫入端仍然擋。"""
+    nba_dir = HERE.parents[2] / "nba" / "nba_daily_auto"
+    sys.path.insert(0, str(nba_dir))
+    import nba_market_ledger as L
+    monkeypatch.delenv(L.ENV_ROOT, raising=False)
+    fake_home = tmp_path / "home"
+    (fake_home / "WongChoiData" / "NBA_Market_Eval" / "ledger").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    assert J.rows_for("nba", "2026-11-30", "2026-12-05") == []
+    import pytest
+    with pytest.raises(L.LedgerIsolationError):
+        L.ledger_root()                                     # 寫入端隔離保留
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "ctl"))
+    led = tmp_path / "ctl" / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    led.write_text(json.dumps(dict(H, domain="nba"), ensure_ascii=False) + "\n")
+    J.run("2026-12-05")                                      # 預設 rows_fn
+    row = json.loads(led.read_text())
+    assert "last_error" not in row and row["last_ok"] == "2026-12-05"

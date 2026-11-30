@@ -349,3 +349,25 @@ def test_arm_covers_requires_matching_cohort_and_direction(tmp_path, monkeypatch
     for title in ("wrong-dir", "wrong-cohort", "no-spec"):
         assert by_title[title]["state"] == "watching" and by_title[title]["arm"] is None
     assert by_title["exact"]["state"] == "covered" and by_title["exact"]["arm"] == "a1"
+
+
+def test_legacy_covered_row_without_valid_arm_is_revalidated(tmp_path, monkeypatch):
+    reg = tmp_path / "tracker.py"
+    reg.write_text('FORWARD_TESTS = (ForwardTest("a1", "t", "EXP-1", "k", 10, cohort=("tag:A",), direction="model_over"),)\n',
+                   encoding="utf-8")
+    monkeypatch.setitem(R.REGISTRIES, "hkjc", ((reg, "FORWARD_TESTS"),))
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    legacy = {"id": "H-hkjc-1", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:B"],
+              "direction": "model_over", "state": "covered", "arm": None}
+    good = {"id": "H-hkjc-2", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:A"],
+            "direction": "model_over", "state": "covered", "arm": "a1"}
+    path.write_text("".join(json.dumps(r) + "\n" for r in (legacy, good)), encoding="utf-8")
+    assert R.effective_state(legacy) == "watching" and R.effective_state(good) == "covered"
+    assert R.effective_state(dict(good, arm="nope")) == "watching"
+    hyp = lambda cohort: {"title": "t", "cohort": cohort, "direction": "model_over", "why": "w",
+                          "review": {"leak": False, "worth": True, "arm": None}}
+    # 舊 covered(arm=None) 當 watching：同條件會合併入 evidence，唔開新列
+    assert R.register("hkjc", "2026-11-28", [hyp(["tag:B"]), hyp(["tag:A"])]) == 0
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2 and rows[0]["evidence"] and rows[1]["evidence"]

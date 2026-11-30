@@ -13,17 +13,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import review_ai
 
-EXPECTED = {
-    3: 'H-au-2026-11-26-1', 4: 'H-au-2026-11-26-2', 5: 'H-au-2026-11-26-3',
-    6: 'H-tennis-2026-11-25-1', 7: 'H-tennis-2026-11-25-2', 8: 'H-au-2026-11-27-1',
-    9: 'H-au-2026-11-27-2', 10: 'H-tennis-2026-11-27-1', 12: 'H-nba-2026-11-28-2',
-    14: 'H-au-2026-11-28-1', 15: 'H-tennis-2026-11-28-1', 16: 'H-tennis-2026-11-28-2',
-    17: 'H-tennis-2026-11-28-3', 18: 'H-hkjc-2026-11-29-1', 19: 'H-hkjc-2026-11-29-2',
+# 每個會改嘅列：id 同「改之前」嘅 (state, cohort, direction) 一律鎖死；任何一樣唔同 = 拒絕嗰列（同相關合併組）。
+LOCK = {
+    3: ('H-au-2026-11-26-1', 'covered', ['tag:同場未上過名'], 'model_over'),
+    4: ('H-au-2026-11-26-2', 'covered', ['prep:休後第三仗'], 'model_under'),
+    5: ('H-au-2026-11-26-3', 'covered', ['days:隔 36–89 日'], 'model_over'),
+    6: ('H-tennis-2026-11-25-1', 'covered', ['gap:模型高過市場 ≥10pp'], 'model_over'),
+    7: ('H-tennis-2026-11-25-2', 'watching', ['gap:模型低過市場 ≥5pp'], 'model_under'),
+    8: ('H-au-2026-11-27-1', 'covered', ['tag:大幅縮程'], 'model_over'),
+    9: ('H-au-2026-11-27-2', 'covered', ['prep:久休復出'], 'model_over'),
+    10: ('H-tennis-2026-11-27-1', 'covered', ['fav:市場熱門（≥50%）'], 'model_under'),
+    11: ('H-nba-2026-11-28-1', 'covered', ['band:模型 ≥80%'], 'model_over'),
+    12: ('H-nba-2026-11-28-2', 'covered', ['market:三分'], 'model_over'),
+    14: ('H-au-2026-11-28-1', 'covered', ['days:休 ≥90 日'], 'model_over'),
+    15: ('H-tennis-2026-11-28-1', 'covered', ['fav:市場冷門（<50%）', 'gap:模型高過市場 ≥10pp'], 'model_over'),
+    16: ('H-tennis-2026-11-28-2', 'watching', ['fav:市場熱門（≥50%）', 'gap:模型低過市場 ≥5pp'], 'model_under'),
+    17: ('H-tennis-2026-11-28-3', 'covered', ['featured:精選'], 'model_over'),
+    18: ('H-hkjc-2026-11-29-1', 'covered', ['tag:跑馬地轉沙田草地'], 'model_under'),
+    19: ('H-hkjc-2026-11-29-2', 'covered', ['tag:內檔優勢'], 'model_over'),
 }
+EXPECTED = {i: v[0] for i, v in LOCK.items()}
+# 合併組：主列 → 子列。一組要全部驗證過先會動。
+GROUPS = {7: (6, 10, 15, 16, 17), 9: (14,)}
+SINGLES = (3, 4, 5, 8, 11, 12, 18, 19)
+NEW_COHORT_9 = ['days:休 ≥90 日']
 
-
-ALLOWED_OLD_STATES = frozenset({'covered', 'watching'})
-EXPECTED_OLD_STATES = {i: ALLOWED_OLD_STATES for i in EXPECTED}
+TENNIS_NOTE = ('網球 row 6/10/15/16/17 合併入本列（row 7）作證據；「向市場收縮」機制由獨立預先登記 forward '
+               '（0.9 市場＋0.1 模型；EXP-20261201-04）判。本列保持 watching，L3 只判本列自己嘅 cohort '
+               '（模型低過市場 ≥5pp、低估），唔設聯合判尺。')
 
 
 def _append_note(row: dict, note: str) -> None:
@@ -47,31 +64,71 @@ def _merge_evidence(parent: dict, child: dict) -> None:
             ev.append(item)
 
 
-def retag(rows):
+def _check(rows, i):
+    """回傳拒絕原因（None = 可以改）。id 唔對係致命（帳被重排）。"""
+    ident, state, cohort, direction = LOCK[i]
+    row = rows[i - 1]
+    if row.get('id') != ident:
+        raise ValueError(f'ledger row #{i} id mismatch ({row.get("id")!r} != {ident!r}); refuse retag')
+    if row.get('judged_at'):
+        return f'#{i} {ident} already judged ({row.get("judged_at")})'
+    for key, want in (('state', state), ('cohort', cohort), ('direction', direction)):
+        if row.get(key) != want:
+            return f'#{i} {ident} {key} {row.get(key)!r} != expected {want!r}'
+    return None
+
+
+def retag(rows, refused=None):
     if len(rows) < 19:
         raise ValueError('ledger rows changed or reordered; refuse retag')
-    for i, ident in EXPECTED.items():
-        row = rows[i - 1]
-        if row.get('id') != ident:
-            raise ValueError(f'ledger row #{i} id mismatch ({row.get("id")!r} != {ident!r}); refuse retag')
-        if row.get('judged_at'):
-            raise ValueError(f'ledger row #{i} {ident} already judged ({row.get("judged_at")}); refuse retag')
-        old_state = row.get('state')
-        if old_state not in EXPECTED_OLD_STATES[i]:
-            raise ValueError(f'ledger row #{i} {ident} unexpected state {old_state!r}; refuse retag')
-    for i in (3, 4, 5, 7, 8, 12, 18, 19):
-        rows[i - 1]['state'] = 'watching'
-    _append_note(rows[6], '市場收縮假設；全盤校準未有直接 arm，精選為子群。')
-    if isinstance(rows[8].get('cohort'), list):
-        rows[8]['cohort'] = ['days:休 ≥90 日' if c == 'days:休 >90 日' else c for c in rows[8]['cohort']]
-    _append_note(rows[8], '合併第 14 條（>90 日與 ≥90 日）；主列統一用 ≥90，判決須註明邊界。H3 為對應 arm。')
-    for i in (6, 10, 15, 16, 17):
-        _merge_evidence(rows[6], rows[i - 1])
-        rows[i - 1].update(state='merged', merged_into=rows[6]['id'])
-    _merge_evidence(rows[8], rows[13])
-    rows[13].update(state='merged', merged_into=rows[8]['id'])
-    _append_note(rows[17], 'surface_move_post_live 只部分覆蓋：測整個轉場組件。')
-    _append_note(rows[18], 'draw70 只部分覆蓋：測整體檔位權重；原條件未限定沙田。')
+    refused = refused if refused is not None else []
+    problems = {i: _check(rows, i) for i in LOCK}
+    ok = {i for i, why in problems.items() if not why}
+    refused.extend(why for why in problems.values() if why)
+
+    # 1) 舊 covered 重驗（arm 要存在、cohort＋方向對得上）：唔過 = watching
+    for i in SINGLES:
+        if i in ok and review_ai.effective_state(rows[i - 1]) != 'covered':
+            rows[i - 1]['state'] = 'watching'
+    for i, row in enumerate(rows, 1):
+        if (i not in LOCK and row.get('state') == 'covered' and not row.get('judged_at')
+                and not row.get('merged_into') and review_ai.effective_state(row) != 'covered'):
+            row['state'] = 'watching'
+            _append_note(row, '舊 covered 冇有效 arm（重驗不過）→ watching')
+
+    _TAIL = {18: 'surface_move_post_live 只部分覆蓋：測整個轉場組件。',
+             19: 'draw70 只部分覆蓋：測整體檔位權重；原條件未限定沙田。'}
+    for i, note in _TAIL.items():
+        if i in ok:
+            _append_note(rows[i - 1], note)
+
+    # 2) 網球：六合一，主列 7 保持 watching，只判自己嘅 cohort
+    kids = GROUPS[7]
+    if 7 in ok and all(k in ok for k in kids):
+        main = rows[6]
+        _append_note(main, TENNIS_NOTE)
+        for k in kids:
+            _merge_evidence(main, rows[k - 1])
+            rows[k - 1].update(state='merged', merged_into=main['id'])
+    elif any(k in ok for k in (7,) + kids):
+        refused.append('tennis merge group skipped (not every member validated)')
+
+    # 3) AU：row 9（prep:久休復出 >90 日）同 row 14（days:休 ≥90 日）合併，主列明確改用 ≥90 日 cohort
+    if 9 in ok and 14 in ok:
+        main = rows[8]
+        old = list(main['cohort'])
+        main['cohort'] = list(NEW_COHORT_9)
+        ev = main.setdefault('evidence', [])
+        entry = {'note': 'cohort 重新定義（owner 決定合併 row 9／14，用 ≥90 日）', 'old_cohort': old,
+                 'new_cohort': list(NEW_COHORT_9), 'old_definition': 'prep:久休復出（休 >90 日，唔含啱啱 90 日）'}
+        if entry not in ev:
+            ev.append(entry)
+        _append_note(main, f'cohort 由 {old} 改為 {NEW_COHORT_9}（≥90 日，含啱啱 90 日；舊定義 >90 日）；'
+                           '合併第 14 條；判決須註明邊界。H3 為對應 arm。')
+        _merge_evidence(main, rows[13])
+        rows[13].update(state='merged', merged_into=main['id'])
+    elif 9 in ok or 14 in ok:
+        refused.append('AU 9/14 merge group skipped (not every member validated)')
     return rows
 
 
@@ -79,7 +136,10 @@ def execute(path, apply=False):
     def work():
         original = path.read_text(encoding='utf-8')
         rows = [json.loads(line) for line in original.splitlines() if line.strip()]
-        after = ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in retag(rows))
+        refused = []
+        after = ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in retag(rows, refused))
+        for why in refused:
+            print(f'REFUSED {why}')
         # Pretty print the changed rows only, keeping the dry-run reviewable.
         before_rows = [json.loads(line) for line in original.splitlines() if line.strip()]
         for i, (old, new) in enumerate(zip(before_rows, rows), 1):

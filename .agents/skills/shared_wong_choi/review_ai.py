@@ -478,6 +478,17 @@ def arm_covers(domain: str, arm_id: str, cohort: list[str], direction: str) -> b
     return mechanism_key(domain, list(arm_cohort), arm_dir) == mechanism_key(domain, cohort, direction)
 
 
+def effective_state(row: dict) -> str:
+    """舊帳嘅 covered 要重驗：冇 arm、arm 唔喺登記、或者 cohort／方向對唔上，一律當 watching。"""
+    state = row.get("state")
+    if state != "covered":
+        return state
+    arm = row.get("arm")
+    if isinstance(arm, str) and arm_covers(row.get("domain"), arm, row.get("cohort") or [], row.get("direction")):
+        return "covered"
+    return "watching"
+
+
 def mechanism_key(domain: str, cohort: list[str], direction: str) -> tuple:
     normalized = tuple(sorted({re.sub(r"\s+", "", unicodedata.normalize("NFKC", c)).casefold() for c in cohort}))
     return (domain, normalized, direction or "")
@@ -492,7 +503,7 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
         if rv.get("leak") is not False or rv.get("worth") is not True:
             continue
         key = mechanism_key(domain, h["cohort"], h["direction"])
-        existing = next((r for r in rows if r.get("domain") == domain and r.get("state") in {"watching", "covered"}
+        existing = next((r for r in rows if r.get("domain") == domain and effective_state(r) in {"watching", "covered"}
                          and not r.get("merged_into") and mechanism_key(domain, r.get("cohort", []), r.get("direction")) == key), None)
         if existing is not None:
             entry = {"date": day, "why": h.get("why"), "cohort": h["cohort"], "direction": h["direction"]}

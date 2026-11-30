@@ -427,9 +427,15 @@ def trend(rows: list[dict], week: str | None = None,
             continue
         items = sorted(items, key=lambda r: r["week"])
         history = [r for r in items if r["week"] < check_week and _enough(r)]
-        if len(history) < MIN_BASELINE_WEEKS:
-            continue
+        lagged = (source, field) in LAGGED_FIELDS
         current = next((r for r in items if r["week"] == check_week), None)
+        if len(history) < MIN_BASELINE_WEEKS:
+            if lagged:       # 要等成熟週嘅欄位：基準唔夠 = 未判，唔可以靜靜當冇事
+                findings.append({
+                    "week": check_week, "source": source, "field": field, "status": "unjudged",
+                    "detail": f"未判（基準只有 {len(history)} 週，需要 {MIN_BASELINE_WEEKS} 週）",
+                })
+            continue
         if current is None:
             if (source, field) in LAGGED_FIELDS:
                 findings.append({
@@ -445,6 +451,11 @@ def trend(rows: list[dict], week: str | None = None,
                                      "status": "missing", "detail": "上週仲有，今週完全消失"})
             continue
         if not _enough(current):
+            if lagged:
+                findings.append({
+                    "week": check_week, "source": source, "field": field, "status": "unjudged",
+                    "detail": f"未判（{check_week} 樣本不足：n={current.get('n') or 0}）",
+                })
             continue
         verdict = _judge(source, current, history)
         if verdict:

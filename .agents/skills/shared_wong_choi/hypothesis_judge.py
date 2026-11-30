@@ -139,6 +139,14 @@ def _read_ledger(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
+def _effective_state(h: dict) -> str:
+    """舊 covered 冇有效 arm（冇 arm／arm 對唔上）當 watching 去判，唔好永遠冇人驗。"""
+    if h.get("state") != "covered":
+        return h.get("state")
+    import review_ai
+    return review_ai.effective_state(h)
+
+
 def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledger: Path | None = None) -> dict:
     """先喺鎖外面計（讀成個窗口要幾分鐘，唔好阻住 review_ai.register），之後攞鎖重讀帳、只更新仲係 watching 嘅。"""
     today = today or Date.today().isoformat()
@@ -146,7 +154,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
     if not path.exists():
         return {"judged": [], "watching": 0}
     todo = [h for h in _read_ledger(path)
-            if h.get("state") == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
+            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
             and h.get("born")]
     cache: dict[tuple, list] = {}
     updates: dict[str, dict] = {}
@@ -170,7 +178,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
         judged = []
         for h in hyps:
             upd = updates.get(h.get("id"))
-            if not upd or h.get("state") != "watching" or h.get("judged_at"):
+            if not upd or _effective_state(h) != "watching" or h.get("judged_at"):
                 continue                          # 計緊嗰陣已經俾人改咗 → 唔覆蓋
             if "last_ok" in upd:
                 h.pop("last_error", None)
@@ -188,7 +196,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
         sys.path.insert(0, str(RACING))
         import racing_telegram as T
         T.send_message(telegram_text(judged), audience="primary")
-    return {"judged": judged, "watching": sum(1 for h in hyps if h.get("state") == "watching")}
+    return {"judged": judged, "watching": sum(1 for h in hyps if _effective_state(h) == "watching")}
 
 
 def telegram_text(judged: list[dict]) -> str:
