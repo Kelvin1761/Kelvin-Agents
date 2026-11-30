@@ -179,6 +179,15 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
                 changed = False
             except (OSError, ValueError) as exc:
                 decision = {**decision, "error": f"{type(exc).__name__}: {exc}"}
+                try:   # 指針其實已回退並鎖定就唔准再用舊指針覆蓋
+                    cur = versions.load_pointer(live) or {}
+                    if cur.get("pinned") and (cur.get("rollback") or {}).get("to") == decision["to"]:
+                        decision.pop("error")
+                        decision["event_log_error"] = f"{type(exc).__name__}: {exc}"
+                        event_log_error = decision["event_log_error"]
+                        changed = False
+                except Exception:   # noqa: BLE001
+                    pass
         rb_status = {**decision, "applied": apply and "error" not in decision}
         if event_log_error:
             rb_status["event_log_error"] = event_log_error

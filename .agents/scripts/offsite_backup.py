@@ -662,8 +662,13 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         ok = bool(results) and all(r["missing"] == 0 and r["size_mismatch"] == 0 and r["content_mismatch"] == 0
                                    for r in results)
         report = {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
-        state["last_drill"] = report
-        write_state(state)
+        identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+        profiles = dict(state.get("profiles") or {})
+        prof = dict(profiles.get(identity) or {})
+        prof["last_drill"] = report
+        profiles[identity] = prof
+        # 演練結果存入呢個 (目的地,鑰匙) profile；之後成功備份由 profile 重建頂層都唔會抹走
+        write_state({**state, "last_drill": report, "profiles": profiles})
         return report
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -723,10 +728,20 @@ def status(now: datetime | None = None) -> dict:
     """健康檢查用：configured／fresh／drill。"""
     now = now or datetime.now(timezone.utc)
     state = read_state()
+    prof = None
+    try:
+        cfg = load_config()
+        ident = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+        prof = (state.get("profiles") or {}).get(ident)
+    except Exception:
+        pass
+    if prof is None and state.get("profile_id"):
+        prof = (state.get("profiles") or {}).get(state["profile_id"])
+    drill = (prof or {}).get("last_drill") if prof is not None else state.get("last_drill")
     out = {"configured": CONFIG.exists(), "backend": state.get("backend"),
            "last_success": state.get("last_success"), "generations": len(state.get("generations") or []),
-           "last_drill_ok": (state.get("last_drill") or {}).get("ok"),
-           "last_drill_at": (state.get("last_drill") or {}).get("at")}
+           "last_drill_ok": (drill or {}).get("ok"),
+           "last_drill_at": (drill or {}).get("at")}
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)

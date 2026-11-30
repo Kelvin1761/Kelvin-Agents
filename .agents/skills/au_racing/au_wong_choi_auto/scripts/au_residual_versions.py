@@ -217,9 +217,13 @@ def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None 
     _write_pointer(live, new_ptr)
     try:
         write_event(live, event)
-    except OSError as exc:
-        print(f"⚠️ rollback 事件日誌寫入失敗（指針已回退並鎖定）：{type(exc).__name__}: {exc}", file=sys.stderr)
-        return {**new_ptr, "event_log_error": f"{type(exc).__name__}: {exc}"}
+    except Exception as exc:   # noqa: BLE001 -- 指針已寫好，日誌失敗唔准令回退變拋錯
+        err = f"{type(exc).__name__}: {exc}"
+        try:
+            print(f"⚠️ rollback 事件日誌寫入失敗（指針已回退並鎖定）：{err}", file=sys.stderr)
+        except Exception:   # noqa: BLE001 -- stderr 都寫唔到：照回傳 event_log_error
+            pass
+        return {**new_ptr, "event_log_error": err}
     return new_ptr
 
 

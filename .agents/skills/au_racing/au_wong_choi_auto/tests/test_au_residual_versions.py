@@ -295,3 +295,30 @@ def test_rollback_succeeds_when_event_log_write_fails_even_with_new_window(root,
     assert ptr["history"][-2]["windows"][0]["acted"] is True
     P._resolve_pointer.cache_clear()
     assert P.default_table_path().read_bytes() == d1
+
+
+def test_rollback_survives_event_log_and_stderr_double_failure(root, monkeypatch):
+    """Sol #6：事件日誌同 stderr 都寫唔到，rollback 都唔拋錯、回傳 event_log_error，shadow applied=True。"""
+    right = {"good": [["2026-08-01", 20.0, 50]], "bad": [["2026-08-01", -20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    wrong = {"good": [["2026-08-01", -20.0, 50]], "bad": [["2026-08-01", 20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    d1, d2 = _payload(right, "2026-08-01"), _payload(wrong, "2026-08-01", "y")
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of="2026-08-01", now=datetime(2026, 9, 20, 12, tzinfo=timezone.utc))["version"]
+    V.commit(live, d2, as_of="2026-08-01", now=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+
+    class BadErr:
+        def write(self, *a):
+            raise OSError("stderr closed")
+
+        def flush(self):
+            raise OSError("stderr closed")
+
+    def fail_event(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(V, "write_event", fail_event)
+    monkeypatch.setattr(V.sys, "stderr", BadErr())
+    ptr = V.rollback(live, to_version=v1, reason="t")
+    assert "disk full" in ptr["event_log_error"]
+    loaded = V.load_pointer(live)
+    assert loaded["version"] == v1 and loaded["pinned"] is True

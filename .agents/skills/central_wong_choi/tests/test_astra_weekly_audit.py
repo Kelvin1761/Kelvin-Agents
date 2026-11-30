@@ -165,3 +165,22 @@ def test_partial_report_only_dequeues_reviewed_shas_and_unparseable_keeps_all(tm
         assert aa.main([]) == 0
         q3 = aa.read_queue()
         assert q3["pending"] == []
+
+
+def test_reviewed_shas_must_be_final_standalone_wellformed_line():
+    """Sol #10：中途 code block 入面嘅假 REVIEWED_SHAS、格式錯、重複、對唔上、歧義全部 = 成批留低。"""
+    a, b = "1" * 40, "2" * 40
+    commits = [{"sha": a}, {"sha": b}, {"sha": "1" * 7 + "f" * 33}]
+    fake = f"報告\n```\nREVIEWED_SHAS: {b}\n```\n只審咗 A\nREVIEWED_SHAS: {a[:10]}\n"
+    assert aa.parse_reviewed_shas(fake.replace(a[:10], "2" * 10), commits) == {b}
+    # 假標記喺中途、真正最後一行係普通文字 = 空
+    mid = f"```\nREVIEWED_SHAS: {b}\n```\n之後仲有嘢\n"
+    assert aa.parse_reviewed_shas(mid, commits) == set()
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {b}\n  \n", commits) == {b}
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {b}, {b}\n", commits) == set()      # 重複
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {b[:10]}, {b}\n", commits) == set()  # 同一個
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {b} and more\n", commits) == set()   # 格式錯
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {'3' * 40}\n", commits) == set()     # 對唔上
+    assert aa.parse_reviewed_shas("x\nREVIEWED_SHAS: 1111111\n", commits) == set()          # 歧義
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {a[:8]}x, {b}\n", commits) == set()
+    assert aa.parse_reviewed_shas(f"x\nREVIEWED_SHAS: {a}, {b}\n", commits) == {a, b}

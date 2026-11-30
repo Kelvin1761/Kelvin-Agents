@@ -58,6 +58,21 @@ class OffsiteBackupTests(unittest.TestCase):
         names = {g["name"] for g in ob.read_state()["last_manifest_groups"]}
         self.assertNotIn("data/A/.DS_Store", names)
 
+    def test_drill_result_survives_later_backup_and_status_reads_profile(self):
+        self.run_backup()
+        self.assertTrue(ob.cmd_drill(1, cfg=self.cfg, sources=self.sources)["ok"])
+        (self.src / "A" / "one.json").write_text('{"a": 9}')
+        self.run_backup()                       # 成功備份由 profile 重建頂層
+        st = ob.read_state()
+        self.assertTrue(st["profiles"][st["profile_id"]]["last_drill"]["ok"])
+        self.assertTrue(st["last_drill"]["ok"])
+        orig = ob.load_config
+        ob.load_config = lambda: self.cfg
+        try:
+            self.assertTrue(ob.status()["last_drill_ok"])
+        finally:
+            ob.load_config = orig
+
     def test_destination_and_key_are_isolated(self):
         self.run_backup()
         original = dict(self.cfg)

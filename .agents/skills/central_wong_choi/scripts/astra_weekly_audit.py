@@ -158,26 +158,33 @@ def write_queue(queue: dict) -> None:
             os.unlink(tmp)
 
 
-_REVIEWED_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*|`)?REVIEWED_SHAS(?:\*\*|`)?\s*:\s*(.*)$", re.MULTILINE)
+_REVIEWED_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*|`)?REVIEWED_SHAS(?:\*\*|`)?\s*:\s*(.*?)\s*$")
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def parse_reviewed_shas(report_text: str, commits: list[dict]) -> set[str]:
-    """從報告結尾 `REVIEWED_SHAS: ...` 解析出已審 commit 嘅完整 SHA；解析唔到就回傳空集合。"""
-    matches = _REVIEWED_LINE_RE.findall(report_text)
-    if not matches:
+    """只認報告「最後一個非空行」係獨立 `REVIEWED_SHAS: a,b,c`。
+
+    每個 token 要係 >=7 位 hex、剛好對上一個佇列 SHA、冇重複；任何一樣唔啱 = 回傳空集合
+    （成批留喺佇列）。報告中途（例如 code block 例子）嘅標記一律唔認。"""
+    lines = [ln for ln in report_text.splitlines() if ln.strip()]
+    if not lines:
         return set()
-    raw = matches[-1].strip()
+    m = _REVIEWED_LINE_RE.match(lines[-1])
+    if not m:
+        return set()
+    raw = m.group(1).strip().strip("`*").strip()
     if not raw or raw.lower() in ("none", "無", "冇"):
         return set()
     reviewed: set[str] = set()
-    for part in re.split(r"[\s,]+", raw):
+    for part in raw.split(","):
         tok = part.strip().strip("`'\"").lower()
         if not _HEX_SHA_RE.match(tok):
-            continue
+            return set()
         hits = [c["sha"] for c in commits if c["sha"].lower().startswith(tok)]
-        if len(hits) == 1:
-            reviewed.add(hits[0])
+        if len(hits) != 1 or hits[0] in reviewed:
+            return set()
+        reviewed.add(hits[0])
     return reviewed
 
 
