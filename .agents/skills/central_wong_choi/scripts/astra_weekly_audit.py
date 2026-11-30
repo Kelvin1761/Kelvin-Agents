@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,8 @@ def build_brief(commits: list[dict]) -> str:
 冇實據嘅唔好報；冇發現就直接講「冇發現」。按嚴重程度排，最嚴重先。
 **優先次序**：評分引擎（`*_racing_engine/`、`nba_engine/`、`tennis_wc/pricing/`）→ 抽取／scraper → 排程同發佈 → 其他。
 睇唔晒就照講冇睇到邊幾個 commit，唔好扮睇晒。
+報告結尾必須另起一行，按實際審完嘅 commit 輸出：
+`REVIEWED_SHAS: <sha1>,<sha2>`（用逗號分隔列出已完成審計嘅 SHA；一個都未審完寫 `REVIEWED_SHAS: none`）。
 
 ## 呢 7 日入咗 main 嘅 commit（{len(commits)} 個）
 {listing}
@@ -153,6 +156,29 @@ def write_queue(queue: dict) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+_REVIEWED_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*|`)?REVIEWED_SHAS(?:\*\*|`)?\s*:\s*(.*)$", re.MULTILINE)
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def parse_reviewed_shas(report_text: str, commits: list[dict]) -> set[str]:
+    """從報告結尾 `REVIEWED_SHAS: ...` 解析出已審 commit 嘅完整 SHA；解析唔到就回傳空集合。"""
+    matches = _REVIEWED_LINE_RE.findall(report_text)
+    if not matches:
+        return set()
+    raw = matches[-1].strip()
+    if not raw or raw.lower() in ("none", "無", "冇"):
+        return set()
+    reviewed: set[str] = set()
+    for part in re.split(r"[\s,]+", raw):
+        tok = part.strip().strip("`'\"").lower()
+        if not _HEX_SHA_RE.match(tok):
+            continue
+        hits = [c["sha"] for c in commits if c["sha"].lower().startswith(tok)]
+        if len(hits) == 1:
+            reviewed.add(hits[0])
+    return reviewed
 
 
 def extend_queue(queue: dict, head: str, commits: list[dict]) -> dict:
@@ -249,12 +275,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     body = report.read_text(encoding="utf-8").strip()
+    reviewed = parse_reviewed_shas(body, code_commits)
     summary = body if len(body) <= 1500 else body[:1500] + "…"
-    sent = notify(f"🔎 Astra 每週審計（{today}，{len(code_commits)} 個 code commit）\n{summary}\n\n全文：{report}\n"
+    note = ""
+    if len(reviewed) < len(code_commits):
+        note = f"\n（確認審完 {len(reviewed)}/{len(code_commits)} 個 commit，其餘留喺佇列下週再審）"
+    sent = notify(f"🔎 Astra 每週審計（{today}，{len(code_commits)} 個 code commit）\n{summary}{note}\n\n全文：{report}\n"
            "（只係診斷，未改任何嘢；要修嘅由 Claude 判斷）", args.dry_run)
-    queue["pending"] = queue["pending"][len(code_commits):]
+    queue["pending"] = [c for c in queue["pending"] if c["sha"] not in reviewed]
     write_queue(queue)
-    write_state("succeeded", head=head, commits=len(code_commits), report=str(report), notified=sent)
+    write_state("succeeded", head=head, commits=len(code_commits), reviewed=len(reviewed),
+                pending=len(queue["pending"]), report=str(report), notified=sent)
     return 0
 
 

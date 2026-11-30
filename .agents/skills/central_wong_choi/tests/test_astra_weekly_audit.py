@@ -121,3 +121,47 @@ def test_queue_persists_truncated_batches_and_merged_commits(tmp_path, monkeypat
     seen.extend(item['sha'] for item in queue['pending'])
     assert seen == list('abcdefg')
     assert queue['head'] == 'merge4'
+
+
+def test_partial_report_only_dequeues_reviewed_shas_and_unparseable_keeps_all(tmp_path, monkeypatch):
+    """Sol #10：報告只審完 A、未審 B（rc=0）時只出隊 A，B 留到下週；解析唔到 REVIEWED_SHAS 就全部留喺佇列。"""
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sha_a = "1" * 40
+    sha_b = "2" * 40
+    two_commits = [
+        {"sha": sha_b, "subject": "commit B", "files": ["b.py"]},
+        {"sha": sha_a, "subject": "commit A", "files": ["a.py"]},
+    ]
+    assert "REVIEWED_SHAS:" in aa.build_brief(two_commits)
+
+    def fake_git(*args, cwd=None):
+        return "9" * 40 + "\n" if args[0] == "rev-parse" else ""
+
+    reports = iter([
+        "只審咗 A、未審 B\nREVIEWED_SHAS: " + sha_a[:10],
+        "格式走樣冇寫已審清單",
+        f"補審完 B\nREVIEWED_SHAS: {sha_b}",
+    ])
+
+    def fake_run(cmd, **kw):
+        if "run" in cmd and str(aa.DELEGATE) in cmd:
+            Path(cmd[cmd.index("--out") + 1]).write_text(next(reports), encoding="utf-8")
+        return mock.Mock(returncode=0, stderr="")
+
+    with mock.patch.object(aa, "git", side_effect=fake_git), \
+         mock.patch.object(aa, "weekly_commits", side_effect=[two_commits, [], []]), \
+         mock.patch.object(aa.subprocess, "run", side_effect=fake_run), \
+         mock.patch.object(aa, "notify", return_value=True):
+        assert aa.main([]) == 0
+        q1 = aa.read_queue()
+        assert [c["sha"] for c in q1["pending"]] == [sha_b]   # A 出隊，B 留低
+
+        # 第 2 輪解析唔到 REVIEWED_SHAS：B 照留喺佇列
+        assert aa.main([]) == 0
+        q2 = aa.read_queue()
+        assert [c["sha"] for c in q2["pending"]] == [sha_b]
+
+        # 第 3 輪確認審完 B：佇列清空
+        assert aa.main([]) == 0
+        q3 = aa.read_queue()
+        assert q3["pending"] == []

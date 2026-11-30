@@ -215,7 +215,11 @@ def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None 
                "previous": current, "pinned": True, "rolled_back_from": current, "rollback": event,
                "history": (list(ptr.get("history") or []) + [{**target, **event, "shadow": "not_needed"}])[-HISTORY_KEEP:]}
     _write_pointer(live, new_ptr)
-    write_event(live, event)
+    try:
+        write_event(live, event)
+    except OSError as exc:
+        print(f"⚠️ rollback 事件日誌寫入失敗（指針已回退並鎖定）：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return {**new_ptr, "event_log_error": f"{type(exc).__name__}: {exc}"}
     return new_ptr
 
 

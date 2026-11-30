@@ -289,3 +289,46 @@ def test_missing_source_after_key_switch_uses_matching_generation(tmp_path, monk
     out = tmp_path / 'restore'
     ob.cmd_restore(out, cfg=cfg)
     assert (out / 'disk' / 'a').read_text() == 'original'
+
+
+def test_restore_and_drill_with_key_a_after_key_b_backup_without_rerun(tmp_path, monkeypatch):
+    """Sol #1：A 備份後換 B 備份，未再用 A 跑備份、甚至冇本機 state，揸 A 還原／演練仍讀到 A 嗰代。"""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "note.txt").write_text("from-A")
+    key_a, key_b = tmp_path / "a.key", tmp_path / "b.key"
+    key_a.write_text("key-a\n")
+    key_b.write_text("key-b\n")
+    remote = tmp_path / "remote"
+    cfg_a = {"backend": f"local:{remote}", "key_file": str(key_a)}
+    cfg_b = {"backend": f"local:{remote}", "key_file": str(key_b)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda: tmp_path)
+    sources = [("data", src)]
+
+    gen_a = ob.cmd_run(cfg=cfg_a, sources=sources)["generation"]
+    (src / "note.txt").write_text("from-B")
+    gen_b = ob.cmd_run(cfg=cfg_b, sources=sources)["generation"]
+    assert gen_a != gen_b
+    assert (remote / "manifests" / "LATEST").read_text().strip() == gen_b
+    (tmp_path / "state.json").unlink()
+
+    # 新機無本機 state、未再用 A 跑備份：揸 A 演練同預設還原都讀到 A
+    (src / "note.txt").write_text("from-A")   # drill 會同來源比對
+    rep_a = ob.cmd_drill(1, cfg=cfg_a, sources=sources)
+    assert rep_a["ok"] and rep_a["generation"] == gen_a
+    out_a = tmp_path / "restore_a"
+    res_a = ob.cmd_restore(out_a, cfg=cfg_a)
+    assert res_a["generation"] == gen_a
+    assert (out_a / "data" / "note.txt").read_text() == "from-A"
+
+    # 兼容舊版：刪走按鑰匙嘅 LATEST，會跌返共用 LATEST 並驗證解密（共用指住 B → A 解唔到報錯）
+    (remote / ob._latest_key(key_a)).unlink()
+    import pytest
+    with pytest.raises(ob.BackupError):
+        ob.cmd_restore(tmp_path / "restore_fail", cfg=cfg_a)
+    # 共用 LATEST 指住 A 時，冇按鑰匙檔仍可透過 fallback 還原
+    (remote / "manifests" / "LATEST").write_text(gen_a + "\n")
+    out_legacy = tmp_path / "restore_legacy"
+    assert ob.cmd_restore(out_legacy, cfg=cfg_a)["generation"] == gen_a
+    assert (out_legacy / "data" / "note.txt").read_text() == "from-A"

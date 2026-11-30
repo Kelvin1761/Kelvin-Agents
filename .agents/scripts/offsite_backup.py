@@ -496,9 +496,17 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
         lock.close()
 
 
+def _key_fingerprint(key_file: str | Path) -> str:
+    return _sha256(Path(key_file))[:16]
+
+
+def _latest_key(key_file: str | Path) -> str:
+    return f"manifests/LATEST.{_key_fingerprint(key_file)}"
+
+
 def _run_locked(dry_run, cfg, be, sources):
     stored = read_state()
-    identity = json.dumps([cfg["backend"], _sha256(Path(cfg["key_file"]))[:16]], separators=(",", ":"))
+    identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
     profiles = dict(stored.get("profiles") or {})
     # Legacy state has no key fingerprint: retain it for inspection but do not
     # reuse objects whose encryption key cannot be established.
@@ -575,6 +583,7 @@ def _run_locked(dry_run, cfg, be, sources):
         be.put(f"manifests/{gen}.enc", mpath)
         latest = work / "LATEST"
         latest.write_text(gen + "\n", encoding="utf-8")
+        be.put(_latest_key(cfg["key_file"]), latest)
         be.put("manifests/LATEST", latest)
         gens = (state.get("generations") or []) + [gen]
         # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走
@@ -661,10 +670,13 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
 
 
 def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tuple[str, dict]:
-    """由遠端讀（唔靠本機 state）：LATEST → manifest。"""
+    """由遠端讀（唔靠本機 state）：先讀按鑰匙分隔嘅 LATEST，冇先跌返共用 LATEST → manifest。"""
     if generation is None:
         p = work / "LATEST"
-        be.get("manifests/LATEST", p)
+        try:
+            be.get(_latest_key(cfg["key_file"]), p)
+        except BackupError:
+            be.get("manifests/LATEST", p)
         generation = p.read_text(encoding="utf-8").strip()
     mpath = work / "manifest.enc"
     be.get(f"manifests/{generation}.enc", mpath)

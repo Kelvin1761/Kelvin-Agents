@@ -262,3 +262,36 @@ def test_rollback_pointer_and_acted_are_one_atomic_write(root, monkeypatch):
     assert not result['rollback_now']['applied']
     assert V._paths(live)[1].read_bytes() == before
     assert V.load_pointer(live)['version'] != v1
+
+
+def test_rollback_succeeds_when_event_log_write_fails_even_with_new_window(root, monkeypatch, capsys):
+    """Sol #6：指針寫入成功後 write_event 拋 OSError，即使當輪有新窗口令 changed=True，亦唔會覆蓋回退且 applied=True。"""
+    right = {"good": [["2026-08-01", 20.0, 50]], "bad": [["2026-08-01", -20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    wrong = {"good": [["2026-08-01", -20.0, 50]], "bad": [["2026-08-01", 20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    d1, d2 = _payload(right, "2026-08-01"), _payload(wrong, "2026-08-01", "y")
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of="2026-08-01", now=datetime(2026, 9, 20, 12, tzinfo=timezone.utc))["version"]
+    V.commit(live, d2, as_of="2026-08-01", now=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+    days = [f"2026-08-{d:02d}" for d in range(5, 32)] + [f"2026-09-{d:02d}" for d in range(1, 31)] \
+        + [f"2026-10-{d:02d}" for d in range(1, 9)]
+    races = [_race(d, i, True) for d in days for i in range(1, 9)]
+    for r in races:
+        r["rows"][3]["live"] += 1.0
+
+    def fail_event(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(V, "write_event", fail_event)
+    status = shadow.run(live, races, apply=True)
+    assert status["rollback_now"]["applied"] is True
+    assert status["rollback_now"]["to"] == v1
+    assert "OSError: disk full" in status["rollback_now"]["event_log_error"]
+    assert "warning" in status["rollback_now"]
+    assert status["state"] == "rolled_back"
+    assert "OSError: disk full" in capsys.readouterr().err
+    # 指針已真正指返 v1、鎖定、同標記 acted，冇被舊 ptr 覆蓋
+    ptr = V.load_pointer(live)
+    assert ptr["version"] == v1 and ptr["pinned"] is True
+    assert ptr["history"][-2]["windows"][0]["acted"] is True
+    P._resolve_pointer.cache_clear()
+    assert P.default_table_path().read_bytes() == d1

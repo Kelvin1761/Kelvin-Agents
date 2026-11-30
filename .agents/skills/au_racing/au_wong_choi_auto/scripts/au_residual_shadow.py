@@ -164,6 +164,7 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
         status["races_collected"] = K_DAYS
     decision = None if ptr.get("pinned") else decide([{**w, "acted": w["result"].get("acted")} for w in windows])
     if decision and decision.get("to"):
+        event_log_error = None
         if apply:
             try:
                 import copy
@@ -171,13 +172,18 @@ def run(live: Path, races: list[dict] | None, *, apply: bool, collect=None, now=
                 for entry in candidate.get("history", []):
                     for result in entry.get("windows", []):
                         result["acted"] = True
-                versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
-                                  evidence={k: decision[k] for k in ("rule", "failed", "to")},
-                                  now=now, pointer=candidate)
+                rb_ptr = versions.rollback(live, to_version=decision["to"], reason=decision["rule"],
+                                           evidence={k: decision[k] for k in ("rule", "failed", "to")},
+                                           now=now, pointer=candidate)
+                event_log_error = rb_ptr.get("event_log_error") if isinstance(rb_ptr, dict) else None
                 changed = False
             except (OSError, ValueError) as exc:
                 decision = {**decision, "error": f"{type(exc).__name__}: {exc}"}
-        status["rollback_now"] = {**decision, "applied": apply and "error" not in decision}
+        rb_status = {**decision, "applied": apply and "error" not in decision}
+        if event_log_error:
+            rb_status["event_log_error"] = event_log_error
+            rb_status["warning"] = f"事件日誌寫入失敗（回退已生效）：{event_log_error}"
+        status["rollback_now"] = rb_status
     if changed and apply:
         versions._write_pointer(live, ptr)
     status["state"] = ("rolled_back" if (status["rollback_now"] or {}).get("applied") else "pinned" if ptr.get("pinned")
@@ -189,11 +195,12 @@ def telegram_text(status: dict) -> str:
     rb = status["rollback_now"]
     last = (status["evaluations"] or [{}])[-1]
     d = last.get("dlogloss") or [0, 0, 0]
+    warn = f"\n⚠️ 事件日誌寫入失敗：{rb['event_log_error']}" if rb.get("event_log_error") else ""
     return (f"⏪ 練馬師剩餘表現表自動回退（{EXPERIMENT}）\n"
             f"規則：{rb['rule']}；失敗版本 {', '.join(rb['failed'])} → 指返 {rb['to']} 並鎖定\n"
             f"最近窗口 Δlog-loss/匹 {d[0]:+.5f}（95% CI {d[1]:+.5f} ~ {d[2]:+.5f}），差異場次 {last.get('races_differ')}\n"
             "新重建照存但唔啟用；查清點解重建改寫咗舊紀錄之後先 "
-            "`au_residual_versions.py unpin --actor kelvin`")
+            f"`au_residual_versions.py unpin --actor kelvin`{warn}")
 
 
 def main(argv=None):
