@@ -13,7 +13,7 @@ import re
 import sys
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 _LOG = logging.getLogger("tennis_wc")
@@ -117,10 +117,12 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
     from tennis_wc.select import featured, featured_shadow
 
     with get_connection() as conn:
-        added = featured.record(conn, match_date, run_label)
+        now = datetime.now(timezone.utc)
+        run_id = featured.default_run_id(run_label, now)   # 同一輪 live／shadow 共用，逐輪配對（EXP-20261130-01）
+        added = featured.record(conn, match_date, run_label, now=now, run_id=run_id)
         try:
             # Paper-only shadow arms (EXP-20261116-14); never sent, never block 精選.
-            featured_shadow.record(conn, match_date, run_label)
+            featured_shadow.record(conn, match_date, run_label, now=now, run_id=run_id)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
         today = featured.picks_with_results(conn, since=match_date, until=match_date)
@@ -360,7 +362,7 @@ def publish_forward_board(log_dir: Path) -> int:
                            count=gp["settled"], minimum=featured.GATE_FINAL_VERDICT, unit="注",
                            status=status(gp["settled"], featured.GATE_FINAL_VERDICT,
                                          f"no_data_gate:{featured.GATE_FINAL_VERDICT}"),
-                           **perf_fields(gp, lambda _p: featured_shadow.gate_comparison(conn)["verdict"])))
+                           **perf_fields(gp, lambda _p: featured.gate_display_verdict(featured_shadow.gate_comparison(conn), state))))
         for arm in featured_shadow.ARMS.values():
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）

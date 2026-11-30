@@ -43,3 +43,16 @@
   顯示 `progress`（live 已結算／600，有對照日數），唔再用 shadow 已結算數做分母。
 - 限制：run log 由本版上線起先寫，上線前嘅日子（包括 12-01 之後、部署前嘅日子）冇 run log ＝ 一律當未配對，
   所以進度由部署後第一個完整賽日起計，係刻意保守。
+
+## 第三輪（Sol 覆核後）
+
+- **單一可用判準**：`model/serve.py` `profile_dict_usable(d)`；`ServeReturnProfile.is_usable` 同 `featured.data_complete`（證據格式驗完先叫）
+  都用佢（`featured.usable_profile` 已刪）。測試：記憶體 profile 同 `asdict()` 答案一致。
+- **過渡日 2026-12-01 舊規則序列**：只認原輪次（`featured.TRANSITION_OLD_RULE_PASS`：run_label `21:00`＋凍結時刻 `2026-11-30T10:37:47Z`，5 注）。
+  23:41:09 嗰注、23:00／09:00 補揀、同 label 重跑一律唔入；唔再用 gate arm 出現時刻做 cutoff。
+- **逐輪配對**：`featured_run_log`／`featured_shadow_runs` 加 `run_id`（`publish_featured` 兩邊傳同一個）。配對日 = live 每一輪（label＋run_id）
+  shadow 都有同一輪完成紀錄，而且嗰日每個 live 注嘅 run_label 都對得上一個 run log 輪次。同 label 重跑出新注而 shadow 冇跟跑 → 未配對。
+- **600 只計全結算配對日**（Kelvin 決定）：`gate_comparison.live_settled`、進度、總板、判決一律只數「兩邊都全部結算嘅配對日」入面嘅 live 注
+  （`gated_live_series` 同源）。
+- **已凍結 `no_data_gate:600` 判決**：總板 `featured_gated` 同 Dashboard 優先顯示 state 入面已凍結判決（`featured.gate_display_verdict`），唔重算。
+- Dashboard shadow arm 說明改為分開講：規則類 arm 250 注先判；`no_data_gate` 係整個 arm 同日盈虧差、600 注先判。

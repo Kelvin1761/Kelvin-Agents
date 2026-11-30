@@ -5,7 +5,9 @@ import pytest
 import sqlite3
 from datetime import datetime, timezone
 
-from tennis_wc.model.serve import MIN_SAMPLES
+from dataclasses import asdict
+
+from tennis_wc.model.serve import MIN_SAMPLES, ServeReturnProfile, profile_dict_usable
 from tennis_wc.select import featured, featured_shadow
 
 
@@ -128,11 +130,11 @@ def _row(day, profit, status=None):
     return {"match_date": day, "unit_profit": profit, "result_status": status}
 
 
-def _insert_live(conn, pid, day, featured_at="2026-12-01T00:00:00Z"):
+def _insert_live(conn, pid, day, featured_at="2026-12-01T00:00:00Z", label="21:00"):
     conn.execute("""INSERT INTO featured_picks (prop_id, match_id, match_date, rank, run_label, market_key, selection,
                     match_label, start_time_utc, odds, edge, ev, model_prob, featured_at, feed_market_name,
-                    feed_selection_name) VALUES (?,?,?,1,'x','k','s','l','t',2.0,0.1,0.1,0.5,?,'','')""",
-                 (pid, pid, day, featured_at))
+                    feed_selection_name) VALUES (?,?,?,1,?,'k','s','l','t',2.0,0.1,0.1,0.5,?,'','')""",
+                 (pid, pid, day, label, featured_at))
 
 
 def _insert_shadow(conn, pid, day, featured_at="2026-12-01T00:00:00Z"):
@@ -146,34 +148,45 @@ def _schemas(conn):
     featured_shadow.ensure_schema(conn)
 
 
-def _run(conn, day, label="21:00", live=True, shadow=True):
+def _run(conn, day, label="21:00", live=True, shadow=True, run_id="r1"):
     if live:
-        conn.execute("INSERT OR IGNORE INTO featured_run_log VALUES (?,?,?)", (day, label, f"{day}T00:00:00Z"))
+        conn.execute("INSERT OR IGNORE INTO featured_run_log VALUES (?,?,?,?)", (day, label, run_id, f"{day}T00:00:00Z"))
     if shadow:
-        conn.execute("INSERT OR IGNORE INTO featured_shadow_runs VALUES ('no_data_gate',?,?,?)",
-                     (day, label, f"{day}T00:00:00Z"))
+        conn.execute("INSERT OR IGNORE INTO featured_shadow_runs VALUES ('no_data_gate',?,?,?,?)",
+                     (day, label, run_id, f"{day}T00:00:00Z"))
 
 
-def test_old_rule_series_only_verifiable_old_rule_records():
-    """切換前 live ＋ 過渡日喺 gate arm 出現之前凍結嘅 live ＋ 非過渡日 no_data_gate；過渡日 shadow 唔入。"""
+def test_old_rule_series_transition_day_only_original_21_00_pass():
+    """過渡日只認原輪次（label 21:00、凍結 11-30 10:37:47Z，生產同款時間）；23:41 嗰注、同 label 之後重跑、晚咗 1 秒都唔入。"""
     conn = _db()
     _schemas(conn)
-    conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON'),(2,'LOST'),(3,'WON'),(4,'WON'),(5,'WON'),(6,'WON')")
-    _insert_live(conn, 1, "2026-11-30", "2026-11-29T10:00:00Z")
-    _insert_live(conn, 2, "2026-12-01", "2026-11-30T10:37:00Z")        # 過渡日、gate arm 之前凍結 → 入
-    _insert_live(conn, 5, "2026-12-01", "2026-11-30T13:00:00Z")        # 過渡日、gate arm 之後凍結（門檻已上線）→ 唔入
-    _insert_shadow(conn, 3, "2026-12-01", "2026-11-30T12:41:00Z")      # 過渡日 shadow（gate arm 第一次出現）→ 唔入
-    _insert_shadow(conn, 4, "2026-12-02", "2026-12-01T10:00:00Z")
-    _insert_live(conn, 6, "2026-12-02", "2026-12-01T10:00:00Z")
-    assert [r["prop_id"] for r in featured_shadow.old_rule_series(conn)] == [1, 2, 4]
+    conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON'),(2,'LOST'),(3,'WON'),(4,'WON'),(5,'WON'),(6,'WON'),(7,'WON'),(8,'WON')")
+    _insert_live(conn, 1, "2026-11-30", "2026-11-29T10:41:31Z")
+    for pid in (2, 3):                                                 # 原輪次（生產嗰 5 注共用同一時刻）
+        _insert_live(conn, pid, "2026-12-01", "2026-11-30T10:37:47Z", "21:00")
+    _insert_live(conn, 4, "2026-12-01", "2026-11-30T12:41:09Z", "23:00")   # 23:41:09 悉尼，門檻後 live → 唔入
+    _insert_live(conn, 5, "2026-12-01", "2026-11-30T12:41:10Z", "21:00")   # 同 label 重跑、凍結時刻唔同 → 唔入
+    _insert_live(conn, 6, "2026-12-01", "2026-11-30T10:37:48Z", "21:00")   # 差 1 秒、唔係同一輪 → 唔入
+    _insert_shadow(conn, 7, "2026-12-01", "2026-11-30T12:41:11Z")          # 過渡日 shadow → 唔入
+    _insert_shadow(conn, 8, "2026-12-02", "2026-12-01T10:00:00Z")
+    got = [r["prop_id"] for r in featured_shadow.old_rule_series(conn)]
+    assert got == [1, 2, 3, 8]
 
 
-def test_transition_day_live_not_verifiable_without_gate_arm_evidence():
+def test_old_rule_series_ignores_gate_arm_timing_entirely():
+    """過渡日純睇輪次身份：shadow 有冇出現、幾時出現都唔影響；gated live 即使早 shadow 1 秒都唔計。"""
     conn = _db()
     _schemas(conn)
-    conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON')")
-    _insert_live(conn, 1, "2026-12-01", "2026-11-30T10:37:00Z")
-    assert featured_shadow.old_rule_series(conn) == []                                # 冇 gate arm 證據 → 核實唔到 → 唔入
+    conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON'),(2,'WON')")
+    _insert_live(conn, 1, "2026-12-01", "2026-11-30T10:37:47Z", "21:00")
+    _insert_live(conn, 2, "2026-12-01", "2026-11-30T12:41:10Z", "23:00")   # shadow 第一注 12:41:11 前 1 秒
+    _insert_shadow(conn, 9, "2026-12-01", "2026-11-30T12:41:11Z")
+    assert [r["prop_id"] for r in featured_shadow.old_rule_series(conn)] == [1]
+    conn2 = _db()
+    _schemas(conn2)
+    conn2.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON')")
+    _insert_live(conn2, 1, "2026-12-01", "2026-11-30T10:37:47Z", "21:00")
+    assert [r["prop_id"] for r in featured_shadow.old_rule_series(conn2)] == [1]       # 冇 shadow 都照入（唔再靠 gate arm 證據）
 
 
 def _row(day, profit, status=None):
@@ -317,3 +330,114 @@ def test_card_carries_model_edge_notice():
     perf = featured.performance([])
     msg = featured.telegram_message("2026-12-02", [], kind="main", perf=perf)
     assert featured.MODEL_EDGE_NOTICE in msg
+
+
+# ---- round 3 per Sol：單一可用判準、逐輪配對、只計全結算配對日、已凍結 600 判決 ----
+
+@pytest.mark.parametrize("profile", [
+    ServeReturnProfile(1, "2026-12-01", MIN_SAMPLES, {"hold_rate": 0.7}, {}, None, None),
+    ServeReturnProfile(1, "2026-12-01", MIN_SAMPLES - 1, {"hold_rate": 0.7}, {}, None, None),
+    ServeReturnProfile(1, "2026-12-01", 20, {"hold_rate": None}, {}, None, None),
+    ServeReturnProfile(1, "2026-12-01", 20, {"hold_rate": float("nan")}, {}, None, None),
+    ServeReturnProfile(1, "2026-12-01", 20, {"hold_rate": 1.5}, {}, None, None),
+    ServeReturnProfile(1, "2026-12-01", 20, {}, {}, None, None),
+])
+def test_in_memory_profile_and_asdict_agree_on_usability(profile):
+    assert profile.is_usable == profile_dict_usable(asdict(profile))
+    # 證據層（經 data_complete）同引擎判準一致
+    other = {"matches": 20, "serve": {"hold_rate": 0.7}, "returning": {}}
+    evidence = ev({"1": asdict(profile), "2": other})
+    assert featured.data_complete(evidence, (1, 2)) == profile.is_usable
+
+
+def test_featured_has_no_second_usability_definition():
+    assert not hasattr(featured, "usable_profile")
+
+
+def _pair_setup(conn, day="2026-12-02"):
+    _schemas(conn)
+    conn.execute("INSERT OR IGNORE INTO prop_tracker (id, result_status) VALUES (1,'WON'),(2,'WON'),(3,'WON')")
+    return day
+
+
+def test_unmatched_21_00_live_picks_make_day_unpaired_even_if_23_00_matched():
+    """Sol 重現：只有 23:00 雙方有 log，21:00 live 注（冇 run log）照入分母 → 而家整日唔配對。"""
+    conn = _db()
+    day = _pair_setup(conn)
+    _insert_live(conn, 1, day, label="21:00")
+    _run(conn, day, label="23:00")
+    assert featured_shadow.paired_days(conn) == []
+    inp = featured_shadow.gate_inputs(conn)
+    assert inp["live"] == []
+
+
+def test_rerun_with_new_live_picks_but_no_shadow_rerun_is_unpaired():
+    """同 label 重跑出新 live 注、shadow 冇跟跑：舊 log 唔准勾成配對。"""
+    conn = _db()
+    day = _pair_setup(conn)
+    _insert_live(conn, 1, day, label="21:00")
+    _run(conn, day, label="21:00", run_id="first")                      # 兩邊第一輪
+    assert featured_shadow.paired_days(conn) == [day]
+    conn.execute("INSERT OR IGNORE INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", "rerun", f"{day}T05:00:00Z"))
+    _insert_live(conn, 2, day, label="21:00")                           # 重跑多咗注，shadow 冇跟
+    assert featured_shadow.paired_days(conn) == []
+    _run(conn, day, label="21:00", run_id="rerun", live=False)           # shadow 補跑同一輪 → 再配對
+    assert featured_shadow.paired_days(conn) == [day]
+
+
+def test_pairing_matches_same_run_id_not_just_label():
+    conn = _db()
+    day = _pair_setup(conn)
+    conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", "A", f"{day}T00:00:00Z"))
+    conn.execute("INSERT INTO featured_shadow_runs VALUES ('no_data_gate',?,?,?,?)", (day, "21:00", "B", f"{day}T00:00:00Z"))
+    assert featured_shadow.paired_days(conn) == []
+
+
+def test_record_pair_uses_shared_run_id():
+    conn = _db()
+    day = "2026-12-02"
+    featured.record(conn, day, "21:00", now=_now(day), run_id="X")
+    featured_shadow.record(conn, day, "21:00", now=_now(day), run_id="X")
+    assert featured_shadow.paired_days(conn) == [day]
+    featured.record(conn, day, "21:00", now=_now("2026-12-03"), run_id="Y")      # live 重跑，shadow 冇
+    assert featured_shadow.paired_days(conn) == []
+
+
+def test_600_counts_only_fully_settled_paired_days():
+    """Sol 重現：600 注達標但 CI 只用到 10 注／10 日。而家分母只計兩邊全結算嘅配對日。"""
+    days = [f"2026-12-{d:02d}" for d in range(2, 32)]                    # 30 日
+    live = []
+    for i, d in enumerate(days):
+        for _ in range(20):                                                # 每日 20 注 = 600 注
+            live.append(_row(d, 1.0))
+    # shadow 只有頭 10 日結算，其餘日子 shadow 仍有未結算注
+    shadow = [_row(d, 1.0) for d in days[:10]] + [
+        {"match_date": d, "unit_profit": None, "result_status": "PENDING"} for d in days[10:]]
+    cmp = featured.gate_comparison(live, shadow, days)
+    assert cmp["days"] == 10 and cmp["live_settled"] == 200               # 只計 10 個全結算日嘅 200 注
+    assert cmp["verdict"] is None                                          # 未夠 600 → 唔判
+    shadow_all = [_row(d, 1.0) for d in days]
+    full = featured.gate_comparison(live, shadow_all, days)
+    assert full["live_settled"] == 600 and full["verdict"] is not None
+
+
+def test_gated_live_series_matches_progress_denominator():
+    conn = _db()
+    _schemas(conn)
+    conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (1,'WON'),(2,'WON'),(3,'PENDING')")
+    _insert_live(conn, 1, "2026-12-02")
+    _insert_live(conn, 2, "2026-12-03")
+    _run(conn, "2026-12-02")
+    _run(conn, "2026-12-03")
+    _insert_shadow(conn, 3, "2026-12-03")                                   # 12-03 shadow 未結算 → 12-03 唔計
+    cmp = featured_shadow.gate_comparison(conn)
+    series = featured_shadow.gated_live_series(conn)
+    assert cmp["live_settled"] == 1 == featured.performance(series)["settled"]
+
+
+def test_frozen_600_gate_verdict_wins_over_recompute():
+    cmp = {"verdict": "GATE_HURTS", "live_settled": 700}
+    state = {f"no_data_gate:{featured.GATE_FINAL_VERDICT}": {"verdict": "GATE_HELPS"}}
+    assert featured.gate_display_verdict(cmp, state) == "GATE_HELPS"
+    assert featured.gate_display_verdict(cmp, {}) == "GATE_HURTS"
+    assert featured.gate_display_verdict({"verdict": None}, None) is None

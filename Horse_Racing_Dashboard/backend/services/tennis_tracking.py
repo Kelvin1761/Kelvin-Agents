@@ -169,7 +169,12 @@ def _shadow_arms(c):
             # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數
             inp = featured_shadow.gate_inputs(c)
             cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
-            verdict, target = cmp["verdict"], featured.GATE_FINAL_VERDICT
+            try:  # 已凍結嘅 no_data_gate:600 判決優先（同總板一樣，唔重算）
+                from tennis_wc.publish.telegram import load_forward_state
+                state = load_forward_state()
+            except Exception:  # noqa: BLE001
+                state = {}
+            verdict, target = featured.gate_display_verdict(cmp, state), featured.GATE_FINAL_VERDICT
             shadow, real = inp["shadow"], inp["live"]
             perf = featured.performance(shadow)
             dates = inp["paired_days"]
