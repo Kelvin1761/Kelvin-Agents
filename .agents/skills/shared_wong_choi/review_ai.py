@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from datetime import date as Date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -455,7 +457,7 @@ def daily(domain: str, day: str, telegram: bool = False, out_dir: Path | None = 
 
 
 def _daily_locked(domain: str, day: str, telegram: bool, out: Path, force: bool) -> dict:
-    done = out / f"{day}.ai.json"
+    done = review_file(out, f"{day}.ai.json")
     lock_path = out / f".{day}.ai.lock"
     try:
         fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)   # 同一日同時只准一個
@@ -591,8 +593,17 @@ def time_since(path: Path) -> float:
         return 1e9
 
 
+def review_file(out: Path, name: str) -> Path:
+    """覆盤檔位置：原目錄優先；冇就跟 `reviews/_archive/<domain>/<YYYY-MM>/` 搵（14 日後歸檔，重跑／補審仍要讀到）。"""
+    p = Path(out) / name
+    if p.exists():
+        return p
+    arch = Path(out).parent / "_archive" / Path(out).name / name[:7] / name
+    return arch if arch.exists() else p
+
+
 def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
-    review_path = out / f"{day}.json"
+    review_path = review_file(out, f"{day}.json")
     review = json.loads(review_path.read_text(encoding="utf-8"))
     result = {"version": VERSION, "domain": domain, "date": day,
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -720,6 +731,171 @@ def _investigate_after(domain: str, day: str, output_dir: str | None) -> None:
         print(f"investigator 失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+ARCHIVE_REVIEW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(?:json|md|ai\.json|investigate\.json)$")
+ARCHIVE_WEEKLY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(?:json|failed\.log|md)$")
+_TERMINAL_HYP_STATES = frozenset({"supported", "rejected", "undecided", "covered", "void"})
+
+
+def _protected_review_days(root: Path) -> tuple[set[tuple[str, str]], set[str]]:
+    """假設帳入面 watching／未判假設 `source_day` 指住嘅日子唔搬。"""
+    by_domain: set[tuple[str, str]] = set()
+    any_domain: set[str] = set()
+    ledger = root / "learning" / "hypotheses.jsonl"
+    if not ledger.is_file():
+        return by_domain, any_domain
+    for line in ledger.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        state = row.get("state")
+        if state in _TERMINAL_HYP_STATES:
+            continue
+        if state != "watching" and row.get("judged_at"):
+            continue
+        day = row.get("source_day") or row.get("born")
+        if not isinstance(day, str) or len(day) < 10:
+            continue
+        day = day[:10]
+        try:
+            Date.fromisoformat(day)
+        except ValueError:
+            continue
+        dom = row.get("domain")
+        if isinstance(dom, str) and dom:
+            by_domain.add((dom, day))
+        else:
+            any_domain.add(day)
+    return by_domain, any_domain
+
+
+def _move_no_overwrite(src: Path, dest: Path) -> bool:
+    """搬去 dest，同名唔覆蓋。回傳 True=已搬，False=目標已存在（跳過）。"""
+    if dest.exists() or dest.is_symlink():
+        return False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dest)
+        src.unlink()
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EACCES):
+            raise
+        if dest.exists() or dest.is_symlink():
+            return False
+        shutil.move(str(src), str(dest))
+        return True
+
+
+def archive_old_reviews(
+    root: Path | str | None = None,
+    keep_days: int = 14,
+    today: str | Date | None = None,
+    weekly_keep_weeks: int = 8,
+) -> dict:
+    """將 >keep_days 日嘅覆盤檔搬去 `<root>/reviews/_archive/<domain>/<YYYY-MM>/`（同名唔覆蓋），寫 manifest。
+
+    例外：`learning/hypotheses.jsonl` 任何 watching／未判假設 `source_day` 指住嘅日子唔搬；
+    `reviews/weekly/` 留 `weekly_keep_weeks` 週（預設 8 週）。
+    """
+    import fcntl
+
+    ctrl_root = Path(root) if root is not None else PR.output_dir("au").parents[1]
+    reviews_dir = ctrl_root / "reviews"
+    archive_root = reviews_dir / "_archive"
+    manifest_path = archive_root / "manifest.jsonl"
+    if today is None:
+        cutoff = Date.today()
+    elif isinstance(today, datetime):
+        cutoff = today.date()
+    elif isinstance(today, Date):
+        cutoff = today
+    else:
+        cutoff = Date.fromisoformat(str(today))
+
+    result: dict = {
+        "today": cutoff.isoformat(),
+        "keep_days": keep_days,
+        "weekly_keep_weeks": weekly_keep_weeks,
+        "moved": [],
+        "moved_count": 0,
+        "skipped_protected": [],
+        "skipped_conflict": [],
+        "manifest": str(manifest_path),
+    }
+    if not reviews_dir.is_dir():
+        return result
+
+    with open(reviews_dir / ".archive.lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            by_domain, any_domain = _protected_review_days(ctrl_root)
+            archived_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            weekly_keep_days = weekly_keep_weeks * 7
+            for subdir in sorted(reviews_dir.iterdir(), key=lambda p: p.name):
+                if subdir.is_symlink() or not subdir.is_dir():
+                    continue
+                if subdir.name == "_archive" or subdir.name.startswith("."):
+                    continue
+                is_weekly = subdir.name == "weekly"
+                pat = ARCHIVE_WEEKLY_RE if is_weekly else ARCHIVE_REVIEW_RE
+                max_age = weekly_keep_days if is_weekly else keep_days
+                for path in sorted(subdir.iterdir(), key=lambda p: p.name):
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    m = pat.match(path.name)
+                    if not m:
+                        continue
+                    day_str = m.group(1)
+                    try:
+                        file_day = Date.fromisoformat(day_str)
+                    except ValueError:
+                        continue
+                    if (cutoff - file_day).days <= max_age:
+                        continue
+                    if not is_weekly and ((subdir.name, day_str) in by_domain or day_str in any_domain):
+                        result["skipped_protected"].append(str(path))
+                        continue
+                    dest = archive_root / subdir.name / day_str[:7] / path.name
+                    if _move_no_overwrite(path, dest):
+                        result["moved"].append({
+                            "source": str(path),
+                            "destination": str(dest),
+                            "domain": subdir.name,
+                            "date": day_str,
+                            "archived_at": archived_at,
+                        })
+                    else:
+                        result["skipped_conflict"].append({"source": str(path), "destination": str(dest)})
+            if result["moved"]:
+                manifest_path.parent.mkdir(parents=True, exist_ok=True)
+                with manifest_path.open("a", encoding="utf-8") as fh:
+                    for rec in result["moved"]:
+                        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            result["moved_count"] = len(result["moved"])
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    return result
+
+
+def _archive_after(output_dir: str | None = None) -> None:
+    """每日覆盤流程尾歸檔 >14 日覆盤檔；失敗只 warn，唔影響覆盤。"""
+    if output_dir is not None or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        archive_old_reviews(PR.output_dir("au").parents[1])
+    except Exception as exc:  # noqa: BLE001 —— 歸檔唔可以令覆盤失敗
+        msg = f"archive_old_reviews 失敗：{type(exc).__name__}: {exc}"
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+        print(f"⚠️ {msg}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -737,15 +913,21 @@ def main(argv=None) -> int:
     void = sub.add_parser("void")
     void.add_argument("--id", required=True)
     void.add_argument("--reason", required=True)
+    arch = sub.add_parser("archive")
+    arch.add_argument("--keep-days", type=int, default=14)
+    arch.add_argument("--today")
     a = ap.parse_args(argv)
     if a.cmd == "daily":
         r = daily(a.domain, a.date, a.telegram, Path(a.output_dir) if a.output_dir else None, a.force)
         if r.get("status") != "busy":          # 另一個程序做緊同一日：唔好疊住開調查員（Sol 2026-11-29）
             _investigate_after(a.domain, a.date, a.output_dir)
+            _archive_after(a.output_dir)
     elif a.cmd == "weekly":
         r = weekly(a.telegram)
     elif a.cmd == "retry-pending":
         r = retry_pending(a.days, max_files=a.max)
+    elif a.cmd == "archive":
+        r = archive_old_reviews(keep_days=a.keep_days, today=a.today)
     else:
         found = void_hypothesis(a.id, a.reason)
         r = {"status": "ok" if found else "not_found", "id": a.id}

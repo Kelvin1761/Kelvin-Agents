@@ -893,7 +893,7 @@ def investigate_day(
 
     out = Path(out_dir) if out_dir is not None else PR.output_dir(domain)
     out.mkdir(parents=True, exist_ok=True)
-    done = out / f"{day}.investigate.json"
+    done = review_ai.review_file(out, f"{day}.investigate.json")
     lock_path = out / f".{day}.investigate.lock"
 
     # 帶 token 嘅鎖：過期（4 個鐘，長過最長 run）先可以搶；舊程序收尾只會刪自己 token 嘅鎖（Sol 2026-11-29）
@@ -923,7 +923,7 @@ def investigate_day(
             except ValueError:
                 pass
 
-        review_path = out / f"{day}.json"
+        review_path = review_ai.review_file(out, f"{day}.json")
         if not review_path.is_file():
             return {
                 "version": VERSION,
