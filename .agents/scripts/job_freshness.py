@@ -5,7 +5,7 @@
 相反一個 job 靜靜冇再寫輸出（退出碼 0、或者根本冇再跑）就冇人知。
 
 規則（`健康.sh`「自動化排程」用）：
-  * 有登記嘅 job：輸出新鮮 → ✅（退出碼非 0 就註明「已自癒」）；輸出過期 → ❌（唔理退出碼）。
+  * 有登記嘅 job：輸出過期 → ❌；退出碼非 0 而無崩潰時間證明恢復 → ⚠️。
   * 冇登記（冇可靠每次都寫嘅檔，例如 hkjc live、開機 job）→ 照舊睇退出碼。
   * 從未寫過輸出、而 plist 裝咗未夠最大年齡 → ✅「新裝、未到第一次排程」（2026-11-26：astra-audit
     11-25 裝、每週一先跑，被報 ❌）。一有輸出、或者 plist 舊過最大年齡，就照舊判。
@@ -186,7 +186,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
             return "ok", label
         return "warn", f"{label} 上次退出碼 {exit_code}（{c['reason']}，冇輸出可以核對）"
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
-    if c.get("pending_first_run"):
+    if c.get("pending_first_run") and (exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN)):
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
     if not c["fresh"]:
         return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
@@ -197,9 +197,8 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         return "ok", f"{label}（輸出 {age}）"
-    # 退出碼非 0：只有最新 run 自己寫住成功／休眠先算自癒。淨係 log 新鮮唔夠 —— 失敗嗰次都會寫 log（Sol 覆核）。
-    if (c.get("state") or "").lower() in HEALTHY_STATES:
-        return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
+    # launchd 退出碼冇附失敗時間，最新成功輸出亦可能早於崩潰，不能證明自癒。
+
     return "warn", f"{label} 上次退出碼 {exit_code}（輸出 {age}，但冇 run 狀態可以證明已自癒）"
 
 

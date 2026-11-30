@@ -38,13 +38,17 @@ class JobFreshnessTests(unittest.TestCase):
         (self.t / "x.log").write_text("hi")                      # 失敗嗰次都會寫 log，證明唔到自癒
         self.assertEqual(jf.classify("x.log", 75)[0], "warn")
 
-    def test_newest_manifest_succeeded_heals_nonzero_exit(self):
+    def test_older_success_cannot_prove_crash_healed(self):
         d = self.t / "runs" / "2026-11-24"
         d.mkdir(parents=True)
-        (d / "attempt-2.json").write_text(json.dumps({"state": "succeeded"}))
-        level, msg = jf.classify("x.manifest", 75)
-        self.assertEqual(level, "ok")
-        self.assertIn("已自癒", msg)
+        p = d / "attempt-2.json"
+        p.write_text(json.dumps({"state": "succeeded"}))
+        now = time.time()
+        os.utime(p, (now - 12 * 3600, now - 12 * 3600))
+        jf.REGISTRY["x.manifest"] = ([str(p)], 24)
+        level, msg = jf.classify("x.manifest", 2, now=now)
+        self.assertEqual(level, "warn")
+        self.assertIn("冇 run 狀態可以證明", msg)
 
     def test_stale_output_is_bad_even_with_exit_zero(self):
         p = self.t / "x.log"

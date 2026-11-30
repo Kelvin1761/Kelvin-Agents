@@ -195,12 +195,13 @@ def test_au_prices_per_meeting_with_unopened_exemption(tmp_path, monkeypatch):
     _touch(d / "betfair_odds_history.json", NOW - H)
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
-    assert rows["Betfair 賠率（逐場；未開盤場次豁免）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
     import shutil
     shutil.rmtree(runs)
     _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth"], unopened=[f"{day}|Tamworth"])
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "ok"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
 
 
 def test_au_yesterdays_validation_does_not_prove_no_meetings_today(tmp_path, monkeypatch):
@@ -646,7 +647,7 @@ def test_au_discovery_includes_meeting_missing_from_dashboard(tmp_path, monkeypa
         _touch(tmp_path / f"{day} Bendigo Race 1-8" / name, NOW - H)
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
-    assert rows["Betfair 賠率（逐場；未開盤場次豁免）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
 
 
 def test_manifest_directory_scan_error_is_not_ignored(tmp_path, monkeypatch):
@@ -671,3 +672,30 @@ def test_activity_ignores_newer_run_for_different_target_date(tmp_path):
         data["target_date"] = day
         p.write_text(json.dumps(data))
     assert D.manifest_activity("nba", now.timestamp(), tmp_path)[0] is False
+
+
+def test_tennis_previous_target_and_au_evening_race_day(tmp_path):
+    now = datetime(2026, 12, 1, 7, 45).astimezone()
+    for domain, mode, payload in (("tennis", "daily", {}), ("au", "evening", {"steps": [{"step": "discover", "race_day": "2026-12-01"}]})):
+        p = _manifest(tmp_path, domain, "2026-11-30", "x", "succeeded", now - timedelta(hours=9), mode, payload)
+        m = json.loads(p.read_text()); m["target_date"] = "2026-11-29" if domain == "tennis" else "2026-11-30"; p.write_text(json.dumps(m))
+        assert D.manifest_activity(domain, now.timestamp(), tmp_path)[0] is True
+
+
+def test_nba_all_games_started_is_active(tmp_path):
+    now = datetime(2026, 12, 1, 7, 45).astimezone()
+    _manifest(tmp_path, "nba", "2026-12-01", "x", "dormant", now, "pregame", {"steps": [{"reason": "all_games_started"}]})
+    assert D.manifest_activity("nba", now.timestamp(), tmp_path)[0] is True
+
+
+def test_au_empty_api_failed_is_unknown(tmp_path):
+    now = datetime(2026, 12, 1, 7, 45).astimezone()
+    _manifest(tmp_path, "au", "2026-12-01", "x", "failed", now, "morning", {"steps": [{"step": "discover", "status": "ok", "race_day": "2026-12-01", "api_venues": []}]})
+    assert D.au_expected(now.timestamp(), tmp_path)["known"] is False
+
+
+def test_hk_watch_notification_date_counts(tmp_path, monkeypatch):
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"notifications": {"racecard_available": "2026-11-29|ShaTin"}}))
+    monkeypatch.setenv("WC_HKJC_STATE", str(state))
+    assert D.hk_sections_expected(tmp_path, _hk_ts(2026, 12, 5)) == Date(2026, 11, 29)

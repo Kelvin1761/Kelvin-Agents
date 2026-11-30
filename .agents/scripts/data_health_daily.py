@@ -263,7 +263,17 @@ def manifest_activity(domain: str, now: float, runs: Path | None = None, modes: 
     today = datetime.fromtimestamp(now).date().isoformat()
     # Explicit target dates take precedence over completion time; an evening run
     # for tomorrow cannot decide whether today's card is active.
-    rows = [r for r in rows if not r["manifest"].get("target_date") or r["manifest"]["target_date"] == today]
+    def relevant(r):
+        m = r["manifest"]
+        if domain == "tennis":
+            return not m.get("target_date") or m["target_date"] in {today, (datetime.fromtimestamp(now).date() - timedelta(days=1)).isoformat(), (datetime.fromtimestamp(now).date() - timedelta(days=2)).isoformat()}
+        if domain == "au":
+            days = [step.get("race_day") for op in m.get("operations", []) if isinstance(op, dict)
+                    for step in ((op.get("detail") or {}).get("source_payload") or {}).get("steps", [])
+                    if step.get("step") == "discover" and step.get("race_day")]
+            return today in days if days else not m.get("target_date") or m["target_date"] == today
+        return not m.get("target_date") or m["target_date"] == today
+    rows = [r for r in rows if relevant(r)]
     signal = next((r for r in rows if r["state"] in ACTIVE_STATES or r["state"] == "dormant"), None)
     if bad and (signal is None or max(t for t, _ in bad) > signal["ts"]):
         return None, f"{domain} 有 {len(bad)} 個 run manifest 讀唔到（{Path(bad[0][1]).name}…），未能確認今日應否有數據"
@@ -273,6 +283,8 @@ def manifest_activity(domain: str, now: float, runs: Path | None = None, modes: 
         states = "、".join(sorted({r["state"] for r in rows}))
         return None, f"{domain} 最近 run 全部失敗／未完成（{states}），未能確認今日應否有數據"
     if signal["state"] == "dormant":
+        if domain == "nba" and any(step.get("reason") == "all_games_started" for op in signal["manifest"].get("operations", []) if isinstance(op, dict) for step in ((op.get("detail") or {}).get("source_payload") or {}).get("steps", [])):
+            return True, "NBA 賽事已開賽，並非無賽"
         return False, "排程最新一個 run 報休眠（dormant）"
     return True, f"最新有效 run {signal['state']}（{signal['mode']}）"
 
@@ -298,6 +310,8 @@ def au_expected(now: float, runs: Path | None = None) -> dict:
             for step in sp.get("steps") or []:
                 if (schedule is None and step.get("step") == "discover" and step.get("status") == "ok"
                         and step.get("race_day") == today and isinstance(step.get("api_venues"), list)):
+                    if not step["api_venues"]:
+                        return {"meetings": [], "odds_not_open": set(), "known": False, "reason": "AU discover API 場次名單為空，未能證實無賽"}
                     schedule = {str(v) for v in step["api_venues"] if v}
             dv = sp.get("dashboard_validation")
             if not isinstance(dv, dict):
@@ -385,7 +399,10 @@ def hk_scheduler_race_days() -> set[Date]:
         except (OSError, ValueError):
             continue
         out = set()
-        for k in (st.get("meetings") or {}) if isinstance(st, dict) else []:
+        keys = list((st.get("meetings") or {})) if isinstance(st, dict) else []
+        if isinstance(st, dict):
+            keys.append((st.get("notifications") or {}).get("racecard_available", ""))
+        for k in keys:
             m = re.match(r"^(\d{4}-\d{2}-\d{2})[|_](ShaTin|HappyValley)", str(k))
             if m:
                 out.add(Date.fromisoformat(m.group(1)))
@@ -535,8 +552,8 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         Source("au", "Formguide（每個今日場次都要有）", 36, au_reader(["*Formguide.md"]), active=au_active()),
         Source("au", "Sportsbet 賠率快照（逐場；未開盤場次豁免）", 30, au_reader(["odds_history.json", "Odds.json"], True),
                active=au_active(True)),
-        Source("au", "Betfair 賠率（逐場；未開盤場次豁免）", 30, au_reader(["betfair_odds_history.json"], True),
-               active=au_active(True)),
+        Source("au", "Betfair 賠率（逐場）", 30, au_reader(["betfair_odds_history.json"]),
+               active=au_active()),
         Source("au", "賽果語料（CSV）", 48, _g(str(au / "AU_Historical_Raw_Race_Results.csv"))),
         Source("au", "Sportsbet 全場時間事件", 72, _g(str(au / "AU_SB_FullTime_Events.json.gz"))),
         Source("au", "WinningTime 速度基準", 8 * 24, _g(str(au / "AU_Speed_Reference.json"))),
