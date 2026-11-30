@@ -23,6 +23,7 @@ import glob
 import json
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 HOME = Path.home()
@@ -95,6 +96,171 @@ EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health"}
 
 FAILED_STATES = {"failed", "partial", "blocked", "error"}
 HEALTHY_STATES = {"succeeded", "dormant", "complete", "completed", "ok", "running"}
+SUPERSEDED_WINDOW_SECONDS = 6 * 3600
+_AU_BAD_MEETING_STATUSES = {
+    "pending_extraction", "refresh_deferred", "temporary_failure",
+    "reflection_failed", "analysed_partial", "awaiting_source",
+    "failed", "pending_results", "partial_results",
+    "archive_blocked_corpus", "archive_conflict",
+    "no_local_folder", "source_never_listed",
+}
+
+
+def _read_json(path: str) -> dict | None:
+    if not path.endswith(".json"):
+        return None
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _parse_iso_ts(val: str | None) -> float | None:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float | None:
+    if isinstance(data, dict):
+        for key in ("completed_at", "started_at"):
+            val = data.get(key)
+            if val:
+                ts = _parse_iso_ts(str(val))
+                if ts is not None:
+                    return ts
+    return fallback_ts
+
+
+def _is_lock_blocked(run_json: dict) -> bool:
+    if str(run_json.get("status") or "").lower() in {"skipped_locked", "locked"}:
+        return True
+    if str(run_json.get("reason") or "").lower() == "scheduler_locked":
+        return True
+    ops = run_json.get("operations")
+    for op in ops if isinstance(ops, list) else []:
+        if not isinstance(op, dict):
+            continue
+        if str(op.get("status") or "").lower() in {"skipped_locked", "locked"}:
+            return True
+        detail = op.get("detail")
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        if isinstance(payload, dict):
+            if str(payload.get("status") or "").lower() in {"skipped_locked", "locked"}:
+                return True
+            if str(payload.get("reason") or "").lower() == "scheduler_locked":
+                return True
+    return False
+
+
+def _au_source_payload(run_json: dict) -> dict | None:
+    if isinstance(run_json.get("steps"), list):
+        return run_json
+    ops = run_json.get("operations")
+    if not isinstance(ops, list) or not ops:
+        return None
+    found: dict | None = None
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        op_status = str(op.get("status") or "").lower()
+        if op_status in {"failed", "blocked", "error", "adapter_timeout"} or op_status.startswith("adapter_exception:"):
+            return None
+        detail = op.get("detail")
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        if isinstance(payload, dict):
+            found = payload
+    return found
+
+
+def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
+    is_au = (
+        label.startswith("au-wong-choi.")
+        or label.startswith("au.")
+        or str(run_json.get("domain") or "").lower() == "au"
+    )
+    if not is_au:
+        return False
+    payload = _au_source_payload(run_json)
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("errors") or payload.get("publication_rejected"):
+        return False
+    steps = payload.get("steps")
+    if not isinstance(steps, list):
+        return False
+    has_odds_degraded = False
+    verify_live_ok = False
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        step_name = s.get("step")
+        step_status = s.get("status")
+        if step_name == "outcome" and step_status == "odds-degraded":
+            has_odds_degraded = True
+        elif step_name == "outcome" and step_status == "partial" and s.get("retryable"):
+            return False
+        elif step_name == "outcome" and step_status == "needs-attention":
+            return False
+        elif step_name == "site-gate" and step_status == "tripped":
+            return False
+        elif step_name == "verify-live":
+            if step_status == "ok":
+                verify_live_ok = True
+            elif step_status == "failed":
+                return False
+    if not has_odds_degraded:
+        return False
+    for m in payload.get("meetings_processed") or []:
+        if isinstance(m, dict) and str(m.get("status") or "").lower() in _AU_BAD_MEETING_STATUSES:
+            return False
+    dv = payload.get("dashboard_validation")
+    if isinstance(dv, dict) and dv.get("ok") is False:
+        return False
+    deploy = payload.get("cloudflare_deployment")
+    if not isinstance(deploy, dict) or deploy.get("ok") is not True:
+        return False
+    verified = deploy.get("verified")
+    if isinstance(verified, dict) and verified.get("ok") is not True:
+        return False
+    return (isinstance(verified, dict) and verified.get("ok") is True) or deploy.get("skipped") == "no-change" or verify_live_ok
+
+
+def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> str | None:
+    """窄版可忽略失敗：只認 (a) 撞鎖後 6 個鐘內有 ok/succeeded、(b) AU partial 淨係 odds-degraded 且部署驗證成功。"""
+    if not isinstance(run_json, dict):
+        return None
+    state = str(run_json.get("state") or run_json.get("status") or "").lower()
+    if state == "blocked" and _is_lock_blocked(run_json):
+        t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
+        if t0 is None:
+            return None
+        for pat in REGISTRY.get(label, ([], 0))[0]:
+            for path in glob.iglob(pat):
+                other = _read_json(path)
+                if not other:
+                    continue
+                other_state = str(other.get("state") or other.get("status") or "").lower()
+                if other_state not in {"ok", "succeeded"}:
+                    continue
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    mtime = None
+                t1 = _run_timestamp(other, fallback_ts=mtime)
+                if t1 is not None and 0 < (t1 - t0) <= SUPERSEDED_WINDOW_SECONDS:
+                    return "superseded_blocked"
+        return None
+    if state == "partial" and _is_au_odds_degraded_only(label, run_json):
+        return "odds_degraded_only"
+    return None
 
 
 def newest(patterns: list[str]) -> tuple[float, str] | None:
@@ -167,12 +333,17 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
         pending = installed is not None and installed <= max_age
+    data = _read_json(hit[1]) if hit else None
+    run_ts = _run_timestamp(data, fallback_ts=hit[0]) if hit else None
+    benign = benign_failure(label, data, _run_ts=hit[0]) if (hit and data) else None
     return {"label": label, "registered": True, "max_age_hours": max_age,
             "age_hours": None if age is None else round(age, 2),
             "fresh": age is not None and age <= max_age,
             "pending_first_run": pending,
             "state": run_state(hit[1]) if hit else None,
-            "skipped_locked": bool(hit) and skipped_locked(hit[1])}
+            "skipped_locked": bool(hit) and skipped_locked(hit[1]),
+            "benign": benign,
+            "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
 def classify(label: str, exit_code: int | None, now: float | None = None,
@@ -188,6 +359,8 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
     if not c["fresh"]:
         return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+    if c.get("benign"):
+        return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
         return "warn", f"{label} 最新 run 撞鎖跳過（{age}；另一個 run 揸住鎖，下一轉會做返）"
     if (c.get("state") or "").lower() in FAILED_STATES:
@@ -217,6 +390,7 @@ def main(argv=None) -> int:
     else:
         for r in rows:
             mark = ("🆕" if r.get("pending_first_run") else
+                    "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")
             print(f"{mark} {r['label']:38s} {r['age_hours']} / {r['max_age_hours']} 鐘  {r['state'] or ''}")

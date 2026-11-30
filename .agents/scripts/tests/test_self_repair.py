@@ -376,6 +376,87 @@ class SelfRepairTests(unittest.TestCase):
         patterns = job_freshness.REGISTRY["central-wong-choi.self-repair"][0]
         self.assertEqual(sorted(Path(p).name for p in patterns), ["latest-dryrun.json", "latest.json"])
 
+    def test_benign_failure_skips_incident_and_counts_in_summary(self):
+        fake = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded(), SLOT: loaded()})
+        self.fresh["au-wong-choi.evening"] = {
+            "fresh": True, "state": "partial", "benign": "odds_degraded_only",
+            "run_at": sr._iso(NOW - 60),
+        }
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        report = self.make(fake).run()
+        self.assertEqual([u["label"] for u in report.unknown], [SLOT])
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("今日：benign 1｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
+
+    def test_pending_verification_enters_on_fix_commit_and_verifies_success(self):
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    assert "self-repair" not in cmd       # 只 grep label
+                    return 0, "abc1234deadbeef\n"
+                return 0, ""
+
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 60)}
+        # 1. 首報事故
+        r1 = self.make(fake, now=NOW).run()
+        self.assertEqual(len(r1.unknown), 1)
+        self.assertEqual(len(fake.telegrams), 1)
+        # 2. 第二輪 git log 有 commit → 入 pending，唔再報
+        r2 = self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(r2.unknown, [])
+        self.assertEqual(len(fake.telegrams), 1)
+        state = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(state["pending_verification"][SLOT]["commit"], "abc1234deadbeef")
+        # 3. 仲未有新 run（run_at <= since）→ 留喺 pending
+        self.make(fake, now=NOW + 3600).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        # 4. 新 run 成功 → 發「✅ <label> 修正已驗證」並移除 pending
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 4000)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), 2)
+        self.assertIn(f"✅ {SLOT} 修正已驗證", fake.telegrams[1])
+        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 1｜要 Opus 1｜自動動作 0", fake.telegrams[1])
+        state_after = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state_after["pending_verification"])
+
+    def test_pending_verification_failure_notifies_invalid_and_blocks_same_commit(self):
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    return 0, "badfix123456\n"
+                return 0, ""
+
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "pending_verification": {SLOT: {"since": sr._iso(NOW), "commit": "badfix123456"}},
+        }))
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW + 1000)}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn(f"❌ {SLOT} 修正無效", fake.telegrams[0])
+        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
+        state = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state["pending_verification"])
+        # 同一個失敗咗嘅 commit 唔可以再入 pending
+        self.make(fake, now=NOW + 3600).run()
+        state2 = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state2["pending_verification"])
+
+    def test_daily_summary_line_includes_auto_actions_and_pending_counts(self):
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "pending_verification": {TICK: {"since": sr._iso(NOW - 600), "commit": "fix1111"}},
+        }))
+        fake = FakeSystem(self.tmp, {"au-wong-choi.bot": loaded(), TICK: loaded(), SLOT: loaded()})
+        self.stale("au-wong-choi.bot")
+        self.fresh[TICK] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 1200)}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("今日：benign 0｜等驗證 1｜已驗證 0｜要 Opus 1｜自動動作 1", fake.telegrams[0])
+
 
 if __name__ == "__main__":
     unittest.main()

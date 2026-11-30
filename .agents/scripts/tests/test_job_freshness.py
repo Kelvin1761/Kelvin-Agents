@@ -163,6 +163,73 @@ class JobFreshnessTests(unittest.TestCase):
         known = set(self._reg) | set(jf.UNREGISTERED_REASON)
         self.assertFalse(labels - known, f"新 launchd job 未登記輸出：{sorted(labels - known)}")
 
+    def test_benign_failure_superseded_blocked_within_6h_and_timeout_fails(self):
+        d = self.t / "runs" / "2026-11-30"
+        d.mkdir(parents=True)
+        blocked = {"state": "blocked", "completed_at": "2026-11-30T10:00:00+00:00",
+                   "operations": [{"status": "skipped_locked", "detail": {"source_payload": {"status": "skipped_locked"}}}]}
+        (d / "attempt-1.json").write_text(json.dumps(blocked))
+        # 冇後續成功 → 唔當 benign
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        # 7 個鐘後先成功（超 6 個鐘窗）→ 唔當 benign
+        (d / "attempt-2.json").write_text(json.dumps({"state": "succeeded", "completed_at": "2026-11-30T17:01:00+00:00"}))
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        # 2 個鐘後有 ok/succeeded → 回 superseded_blocked
+        (d / "attempt-3.json").write_text(json.dumps({"status": "ok", "completed_at": "2026-11-30T12:00:00+00:00"}))
+        self.assertEqual(jf.benign_failure("x.manifest", blocked), "superseded_blocked")
+        # 非撞鎖（firewall_blocked）唔當 benign
+        firewall = {"state": "blocked", "completed_at": "2026-11-30T10:00:00+00:00",
+                    "operations": [{"status": "blocked", "detail": {"source_payload": {"status": "firewall_blocked"}}}]}
+        self.assertIsNone(jf.benign_failure("x.manifest", firewall))
+        # classify 經 benign_failure 判 ok
+        os.utime(d / "attempt-1.json", (time.time(), time.time()))
+        os.utime(d / "attempt-3.json", (time.time() - 10, time.time() - 10))
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "ok")
+        self.assertIn("superseded_blocked", msg)
+
+    def test_benign_failure_au_odds_degraded_only_and_rejects_other_causes(self):
+        jf.REGISTRY["au-wong-choi.evening"] = ([str(self.t / "au" / "attempt-*.json")], 28)
+        d = self.t / "au"
+        d.mkdir(parents=True)
+        good_au = {
+            "domain": "au",
+            "state": "partial",
+            "operations": [{"operation": "predict", "status": "partial", "detail": {"exit_code": 75, "source_payload": {
+                "status": "partial",
+                "errors": [],
+                "meetings_processed": [{"meeting": "Randwick", "status": "analysed"}],
+                "dashboard_validation": {"ok": True, "quality_issues": ["Randwick R1: dashboard win/place odds 0/8 runners"]},
+                "cloudflare_deployment": {"ok": True, "verified": {"ok": True}},
+                "steps": [
+                    {"step": "verify-live", "status": "ok"},
+                    {"step": "outcome", "status": "odds-degraded", "meetings": ["Randwick"]},
+                    {"step": "outcome", "status": "partial", "retryable": None},
+                ],
+            }}}],
+        }
+        (d / "attempt-1.json").write_text(json.dumps(good_au))
+        self.assertEqual(jf.benign_failure("au-wong-choi.evening", good_au), "odds_degraded_only")
+        level, msg = jf.classify("au-wong-choi.evening", 75)
+        self.assertEqual(level, "ok")
+        self.assertIn("odds_degraded_only", msg)
+
+        # 有 retryable / errors / 未驗證部署 → 照報 bad
+        with_retry = json.loads(json.dumps(good_au))
+        with_retry["operations"][0]["detail"]["source_payload"]["steps"][2]["retryable"] = ["pending_extraction"]
+        self.assertIsNone(jf.benign_failure("au-wong-choi.evening", with_retry))
+        (d / "attempt-1.json").write_text(json.dumps(with_retry))
+        self.assertEqual(jf.classify("au-wong-choi.evening", 75)[0], "bad")
+
+        unverified = json.loads(json.dumps(good_au))
+        unverified["operations"][0]["detail"]["source_payload"]["cloudflare_deployment"] = {"ok": True, "verified": {"ok": False}}
+        self.assertIsNone(jf.benign_failure("au-wong-choi.evening", unverified))
+
+        # 非 AU label 唔認 odds_degraded_only
+        non_au = json.loads(json.dumps(good_au))
+        non_au["domain"] = "nba"
+        self.assertIsNone(jf.benign_failure("nba-wong-choi.production", non_au))
+
 
 if __name__ == "__main__":
     unittest.main()
