@@ -50,6 +50,8 @@ class ShadowArm:
     excluded_families: frozenset = frozenset()
     label: str = ""  # one line for the dashboard; the rule itself is the fields above
     max_disagreement: float | None = None  # keep only edge <= this (None = no limit)
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 ARM_LABELS = {

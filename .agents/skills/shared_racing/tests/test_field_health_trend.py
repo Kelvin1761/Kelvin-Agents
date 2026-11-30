@@ -137,7 +137,12 @@ class TrendTests(unittest.TestCase):
 
     def test_time_column_dying_is_reported(self):
         """Time has sources now, so a dead column must raise an alarm."""
-        _week, findings = self._findings(csv={"dead_from": "2026-08-17", "column": "Time"})
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            ledger = tmp / "l.jsonl"
+            fh.record("au", _corpus(tmp), "2026-07-01", ledger,
+                      _results_csv(tmp / "results.csv", dead_from="2026-08-17", column="Time"))
+            _week, findings = fh.trend(fh.read_ledger(ledger), today=dt.date(2026, 9, 14))
         time = [f for f in findings if f["field"] == "Time"]
         self.assertEqual([f["status"] for f in time], ["dead"])
 
@@ -160,8 +165,10 @@ class TrendTests(unittest.TestCase):
         rows = [{"week": w, "source": "results_csv", "field": "Time", "n": 500, "fill_rate": 1.0}
                 for w in ("2026-W32", "2026-W33", "2026-W34")]
         rows.append({"week": "2026-W35", "source": "results_csv", "field": "Time", "n": 50, "fill_rate": 0.0})
-        _week, findings = fh.trend(rows, "2026-W35")
-        self.assertEqual(findings, [])
+        _week, findings = fh.trend(rows, "2026-W35", today=TODAY)
+        # Time 係 lagged 欄位：成熟比較週 W33 只有一週基準 → 要明講「未判」，唔可以俾人當冇事
+        self.assertEqual([(f["status"], f["week"]) for f in findings], [("unjudged", "2026-W33")])
+        self.assertIn("基準只有 1 週", findings[0]["detail"])
 
 
 if __name__ == "__main__":
@@ -186,3 +193,96 @@ def test_intentionally_disabled_scores_keep_warning_with_provenance_context():
     assert len(warnings) == 2
     assert all(f['status'] == 'degrading' for f in warnings)
     assert all('72.4%' in f['detail'] and '唔等於抽取缺失' in f['detail'] for f in warnings)
+
+
+def test_mature_week_boundaries():
+    monday = dt.date(2026, 8, 31)
+    assert not fh.mature_week("2026-W36", today=monday)
+    assert fh.mature_week("2026-W35", today=monday)
+    assert not fh.mature_week("2026-W34", "results_csv", "Time", monday)
+    assert fh.mature_week("2026-W33", "results_csv", "Time", monday)
+    assert fh.trend([{"week": "2026-W36", "source": "leaf", "field": "x", "n": 500}],
+                    week="2026-W36", today=monday) == ("2026-W36", [])
+def test_retired_leaves_do_not_report_missing_after_retirement():
+    rows = [
+        {"week": week, "source": "leaf", "field": field, "n": 250,
+         "neutral_rate": 0.1, "spread": 5.0}
+        for field in ("proven_class_feature", "trackwork_trend_score", "active_feature")
+        for week in ("2026-W45", "2026-W46")
+    ]
+    rows.append({"week": "2026-W47", "source": "leaf", "field": "other",
+                 "n": 250, "neutral_rate": 0.1, "spread": 5.0})
+    _, findings = fh.trend(rows, "2026-W47")
+    assert [f["field"] for f in findings] == ["active_feature"]
+
+
+def test_lagged_time_fixed_mature_week_missing_is_unjudged_and_shows_actual_week():
+    today = dt.date(2026, 11, 30)  # 2026-W49 星期一；目標 W48，Time 應檢 W46
+    # 1. W46 缺資料：唔可以倒退用 W45 判，要標「未判」同埋顯示 W46
+    missing_w46 = [
+        {"week": w, "source": "results_csv", "field": "Time", "n": 500, "fill_rate": 0.0 if w == "2026-W45" else 1.0}
+        for w in ("2026-W42", "2026-W43", "2026-W44", "2026-W45")
+    ]
+    missing_w46.append({"week": "2026-W48", "source": "leaf", "field": "x", "n": 500, "neutral_rate": 0.1, "spread": 5.0})
+    wk, findings = fh.trend(missing_w46, week="2026-W48", today=today)
+    assert wk == "2026-W48"
+    assert len(findings) == 1 and findings[0]["status"] == "unjudged" and findings[0]["week"] == "2026-W46"
+    txt = fh.format_findings("au", wk, findings, today=today)
+    assert "未判" in txt and "2026-W46" in txt and "冇欄位變差" not in txt
+
+    # 2. W46 有資料而且死咗：顯示實際比較週 2026-W46
+    dead_w46 = missing_w46 + [{"week": "2026-W46", "source": "results_csv", "field": "Time", "n": 500, "fill_rate": 0.0}]
+    wk2, findings2 = fh.trend(dead_w46, week="2026-W48", today=today)
+    assert len(findings2) == 1 and findings2[0]["status"] == "dead" and findings2[0]["week"] == "2026-W46"
+    txt2 = fh.format_findings("au", wk2, findings2, today=today)
+    assert "2026-W48" in txt2 and "比較 2026-W46" in txt2
+
+
+def test_unfinished_week_cli_prints_unjudged(tmp_path, capsys):
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text("", encoding="utf-8")
+    current_week = fh.iso_week(dt.date.today().isoformat())
+    rc = fh.main(["--platform", "au", "--trend", "--week", current_week, "--ledger", str(ledger)])
+    out = capsys.readouterr().out
+    assert rc == 0 and "未判" in out and "冇欄位變差" not in out
+
+
+def _lagged_rows(weeks, fill=1.0, n=500):
+    rows = [{"week": w, "source": "results_csv", "field": "Time", "n": n, "fill_rate": fill} for w in weeks]
+    rows.append({"week": "2026-W48", "source": "leaf", "field": "x", "n": 500, "neutral_rate": 0.1, "spread": 5.0})
+    return rows
+
+
+def test_lagged_field_missing_week_with_single_week_baseline_is_unjudged_not_clean():
+    today = dt.date(2026, 11, 30)
+    rows = _lagged_rows(["2026-W45"])                  # W46 缺失、基準得一週
+    wk, findings = fh.trend(rows, week="2026-W48", today=today)
+    assert len(findings) == 1 and findings[0]["status"] == "unjudged" and findings[0]["week"] == "2026-W46"
+    assert "基準只有 1 週" in findings[0]["detail"]
+    txt = fh.format_findings("au", wk, findings, today=today)
+    assert "未判" in txt and "冇欄位變差" not in txt
+
+
+def test_lagged_field_thin_comparison_week_is_unjudged_not_clean():
+    today = dt.date(2026, 11, 30)
+    rows = _lagged_rows(["2026-W43", "2026-W44", "2026-W45"]) + [
+        {"week": "2026-W46", "source": "results_csv", "field": "Time", "n": 50, "fill_rate": 0.0}]
+    wk, findings = fh.trend(rows, week="2026-W48", today=today)
+    assert len(findings) == 1 and findings[0]["status"] == "unjudged" and findings[0]["week"] == "2026-W46"
+    assert "樣本不足" in findings[0]["detail"]
+    txt = fh.format_findings("au", wk, findings, today=today)
+    assert "未判" in txt and "2026-W46" in txt and "冇欄位變差" not in txt
+
+
+def test_au_ledger_without_any_time_records_is_unjudged_not_all_clear():
+    today = dt.date(2026, 11, 30)
+    rows = [{"week": w, "source": "leaf", "field": "x", "n": 500, "neutral_rate": 0.1, "spread": 5.0}
+            for w in ("2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
+    _, findings = fh.trend(rows, week="2026-W48", today=today, platform="au")
+    assert [(f["field"], f["status"]) for f in findings] == [("Time", "unjudged")]
+    txt = fh.format_findings("au", "2026-W48", findings, today=today)
+    assert "未判" in txt and "冇欄位變差" not in txt
+    _, plain = fh.trend(rows, week="2026-W48", today=today)           # 冇傳 platform = 舊行為
+    assert plain == []
+    _, hk = fh.trend(rows, week="2026-W48", today=today, platform="hkjc")
+    assert hk == []

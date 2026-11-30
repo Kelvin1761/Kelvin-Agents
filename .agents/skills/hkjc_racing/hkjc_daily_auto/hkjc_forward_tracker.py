@@ -44,6 +44,8 @@ class ForwardTest:
     action: str = "夠數之後要人手做 Stage 4 review"
     decided: str = ""             # 人手判完寫低結論；之後只顯示，唔再提醒
     extra: dict = field(default_factory=dict)
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (

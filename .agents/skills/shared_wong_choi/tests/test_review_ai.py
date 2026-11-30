@@ -62,7 +62,7 @@ def test_register_states_and_dedupe(tmp_path, monkeypatch):
             {"title": "meh", "cohort": ["tag:y"], "direction": "model_over", "review": {"leak": False, "worth": False}}]
     assert R.register("hkjc", "2026-11-25", hyps) == 2
     rows = [json.loads(x) for x in (tmp_path / "learning" / "hypotheses.jsonl").read_text().splitlines()]
-    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "covered"}
+    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "watching"}
     assert R.register("hkjc", "2026-11-26", hyps) == 0          # 同條件唔重複入帳
 
 
@@ -296,6 +296,81 @@ def test_unknown_cohort_cannot_reach_reviewer(monkeypatch):
     assert not error and reviewed[0]["review"]["leak"] is True
 
 
+def test_registered_arm_and_mechanism_evidence(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    assert "max_disagree20" in R.registered_arms("tennis")
+    au_arms = R.registered_arms("au")
+    assert {"EXP-20261126-01", "EXP-20261126-02", "l600_recency"} <= au_arms
+    assert "l600_recency" in R.registry_description("au")
+
+    def hyp(cohort, direction="model_over", arm=None):
+        return {"title": "market", "cohort": cohort, "direction": direction, "why": "10/20",
+                "review": {"leak": False, "worth": True, "arm": arm}}
+
+    # 冇登記 cohort/direction 嘅真 arm（max_disagree20 / l600_recency）只可以入 watching
+    assert R.register("tennis", "2026-11-25", [hyp(["gap:模型高過市場 ≥10pp"], arm="max_disagree20")]) == 1
+    assert R.register("au", "2026-11-25", [hyp(["tag:末段弱"], arm="l600_recency")]) == 1
+    # 網球 gap: / fav: / featured: 唔可以互相合併；同 cohort 唔同方向亦唔可以合併
+    assert R.register("tennis", "2026-11-26", [hyp(["fav:市場熱門（≥50%）"], arm="max_disagree20")]) == 1
+    assert R.register("tennis", "2026-11-26", [hyp(["gap:模型高過市場 ≥10pp"], direction="model_under")]) == 1
+    # 只有正規化 cohort 相同＋方向相同先會合併入 evidence
+    assert R.register("tennis", "2026-11-27", [hyp(["gap: 模型高過市場  ≥10pp"], direction="model_over")]) == 0
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 4
+    assert all(r["state"] == "watching" and r["arm"] is None for r in rows)
+    assert rows[0]["evidence"][0]["date"] == "2026-11-27" and rows[0]["evidence"][0]["why"] == "10/20"
+
+
+def test_arm_covers_requires_matching_cohort_and_direction(tmp_path, monkeypatch):
+    reg = tmp_path / "tracker.py"
+    reg.write_text(
+        'FORWARD_TESTS = (\n'
+        '    ForwardTest("a1", "t", "EXP-1", "k", 10, cohort=("tag:A", "days:休 ≥90 日"), direction="model_over"),\n'
+        '    ForwardTest("a2", "t", "EXP-2", "k", 10),\n'
+        ')\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(R.REGISTRIES, "hkjc", ((reg, "FORWARD_TESTS"),))
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    hyps = [
+        {"title": "wrong-dir", "cohort": ["tag:A", "days:休 ≥90 日"], "direction": "model_under",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+        {"title": "wrong-cohort", "cohort": ["tag:A"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+        {"title": "no-spec", "cohort": ["tag:B"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a2"}},
+        {"title": "exact", "cohort": ["days:休 ≥90 日", "tag:A"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+    ]
+    assert R.register("hkjc", "2026-11-28", hyps) == 4
+    by_title = {r["title"]: r for r in (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines())}
+    for title in ("wrong-dir", "wrong-cohort", "no-spec"):
+        assert by_title[title]["state"] == "watching" and by_title[title]["arm"] is None
+    assert by_title["exact"]["state"] == "covered" and by_title["exact"]["arm"] == "a1"
+
+
+def test_legacy_covered_row_without_valid_arm_is_revalidated(tmp_path, monkeypatch):
+    reg = tmp_path / "tracker.py"
+    reg.write_text('FORWARD_TESTS = (ForwardTest("a1", "t", "EXP-1", "k", 10, cohort=("tag:A",), direction="model_over"),)\n',
+                   encoding="utf-8")
+    monkeypatch.setitem(R.REGISTRIES, "hkjc", ((reg, "FORWARD_TESTS"),))
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    legacy = {"id": "H-hkjc-1", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:B"],
+              "direction": "model_over", "state": "covered", "arm": None}
+    good = {"id": "H-hkjc-2", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:A"],
+            "direction": "model_over", "state": "covered", "arm": "a1"}
+    path.write_text("".join(json.dumps(r) + "\n" for r in (legacy, good)), encoding="utf-8")
+    assert R.effective_state(legacy) == "watching" and R.effective_state(good) == "covered"
+    assert R.effective_state(dict(good, arm="nope")) == "watching"
+    hyp = lambda cohort: {"title": "t", "cohort": cohort, "direction": "model_over", "why": "w",
+                          "review": {"leak": False, "worth": True, "arm": None}}
+    # 舊 covered(arm=None) 當 watching：同條件會合併入 evidence，唔開新列
+    assert R.register("hkjc", "2026-11-28", [hyp(["tag:B"]), hyp(["tag:A"])]) == 0
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2 and rows[0]["evidence"] and rows[1]["evidence"]
 def test_archive_old_reviews_moves_protects_and_is_idempotent(tmp_path):
     au = tmp_path / "reviews" / "au"
     hk = tmp_path / "reviews" / "hkjc"

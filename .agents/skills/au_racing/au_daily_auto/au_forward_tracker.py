@@ -33,6 +33,8 @@ class ForwardTest:
     action: str          # 夠數之後要做乜
     status_file: str = ""
     ready_from_status: bool = False   # True = 跟狀態檔自己嘅 boolean `ready`（只限要同時夠賽日＋場數嘅測試）
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (

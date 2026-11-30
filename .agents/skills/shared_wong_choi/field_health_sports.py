@@ -305,11 +305,16 @@ def telegram_text(domain: str, day: str, due: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def weekly_table(domain: str, weeks: int = 8) -> list[dict]:
-    """每週健康巡查（health_sweep）用：逐欄逐 ISO 週嘅平均填充率／唔同值／n（同賽馬 *_Field_Health.jsonl 一樣嘅欄位名）。"""
+def weekly_table(domain: str, weeks: int = 8, today: str | Date | None = None) -> list[dict]:
+    """每週健康巡查（health_sweep）用：逐欄逐 ISO 週嘅平均填充率／唔同值／n（同賽馬 *_Field_Health.jsonl 一樣嘅欄位名）。
+    先用 as_of 過濾未完週，再揀最近 `weeks` 週。"""
+    as_of = Date.fromisoformat(today) if isinstance(today, str) else (today or Date.today())
+    current_monday = as_of - timedelta(days=as_of.weekday())
     agg: dict[tuple, list[dict]] = defaultdict(list)
     for r in load(domain):
         y, w, _ = Date.fromisoformat(r["date"]).isocalendar()
+        if (current_monday - Date.fromisocalendar(y, w, 1)).days // 7 < 1:
+            continue
         agg[(f"{y}-W{w:02d}", r["field"])].append(r)
     keep = sorted({k[0] for k in agg})[-weeks:]
     out = []

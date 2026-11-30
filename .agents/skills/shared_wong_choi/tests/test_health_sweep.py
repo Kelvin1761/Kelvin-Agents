@@ -57,7 +57,7 @@ def test_empty_quote_is_not_confirmation():
 
 def test_no_samples_not_ok(monkeypatch):
     monkeypatch.setattr(H, "sample_platform", lambda *a, **k: ([], {}))
-    monkeypatch.setattr(H, "field_health_table", lambda p: [])
+    monkeypatch.setattr(H, "field_health_table", lambda p, **k: [])
     monkeypatch.setattr(H, "run_ai", lambda *a, **k: (_ for _ in ()).throw(AssertionError("唔應該叫 AI")))
     assert H.build(5, 1, "2026-11-30")["status"] == "no_samples"
 
@@ -78,3 +78,59 @@ def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
     H.run_ai({"spot_checks": [], "field_health": {}})
     assert [c[c.index("run") + 1] for c in calls] == ["third", "quick"]
     assert "--provider" not in calls[0] and calls[1][calls[1].index("--provider") + 1] == "codex"
+
+
+def test_build_excludes_known_retired_fields(monkeypatch):
+    import field_health_sports as FHS
+    seen = {}
+    monkeypatch.setattr(H, "sample_platform", lambda plat, *a, **k: (
+        [SAMPLE] if plat == "au" else [], {"meetings": 1, "pool": 1, "sampled": 1 if plat == "au" else 0}))
+    monkeypatch.setattr(H, "field_health_table", lambda p, **k: [])
+    monkeypatch.setattr(FHS, "weekly_table", lambda p, **k: (
+        [{"week": "2026-W48", "source": "daily", "field": "availability.official_level", "n": 10, "fill_rate": 0.0, "distinct": 0},
+         {"week": "2026-W48", "source": "daily", "field": "mc_model_version", "n": 10, "fill_rate": 0.0, "distinct": 0},
+         {"week": "2026-W48", "source": "daily", "field": "availability.espn_level", "n": 10, "fill_rate": 0.9, "distinct": 3}]
+        if p == "nba" else []))
+    monkeypatch.setattr(H, "run_ai", lambda pkt, **k: seen.update(pkt) or ({"spot_checks": [], "field_health": []}, "", "Hydrogen"))
+    out = H.build(5, 1, "2026-11-30")
+    assert out["status"] == "ok"
+    assert [r["field"] for r in seen["field_health"]["nba"]] == ["availability.espn_level"]
+
+
+def test_build_passes_same_as_of_and_filters_before_eight_weeks(monkeypatch, tmp_path):
+    import json
+    import field_health_sports as FHS
+    import model_probability as M
+
+    as_of_seen = {}
+    orig_racing = H.field_health_table
+    orig_sports = FHS.weekly_table
+    monkeypatch.setattr(H, "sample_platform", lambda plat, *a, **k: (
+        [SAMPLE] if plat == "au" else [], {"meetings": 1, "pool": 1, "sampled": 1 if plat == "au" else 0}))
+    monkeypatch.setattr(H, "field_health_table", lambda p, **k: (as_of_seen.setdefault(p, k.get("today")), orig_racing(p, **k))[1])
+    monkeypatch.setattr(FHS, "weekly_table", lambda p, **k: (as_of_seen.setdefault(p, k.get("today")), orig_sports(p, **k))[1])
+
+    au_root = tmp_path / "au"
+    hkjc_root = tmp_path / "hkjc"
+    au_root.mkdir()
+    hkjc_root.mkdir()
+    # 寫 10 週（W40..W49），2026-11-30 (W49) 過濾未完週 W49 後應該剩 W41..W48 共 8 週
+    weeks = [f"2026-W{w:02d}" for w in range(40, 50)]
+    (au_root / "AU_Field_Health.jsonl").write_text(
+        "\n".join(json.dumps({"week": wk, "source": "leaf", "field": "f", "n": 300, "fill_rate": 1.0}) for wk in weeks) + "\n",
+        encoding="utf-8",
+    )
+    (hkjc_root / "HKJC_Field_Health.jsonl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(M, "default_root", lambda p: au_root if p == "au" else hkjc_root)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "ctrl"))
+    FHS.write_day("nba", "2026-11-30", [{"field": "x", "n": 50, "fill_rate": 1.0, "distinct": 5, "mean": 1.0, "sd": 0.1}])
+    FHS.write_day("nba", "2026-11-23", [{"field": "x", "n": 50, "fill_rate": 1.0, "distinct": 5, "mean": 1.0, "sd": 0.1}])
+
+    seen = {}
+    monkeypatch.setattr(H, "run_ai", lambda pkt, **k: seen.update(pkt) or ({"spot_checks": [], "field_health": []}, "", "Hydrogen"))
+    out = H.build(5, 1, "2026-11-30")
+    assert out["status"] == "ok"
+    assert as_of_seen == {"au": "2026-11-30", "hkjc": "2026-11-30", "nba": "2026-11-30", "tennis": "2026-11-30"}
+    au_weeks = [r["week"] for r in seen["field_health"]["au"]]
+    assert "2026-W49" not in au_weeks and len(au_weeks) == 8 and au_weeks[0] == "2026-W41" and au_weeks[-1] == "2026-W48"
+    assert [r["week"] for r in seen["field_health"]["nba"]] == ["2026-W48"]

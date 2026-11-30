@@ -115,6 +115,17 @@ def ledger_root() -> Path:
     return Path.home() / "WongChoiData" / "NBA_Market_Eval"
 
 
+def read_root() -> Path:
+    """Read-only ledger root: same override as ledger_root(), but no test isolation guard.
+
+    Only for pure readers (e.g. hypothesis_judge via evaluate()); every writer keeps using
+    ledger_root(), which still refuses to reach the production ledger under pytest."""
+    override = os.environ.get(ENV_ROOT, "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "WongChoiData" / "NBA_Market_Eval"
+
+
 def ledger_path(root: Path, target_date: str) -> Path:
     date.fromisoformat(target_date)
     return root / "ledger" / f"{target_date}.jsonl"
