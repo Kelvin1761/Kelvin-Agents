@@ -113,6 +113,129 @@ class OffsiteBackupTests(unittest.TestCase):
         self.assertTrue(ob.status()["fresh"])
 
 
+class FlakyBackend(ob.LocalBackend):
+    """假後端：指定 key 前綴 put 時一定失敗（模擬 rclone timeout），記錄所有 put。"""
+
+    def __init__(self, root, fail_prefix=None):
+        super().__init__(root)
+        self.fail_prefix = fail_prefix
+        self.puts: list[str] = []
+
+    def put(self, key, path):
+        if self.fail_prefix and key.startswith(self.fail_prefix):
+            raise ob.BackupError("rclone copyto 失敗：模擬 timeout")
+        self.puts.append(key)
+        super().put(key, path)
+
+
+class UploadRobustnessTests(unittest.TestCase):
+    setUp = OffsiteBackupTests.setUp
+    tearDown = OffsiteBackupTests.tearDown
+
+    def run_with(self, be, **kw):
+        orig = ob.backend_for
+        ob.backend_for = lambda spec: be
+        try:
+            return ob.cmd_run(cfg=self.cfg, sources=self.sources, **kw)
+        finally:
+            ob.backend_for = orig
+
+    def manifest_keys(self):
+        st = ob.read_state()
+        return {o["key"] for g in st["last_manifest_groups"] for o in g["objects"]}
+
+    def test_part_size_and_timeout_scaling(self) -> None:
+        self.assertLessEqual(ob.PART_BYTES, 128 * 1024 * 1024)
+        t_part = ob.upload_timeout(ob.PART_BYTES)
+        self.assertLess(t_part, 3600)
+        self.assertGreater(t_part, ob.PART_BYTES / (1024 * 1024))           # 至少容許 1MB/s
+        self.assertLess(ob.upload_timeout(1000), ob.upload_timeout(100 * 1024 * 1024))
+        self.assertEqual(ob.upload_timeout(10 ** 12), ob.TIMEOUT_CAP_S)
+
+    def test_split_into_parts(self) -> None:
+        old = ob.PART_BYTES
+        ob.PART_BYTES = 1024
+        try:
+            import os as _os
+            (self.src / "A" / "rand.bin").write_bytes(_os.urandom(5000))
+            be = FlakyBackend(self.remote)
+            self.run_with(be)
+        finally:
+            ob.PART_BYTES = old
+        a_parts = [k for k in be.puts if k.startswith("objects/data/A/")]
+        self.assertGreaterEqual(len(a_parts), 5)
+
+    def test_rclone_timeout_becomes_backup_error_and_retries(self) -> None:
+        calls = []
+        orig_run, orig_sleep = ob.subprocess.run, ob.time.sleep
+        ob.time.sleep = lambda s: None
+
+        def boom(cmd, **kw):
+            calls.append(kw.get("timeout"))
+            raise ob.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        ob.subprocess.run = boom
+        try:
+            rb = ob.RcloneBackend.__new__(ob.RcloneBackend)
+            rb.remote, rb.bin = "gdrive:X", "/bin/rclone"
+            f = Path(self.tmp.name) / "p"
+            f.write_bytes(b"x" * 10)
+            with self.assertRaises(ob.BackupError) as cm:
+                rb.put("k", f)
+        finally:
+            ob.subprocess.run, ob.time.sleep = orig_run, orig_sleep
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], ob.upload_timeout(10))
+        self.assertIn("冇完成", str(cm.exception))
+
+    def test_failed_group_keeps_manifest_consistent_and_run_continues(self) -> None:
+        self.run_with(FlakyBackend(self.remote))                             # 第一代全成功
+        (self.src / "A" / "one.json").write_text('{"a": 2}')                 # A 變咗
+        (self.src / "B" / "2026-10-01 X" / "g.csv").write_text("n\n")        # B 都變咗
+        be = FlakyBackend(self.remote, fail_prefix="objects/data/A/")
+        res = self.run_with(be)
+        self.assertEqual([f["name"] for f in res["failed_groups"]], ["data/A"])
+        self.assertGreaterEqual(res["uploaded_groups"], 1)                   # 其餘照做
+        for key in self.manifest_keys():                                     # manifest 冇指住唔存在嘅 object
+            self.assertTrue((self.remote / key).exists(), key)
+        st = ob.read_state()
+        a = next(g for g in st["last_manifest_groups"] if g["name"] == "data/A")
+        self.assertTrue(a["objects"])                                       # 帶舊版
+        # 失敗唔更新 last_success（健康檢查要嗌）
+        self.assertNotEqual(st["last_success"], None)
+        # 下次 run（網絡好返）A 會重試成功
+        res2 = self.run_with(FlakyBackend(self.remote))
+        self.assertFalse(res2["failed_groups"])
+        self.assertEqual(res2["uploaded_groups"], 1)
+
+    def test_failed_new_group_not_in_manifest(self) -> None:
+        be = FlakyBackend(self.remote, fail_prefix="objects/data/A/")
+        res = self.run_with(be)
+        self.assertEqual(len(res["failed_groups"]), 1)
+        self.assertNotIn("data/A", {g["name"] for g in ob.read_state()["last_manifest_groups"]})
+        for key in self.manifest_keys():
+            self.assertTrue((self.remote / key).exists(), key)
+
+    def test_resume_after_crash_skips_uploaded_groups(self) -> None:
+        class Crash(FlakyBackend):
+            def put(self, key, path):
+                if key.startswith("objects/data/B/") and not key.endswith(".enc"):
+                    raise KeyboardInterrupt()            # 非 BackupError = 整個 run 死（斷電／被殺）
+                super().put(key, path)
+        be1 = Crash(self.remote)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_with(be1)
+        self.assertTrue(ob.read_state().get("pending"))     # journal 已寫
+        uploaded_before = [k for k in be1.puts if k.startswith("objects/")]
+        be2 = FlakyBackend(self.remote)
+        res = self.run_with(be2)
+        self.assertEqual(res["resumed_groups"], len(uploaded_before))
+        reup = [k for k in be2.puts if k.startswith("objects/")]
+        self.assertFalse(set(reup) & set(uploaded_before))   # 唔重傳
+        self.assertFalse(ob.read_state()["pending"])
+        for key in self.manifest_keys():
+            self.assertTrue((self.remote / key).exists(), key)
+
+
 if __name__ == "__main__":
     unittest.main()
 
