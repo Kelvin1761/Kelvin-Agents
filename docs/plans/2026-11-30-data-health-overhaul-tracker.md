@@ -34,10 +34,16 @@
 | B9 | 分工模式加 Sonnet／Haiku 層（Gemini／Codex 之後、Opus 之前；覆核設計唔落）；Gemini 429 按真重置停派；TeamSplitTest 隔離（Gemini 停派令所有 release gate 紅） | 🟡 發佈緊 | 分支 claude-balance-sonnet-haiku-20261130 |
 | B10 | WTA 官方發球數據搬返（含 serve profile 讀 wta_match_stats、CLI 補數） | 🟡 一個測試紅，Sonnet 修緊；之後重播＋model gate＋補 11-05→今日 | 分支 claude-wta-20261130 |
 
+| B11 | **網球精選數據完整度門檻（live，12-01 起）**＋`no_data_gate` shadow（EXP-20261130-01） | 🟡 發佈緊；Sol 重置後補審 | 分支 claude-tennis-data-gate-20261130 |
+| B12 | 每日覆盤 AI 解讀＋調查員 Sonnet 後備（Gemini 停到 12-03） | 🟡 發佈緊 | 分支 claude-review-fallback-20261130 |
+| B13 | 改善空間清假缺口（AU 12→1、HKJC 2→1、網球 52→33） | 🟡 已推分支，待發佈 | 分支 claude-gapclean-20261130 |
+| B14 | 分工模式 Sonnet／Haiku 層＋Gemini 429 真重置＋測試隔離 | ✅ | 7b692bdc |
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
 - 11-30 Kelvin：批准網球收縮＋NBA 助攻 forward；Opus 加埋 NBA 三分（冇專屬 arm）。
 - 11-30 Kelvin：多用 Sonnet／Haiku 慳 Opus；唔考慮任何付費數據來源。
 - 11-30：Gemini（Hydrogen）個人額度用晒，12-03 18:33 先重置；期間 Hydrogen 工作改交 Sonnet／Haiku subagent。
+- 11-30 Kelvin：精選「數據唔齊唔上」即刻 live＋紙上追蹤舊規則；賽事級別由 Opus 決定 → 唔另加級別規則（完整度門檻已排除 ITF／WTA125，一個標準）。
 - 規矩：假設只可以用出世之後數據驗證；唔可以由覆盤直接上 live；上線由 Kelvin 決定。
