@@ -110,7 +110,7 @@ def nba_rows(day: str) -> list[dict]:
     out = [dict(flatten(r), _kind="model") for r in by_leg.values()]
     out += [dict(flatten({"settle": {k: r.get(k) for k in ("actual", "minutes", "outcome", "y")}}), _kind="settle")
             for r in rows if r.get("row_type") == "settlement"]
-    out += [dict(flatten({"availability": {k: r.get(k) for k in ("espn_level", "espn_status", "official_level", "team")}}),
+    out += [dict(flatten({"availability": {k: r[k] for k in ("espn_level", "espn_status", "official_level", "team") if k in r}}),
                  _kind="availability") for r in rows if r.get("row_type") == "availability_obs"]
     for x in out:
         x.pop("_kind", None)
