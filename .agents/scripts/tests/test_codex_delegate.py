@@ -605,12 +605,25 @@ class RouteTest(unittest.TestCase):
 
     def test_codex_tight_blocks_grunt(self):
         r = self.r("heavy", state="tight")
-        self.assertEqual(r["role"], "opus")
+        self.assertEqual(r["role"], "sonnet")          # 2026-11-30：Codex 用唔到 → Sonnet subagent 先，Opus 兜底
 
     def test_everything_exhausted(self):
         r = self.r("feature", state="stop", gem="x", claude=97.0)
         self.assertIsNone(r["role"])
-        self.assertEqual(len(r["skipped"]), 3)
+        self.assertEqual(len(r["skipped"]), 4)         # sprint、grunt、sonnet、opus
+
+    def test_reviews_and_design_never_go_to_sonnet_or_haiku(self):
+        # 覆核／設計要獨立意見：Codex 停派都係 Opus，唔落平價 subagent（2026-11-30）
+        for task in ("review", "design", "arbitrate"):
+            self.assertEqual(self.r(task, state="stop")["role"], "opus", task)
+        self.assertEqual(self.r("lookup", state="stop", gem="x")["role"], "haiku")
+        self.assertEqual(self.r("big-read", state="stop", gem="x")["role"], "sonnet")
+
+    def test_gemini_reset_seconds_parses_agy_message(self):
+        msg = '"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 68h55m35s."'
+        self.assertEqual(cd.gemini_reset_seconds(msg), 68 * 3600 + 55 * 60 + 35)
+        self.assertEqual(cd.gemini_reset_seconds("Resets in 2d3h"), 2 * 86400 + 3 * 3600)
+        self.assertIsNone(cd.gemini_reset_seconds("429 too many requests"))
 
     def test_bad_model_is_skipped(self):
         r = self.r("review", bad={"gpt-6.2-sol": "Sol 標咗唔正常"})
@@ -681,14 +694,15 @@ class SurplusTest(unittest.TestCase):
         self.assertEqual(self.r("feature", self.lim(30, 5))["provider"], "gemini")  # 冇餘照舊
 
     def test_claude_surplus_opus_does_daily_but_not_reviews(self):
-        self.assertEqual(self.r("edit", self.lim(50, 5), claude=40, claude_days=2)["role"], "opus")
+        self.assertEqual(self.r("edit", self.lim(50, 5), claude=40, claude_days=2)["role"], "sonnet")
         self.assertEqual(self.r("review", self.lim(50, 5), claude=40, claude_days=2)["role"], "review")
 
     def test_both_surplus_more_urgent_pool_first(self):
         r = self.r("feature", self.lim(40, 1), claude=40, claude_days=2.5)
         self.assertEqual(r["provider"], "codex")
         r = self.r("feature", self.lim(70, 2.5), claude=50, claude_days=1)
-        self.assertEqual(r["role"], "opus")
+        self.assertEqual(r["role"], "sonnet")
+
 
     def test_nudge_once_per_window(self):
         sent = []

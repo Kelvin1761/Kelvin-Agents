@@ -111,6 +111,16 @@ GEMINI_FALLBACK = "gemini-4-hydrogen"  # 讀唔到 `agy models` 嘅後備（2026
 GEMINI_EXCLUDED = frozenset({"flash", "lite"})
 GEMINI_EFFORTS = ("low", "medium", "high", "xhigh")
 GEMINI_COOLDOWN = 5 * 3600
+
+
+def gemini_reset_seconds(text: str) -> float | None:
+    """agy 429 訊息講幾耐後重置（例如「Resets in 68h55m35s」）。2026-11-30：個人額度要 ~69 個鐘，
+    淨係停 5 個鐘會令佢重置前不停撞牆。讀唔到就 None（用 GEMINI_COOLDOWN）。"""
+    m = re.search(r"Resets in\s+(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?", text or "")
+    if not m or not any(m.groups()):
+        return None
+    d, h, mi, se = (int(x or 0) for x in m.groups())
+    return float(d * 86400 + h * 3600 + mi * 60 + se)
 _GEMINI_SLUG = re.compile(r"^gemini-(\d+(?:\.\d+)*)-([a-z]+)-(low|medium|high|xhigh)$")
 _GEMINI_CATALOG: list[str] | None = None
 
@@ -378,13 +388,13 @@ CODEX_AMPLE_PER_DAY = 8.0
 CLAUDE_SLACK_PP = 15.0
 
 MODES = {
-    "offload-max": "Claude 額度緊，或者 Codex 有大把：實作同重活派 Terra、覆核派 Sol（唔開 Opus subagent）、讀檔／摘要派 Hydrogen；Opus 只做計劃、判決、保存",
+    "offload-max": "Claude 額度緊，或者 Codex 有大把：實作同重活派 Terra、覆核派 Sol（唔開 Opus subagent）、讀檔／摘要派 Hydrogen；Gemini／Codex 用唔到先用 Sonnet／Haiku subagent；Opus 只做計劃、判決、保存",
     "offload-light": "Claude 緊但 Codex 都緊：只派 review／quick／chore；Claude 本週 ≥85% 先可以 --force 派 grunt",
     "balanced": "兩邊都正常：照常規分工（機械式先試 Hydrogen，重活 Terra，結論要第二意見就 Sol）",
-    "keep-claude": "Codex 緊而 Claude 有大把：Opus 自己做多啲，Codex 留畀 review",
-    "claude-only": "Codex 停派：全部 Claude 做，慳住用（subagent 用平啲嘅模型）",
+    "keep-claude": "Codex 緊而 Claude 有大把：日常交 Sonnet／Haiku subagent，Opus 做判斷同難嘢，Codex 留畀 review",
+    "claude-only": "Codex 停派：全部 Claude 做，查詢用 Haiku、讀檔／實作用 Sonnet subagent，Opus 只做判斷同覆核",
     "use-codex": "Codex 用得慢、就嚟重置（唔用就嘥）：日常類 Codex 行先（排喺 Hydrogen 前）、系列預算放寬；可以加開 Sol 覆核／Astra 預審；Opus 照做總指揮",
-    "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：Opus 自己做多啲日常（查詢、改動、feature），覆核／設計照派 Sol／Astra 攞獨立意見",
+    "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：日常（查詢、改動、feature）交 Sonnet／Haiku subagent 或 Opus 自己做，覆核／設計照派 Sol／Astra 攞獨立意見",
 }
 
 # ── 用得慢就多用（Kelvin 2026-11-26）：額度唔止「快用完要慳」，仲有「用得慢、就嚟重置 = 唔用就嘥」──
@@ -972,17 +982,21 @@ def _probe_once() -> list[dict]:
 # ── 派工路由（Kelvin 2026-11-25）：按三邊額度揀邊個做，Opus 永遠兜底 ──────────────
 # 每類工作嘅優先次序：(角色, provider)；"opus" = Claude 自己做。B 級覆核永遠唔會落到淨係 Hydrogen。
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
-    "lookup": ("A", [("quick", "gemini"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
-    "big-read": ("A", [("scan", "gemini"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
-    "edit": ("A", [("chore", "gemini"), ("chore", "codex"), ("opus", "")], "簡單機械式改動"),
-    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("opus", "")], "A 級細 feature、測試、批量改"),
-    "heavy": ("A", [("grunt", "codex"), ("opus", "")], "大型實作、長時間腳本、重構（太大就拆細畀 sprint）"),
+    # Kelvin 2026-11-30：多用 Claude Sonnet／Haiku subagent（Agent tool 嘅 model: "sonnet"／"haiku"）慳 Opus。
+    # 佢哋同 Opus 共用 Claude 每週額度但平好多：排喺 Gemini／Codex 之後、Opus 之前；查詢用 Haiku、其餘用 Sonnet。
+    "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
+    "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
+    "edit": ("A", [("chore", "gemini"), ("sonnet", "claude"), ("chore", "codex"), ("opus", "")], "簡單機械式改動"),
+    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
+    "heavy": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "大型實作、長時間腳本、重構（太大就拆細畀 sprint）"),
     "3d": ("C", [("grunt", "codex"), ("opus", "")], "3D／Blender（bpy）、遊戲素材；難題先 route design"),
     "review": ("B", [("review", "codex"), ("opus", "")], "B 級覆核：模型、leakage、release、排程（Opus 頂上時可加 third 輔助）"),
     "design": ("C", [("design", "codex"), ("review", "codex"), ("opus", "")], "架構／實驗設計／Hydrogen、Terra 做兩次都唔掂嘅難題"),
     "arbitrate": ("C", [("deep", "codex"), ("opus", "")], "Sol 同 Opus 真分歧嘅終審"),
 }
 # 日常類：有餘嘅池可以排前；覆核／設計／終審要獨立意見，次序唔郁
+CLAUDE_SUBAGENTS = {"sonnet": 'Sonnet subagent（Agent tool，model: "sonnet"）',
+                    "haiku": 'Haiku subagent（Agent tool，model: "haiku"）'}
 DAILY_TASKS = frozenset({"lookup", "big-read", "edit", "feature", "heavy"})
 CLAUDE_EXHAUSTED = 95.0
 
@@ -990,7 +1004,7 @@ CLAUDE_EXHAUSTED = 95.0
 def candidate_problem(role: str, provider: str, codex: Limits | None, codex_state: str,
                       gemini_problem: str | None, claude_used: float | None) -> str | None:
     """呢個人選而家用唔用得？用得 = None；用唔得 = 原因。"""
-    if role == "opus":
+    if role in CLAUDE_SUBAGENTS or role == "opus":
         if claude_used is not None and claude_used >= CLAUDE_EXHAUSTED:
             return f"Claude 本週 {claude_used:.0f}% ≥ {CLAUDE_EXHAUSTED:.0f}%"
         return None
@@ -1004,7 +1018,7 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
 
 
 def _pool(role: str, provider: str) -> str:
-    return "claude" if role == "opus" else provider
+    return "claude" if role == "opus" or provider == "claude" else provider
 
 
 def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str | None,
@@ -1042,6 +1056,8 @@ def _route_who(r: dict) -> str:
         return "⛔ 全部都緊：只做必要嘅嘢、拆細，或者等重置；同 Kelvin 講"
     if r["role"] == "opus":
         return "Opus 自己做"
+    if r["role"] in CLAUDE_SUBAGENTS:
+        return f"Claude {CLAUDE_SUBAGENTS[r['role']]}"
     if r["provider"] == "gemini":
         return f"Gemini {r['role']}（{latest_gemini(GEMINI_ROLES[r['role']][0])}）"
     return f"Codex {r['role']}（{latest_model(ROLES[r['role']][0])}）"
@@ -1231,12 +1247,12 @@ def cmd_run_gemini(args) -> int:
         except OSError as exc:
             print(f"⚠️ 寫唔到輸出檔：{exc}", file=sys.stderr)
     if error and _gemini_quota_error(raw_error or error):
-        until = time.time() + GEMINI_COOLDOWN
+        until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
         try:
             gemini_quota_file().parent.mkdir(parents=True, exist_ok=True)
             gemini_quota_file().write_text(json.dumps({"exhausted_until": until, "error": error}, ensure_ascii=False))
             error += f"（已停派 Gemini 到 {_fmt_reset(until)}）"
-            alert(f"⚠️ Gemini（Hydrogen）撞到額度上限，停派到 {_fmt_reset(until)}；期間 scan／quick／chore 退返 Luna、sprint 退返 Terra。")
+            alert(f"⚠️ Gemini（Hydrogen）撞到額度上限，停派到 {_fmt_reset(until)}；期間 scan／quick／chore 退返 Luna、sprint 退返 Terra（Codex 都用唔到就 Sonnet／Haiku subagent）。")
         except OSError:
             error += "（⚠️ 停派狀態寫唔到）"
     usage = data.get("usage") or {}
