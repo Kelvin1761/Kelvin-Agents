@@ -140,9 +140,19 @@ def split_unopened_markets(
         if races and all(priced == total and total for _, priced, total in races)
         and any(total > NO_PLACE_MAX_RUNNERS for _, _, total in races)
     ]
+    def no_prices(key):
+        entry = (payload.get("races") or {}).get(key) or {}
+        analysts = entry.get("races_by_analyst") or {}
+        listing = analysts.get("auto")
+        if listing is None:
+            listing = [race for races in analysts.values() if isinstance(races, list) for race in races]
+        return not any(valid_price(h.get(field)) for race in listing
+                       for h in (race.get("horses") or []) if isinstance(h, dict)
+                       for field in ("market_win_odds", "market_place_odds"))
+
     unopened = (
         sorted(k for k, races in per_meeting.items()
-               if races and all(priced == 0 for _, priced, _ in races))
+               if races and all(priced == 0 for _, priced, _ in races) and no_prices(k))
         if fully_priced else []
     )
     real = [i for i in issues if i.split(" R", 1)[0] not in unopened]

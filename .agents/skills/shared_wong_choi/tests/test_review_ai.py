@@ -371,3 +371,54 @@ def test_legacy_covered_row_without_valid_arm_is_revalidated(tmp_path, monkeypat
     assert R.register("hkjc", "2026-11-28", [hyp(["tag:B"]), hyp(["tag:A"])]) == 0
     rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 2 and rows[0]["evidence"] and rows[1]["evidence"]
+
+
+def _write_review(tmp_path, day="2026-11-25"):
+    p = tmp_path / f"{day}.json"
+    p.write_text(json.dumps(REVIEW, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def test_writer_falls_back_to_sonnet_when_hydrogen_fails(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429 quota"))
+    seen = {}
+    def fake_claude(prompt, model, timeout=600, read_dirs=()):
+        seen.update(prompt=prompt, model=model, dirs=read_dirs)
+        return json.dumps({"narrative": "覆盤。", "hypotheses": []}), ""
+    monkeypatch.setattr(R, "_claude", fake_claude)
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "sonnet" and seen["model"] == "sonnet"
+    assert "review.json" in seen["prompt"] and "不可信" in seen["prompt"] or "review.json" in seen["prompt"]
+
+
+def test_writer_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: ({"narrative": "x"}, ""))
+    def boom(*a, **k):
+        raise AssertionError("claude must not be called")
+    monkeypatch.setattr(R, "_claude", boom)
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "hydrogen"
+
+
+def test_writer_both_fail_reports_both(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429"))
+    monkeypatch.setattr(R, "_claude", lambda *a, **k: ("", "claude down"))
+    data, err = R.run_gemini("hkjc", p)
+    assert data is None and "429" in err and "claude down" in err
+
+
+def test_daily_records_sonnet_writer_in_ai_json_and_ledger(tmp_path, monkeypatch):
+    _write_review(tmp_path)
+    hyp = {"title": "t", "cohort": ["tag:騎師此程弱"], "direction": "model_under", "why": "w"}
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "quota"))
+    monkeypatch.setattr(R, "_claude", lambda *a, **k: (json.dumps({"narrative": "覆盤。", "hypotheses": [hyp]}), ""))
+    monkeypatch.setattr(R, "review_hypotheses",
+                        lambda d, day, hs: ([dict(h, review={"leak": False, "worth": True}) for h in hs], "sol", ""))
+    r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
+    saved = json.loads((tmp_path / "2026-11-25.ai.json").read_text(encoding="utf-8"))
+    assert r["writer"] == "sonnet" and saved["writer"] == "sonnet"
+    rows = [json.loads(x) for x in R.ledger_path().read_text(encoding="utf-8").splitlines()]
+    assert rows and rows[0]["source"] == "sonnet+sol"

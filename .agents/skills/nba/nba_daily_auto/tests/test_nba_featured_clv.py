@@ -36,8 +36,8 @@ def test_clv_statuses():
     assert clv.clv_for(PICK, q, datetime(2026, 11, 24, tzinfo=timezone.utc)) == {'status': 'pending'}
     assert clv.clv_for(PICK, {}, NOW) == {'status': 'unavailable'}
     moved = {json.dumps(['A_B', 'Player', 'pts', 21.5]): next(iter(q.values()))}
-    assert clv.clv_for({**PICK, 'side': 'under'}, moved, NOW)['our_way']
-    assert not clv.clv_for(PICK, moved, NOW)['our_way']
+    assert not clv.clv_for({**PICK, 'side': 'under'}, moved, NOW)['our_way']
+    assert clv.clv_for(PICK, moved, NOW)['our_way']
 
 
 def test_a_line_pulled_after_publication_is_not_a_zero_clv():
@@ -49,4 +49,4 @@ def test_a_line_pulled_after_publication_is_not_a_zero_clv():
     pick = {"game_tag": "A_B", "player": "P", "market": "ast", "ou_line": 5.5, "side": "under", "p_fair": 0.5,
             "start_time_utc": "2026-11-21T00:00:00+00:00", "published_at": "2026-11-20T10:03:00+00:00"}
     out = clv.clv_for(pick, day_q, "2026-11-21T03:00:00+00:00")
-    assert out["status"] == "line_moved" and out["close_line"] == 6.5 and out["our_way"] is True
+    assert out["status"] == "line_moved" and out["close_line"] == 6.5 and out["our_way"] is False

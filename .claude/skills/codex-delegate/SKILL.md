@@ -26,7 +26,7 @@ python3 .agents/scripts/codex_delegate.py status --claude-weekly <percentUsed> -
 | keep-claude | Codex tight、Claude 慢過時間 ≥20pp | Opus 自己做多啲，Codex 留畀 review |
 | use-codex | Codex ≤3 日重置仲有餘（落後時間 ≥15pp 或 <2 日），而且比 Claude 更急 | 日常類 Codex 行先（排喺 Hydrogen 前）、系列預算放寬；主動加做：Sol 補覆核、Astra 提早審計／預審、Terra 補測試 |
 | use-claude | Claude ≤3 日重置仲有餘，而且比 Codex 更急 | Opus 自己做多啲日常；覆核／設計照派 Sol／Astra |
-| claude-only | Codex stop | 唔派，喺回覆講一句「Codex 額度停派中」；Claude subagent 用平啲嘅模型 |
+| claude-only | Codex stop | 唔派 Codex，喺回覆講一句「Codex 額度停派中」；日常交 Sonnet（讀檔／實作）／Haiku（查詢）subagent，Opus 只做判斷同覆核 |
 
 **用得慢就多用（Kelvin 2026-11-26）**：開工 `status`／`route` 一定要帶 `--claude-weekly`＋`--claude-resets`，唔係計唔到 Claude 有冇餘。見到 💡 就主動揀排緊嘅工作嚟用 —— 目標係每個模型每週用得盡，唔止係慳。
 
@@ -45,7 +45,7 @@ python3 .agents/scripts/codex_delegate.py route --claude-weekly <%> --claude-res
 ```
 
 佢沿住每類工作嘅優先次序（例如 feature：Hydrogen sprint → Terra → Opus）揀第一個有額度嘅，印埋跳過邊個、點解。
-跟佢揀嘅做；佢話「Opus 自己做」就自己做（搜尋類用 Sonnet／Haiku subagent）；話「全部都緊」就只做必要嘅、拆細，同 Kelvin 講。
+跟佢揀嘅做；佢話「Claude Sonnet／Haiku subagent」就用 Agent tool 開對應 `model`（brief 一樣要寫清楚檔案範圍同完成標準）；話「Opus 自己做」就自己做；話「全部都緊」就只做必要嘅、拆細，同 Kelvin 講。
 B 級覆核冇 Sol 就 Opus 自己覆核（可以加 third 輔助），**唔准淨係靠 Hydrogen**。
 
 **模型健康**：`health` 睇狀態，`health --probe` 每個模型試一句（排程每朝 07:30 自動跑）。換咗新型號、目錄讀唔到、
