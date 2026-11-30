@@ -554,6 +554,11 @@ class SelfRepair:
                 else:
                     fresh = self.freshness(label, self.now) if status == "loaded" else None
                     self._pending_probe[label] = (status, info, fresh)
+                    if (fresh and fresh.get("fresh") and not
+                            (fresh.get("state") == "blocked" and
+                             (fresh.get("lock_blocked") or fresh.get("skipped_locked"))) and
+                            fresh.get("current_run_evidence", True)):
+                        self.state["lock_streak"].pop(label, None)
                     if (fresh and fresh.get("fresh") and fresh.get("state") == "blocked"
                             and (fresh.get("lock_blocked") or fresh.get("skipped_locked"))
                             and not self._fresh_benign(label, fresh)):
@@ -588,7 +593,7 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
                 continue
-            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES) and exit_bad
+            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES)
                                       and not fresh.get("current_run_evidence", True))
             if fresh.get("fresh") and uncertain:
                 if exit_bad:
@@ -754,12 +759,15 @@ class SelfRepair:
                         "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
         elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
             manifest = {"path": hit[1], "approx_end": hit[0]}
-        err_log = (recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path)))
+        historical = bool(fresh and fresh.get("current_run_evidence") is False)
+        if historical and manifest:
+            manifest["historical"] = True
+        err_log = ((self.sys.tail(Path(err_path)) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
                    if err_path else None)
-        out_log = (recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path)))
+        out_log = ((self.sys.tail(Path(out_path), 40) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
         cause = {"label": label,
-                 "state": ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower(),
+                 "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
                  "error": error_class(err_log, out_log)}
         payload = {"label": label, "reason": reason, "cause": cause,
@@ -867,6 +875,9 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": f"等驗證中：修正 {commit[:7]} 未部署到 scheduler"})
                 continue
             if fresh is None:
+                continue
+            if fresh.get("current_run_evidence") is False:
+                _wait("manifest 未能對應當前 run")
                 continue
             state = (fresh.get("state") or "").lower()
             running = bool(isinstance(info, dict) and info.get("running"))
@@ -1033,7 +1044,9 @@ class SelfRepair:
         self.report.summary_line = summary_line
         carried = self._send_outbox(summary_line) if self.state_ok else False
         notified = self.state["notified"].setdefault(self.today, [])
-        fresh = [u for u in self.report.unknown if u["label"] not in notified]
+        def notification_key(u):
+            return u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
+        fresh = [u for u in self.report.unknown if notification_key(u) not in notified]
         if not fresh:
             if self.allow_llm and self.state_ok and not self.dry_run:
                 for item in self.report.unknown:
@@ -1061,7 +1074,7 @@ class SelfRepair:
         self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
         if self._sent_ok(result):
             # 送達咗先記已通知；帶咗摘要行嘅告警就當今日摘要（失敗／disabled／零 part 都唔算，下輪重試）
-            notified.extend(u["label"] for u in fresh)
+            notified.extend(notification_key(u) for u in fresh)
             if self.state_ok:
                 self._maybe_daily_summary(summary_line, True)
         else:

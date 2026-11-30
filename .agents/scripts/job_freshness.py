@@ -22,6 +22,7 @@ import argparse
 import glob
 import json
 import os
+import plistlib
 import time
 from datetime import datetime
 from pathlib import Path
@@ -420,8 +421,19 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
     # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
     manifest_ok = manifest_age is not None and manifest_age <= max_age
-    # stdout 可喺 manifest 之後寫幾行；相隔超過 10 分鐘就唔能夠用舊成功證明最新退出已自癒。
-    current_evidence = not (hit and mhit and hit[1] != mhit[1] and hit[0] - mhit[0] > 600)
+    # mtime 接近唔等於同一次 run；stderr-only 啟動失敗亦可能冇更新 stdout。
+    current_evidence = bool(mhit and mhit[1].endswith('.json'))
+    if current_evidence and hit and hit[1] != mhit[1] and hit[0] > mhit[0]:
+        current_evidence = False
+    if current_evidence:
+        plist = Path(plist_dir or PLIST_DIR) / f"com.antigravity.{label}.plist"
+        try:
+            with plist.open('rb') as f:
+                stderr = plistlib.load(f).get('StandardErrorPath')
+            if stderr and Path(stderr).stat().st_mtime > mhit[0]:
+                current_evidence = False
+        except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
+            pass
     sdata = data if manifest_ok else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None

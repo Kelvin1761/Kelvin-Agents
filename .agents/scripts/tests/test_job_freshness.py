@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import time
@@ -38,6 +39,24 @@ class JobFreshnessTests(unittest.TestCase):
     def test_fresh_log_with_nonzero_exit_is_only_warn(self):
         (self.t / "x.log").write_text("hi")                      # 失敗嗰次都會寫 log，證明唔到自癒
         self.assertEqual(jf.classify("x.log", 75)[0], "warn")
+
+    def test_newer_stdout_or_stderr_cannot_identify_manifest_run(self):
+        now = time.time()
+        manifest = self.t / 'attempt.json'
+        stdout = self.t / 'out.log'
+        stderr = self.t / 'err.log'
+        manifest.write_text(json.dumps({'state': 'succeeded'}))
+        stdout.write_text('output')
+        stderr.write_text('OSError')
+        jf.REGISTRY['x.mixed'] = ([str(manifest), str(stdout)], 28)
+        (jf.PLIST_DIR / 'com.antigravity.x.mixed.plist').write_bytes(
+            plistlib.dumps({'StandardErrorPath': str(stderr)}))
+        for stdout_age, stderr_age in ((30, 300), (300, 30)):
+            os.utime(manifest, (now - 250, now - 250))
+            os.utime(stdout, (now - stdout_age, now - stdout_age))
+            os.utime(stderr, (now - stderr_age, now - stderr_age))
+            self.assertFalse(jf.check('x.mixed', now)['current_run_evidence'])
+            self.assertEqual(jf.classify('x.mixed', 1, now)[0], 'warn')
 
     def test_newest_manifest_succeeded_heals_nonzero_exit(self):
         d = self.t / "runs" / "2026-11-24"

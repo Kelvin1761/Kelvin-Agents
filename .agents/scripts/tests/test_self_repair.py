@@ -1084,6 +1084,50 @@ class Round5Tests(Round3Tests):
         self.assertIn(SLOT, self.state()["pending_verification"])
         self.assertNotIn("fix1234567", self.state()["rejected_commits"].get(SLOT, []))
 
+    def test_round7_pending_success_resets_unshared_lock_streak(self):
+        self.seed_pending()
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        for n, state in enumerate(['blocked', 'blocked', 'succeeded', 'blocked', 'blocked', 'blocked']):
+            self.fresh[SLOT] = {'fresh': True, 'state': state, 'skipped_locked': state == 'blocked',
+                                'run_at': sr._iso(NOW + n * 100)}
+            report = self.make(fake, now=NOW + n * 100).run()
+        self.assertFalse(any('連續 5' in u['reason'] for u in report.unknown))
+        self.assertEqual(self.state()['lock_streak'][SLOT]['n'], 3)
+
+    def test_round7_pending_unmatched_manifest_cannot_verify(self):
+        fake = self.run_pending({'fresh': True, 'fresh_manifest': True, 'state': 'succeeded',
+                                 'current_run_evidence': False, **span(NOW + 1800)})
+        self.assertIn(SLOT, self.state()['pending_verification'])
+        self.assertFalse(any('已驗證' in msg for msg in fake.telegrams))
+
+    def test_round7_starvation_alert_not_suppressed_by_previous_incident(self):
+        self.seed_pending()
+        state = self.state()
+        state['notified'] = {self.today_of(NOW): [SLOT]}
+        (self.control / 'self_repair_state.json').write_text(json.dumps(state))
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {'fresh': True, 'state': 'blocked', 'lock_blocked': True,
+                            'lock_streak': 5, **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.assertTrue(any('連續 5' in msg for msg in fake.telegrams))
+        self.assertIn(SLOT, self.state()['pending_verification'])
+
+    def test_round7_historical_manifest_keeps_current_error_in_bundle(self):
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+        err = str(self.tmp / 'err.log')
+        manifest = str(self.tmp / 'old.json')
+        fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err}))
+        fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
+        fake.tails[err] = 'OSError: current failure'
+        self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                            'manifest_path': manifest}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+        self.assertTrue(bundle['manifest']['historical'])
+        self.assertEqual(bundle['cause']['state'], 'unknown')
+        self.assertEqual(bundle['cause']['error'], 'OSError')
+        self.assertIn('current failure', bundle['stderr_tail'])
+
     def test_round6_old_healthy_manifest_cannot_clear_current_failed_exit(self):
         original = sr._iso(NOW - 3600)
         (self.control / "self_repair_state.json").write_text(json.dumps({
