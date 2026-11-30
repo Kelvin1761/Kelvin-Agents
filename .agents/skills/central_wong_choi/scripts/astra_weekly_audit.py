@@ -170,6 +170,12 @@ def main(argv: list[str] | None = None) -> int:
         notify(f"🔎 Astra 每週審計（{today}）：過去 7 日冇 code 改動，跳過。", args.dry_run)
         return 0
 
+    # git log is newest first: process the oldest batch before advancing the cursor.
+    if len(code_commits) > MAX_COMMITS:
+        reviewed = code_commits[-MAX_COMMITS:]
+        head = reviewed[0]["sha"]
+        commits = commits[commits.index(reviewed[0]):]
+        code_commits = reviewed
     brief_text = build_brief(commits)
     out_dir = control_root() / "astra_audit"
     out_dir.mkdir(parents=True, exist_ok=True)

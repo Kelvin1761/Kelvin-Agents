@@ -184,3 +184,11 @@ def test_starter_count_excludes_scratched(tmp_path):
     from unittest.mock import patch as _patch
     with _patch("pathlib.Path.read_text", side_effect=PermissionError("denied")):
         assert starter_count(tmp_path, 2) is None       # 讀唔到 → 唔知馬數，唔中止掃描
+
+
+def test_win_only_large_field_is_not_unopened():
+    from odds_quality import split_unopened_markets
+    p = _payload({"Healthy": [[(3, 1.5)] * 5], "MissingPlace": [[(3, None)] * 5]})
+    real, unopened = split_unopened_markets(p)
+    assert unopened == []
+    assert any("MissingPlace" in issue for issue in real)

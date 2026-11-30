@@ -217,3 +217,31 @@ def test_run_without_apply_does_not_touch_pointer(root):
     before = (root / "AU_Trainer_Residual.active.json").read_bytes()
     status = shadow.run(live, [], apply=False, collect=lambda: [])
     assert status["state"] == "ok" and (root / "AU_Trainer_Residual.active.json").read_bytes() == before
+
+
+def test_failed_rollback_remains_retryable(root, monkeypatch):
+    live = root / P.TABLE_NAME
+    ptr = {"version": "new", "history": [{"version": "new", "previous": {"version": "old"},
+           "windows": [{"dlogloss": [0.1, 0.01, 0.2]}]}]}
+    monkeypatch.setattr(V, "load_pointer", lambda _live: ptr)
+    written = []
+    monkeypatch.setattr(V, "_write_pointer", lambda *args: written.append(args))
+    def fail(*args, **kwargs):
+        raise OSError("unreadable")
+    monkeypatch.setattr(V, "rollback", fail)
+    status = shadow.run(live, [], apply=True)
+    assert status["rollback_now"]["applied"] is False
+    assert status["state"] != "rolled_back"
+    assert not ptr["history"][0]["windows"][0].get("acted")
+    assert not written
+
+
+def test_missing_table_remains_pending_for_retry(root, monkeypatch):
+    d1, d2 = _payload(T1, "2026-11-01"), _payload(T2_REWRITE, "2026-11-02")
+    live = _write_live(root, d1)
+    V.commit(live, d1, as_of="2026-11-01", now=NOW1)
+    V.commit(live, d2, as_of="2026-11-02", now=NOW2)
+    monkeypatch.setattr(V, "read_table", lambda *args: None)
+    status = shadow.run(live, [], apply=True)
+    assert status["pending"] == 1
+    assert V.load_pointer(live)["history"][-1]["shadow"] == "pending"

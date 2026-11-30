@@ -98,13 +98,18 @@ def block_runs(body: str, target_date: str, raw=None, first_seen=None):
         if raw is not None:
             ev = raw[key]
             ev["first_seen"] = min(ev["first_seen"], first_seen or target_date)
+            if ev["wt"] and ctx["winning_time"] not in ev["wt"]:
+                ev["conflict_seen"] = min(ev.get("conflict_seen", "9999-99-99"), first_seen or target_date)
+                continue
             ev["wt"].add(ctx["winning_time"])
             cond = run[5]
-            ev["going"].add(fts.condition_key(re.sub(r"\d+$", "", cond) or cond))
+            if (first_seen or target_date) == ev["first_seen"]:
+                ev["going"].add(fts.condition_key(re.sub(r"\d+$", "", cond) or cond))
             rating = re.search(r"(10|[1-9])$", cond)
-            ev["rating"].add(rating[1] if rating else "unknown")
-            ev["class"].add(fts.class_key(line))
-            ev["rows"][block_name(body)] = ctx["winning_time"] + float(margin[1]) * SEC_PER_LENGTH
+            if (first_seen or target_date) == ev["first_seen"]:
+                ev["rating"].add(rating[1] if rating else "unknown")
+                ev["class"].add(fts.class_key(line))
+            ev["rows"].setdefault(block_name(body), (ctx["winning_time"] + float(margin[1]) * SEC_PER_LENGTH, first_seen or target_date))
         keys.append(key)
     return sorted(set(keys), key=lambda k: k[1], reverse=True)
 
@@ -125,15 +130,14 @@ def build_events(sources) -> tuple[list[dict], dict]:
     raw = defaultdict(lambda: {"wt": set(), "rows": {}, "going": set(), "rating": set(), "class": set(),
                                "first_seen": "9999-99-99"})
     audit = defaultdict(int)
-    for target_date, folder in sources:
+    for target_date, folder in sorted(sources, key=lambda source: source[0]):
         for fg in sorted(Path(folder).glob("*Race * Formguide.md")):
             for _name, body in formguide_blocks(fg.read_text(encoding="utf-8", errors="replace")):
                 block_runs(body, target_date, raw=raw, first_seen=target_date)
     events = []
     for key, ev in raw.items():
-        if len(ev["wt"]) != 1:
+        if ev.get("conflict_seen"):
             audit["conflict_events"] += 1
-            continue
         total = next(iter(ev["wt"]))
         if not 8 < key[3] / total < 22:
             audit["implausible_speed_events"] += 1
@@ -142,7 +146,8 @@ def build_events(sources) -> tuple[list[dict], dict]:
             "key": list(key), "track": key[0], "date": key[1], "distance": key[3],
             "going": sorted(ev["going"])[0], "rating": sorted(ev["rating"])[0], "rail": "unknown",
             "class": sorted(ev["class"])[0], "total": total, "first_seen": ev["first_seen"],
-            "rows": [{"horse": h, "time": t, "distance": key[3], "key": list(key)} for h, t in ev["rows"].items()],
+            "conflict_seen": ev.get("conflict_seen"),
+            "rows": [{"horse": h, "time": t, "first_seen": seen, "distance": key[3], "key": list(key)} for h, (t, seen) in ev["rows"].items()],
         })
     events.sort(key=lambda e: e["date"])
     audit["events"] = len(events)
@@ -152,9 +157,8 @@ def build_events(sources) -> tuple[list[dict], dict]:
 # ── live：事件表 → 賽日 lookup → 全場 z ───────────────────────────────────────
 
 def _data_root() -> Path:
-    repo = Path(__file__).resolve().parents[6]
-    marker = repo / ".wongchoi_au_data_root"
-    return Path(marker.read_text().strip()) if marker.exists() else repo / "data"
+    from wongchoi_paths import AU_RACING
+    return AU_RACING
 
 
 def default_events_path() -> Path:
@@ -177,7 +181,10 @@ def _read_events(path: str, mtime: float) -> tuple:
 
 @lru_cache(maxsize=8)
 def _lookup(path: str, mtime: float, date: str):
-    events = list(_read_events(path, mtime))
+    events = [{**e, "rows": [r for r in e["rows"] if r.get("first_seen", "9999-99-99") < date]}
+              for e in _read_events(path, mtime)
+              if e.get("first_seen", "9999-99-99") < date
+              and (not e.get("conflict_seen") or e["conflict_seen"] >= date)]
     if not events:
         return None
     original = fts.ContextStandard

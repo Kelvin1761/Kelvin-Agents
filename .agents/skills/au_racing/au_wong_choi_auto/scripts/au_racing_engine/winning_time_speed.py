@@ -18,6 +18,8 @@ import os
 import re
 import statistics
 import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -59,6 +61,7 @@ def parse_run(line: str) -> dict | None:
     if not 25.0 < seconds < 260.0:
         return None
     margin = MARGIN_RE.search(line)
+    winner = re.search(r"\bfinish:1(?:/|\b)", line)
     return {
         "track": match.group("track").strip(),
         "race": int(match.group("race")),
@@ -66,7 +69,7 @@ def parse_run(line: str) -> dict | None:
         "distance": int(match.group("distance")),
         "condition": match.group("condition"),
         "winning_time": seconds,
-        "margin": float(margin.group(1)) if margin else 0.0,
+        "margin": float(margin.group(1)) if margin else (0.0 if winner else None),
     }
 
 
@@ -74,12 +77,14 @@ def collect_reference(root: Path) -> tuple[list[dict], int]:
     """所有 Formguide 往績行 → 去重嘅場級頭馬時間（同一場喺唔同馬嘅往績重複出現）。"""
     unique: dict[tuple, dict] = {}
     conflicts = 0
-    for formguide in Path(root).rglob("*Formguide.md"):
+    for formguide in sorted(Path(root).rglob("*Formguide.md"), key=lambda p: p.stat().st_mtime):
+        first_seen = datetime.fromtimestamp(formguide.stat().st_mtime, ZoneInfo("Australia/Sydney")).date().isoformat()
         text = formguide.read_text(encoding="utf-8", errors="replace")
         for line in text.splitlines():
             run = parse_run(line)
             if run is None:
                 continue
+            run["first_seen"] = first_seen
             key = (run["track"], run["date"], run["race"], run["distance"])
             previous = unique.get(key)
             if previous and previous["winning_time"] != run["winning_time"]:
@@ -99,18 +104,19 @@ def build_asof_standards(observations: list[dict], target_dates: list[str]) -> d
             history.append(observations[cursor])
             cursor += 1
         per_cell: dict[tuple, list[float]] = defaultdict(list)
-        for row in history:
+        visible = [row for row in history if row.get("first_seen", "9999-99-99") < target_date]
+        for row in visible:
             per_cell[(row["track"], row["distance"])].append(row["winning_time"])
         base = {key: statistics.median(values) for key, values in per_cell.items()
                 if len(values) >= SPEED_MIN_CELL_RACES}
         deviations: dict[str, list[float]] = defaultdict(list)
-        for row in history:
+        for row in visible:
             standard = base.get((row["track"], row["distance"]))
             if standard is not None:
                 deviations[row["condition"]].append(row["winning_time"] - standard)
         going = {condition: statistics.median(values) for condition, values in deviations.items()
                  if len(values) >= SPEED_MIN_GOING_RACES}
-        output[target_date] = (base, going, len(history))
+        output[target_date] = (base, going, len(visible))
     return output
 
 
@@ -119,7 +125,7 @@ def runner_speed_best3(block: str, standards: tuple[dict, dict, int], target_dat
     figures = []
     for line in block.splitlines():
         run = parse_run(line)
-        if run is None or run["date"] >= target_date:
+        if run is None or run["margin"] is None or run["date"] >= target_date:
             continue
         standard = base.get((run["track"], run["distance"]))
         if standard is None:
@@ -147,9 +153,8 @@ def zscores(values: list[float | None]) -> list[float]:
 # ── live：參考表 → 賽日標準 → 全場速度 ────────────────────────────────────────
 
 def _data_root() -> Path:
-    repo = Path(__file__).resolve().parents[6]
-    marker = repo / ".wongchoi_au_data_root"
-    return Path(marker.read_text().strip()) if marker.exists() else repo / "data"
+    from wongchoi_paths import AU_RACING
+    return AU_RACING
 
 
 def default_reference_path() -> Path:
@@ -163,7 +168,8 @@ def _read_reference(path: str, mtime: float) -> tuple:
         rows = json.loads(Path(path).read_text(encoding="utf-8")).get("rows") or []
     except (OSError, ValueError):
         return ()
-    return tuple(sorted(rows, key=lambda r: r["date"]))
+    fallback = datetime.fromtimestamp(mtime, ZoneInfo("Australia/Sydney")).date().isoformat()
+    return tuple(sorted(({**r, "first_seen": r.get("first_seen") or fallback} for r in rows), key=lambda r: r["date"]))
 
 
 @lru_cache(maxsize=64)

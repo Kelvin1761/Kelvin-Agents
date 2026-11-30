@@ -21,7 +21,8 @@ from au_speed_venue_audit import (  # noqa: E402
 def test_speed_standard_is_strictly_point_in_time() -> None:
     observations = [
         {"track": "Track", "date": f"2026-01-{day:02d}", "race": day,
-         "distance": 1200, "condition": "Good", "winning_time": 70.0 + day}
+         "distance": 1200, "condition": "Good", "winning_time": 70.0 + day,
+         "first_seen": f"2026-01-{day:02d}"}
         for day in range(1, 12)
     ]
     standards = build_asof_standards(observations, ["2026-01-10", "2026-01-12"])

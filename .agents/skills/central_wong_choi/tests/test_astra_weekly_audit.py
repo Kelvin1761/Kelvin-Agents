@@ -87,3 +87,11 @@ class MainPathsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_truncated_batch_advances_only_to_newest_reviewed_commit(monkeypatch):
+    commits = [{'sha': str(i) * 40, 'subject': str(i), 'files': ['x.py']} for i in range(5, 0, -1)]
+    monkeypatch.setattr(aa, 'MAX_COMMITS', 2)
+    rc, state, _ = MainPathsTest().run_main(commits)
+    assert rc == 0
+    assert state['head'] == '2' * 40

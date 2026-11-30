@@ -58,6 +58,28 @@ class OffsiteBackupTests(unittest.TestCase):
         names = {g["name"] for g in ob.read_state()["last_manifest_groups"]}
         self.assertNotIn("data/A/.DS_Store", names)
 
+    def test_destination_and_key_are_isolated(self):
+        self.run_backup()
+        original = dict(self.cfg)
+        self.cfg["backend"] = f"local:{Path(self.tmp.name) / 'other'}"
+        self.assertEqual(self.run_backup()["uploaded_groups"], 3)
+        self.cfg = original
+        self.assertEqual(self.run_backup()["reused_groups"], 3)
+        key = Path(self.tmp.name) / "new.key"
+        key.write_text("other-key\n")
+        self.cfg["key_file"] = str(key)
+        self.assertEqual(self.run_backup()["uploaded_groups"], 3)
+        self.assertTrue(ob.cmd_drill(1, cfg=self.cfg, sources=self.sources)["ok"])
+
+    def test_legacy_state_is_retained_without_unverified_reuse(self):
+        self.run_backup()
+        state = ob.read_state()
+        state.pop("profiles")
+        state.pop("profile_id")
+        ob.write_state(state)
+        self.assertEqual(self.run_backup()["uploaded_groups"], 3)
+        self.assertIn("legacy_unverified", ob.read_state()["profiles"])
+
     def test_tampered_object_fails_drill(self) -> None:
         self.run_backup()
         obj = next(p for p in (self.remote / "objects").rglob("*") if p.is_file())

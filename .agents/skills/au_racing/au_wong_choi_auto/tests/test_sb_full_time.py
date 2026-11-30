@@ -38,3 +38,29 @@ def test_prepare_without_table_blends_neutral_and_clears_stale(tmp_path, monkeyp
 def test_weight_multiplier_matches_dimension():
     from au_racing_engine.dimensions import _S2_MULT
     assert _S2_MULT == S2.WEIGHT_MULT == pytest.approx(0.177 / 0.108)
+
+
+def test_late_conflict_does_not_erase_prior_event(tmp_path, monkeypatch):
+    monkeypatch.setattr(S2, "_run_context", lambda line: {"winning_time": float(line.split("TIME:")[1])})
+    first, later = tmp_path / "first", tmp_path / "later"
+    first.mkdir(); later.mkdir()
+    for folder, seconds in ((first, 70), (later, 71)):
+        (folder / "A Race 1 Formguide.md").write_text(
+            f"[1] Horse (1)\nTrack R1 2026-01-01 1200m cond:Good4 margin:0L TIME:{seconds}\n")
+    events, _ = S2.build_events([("2026-02-01", first), ("2026-04-01", later)])
+    prior = [e for e in events if e["first_seen"] < "2026-03-01" and
+             (not e.get("conflict_seen") or e["conflict_seen"] >= "2026-03-01")]
+    assert len(prior) == 1 and prior[0]["total"] == 70
+    assert not [e for e in events if e["first_seen"] < "2026-05-01" and
+                (not e.get("conflict_seen") or e["conflict_seen"] >= "2026-05-01")]
+
+
+def test_lookup_filters_conflicts_and_rows_as_of(monkeypatch):
+    event = {"date": "2026-01-01", "first_seen": "2026-02-01", "conflict_seen": "2026-04-01",
+             "rows": [{"first_seen": "2026-02-01"}, {"first_seen": "2026-03-01"}]}
+    monkeypatch.setattr(S2, "_read_events", lambda *_: (event,))
+    monkeypatch.setattr(S2.fts, "context_lookup", lambda events, date: (events, len(events)))
+    S2._lookup.cache_clear()
+    assert len(S2._lookup("x", 1, "2026-03-01")[0]["rows"]) == 1
+    assert S2._lookup("x", 1, "2026-04-02") is None
+    S2._lookup.cache_clear()

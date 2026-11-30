@@ -21,7 +21,7 @@ def test_parse_run_reads_time_margin_and_skips_trials():
 
 def test_standards_use_only_races_strictly_before_the_day():
     rows = [{"track": "T", "date": f"2026-10-{d:02d}", "race": 1, "distance": 1200, "condition": "Good4",
-             "winning_time": 70.0} for d in range(1, 11)] + [
+             "winning_time": 70.0, "first_seen": "2026-10-19"} for d in range(1, 11)] + [
         {"track": "T", "date": "2026-10-20", "race": 1, "distance": 1200, "condition": "Good4", "winning_time": 99.0}]
     base, _going, n = W.build_asof_standards(rows, ["2026-10-20"])["2026-10-20"]
     assert n == 10 and base[("T", 1200)] == 70.0      # 當日嗰場唔入標準
@@ -41,7 +41,7 @@ def test_feature_is_half_field_z_and_neutral_without_value(monkeypatch):
 def test_prepare_field_reads_formguide_and_ignores_runs_on_or_after_the_day(tmp_path):
     ref = tmp_path / "ref.json"
     rows = [{"track": "T", "date": f"2026-10-{d:02d}", "race": d, "distance": 1200, "condition": "Good4",
-             "winning_time": 70.0} for d in range(1, 13)]
+             "winning_time": 70.0, "first_seen": "2026-10-19"} for d in range(1, 13)]
     ref.write_text(json.dumps({"rows": rows}))
     lines = [f"T R{d} 2026-10-{d:02d} 1200m cond:Good4 margin:{m}L WinningTime:1:10.00" for d, m in ((1, 0), (2, 1), (3, 2))]
     future = "T R9 2026-11-05 1200m cond:Good4 margin:0L WinningTime:1:05.00"
@@ -60,3 +60,28 @@ def test_own_value_is_not_counted_twice(monkeypatch):
     monkeypatch.delenv("WC_AU_SPEED_LIVE", raising=False)
     assert W.feature(0.333333, [0.333333, 0.333333]) == 0.0       # 同速 = 0（以前會變 +0.7071）
     assert W.feature(1.0, [1.0, -1.0]) == pytest.approx(0.5)
+
+
+def test_missing_margin_only_winner_is_zero():
+    line = 'T R1 2026-10-01 1200m cond:Good4 finish:2/9 WinningTime:1:10.00'
+    assert W.parse_run(line)['margin'] is None
+    assert W.parse_run(line.replace('finish:2/9', 'finish:1/9'))['margin'] == 0.0
+    assert W.runner_speed_best3('\n'.join([line] * 3), ({('T', 1200): 70}, {}, 10), '2026-11-01') is None
+
+
+def test_reference_excludes_observations_first_seen_on_or_after_target():
+    rows = [{"track": "T", "date": "2026-01-01", "race": i, "distance": 1200,
+             "condition": "Good4", "winning_time": 70.0, "first_seen": "2026-02-01"} for i in range(10)]
+    rows.append({**rows[0], "race": 11, "winning_time": 100.0, "first_seen": "2026-03-01"})
+    base, _, n = W.build_asof_standards(rows, ["2026-03-01"])["2026-03-01"]
+    assert n == 10 and base[("T", 1200)] == 70.0
+
+
+def test_shared_au_data_root(monkeypatch, tmp_path):
+    import wongchoi_paths
+    from au_racing_engine import sb_full_time
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    monkeypatch.delenv("WC_AU_SPEED_REFERENCE", raising=False)
+    monkeypatch.delenv("WC_AU_SB_FULLTIME_EVENTS", raising=False)
+    assert W.default_reference_path() == tmp_path / W.REFERENCE_NAME
+    assert sb_full_time.default_events_path() == tmp_path / sb_full_time.EVENTS_NAME

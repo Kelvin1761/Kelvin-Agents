@@ -497,7 +497,14 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
 
 
 def _run_locked(dry_run, cfg, be, sources):
-    state = read_state()
+    stored = read_state()
+    identity = json.dumps([cfg["backend"], _sha256(Path(cfg["key_file"]))[:16]], separators=(",", ":"))
+    profiles = dict(stored.get("profiles") or {})
+    # Legacy state has no key fingerprint: retain it for inspection but do not
+    # reuse objects whose encryption key cannot be established.
+    if not profiles and stored.get("generations") and not stored.get("profile_id"):
+        profiles["legacy_unverified"] = {k: v for k, v in stored.items() if k != "profiles"}
+    state = dict(profiles.get(identity) or {})
     prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
     work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot()))
@@ -581,7 +588,8 @@ def _run_locked(dry_run, cfg, be, sources):
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
             "gen_objects": gen_objects, "all_objects": sorted(live),
         })
-        write_state(state)
+        profiles[identity] = dict(state)
+        write_state({**state, "profile_id": identity, "profiles": profiles})
         return summary
     finally:
         shutil.rmtree(work, ignore_errors=True)
