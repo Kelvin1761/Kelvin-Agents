@@ -1201,6 +1201,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         by_name = {b["name"].lower(): b for b in blocks}
         rc_path = out / f"{mm_dd} Race {race_no} Racecard.md"
         fg_path = out / f"{mm_dd} Race {race_no} Formguide.md"
+        first_seen_runs = []
         kept_ratings = existing_ratings(rc_path)
         with open(rc_path, "w", encoding="utf-8") as f_rc, \
                 open(fg_path, "w", encoding="utf-8") as f_fg:
@@ -1332,8 +1333,17 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                     a, b = run_line(run)
                     f_fg.write(a + "\n" + b + "\n")
                     f_fg.write("Video: \nNote: \nStewards: \n\n")
+                    h = run.get("header") or {}
+                    first_seen_runs.append((h.get("track"), run_date(run), h.get("race"),
+                                            h.get("dist"), name, run.get("winning_time"),
+                                            run.get("margin"), h.get("going"), h.get("cls")))
                     kept += 1
                 f_fg.write("=" * 60 + "\n\n")
+        try:
+            from au_formguide_first_seen import record_formguide
+            record_formguide(fg_path, date_str, venue, race_no, first_seen_runs)
+        except Exception as exc:  # noqa: BLE001 — recording must never stop extraction
+            print(f"   ⚠️ Formguide 首見紀錄失敗 R{race_no}：{type(exc).__name__}: {exc}")
         idx.append(f"- Race {race_no}: {dist}m — {rc_path.name} / {fg_path.name}\n")
         if verbose:
             print(f"   ✅ R{race_no}: {len(p['overview'])} 匹 → {fg_path.name}")
