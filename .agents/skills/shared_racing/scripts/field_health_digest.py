@@ -70,18 +70,25 @@ def miss_summary(rows: list[dict], week: str) -> dict:
 
 def build(platform: str, root: Path, week: str | None = None, today: dt.date | None = None) -> str:
     field_rows = _read_jsonl(fh.ledger_path(platform, root))
-    target, findings = fh.trend(field_rows, week, today)
+    target, findings = fh.trend(field_rows, week, today, platform=platform)
     lines = [f"🩺 {platform.upper()} 欄位健康週報 {target or ''}".rstrip()]
 
     if not target:
         lines.append("欄位：未有紀錄（未跑過 field_health.py --record）")
+    elif not fh.mature_week(target, today=today):
+        lines.append(f"欄位：⏸️ 未判（{target} 尚未結束）")
     else:
         active = [f for f in findings if f["status"] != "known"]
         known = [f for f in findings if f["status"] == "known"]
         lines.append("欄位：✅ 冇欄位變差" if not active else f"欄位：{len(active)} 項要留意")
         for f in active[:MAX_FIELDS]:
             since = f.get("since")
-            tail = f"（{since} 起）" if since and since != f["week"] else ""
+            parts = []
+            if f.get("week") and f["week"] != target:
+                parts.append(f"比較 {f['week']}")
+            if since and since != f["week"]:
+                parts.append(f"{since} 起")
+            tail = f"（{'；'.join(parts)}）" if parts else ""
             lines.append(f"  {fh.STATUS_ICONS.get(f['status'], '•')} "
                          f"{fh.SOURCE_LABELS.get(f['source'], f['source'])} {f['field']}：{f['detail']}{tail}")
         if len(active) > MAX_FIELDS:

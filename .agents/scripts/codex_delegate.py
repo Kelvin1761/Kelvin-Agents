@@ -615,7 +615,7 @@ def grade_summary(days: int = 14, entries: list[dict] | None = None) -> dict[str
     out: dict[str, dict[str, int]] = {}
     for e in latest.values():
         run = runs.get(e.get("run_ts"))
-        model = (run or {}).get("model") or "?"
+        model = e.get("model") or (run or {}).get("model") or "?"
         row = out.setdefault(model, {})
         row[e["grade"]] = row.get(e["grade"], 0) + 1
     return out
@@ -623,7 +623,8 @@ def grade_summary(days: int = 14, entries: list[dict] | None = None) -> dict[str
 
 def cmd_grade(args) -> int:
     entries = _ledger_entries()
-    runs = [e for e in entries if e.get("type") != "grade" and e.get("ok")]
+    all_runs = [e for e in entries if e.get("type") != "grade"]
+    runs = [e for e in all_runs if e.get("ok")]
     if not runs:
         print("⛔ 記帳入面冇成功嘅 run 可以評", file=sys.stderr)
         return 2
@@ -635,10 +636,21 @@ def cmd_grade(args) -> int:
         except ValueError:
             print("⛔ --run 要係 run 嘅 ts（status --json 或者記帳入面）或者 last", file=sys.stderr)
             return 2
-        target = next((e for e in runs if abs(float(e.get("ts", 0)) - ts) < 1e-3), None)
+        # 揀最接近嗰個：並行開嘅 run ts 可以只差 0.0002 秒（2026-11-30 評錯人）。
+        near = sorted((abs(float(e.get("ts", 0)) - ts), i) for i, e in enumerate(runs))
+        near = [(d, i) for d, i in near if d < 1e-3]
+        target = runs[near[0][1]] if near else None
+        exact = [i for d, i in near if d <= 1e-9]
+        if len(exact) > 1 or (len(near) > 1 and near[0][0] > 1e-9):
+            print(f"⛔ ts={args.run} 有 {len(near)} 個 run 重複或太接近，請貼完整 ts", file=sys.stderr)
+            return 2
         if target is None:
             print(f"⛔ 搵唔到 ts={args.run} 嘅 run", file=sys.stderr)
             return 2
+    dup_count = sum(1 for e in all_runs if e.get("ts") == target.get("ts"))
+    if dup_count > 1:
+        print(f"⛔ ts={target.get('ts')} 有 {dup_count} 個 run 重複，請貼完整 ts", file=sys.stderr)
+        return 2
     entry = {"type": "grade", "ts": time.time(), "run_ts": target["ts"], "grade": args.grade,
              "note": args.note or "", "model": target.get("model"), "role": target.get("role")}
     if append_ledger(entry) is None:
