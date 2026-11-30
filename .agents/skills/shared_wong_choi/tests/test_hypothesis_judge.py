@@ -80,3 +80,17 @@ def test_concurrent_edit_not_overwritten(tmp_path, monkeypatch):
         return [r for r in _rows(40, 70, 0.45) if since < r["date"] <= until]
     r = J.run("2027-01-15", rows_fn=fake)
     assert r["judged"] == [] and json.loads(led.read_text())["state"] == "covered"
+
+
+def test_success_clears_previous_error(tmp_path, monkeypatch):
+    path = tmp_path / 'hypotheses.jsonl'
+    monkeypatch.setattr(J, 'ledger_path', lambda: path)
+    path.write_text(json.dumps(dict(H, last_error='LedgerIsolationError: old')) + '\n')
+    J.run('2026-12-02', rows_fn=lambda *args: [])
+    row = json.loads(path.read_text())
+    assert 'last_error' not in row and row['last_ok'] == '2026-12-02'
+    def failed(*args):
+        raise RuntimeError('new')
+    J.run('2026-12-03', rows_fn=failed)
+    row = json.loads(path.read_text())
+    assert row['last_error'] == 'RuntimeError: new' and row['last_ok'] == '2026-12-02'

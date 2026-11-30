@@ -25,7 +25,7 @@ import os
 import sys
 import tempfile
 from collections import defaultdict
-from datetime import date as Date, datetime, timedelta, timezone
+from datetime import date as Date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -152,7 +152,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> d
                 updates[h["id"]] = {"last_error": f"{type(exc).__name__}: {exc}", "checked_at": today}
                 continue
         out = judge(h, cache[key])
-        upd = {"progress": out["progress"], "checked_at": today}
+        upd = {"progress": out["progress"], "checked_at": today, "last_ok": today}
         if out["state"] != "watching":
             upd.update(state=out["state"], result=out["result"], judged_at=today)
         updates[h["id"]] = upd
@@ -165,6 +165,8 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> d
             upd = updates.get(h.get("id"))
             if not upd or h.get("state") != "watching" or h.get("judged_at"):
                 continue                          # 計緊嗰陣已經俾人改咗 → 唔覆蓋
+            if "last_ok" in upd:
+                h.pop("last_error", None)
             h.update(upd)
             if upd.get("judged_at"):
                 judged.append(h)

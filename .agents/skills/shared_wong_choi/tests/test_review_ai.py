@@ -62,7 +62,7 @@ def test_register_states_and_dedupe(tmp_path, monkeypatch):
             {"title": "meh", "cohort": ["tag:y"], "direction": "model_over", "review": {"leak": False, "worth": False}}]
     assert R.register("hkjc", "2026-11-25", hyps) == 2
     rows = [json.loads(x) for x in (tmp_path / "learning" / "hypotheses.jsonl").read_text().splitlines()]
-    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "covered"}
+    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "watching"}
     assert R.register("hkjc", "2026-11-26", hyps) == 0          # 同條件唔重複入帳
 
 
@@ -294,3 +294,20 @@ def test_unknown_cohort_cannot_reach_reviewer(monkeypatch):
     monkeypatch.setattr(R, "sol_review", lambda *a: (_ for _ in ()).throw(AssertionError("leak")))
     reviewed, _, error = R.review_hypotheses("tennis", "2026-11-25", [{"cohort": ["close:price"]}])
     assert not error and reviewed[0]["review"]["leak"] is True
+
+
+def test_registered_arm_and_mechanism_evidence(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    arms = R.registered_arms("tennis")
+    assert "max_disagree20" in arms
+    def hyp(cohort, arm=None):
+        return {"title": "market", "cohort": cohort, "direction": "model_over", "why": "10/20",
+                "review": {"leak": False, "worth": True, "arm": arm}}
+    assert R.register("tennis", "2026-11-25", [hyp(["gap:模型高過市場 ≥10pp"], "fake")]) == 1
+    assert R.register("tennis", "2026-11-26", [hyp(["fav:市場熱門（≥50%）"], "max_disagree20")]) == 0
+    row = json.loads(path.read_text())
+    assert row["state"] == "watching" and row["arm"] is None
+    assert row["evidence"][0]["date"] == "2026-11-26" and row["evidence"][0]["why"] == "10/20"
+    assert R.register("tennis", "2026-11-27", [hyp(["family:其他"], "max_disagree20")]) == 1
+    assert json.loads(path.read_text().splitlines()[1])["state"] == "covered"

@@ -46,6 +46,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_contract as dc  # noqa: E402
 
+LAGGED_FIELDS = {("results_csv", "Time"): 3}
+
 SOURCES = ("leaf", "evidence", "provenance", "results_csv")
 
 # 每週最少樣本先判。一個 5 場鄉郊場次唔係一個星期。
@@ -386,17 +388,32 @@ def _dead_since(source: str, items: list[dict], week: str) -> str:
     return since
 
 
+def mature_week(week: str, source: str = "", field: str = "", today: dt.date | None = None) -> bool:
+    current_monday = (today or dt.date.today()) - dt.timedelta(days=(today or dt.date.today()).weekday())
+    start = dt.date.fromisoformat(week_start(week))
+    age = (current_monday - start).days // 7
+    return age >= max(1, LAGGED_FIELDS.get((source, field), 1))
+
+
 def trend(rows: list[dict], week: str | None = None,
           today: dt.date | None = None) -> tuple[str | None, list[dict]]:
     """目標週每條 series 同之前幾週比較。回傳 (week, findings)。"""
     week = week or latest_week(rows, today)
     if not week:
         return None, []
+    if not mature_week(week, today=today):
+        return week, []
     series: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
         series[(row["source"], row["field"])].append(row)
     findings = []
+    target_week = week
     for (source, field), items in sorted(series.items()):
+        eligible = [r["week"] for r in items if r["week"] <= target_week
+                    and mature_week(r["week"], source, field, today)]
+        if not eligible:
+            continue
+        week = max(eligible) if (source, field) in LAGGED_FIELDS else target_week
         items = sorted(items, key=lambda r: r["week"])
         history = [r for r in items if r["week"] < week and _enough(r)]
         if len(history) < MIN_BASELINE_WEEKS:
@@ -439,7 +456,7 @@ def trend(rows: list[dict], week: str | None = None,
             findings.append(finding)
     order = {"dead": 0, "missing": 1, "degrading": 2, "known": 3}
     findings.sort(key=lambda f: (order.get(f["status"], 9), f["source"], f["field"]))
-    return week, findings
+    return target_week, findings
 
 
 def _previous_week(week: str) -> str:

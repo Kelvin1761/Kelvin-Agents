@@ -175,6 +175,8 @@ def field_health_table(platform: str, weeks: int = 8) -> list[dict]:
         rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
     except (OSError, ValueError):
         return []
+    import field_health as FH
+    rows = [r for r in rows if FH.mature_week(r["week"], r.get("source", ""), r.get("field", ""))]
     keep = sorted({r["week"] for r in rows})[-weeks:]
     out = []
     for r in rows:

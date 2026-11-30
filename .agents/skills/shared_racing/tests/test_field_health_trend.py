@@ -137,7 +137,12 @@ class TrendTests(unittest.TestCase):
 
     def test_time_column_dying_is_reported(self):
         """Time has sources now, so a dead column must raise an alarm."""
-        _week, findings = self._findings(csv={"dead_from": "2026-08-17", "column": "Time"})
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            ledger = tmp / "l.jsonl"
+            fh.record("au", _corpus(tmp), "2026-07-01", ledger,
+                      _results_csv(tmp / "results.csv", dead_from="2026-08-17", column="Time"))
+            _week, findings = fh.trend(fh.read_ledger(ledger), today=dt.date(2026, 9, 14))
         time = [f for f in findings if f["field"] == "Time"]
         self.assertEqual([f["status"] for f in time], ["dead"])
 
@@ -186,3 +191,13 @@ def test_intentionally_disabled_scores_keep_warning_with_provenance_context():
     assert len(warnings) == 2
     assert all(f['status'] == 'degrading' for f in warnings)
     assert all('72.4%' in f['detail'] and '唔等於抽取缺失' in f['detail'] for f in warnings)
+
+
+def test_mature_week_boundaries():
+    monday = dt.date(2026, 8, 31)
+    assert not fh.mature_week("2026-W36", today=monday)
+    assert fh.mature_week("2026-W35", today=monday)
+    assert not fh.mature_week("2026-W34", "results_csv", "Time", monday)
+    assert fh.mature_week("2026-W33", "results_csv", "Time", monday)
+    assert fh.trend([{"week": "2026-W36", "source": "leaf", "field": "x", "n": 500}],
+                    week="2026-W36", today=monday) == ("2026-W36", [])
