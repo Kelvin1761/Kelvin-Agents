@@ -25,6 +25,8 @@ class ForwardTest:
     script: str          # repo-relative frozen evaluation script
     test: str            # test name inside that script
     action: str          # 夠數之後要做乜
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (

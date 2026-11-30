@@ -22,18 +22,56 @@ EXPECTED = {
 }
 
 
+ALLOWED_OLD_STATES = frozenset({'covered', 'watching'})
+EXPECTED_OLD_STATES = {i: ALLOWED_OLD_STATES for i in EXPECTED}
+
+
+def _append_note(row: dict, note: str) -> None:
+    prev = (row.get('note') or '').strip()
+    if not prev:
+        row['note'] = note
+    elif note not in prev:
+        row['note'] = f'{prev}；{note}'
+
+
+def _merge_evidence(parent: dict, child: dict) -> None:
+    ev = parent.setdefault('evidence', [])
+    entry = {k: child[k] for k in ('id', 'cohort', 'why', 'direction') if child.get(k) is not None}
+    day = child.get('source_day') or child.get('born')
+    if day is not None:
+        entry['date'] = day
+    if entry and entry not in ev:
+        ev.append(entry)
+    for item in child.get('evidence') or []:
+        if item not in ev:
+            ev.append(item)
+
+
 def retag(rows):
-    if len(rows) < 19 or any(rows[i - 1].get('id') != ident for i, ident in EXPECTED.items()):
+    if len(rows) < 19:
         raise ValueError('ledger rows changed or reordered; refuse retag')
+    for i, ident in EXPECTED.items():
+        row = rows[i - 1]
+        if row.get('id') != ident:
+            raise ValueError(f'ledger row #{i} id mismatch ({row.get("id")!r} != {ident!r}); refuse retag')
+        if row.get('judged_at'):
+            raise ValueError(f'ledger row #{i} {ident} already judged ({row.get("judged_at")}); refuse retag')
+        old_state = row.get('state')
+        if old_state not in EXPECTED_OLD_STATES[i]:
+            raise ValueError(f'ledger row #{i} {ident} unexpected state {old_state!r}; refuse retag')
     for i in (3, 4, 5, 7, 8, 12, 18, 19):
         rows[i - 1]['state'] = 'watching'
-    rows[6]['note'] = '市場收縮假設；全盤校準未有直接 arm，精選為子群。'
-    rows[8]['note'] = '合併第 14 條；久休 >90 日與 ≥90 日邊界不同，判決須註明。H3 為對應 arm。'
+    _append_note(rows[6], '市場收縮假設；全盤校準未有直接 arm，精選為子群。')
+    if isinstance(rows[8].get('cohort'), list):
+        rows[8]['cohort'] = ['days:休 ≥90 日' if c == 'days:休 >90 日' else c for c in rows[8]['cohort']]
+    _append_note(rows[8], '合併第 14 條（>90 日與 ≥90 日）；主列統一用 ≥90，判決須註明邊界。H3 為對應 arm。')
     for i in (6, 10, 15, 16, 17):
+        _merge_evidence(rows[6], rows[i - 1])
         rows[i - 1].update(state='merged', merged_into=rows[6]['id'])
+    _merge_evidence(rows[8], rows[13])
     rows[13].update(state='merged', merged_into=rows[8]['id'])
-    rows[17]['note'] = 'surface_move_post_live 只部分覆蓋：測整個轉場組件。'
-    rows[18]['note'] = 'draw70 只部分覆蓋：測整體檔位權重；原條件未限定沙田。'
+    _append_note(rows[17], 'surface_move_post_live 只部分覆蓋：測整個轉場組件。')
+    _append_note(rows[18], 'draw70 只部分覆蓋：測整體檔位權重；原條件未限定沙田。')
     return rows
 
 
@@ -47,7 +85,7 @@ def execute(path, apply=False):
         for i, (old, new) in enumerate(zip(before_rows, rows), 1):
             if old != new:
                 print(f'#{i} {old["id"]}: ' + ', '.join(f'{k}: {old.get(k)!r} → {new.get(k)!r}'
-                      for k in ('state', 'merged_into', 'note') if old.get(k) != new.get(k)))
+                      for k in ('state', 'merged_into', 'cohort', 'evidence', 'note') if old.get(k) != new.get(k)))
         if apply and after != original:
             backup = path.with_name(path.name + '.bak_' + date.today().isoformat())
             if backup.exists():

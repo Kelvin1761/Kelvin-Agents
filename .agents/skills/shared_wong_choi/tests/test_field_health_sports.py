@@ -106,5 +106,17 @@ def test_known_frozen_source_not_alerted():
     day = "2026-11-26"
     hist = [{"date": (date(2026, 11, 12) + timedelta(days=i)).isoformat(), "field": "source_lag.jeff_sackmann", "n": 1,
              "fill_rate": 1.0, "distinct": 1, "mean": 178.0 + i} for i in range(14)]
-    hist.append({"date": day, "field": "source_lag.jeff_sackmann", "n": 1, "fill_rate": 1, "distinct": 1, "mean": 192.0, "last_date": "x"})
+    hist.append({"date": day, "field": "source_lag.jeff_sackmann", "n": 1, "fill_rate": 1.0, "distinct": 1, "mean": 192.0, "last_date": "x"})
     assert F.alerts("tennis", day, hist) == []
+
+
+def test_weekly_table_filters_unmatured_week_before_last_eight(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    start = date(2026, 9, 28)  # 2026-W40 星期一；共寫 10 週到 W49（2026-11-30）
+    for i in range(10):
+        day = (start + timedelta(weeks=i)).isoformat()
+        F.write_day("nba", day, [{"field": "x", "n": 100, "fill_rate": 1.0, "distinct": 10, "mean": 1.0, "sd": 0.5}])
+    tbl = F.weekly_table("nba", weeks=8, today="2026-11-30")
+    weeks = [r["week"] for r in tbl]
+    assert "2026-W49" not in weeks
+    assert len(weeks) == 8 and weeks[0] == "2026-W41" and weeks[-1] == "2026-W48"

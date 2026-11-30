@@ -96,7 +96,22 @@ def test_success_clears_previous_error(tmp_path, monkeypatch):
     assert row['last_error'] == 'RuntimeError: new' and row['last_ok'] == '2026-12-02'
 def test_pytest_default_never_touches_real_control_root(monkeypatch):
     monkeypatch.delenv("WONGCHOI_CONTROL_STATE_ROOT", raising=False)
+    monkeypatch.delenv("WC_TEST_CONTROL_ROOT", raising=False)
     assert "WongChoiData" not in str(J.control_root())
+
+
+def test_pytest_imported_without_test_flags_keeps_real_control_root(monkeypatch, tmp_path):
+    assert "pytest" in sys.modules
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("WONGCHOI_CONTROL_STATE_ROOT", raising=False)
+    monkeypatch.delenv("WC_TEST_CONTROL_ROOT", raising=False)
+    assert J.control_root() == Path.home() / "WongChoiData" / "WongChoiControl"
+    monkeypatch.setenv("WC_TEST_CONTROL_ROOT", str(tmp_path))
+    assert J.control_root() == tmp_path
+    led = tmp_path / "custom.jsonl"
+    led.write_text(json.dumps(H, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = J.run("2026-12-02", rows_fn=lambda *a: [], ledger=led)
+    assert out["watching"] == 1 and json.loads(led.read_text())["last_ok"] == "2026-12-02"
 
 
 def test_successful_check_clears_stale_last_error(tmp_path, monkeypatch):

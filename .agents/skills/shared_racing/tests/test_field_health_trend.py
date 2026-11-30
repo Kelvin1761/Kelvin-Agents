@@ -212,3 +212,34 @@ def test_retired_leaves_do_not_report_missing_after_retirement():
                  "n": 250, "neutral_rate": 0.1, "spread": 5.0})
     _, findings = fh.trend(rows, "2026-W47")
     assert [f["field"] for f in findings] == ["active_feature"]
+
+
+def test_lagged_time_fixed_mature_week_missing_is_unjudged_and_shows_actual_week():
+    today = dt.date(2026, 11, 30)  # 2026-W49 星期一；目標 W48，Time 應檢 W46
+    # 1. W46 缺資料：唔可以倒退用 W45 判，要標「未判」同埋顯示 W46
+    missing_w46 = [
+        {"week": w, "source": "results_csv", "field": "Time", "n": 500, "fill_rate": 0.0 if w == "2026-W45" else 1.0}
+        for w in ("2026-W42", "2026-W43", "2026-W44", "2026-W45")
+    ]
+    missing_w46.append({"week": "2026-W48", "source": "leaf", "field": "x", "n": 500, "neutral_rate": 0.1, "spread": 5.0})
+    wk, findings = fh.trend(missing_w46, week="2026-W48", today=today)
+    assert wk == "2026-W48"
+    assert len(findings) == 1 and findings[0]["status"] == "unjudged" and findings[0]["week"] == "2026-W46"
+    txt = fh.format_findings("au", wk, findings, today=today)
+    assert "未判" in txt and "2026-W46" in txt and "冇欄位變差" not in txt
+
+    # 2. W46 有資料而且死咗：顯示實際比較週 2026-W46
+    dead_w46 = missing_w46 + [{"week": "2026-W46", "source": "results_csv", "field": "Time", "n": 500, "fill_rate": 0.0}]
+    wk2, findings2 = fh.trend(dead_w46, week="2026-W48", today=today)
+    assert len(findings2) == 1 and findings2[0]["status"] == "dead" and findings2[0]["week"] == "2026-W46"
+    txt2 = fh.format_findings("au", wk2, findings2, today=today)
+    assert "2026-W48" in txt2 and "比較 2026-W46" in txt2
+
+
+def test_unfinished_week_cli_prints_unjudged(tmp_path, capsys):
+    ledger = tmp_path / "l.jsonl"
+    ledger.write_text("", encoding="utf-8")
+    current_week = fh.iso_week(dt.date.today().isoformat())
+    rc = fh.main(["--platform", "au", "--trend", "--week", current_week, "--ledger", str(ledger)])
+    out = capsys.readouterr().out
+    assert rc == 0 and "未判" in out and "冇欄位變差" not in out

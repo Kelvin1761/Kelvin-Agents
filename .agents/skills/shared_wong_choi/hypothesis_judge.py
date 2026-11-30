@@ -45,11 +45,12 @@ BOOT = 2000
 
 
 def control_root() -> Path:
-    override = os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", "").strip()
-    if override:
-        return Path(override).expanduser()
-    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
-        # 測試唔設 WONGCHOI_CONTROL_STATE_ROOT 唔可以讀寫生產 hypotheses.jsonl（避免將 LedgerIsolationError 寫入真帳）
+    for var in ("WONGCHOI_CONTROL_STATE_ROOT", "WC_TEST_CONTROL_ROOT"):
+        override = os.environ.get(var, "").strip()
+        if override:
+            return Path(override).expanduser()
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # pytest 跑緊測試而冇設控制根時，唔可以讀寫生產 hypotheses.jsonl
         return Path(tempfile.gettempdir()) / f"wc-hypothesis-judge-pytest-{os.getpid()}"
     return Path.home() / "WongChoiData" / "WongChoiControl"
 
@@ -138,10 +139,10 @@ def _read_ledger(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> dict:
+def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledger: Path | None = None) -> dict:
     """先喺鎖外面計（讀成個窗口要幾分鐘，唔好阻住 review_ai.register），之後攞鎖重讀帳、只更新仲係 watching 嘅。"""
     today = today or Date.today().isoformat()
-    path = ledger_path()
+    path = Path(ledger) if ledger is not None else ledger_path()
     if not path.exists():
         return {"judged": [], "watching": 0}
     todo = [h for h in _read_ledger(path)

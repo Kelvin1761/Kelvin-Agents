@@ -377,46 +377,110 @@ def register(domain: str, day: str, hyps: list[dict], today: str | None = None, 
 
 
 REGISTRIES = {
-    "au": (REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py", "ARMS"),
-    "tennis": (REPO / "tennis-wong-choi/src/tennis_wc/select/featured_shadow.py", "ARMS"),
-    "nba": (REPO / ".agents/skills/nba/nba_daily_auto/nba_forward_tracker.py", "FORWARD_TESTS"),
-    "hkjc": (REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py", "FORWARD_TESTS"),
+    "au": (
+        (REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py", "ARMS"),
+        (REPO / ".agents/skills/au_racing/au_daily_auto/au_forward_tracker.py", "FORWARD_TESTS"),
+    ),
+    "tennis": (
+        (REPO / "tennis-wong-choi/src/tennis_wc/select/featured_shadow.py", "ARMS"),
+    ),
+    "nba": (
+        (REPO / ".agents/skills/nba/nba_daily_auto/nba_forward_tracker.py", "FORWARD_TESTS"),
+    ),
+    "hkjc": (
+        (REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py", "FORWARD_TESTS"),
+    ),
 }
+
+
+def _registry_segments(domain: str) -> list[str]:
+    segments: list[str] = []
+    for path, name in REGISTRIES.get(domain, ()):
+        try:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            node = next(n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                        and any(isinstance(t, ast.Name) and t.id == name
+                                for t in (n.targets if isinstance(n, ast.Assign) else [n.target])))
+            seg = ast.get_source_segment(source, node)
+            if seg:
+                segments.append(seg)
+        except (OSError, SyntaxError, StopIteration):
+            continue
+    return segments
 
 
 def registry_description(domain: str) -> str:
     """Read the actual registry definitions without importing scheduler modules."""
-    try:
-        path, name = REGISTRIES[domain]
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        node = next(n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
-                    and any(isinstance(t, ast.Name) and t.id == name
-                            for t in (n.targets if isinstance(n, ast.Assign) else [n.target])))
-        return ast.get_source_segment(source, node) or ""
-    except (KeyError, OSError, SyntaxError, StopIteration):
-        return ""
+    return "\n\n".join(_registry_segments(domain))
+
+
+def _call_arm_spec(call: ast.Call) -> tuple[tuple[str, ...], str]:
+    cohort: tuple[str, ...] = ()
+    direction = ""
+    for kw in call.keywords:
+        if kw.arg == "cohort":
+            try:
+                val = ast.literal_eval(kw.value)
+            except (ValueError, SyntaxError):
+                val = ()
+            if isinstance(val, (tuple, list)) and val and all(isinstance(x, str) and x.strip() for x in val):
+                cohort = tuple(val)
+        elif kw.arg == "direction":
+            try:
+                val = ast.literal_eval(kw.value)
+            except (ValueError, SyntaxError):
+                val = ""
+            if val in ("model_under", "model_over"):
+                direction = val
+    return cohort, direction
+
+
+def registered_arm_specs(domain: str) -> dict[str, tuple[tuple[str, ...], str]]:
+    specs: dict[str, tuple[tuple[str, ...], str]] = {}
+    for seg in _registry_segments(domain):
+        try:
+            node = ast.parse(seg).body[0].value
+        except (SyntaxError, IndexError, AttributeError):
+            continue
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                    specs[k.value] = _call_arm_spec(v) if isinstance(v, ast.Call) else ((), "")
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for v in node.elts:
+                if not isinstance(v, ast.Call):
+                    continue
+                arm_id = None
+                if v.args and isinstance(v.args[0], ast.Constant) and isinstance(v.args[0].value, str):
+                    arm_id = v.args[0].value
+                else:
+                    for kw in v.keywords:
+                        if kw.arg == "key" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            arm_id = kw.value.value
+                            break
+                if arm_id:
+                    specs[arm_id] = _call_arm_spec(v)
+    return specs
 
 
 def registered_arms(domain: str) -> set[str]:
-    try:
-        node = ast.parse(registry_description(domain)).body[0].value
-        if isinstance(node, ast.Dict):
-            return {k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
-        if isinstance(node, (ast.Tuple, ast.List)):
-            return {v.args[0].value for v in node.elts if isinstance(v, ast.Call) and v.args
-                    and isinstance(v.args[0], ast.Constant) and isinstance(v.args[0].value, str)}
-    except (SyntaxError, IndexError, AttributeError):
-        pass
-    return set()
+    return set(registered_arm_specs(domain))
+
+
+def arm_covers(domain: str, arm_id: str, cohort: list[str], direction: str) -> bool:
+    spec = registered_arm_specs(domain).get(arm_id)
+    if not spec:
+        return False
+    arm_cohort, arm_dir = spec
+    if not arm_cohort or arm_dir not in ("model_under", "model_over"):
+        return False
+    return mechanism_key(domain, list(arm_cohort), arm_dir) == mechanism_key(domain, cohort, direction)
 
 
 def mechanism_key(domain: str, cohort: list[str], direction: str) -> tuple:
     normalized = tuple(sorted({re.sub(r"\s+", "", unicodedata.normalize("NFKC", c)).casefold() for c in cohort}))
-    # Astra: these tennis groups are subgroups of the same market-shrinkage mechanism.
-    if domain == "tennis" and normalized and all(c.startswith(("gap:", "fav:", "featured:")) for c in normalized):
-        return (domain, "market_shrinkage")
-    return (domain, normalized)
+    return (domain, normalized, direction or "")
 
 
 def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[dict], reviewer: str) -> int:
@@ -441,8 +505,8 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
             k += 1
         ident = f"H-{domain}-{day}-{k}"
         ids.add(ident)
-        arm = rv.get("arm")
-        arm = arm if isinstance(arm, str) and arm in registered_arms(domain) else None
+        raw_arm = rv.get("arm")
+        arm = raw_arm if isinstance(raw_arm, str) and arm_covers(domain, raw_arm, h["cohort"], h["direction"]) else None
         rows.append({"id": ident, "domain": domain, "born": born, "source_day": day,
                      "source": f"gemini+{reviewer}", "title": h.get("title"),
                      "cohort": sorted(set(h["cohort"])), "direction": h["direction"],

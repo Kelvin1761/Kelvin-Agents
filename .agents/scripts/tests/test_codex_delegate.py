@@ -455,6 +455,22 @@ class TeamSplitTest(unittest.TestCase):
             self.assertEqual(cd.grade_summary(), {"b": {"accepted": 1}})
             self.assertEqual(cd.main(["grade", "accepted", "--run", "100.0001"]), 2)  # 撞埋
 
+    def test_grade_cli_rejects_duplicate_ts_including_last(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}):
+            cd.append_ledger({"ts": 200.0, "role": "grunt", "model": "b", "ok": True})
+            cd.append_ledger({"ts": 200.0, "role": "grunt", "model": "c", "ok": True})
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(cd.main(["grade", "accepted"]), 2)
+            self.assertIn("完整 ts", err.getvalue())
+            err2 = io.StringIO()
+            with mock.patch("sys.stderr", err2):
+                self.assertEqual(cd.main(["grade", "accepted", "--run", "200.0"]), 2)
+            self.assertIn("完整 ts", err2.getvalue())
+            self.assertEqual(cd.grade_summary(), {})
+
     def test_quick_falls_back_to_luna_when_gemini_paused(self):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \

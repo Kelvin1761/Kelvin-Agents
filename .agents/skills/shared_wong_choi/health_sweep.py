@@ -167,7 +167,7 @@ def _raw_hkjc(meeting: Path, snap: Path, race: int, num: str) -> str | None:
     return "【排位表】\n" + (a or "（搵唔到）") + "\n【賽績】\n" + (b or "（搵唔到）")
 
 
-def field_health_table(platform: str, weeks: int = 8) -> list[dict]:
+def field_health_table(platform: str, weeks: int = 8, today: str | Date | None = None) -> list[dict]:
     import model_probability as M
     name = {"au": "AU_Field_Health.jsonl", "hkjc": "HKJC_Field_Health.jsonl"}[platform]
     path = M.default_root(platform) / name
@@ -176,7 +176,8 @@ def field_health_table(platform: str, weeks: int = 8) -> list[dict]:
     except (OSError, ValueError):
         return []
     import field_health as FH
-    rows = [r for r in rows if FH.mature_week(r["week"], r.get("source", ""), r.get("field", ""))]
+    as_of = Date.fromisoformat(today) if isinstance(today, str) else (today or Date.today())
+    rows = [r for r in rows if FH.mature_week(r["week"], r.get("source", ""), r.get("field", ""), today=as_of)]
     keep = sorted({r["week"] for r in rows})[-weeks:]
     out = []
     for r in rows:
@@ -282,9 +283,9 @@ def build(n: int = 20, seed: int | None = None, today: str | None = None) -> dic
     for plat in ("au", "hkjc"):
         got, meta[plat] = sample_platform(plat, since, today, n, rng)
         samples += got
-    health = {p: field_health_table(p) for p in ("au", "hkjc")}
+    health = {p: field_health_table(p, today=today) for p in ("au", "hkjc")}
     import field_health_sports as FHS          # NBA／網球（2026-11-26）：每日欄位健康按週彙總
-    health.update({p: FHS.weekly_table(p) for p in ("nba", "tennis")})
+    health.update({p: FHS.weekly_table(p, today=today) for p in ("nba", "tennis")})
     for p in tuple(health):
         known = FHS._known(p)
         if known:
