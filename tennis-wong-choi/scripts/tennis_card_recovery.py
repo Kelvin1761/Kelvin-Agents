@@ -247,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
         live = live_tennis_status(day)
         if live and live["published"]:
             print(f"RECOVERY NOT NEEDED: {day} card and production dashboard are current.")
+            # job_freshness 睇呢個 state 檔；健康路徑都要寫，否則越健康越報「輸出過期」（2026-11-30 假警報）
+            state["last_checked_at"] = datetime.now().isoformat(timespec="seconds")
+            state["last_outcome"] = "dormant"
+            save_state(args.state, state)
             return finish(0, "dormant", "card_and_dashboard_current")
         if runner_active(LOCK_PATH):
             print("DASHBOARD RECOVERY DEFERRED: a Tennis scheduler run is already active.")
