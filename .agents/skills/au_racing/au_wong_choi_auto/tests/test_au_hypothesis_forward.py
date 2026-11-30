@@ -220,7 +220,7 @@ def test_nightly_isolates_arm_failures(monkeypatch, tmp_path):
         return {"state": "collecting", "ready": False}
     monkeypatch.setattr(F, "run_arm", fake)
     assert F.main(["nightly", "--work-dir", str(tmp_path), "--data-root", str(tmp_path)]) == 1
-    assert calls == [H2.id, H3.id]
+    assert calls == list(F.ARMS)
 
 
 # 7. Sol 覆核 2026-11-26 追加
@@ -280,3 +280,111 @@ def test_h2_z_uses_full_field_not_finishers(tmp_path):
     wrong = [dict(x) for x in b["rows"]]
     F.score_field(H2, wrong, w)                  # 對照：喺完賽馬入面先計 z 會唔同
     assert any(abs(x["cand_ability"] - cb[x["n"]]) > 1e-9 for x in wrong)
+
+
+# 7. 2026-12-01 四個修正 arm：欄位由原始快照欄位推導（唔讀 tags），同引擎標籤同一個函數
+
+CORR = {i: F.ARMS[i] for i in ("EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07", "EXP-20261201-08")}
+
+
+def test_correction_arms_registered_like_h3_target():
+    assert list(CORR) == ["EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07", "EXP-20261201-08"]
+    for arm in CORR.values():
+        assert (arm.start, arm.target_days, arm.target_races) == ("2026-12-01", 60, 2000)
+        assert len(arm.terms) == 1 and arm.terms[0].kind == "ind"
+        assert arm.logic_fields == (arm.terms[0].name,) and arm.logic_fields[0] in F.LOGIC_FIELDS
+        F.load_frozen(arm)                                              # sha256 對得上
+
+
+def _horse(track_line=None, runs=None, prep=None):
+    return {"_data": {k: v for k, v in (("track_stats_line", track_line), ("form_quality_runs", runs)) if v is not None},
+            "python_auto": {"preparation_cycle": prep} if prep is not None else {}}
+
+
+RACE = {"distance": "1200m", "track_profile": {"venue": "Randwick"}}
+
+
+def test_venue_poor_field_uses_engine_tag_function_and_needs_raw_fields():
+    from au_racing_engine import tags
+    f = F.LOGIC_FIELDS["venue_poor"]
+    assert f(_horse("3:0-0-0 | 同程: 1:0-0-0"), RACE) == 1.0              # ≥2 仗、0 上名
+    assert f(_horse("1:0-0-0"), RACE) == 0.0                              # 只 1 仗 → 唔係
+    assert f(_horse("4:1-1-0"), RACE) == 0.0                              # 有上名
+    assert f(_horse("3:0-0-0"), {"distance": "1200m"}) is None            # 冇場名 → 冇值
+    assert f(_horse(None), RACE) is None                                  # 冇紀錄行 → 冇值
+    # 同標籤用同一個判斷
+    assert tags.venue_poor_from_raw("3:0-0-0", "Randwick") is True and tags.venue_poor_from_raw("", "Randwick") is None
+
+
+def test_trip_cut_field_matches_stability_trip_change():
+    from au_racing_engine import stability
+    f = F.LOGIC_FIELDS["trip_cut"]
+    cut = _horse(runs=[{"distance": 1600}])
+    assert f(cut, RACE) == 1.0                                            # 1600 → 1200 = −400m 縮程
+    assert f(_horse(runs=[{"distance": 1200}]), RACE) == 0.0
+    assert f(_horse(runs=[{"distance": 800}]), RACE) == 0.0               # 增程 ≠ 縮程
+    assert f(_horse(runs=[{"distance": 1500}]), RACE) == 0.0              # 差 <400m
+    assert f(_horse(runs=[]), RACE) is None and f(_horse(), RACE) is None  # 冇上仗路程 → 冇值
+    assert f(cut, {"distance": ""}) is None                               # 冇今場路程 → 冇值
+    assert stability.trip_change(1200.0, 1600.0)[1] == "縮程"
+
+
+def test_third_up_field_equals_engine_preparation_cycle_label():
+    from au_racing_engine.preparation_cycle import preparation_cycle
+    f = lambda h, r: F._logic_value(h, "prep_runs", r)
+    entries = [{"date": d} for d in ("2026-11-01", "2026-10-10", "2026-04-01")]   # 休 → 兩仗（今仗係第三仗）
+    cyc = preparation_cycle(entries, "2026-12-01")
+    assert cyc["label"] == "休後第三仗"
+    assert f(_horse(prep=cyc), RACE) == 2.0 and CORR["EXP-20261201-06"].terms[0].indicator(2.0) == 1.0
+    second = preparation_cycle(entries[1:], "2026-12-01")
+    assert second["label"] != "休後第三仗" and CORR["EXP-20261201-06"].terms[0].indicator(f(_horse(prep=second), RACE)) == 0.0
+    nothing = preparation_cycle([], "2026-12-01")                                              # 冇往績 → 冇值
+    assert f(_horse(prep=nothing), RACE) is None and CORR["EXP-20261201-06"].terms[0].indicator(None) == 0.0
+    assert f(_horse(), RACE) is None
+
+
+def test_days36_89_term_uses_review_cohort_function():
+    import post_review as PR
+    from cohort_defs import days_bin
+    t = CORR["EXP-20261201-07"].terms[0]
+    for d in (None, 0, 1, 14, 15, 35, 35.5, 36, 60, 89, 90, 400):
+        assert t.indicator(d) == (1.0 if PR._days_bin(d) == "隔 36–89 日" else 0.0), d
+        assert PR._days_bin(d) == days_bin(d)
+    assert (t.indicator(35), t.indicator(36), t.indicator(89), t.indicator(90)) == (0, 1, 1, 0)
+
+
+def test_missing_fields_are_not_in_cohort_and_never_crash():
+    horse = {"_data": "not a dict", "python_auto": None}
+    for name in ("venue_poor", "trip_cut", "prep_runs"):
+        assert F._logic_value(horse, name, {}) is None
+    rows = [{"ability": 60.0, "venue_poor": v} for v in (1.0, 0.0, None)]
+    F.score_field(CORR["EXP-20261201-05"], rows, {"venue_poor": -2.0})
+    assert [x["cand_ability"] for x in rows] == [58.0, 60.0, 60.0]
+
+
+def test_collect_reads_derived_fields_from_raw_snapshot(tmp_path):
+    m = tmp_path / "2026-12-01 Randwick Race 1-8"
+    m.mkdir()
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    horses = {"1": {"horse_number": "1", "_data": {"track_stats_line": "3:0-0-0", "form_quality_runs": [{"distance": 1600}]}},
+              "2": {"horse_number": "2", "_data": {"track_stats_line": "3:1-0-0"}},
+              "3": {"horse_number": "3"}, "4": {"horse_number": "4"}}
+    (snap / "Race_1_Logic.json").write_text(json.dumps({"race_analysis": RACE, "horses": horses}), encoding="utf-8")
+    for aid, w in (("EXP-20261201-05", {"venue_poor": -2.0}), ("EXP-20261201-08", {"trip_cut": -2.0})):
+        (r,), info = F.collect_meeting(CORR[aid], m, FakeCore(snap), w)
+        assert info["source"] == "snapshot"
+        assert [x["cand_ability"] for x in r["rows"]] == [59.0 + 0, 62.0, 63.0]   # 只有 1 號喺組別；2／3 號冇值 = 唔喺
+
+
+def test_backfill_form_quality_runs_keeps_persisted_horses(tmp_path):
+    m = tmp_path / "2026-09-05 Randwick Race 1-8"
+    m.mkdir()
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    horses = {"1": {"horse_number": "1", "_data": {"form_quality_runs": [{"distance": 1600}]}},
+              "2": {"horse_number": "2", "_data": {}}}                    # 舊快照：冇存 form_quality_runs 嘅馬
+    (snap / "Race_1_Logic.json").write_text(json.dumps({"race_analysis": RACE, "horses": horses}), encoding="utf-8")
+    got = F.load_logic_fields(snap, 1, ("trip_cut",), m)                  # 冇 Formguide：補唔到 = 冇值，唔死
+    assert got[1]["trip_cut"] == 1.0 and got[2]["trip_cut"] is None
+    assert F.load_logic_fields(snap, 1, ("trip_cut",))[1]["trip_cut"] == 1.0   # 唔畀 meeting_dir = 唔補

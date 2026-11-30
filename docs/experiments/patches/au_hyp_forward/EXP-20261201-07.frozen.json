@@ -1,0 +1,49 @@
+{
+ "experiment": "EXP-20261201-07",
+ "hypothesis": "隔 36–89 日 修正（days_bin，模型高估）（H-au-2026-11-26-3）",
+ "terms": [
+  {
+   "key": "days36_89",
+   "kind": "ind",
+   "name": "days_since_last",
+   "op": "",
+   "value": 0.0,
+   "lower_exclusive": null,
+   "bin": "隔 36–89 日"
+  }
+ ],
+ "fit": {
+  "source": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-debut-trainer-20261124/S2_LIVE.json",
+  "source_sha256": "53a20f5923c8751db86407da865fa364386a623cada751264b119945b72eb079",
+  "since": "2026-08-05",
+  "until": "2026-11-26",
+  "eligible_races_before_snapshot_filter": 4299,
+  "races": 3426,
+  "runners": 32835,
+  "days": 88,
+  "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
+  "a": -0.011125844505237927,
+  "alpha": 0.08556218813808739,
+  "gamma": 1.1400416876848896,
+  "beta": {
+   "days36_89": -0.03486444595842908
+  },
+  "indicator_coverage": {
+   "days36_89": 0.057834627683873915
+  },
+  "reference_without_terms": {
+   "a": -0.011058135083103871,
+   "alpha": 0.0855915506875884,
+   "gamma": 1.1401107703549203
+  },
+  "in_sample_logloss": {
+   "without": 0.546485351393113,
+   "with": 0.5464802807500274,
+   "note": "in-sample，只供參考；唔係證據"
+  }
+ },
+ "weights": {
+  "days36_89": -0.40747492224207654
+ },
+ "unit": "ability 分 / term 單位（z = 場內 SD；ind = 0／1）"
+}

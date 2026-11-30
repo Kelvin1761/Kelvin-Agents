@@ -25,10 +25,45 @@ sys.path.insert(0, str(REPO / ".agents/skills/au_racing/au_wong_choi_auto/script
 import au_logloss_ruler as L  # noqa: E402
 import au_hypothesis_forward as F  # noqa: E402
 
-FIT_UNTIL = "2026-11-25"
+FIT_UNTIL = "2026-11-25"      # 舊 arm 預設；新 arm 用 --until 明寫
 
 
-def field_rows(race):
+_CTX = {}
+
+
+def _snapshot_logic(race, arm):
+    """新 arm（EXP-20261201+）：欄位由**賽前快照** Race_N_Logic.json 抽（同 forward 一份 `load_logic_fields`）。
+    冇賽前快照 → None（成場唔用，同 forward 一樣）。"""
+    from pathlib import Path
+    if "meetings" not in _CTX:
+        sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
+        from corpus_paths import meeting_dirs
+        from wongchoi_paths import AU_RACING
+        _CTX["meetings"] = {m.name: m for m in meeting_dirs(Path(AU_RACING))}
+        _CTX["core"] = F.H1._core()
+        _CTX["snap"] = {}
+    m = _CTX["meetings"].get(race["meeting"])
+    if m is None:
+        return None
+    if m.name not in _CTX["snap"]:
+        try:
+            snap, created, cutoff = _CTX["core"].select_prerace_snapshot(m, "au")
+        except Exception:  # noqa: BLE001
+            snap = created = cutoff = None
+        _CTX["snap"][m.name] = snap if (snap is not None and created is not None and cutoff is not None and created < cutoff) else None
+    snap = _CTX["snap"][m.name]
+    if snap is None:
+        return None
+    logic = F.load_logic_fields(Path(snap), int(race["race"]), arm.logic_fields, m)
+    return logic or None
+
+
+def field_rows(race, arm=None):
+    if arm is not None and arm.id >= "EXP-20261201":
+        logic = _snapshot_logic(race, arm)
+        if logic is None:
+            return None
+        return [dict(row["features"], **logic.get(row["n"], {f: None for f in arm.logic_fields})) for row in race["rows"]]
     out = []
     for row in race["rows"]:
         x = dict(row["features"])
@@ -44,18 +79,24 @@ def field_rows(race):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arm", required=True, choices=sorted(F.ARMS))
+    ap.add_argument("--until", default=FIT_UNTIL)
     ap.add_argument("base")
     ap.add_argument("out")
     a = ap.parse_args()
     arm = F.ARMS[a.arm]
     base, out = Path(a.base), Path(a.out)
-    races = [r for r in L.eligible(json.loads(base.read_text())["races"]) if r["date"] <= FIT_UNTIL]
+    until = a.until
+    races = [r for r in L.eligible(json.loads(base.read_text())["races"]) if r["date"] <= until]
+    n_eligible = len(races)
+    if arm.id >= "EXP-20261201":
+        races = [r for r in races if field_rows(r, arm) is not None]
+        print(f"有賽前快照場次 {len(races)} / {n_eligible}", file=sys.stderr)
     races = [r for r in races if all(f in row["features"] for row in r["rows"] for f in arm.z_leaves)]
     keys = [t.key for t in arm.terms]
     Xs, Ys, cover = [], [], {k: 0.0 for k in keys}
     for r in races:
         x, y = L._xy(r, version="v2")
-        vals = F.term_values(arm, field_rows(r))
+        vals = F.term_values(arm, field_rows(r, arm))
         for k in keys:
             cover[k] += float(np.abs(vals[k]).sum()) if arm.terms[keys.index(k)].kind == "ind" else 0.0
         # forward 將 shift 加落 ability，判決尺再減場均 → 等於 term 場內置中；fit 要用同一個定義
@@ -75,7 +116,7 @@ def main():
         "experiment": arm.id, "hypothesis": f"{arm.title}（{arm.source}）",
         "terms": [t.__dict__ for t in arm.terms],
         "fit": {"source": str(base), "source_sha256": hashlib.sha256(base.read_bytes()).hexdigest(),
-                "since": L.CLEAN_SINCE, "until": FIT_UNTIL, "races": len(races), "runners": int(len(Y)),
+                "since": L.CLEAN_SINCE, "until": until, "eligible_races_before_snapshot_filter": n_eligible, "races": len(races), "runners": int(len(Y)),
                 "days": len({r["date"] for r in races}),
                 "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
                 "a": float(a0), "alpha": float(alpha), "gamma": float(gamma),

@@ -9,8 +9,10 @@ H1 唔搬過嚟（已預先登記，code 唔郁）。
     候選 ability = live ability + Σ w_k · term_k
     term 兩種：
       * `z:<leaf>`          場內標準化（(x − 場均) / 場內母體 SD；SD < 1e-9 → 0），leaf 讀快照 `Race_*_Auto_Scoring.csv`
-      * `ind:<field><op><v>` 指示變數（0／1），field 讀快照 `Race_N_Logic.json`（而家只有 `days_since_last`
-                             = `horses[*].python_auto.preparation_cycle.days_since_last_run`；冇值 = 0，即唔喺組別）
+      * `ind:<field><op><v>` 指示變數（0／1），field 讀快照 `Race_N_Logic.json` 嘅**原始欄位**（`LOGIC_FIELDS`：
+                             days_since_last／prep_runs 讀 `python_auto.preparation_cycle`；venue_poor／trip_cut 由
+                             `_data.track_stats_line`、`form_quality_runs`＋`race_analysis` 叫引擎同標籤同一個函數推導；
+                             唔讀 `tags`（舊快照冇）；冇值 = 0，即唔喺組別）
     w 嚟自 arm 嘅 frozen.json（`docs/experiments/patches/au_hyp_forward/fit_frozen.py` 一次過 fit），載入時核對 sha256。
 live 排名完全唔郁：只讀已發佈嘅賽前快照、喺記憶體入面加 shift。
 
@@ -56,8 +58,45 @@ import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、
 CALIBRATION_SINCE = H1.CALIBRATION_SINCE
 PATCH_DIR = REPO / "docs" / "experiments" / "patches" / "au_hyp_forward"
 SOURCE_TAG = "prerace_snapshot"
-OPS = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt}
-LOGIC_FIELDS = {"days_since_last": ("python_auto", "preparation_cycle", "days_since_last_run")}
+OPS = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt, "==": operator.eq}
+
+
+# ---------------------------------------------------------------- 欄位：全部由賽前快照 Race_N_Logic.json 嘅**原始欄位**抽
+# 唔讀 `python_auto.tags`（舊快照冇）。組別定義一律叫引擎／覆盤本身嘅函數（一樣嘢只准一個標準）：
+#   venue_poor → au_racing_engine.tags.venue_poor_from_raw（標籤「同場未上過名」同一個函數）
+#   trip_cut   → au_racing_engine.stability.trip_change_from_runs（入分扣 −5 同標籤「大幅縮程」同一個函數）
+#   prep_runs  → python_auto.preparation_cycle.completed_prep_runs（休後第三仗 ⇔ 2；引擎 preparation_cycle 輸出）
+#   days_since_last + Term.bin → shared_racing/cohort_defs.days_bin（覆盤「隔 36–89 日」同一個函數）
+def _field_venue_poor(horse: dict, race: dict):
+    from au_racing_engine.source_alignment import clean_identity
+    from au_racing_engine.tags import venue_poor_from_raw
+    data = horse.get("_data") if isinstance(horse.get("_data"), dict) else {}
+    prof = race.get("track_profile") if isinstance(race.get("track_profile"), dict) else {}
+    mi = race.get("meeting_intelligence") if isinstance(race.get("meeting_intelligence"), dict) else {}
+    venue = clean_identity(prof.get("venue") or mi.get("venue"))      # 同引擎 `_current_venue_name`
+    got = venue_poor_from_raw(data.get("track_stats_line"), venue)
+    return None if got is None else float(got)
+
+
+def _field_trip_cut(horse: dict, race: dict):
+    from au_racing_engine import stability
+    data = horse.get("_data") if isinstance(horse.get("_data"), dict) else {}
+    today = stability.distance_m(race.get("distance"))
+    runs = data.get("form_quality_runs")
+    if not today or not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+        return None
+    _delta, change, last = stability.trip_change_from_runs(runs, float(today))
+    if last is None:
+        return None
+    return 1.0 if change == "縮程" else 0.0
+
+
+LOGIC_FIELDS = {
+    "days_since_last": ("python_auto", "preparation_cycle", "days_since_last_run"),
+    "prep_runs": ("python_auto", "preparation_cycle", "completed_prep_runs"),
+    "venue_poor": _field_venue_poor,
+    "trip_cut": _field_trip_cut,
+}
 
 
 @dataclass(frozen=True)
@@ -68,10 +107,14 @@ class Term:
     op: str = ""
     value: float = 0.0
     lower_exclusive: float | None = None   # ind：另加 name > lower_exclusive（例：0 < 日數 ≤ 14）
+    bin: str = ""       # ind：非空 = 用 cohort_defs.days_bin(v) == bin（覆盤同一個相隔日數分段），唔睇 op／value
 
     def indicator(self, v) -> float:
         if v is None:
             return 0.0
+        if self.bin:
+            from cohort_defs import days_bin
+            return 1.0 if days_bin(v) == self.bin else 0.0
         if self.lower_exclusive is not None and not v > self.lower_exclusive:
             return 0.0
         return 1.0 if OPS[self.op](v, self.value) else 0.0
@@ -113,6 +156,26 @@ ARMS: dict[str, Arm] = {
         "EXP-20261126-02.frozen.json", "ac287683f5584635dc69d2cef6573aa53db2224dbc1a0af77ae94cfa7d5caf5b", "2026-11-27", 60, 2000,
         (Term("spell90", "ind", "days_since_last", ">=", 90.0),
          Term("backup14", "ind", "days_since_last", "<=", 14.0, lower_exclusive=0.0))),
+
+    # ---- 2026-12-01 起四個「修正 arm」（EXP-20261201-05…08；自學循環假設帳 4 個 model_over／model_under 假設，
+    #      Kelvin 2026-12-01）。term 只有一個 ind，欄位由快照原始欄位抽（見上面 LOGIC_FIELDS，唔讀 tags）。
+    #      w 嚟自 fit_frozen.py（sha256 封印；fit 一次、唔准重 fit）。
+    "EXP-20261201-05": Arm(
+        "EXP-20261201-05", "同場未上過名 修正（venue_poor，模型高估）", "H-au-2026-11-26-1",
+        "EXP-20261201-05.frozen.json", "0cd1ec087a6be6cad30a7fbe8e9a915361899c16ca2f154b11c697e731301070", "2026-12-01", 60, 2000,
+        (Term("venue_poor", "ind", "venue_poor", ">=", 1.0),)),
+    "EXP-20261201-06": Arm(
+        "EXP-20261201-06", "休後第三仗 修正（completed_prep_runs = 2，模型低估）", "H-au-2026-11-26-2",
+        "EXP-20261201-06.frozen.json", "c0086080676ec7df6e058bcada7343f974be6ff7c6134d6254ee16ecb5553c8a", "2026-12-01", 60, 2000,
+        (Term("third_up", "ind", "prep_runs", "==", 2.0),)),
+    "EXP-20261201-07": Arm(
+        "EXP-20261201-07", "隔 36–89 日 修正（days_bin，模型高估）", "H-au-2026-11-26-3",
+        "EXP-20261201-07.frozen.json", "3d4912cbae606eba1af39503a86cbc994112acb88ccfe757a28bc005b85dfd25", "2026-12-01", 60, 2000,
+        (Term("days36_89", "ind", "days_since_last", bin="隔 36–89 日"),)),
+    "EXP-20261201-08": Arm(
+        "EXP-20261201-08", "大幅縮程 修正（trip_change 縮程，模型高估）", "H-au-2026-11-27-1",
+        "EXP-20261201-08.frozen.json", "4fe28139db44d870a57a32e5846dec7ae2567b61ea633e7f1ede5120c776a7d5", "2026-12-01", 60, 2000,
+        (Term("trip_cut", "ind", "trip_cut", ">=", 1.0),)),
 }
 
 
@@ -192,28 +255,64 @@ def write_verdict_once(arm: Arm, evaluation: dict) -> Path:
 
 # ---------------------------------------------------------------- 讀賽前快照 + 賽果
 
-def _logic_value(horse: dict, field: str):
+def _logic_value(horse: dict, field: str, race: dict | None = None):
+    spec = LOGIC_FIELDS[field]
+    if callable(spec):
+        try:
+            return spec(horse, race or {})
+        except Exception:  # noqa: BLE001 — 欄位讀唔到 = 唔喺組別（None），唔令成個場次死
+            return None
     cur = horse
-    for k in LOGIC_FIELDS[field]:
+    for k in spec:
         cur = cur.get(k) if isinstance(cur, dict) else None
     return H1._float(cur) if cur not in (None, "") else None
 
 
-def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...]) -> dict[int, dict]:
-    """→ {馬號: {field: 值或 None}}；冇 Logic 檔 = {}（之後成場唔要）。"""
+NEEDS_FORM_QUALITY_RUNS = ("trip_cut",)
+
+
+def _backfill_form_quality_runs(doc: dict, meeting_dir: Path, race_num: int) -> None:
+    """舊快照（≈2026-10 中之前）冇存 `_data.form_quality_runs`（引擎賽前由 Formguide 即場重算，嗰陣未落盤）。
+    要補就叫引擎自己嗰個 `refresh_form_quality`（同 live／au_dump_engine_leaves 一份 code），喺記憶體 copy 重算；
+    只用 date < 賽日 嘅往績，所以賽後 Formguide 多咗嘅賽事唔會漏入。冇 Formguide = 唔補（該馬冇值）。"""
+    import copy
+    from au_racing_engine.data_prep import refresh_form_quality
+    date = Path(meeting_dir).name[:10]
+    fresh = copy.deepcopy(doc)
+    refresh_form_quality(fresh, Path(meeting_dir) / f"{date[5:]} Race {race_num} Facts.md")
+    for key, h in (doc.get("horses") or {}).items():
+        d = h.get("_data") if isinstance(h, dict) else None
+        if isinstance(d, dict) and "form_quality_runs" not in d:       # 已經存咗嘅馬唔郁
+            d["form_quality_runs"] = ((fresh["horses"].get(key) or {}).get("_data") or {}).get("form_quality_runs") or []
+        elif isinstance(h, dict) and not isinstance(d, dict):
+            h["_data"] = {"form_quality_runs": ((fresh["horses"].get(key) or {}).get("_data") or {}).get("form_quality_runs") or []}
+
+
+def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], meeting_dir: Path | None = None) -> dict[int, dict]:
+    """→ {馬號: {field: 值或 None}}；冇 Logic 檔 = {}（之後成場唔要）。
+    `meeting_dir` 有畀 + 該場有馬冇 `form_quality_runs` 欄 → 先喺記憶體補（歷史快照；live 新快照已存，唔會觸發）。"""
     if not fields:
         return {}
     p = Path(snapshot) / f"Race_{race_num}_Logic.json"
     if not p.exists():
         return {}
-    horses = (json.loads(p.read_text(encoding="utf-8")).get("horses") or {})
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    horses = (doc.get("horses") or {})
+    race = doc.get("race_analysis") if isinstance(doc.get("race_analysis"), dict) else {}
+    if meeting_dir is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields) and any(
+            isinstance(h, dict) and "form_quality_runs" not in (h.get("_data") if isinstance(h.get("_data"), dict) else {})
+            for h in horses.values()):
+        try:
+            _backfill_form_quality_runs(doc, Path(meeting_dir), race_num)
+        except Exception:  # noqa: BLE001 — 補唔到 = 冇值（唔喺組別），唔令成個場次死
+            pass
     out = {}
     for key, h in horses.items():
         try:
             n = int(float(h.get("horse_number") or key))
         except (TypeError, ValueError):
             continue
-        out[n] = {f: _logic_value(h, f) for f in fields}
+        out[n] = {f: _logic_value(h, f, race) for f in fields}
     return out
 
 
@@ -241,7 +340,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
-        logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields)
+        logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir)
         field = []
         for p in sorted(preds.get(race_num, []), key=lambda q: q["horse_no"]):
             fs = p.get("factor_scores") or {}
