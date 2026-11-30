@@ -91,8 +91,21 @@ def notify(text: str, *, audience: str = "primary", path: Path | None = None) ->
     return sent == len(chats)
 
 
+def _default_log_dir() -> Path:
+    return Path(os.environ.get("TENNIS_LOG_DIR") or (Path(__file__).resolve().parents[3] / "data" / "logs"))
+
+
+def load_forward_state(log_dir: Path | None = None) -> dict:
+    path = (log_dir or _default_log_dir()) / FORWARD_STATE
+    try:
+        state = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
 def publish_featured(match_date: str, run_label: str, *, main: bool, before_send=None,
-                     send: bool = True) -> list[dict]:
+                     send: bool = True, log_dir: Path | None = None) -> list[dict]:
     """Record 精選 for the date, then send the main card or a top-up of new picks.
 
     ``send=False`` (the 21:00 pass) records and deploys but sends nothing.
@@ -119,11 +132,13 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
     if not send:
         return added
     if main:
-        message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf)
+        message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf,
+                                            state=load_forward_state(log_dir))
     elif added:
         new_ids = {row["prop_id"] for row in added}
         message = featured.telegram_message(match_date, [r for r in today if r["prop_id"] in new_ids],
-                                            kind="topup", perf=perf, gated_perf=gated_perf)
+                                            kind="topup", perf=perf, gated_perf=gated_perf,
+                                            state=load_forward_state(log_dir))
     else:
         return added
     if os.environ.get("TENNIS_NOTIFY_BETS") == "1":
@@ -265,8 +280,8 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
     if cmp["verdict"] is None or key in state:
         return None
     ci = f"[{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u/日"
-    message = (f"🎾 Tennis 精選數據門檻判決夠數（門檻後 live {cmp['live_settled']} 注）\n"
-               f"同日比較（門檻後 live − 舊規則 no_data_gate）：{cmp['days']} 日｜總差 {cmp['total_diff']:+.2f}u｜"
+    message = (f"🎾 Tennis 精選數據門檻判決夠數（有對照日子嘅門檻後 live {cmp['live_settled']} 注）\n"
+               f"同日比較（門檻後 live − 舊規則 no_data_gate，已核實配對 {cmp['paired_days']} 日）：{cmp['days']} 日｜總差 {cmp['total_diff']:+.2f}u｜"
                f"平均 {cmp['mean_daily_diff']:+.3f}u/日｜95% CI {ci}\n"
                f"預先登記判決：{cmp['verdict']}（GATE_HURTS＝門檻蝕底；GATE_HELPS＝門檻有幫助）\n"
                f"{featured.GATE_EXPERIMENT}。系統唔會自動改規則，由 Kelvin 決定。")
@@ -339,7 +354,7 @@ def publish_forward_board(log_dir: Path) -> int:
                            minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
                            status=status(perf["settled"], featured.FORWARD_FINAL_VERDICT,
                                          str(featured.FORWARD_FINAL_VERDICT)),
-                           **perf_fields(perf, featured.forward_verdict)))
+                           **perf_fields(perf, lambda p: featured.display_verdict(p, state))))
         gp = featured.performance(featured_shadow.gated_live_series(conn))
         rows.append(fb.row("featured_gated", "網球精選（數據門檻後 live，獨立序列）", featured.GATE_EXPERIMENT,
                            count=gp["settled"], minimum=featured.GATE_FINAL_VERDICT, unit="注",

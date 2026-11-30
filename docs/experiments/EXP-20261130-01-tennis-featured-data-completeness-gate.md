@@ -21,3 +21,25 @@
   下限 > 0 ＝ `GATE_HELPS`；否則 `UNDECIDED`。夠 600 第一次推 Telegram（`gate_forward_milestone`），唔自動改規則，由 Kelvin 決定。
 - 已凍結嘅精選（包括 12-01 21:00 已揀）唔會追溯剔走。
 - 測試：`tennis-wong-choi/tests/test_featured_data_gate.py`。覆核：Codex 停派期間由 Opus 覆核；Sol 補審後按佢嘅發現改（本版）。
+
+## 第二輪（Sol 覆核後）
+
+- **畸形證據**：`data_complete` 嘅逐球員判斷抽成 `featured.usable_profile`，同引擎 `ServeReturnProfile.is_usable` 一個意思：
+  `matches`、`hold_rate` 都要係有限數值（`1e999`／NaN／list／bool 一律唔算）、`hold_rate` 喺 0..1、`matches >= MIN_SAMPLES`。
+  版本包好（`version: 1`）而巢狀值畸形，只淘汰當前候選，唔拋錯。
+- **過渡日 2026-12-01**（`featured.TRANSITION_DAYS`）：嗰日嘅 live 精選喺 11-30 悉尼 21:37 已凍結，當時 `no_data_gate` arm 未上線
+  （第一輪 shadow 到 23:41 先有紀錄），所以冇配對對照。已凍結選注保留不變，但嗰日（a）剔出門檻比較，
+  （b）舊規則序列（EXP-20261105-10）只納入「可核實按舊規則、喺原輪次凍結」嘅紀錄：切換前 live；過渡日 live 限係喺
+  `no_data_gate` arm 第一次出現（run log 或第一注 `featured_at`）之前凍結；過渡日嘅 `no_data_gate` 紙上注唔入
+  （唔係原輪次，亦冇睇過已凍結嗰批）。12-02 起 `no_data_gate` 注照入。
+- **EXP-20261105-10 判決顯示**：card 同總板一律優先用 `featured-forward-state.json` 已凍結嘅里程碑判決（`featured.display_verdict`：
+  ≥600 睇 `"600"`、≥250 睇 `"250"`），唔再每日重算；未凍結先用即時重算。
+- **EXP-20261130-01 配對資料**：新增 run log `featured_run_log`（live，每個 pass 跑完寫一行，包括零注）同
+  `featured_shadow_runs`（每個 arm 每個 pass）。**配對日** = 非過渡日、live 跑過嘅每個 pass `no_data_gate` 都跑過
+  （`featured_shadow.paired_days`）。進度同判決一律由同一份 `featured_shadow.gate_inputs` → `featured.gate_comparison` 出：
+  只用配對日；分母 = 配對日 live 已結算注數（600）；「配對日入面冇注」＝真零注（0u），「冇 run log」＝缺紀錄、唔入。
+  所以「600 注 live、60 日、零筆 shadow 紀錄」＝ 配對日 0、唔判（`test_600_live_60_days_zero_shadow_records_is_not_judged`）。
+  Dashboard（`tennis_tracking._shadow_arms`）、card 進度行、總板 `featured_gated`、里程碑 Telegram 全部用同一個函數；Dashboard
+  顯示 `progress`（live 已結算／600，有對照日數），唔再用 shadow 已結算數做分母。
+- 限制：run log 由本版上線起先寫，上線前嘅日子（包括 12-01 之後、部署前嘅日子）冇 run log ＝ 一律當未配對，
+  所以進度由部署後第一個完整賽日起計，係刻意保守。

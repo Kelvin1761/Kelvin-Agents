@@ -164,16 +164,23 @@ def _shadow_arms(c):
         perf = featured.performance(shadow)
         verdict = featured.forward_verdict(perf)
         target = featured.FORWARD_FIRST_VERDICT
+        progress = None
         if arm.name == "no_data_gate":
-            # EXP-20261130-01：判法係同日整個 arm 盈虧比較（門檻後 live 對 no_data_gate），分母 = live 已結算注數
-            live_post = [r for r in real if r["match_date"] >= featured.DATA_GATE_SINCE]
-            cmp = featured.gate_comparison(live_post, shadow)
+            # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數
+            inp = featured_shadow.gate_inputs(c)
+            cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
             verdict, target = cmp["verdict"], featured.GATE_FINAL_VERDICT
+            shadow, real = inp["shadow"], inp["live"]
+            perf = featured.performance(shadow)
+            dates = inp["paired_days"]
+            progress = {"settled": cmp["live_settled"], "target": target, "paired_days": cmp["paired_days"],
+                        "days": cmp["days"]}
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
             "verdict": verdict,
             "shadow": summary(perf), "real_same_dates": summary(featured.performance(real)),
+            "progress": progress,
         })
     return arms
 
