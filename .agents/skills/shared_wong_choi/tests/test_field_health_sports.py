@@ -13,9 +13,27 @@ import field_health_sports as F  # noqa: E402
 REPO = HERE.parents[4]
 
 
+def test_flatten_normalises_single_digit_ids_per_dict_and_is_branch_order_stable():
+    d = {"profiles": {"serve_return": {"7": {"hold": 0.6}, "5": {"hold": 0.5}}, "form": {"5": {"w": 1}, "7": {"w": 2}}}}
+    out = F.flatten(d, "evidence.")
+    # 每個 dict 自己按數值排序編號：5 → <id1>、7 → <id2>
+    assert out == {"evidence.profiles.serve_return.<id2>.hold": 0.6, "evidence.profiles.serve_return.<id1>.hold": 0.5,
+                   "evidence.profiles.form.<id1>.w": 1, "evidence.profiles.form.<id2>.w": 2}
+    d1 = {"profiles": {"serve_return": {"7": {"hold": 0.6}}}}
+    assert not any(any(x.isdigit() for x in k.split(".")) for k in F.flatten(d1))
+
+
+def test_flatten_branch_and_key_order_do_not_change_field_names():
+    """Sol：調換兩個 evidence 分支次序，serve_return 同一欄以前會由 <id1> 變 <id2>，令基線拆開。"""
+    a = {"profiles": {"serve_return": {"7": {"hold": 0.6}, "5": {"hold": 0.5}}, "form": {"7": {"w": 2}, "5": {"w": 1}}}}
+    b = {"profiles": {"form": {"5": {"w": 1}, "7": {"w": 2}}, "serve_return": {"5": {"hold": 0.5}, "7": {"hold": 0.6}}}}
+    assert F.flatten(a) == F.flatten(b)
+    assert set(F.flatten(a)) == set(F.flatten(b))
+
+
 def test_flatten_keeps_both_ids_and_skips_lists():
     d = {"a": 1, "profiles": {"serve_return": {"20833": {"hold": 0.6}, "87": {"hold": 0.5}}}, "xs": [1, 2]}
-    assert F.flatten(d) == {"a": 1, "profiles.serve_return.<id1>.hold": 0.6, "profiles.serve_return.<id2>.hold": 0.5}
+    assert F.flatten(d) == {"a": 1, "profiles.serve_return.<id1>.hold": 0.5, "profiles.serve_return.<id2>.hold": 0.6}
 
 
 def test_profile_counts():
