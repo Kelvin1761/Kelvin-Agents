@@ -117,6 +117,12 @@ def loaded(running=False):
 MISSING = ("missing", None)
 
 
+def span(start, end=None):
+    """明確開始＋完成時間（驗證要求）。"""
+    end = start + 60 if end is None else end
+    return {"started_at": sr._iso(start), "completed_at": sr._iso(end), "run_at": sr._iso(end)}
+
+
 class SelfRepairTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -426,7 +432,7 @@ class SelfRepairTests(unittest.TestCase):
         self.make(fake, now=NOW + 3600).run()
         self.assertEqual(len(fake.telegrams), 1)
         # 4. 新 run 成功 → 發「✅ <label> 修正已驗證」並移除 pending
-        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 4000)}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 4000)}
         self.make(fake, now=NOW + 5400).run()
         self.assertEqual(len(fake.telegrams), 2)
         self.assertIn(f"✅ {SLOT} 修正已驗證", fake.telegrams[1])
@@ -447,7 +453,7 @@ class SelfRepairTests(unittest.TestCase):
                                             "deployed_at": sr._iso(NOW)}},
         }))
         fake = GitFake(self.tmp, {SLOT: loaded()})
-        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW + 1000)}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 1000)}
         self.make(fake, now=NOW + 1800).run()
         self.assertEqual(len(fake.telegrams), 1)
         self.assertIn(f"❌ {SLOT} 修正無效", fake.telegrams[0])
@@ -549,14 +555,32 @@ class Round3Tests(unittest.TestCase):
         legacy = {"text": json.dumps({"started_at": iso(start), "completed_at": iso(end)})}
         self.assertIn("KeyError", sr.recent_log(log, legacy))
 
-    def test_a_untimestamped_log_only_kept_when_mtime_inside_run_window(self):
+    def test_a_untimestamped_shared_log_is_excluded_even_when_mtime_inside_window(self):
         manifest = {"started_at": datetime.fromtimestamp(NOW, timezone.utc).isoformat(),
                     "completed_at": datetime.fromtimestamp(NOW + 60, timezone.utc).isoformat()}
         text = "Traceback (most recent call last):\nValueError: bad"
-        self.assertIn("ValueError", sr.recent_log(text, manifest, NOW + 30))
-        self.assertIn("無可核實", sr.recent_log(text, manifest, NOW - 7200))
-        self.assertIn("無可核實", sr.recent_log(text, manifest, None))
-        # 純 log job（冇 manifest、有最後寫入時間）→ 估算窗
+        # 冇時間戳 + 冇 run 開始位置 → 一律唔收（Sol round 3：一次新寫入唔可以帶埋舊尾段）
+        for mtime in (NOW + 30, NOW - 7200, None):
+            self.assertIn("無可核實", sr.recent_log(text, manifest, mtime))
+
+    def test_a_lines_after_completed_at_are_excluded_without_grace(self):
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        manifest = {"started_at": iso(NOW), "completed_at": iso(NOW + 60)}
+        log = f"{iso(NOW + 30)} in-run\n{iso(NOW + 61)} next-run output\n{iso(NOW + 90)} later"
+        out = sr.recent_log(log, manifest)
+        self.assertIn("in-run", out)
+        self.assertNotIn("next-run", out)
+        self.assertNotIn("later", out)
+
+    def test_a_old_untimestamped_tail_not_dragged_in_by_new_timestamped_write(self):
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        manifest = {"started_at": iso(NOW), "completed_at": iso(NOW + 60)}
+        log = "Traceback (old)\nKeyError: old\n" + f"{iso(NOW + 500)} later run"
+        out = sr.recent_log(log, manifest)
+        self.assertNotIn("KeyError", out)
+        self.assertNotIn("later run", out)
+
+    def test_a_pure_log_job_approx_window(self):
         approx = {"approx_end": NOW}
         stamped = f"{datetime.fromtimestamp(NOW - 100).strftime('%Y-%m-%d %H:%M:%S')} ok\n" \
                   f"{datetime.fromtimestamp(NOW - 9000).strftime('%Y-%m-%d %H:%M:%S')} 舊"
@@ -643,12 +667,12 @@ class Round3Tests(unittest.TestCase):
 
     def test_d_not_complete_states_never_verify(self):
         for state in ("ready", "running", "dormant"):
-            fake = self.run_pending({"fresh": True, "state": state, "run_at": sr._iso(NOW + 1800)})
+            fake = self.run_pending({"fresh": True, "state": state, **span(NOW + 1800)})
             self.assertFalse(fake.telegrams, state)
             self.assertIn(SLOT, self.state()["pending_verification"], state)
 
     def test_d_running_process_or_bad_last_exit_never_verifies(self):
-        ok = {"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 1800)}
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
         fake = self.run_pending(ok, _info(running=True, state="running"))
         self.assertFalse(fake.telegrams)
         fake = self.run_pending(ok, _info(last_exit=1))
@@ -658,11 +682,9 @@ class Round3Tests(unittest.TestCase):
         self.assertIn("修正已驗證", fake.telegrams[0])
 
     def test_d_run_started_before_deployment_does_not_count(self):
-        fake = self.run_pending({"fresh": True, "state": "succeeded", "last_exit": 0,
-                                 "started_at": sr._iso(NOW - 100), "run_at": sr._iso(NOW + 100)})
+        fake = self.run_pending({"fresh": True, "state": "succeeded", **span(NOW - 100, NOW + 100)})
         self.assertFalse(fake.telegrams)
-        fake = self.run_pending({"fresh": True, "state": "succeeded",
-                                 "started_at": sr._iso(NOW + 100), "run_at": sr._iso(NOW + 160)})
+        fake = self.run_pending({"fresh": True, "state": "succeeded", **span(NOW + 100, NOW + 160)})
         self.assertIn("修正已驗證", fake.telegrams[0])
 
     def test_d_undeployed_commit_waits_then_deadline_resumes_alerting(self):
@@ -706,7 +728,7 @@ class Round3Tests(unittest.TestCase):
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         fake.telegram_result = {"ok": False, "status": "network_error"}
         self.seed_pending()
-        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 1800)}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
         self.make(fake, now=NOW + 3600).run()
         st = self.state()
         self.assertNotIn(SLOT, st["pending_verification"])
@@ -715,6 +737,93 @@ class Round3Tests(unittest.TestCase):
         self.make(fake, now=NOW + 5400).run()
         self.assertEqual(self.state()["verification_outbox"], [])
         self.assertEqual(sum("修正已驗證" in t for t in fake.telegrams), 2)   # 失敗一次 + 重試成功一次
+
+
+    # ── Sol round 3 (b)(c1)(d)(e) ──
+    def test_b_resolving_label_clears_every_fingerprint_of_that_label(self):
+        """同一 label 先 A 後 B 兩種故障；恢復後 A 復發都要重新診斷。"""
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True).run()                         # 故障 A
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": False}
+        self.make(fake, allow_llm=True, now=NOW + 1800).run()         # 故障 B（不同 state）
+        self.assertEqual(len(self.kinds(fake, "llm")), 2)
+        self.assertEqual(len(self.state()["llm_by_label"][SLOT]), 2)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.make(fake, allow_llm=True, now=NOW + 3600).run()         # 恢復
+        self.assertFalse(self.state()["llm_by_label"])
+        self.assertFalse(self.state()["llm_fingerprints"])
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True, now=NOW + 5400).run()         # A 復發
+        self.assertEqual(len(self.kinds(fake, "llm")), 3)
+
+    def test_c1_shared_streak_escalates_on_first_sight_of_five_blocked_manifests(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True,
+                            "lock_streak": 5, "run_at": sr._iso(NOW)}
+        r = self.make(fake).run()
+        self.assertEqual([u["label"] for u in r.unknown], [SLOT])
+        self.assertIn("連續 5 輪", r.unknown[0]["reason"])
+
+    def test_d_log_mtime_only_or_missing_completion_never_verifies(self):
+        for fresh in ({"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 1800)},
+                      {"fresh": True, "state": "succeeded", "started_at": sr._iso(NOW + 1800)},
+                      {"fresh": True, "state": "succeeded", "completed_at": sr._iso(NOW + 1900)}):
+            fake = self.run_pending(fresh)
+            self.assertFalse(fake.telegrams, fresh)
+            self.assertIn(SLOT, self.state()["pending_verification"])
+
+    def test_d_unknown_exit_or_superseded_blocked_never_verifies(self):
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        fake = self.run_pending(ok, _info(last_exit=None))
+        self.assertFalse(fake.telegrams)
+        sup = {"fresh": True, "state": "blocked", "benign": "superseded_blocked", **span(NOW + 1800)}
+        fake = self.run_pending(sup, _info(last_exit=0))
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        sup = {"fresh": True, "state": "blocked", "benign": "superseded_blocked", **span(NOW + 1800)}
+        fake = self.run_pending(sup, _info(last_exit=1))
+        self.assertFalse(fake.telegrams)
+
+    def test_d_judged_by_completed_at_not_check_time(self):
+        late_check = NOW + 57 * 3600                                   # 逾 56 鐘限期先巡到
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 3600)}  # 但 run 喺限期前完成
+        fake = self.run_pending(ok, now=late_check)
+        self.assertTrue(any("修正已驗證" in t for t in fake.telegrams))
+        self.assertFalse(any("逾時" in t for t in fake.telegrams))
+        late_run = {"fresh": True, "state": "succeeded", **span(NOW + 56.5 * 3600, NOW + 56.6 * 3600)}
+        fake = self.run_pending(late_run, now=late_check)
+        self.assertTrue(any("逾時" in t for t in fake.telegrams))
+        self.assertFalse(any("修正已驗證" in t for t in fake.telegrams))
+
+    def test_d_disabled_or_zero_part_send_stays_in_outbox(self):
+        for result in ({"ok": True, "status": "disabled", "sent_parts": 0},
+                       {"ok": True, "status": "sent", "sent_parts": 0}):
+            fake = FakeSystem(self.tmp, {SLOT: loaded()})
+            fake.telegram_result = result
+            self.seed_pending()
+            self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+            self.make(fake, now=NOW + 3600).run()
+            self.assertEqual([e["kind"] for e in self.state()["verification_outbox"]], ["ok"], result)
+
+    def test_e_failed_alert_send_is_not_recorded_and_retries(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        fake.telegram_result = {"ok": False, "status": "request_failed", "sent_parts": 0}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake).run()
+        st = self.state()
+        self.assertNotIn(SLOT, st["notified"].get(self.today_of(NOW), []))
+        self.assertNotEqual(st.get("summary_sent"), self.today_of(NOW))
+        fake.telegram_result = {"ok": True, "status": "sent", "sent_parts": 1}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(len(fake.telegrams), 2)                       # 重試
+        st = self.state()
+        self.assertIn(SLOT, st["notified"][self.today_of(NOW)])
+        self.assertEqual(st.get("summary_sent"), self.today_of(NOW))   # 已送達嘅告警帶摘要 = 當日摘要
+        self.assertIn("今日：", fake.telegrams[-1])
+
+    def today_of(self, ts):
+        return datetime.fromtimestamp(ts).date().isoformat()
 
     # ── git fetch ──
     def test_git_fetch_failure_rejects_stale_candidate_and_retries_next_round(self):

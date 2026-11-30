@@ -257,7 +257,7 @@ def _same_scope(a: tuple, b: tuple) -> bool:
     return a[0] == b[0] and a[1] == b[1] and (a[2] is None or b[2] is None or a[2] == b[2])
 
 
-def _lock_streak(label: str, scope: tuple, t0: float) -> int:
+def _blocked_streak(label: str, scope: tuple, t0: float) -> int:
     """同一範圍、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。"""
     runs = []
     for pat in REGISTRY.get(label, ([], 0))[0]:
@@ -276,6 +276,19 @@ def _lock_streak(label: str, scope: tuple, t0: float) -> int:
             break
         streak += 1
     return streak
+
+
+def lock_streak(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> int:
+    """撞鎖連續次數嘅**唯一**定義（job_freshness.benign_failure 同 self_repair 共用）：
+    取 manifest 自己寫嘅 consecutive_skips 同磁碟上同範圍連續撞鎖 run 數嘅較大者。"""
+    if not isinstance(run_json, dict):
+        return 0
+    n = _payload_skips(run_json)
+    t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
+    scope = _scope(run_json)
+    if t0 is not None and scope is not None:
+        n = max(n, _blocked_streak(label, scope, t0))
+    return n
 
 
 def _payload_skips(run_json: dict) -> int:
@@ -300,7 +313,7 @@ def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None =
         scope = _scope(run_json)
         if t0 is None or scope is None:
             return None
-        if _payload_skips(run_json) >= LOCK_STARVATION_STREAK or _lock_streak(label, scope, t0) >= LOCK_STARVATION_STREAK:
+        if lock_streak(label, run_json, _run_ts=_run_ts) >= LOCK_STARVATION_STREAK:
             return None
         for pat in REGISTRY.get(label, ([], 0))[0]:
             for path in glob.iglob(pat):
@@ -308,7 +321,8 @@ def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None =
                 if not other:
                     continue
                 other_scope = _scope(other)
-                if other_scope is None or not _same_scope(scope, other_scope):
+                # 成功 run 一定要有同樣嘅 slot：冇 scheduled_slot 嘅成功唔可以取代指定 slot
+                if other_scope is None or not _same_scope(scope, other_scope) or other_scope[2] != scope[2]:
                     continue
                 other_state = str(other.get("state") or other.get("status") or "").lower()
                 if other_state not in {"ok", "succeeded"}:
@@ -406,6 +420,9 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "state": run_state(hit[1]) if hit else None,
             "skipped_locked": bool(hit) and skipped_locked(hit[1]),
             "benign": benign,
+            "lock_streak": (lock_streak(label, data, _run_ts=hit[0])
+                            if (hit and data and str(data.get("state") or data.get("status") or "").lower() == "blocked"
+                                and _is_lock_blocked(data)) else 0),
             "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
             "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}

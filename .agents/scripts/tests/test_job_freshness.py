@@ -305,6 +305,40 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertIsNone(jf.benign_failure("x.manifest", blocked(5)))
         self.assertEqual(jf.benign_failure("x.manifest", blocked(4)), "superseded_blocked")
 
+    def test_success_without_slot_cannot_supersede_specific_slot(self):
+        """Sol round 3 (c1)：缺 scheduled_slot 嘅成功唔可以取代指定 slot 嘅撞鎖。"""
+        d = self.t / "runs" / "e"
+        d.mkdir(parents=True)
+        blocked = {"state": "blocked", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+                   "completed_at": "2026-11-30T01:00:00+00:00",
+                   "operations": [{"status": "blocked", "detail": {"source_payload": {
+                       "status": "blocked", "reason": "scheduler_locked"}}}]}
+        (d / "attempt-b.json").write_text(json.dumps(blocked))
+        (d / "attempt-s.json").write_text(json.dumps({
+            "state": "succeeded", "mode": "lineup", "target_date": "2026-11-30",
+            "completed_at": "2026-11-30T02:00:00+00:00"}))
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        (d / "attempt-s2.json").write_text(json.dumps({
+            "state": "succeeded", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+            "completed_at": "2026-11-30T02:10:00+00:00"}))
+        self.assertEqual(jf.benign_failure("x.manifest", blocked), "superseded_blocked")
+
+    def test_lock_streak_is_one_shared_definition(self):
+        d = self.t / "runs" / "f"
+        d.mkdir(parents=True)
+
+        def blocked(hh):
+            return {"state": "blocked", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+                    "completed_at": f"2026-11-30T{hh:02d}:00:00+00:00",
+                    "operations": [{"status": "blocked", "detail": {"source_payload": {
+                        "status": "blocked", "reason": "scheduler_locked"}}}]}
+        for i in range(5):
+            (d / f"attempt-b{i}.json").write_text(json.dumps(blocked(i + 1)))
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(5)), 5)
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(3)), 3)
+        os.utime(d / "attempt-b4.json", None)
+        self.assertEqual(jf.check("x.manifest")["lock_streak"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
