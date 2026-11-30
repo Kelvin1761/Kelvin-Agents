@@ -201,3 +201,14 @@ def test_mature_week_boundaries():
     assert fh.mature_week("2026-W33", "results_csv", "Time", monday)
     assert fh.trend([{"week": "2026-W36", "source": "leaf", "field": "x", "n": 500}],
                     week="2026-W36", today=monday) == ("2026-W36", [])
+def test_retired_leaves_do_not_report_missing_after_retirement():
+    rows = [
+        {"week": week, "source": "leaf", "field": field, "n": 250,
+         "neutral_rate": 0.1, "spread": 5.0}
+        for field in ("proven_class_feature", "trackwork_trend_score", "active_feature")
+        for week in ("2026-W45", "2026-W46")
+    ]
+    rows.append({"week": "2026-W47", "source": "leaf", "field": "other",
+                 "n": 250, "neutral_rate": 0.1, "spread": 5.0})
+    _, findings = fh.trend(rows, "2026-W47")
+    assert [f["field"] for f in findings] == ["active_feature"]

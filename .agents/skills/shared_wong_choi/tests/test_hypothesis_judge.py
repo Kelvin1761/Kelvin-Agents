@@ -94,3 +94,17 @@ def test_success_clears_previous_error(tmp_path, monkeypatch):
     J.run('2026-12-03', rows_fn=failed)
     row = json.loads(path.read_text())
     assert row['last_error'] == 'RuntimeError: new' and row['last_ok'] == '2026-12-02'
+def test_pytest_default_never_touches_real_control_root(monkeypatch):
+    monkeypatch.delenv("WONGCHOI_CONTROL_STATE_ROOT", raising=False)
+    assert "WongChoiData" not in str(J.control_root())
+
+
+def test_successful_check_clears_stale_last_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    led = tmp_path / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    stale = dict(H, domain="nba", last_error="LedgerIsolationError: WONGCHOI_NBA_MARKET_LEDGER_ROOT must be set under tests")
+    led.write_text(json.dumps(stale, ensure_ascii=False) + "\n")
+    J.run("2027-01-05", rows_fn=lambda domain, since, until: _rows(10, 5, 0.5))
+    saved = json.loads(led.read_text())
+    assert "last_error" not in saved and saved["progress"]["days"] == 10 and saved["progress"]["n"] == 50

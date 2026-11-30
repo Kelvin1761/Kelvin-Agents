@@ -445,6 +445,16 @@ class TeamSplitTest(unittest.TestCase):
             # 評分唔計入委派次數
             self.assertEqual(cd.ledger_summary(days=100000)["sprint"]["runs"], 1)
 
+    def test_grade_cli_picks_exact_run_among_concurrent(self):
+        # 2026-11-30：兩個並行 run ts 只差 0.0002，舊 code 揀第一個 = 評錯人
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}):
+            cd.append_ledger({"ts": 100.000200, "role": "grunt", "model": "a", "ok": True})
+            cd.append_ledger({"ts": 100.000000, "role": "grunt", "model": "b", "ok": True})
+            self.assertEqual(cd.main(["grade", "accepted", "--run", "100.0"]), 0)
+            self.assertEqual(cd.grade_summary(), {"b": {"accepted": 1}})
+            self.assertEqual(cd.main(["grade", "accepted", "--run", "100.0001"]), 2)  # 撞埋
+
     def test_quick_falls_back_to_luna_when_gemini_paused(self):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \

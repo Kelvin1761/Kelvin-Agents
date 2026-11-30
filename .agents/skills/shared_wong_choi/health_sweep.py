@@ -285,6 +285,10 @@ def build(n: int = 20, seed: int | None = None, today: str | None = None) -> dic
     health = {p: field_health_table(p) for p in ("au", "hkjc")}
     import field_health_sports as FHS          # NBA／網球（2026-11-26）：每日欄位健康按週彙總
     health.update({p: FHS.weekly_table(p) for p in ("nba", "tennis")})
+    for p in tuple(health):
+        known = FHS._known(p)
+        if known:
+            health[p] = [r for r in health[p] if not FHS._is_known(str(r.get("field") or ""), known)]
     out = {"version": VERSION, "date": today, "window": [since, today], "sampling": meta,
            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "checked_by": None}
     if not samples:          # 冇樣本就唔叫 AI、唔當新鮮

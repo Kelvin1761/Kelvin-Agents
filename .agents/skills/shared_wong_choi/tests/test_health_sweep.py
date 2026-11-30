@@ -78,3 +78,20 @@ def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
     H.run_ai({"spot_checks": [], "field_health": {}})
     assert [c[c.index("run") + 1] for c in calls] == ["third", "quick"]
     assert "--provider" not in calls[0] and calls[1][calls[1].index("--provider") + 1] == "codex"
+
+
+def test_build_excludes_known_retired_fields(monkeypatch):
+    import field_health_sports as FHS
+    seen = {}
+    monkeypatch.setattr(H, "sample_platform", lambda plat, *a, **k: (
+        [SAMPLE] if plat == "au" else [], {"meetings": 1, "pool": 1, "sampled": 1 if plat == "au" else 0}))
+    monkeypatch.setattr(H, "field_health_table", lambda p: [])
+    monkeypatch.setattr(FHS, "weekly_table", lambda p: (
+        [{"week": "2026-W48", "source": "daily", "field": "availability.official_level", "n": 10, "fill_rate": 0.0, "distinct": 0},
+         {"week": "2026-W48", "source": "daily", "field": "mc_model_version", "n": 10, "fill_rate": 0.0, "distinct": 0},
+         {"week": "2026-W48", "source": "daily", "field": "availability.espn_level", "n": 10, "fill_rate": 0.9, "distinct": 3}]
+        if p == "nba" else []))
+    monkeypatch.setattr(H, "run_ai", lambda pkt, **k: seen.update(pkt) or ({"spot_checks": [], "field_health": []}, "", "Hydrogen"))
+    out = H.build(5, 1, "2026-11-30")
+    assert out["status"] == "ok"
+    assert [r["field"] for r in seen["field_health"]["nba"]] == ["availability.espn_level"]

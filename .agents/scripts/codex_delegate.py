@@ -625,7 +625,13 @@ def cmd_grade(args) -> int:
         except ValueError:
             print("⛔ --run 要係 run 嘅 ts（status --json 或者記帳入面）或者 last", file=sys.stderr)
             return 2
-        target = next((e for e in runs if abs(float(e.get("ts", 0)) - ts) < 1e-3), None)
+        # 揀最接近嗰個：並行開嘅 run ts 可以只差 0.0002 秒（2026-11-30 評錯人）。
+        near = sorted((abs(float(e.get("ts", 0)) - ts), i) for i, e in enumerate(runs))
+        near = [(d, i) for d, i in near if d < 1e-3]
+        target = runs[near[0][1]] if near else None
+        if len(near) > 1 and near[0][0] > 1e-9:
+            print(f"⛔ ts={args.run} 有 {len(near)} 個 run 太接近，請貼完整 ts", file=sys.stderr)
+            return 2
         if target is None:
             print(f"⛔ 搵唔到 ts={args.run} 嘅 run", file=sys.stderr)
             return 2

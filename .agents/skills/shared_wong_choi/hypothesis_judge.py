@@ -45,7 +45,13 @@ BOOT = 2000
 
 
 def control_root() -> Path:
-    return Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or (Path.home() / "WongChoiData" / "WongChoiControl"))
+    override = os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+        # 測試唔設 WONGCHOI_CONTROL_STATE_ROOT 唔可以讀寫生產 hypotheses.jsonl（避免將 LedgerIsolationError 寫入真帳）
+        return Path(tempfile.gettempdir()) / f"wc-hypothesis-judge-pytest-{os.getpid()}"
+    return Path.home() / "WongChoiData" / "WongChoiControl"
 
 
 def ledger_path() -> Path:

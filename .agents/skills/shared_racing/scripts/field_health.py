@@ -70,6 +70,12 @@ DEAD_HEALTHY_FLOOR = 0.50                  # 曾經 ≥50% 有值先叫得「死
 # 修好咗就要由呢度剷走，否則佢復活亦睇唔到。
 ACKNOWLEDGED = {}
 
+# 已退出排名／監測嘅 leaf，只由退役週起排除；歷史週仍可追查。
+RETIRED_LEAVES = {
+    "proven_class_feature": "2026-W46",  # EXP-20261113-22
+    "trackwork_trend_score": "2026-W44",  # EXP-20261029-02
+}
+
 WEAK_STATES = frozenset({"fallback", "missing"})
 EMPTY_CELLS = frozenset({"", "—", "-", "nan", "None"})
 
@@ -414,6 +420,8 @@ def trend(rows: list[dict], week: str | None = None,
         if not eligible:
             continue
         week = max(eligible) if (source, field) in LAGGED_FIELDS else target_week
+        if source == "leaf" and week >= RETIRED_LEAVES.get(field, "9999-W99"):
+            continue
         items = sorted(items, key=lambda r: r["week"])
         history = [r for r in items if r["week"] < week and _enough(r)]
         if len(history) < MIN_BASELINE_WEEKS:
