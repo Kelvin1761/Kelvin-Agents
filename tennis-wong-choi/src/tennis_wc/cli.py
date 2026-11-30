@@ -2,10 +2,11 @@
 
   tennis-wc init-db
   tennis-wc config-check | network-check
-  tennis-wc price  --date YYYY-MM-DD     the full analysis for one date
-  tennis-wc review --date YYYY-MM-DD     fetch results and settle
-  tennis-wc featured --date D --label L  record 精選 for a date (no Telegram)
-  tennis-wc record-live-prop-bet ...     record a wager Kelvin placed by hand
+  tennis-wc price  --date YYYY-MM-DD          the full analysis for one date
+  tennis-wc review --date YYYY-MM-DD          fetch results and settle
+  tennis-wc featured --date D --label L       record 精選 for a date (no Telegram)
+  tennis-wc ingest-wta-stats --since DATE     backfill official WTA serve stats
+  tennis-wc record-live-prop-bet ...          record a wager Kelvin placed by hand
 """
 from __future__ import annotations
 
@@ -67,6 +68,19 @@ def main(argv: list[str] | None = None) -> None:
         with get_connection() as conn:
             _print(record(conn, args.date, args.label))
 
+    def ingest_wta_stats(args):
+        from tennis_wc.sources.ingest_wta_stats import ingest_wta_match_stats
+
+        start = args.since or args.start
+        if not start:
+            parser.error("either --since or --start is required")
+        end = args.end or date.today().isoformat()
+        date.fromisoformat(start)
+        date.fromisoformat(end)
+        _print(ingest_wta_match_stats(
+            start, end, pause_seconds=args.pause, max_matches=args.max_matches,
+        ))
+
     def live_bet(args):
         from tennis_wc.store.live_bets import record_live_prop_bet
         _print(record_live_prop_bet(prop_id=args.prop_id, odds_taken=args.odds, stake_aud=args.stake_aud,
@@ -79,6 +93,12 @@ def main(argv: list[str] | None = None) -> None:
     add("price", price, day)
     add("review", review, day)
     add("featured", featured, day, (("--label",), {"default": "manual"}))
+    add("ingest-wta-stats", ingest_wta_stats,
+        (("--since",), {"help": "Backfill start date (YYYY-MM-DD)"}),
+        (("--start",), {"help": "Alias for --since (YYYY-MM-DD)"}),
+        (("--end",), {"help": "End date (YYYY-MM-DD, default today)"}),
+        (("--pause",), {"type": float, "default": 0.5}),
+        (("--max-matches",), {"type": int, "default": None}))
     add("record-live-prop-bet", live_bet,
         (("--prop-id",), {"required": True, "type": int}), (("--odds",), {"required": True, "type": float}),
         (("--stake-aud",), {"required": True, "type": float}), (("--placed-at",), {}), (("--notes",), {}))

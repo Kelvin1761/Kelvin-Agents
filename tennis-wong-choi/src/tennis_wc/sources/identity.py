@@ -37,6 +37,8 @@ PLAYER_ID_COLUMNS: tuple[tuple[str, str], ...] = (
     ("predictions", "selection_player_id"),
     ("prop_tracker", "subject_player_id"),
     ("rankings_history", "player_id"),
+    ("wta_match_stats", "player_id"),
+    ("wta_match_stats", "opponent_id"),
 )
 
 # Names that are not players.  The composite provider writes these when a draw

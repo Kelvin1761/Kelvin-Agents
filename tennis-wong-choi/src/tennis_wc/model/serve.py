@@ -10,7 +10,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from tennis_wc.model.history import active_clause, as_of_clause, as_of_params, clean_history_row
+from tennis_wc.model.history import (
+    SAME_EVENT_WINDOW_DAYS,
+    active_clause,
+    as_of_clause,
+    as_of_params,
+    clean_history_row,
+)
 
 DEFAULT_WINDOW = 25
 MIN_SAMPLES = 5
@@ -60,6 +66,34 @@ def _mean(values) -> float | None:
     return sum(usable) / len(usable) if usable else None
 
 
+def _has_table(conn, name: str) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (name,),
+        ).fetchone()
+    )
+
+
+def _wta_stats_where(surface_clause: str = "") -> str:
+    return f"""
+        WHERE w.player_id = ? AND w.match_date < ? AND w.stats_status = 'OK'
+          AND typeof(w.hold_rate) IN ('integer','real') AND w.hold_rate BETWEEN 0 AND 1
+          AND (w.opponent_id IS NULL OR w.opponent_id != w.player_id)
+          AND (w.match_date < date(?, '-{SAME_EVENT_WINDOW_DAYS} days') OR julianday(w.fetched_at) < julianday(?))
+          {surface_clause}
+          AND NOT EXISTS (
+              SELECT 1 FROM player_match_history h
+              WHERE h.player_id = w.player_id
+                AND h.opponent_id = w.opponent_id
+                AND h.source_provider = 'jeff_sackmann'
+                AND typeof(h.hold_rate) IN ('integer','real') AND h.hold_rate BETWEEN 0 AND 1
+                AND {active_clause('h')}
+                AND h.match_date BETWEEN date(w.match_date, '-7 days') AND date(w.match_date, '+7 days')
+          )
+    """
+
+
 def serve_return_profile(
     conn,
     player_id: int,
@@ -78,25 +112,47 @@ def serve_return_profile(
     """
 
     columns = ", ".join((*_SERVE_COLUMNS, *_RETURN_COLUMNS, "opponent_elo"))
-    params: list = [player_id, as_of_date, *as_of_params(as_of_date, start_time)]
-    surface_clause = ""
-    if surface:
-        surface_clause = " AND LOWER(COALESCE(surface,'')) = LOWER(?)"
-        params.append(surface)
-    params.append(window)
-    rows = conn.execute(
-        f"""
-        SELECT id,{columns} FROM player_match_history
+    guard = as_of_params(as_of_date, start_time)
+    surface_clause = " AND LOWER(COALESCE(surface,'')) = LOWER(?)" if surface else ""
+    params: list = [player_id, as_of_date, *guard, *([surface] if surface else [])]
+    history_select = f"""
+        SELECT id, match_date, opponent_id, 'player_match_history' AS source_table, {columns}
+        FROM player_match_history
         WHERE player_id = ? AND match_date < ? AND typeof(hold_rate) IN ('integer','real') AND hold_rate BETWEEN 0 AND 1
           {as_of_clause()}
           AND {active_clause()}
           {surface_clause}
-        ORDER BY match_date DESC, id DESC
-        LIMIT ?
-        """,
-        tuple(params),
-    ).fetchall()
+    """
+    if _has_table(conn, "wta_match_stats"):
+        wta_columns = ", ".join((*_SERVE_COLUMNS, *_RETURN_COLUMNS, "NULL AS opponent_elo"))
+        wta_surface_clause = " AND LOWER(COALESCE(w.surface,'')) = LOWER(?)" if surface else ""
+        query = f"""
+            {history_select}
+            UNION ALL
+            SELECT w.id, w.match_date, w.opponent_id, 'wta_match_stats' AS source_table, {wta_columns}
+            FROM wta_match_stats w
+            {_wta_stats_where(wta_surface_clause)}
+            ORDER BY match_date DESC, id DESC
+            LIMIT ?
+        """
+        params.extend([player_id, as_of_date, *guard, *([surface] if surface else [])])
+    else:
+        query = f"""
+            {history_select}
+            ORDER BY match_date DESC, id DESC
+            LIMIT ?
+        """
+    params.append(window)
+    rows = conn.execute(query, tuple(params)).fetchall()
     rows = [clean_history_row(row) for row in rows]
+    if rows and _has_table(conn, "player_elo_history"):
+        from tennis_wc.model import elo_history
+
+        for row in rows:
+            if row.get("opponent_elo") is None and row.get("opponent_id") is not None:
+                row["opponent_elo"] = elo_history.rating_as_of(
+                    conn, int(row["opponent_id"]), str(row["match_date"])
+                )
     used_surface = surface
     if surface and len(rows) < MIN_SAMPLES:
         return serve_return_profile(
@@ -127,7 +183,8 @@ def serve_return_profile(
         serve=serve,
         returning=returning,
         opponent_elo_mean=_mean(row["opponent_elo"] for row in rows),
-        surface=used_surface,history_ids=tuple(int(r['id']) for r in rows),
+        surface=used_surface,
+        history_ids=tuple(int(r["id"]) for r in rows if r["source_table"] == "player_match_history"),
     )
 
 
@@ -389,17 +446,30 @@ def combined_hold(conn, player_a_id: int, player_b_id: int, as_of_date: str,
 
     sums: list[float] = []
     guard = as_of_params(as_of_date, start_time)
+    has_wta = _has_table(conn, "wta_match_stats")
     for pid in (player_a_id, player_b_id):
-        rows = conn.execute(
-            f"""
-            SELECT hold_rate FROM player_match_history
+        history_select = f"""
+            SELECT match_date, id, hold_rate FROM player_match_history
             WHERE player_id = ? AND typeof(hold_rate) IN ('integer','real') AND hold_rate BETWEEN 0 AND 1 AND match_date < ?
               {as_of_clause()}
-          AND {active_clause()}
-            ORDER BY match_date DESC LIMIT ?
-            """,
-            (pid, as_of_date, *guard, _HOLD_WINDOW),
-        ).fetchall()
+              AND {active_clause()}
+        """
+        if has_wta:
+            query = f"""
+                {history_select}
+                UNION ALL
+                SELECT w.match_date, w.id, w.hold_rate FROM wta_match_stats w
+                {_wta_stats_where()}
+                ORDER BY match_date DESC, id DESC LIMIT ?
+            """
+            params = (pid, as_of_date, *guard, pid, as_of_date, *guard, _HOLD_WINDOW)
+        else:
+            query = f"""
+                {history_select}
+                ORDER BY match_date DESC, id DESC LIMIT ?
+            """
+            params = (pid, as_of_date, *guard, _HOLD_WINDOW)
+        rows = conn.execute(query, params).fetchall()
         vals = [float(r["hold_rate"]) for r in rows]
         if len(vals) < _HOLD_MIN_SAMPLES:
             return None

@@ -168,15 +168,30 @@ SERVE_STALE_DAYS = 30
 
 
 def stale_serve_history(conn, as_of_date: str) -> list[dict]:
-    """WTA serve stats stopped with the Sackmann file (2026-05); say how old they are."""
+    """Check latest WTA serve stats visible to serve models (Sackmann + wta_match_stats)."""
     from datetime import date
 
     from tennis_wc.model.history import active_clause
 
-    latest = conn.execute(
+    dates = []
+    hist_latest = conn.execute(
         "SELECT MAX(match_date) FROM player_match_history "
         f"WHERE tour = 'WTA' AND ace_count IS NOT NULL AND match_date < ? AND {active_clause()}",
-        (as_of_date,)).fetchone()[0]
+        (as_of_date,),
+    ).fetchone()[0]
+    if hist_latest:
+        dates.append(hist_latest)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wta_match_stats'").fetchone():
+        wta_latest = conn.execute(
+            "SELECT MAX(match_date) FROM wta_match_stats "
+            "WHERE stats_status = 'OK' AND player_id IS NOT NULL "
+            "AND typeof(hold_rate) IN ('integer','real') AND hold_rate BETWEEN 0 AND 1 "
+            "AND match_date < ?",
+            (as_of_date,),
+        ).fetchone()[0]
+        if wta_latest:
+            dates.append(wta_latest)
+    latest = max(dates) if dates else None
     age = (date.fromisoformat(as_of_date) - date.fromisoformat(latest[:10])).days if latest else None
     if age is not None and age <= SERVE_STALE_DAYS:
         return []

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from tennis_wc.store.db import get_connection
@@ -76,6 +76,9 @@ def _ingest_odds_reporting(ingest_odds, match_date: str) -> dict:
     return {"rows": rows, "errors": rejected}
 
 
+WTA_STATS_LOOKBACK_DAYS = 14
+
+
 def refresh_sources(match_date: str, stages: Stages) -> None:
     from tennis_wc.sources.confirmed_metadata import backfill_confirmed_metadata_for_date
     from tennis_wc.sources.ingest_matches import ingest_default_history, ingest_upcoming_matches
@@ -83,9 +86,11 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     from tennis_wc.sources.ingest_rankings import ingest_rankings
     from tennis_wc.sources.ingest_sackmann import ingest_tml_low_tier_history
     from tennis_wc.sources.ingest_tournaments import ingest_tournaments
+    from tennis_wc.sources.ingest_wta_stats import ingest_wta_match_stats
     from tennis_wc.model.elo_builder import build_sackmann_elo
 
     year = int(match_date[:4])
+    wta_start = (date.fromisoformat(match_date) - timedelta(days=WTA_STATS_LOOKBACK_DAYS)).isoformat()
     for label, step in (
         ("tournaments", lambda: ingest_tournaments(match_date, match_date)),
         ("rankings_atp", lambda: ingest_rankings("ATP", match_date)),
@@ -94,6 +99,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
         ("history_lowtier", lambda: ingest_tml_low_tier_history(year, year)),
         ("elo_rebuild", build_sackmann_elo),
         ("upcoming_matches", lambda: ingest_upcoming_matches(match_date)),
+        ("wta_stats", lambda: ingest_wta_match_stats(wta_start, match_date)),
         ("odds", lambda: _ingest_odds_reporting(ingest_odds, match_date)),
         ("event_markets", lambda: enrich_sportsbet_event_markets(match_date)),
         ("metadata_backfill", lambda: backfill_confirmed_metadata_for_date(match_date)),
