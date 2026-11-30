@@ -573,3 +573,35 @@ def test_restore_and_drill_with_key_a_after_key_b_backup_without_rerun(tmp_path,
     out_legacy = tmp_path / "restore_legacy"
     assert ob.cmd_restore(out_legacy, cfg=cfg_a)["generation"] == gen_a
     assert (out_legacy / "data" / "note.txt").read_text() == "from-A"
+
+
+import subprocess  # noqa: E402
+from unittest import mock  # noqa: E402
+
+
+class EncryptManifestTests(unittest.TestCase):
+    """2026-12-01：manifest 加密失敗要保留原因、重試一次、唔依賴目標目錄喺加密嗰刻可寫。"""
+
+    def test_failure_message_keeps_openssl_stderr_and_retries(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, b"", b"bad decrypt-ish error")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ob.subprocess, "run", side_effect=fake_run):
+            key = Path(d) / "k"
+            key.write_text("x")
+            with self.assertRaises(ob.BackupError) as cm:
+                ob._encrypt_json({"a": 1}, str(key), Path(d) / "m.enc")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("bad decrypt-ish error", str(cm.exception))
+        self.assertIn("rc=1", str(cm.exception))
+
+    def test_success_writes_target_even_if_created_late(self):
+        with tempfile.TemporaryDirectory() as d:
+            key = Path(d) / "k"
+            key.write_text("secret")
+            target = Path(d) / "later" / "m.enc"          # 父目錄未存在
+            ob._encrypt_json({"a": 1}, str(key), target)
+            self.assertTrue(target.exists() and target.stat().st_size > 0)
+            self.assertEqual(ob._decrypt_json(target, str(key)), {"a": 1})

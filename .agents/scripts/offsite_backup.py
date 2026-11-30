@@ -426,12 +426,33 @@ def unpack(parts: list[Path], key_file: str, dest: Path) -> None:
         raise BackupError(f"解包失敗：{proc.stderr[-400:]}")
 
 
-def _encrypt_json(obj: dict, key_file: str, path: Path) -> None:
+def _encrypt_json(obj: dict, key_file: str, path: Path, attempts: int = 2) -> None:
+    """2026-12-01：12-01 04:00 run 上載完 4 個鐘後喺呢度失敗，但舊 code 吞咗 openssl 錯誤，查唔到原因。
+    而家：喺內置碟細暫存檔加密（manifest 細，唔依賴長時間 run 之後嘅外置碟），失敗重試一次，錯誤保留 stderr＋退出碼。"""
     raw = json.dumps(obj, ensure_ascii=False).encode()
-    proc = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", str(PBKDF2_ITER), "-salt",
-                           "-pass", f"file:{key_file}", "-out", str(path)], input=raw, capture_output=True)
-    if proc.returncode != 0:
-        raise BackupError("manifest 加密失敗")
+    path = Path(path)
+    errors = []
+    for attempt in range(1, attempts + 1):
+        with tempfile.TemporaryDirectory(prefix="offsite-manifest-") as tmp:
+            out = Path(tmp) / "manifest.enc"
+            try:
+                proc = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", str(PBKDF2_ITER), "-salt",
+                                       "-pass", f"file:{key_file}", "-out", str(out)],
+                                      input=raw, capture_output=True, timeout=300)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"第 {attempt} 次：{type(exc).__name__}: {exc}")
+                continue
+            if proc.returncode == 0 and out.exists() and out.stat().st_size > 0:
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(out, path)
+                    return
+                except OSError as exc:
+                    errors.append(f"第 {attempt} 次：寫去 {path} 失敗：{exc}")
+                    continue
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip()[-300:]
+            errors.append(f"第 {attempt} 次：openssl rc={proc.returncode}：{err or '（冇 stderr）'}")
+    raise BackupError("manifest 加密失敗：" + "；".join(errors))
 
 
 def _decrypt_json(path: Path, key_file: str) -> dict:
