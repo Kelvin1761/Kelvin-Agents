@@ -447,10 +447,17 @@ def _find_match_id_for_odds(conn, match_date: str, row: dict) -> int | None:
 
 
 def _pair_matches(match, row: dict) -> bool:
-    from tennis_wc.sources.name_matching import normalise_player_name
-    a,b=(normalise_player_name(row.get(k)) for k in ('player_a_name','player_b_name'))
-    x,y=(normalise_player_name(match[k]) for k in ('player_a_name','player_b_name'))
-    return bool(a and b and a!=b and ((a==x and b==y) or (a==y and b==x)))
+    from tennis_wc.sources.entity_mapping import _identity_agrees
+
+    names = [row.get('player_a_name'), row.get('player_b_name')]
+    stored = [match['player_a_name'], match['player_b_name']]
+    if not all(names) or not all(stored):
+        return False
+    agrees = [[_identity_agrees({'name': old, 'tour': 'UNKNOWN'}, new, 'UNKNOWN',
+                                allow_middle_omission=True)
+               for new in names] for old in stored]
+    # Each name must identify exactly one side, in either order.
+    return agrees in ([[True, False], [False, True]], [[False, True], [True, False]])
 
 
 def _resolve_odds_fixture(conn, row: dict, match_date: str | None = None, *,

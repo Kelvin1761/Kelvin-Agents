@@ -275,3 +275,32 @@ def test_full_name_upgrade_allows_sportsbet_event(fixture_feed, monkeypatch):
     with get_connection() as c:
         assert c.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'Taylor Fritz'
         assert c.execute('SELECT fixture_status FROM matches WHERE id=?', (mid,)).fetchone()[0] != 'DISPUTED'
+
+
+@pytest.mark.parametrize('stored_name', ['Taylor Harry Fritz', 'T Fritz'])
+@pytest.mark.parametrize('swapped', [False, True])
+def test_sportsbet_accepts_compatible_stored_player_name(fixture_feed, monkeypatch, stored_name, swapped):
+    row = fixture_row()
+    row['player_b_name'] = stored_name
+    fixture_feed.rows = [row]
+    ingest_matches.ingest_upcoming_matches('2026-10-26')
+    class Book:
+        provider_name = 'sportsbet'
+        def fetch_event_odds(self, *args):
+            a, b = ('Taylor Fritz', 'Stefanos Tsitsipas') if swapped else ('Stefanos Tsitsipas', 'Taylor Fritz')
+            return dict(event_id='185138', player_a_name=a, player_b_name=b,
+                        bookmaker='Sportsbet', market='match_winner',
+                        player_a_odds=1.8 if swapped else 2.1, player_b_odds=2.1 if swapped else 1.8)
+    monkeypatch.setattr(ingest_odds, 'get_odds_provider', lambda: Book())
+    with get_connection() as c:
+        mid = c.execute('SELECT id FROM matches').fetchone()[0]
+    assert ingest_odds.ingest_event_odds('185138', mid) == 1
+    with get_connection() as c:
+        assert c.execute('SELECT fixture_status FROM matches WHERE id=?', (mid,)).fetchone()[0] == 'ACTIVE'
+        assert tuple(c.execute('SELECT player_a_odds, player_b_odds FROM odds_snapshots').fetchone()) == (2.1, 1.8)
+
+
+def test_sportsbet_rejects_ambiguous_compatible_pair():
+    match = {'player_a_name': 'Taylor Fritz', 'player_b_name': 'T Fritz'}
+    row = {'player_a_name': 'Taylor Fritz', 'player_b_name': 'T Fritz'}
+    assert not ingest_odds._pair_matches(match, row)
