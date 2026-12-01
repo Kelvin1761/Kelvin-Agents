@@ -7,6 +7,7 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -38,6 +39,8 @@ class FakeSystem(sr.System):
         self.calls: list[tuple] = []
         self.telegrams: list[str] = []
         self.on_act = None
+        self.tails, self.jsons, self.mtimes, self.outputs = {}, {}, {}, None
+        self.telegram_result = {"status": "sent"}
 
     def _run(self, cmd, timeout=30):
         self.calls.append(("run", tuple(cmd)))
@@ -86,11 +89,20 @@ class FakeSystem(sr.System):
         return self._record(("cleaner", Path(cmd[1]).name))
 
     def tail(self, path, lines=80):
-        return ""
+        return self.tails.get(str(path), "")
+
+    def newest_output(self, patterns):          # 唔讀真 ~/WongChoiData
+        return self.outputs
+
+    def read_json(self, path):
+        return self.jsons.get(str(path))
+
+    def mtime(self, path):
+        return self.mtimes.get(str(path))
 
     def send_telegram(self, text):
         self.telegrams.append(text)
-        return {"status": "sent"}
+        return self.telegram_result
 
     def spawn_llm(self, cmd, cwd, out):
         self.calls.append(("llm", tuple(cmd)))
@@ -103,6 +115,12 @@ def loaded(running=False):
 
 
 MISSING = ("missing", None)
+
+
+def span(start, end=None):
+    """明確開始＋完成時間（驗證要求）。"""
+    end = start + 60 if end is None else end
+    return {"started_at": sr._iso(start), "completed_at": sr._iso(end), "run_at": sr._iso(end)}
 
 
 class SelfRepairTests(unittest.TestCase):
@@ -122,9 +140,10 @@ class SelfRepairTests(unittest.TestCase):
     def freshness(self, label, now):
         return self.fresh.get(label, {"fresh": True, "state": "succeeded"})
 
-    def make(self, system, *, dry_run=False, now=NOW, allow_llm=False, holders=()):
+    def make(self, system, *, dry_run=False, now=NOW, allow_llm=False, holders=(), summary_hour=24):
         return sr.SelfRepair(system, dry_run=dry_run, now=now, control=self.control,
-                             freshness=self.freshness, allow_llm=allow_llm, holder_records=list(holders))
+                             freshness=self.freshness, allow_llm=allow_llm, holder_records=list(holders),
+                             summary_hour=summary_hour)
 
     def stale(self, label):
         self.fresh[label] = {"fresh": False, "age_hours": 9.0, "max_age_hours": 1, "state": None}
@@ -375,6 +394,822 @@ class SelfRepairTests(unittest.TestCase):
     def test_freshness_registry_accepts_live_or_dryrun_latest(self):
         patterns = job_freshness.REGISTRY["central-wong-choi.self-repair"][0]
         self.assertEqual(sorted(Path(p).name for p in patterns), ["latest-dryrun.json", "latest.json"])
+
+    def test_benign_failure_skips_incident_and_counts_in_summary(self):
+        fake = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded(), SLOT: loaded()})
+        self.fresh["au-wong-choi.evening"] = {
+            "fresh": True, "state": "partial", "benign": "odds_degraded_only",
+            "run_at": sr._iso(NOW - 60),
+        }
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        report = self.make(fake).run()
+        self.assertEqual([u["label"] for u in report.unknown], [SLOT])
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("今日：benign 1｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
+
+    def test_pending_verification_enters_on_fix_commit_and_verifies_success(self):
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    assert "self-repair" not in cmd       # 只 grep label
+                    return 0, "abc1234deadbeef\n"
+                return 0, ""
+
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 60)}
+        # 1. 首報事故
+        r1 = self.make(fake, now=NOW).run()
+        self.assertEqual(len(r1.unknown), 1)
+        self.assertEqual(len(fake.telegrams), 1)
+        # 2. 第二輪 git log 有 commit → 入 pending，唔再報
+        r2 = self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(r2.unknown, [])
+        self.assertEqual(len(fake.telegrams), 1)
+        state = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(state["pending_verification"][SLOT]["commit"], "abc1234deadbeef")
+        # 3. 仲未有新 run（run_at <= since）→ 留喺 pending
+        self.make(fake, now=NOW + 3600).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        # 4. 新 run 成功 → 發「✅ <label> 修正已驗證」並移除 pending
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 4000)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), 2)
+        self.assertIn(f"✅ {SLOT} 修正已驗證", fake.telegrams[1])
+        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 1｜要 Opus 1｜自動動作 0", fake.telegrams[1])
+        state_after = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state_after["pending_verification"])
+
+    def test_pending_verification_failure_notifies_invalid_and_blocks_same_commit(self):
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    return 0, "badfix123456\n"
+                return 0, ""
+
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "pending_verification": {SLOT: {"since": sr._iso(NOW), "commit": "badfix123456",
+                                            "deployed_at": sr._iso(NOW)}},
+        }))
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 1000)}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn(f"❌ {SLOT} 修正無效", fake.telegrams[0])
+        self.assertIn("今日：benign 0｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
+        state = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state["pending_verification"])
+        # 同一個失敗咗嘅 commit 唔可以再入 pending
+        self.make(fake, now=NOW + 3600).run()
+        state2 = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertNotIn(SLOT, state2["pending_verification"])
+
+    def test_daily_summary_line_includes_auto_actions_and_pending_counts(self):
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "pending_verification": {TICK: {"since": sr._iso(NOW - 600), "commit": "fix1111"}},
+        }))
+        fake = FakeSystem(self.tmp, {"au-wong-choi.bot": loaded(), TICK: loaded(), SLOT: loaded()})
+        self.stale("au-wong-choi.bot")
+        self.fresh[TICK] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 1200)}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("今日：benign 0｜等驗證 1｜已驗證 0｜要 Opus 1｜自動動作 1", fake.telegrams[0])
+
+
+class RepairNewBehaviorTests(unittest.TestCase):
+    def test_recent_log_excludes_older_and_untimed_lines(self):
+        manifest = {"text": json.dumps({"started_at": "2026-11-30T10:00:00+00:00"})}
+        log = "2026-11-29T10:00:00+00:00 old\nold untimed\n2026-11-30T10:01:00+00:00 current"
+        self.assertEqual(sr.recent_log(log, manifest), "2026-11-30T10:01:00+00:00 current")
+        self.assertIn("省略", sr.recent_log(log, None))
+
+    def test_llm_fingerprint_and_daily_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            fake = FakeSystem(path, {})
+            repair = sr.SelfRepair(fake, control=path, now=NOW)
+            for n in range(7):
+                repair._launch_llm({"label": f"job{n}", "reason": "failed", "bundle": str(path / f"{n}.json")})
+            self.assertEqual(len([c for c in fake.calls if c[0] == "llm"]), 6)
+            repair._launch_llm({"label": "job0", "reason": "failed", "bundle": str(path / "0.json")})
+            self.assertEqual(len([c for c in fake.calls if c[0] == "llm"]), 6)
+
+
+def _info(state="not running", last_exit=0, running=False):
+    return ("loaded", {"loaded": True, "state": state, "pid": 9 if running else None,
+                       "last_exit": last_exit, "running": running})
+
+
+class Round3Tests(unittest.TestCase):
+    """Sol 2026-11-30 覆核 FIX 項（a）–（e）＋git fetch。"""
+    setUp = SelfRepairTests.setUp
+    tearDown = SelfRepairTests.tearDown
+    freshness = SelfRepairTests.freshness
+    make = SelfRepairTests.make
+    stale = SelfRepairTests.stale
+    kinds = SelfRepairTests.kinds
+
+    def state(self):
+        return json.loads((self.control / "self_repair_state.json").read_text())
+
+    def seed_pending(self, label=SLOT, **over):
+        pinfo = {"since": sr._iso(NOW), "commit": "fix1234567", "deployed_at": sr._iso(NOW)}
+        pinfo.update(over)
+        (self.control / "self_repair_state.json").write_text(json.dumps({"pending_verification": {label: pinfo}}))
+
+    # ── (a) recent_log ──
+    def test_a_recent_log_uses_start_and_end_and_keeps_traceback_per_format(self):
+        start, end = NOW, NOW + 120
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()           # noqa: E731
+        local = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")     # noqa: E731
+        comma = lambda t: local(t) + ",123"                                          # noqa: E731
+        manifest = {"started_at": iso(start), "completed_at": iso(end)}
+        log = "\n".join([
+            f"{iso(start - 3600)} 舊 run",
+            "Traceback (most recent call last):",
+            "  File old.py",
+            "OldError: 舊",
+            f"{iso(start + 1)} 開始",                      # ISO + offset
+            f"[{local(start + 5)}] naive local 括號",        # [YYYY-MM-DD HH:MM:SS]
+            f"{comma(start + 10)} ERROR boom",             # python logging
+            "Traceback (most recent call last):",
+            "  File new.py, line 1",
+            "KeyError: 'x'",
+            f"{iso(end + 3600)} 下一個 run",
+            "Traceback (most recent call last):",
+            "NextRunError: 下一個",
+        ])
+        out = sr.recent_log(log, manifest)
+        for want in ("開始", "naive local", "ERROR boom", "new.py", "KeyError"):
+            self.assertIn(want, out)
+        for bad in ("舊 run", "OldError", "下一個", "NextRunError"):
+            self.assertNotIn(bad, out)
+        # 完整 manifest 冇 completed_at（仲跑緊）→ 結束開放
+        self.assertIn("下一個 run", sr.recent_log(log, {"started_at": iso(start)}))
+        # 舊格式 text JSON 仍然認
+        legacy = {"text": json.dumps({"started_at": iso(start), "completed_at": iso(end)})}
+        self.assertIn("KeyError", sr.recent_log(log, legacy))
+
+    def test_a_untimestamped_shared_log_is_excluded_even_when_mtime_inside_window(self):
+        manifest = {"started_at": datetime.fromtimestamp(NOW, timezone.utc).isoformat(),
+                    "completed_at": datetime.fromtimestamp(NOW + 60, timezone.utc).isoformat()}
+        text = "Traceback (most recent call last):\nValueError: bad"
+        # 冇時間戳 + 冇 run 開始位置 → 一律唔收（Sol round 3：一次新寫入唔可以帶埋舊尾段）
+        for mtime in (NOW + 30, NOW - 7200, None):
+            self.assertIn("無可核實", sr.recent_log(text, manifest, mtime))
+
+    def test_a_lines_after_completed_at_are_excluded_without_grace(self):
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        manifest = {"started_at": iso(NOW), "completed_at": iso(NOW + 60)}
+        log = f"{iso(NOW + 30)} in-run\n{iso(NOW + 61)} next-run output\n{iso(NOW + 90)} later"
+        out = sr.recent_log(log, manifest)
+        self.assertIn("in-run", out)
+        self.assertNotIn("next-run", out)
+        self.assertNotIn("later", out)
+
+    def test_a_old_untimestamped_tail_not_dragged_in_by_new_timestamped_write(self):
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        manifest = {"started_at": iso(NOW), "completed_at": iso(NOW + 60)}
+        log = "Traceback (old)\nKeyError: old\n" + f"{iso(NOW + 500)} later run"
+        out = sr.recent_log(log, manifest)
+        self.assertNotIn("KeyError", out)
+        self.assertNotIn("later run", out)
+
+    def test_a_pure_log_job_approx_window(self):
+        approx = {"approx_end": NOW}
+        stamped = f"{datetime.fromtimestamp(NOW - 100).strftime('%Y-%m-%d %H:%M:%S')} ok\n" \
+                  f"{datetime.fromtimestamp(NOW - 9000).strftime('%Y-%m-%d %H:%M:%S')} 舊"
+        self.assertEqual(sr.recent_log(stamped, approx).count("ok"), 1)
+        self.assertNotIn("舊", sr.recent_log(stamped, approx))
+
+    def test_a_bundle_uses_full_manifest_not_truncated_tail(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        err = self.tmp / "err.log"
+        fake.plists[SLOT].write_bytes(plistlib.dumps({"Label": sr.PREFIX + SLOT, "StandardErrorPath": str(err)}))
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        mpath = str(self.tmp / "attempt-1.json")
+        fake.outputs = (NOW, mpath)
+        fake.jsons[mpath] = {"started_at": iso(NOW - 60), "completed_at": iso(NOW)}
+        fake.tails[mpath] = '{"truncated": '            # 尾段解析唔到（舊做法會 fail）
+        fake.tails[str(err)] = (f"{iso(NOW - 7200)} 舊\nOldError: x\n{iso(NOW - 30)} ERROR now\n"
+                                "Traceback (most recent call last):\nZeroDivisionError: division by zero")
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW)}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]["bundle"]).read_text())
+        self.assertIn("ZeroDivisionError", bundle["stderr_tail"])
+        self.assertNotIn("OldError", bundle["stderr_tail"])
+        self.assertEqual(bundle["cause"]["error"], "ZeroDivisionError")
+        self.assertEqual(bundle["cause"]["state"], "failed")
+
+    # ── (b) 指紋 ──
+    def test_b_fingerprint_is_structured_and_resets_on_resolution(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = sr.SelfRepair(fake, control=self.control, now=NOW)
+        base = {"label": "j", "state": "failed", "exit": 1, "error": "KeyError"}
+        item = lambda **c: {"label": "j", "reason": "同一句提示", "bundle": str(self.tmp / "b.json"),  # noqa: E731
+                            "cause": {**base, **c}}
+        llm = lambda: len(self.kinds(fake, "llm"))  # noqa: E731
+        repair._launch_llm(item()); self.assertEqual(llm(), 1)
+        repair._launch_llm(item()); self.assertEqual(llm(), 1)                    # 同因 → 去重
+        for change in ({"error": "TimeoutError"}, {"exit": 75}, {"state": "partial"}):
+            before = llm(); repair._launch_llm(item(**change)); self.assertEqual(llm(), before + 1, change)
+        repair._launch_llm(item(state="partial")); self.assertEqual(llm(), 4)     # 已診斷過
+        repair._resolve_llm("j")                                                  # 事故解決
+        repair._launch_llm(item(state="partial")); self.assertEqual(llm(), 5)     # 復發 → 重新診斷
+
+    def test_b_recovery_run_clears_fingerprint_via_check_jobs(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True).run()
+        self.make(fake, allow_llm=True, now=NOW + 1800).run()
+        self.assertEqual(len(self.kinds(fake, "llm")), 1)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.make(fake, allow_llm=True, now=NOW + 3600).run()
+        self.assertFalse(self.state()["llm_by_label"])
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True, now=NOW + 5400).run()
+        self.assertEqual(len(self.kinds(fake, "llm")), 2)
+
+    # ── (c1) 持續撞鎖升級 ──
+    def test_c1_persistent_lock_contention_escalates_after_five_distinct_runs(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        reports = []
+        for n in range(6):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True,
+                                "run_at": sr._iso(NOW + n * 1800)}
+            reports.append(self.make(fake, now=NOW + n * 1800 + 60).run())
+        self.assertTrue(all(not r.unknown for r in reports[:4]))
+        self.assertEqual([u["label"] for u in reports[4].unknown], [SLOT])
+        self.assertIn("連續 5 輪撞鎖", reports[4].unknown[0]["reason"])
+        # 同一個 run 重覆睇唔會多數
+        fake2 = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded()})
+        self.fresh["au-wong-choi.evening"] = {"fresh": True, "state": "blocked", "skipped_locked": True, "run_at": "x"}
+        for n in range(8):
+            r = self.make(fake2, now=NOW + 99_999 + n).run()
+        self.assertFalse(r.unknown)
+        # 中間有正常 run 就歸零
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.make(fake, now=NOW + 20_000).run()
+        self.assertNotIn(SLOT, self.state()["lock_streak"])
+
+    # ── (d) pending 驗證 ──
+    def run_pending(self, fresh, loaded_info=None, now=NOW + 3600, label=SLOT, fake=None):
+        self.seed_pending(label)
+        fake = fake or FakeSystem(self.tmp, {label: loaded_info or loaded()})
+        self.fresh[label] = fresh
+        self.make(fake, now=now).run()
+        return fake
+
+    def test_d_not_complete_states_never_verify(self):
+        for state in ("ready", "running", "dormant"):
+            fake = self.run_pending({"fresh": True, "state": state, **span(NOW + 1800)})
+            self.assertFalse(fake.telegrams, state)
+            self.assertIn(SLOT, self.state()["pending_verification"], state)
+
+    def test_d_running_process_or_bad_last_exit_never_verifies(self):
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        fake = self.run_pending(ok, _info(running=True, state="running"))
+        self.assertFalse(fake.telegrams)
+        fake = self.run_pending(ok, _info(last_exit=1))
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        fake = self.run_pending(ok, _info(last_exit=0))
+        self.assertIn("修正已驗證", fake.telegrams[0])
+
+    def test_d_run_started_before_deployment_does_not_count(self):
+        fake = self.run_pending({"fresh": True, "state": "succeeded", **span(NOW - 100, NOW + 100)})
+        self.assertFalse(fake.telegrams)
+        fake = self.run_pending({"fresh": True, "state": "succeeded", **span(NOW + 100, NOW + 160)})
+        self.assertIn("修正已驗證", fake.telegrams[0])
+
+    def test_d_undeployed_commit_waits_then_deadline_resumes_alerting(self):
+        class Undeployed(FakeSystem):
+            def commit_deployed(self, sha):
+                return False
+        fake = Undeployed(self.tmp, {SLOT: loaded()})
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "pending_verification": {SLOT: {"since": sr._iso(NOW), "commit": "fix1234567"}}}))
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 900)}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertFalse(fake.telegrams)
+        self.assertNotIn("deployed_at", self.state()["pending_verification"][SLOT])
+        # 逾 2× max_age（morning = 28 鐘 → 56 鐘）
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW + 57 * 3600)}
+        r = self.make(fake, now=NOW + 57 * 3600).run()
+        st = self.state()
+        self.assertNotIn(SLOT, st["pending_verification"])
+        self.assertIn("fix1234567", st["rejected_commits"][SLOT])
+        self.assertTrue(any("驗證逾時" in t for t in fake.telegrams))
+        # 同一輪之後（下一輪）失敗事故重新告警
+        self.make(fake, now=NOW + 57 * 3600 + 1800).run()
+        self.assertTrue(any("排程自動維修" in t and SLOT in t for t in fake.telegrams))
+
+    def test_d_unloaded_or_unregistered_job_drops_pending_and_alerts(self):
+        fake = FakeSystem(self.tmp, {TICK: MISSING})
+        self.seed_pending(TICK)
+        self.make(fake).run()
+        self.assertNotIn(TICK, self.state()["pending_verification"])
+        self.assertTrue(any("驗證取消" in t and "冇 load" in t for t in fake.telegrams))
+        # 未登記輸出
+        unreg = "hkjc-wong-choi.live"
+        self.assertNotIn(unreg, job_freshness.REGISTRY)
+        fake = FakeSystem(self.tmp, {unreg: loaded()})
+        self.seed_pending(unreg)
+        self.make(fake).run()
+        self.assertNotIn(unreg, self.state()["pending_verification"])
+        self.assertTrue(any("未登記" in t for t in fake.telegrams))
+
+    def test_d_failed_verification_message_stays_for_retry(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.seed_pending()
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        st = self.state()
+        self.assertNotIn(SLOT, st["pending_verification"])
+        self.assertEqual([e["kind"] for e in st["verification_outbox"]], ["ok"])
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(self.state()["verification_outbox"], [])
+        self.assertEqual(sum("修正已驗證" in t for t in fake.telegrams), 2)   # 失敗一次 + 重試成功一次
+
+
+    # ── Sol round 3 (b)(c1)(d)(e) ──
+    def test_b_resolving_label_clears_every_fingerprint_of_that_label(self):
+        """同一 label 先 A 後 B 兩種故障；恢復後 A 復發都要重新診斷。"""
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True).run()                         # 故障 A
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": False}
+        self.make(fake, allow_llm=True, now=NOW + 1800).run()         # 故障 B（不同 state）
+        self.assertEqual(len(self.kinds(fake, "llm")), 2)
+        self.assertEqual(len(self.state()["llm_by_label"][SLOT]), 2)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.make(fake, allow_llm=True, now=NOW + 3600).run()         # 恢復
+        self.assertFalse(self.state()["llm_by_label"])
+        self.assertFalse(self.state()["llm_fingerprints"])
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, allow_llm=True, now=NOW + 5400).run()         # A 復發
+        self.assertEqual(len(self.kinds(fake, "llm")), 3)
+
+    def test_c1_shared_streak_escalates_on_first_sight_of_five_blocked_manifests(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True,
+                            "lock_streak": 5, "run_at": sr._iso(NOW)}
+        r = self.make(fake).run()
+        self.assertEqual([u["label"] for u in r.unknown], [SLOT])
+        self.assertIn("連續 5 輪", r.unknown[0]["reason"])
+
+    def test_d_log_mtime_only_or_missing_completion_never_verifies(self):
+        for fresh in ({"fresh": True, "state": "succeeded", "run_at": sr._iso(NOW + 1800)},
+                      {"fresh": True, "state": "succeeded", "started_at": sr._iso(NOW + 1800)},
+                      {"fresh": True, "state": "succeeded", "completed_at": sr._iso(NOW + 1900)}):
+            fake = self.run_pending(fresh)
+            self.assertFalse(fake.telegrams, fresh)
+            self.assertIn(SLOT, self.state()["pending_verification"])
+
+    def test_d_unknown_exit_or_superseded_blocked_never_verifies(self):
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        fake = self.run_pending(ok, _info(last_exit=None))
+        self.assertFalse(fake.telegrams)
+        sup = {"fresh": True, "state": "blocked", "benign": "superseded_blocked", **span(NOW + 1800)}
+        fake = self.run_pending(sup, _info(last_exit=0))
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        sup = {"fresh": True, "state": "blocked", "benign": "superseded_blocked", **span(NOW + 1800)}
+        fake = self.run_pending(sup, _info(last_exit=1))
+        self.assertFalse(fake.telegrams)
+
+    def test_d_judged_by_completed_at_not_check_time(self):
+        late_check = NOW + 57 * 3600                                   # 逾 56 鐘限期先巡到
+        ok = {"fresh": True, "state": "succeeded", **span(NOW + 3600)}  # 但 run 喺限期前完成
+        fake = self.run_pending(ok, now=late_check)
+        self.assertTrue(any("修正已驗證" in t for t in fake.telegrams))
+        self.assertFalse(any("逾時" in t for t in fake.telegrams))
+        late_run = {"fresh": True, "state": "succeeded", **span(NOW + 56.5 * 3600, NOW + 56.6 * 3600)}
+        fake = self.run_pending(late_run, now=late_check)
+        self.assertTrue(any("逾時" in t for t in fake.telegrams))
+        self.assertFalse(any("修正已驗證" in t for t in fake.telegrams))
+
+    def test_d_disabled_or_zero_part_send_stays_in_outbox(self):
+        for result in ({"ok": True, "status": "disabled", "sent_parts": 0},
+                       {"ok": True, "status": "sent", "sent_parts": 0}):
+            fake = FakeSystem(self.tmp, {SLOT: loaded()})
+            fake.telegram_result = result
+            self.seed_pending()
+            self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+            self.make(fake, now=NOW + 3600).run()
+            self.assertEqual([e["kind"] for e in self.state()["verification_outbox"]], ["ok"], result)
+
+    def test_e_failed_alert_send_is_not_recorded_and_retries(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        fake.telegram_result = {"ok": False, "status": "request_failed", "sent_parts": 0}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake).run()
+        st = self.state()
+        self.assertNotIn(SLOT, st["notified"].get(self.today_of(NOW), []))
+        self.assertNotEqual(st.get("summary_sent"), self.today_of(NOW))
+        fake.telegram_result = {"ok": True, "status": "sent", "sent_parts": 1}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(len(fake.telegrams), 2)                       # 重試
+        st = self.state()
+        self.assertIn(SLOT, st["notified"][self.today_of(NOW)])
+        self.assertEqual(st.get("summary_sent"), self.today_of(NOW))   # 已送達嘅告警帶摘要 = 當日摘要
+        self.assertIn("今日：", fake.telegrams[-1])
+
+    def today_of(self, ts):
+        return datetime.fromtimestamp(ts).date().isoformat()
+
+    # ── git fetch ──
+    def test_git_fetch_failure_rejects_stale_candidate_and_retries_next_round(self):
+        class FetchFails(FakeSystem):
+            fail = True
+
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "fetch" in cmd:
+                    return (124, "TimeoutExpired") if self.fail else (0, "")
+                if "log" in cmd:
+                    return 0, "abc1234deadbeef\n"
+                return 0, ""
+        fake = FetchFails(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 60)}
+        self.make(fake, now=NOW).run()
+        r2 = self.make(fake, now=NOW + 1800).run()
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+        self.assertTrue(any("git fetch 失敗" in n for n in r2.notes))
+        self.assertFalse(any(c[1][3:5] == ("log", "origin/main") or "log" in c[1] for c in fake.calls if c[0] == "run"))
+        self.assertIn("reason", self.state()["last_fetch_failure"])
+        FetchFails.fail = False
+        self.make(fake, now=NOW + 3600).run()
+        self.assertEqual(self.state()["pending_verification"][SLOT]["commit"], "abc1234deadbeef")
+        self.assertNotIn("last_fetch_failure", self.state())
+
+    def test_llm_worktree_not_created_when_fetch_fails(self):
+        class FetchFails(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                return (1, "boom") if "fetch" in cmd else (0, "")
+        fake = FetchFails(self.tmp, {})
+        repair = sr.SelfRepair(fake, control=self.control, now=NOW)
+        repair._launch_llm({"label": "j", "reason": "x", "bundle": str(self.tmp / "b.json")})
+        self.assertFalse(self.kinds(fake, "llm"))
+        self.assertFalse([c for c in fake.calls if c[0] == "run" and "worktree" in c[1]])
+        self.assertEqual(repair._used("llm", "all"), 0)
+
+    # ── (e) 每日摘要 ──
+    def test_e_summary_line_in_plain_report_and_json(self):
+        fake = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded()})
+        self.fresh["au-wong-choi.evening"] = {"fresh": True, "state": "partial", "benign": "odds_degraded_only",
+                                              "run_at": sr._iso(NOW - 60)}
+        report = self.make(fake, dry_run=True).run()
+        text = sr.render(report)
+        self.assertIn("今日：benign 1｜等驗證 0｜已驗證 0｜要 Opus 0｜自動動作 0", text)
+        self.assertEqual(report.as_dict()["summary_line"], report.summary_line)
+
+    def test_e_benign_only_day_sends_one_daily_summary(self):
+        fake = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded()})
+        self.fresh["au-wong-choi.evening"] = {"fresh": True, "state": "partial", "benign": "odds_degraded_only",
+                                              "run_at": sr._iso(NOW - 60)}
+        self.make(fake, now=NOW).run()                                   # summary_hour=24 → 未到時間
+        self.assertFalse(fake.telegrams)
+        self.make(fake, now=NOW + 60, summary_hour=0).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("每日摘要", fake.telegrams[0])
+        self.assertIn("benign 1", fake.telegrams[0])
+        self.make(fake, now=NOW + 1800, summary_hour=0).run()            # 同日第二次 → 唔再發
+        self.assertEqual(len(fake.telegrams), 1)
+        self.make(fake, now=NOW + 86400 + 60, summary_hour=0).run()      # 翌日有新 benign 先再發
+        self.assertEqual(len(fake.telegrams), 2)
+
+    def test_e_pending_only_day_sends_summary_and_empty_day_sends_nothing(self):
+        self.seed_pending(TICK)
+        fake = FakeSystem(self.tmp, {TICK: loaded()})
+        self.fresh[TICK] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW - 600)}
+        self.make(fake, summary_hour=0).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("等驗證 1", fake.telegrams[0])
+        empty = FakeSystem(self.tmp, {})
+        self.control = self.tmp / "ctl2"
+        self.control.mkdir()
+        self.make(empty, summary_hour=0).run()
+        self.assertFalse(empty.telegrams)
+
+    def test_e_alert_message_counts_as_the_daily_summary(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded(), "au-wong-choi.evening": loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.fresh["au-wong-choi.evening"] = {"fresh": True, "state": "partial", "benign": "odds_degraded_only",
+                                              "run_at": sr._iso(NOW - 60)}
+        self.make(fake, summary_hour=0).run()
+        self.make(fake, now=NOW + 1800, summary_hour=0).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("今日：", fake.telegrams[0])
+
+class Round4Tests(Round3Tests):
+    """Sol round 4 覆核 FIX 項。（繼承 Round3Tests 嘅 helper；重跑嗰批測試無害。）"""
+
+    def test_a_no_lead_lines_before_started_at(self):
+        start, end = NOW, NOW + 120
+        local = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")     # noqa: E731
+        text = "\n".join([f"{local(start - 2)} ERROR ValueError: previous run",
+                          f"{local(start)} INFO this run",
+                          f"{local(end)} ERROR KeyError: this run"])
+        out = sr.recent_log(text, {"started_at": sr._iso(start), "completed_at": sr._iso(end)})
+        self.assertNotIn("ValueError", out)
+        self.assertIn("this run", out)
+        self.assertEqual(sr.error_class(out), "KeyError")
+
+    def test_c1_varying_slots_cumulative_fallback_escalates(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        reports = []
+        for n in range(5):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 0,
+                                "run_at": sr._iso(NOW + n * 1800)}
+            reports.append(self.make(fake, now=NOW + n * 1800 + 60).run())
+        self.assertTrue(all(not r.unknown for r in reports[:4]))
+        self.assertEqual([u["label"] for u in reports[4].unknown], [SLOT])
+
+    def test_d_blocked_unknown_exit_or_stale_completed_attempt_expires_after_deadline(self):
+        late = NOW + 57 * 3600                       # morning max 28h → 限期 56h
+        run = span(NOW + 3600)                       # 限期內完成嘅 attempt
+        cases = [
+            ({"fresh": True, "state": "blocked", "skipped_locked": True, **run}, loaded()),
+            ({"fresh": True, "state": "succeeded", **run}, _info(last_exit=None)),
+            ({"fresh": False, "state": "succeeded", **run}, loaded()),
+        ]
+        for fresh, info in cases:
+            fake = self.run_pending(fresh, info, now=late)
+            self.assertNotIn(SLOT, self.state()["pending_verification"], fresh)
+            self.assertTrue(any("逾時" in t for t in fake.telegrams), fresh)
+            # 未過限期仍然等
+            fake = self.run_pending(fresh, info, now=NOW + 7200)
+            self.assertIn(SLOT, self.state()["pending_verification"], fresh)
+
+    def test_d_completed_before_started_never_verifies(self):
+        bad = {"fresh": True, "state": "succeeded", "started_at": sr._iso(NOW + 500),
+               "completed_at": sr._iso(NOW + 400), "run_at": sr._iso(NOW + 400)}
+        fake = self.run_pending(bad)
+        self.assertFalse(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        fake = self.run_pending(bad, now=NOW + 57 * 3600)
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+
+    def test_d_verification_uses_manifest_freshness_not_newer_stdout(self):
+        ok = {"fresh": True, "fresh_manifest": False, "state": "succeeded", **span(NOW + 1800)}
+        fake = self.run_pending(ok)
+        self.assertFalse(fake.telegrams)
+        ok["fresh_manifest"] = True
+        fake = self.run_pending(ok)
+        self.assertIn("修正已驗證", fake.telegrams[0])
+
+    def test_e_first_seen_recorded_at_detection_even_if_first_alert_fails(self):
+        since_args = []
+
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    since_args.append([c for c in cmd if str(c).startswith("--since=")][0])
+                    return 0, "abc1234deadbeef\n"
+                return 0, ""
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        fake.telegram_result = {"ok": False, "status": "request_failed", "sent_parts": 0}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["notified"].get(self.today_of(NOW), []))
+        fake.telegram_result = {"ok": True, "status": "sent", "sent_parts": 1}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))   # 重試成功唔改起點
+        self.assertEqual(since_args[-1], f"--since={sr._iso(NOW)}")
+
+
+class Round5Tests(Round3Tests):
+    """Sol round 5 覆核 FIX 項。"""
+
+    def test_a_diagnosis_bundle_uses_manifest_chosen_by_health_check(self):
+        mpath = str(self.tmp / "m-failed.json")
+        other = str(self.tmp / "m-later.json")
+        t0 = NOW - 600
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        fake.outputs = (NOW, other)                       # 舊做法會按 mtime 揀呢個
+        fake.jsons = {mpath: {"started_at": sr._iso(t0), "completed_at": sr._iso(t0 + 60)},
+                      other: {"started_at": sr._iso(t0 + 300), "completed_at": sr._iso(t0 + 360)}}
+        fake.tails = {mpath: "{}", other: "{}"}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "manifest_path": mpath,
+                            "started_at": sr._iso(t0), "completed_at": sr._iso(t0 + 60)}
+        rep = self.make(fake).run()
+        bundle = json.loads(Path(rep.unknown[0]["bundle"]).read_text())
+        self.assertEqual(bundle["manifest"]["path"], mpath)
+        self.assertEqual(bundle["manifest"]["started_at"], sr._iso(t0))
+        self.assertEqual(bundle["manifest"]["completed_at"], sr._iso(t0 + 60))
+
+    def test_c1_manifest_streak_is_authoritative_alternating_success_blocked(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        for n in range(8):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True, "lock_streak": 1,
+                                "run_at": sr._iso(NOW + n * 1800)}
+            rep = self.make(fake, now=NOW + n * 1800 + 60).run()
+            self.assertFalse(rep.unknown, n)
+
+    def test_c1_cumulative_resets_when_non_blocked_observed(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        seq = ["blocked"] * 3 + ["succeeded"] + ["blocked"] * 3
+        for n, st in enumerate(seq):
+            self.fresh[SLOT] = {"fresh": True, "state": st, "skipped_locked": st == "blocked",
+                                "lock_streak": 0, "run_at": sr._iso(NOW + n * 1800)}
+            rep = self.make(fake, now=NOW + n * 1800 + 60).run()
+            self.assertFalse(rep.unknown, n)
+
+    def test_d_locked_run_never_fails_or_verifies_even_at_fifth_skip(self):
+        for extra in ({"skipped_locked": False, "lock_blocked": True},      # HKJC 第 5 次：skipped_locked 已關
+                      {"skipped_locked": True, "lock_blocked": True}):
+            fake = self.run_pending({"fresh": True, "state": "blocked", **extra, **span(NOW + 1800)})
+            self.assertFalse(fake.telegrams, extra)
+            self.assertIn(SLOT, self.state()["pending_verification"], extra)
+            self.assertNotIn("fix1234567", (self.state().get("rejected_commits") or {}).get(SLOT, []))
+
+    def test_e_recurrence_after_verified_does_not_reuse_old_notified_day(self):
+        since_args = []
+
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    since_args.append([c for c in cmd if str(c).startswith("--since=")][0])
+                    return 0, "oldsha1234\n"
+                return 0, ""
+        old_day = self.today_of(NOW - 3 * 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps(
+            {"first_seen_migrated": True, "notified": {old_day: [SLOT]}}))
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(since_args[-1], f"--since={sr._iso(NOW)}")
+
+    def test_e_legacy_state_backfills_once(self):
+        old_day = self.today_of(NOW - 3 * 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps({"notified": {old_day: [SLOT]}}))
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], f"{old_day}T00:00:00")
+        self.assertTrue(self.state()["first_seen_migrated"])
+
+    def test_round6_unknown_state_with_failed_exit_preserves_incident_and_fingerprint(self):
+        original = sr._iso(NOW - 3600)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {SLOT: original}, "llm_by_label": {SLOT: ["fp"]},
+            "llm_fingerprints": {"fp": NOW - 60}}))
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=75)})
+        self.fresh[SLOT] = {"fresh": True, "fresh_manifest": False, "state": None}
+        report = self.make(fake).run()
+        self.assertTrue(any(u["label"] == SLOT for u in report.unknown))
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], original)
+        self.assertIn("fp", self.state()["llm_fingerprints"])
+
+    def test_round6_pending_fifth_hkjc_lock_alerts_without_rejecting_fix(self):
+        self.seed_pending()
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "blocked", "lock_blocked": True,
+                            "skipped_locked": False, "lock_streak": 5, **span(NOW + 1800)}
+        report = self.make(fake, now=NOW + 3600).run()
+        self.assertTrue(any(u["label"] == SLOT and "連續 5" in u["reason"] for u in report.unknown))
+        self.assertTrue(fake.telegrams)
+        self.assertIn(SLOT, self.state()["pending_verification"])
+        self.assertNotIn("fix1234567", self.state()["rejected_commits"].get(SLOT, []))
+
+    def test_round7_pending_success_resets_unshared_lock_streak(self):
+        self.seed_pending()
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        for n, state in enumerate(['blocked', 'blocked', 'succeeded', 'blocked', 'blocked', 'blocked']):
+            self.fresh[SLOT] = {'fresh': True, 'state': state, 'skipped_locked': state == 'blocked',
+                                'run_at': sr._iso(NOW + n * 100)}
+            report = self.make(fake, now=NOW + n * 100).run()
+        self.assertFalse(any('連續 5' in u['reason'] for u in report.unknown))
+        self.assertEqual(self.state()['lock_streak'][SLOT]['n'], 3)
+
+    def test_round7_pending_unmatched_manifest_cannot_verify(self):
+        fake = self.run_pending({'fresh': True, 'fresh_manifest': True, 'state': 'succeeded',
+                                 'current_run_evidence': False, **span(NOW + 1800)})
+        self.assertIn(SLOT, self.state()['pending_verification'])
+        self.assertFalse(any('已驗證' in msg for msg in fake.telegrams))
+
+    def test_round7_starvation_alert_not_suppressed_by_previous_incident(self):
+        self.seed_pending()
+        state = self.state()
+        state['notified'] = {self.today_of(NOW): [SLOT]}
+        (self.control / 'self_repair_state.json').write_text(json.dumps(state))
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {'fresh': True, 'state': 'blocked', 'lock_blocked': True,
+                            'lock_streak': 5, **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.assertTrue(any('連續 5' in msg for msg in fake.telegrams))
+        self.assertIn(SLOT, self.state()['pending_verification'])
+
+    def test_round7_historical_manifest_keeps_current_error_in_bundle(self):
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+        err = str(self.tmp / 'err.log')
+        manifest = str(self.tmp / 'old.json')
+        fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err}))
+        fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
+        fake.tails[err] = f'{sr._iso(NOW)} OSError: current failure'
+        self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                            'manifest_path': manifest}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+        self.assertTrue(bundle['manifest']['historical'])
+        self.assertEqual(bundle['cause']['state'], 'unknown')
+        self.assertEqual(bundle['cause']['error'], 'OSError')
+        self.assertIn('current failure', bundle['stderr_tail'])
+
+    def test_historical_bundle_fingerprint_excludes_old_stdout_error(self):
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+        err, out, manifest = (str(self.tmp / n) for n in ('err.log', 'out.log', 'old.json'))
+        fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err, 'StandardOutPath': out}))
+        fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
+        fake.tails[err] = f'{sr._iso(NOW)} OSError: current failure'
+        fake.tails[out] = f'{sr._iso(NOW - 86400)} ValueError: old failure'
+        self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                            'manifest_path': manifest}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+        self.assertEqual(bundle['cause']['error'], 'OSError')
+        self.assertIn('ValueError', bundle['stdout_tail'])
+
+    def test_nba_control_result_clears_incident_and_verifies_pending(self):
+        import os
+        label = 'nba-wong-choi.production'
+        manifest, out = self.tmp / 'attempt-1.json', self.tmp / 'production.log'
+        identity = {'domain': 'nba', 'mode': 'pregame', 'target_date': '2026-11-30',
+                    'scheduled_slot': '21:00', 'state': 'succeeded'}
+        key = 'wc:nba:run:2026-11-30:pregame:21%3A00'
+        manifest.write_text(json.dumps({**identity, 'attempt': 1, 'idempotency_key': key,
+                                        'run_id': key + ':attempt-1', **span(NOW + 1800)}))
+        out.write_text(json.dumps({'schema_version': 'wong-choi-control-result/v1',
+                                   **identity, 'artifacts': [str(manifest)]}) + '\n')
+        os.utime(manifest, (NOW + 1860, NOW + 1860))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        old = job_freshness.REGISTRY.get(label)
+        job_freshness.REGISTRY[label] = ([str(manifest), str(out)], 28)
+        self.addCleanup(lambda: job_freshness.REGISTRY.__setitem__(label, old) if old else job_freshness.REGISTRY.pop(label, None))
+        fresh = job_freshness.check(label, NOW + 3600, self.tmp)
+        self.assertTrue(fresh['current_run_evidence'])
+        self.assertEqual(job_freshness.classify(label, 0, NOW + 3600, self.tmp)[0], 'ok')
+        fake = FakeSystem(self.tmp, {label: _info(last_exit=0)})
+        self.fresh[label] = fresh
+        (self.control / 'self_repair_state.json').write_text(json.dumps({'incident_first_seen': {label: sr._iso(NOW)}}))
+        self.make(fake, now=NOW + 3600).run()
+        self.assertNotIn(label, self.state()['incident_first_seen'])
+        self.seed_pending(label)
+        self.make(fake, now=NOW + 3600).run()
+        self.assertNotIn(label, self.state()['pending_verification'])
+        self.assertTrue(any('已驗證' in msg for msg in fake.telegrams))
+
+        # 舊完成結果唔可以配另一個身份；只寫新 stderr 嘅啟動失敗亦唔可以自癒。
+        body = json.loads(out.read_text())
+        body['target_date'] = '2026-11-29'
+        out.write_text(json.dumps(body))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        self.assertFalse(job_freshness.check(label, NOW + 3600, self.tmp)['current_run_evidence'])
+        body['target_date'] = identity['target_date']
+        out.write_text(json.dumps(body))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        err = self.tmp / 'err.log'
+        err.write_text('OSError: startup failed')
+        os.utime(err, (NOW + 2000, NOW + 2000))
+        (self.tmp / f'com.antigravity.{label}.plist').write_bytes(plistlib.dumps({'StandardErrorPath': str(err)}))
+        self.assertFalse(job_freshness.check(label, NOW + 3600, self.tmp)['current_run_evidence'])
+
+    def test_round6_old_healthy_manifest_cannot_clear_current_failed_exit(self):
+        original = sr._iso(NOW - 3600)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {SLOT: original}}))
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=75)})
+        self.fresh[SLOT] = {"fresh": True, "fresh_manifest": True, "state": "succeeded",
+                            "current_run_evidence": False}
+        report = self.make(fake).run()
+        self.assertTrue(any(u["label"] == SLOT for u in report.unknown))
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], original)
+
+    def test_round6_empty_existing_first_seen_is_not_legacy(self):
+        old_day = self.today_of(NOW - 86400)
+        (self.control / "self_repair_state.json").write_text(json.dumps({
+            "incident_first_seen": {}, "notified": {old_day: [SLOT]}}))
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                return (0, "oldsha1234\n") if "log" in cmd else (0, "")
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(self.state()["incident_first_seen"][SLOT], sr._iso(NOW))
+        self.assertNotIn(SLOT, self.state()["pending_verification"])
+        self.assertTrue(fake.telegrams)
 
 
 if __name__ == "__main__":
