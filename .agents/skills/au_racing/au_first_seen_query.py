@@ -2,7 +2,10 @@
 
 This module is deliberately independent of live scoring.  Rows are observations,
 not deduplicated races: downstream consumers must resolve conflicting values using
-only the returned observations.
+only the returned observations. History absent from the store has an unknown
+visibility time and is excluded from replay, including before capture began on
+2026-12-01. Live scoring continues to use its current data; this module does not
+provide or alter live inputs.
 """
 from datetime import date, datetime, time, timezone
 from pathlib import Path
