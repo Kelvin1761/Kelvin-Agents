@@ -271,18 +271,41 @@ def build_tracking(roots, ledger_root, firewall):
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
-        for tag, report, odds_path, published in sorted(publications, key=lambda r:(r[3],str(r[1]))):
+        def publication_order(row):
+            try:
+                role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
+                captured = datetime.fromisoformat(row[3].replace('Z', '+00:00'))
+                return (0 if role == 'production' else 1, captured, str(row[1]))
+            except (OSError, ValueError, TypeError, AttributeError):
+                return (2, datetime.max.replace(tzinfo=timezone.utc), str(row[1]))
+
+        # Featured tracking keeps its chronological selection independently of SGM.
+        for tag, report, odds_path, published in sorted(
+                publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
+            if tag in excluded or tag in featured_seen:
+                continue
+            try:
+                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
+                odds = json.loads(odds_path.read_text())
+                if nba_report_sidecar(report):
+                    featured_seen.add(tag)
+                    for pick in sidecar.get('featured') or []:
+                        if _valid_pick(pick):
+                            day_picks.append((pick, tag, report, odds, published))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+
+        # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
+        sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
+        for tag, report, odds_path, published in sorted(publications, key=sgm_order):
             if tag in excluded:
                 continue
             try:
                 sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
                 odds = json.loads(odds_path.read_text())
-                if tag not in featured_seen and nba_report_sidecar(report):
-                    featured_seen.add(tag)
-                    for pick in sidecar.get('featured') or []:
-                        if _valid_pick(pick):
-                            day_picks.append((pick, tag, report, odds, published))
                 role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                if day >= NO_MORNING_CHANGE_FROM and role != 'production':
+                    continue  # Featured picks above remain independent of SGM policy.
                 rule = sidecar.get('sgm_rule') or 'banker-b2-v1'
                 if role == 'production':
                     production_rules.setdefault(tag, rule)

@@ -910,20 +910,20 @@ def _merge_sports_feed(cached, fresh, today=None):
     nba = merged['sports'].setdefault('nba', {})
     if fresh_tracking and fresh_tracking.get('status') == 'valid':
         nba['tracking'] = copy.deepcopy(fresh_tracking)
-        covered = set(fresh_tracking.get('covered_dates', []))
         # A different domain's checkout, or later cold archival, must not erase
-        # already-published history. Locally covered dates remain authoritative.
+        # already-published history. Replace a day only when local records exist.
+        record_days = {r.get('day') for r in fresh_tracking.get('records', [])}
         retained = [r for r in (old_tracking or {}).get('records', [])
-                    if r.get('day') not in covered]
+                    if r.get('day') not in record_days]
         by_id = {r['id']: r for r in retained}
         by_id.update({r['id']: r for r in fresh_tracking.get('records', [])})
         nba['tracking']['records'] = list(by_id.values())
         if retained:
             nba['tracking']['retained_dates'] = sorted({r['day'] for r in retained})
-        # EXP-20261110-01 精選 paper bets follow the same rule: covered dates are
-        # authoritative, older published days are never erased by a partial checkout.
+        # EXP-20261110-01 精選 paper bets follow the same non-empty-day rule.
+        featured_days = {r.get('day') for r in fresh_tracking.get('featured_records', [])}
         featured = {r['id']: r for r in (old_tracking or {}).get('featured_records', [])
-                    if r.get('day') not in covered}
+                    if r.get('day') not in featured_days}
         featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
     elif old_tracking:

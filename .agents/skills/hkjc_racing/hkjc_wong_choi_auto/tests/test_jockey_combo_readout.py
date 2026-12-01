@@ -32,6 +32,7 @@ def _horse(jockey: str, prior: int | None = None, note: str | None = None) -> di
     data = {"jockey_combo_block": BLOCK.format(jockey=jockey)}
     if prior is not None:
         data["jockey_prior_rides"] = prior
+        data["jockey_prior_rides_for"] = jockey
     if note is not None:
         data["jockey_change_note"] = note
     return {"horse_name": "鋼鐵安防", "jockey": jockey, "trainer": "徐雨石", "_data": data}
@@ -73,3 +74,34 @@ def test_first_ride_label_is_unscored_note() -> None:
 def test_returning_jockey_still_shows_own_record() -> None:
     reason = _reason("黃寶妮")
     assert "4仗0勝1上名" in reason
+
+
+def test_stale_table_header_and_partial_name_do_not_match():
+    horse = _horse("紀仁安 (-3)")
+    horse["_data"]["jockey_combo_block"] = BLOCK.format(jockey="黃寶妮")
+    engine = RacingEngine(horse, {})
+    assert engine._jockey_combo_detail()["row"] is None
+    horse["jockey"] = "黃寶"
+    assert RacingEngine(horse, {})._jockey_combo_detail()["row"] is None
+    horse["jockey"] = "黃寶妮 (-3)"
+    assert RacingEngine(horse, {})._jockey_combo_detail()["row"]["jockey"] == "黃寶妮"
+
+
+def test_old_rider_values_and_notes_are_not_reused():
+    horse = _horse("黃寶妮", prior=0, note="今仗轉用騎師紀仁安（與此駒首次合作）")
+    horse["_data"]["jockey_prior_rides_for"] = "紀仁安"
+    assert prior_rides_with_horse(horse) is None
+    assert _first_ride_tag(horse) == []
+    del horse["_data"]["jockey_prior_rides_for"]
+    assert prior_rides_with_horse(horse) is None
+
+
+def test_rescore_clears_old_change_when_rider_returns(monkeypatch):
+    import hkjc_auto_orchestrator as auto
+    horse = _horse("黃寶妮", prior=0, note="今仗轉用騎師紀仁安（與此駒首次合作）")
+    horse["_data"]["jockey_prior_rides_for"] = "紀仁安"
+    horse["trackwork"] = {"horseid": "A123"}
+    monkeypatch.setattr(auto, "_get_profile_scraper", lambda: lambda _: {"entries": [{"jockey": "黃寶妮"}]})
+    auto._enrich_profile_history({"1": horse})
+    assert all(k not in horse["_data"] for k in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"))
+    assert _first_ride_tag(horse) == []
