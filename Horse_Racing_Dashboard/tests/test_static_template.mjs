@@ -153,6 +153,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
       sportsReferencePicks: typeof sportsReferencePicks === "function" ? sportsReferencePicks : null,
       calibrationBadge: typeof calibrationBadge === "function" ? calibrationBadge : null,
       dataRouteFor: typeof dataRouteFor === "function" ? dataRouteFor : null,
+      renderRunRecords: typeof renderRunRecords === "function" ? renderRunRecords : null,
       renderDimensionBody: typeof renderDimensionBody === "function" ? renderDimensionBody : null,
     };
   `;
@@ -2908,4 +2909,14 @@ test("HKJC 維度計法 line does not swallow the sub-score boxes (936f3d9b form
   assert.match(html, /dim-sub__name">練馬師分/);
   assert.match(html, /對綜合分<\/span>分項加權/);
   assert.doesNotMatch(html, /dim-sub__name">維度計法/);
+});
+
+test("HKJC one-run horse: run printed inline on the label line still becomes a table", () => {
+  const { renderRunRecords } = loadTemplateFunctions();
+  const recent = renderRunRecords([{ text: "近6場數據: 第1仗(25/10/2026 四歲馬系列): 2名 2" }]);
+  assert.match(recent, /runs__table--recent/);
+  assert.match(recent, /<td class="runs__when">25\/10<\/td>/);
+  assert.match(recent, /runs__place">2</);
+  const window = renderRunRecords([{ text: "近3-5仗走位窗口: 第1仗(25/10/2026 沙田 1200): 沿途位=6-5-3, XW=(1W1W), 名次=2" }]);
+  assert.match(window, /<th>沿途位<\/th>/);
 });

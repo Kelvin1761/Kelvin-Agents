@@ -6734,7 +6734,10 @@ function renderSpeedEvidence(value) {
 
 function renderRunRecords(nodes) {
   const rows = nodes.map(n => {
-    const m = HK_RUN_RE.exec(n.text);
+    // A horse with ONE run gets it printed inline on the label's own line
+    // ("近6場數據: 第1仗(25/10/2026 四歲馬系列): 2名 2") instead of as a child,
+    // so the run sits behind the label. Read past the label.
+    const m = HK_RUN_RE.exec(String(n.text).replace(/^[^:：]{1,20}[:：]\s*(?=第\d+仗)/, ''));
     if (!m) return null;
     const fields = {};
     m[3].split(/[,，]/).forEach(part => {
@@ -6892,6 +6895,11 @@ function renderKvGrid(nodes, dimensionTitle) {
       continue;
     }
     if (!value) continue;
+    // Same one-run case on the grid path: the value IS the run line.
+    if (HK_RUN_RE.test(value)) {
+      const table = renderRunRecords([{ text: value }]);
+      if (table) { groups += `<div class="kv-group"><div class="kv-group__title">${esc(key)}</div>${table}</div>`; continue; }
+    }
     if (/^逐仗證據/.test(key)) {
       const table = renderSpeedEvidence(value);
       if (table) { groups += `<div class="kv-group"><div class="kv-group__title">${esc(key)}</div>${table}</div>`; continue; }
