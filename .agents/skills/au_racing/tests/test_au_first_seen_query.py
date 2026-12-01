@@ -1,0 +1,55 @@
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from au_first_seen_query import first_seen_query, replay_cutoff
+
+
+def test_query_excludes_later_conflict_horse_class_and_same_day(tmp_path):
+    path = tmp_path / "observations.sqlite"
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+        CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT,
+          venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT,
+          race_date TEXT, race_number TEXT, distance TEXT, horse TEXT, winning_time TEXT,
+          margin TEXT, going TEXT, race_class TEXT);
+        INSERT INTO formguide_versions VALUES (1,'2026-01-01T00:00:00+00:00','2026-01-02','T','1','a',X'61');
+        INSERT INTO formguide_versions VALUES (2,'2026-01-03T00:00:00+00:00','2026-01-03','T','1','b',X'62');
+        INSERT INTO formguide_history VALUES (1,0,'T','2025-12-01','1','1200','A','70','0','Good','BM64');
+        INSERT INTO formguide_history VALUES (1,1,'T','2026-01-02','2','1200','A','70','0','Good','BM64');
+        INSERT INTO formguide_history VALUES (2,0,'T','2025-12-01','1','1200','B','71','0','Good','BM70');
+        ''')
+    cutoff = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    result = first_seen_query(path, '2026-01-02', cutoff)
+    assert [(r['horse'], r['winning_time'], r['race_class']) for r in result] == [('A', '70', 'BM64')]
+    assert first_seen_query(path, '2026-01-02', cutoff, horse='A', key=('T', '2025-12-01', 1, 1200)) == result
+    assert first_seen_query(path, '2026-01-02', cutoff, horse='B') == []
+
+
+def test_replay_cutoff_uses_sydney_dst_and_requires_aware_cutoff(tmp_path):
+    assert replay_cutoff('2026-01-02').isoformat() == '2026-01-01T13:00:00+00:00'
+    assert replay_cutoff('2026-07-02').isoformat() == '2026-07-01T14:00:00+00:00'
+    with pytest.raises(ValueError):
+        first_seen_query(tmp_path / 'missing', '2026-01-02', datetime(2026, 1, 1))
+    assert not (tmp_path / 'missing').exists()
+
+
+def test_cutoff_preserves_submillisecond_precision(tmp_path):
+    path = tmp_path / 'precision.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+        CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT,
+          venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT,
+          race_date TEXT, race_number TEXT, distance TEXT, horse TEXT, winning_time TEXT,
+          margin TEXT, going TEXT, race_class TEXT);
+        INSERT INTO formguide_versions VALUES (1,'2026-01-01T00:00:00.000200+00:00','2026-01-02','T','1','a',X'61');
+        INSERT INTO formguide_history VALUES (1,0,'T','2025-12-01','1','1200','A','70','0','Good','BM64');
+        ''')
+    assert first_seen_query(path, '2026-01-02', datetime(2026, 1, 1, 0, 0, 0, 100, tzinfo=timezone.utc)) == []
+    assert len(first_seen_query(path, '2026-01-02', datetime(2026, 1, 1, 0, 0, 0, 200, tzinfo=timezone.utc))) == 1
