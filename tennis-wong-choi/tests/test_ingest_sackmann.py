@@ -85,3 +85,34 @@ def test_one_identity_conflict_holds_that_match_and_keeps_the_rest(monkeypatch):
     assert inserted == ["1", "3"]
     assert stats["matches"] == 2 and stats["held_identity_conflicts"] == 1
     assert stats["held"][0]["winner_id"] == "2" and "identity changed" in stats["held"][0]["detail"]
+
+
+def test_held_details_bounded_and_summary_reaches_source_errors(monkeypatch):
+    from tennis_wc.sources import ingest_sackmann as s
+    from tennis_wc.sources.entity_mapping import PlayerIdentityConflict
+
+    rows = [{"winner_id": "X", "winner_name": "New Name", "loser_id": "Y",
+             "loser_name": "Other Name", "tourney_id": "2026-1",
+             "tourney_date": "20260101"} for _ in range(100)]
+    downloads = iter([rows, []])
+    monkeypatch.setattr(s, "_download_csv", lambda url: next(downloads))
+    monkeypatch.setattr(s, "store_raw_response", lambda *args: 1)
+    monkeypatch.setattr(s, "upsert_tournament", lambda *args: 1)
+    def conflict(*args, **kwargs):
+        raise PlayerIdentityConflict("changed", old_name="Old Name")
+    monkeypatch.setattr(s, "get_or_create_player", conflict)
+    result = s.ingest_tml_low_tier_history(2026, 2026, include_quali=False)
+    assert result["held_identity_conflicts"] == 100
+    assert len(result["errors"]) == 20
+    assert result["held_by_identity"] == [{"provider_id": "X", "old_name": "Old Name",
+                                           "new_name": "New Name", "count": 100}]
+    from tennis_wc import run
+    stages = run.Stages()
+    stages.run("history_lowtier", lambda: result)
+    captured = {}
+    from tennis_wc.sources import raw_response_store
+    monkeypatch.setattr(raw_response_store, "store_raw_response", lambda *args: captured.update(payload=args[3]))
+    run._record_run("2026-01-01", {"source_errors": stages.errors, "source_warnings": stages.warnings})
+    summary = next(w for w in captured["payload"]["warnings"] if w["warning"] == "identity_conflicts_summary")
+    assert summary["held_identity_conflicts"] == 100
+    assert summary["held_by_identity"] == result["held_by_identity"]

@@ -151,7 +151,7 @@ def test_ambiguous_name_only_odds_do_not_choose_first_fixture(fixture_feed):
         from tennis_wc.sources.fixture_versions import upsert_fixture
         upsert_fixture(c,{**m,'source_provider':'another','provider_match_id':'another','market_event_id':'another'},'now')
         row=dict(event_id='unmapped',player_a_name='Stefanos Tsitsipas',player_b_name='Taylor Fritz')
-        assert ingest_odds._resolve_odds_fixture(c,row,'2026-10-26',provider_name='sportsbet')==(None,True)
+        assert ingest_odds._resolve_odds_fixture(c,row,'2026-10-26',provider_name='sportsbet')==(None,True,None)
 
 
 def test_provisional_book_event_reuse_creates_new_pair_version(fixture_feed):
@@ -253,3 +253,91 @@ def test_rejected_enrichment_is_not_counted_as_a_success(fixture_feed, monkeypat
     result=ingest_odds.enrich_sportsbet_event_markets('2026-10-26')
     assert result['events']==1 and result['enriched']==0 and result['failed']==1
     assert result['errors'][0]['error']=='event_identity_rejected'
+
+
+def test_full_name_upgrade_allows_sportsbet_event(fixture_feed, monkeypatch):
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+    pid = get_or_create_player('mock', '1', 'T Fritz', 'ATP', 0)
+    row = fixture_row()
+    row['player_b_name'] = 'T Fritz'
+    fixture_feed.rows = [row]
+    ingest_matches.ingest_upcoming_matches('2026-10-26')
+    assert get_or_create_player('mock', '1', 'Taylor Fritz', 'ATP', 0) == pid
+    class Book:
+        provider_name = 'sportsbet'
+        def fetch_event_odds(self, *args):
+            return dict(event_id='185138', player_a_name='Stefanos Tsitsipas', player_b_name='Taylor Fritz',
+                        bookmaker='Sportsbet', market='match_winner', player_a_odds=2.1, player_b_odds=1.8)
+    monkeypatch.setattr(ingest_odds, 'get_odds_provider', lambda: Book())
+    with get_connection() as c:
+        mid = c.execute('SELECT id FROM matches').fetchone()[0]
+    assert ingest_odds.ingest_event_odds('185138', mid) > 0
+    with get_connection() as c:
+        assert c.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'Taylor Fritz'
+        assert c.execute('SELECT fixture_status FROM matches WHERE id=?', (mid,)).fetchone()[0] != 'DISPUTED'
+
+
+@pytest.mark.parametrize('preclose', [False, True])
+@pytest.mark.parametrize('swapped', [False, True])
+def test_sportsbet_accepts_compatible_stored_player_name(fixture_feed, monkeypatch, preclose, swapped):
+    row = fixture_row()
+    row['player_b_name'] = 'Taylor Harry Fritz'
+    fixture_feed.rows = [row]
+    ingest_matches.ingest_upcoming_matches('2026-10-26')
+    class Book:
+        provider_name = 'sportsbet'
+        def fetch_event_odds(self, *args):
+            a, b = ('Taylor Fritz', 'Stefanos Tsitsipas') if swapped else ('Stefanos Tsitsipas', 'Taylor Fritz')
+            return dict(event_id='185138', player_a_name=a, player_b_name=b,
+                        bookmaker='Sportsbet', market='match_winner',
+                        player_a_odds=1.8 if swapped else 2.1, player_b_odds=2.1 if swapped else 1.8)
+    monkeypatch.setattr(ingest_odds, 'get_odds_provider', lambda: Book())
+    with get_connection() as c:
+        mid = c.execute('SELECT id FROM matches').fetchone()[0]
+    assert ingest_odds.ingest_event_odds('185138', mid, preclose=preclose) == 1
+    with get_connection() as c:
+        assert c.execute('SELECT fixture_status FROM matches WHERE id=?', (mid,)).fetchone()[0] == 'ACTIVE'
+        prefix = 'preclose_' if preclose else ''
+        assert tuple(c.execute(f'SELECT player_a_odds, player_b_odds FROM {prefix}odds_snapshots').fetchone()) == (2.1, 1.8)
+        assert dict(c.execute(f'SELECT selection_name, selection_side FROM {prefix}market_odds_snapshots').fetchall()) == {'Stefanos Tsitsipas': 'player_a', 'Taylor Fritz': 'player_b'}
+
+
+def test_sportsbet_rejects_ambiguous_compatible_pair():
+    match = {'player_a_name': 'Taylor Fritz', 'player_b_name': 'Taylor Harry Fritz'}
+    row = {'player_a_name': 'Taylor Fritz', 'player_b_name': 'Taylor Harry Fritz'}
+    assert not ingest_odds._pair_matches(match, row)
+
+
+@pytest.mark.parametrize('preclose', [False, True])
+@pytest.mark.parametrize('collision', [True, False])
+def test_initial_collision_and_reversed_cerundolo(fixture_feed, monkeypatch, preclose, collision):
+    row = fixture_row()
+    row.update(player_a_name='I Sabanov' if collision else 'Juan Manuel Cerundolo',
+               player_b_name='Taylor Fritz' if collision else 'Francisco Cerundolo')
+    fixture_feed.rows = [row]
+    ingest_matches.ingest_upcoming_matches('2026-10-26')
+    class Book:
+        provider_name = 'sportsbet'
+        def fetch_event_odds(self, *args):
+            return dict(event_id='185138', player_a_name='Igor Sabanov' if collision else 'Francisco Cerundolo',
+                        player_b_name='Taylor Fritz' if collision else 'Juan Cerundolo',
+                        bookmaker='Sportsbet', market='match_winner', player_a_odds=2.1, player_b_odds=1.8)
+    monkeypatch.setattr(ingest_odds, 'get_odds_provider', lambda: Book())
+    with get_connection() as c:
+        mid = c.execute('SELECT id FROM matches').fetchone()[0]
+    assert ingest_odds.ingest_event_odds('185138', mid, preclose=preclose) == (0 if collision else 1)
+    with get_connection() as c:
+        assert c.execute('SELECT fixture_status FROM matches').fetchone()[0] == ('DISPUTED' if collision else 'ACTIVE')
+        prefix = 'preclose_' if preclose else ''
+        if collision:
+            for table in ('odds_snapshots', 'market_odds_snapshots', 'preclose_odds_snapshots', 'preclose_market_odds_snapshots'):
+                assert c.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
+        else:
+            assert tuple(c.execute(f'SELECT player_a_odds, player_b_odds FROM {prefix}odds_snapshots').fetchone()) == (1.8, 2.1)
+            assert dict(c.execute(f'SELECT selection_name, selection_side FROM {prefix}market_odds_snapshots').fetchall()) == {'Francisco Cerundolo': 'player_b', 'Juan Cerundolo': 'player_a'}
+
+
+def test_cerundolo_initial_does_not_identify_full_given_name():
+    match = {'player_a_name': 'Juan Manuel Cerundolo', 'player_b_name': 'Francisco Cerundolo'}
+    row = {'player_a_name': 'F Cerundolo', 'player_b_name': 'Juan Manuel Cerundolo'}
+    assert not ingest_odds._pair_matches(match, row)

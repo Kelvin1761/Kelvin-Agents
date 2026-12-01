@@ -178,3 +178,54 @@ def test_merge_target_middle_names_are_constrained(tmp_path, monkeypatch, incomi
     else:
         with pytest.raises(PlayerIdentityConflict):
             get_or_create_player("feed", "key", incoming, "ATP", 0)
+
+
+def test_compatible_alias_does_not_overwrite_player_name(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+
+    init_db()
+    player_id = get_or_create_player('feed', 'key', 'Taylor Fritz', 'ATP', 0)
+    assert get_or_create_player('feed', 'key', 'T Fritz', 'ATP', 0) == player_id
+    with get_connection() as conn:
+        assert conn.execute('SELECT name FROM players WHERE id=?', (player_id,)).fetchone()[0] == 'Taylor Fritz'
+
+
+def test_ke64_conflict_never_renames_toby(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.entity_mapping import get_or_create_player, PlayerIdentityConflict
+    init_db()
+    pid = get_or_create_player('tml', 'KE64', 'Toby Samuel', 'ATP', 0)
+    with pytest.raises(PlayerIdentityConflict):
+        get_or_create_player('tml', 'KE64', 'Stefan Kozlov', 'ATP', 0)
+    with get_connection() as conn:
+        assert conn.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'Toby Samuel'
+
+
+def test_same_identity_more_informative_name(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+    init_db()
+    pid = get_or_create_player('feed', 'key', 'Taylor Fritz', 'ATP', 0)
+    assert get_or_create_player('feed', 'key', 'Taylor Harry Fritz', 'ATP', 0) == pid
+    with get_connection() as conn:
+        assert conn.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'Taylor Harry Fritz'
+
+
+def test_accented_same_identity_name_is_preserved(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+    init_db()
+    pid = get_or_create_player('feed', 'key', 'Jose Garcia', 'ATP', 0)
+    assert get_or_create_player('feed', 'key', 'José García', 'ATP', 0) == pid
+    assert get_or_create_player('feed', 'key', 'Jose Garcia', 'ATP', 0) == pid
+    with get_connection() as conn:
+        assert conn.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'José García'
