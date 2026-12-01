@@ -72,7 +72,10 @@ def _match_meta(conn, match_id: int) -> dict | None:
                  WHERE tl.tournament_id = m.tournament_id ORDER BY tl.id DESC LIMIT 1) AS tournament_level,
                (SELECT tl.surface FROM tournament_levels tl
                  WHERE tl.tournament_id = m.tournament_id AND tl.surface IS NOT NULL
-                 ORDER BY tl.id DESC LIMIT 1) AS surface
+                   AND (tl.source_provider != 'historical_challenger_surface'
+                        OR (tl.tour = m.tour AND substr(tl.created_at, 1, 4) = substr(m.match_date, 1, 4)
+                            AND substr(tl.updated_at, 1, 10) <= m.match_date))
+                 ORDER BY (tl.source_provider = 'historical_challenger_surface') ASC, tl.id DESC LIMIT 1) AS surface
         FROM matches m JOIN players pa ON pa.id = m.player_a_id
                        JOIN players pb ON pb.id = m.player_b_id
         WHERE m.id = ?""", (match_id,)).fetchone()

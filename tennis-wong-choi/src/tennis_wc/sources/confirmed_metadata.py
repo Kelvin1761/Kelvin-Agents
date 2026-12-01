@@ -19,6 +19,43 @@ TENNISDATA_METADATA_PROVIDER = "tennisdata_tournament_index"
 # 125K"). Level/tour only — a name never proves the surface, so surface stays
 # None (honest) and the segment-risk discount for low tiers still applies.
 NAME_HEURISTIC_METADATA_PROVIDER = "competition_name_heuristic"
+HISTORICAL_SURFACE_PROVIDER = "historical_challenger_surface"
+
+
+def historical_challenger_surface(conn, competition: str, tour: str, match_date: str) -> dict | None:
+    """Exact Challenger name and tour, using only previously available prior seasons."""
+    if (tour or '').upper() != 'ATP' or is_doubles_competition(competition):
+        return None
+    name = re.sub(r'^ATP\s+(?:Challenger\s+\d+\s+)?', '', competition, flags=re.I)
+    name = re.sub(r'\s+Challenger(?:\s+\d+)?', '', name, flags=re.I)
+    name = re.sub(r'\s+(?:Q|Qs|Qualifying|Qualifiers)$', '', name, flags=re.I).strip()
+    if not re.search(r'\bchallenger\b', competition, re.I) or not name:
+        return None
+    try:
+        year = date.fromisoformat(match_date).year
+    except (ValueError, TypeError):
+        return None
+    rows = conn.execute("""
+        SELECT t.external_id, tl.surface, tl.raw_response_id, t.source_provider
+        FROM tournaments t JOIN tournament_levels tl ON tl.tournament_id = t.id
+        WHERE lower(trim(t.name)) = lower(?) AND t.tour = 'ATP'
+          AND t.source_provider IN ('jeff_sackmann', 'tennismylife_history')
+          AND tl.source_provider = t.source_provider AND upper(tl.level) = 'CHALLENGER'
+          AND lower(tl.surface) IN ('hard', 'clay', 'grass', 'carpet')
+          AND substr(t.external_id, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+          AND CAST(substr(t.external_id, 1, 4) AS INTEGER) < ?
+          AND substr(tl.created_at, 1, 10) <= ? AND substr(tl.updated_at, 1, 10) <= ?
+        ORDER BY t.external_id DESC, t.source_provider
+    """, (name, year, match_date, match_date)).fetchall()
+    if not rows:
+        return None
+    latest = rows[0]['external_id'][:4]
+    recent = [r for r in rows if r['external_id'][:4] == latest]
+    if len({r['surface'].lower() for r in recent}) != 1:
+        return None
+    row = recent[0]
+    return {'surface': row['surface'].lower(), 'raw_response_id': row['raw_response_id'],
+            'source_url': f"{row['source_provider']}:{row['external_id']}"}
 
 
 def tennisdata_competition_meta(competition: str | None, tour: str | None) -> dict | None:
@@ -345,6 +382,7 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
         for row in tournament_rows:
             name = row["tournament_name"]
             match_tour = row["match_tour"]
+            evidence_raw_id = raw_id
             # Hand-verified curated list wins; the tennis-data index fills the
             # long tail of tour events the curated list does not cover.
             meta = confirmed_competition_meta(name, match_tour, match_date=match_date)
@@ -365,6 +403,22 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     resolved_tour, level, surface, indoor = nh["tour"], nh["level"], None, None
                     source = NAME_HEURISTIC_METADATA_PROVIDER
                     source_url = "sportsbet competition name"
+                    if level == 'CHALLENGER':
+                        historical = historical_challenger_surface(conn, name, resolved_tour, match_date)
+                        if historical:
+                            conn.execute("""
+                                INSERT INTO tournament_levels
+                                  (tournament_id, tour, level, surface, indoor_outdoor, source_provider,
+                                   raw_response_id, created_at, updated_at)
+                                VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+                                ON CONFLICT(tournament_id, tour, source_provider) DO UPDATE SET
+                                  level=excluded.level, updated_at=excluded.updated_at
+                            """, (int(row['tournament_id']), resolved_tour, level,
+                                  NAME_HEURISTIC_METADATA_PROVIDER, raw_id, now, now))
+                            surface = historical['surface']
+                            source = HISTORICAL_SURFACE_PROVIDER
+                            source_url = historical['source_url']
+                            evidence_raw_id = historical['raw_response_id']
             conn.execute(
                 """
                 INSERT INTO tournament_levels (
@@ -386,7 +440,7 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     surface,
                     indoor,
                     source,
-                    raw_id,
+                    evidence_raw_id,
                     now,
                     now,
                 ),

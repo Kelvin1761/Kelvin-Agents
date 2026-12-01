@@ -449,7 +449,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
         tournament_level = conn.execute(
             """
             SELECT * FROM tournament_levels
-            WHERE tournament_id = ? AND tour = ?
+            WHERE tournament_id = ? AND tour = ? AND source_provider != 'historical_challenger_surface'
             ORDER BY
                 (source_provider = 'curated_tournament_metadata') DESC,
                 (level != 'UNKNOWN' AND level != '未確認') DESC,
