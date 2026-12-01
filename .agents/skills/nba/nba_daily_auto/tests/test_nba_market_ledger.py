@@ -107,6 +107,30 @@ def _brief(path: Path) -> Path:
     return path
 
 
+def test_two_way_sidecar_snapshot_and_actual_settlement(root, tmp_path):
+    sys.path.insert(0, str(AUTO_DIR.parent / "nba_engine" / "tests"))
+    from test_featured import _leg
+    from nba_engine import report
+
+    odds = {"away_team": "BOS", "home_team": "LAL", "extraction_time": "2026-10-22 00:30:00",
+            "player_props_two_way": {"assists": {"Jayson Tatum": {"5.5": {"over": 1.9, "under": 1.9}}}}}
+    payload = report.sidecar("synthetic report production", odds, {}, [_leg(stat="AST", line=6, p=.4)], [], None, {})
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction=odds["extraction_time"], legs=[])
+    (snap / f"Game_{TAG}_Full_Analysis.md{ledger.SIDECAR_SUFFIX}").write_text(json.dumps(payload))
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    models = [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "ou_model_obs"]
+    assert {(r["side"], r["line"], r["p_final"]) for r in models} == {("over", 5.5, .4), ("under", 5.5, .6)}
+    brief = _brief(tmp_path / "brief.json")
+    data = json.loads(brief.read_text())
+    data["games"][0]["players"][0]["ast"] = 4
+    brief.write_text(json.dumps(data))
+    ledger.settle(DAY, brief, root=root)
+    settlements = [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "settlement" and r["line"] == 5.5]
+    assert {r["side"]: r["y"] for r in settlements} == {"over": 0, "under": 1}
+    assert {r["side"]: r["verify_status"] for r in settlements} == {"over": "❌ MISS", "under": "✅ HIT"}
+
+
 def test_tests_cannot_reach_the_production_ledger(monkeypatch):
     monkeypatch.delenv(ledger.ENV_ROOT, raising=False)
     with pytest.raises(ledger.LedgerIsolationError):
