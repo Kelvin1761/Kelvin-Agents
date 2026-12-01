@@ -58,10 +58,22 @@ def _name_index() -> dict:
     """(日期, 馬名) → 馬匹編號，來自回放賽果（hkjc_history_replay_pit）。"""
     import hkjc_history_replay_pit as p
     df = p.load_all_rows_extended()
+    return _index_names(df)
+
+
+def _index_names(df) -> dict:
+    """A name/date can identify a horse only if all known IDs agree."""
     idx = {}
     for date, horse, hid in zip(df["Date"].astype(str), df["Horse"].astype(str), df["HorseID"].astype(str)):
         name = re.sub(r"\(.*\)$", "", horse).strip()
-        idx[(date[:10], name)] = hid
+        hid = hid.strip()
+        if not name or name.lower() in {"nan", "none"}:
+            continue
+        key = (date[:10], name)
+        if hid.lower() in {"", "nan", "none"} or (key in idx and idx[key] != hid):
+            idx[key] = None
+        else:
+            idx[key] = hid
     return idx
 
 

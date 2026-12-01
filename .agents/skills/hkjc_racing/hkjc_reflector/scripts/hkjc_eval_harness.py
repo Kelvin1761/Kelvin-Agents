@@ -181,7 +181,7 @@ def run(args) -> int:
                     if not isinstance(auto, dict) or not isinstance(auto.get("matrix_scores"), dict):
                         continue
                     try:
-                        dump.append({
+                        item = {
                             "n": int(number),
                             "pos": positions.get(int(number)),
                             "raw": float(auto.get("ability_score_raw")),
@@ -193,7 +193,17 @@ def run(args) -> int:
                             # 情境 overlay 訊號值（0／1），refit／ML 當獨立欄位用
                             "o": {k: float((v or {}).get("value", 0.0))
                                   for k, v in (auto.get("overlays") or {}).items()},
-                        })
+                        }
+                        if getattr(args, "dump_jt_signals", False):
+                            from hkjc_racing_engine import engine_core
+                            detail = auto.get("trainer_signal_detail") or {}
+                            item["jt_history"] = next((x["delta"] for x in detail.get("adjustments", [])
+                                                       if x.get("factor") == "人馬歷史"), 0.0)
+                            priors = engine_core._TRAINER_SIGNAL_PRIORS
+                            key = (str(horse.get("jockey") or "").strip(),
+                                   str(horse.get("trainer") or "").strip())
+                            item["jt_c2"] = getattr(priors, "combo_residuals", {}).get(key, 0.0)
+                        dump.append(item)
                     except (TypeError, ValueError):
                         continue
             row = {
@@ -327,6 +337,8 @@ def main(argv=None) -> int:
     r.add_argument("--out", required=True)
     r.add_argument("--dump-matrix", action="store_true",
                    help="Also write every horse's raw matrix scores (for offline weight studies)")
+    r.add_argument("--dump-jt-signals", action="store_true",
+                   help="Include experimental jockey/horse and jockey/trainer signals in matrix dumps")
     r.add_argument("--no-pit", action="store_true",
                    help="Use live priors (faithfulness check only — has lookahead)")
     c = sub.add_parser("compare")

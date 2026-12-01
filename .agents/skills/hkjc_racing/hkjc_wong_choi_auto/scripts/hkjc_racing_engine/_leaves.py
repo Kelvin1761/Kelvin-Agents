@@ -1,6 +1,7 @@
 """Leaf scores: every 0–100 sub-score that feeds a 9D dimension, plus the
 jockey/trainer context adjustments and the composite (`_ability_score`).
 """
+import os
 import re
 
 from . import scoring
@@ -769,6 +770,8 @@ class LeafScores:
         if prior is None and jockey and trainer:
             prior = prior_stack.combo.get((jockey, trainer))
         combo_adj = self._trainer_combo_adjustment(prior)
+        if os.environ.get("WC_HKJC_JT_C2") == "1":
+            combo_adj += getattr(prior_stack, "combo_residuals", {}).get((jockey, trainer), 0.0)
         if combo_adj:
             j_share = combo_adj * scoring.TRAINER_SIGNAL_CONTEXT_WEIGHTS["combo_jockey_share"]
             t_share = combo_adj * scoring.TRAINER_SIGNAL_CONTEXT_WEIGHTS["combo_trainer_share"]

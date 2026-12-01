@@ -50,3 +50,45 @@ def test_replay_scraper_never_uses_network(monkeypatch):
     monkeypatch.setattr(requests, "get", boom)
     monkeypatch.setattr(rp, "_archive", lambda: {"C1": []})
     assert rp._scraper("C1")["entries"] == []
+
+
+def test_name_index_excludes_ambiguous_and_missing_id():
+    import pandas as pd
+    df = pd.DataFrame({"Date": ["2023-01-01"] * 6,
+                       "Horse": ["A", "A", "A", "B", "B", "C"],
+                       "HorseID": ["C1", "C2", "C1", "C3", "C3", None]})
+    index = rp._index_names(df)
+    assert index[("2023-01-01", "A")] is None
+    assert index[("2023-01-01", "B")] == "C3"
+    assert index[("2023-01-01", "C")] is None
+
+
+def test_c1_profile_source_append_preserves_history_raw_and_rank(monkeypatch):
+    from hkjc_racing_engine.engine_core import RacingEngine
+
+    monkeypatch.setenv("WC_HKJC_JT_C1", "1")
+    def entry(day, placing):
+        return {"date": day, "venue_track": "沙田草地", "distance": 1400,
+                "class_grade": "4", "placing": placing, "jockey": "A",
+                "weight_carried": 120, "rating": 50}
+    entries = {"C127": [entry("15/01/2023", 1), entry("01/01/2023", 3)]}
+    orig_enrich, orig_get = _install(monkeypatch, entries, {("2023-02-01", "跑得威"): "C127"})
+
+    def score():
+        horses = {"1": {"horse_name": "跑得威", "jockey": "A", "_data": {
+            "jockey_combo_block": "| 1 | 15/01/2023 | B | 1 | x |"}},
+                  "2": {"horse_name": "另一匹", "jockey": "B"}}
+        orch._enrich_profile_history(horses, as_of_date=date(2023, 2, 1))
+        engines = [RacingEngine(h, {"race_date": "2023-02-01"}) for h in horses.values()]
+        stat = engines[0]._current_jockey_horse_record()
+        raw = [e.analyze_horse()["ability_score_raw"] for e in engines]
+        return stat, raw, sorted(range(len(raw)), key=lambda i: (-raw[i], i))
+
+    try:
+        before = score()
+        assert before[0]["starts"] == 2
+        entries["C127"][:0] = [entry("01/02/2023", 1), entry("05/02/2023", 1)]
+        assert score() == before
+    finally:
+        monkeypatch.setattr(orch, "_enrich_profile_history", orig_enrich)
+        monkeypatch.setattr(orch, "_get_profile_scraper", orig_get)

@@ -208,6 +208,36 @@ class _Priors:
         self.as_of_date = as_of_date
 
 
+def build_combo_residuals(sub: pd.DataFrame) -> dict:
+    """PIT counts for 10–39 start pairs, excluding each pair from all baselines."""
+    import math
+    d = sub[sub["Place"].isin([0, 1])].copy()
+    for col in ("Jockey", "Trainer"):
+        d[col] = d[col].fillna("").astype(str).str.strip()
+    known = d[(d["Jockey"] != "") & (d["Trainer"] != "")]
+    pairs = known.groupby(["Jockey", "Trainer"])["Place"].agg(["count", "sum"])
+    jockeys = known.groupby("Jockey")["Place"].agg(["count", "sum"])
+    trainers = known.groupby("Trainer")["Place"].agg(["count", "sum"])
+    total_n, total_p = len(d), float(d["Place"].sum())
+    out = {}
+    eligible = pairs[(pairs["count"] >= 10) & (pairs["count"] < 40)]
+    for (jockey, trainer), row in eligible.iterrows():
+        n, places = int(row["count"]), float(row["sum"])
+        j, t = jockeys.loc[jockey], trainers.loc[trainer]
+        jn, tn, bn = int(j["count"]) - n, int(t["count"]) - n, total_n - n
+        if min(jn, tn, bn) <= 0:
+            continue
+        jr = (float(j["sum"]) - places + .5) / (jn + 1)
+        tr = (float(t["sum"]) - places + .5) / (tn + 1)
+        br = (total_p - places + .5) / (bn + 1)
+        logit = lambda x: math.log(x / (1 - x))
+        odds = logit(jr) + logit(tr) - logit(br)
+        q = 1 / (1 + math.exp(-odds))
+        p = places / n
+        out[(jockey, trainer)] = max(-2.0, min(2.0, 2 * n / (n + 20) * (p - q) / .08))
+    return out
+
+
 def inject_as_of(all_rows: pd.DataFrame, meeting_date: str):
     # Missing/malformed cutoffs must not accidentally admit the full archive.
     if date.fromisoformat(meeting_date).isoformat() != meeting_date:
@@ -231,6 +261,8 @@ def inject_as_of(all_rows: pd.DataFrame, meeting_date: str):
         build_change(sub),
         meeting_date,
     )
+    if os.environ.get("WC_HKJC_JT_C2") == "1":
+        engine_core._TRAINER_SIGNAL_PRIORS.combo_residuals = build_combo_residuals(sub)
     return len(sub)
 
 
