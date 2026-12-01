@@ -217,15 +217,18 @@ def tennis_activity(now: float, db: Path | None = None) -> tuple[bool | None, st
     end = datetime.combine(today + timedelta(days=1), datetime.min.time(), zone).timestamp()
     con = _ro(db)
     try:
-        rows = con.execute("SELECT match_date, start_time_utc FROM matches WHERE match_date BETWEEN ? AND ?",
+        rows = con.execute("SELECT match_date, start_time_utc FROM matches WHERE COALESCE(fixture_status, 'ACTIVE') <> 'NOT_LISTED' AND match_date BETWEEN ? AND ?",
                            ((today - timedelta(days=1)).isoformat(), (today + timedelta(days=1)).isoformat())).fetchall()
+        captures = con.execute("SELECT fetched_at FROM raw_api_responses WHERE endpoint IN ('/mock/upcoming-matches', '/mock/odds') AND entity_external_id=? AND status_code >= 200 AND status_code < 300", (today.isoformat(),)).fetchall()
     finally:
         con.close()
     for day, actual in rows:
         ts = _iso_ts(actual)
         if (ts is not None and start <= ts < end) or (ts is None and day == today.isoformat()):
             return True, "Sportsbet 賽程有今日比賽"
-    return False, "Sportsbet 賽程今日零場"
+    if any((ts := _iso_ts(row[0])) is not None and start <= ts < end and ts <= now for row in captures):
+        return False, "今日成功抓取賽程，今日零場"
+    return None, "冇今日成功賽程抓取紀錄，未能確認"
 
 
 def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tuple[bool, str]:
@@ -244,29 +247,52 @@ def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tup
     return bool(row), f"{group} 最近 21 日" + ("有其他來源賽果" if row else "冇其他來源賽果")
 
 
-def tennis_import_warning(now: float, runs: Path | None = None) -> str | None:
+def tennis_import_warning(now: float, runs: Path | None = None, group: str | None = None) -> str | None:
     rows, bad = scan_manifests("tennis", now, runs, ACTIVITY_MODES["tennis"])
-    if bad and (not rows or max(t for t, _ in bad) > rows[0]["ts"]):
-        return "最新網球 manifest 讀唔到"
-    def find(obj):
-        if isinstance(obj, dict):
-            name = obj.get("stage") or obj.get("step") or obj.get("source")
-            if name == "history_lowtier" and (obj.get("status") in ("failed", "error") or obj.get("error")):
-                return True
-            return any(find(v) for v in obj.values())
-        return isinstance(obj, list) and any(find(v) for v in obj)
-    if rows and find(rows[0]["manifest"]):
-        return "最新 history_lowtier 匯入失敗"
-    # price_day writes the complete source_errors payload here; the scheduler's
-    # outer manifest may only contain the command summary.
+    def result(obj):
+        found = []
+        def visit(value):
+            if isinstance(value, dict):
+                name = value.get("stage") or value.get("step") or value.get("source")
+                if name == "history_lowtier":
+                    kind = str(value.get("kind") or "").upper()
+                    applies = not kind or group is None or (kind == "CHALLENGER") == (group == "CHALLENGER")
+                    if applies:
+                        if value.get("status") in ("failed", "error") or value.get("error") or value.get("warning"):
+                            found.append(True)
+                        elif value.get("status") in ("ok", "succeeded", "success", "complete", "completed"):
+                            found.append(False)
+                for child in value.values():
+                    visit(child)
+            elif isinstance(value, list):
+                for child in value:
+                    visit(child)
+        visit(obj)
+        return any(found) if found else None
+
+    events = []
+    for row in rows:
+        outcome = result(row["manifest"])
+        if outcome is not None:
+            events.append((row["ts"], outcome))
     con = _ro(None)
     try:
-        row = con.execute("SELECT response_json FROM raw_api_responses WHERE provider_name='tennis_wc_pipeline' AND endpoint='/run-daily/source-errors' ORDER BY id DESC LIMIT 1").fetchone()
+        records = con.execute("SELECT fetched_at, response_json FROM raw_api_responses WHERE provider_name='tennis_wc_pipeline' AND endpoint='/run-daily/source-errors' ORDER BY id DESC").fetchall()
     finally:
         con.close()
-    if row and find(json.loads(row[0])):
-        return "最新 history_lowtier 匯入失敗"
-    return None
+    for fetched, payload in records:
+        ts = _iso_ts(fetched)
+        data = json.loads(payload)
+        outcome = result(data)
+        # A complete pipeline source-errors record reports all stage failures and warnings.
+        if outcome is None and isinstance(data, dict) and 'errors' in data:
+            outcome = False
+        if ts is not None and ts <= now and outcome is not None:
+            events.append((ts, outcome))
+    latest = max(events, default=None, key=lambda event: event[0])
+    if bad and (latest is None or max(t for t, _ in bad) > latest[0]):
+        return "最新網球 manifest 讀唔到"
+    return "最新 history_lowtier 匯入失敗" if latest and latest[1] else None
 
 
 def tennis_latest_row(table: str, column: str, db: Path | None = None) -> float | None:
@@ -364,20 +390,14 @@ def au_expected(now: float, runs: Path | None = None) -> dict:
     unopened: set[str] = set()
     seen_validation = False
     schedule = None
-    empty_discoveries = []
-    failed_discoveries = []
     for r in rows:                                          # 新 → 舊；unopened 以最新一個列到嗰場嘅 run 為準
         for op in r["manifest"].get("operations") or []:
             sp = ((op.get("detail") or {}).get("source_payload") or {}) if isinstance(op, dict) else {}
             if not isinstance(sp, dict):
                 continue
             for step in sp.get("steps") or []:
-                if step.get("step") == "discover" and step.get("race_day") == today and (step.get("status") != "ok" or r["state"] not in ACTIVE_STATES):
-                    failed_discoveries.append(r["ts"])
                 if (schedule is None and step.get("step") == "discover" and step.get("status") == "ok"
                         and step.get("race_day") == today and isinstance(step.get("api_venues"), list)):
-                    if not step["api_venues"] and r["state"] in ACTIVE_STATES:
-                        empty_discoveries.append(r["ts"])
                     if step["api_venues"]:
                         schedule = {str(v) for v in step["api_venues"] if v}
             dv = sp.get("dashboard_validation")
@@ -395,8 +415,6 @@ def au_expected(now: float, runs: Path | None = None) -> dict:
         meetings = {f"{today}|{v}": v for v in schedule}
         return {"meetings": sorted((today, v) for v in schedule), "odds_not_open": unopened,
                 "known": True, "reason": f"AU discover 確認今日 {len(schedule)} 個場次"}
-    if len(empty_discoveries) >= 2 and max(empty_discoveries) - min(empty_discoveries) >= 2 * H and not bad and (not failed_discoveries or max(failed_discoveries) < max(empty_discoveries)):
-        return {"meetings": [], "odds_not_open": set(), "known": True, "reason": "兩次相隔至少兩小時確認無賽"}
     if bad and not meetings:
         return {"meetings": [], "odds_not_open": set(), "known": False, "reason": f"AU 有 {len(bad)} 個 run manifest 讀唔到"}
     if not seen_validation:
@@ -404,7 +422,7 @@ def au_expected(now: float, runs: Path | None = None) -> dict:
     if not meetings:
         return {"meetings": [], "odds_not_open": set(), "known": False,
                 "reason": "dashboard 冇今日場次，未有完整 discover 名單確認有冇賽事"}
-    return {"meetings": [], "odds_not_open": set(), "known": False,
+    return {"meetings": sorted((today, v) for v in meetings.values()), "odds_not_open": unopened, "known": False,
             "reason": "只有 dashboard 場次，冇今日完整 discover 名單，未能確認場次"}
 
 
@@ -635,10 +653,10 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         if state is None:
             return reason
         due, unknown = state
-        if any(not folder or newest_mtime([str(folder / "betfair_odds_history.json")]) is None for _, _, folder in due):
+        if any(not folder or (newest_mtime([str(folder / "betfair_odds_history.json")]) or 0) < now_ - 30 * H for _, _, folder in due):
             return None
-        if unknown and any(not folder or (newest_mtime([str(folder / "betfair_odds_history.json")]) or 0) < now_ - 30 * H for _, _, folder in unknown):
-            return "未能確認首場開跑時間，缺 Betfair 價"
+        if unknown:
+            return "未能確認首場開跑時間"
         return None
 
     def betfair_effective_reader():
@@ -687,11 +705,11 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         Source("tennis", "TennisMyLife 匯入覆蓋（ATP 最新賽日）", TML_COVERAGE_MAX_LAG_DAYS * 24,
                lambda: tennis_history_coverage("tennismylife_history", "ATP"),
                note="睇匯入表最新 match_date 有冇前進（唔睇 created_at：成功匯入相同資料冇新行）",
-               active=lambda: tennis_group_activity(now_, "ATP"), warning=lambda: tennis_import_warning(now_, runs)),
+               active=lambda: tennis_group_activity(now_, "ATP"), warning=lambda: tennis_import_warning(now_, runs, "ATP")),
         Source("tennis", "TennisMyLife 匯入覆蓋（Challenger 最新賽日）", TML_COVERAGE_MAX_LAG_DAYS * 24,
                lambda: tennis_history_coverage("tennismylife_history", "CHALLENGER"),
                note="Challenger 同 ATP 分開睇：一邊停咗唔會被另一邊蓋住",
-               active=lambda: tennis_group_activity(now_, "CHALLENGER"), warning=lambda: tennis_import_warning(now_, runs)),
+               active=lambda: tennis_group_activity(now_, "CHALLENGER"), warning=lambda: tennis_import_warning(now_, runs, "CHALLENGER")),
         Source("tennis", "TennisExplorer 賽果", 30, lambda: T("tennisexplorer")),
         Source("tennis", "排名（composite）", 8 * 24, lambda: T("composite", "/rankings%")),
         Source("tennis", "Betfair 網球價（紙上 forward）", 1, lambda: tennis_latest_row("betfair_price_snapshots", "fetched_at"),
