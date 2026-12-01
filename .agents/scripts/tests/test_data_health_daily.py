@@ -743,7 +743,7 @@ def test_tennis_today_activity_fixtures_and_unreadable_db(tmp_path, monkeypatch)
     db, con = _db(tmp_path)
     now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo("Australia/Sydney")).timestamp()
     assert D.tennis_activity(now, db)[0] is None
-    con.execute("INSERT INTO raw_api_responses (endpoint,entity_external_id,status_code,fetched_at) VALUES ('/mock/upcoming-matches','2026-12-01',200,'2026-11-30T20:00:00Z')")
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,entity_external_id,status_code,fetched_at) VALUES ('sportsbet','/mock/odds','2026-12-01',200,'2026-11-30T20:00:00Z')")
     con.commit()
     assert D.tennis_activity(now, db)[0] is False
     source = D.Source('tennis', '盤口', 30, lambda: now)
@@ -823,7 +823,7 @@ def test_tennis_not_listed_and_successful_fixture_capture(tmp_path):
     db, con = _db(tmp_path)
     now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
     con.executemany("INSERT INTO matches (match_date, fixture_status) VALUES ('2026-12-01', 'NOT_LISTED')", [()] * 55)
-    con.execute("INSERT INTO raw_api_responses (endpoint,entity_external_id,status_code,fetched_at) VALUES ('/mock/upcoming-matches','2026-12-01',500,'2026-11-30T20:00:00Z')")
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,entity_external_id,status_code,fetched_at) VALUES ('sportsbet','/mock/odds','2026-12-01',500,'2026-11-30T20:00:00Z')")
     con.commit()
     source = D.Source('tennis', '盤口', 30, lambda: now - 31 * H)
     assert D.check_sources([source], now, {'tennis': D.tennis_activity(now, db)})[0]['status'] == 'warn'
@@ -877,3 +877,30 @@ def test_tml_group_warning_and_latest_manifest_vs_db(tmp_path, monkeypatch):
     con.execute("UPDATE raw_api_responses SET fetched_at='2026-11-30T20:44:30Z'")
     con.commit()
     assert D.tennis_import_warning(now.timestamp(), tmp_path, 'CHALLENGER')
+
+
+def test_tennis_composite_empty_after_timeouts_is_not_dormant(tmp_path):
+    db, con = _db(tmp_path)
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,entity_external_id,status_code,fetched_at,response_json) VALUES ('composite','/mock/upcoming-matches','2026-12-01',200,'2026-11-30T20:00:00Z','[]')")
+    con.commit()
+    source = D.Source('tennis', '盤口', 30, lambda: now - 31 * H)
+    assert D.check_sources([source], now, {'tennis': D.tennis_activity(now, db)})[0]['status'] == 'warn'
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,entity_external_id,status_code,fetched_at) VALUES ('sportsbet','/mock/odds','2026-12-01',200,'2026-11-30T14:00:00Z')")
+    con.commit()
+    assert D.tennis_activity(now, db)[0] is None
+
+
+def test_au_betfair_dashboard_only_stale_due(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    runs = tmp_path / 'runs'
+    _manifest(runs, 'au', '2026-12-01', 'a', 'succeeded', now, 'morning', {'dashboard_validation': {'meetings': ['2026-12-01|Bendigo']}})
+    folder = tmp_path / '2026-12-01 Bendigo Race 1-8'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': (now + timedelta(minutes=30)).timestamp()}}))
+    _touch(folder / 'betfair_odds_history.json', now.timestamp() - 31 * H)
+    monkeypatch.setattr(D, '_au_root', lambda: tmp_path)
+    source = next(s for s in D.build_sources(now.timestamp(), runs) if s.name == 'Betfair 賠率（逐場）')
+    assert D.check_sources([source], now.timestamp(), {})[0]['status'] == 'dead'
+    _touch(folder / 'betfair_odds_history.json', now.timestamp())
+    assert D.check_sources([source], now.timestamp(), {})[0]['status'] == 'warn'

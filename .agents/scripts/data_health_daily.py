@@ -219,16 +219,16 @@ def tennis_activity(now: float, db: Path | None = None) -> tuple[bool | None, st
     try:
         rows = con.execute("SELECT match_date, start_time_utc FROM matches WHERE COALESCE(fixture_status, 'ACTIVE') <> 'NOT_LISTED' AND match_date BETWEEN ? AND ?",
                            ((today - timedelta(days=1)).isoformat(), (today + timedelta(days=1)).isoformat())).fetchall()
-        captures = con.execute("SELECT fetched_at FROM raw_api_responses WHERE endpoint IN ('/mock/upcoming-matches', '/mock/odds') AND entity_external_id=? AND status_code >= 200 AND status_code < 300", (today.isoformat(),)).fetchall()
+        captures = con.execute("SELECT fetched_at FROM raw_api_responses WHERE provider_name='sportsbet' AND endpoint='/mock/odds' AND entity_external_id=? AND status_code < 400", (today.isoformat(),)).fetchall()
     finally:
         con.close()
     for day, actual in rows:
         ts = _iso_ts(actual)
         if (ts is not None and start <= ts < end) or (ts is None and day == today.isoformat()):
             return True, "Sportsbet 賽程有今日比賽"
-    if any((ts := _iso_ts(row[0])) is not None and start <= ts < end and ts <= now for row in captures):
-        return False, "今日成功抓取賽程，今日零場"
-    return None, "冇今日成功賽程抓取紀錄，未能確認"
+    if any((ts := _iso_ts(row[0])) is not None and now - 6 * H <= ts <= now for row in captures):
+        return False, "最近 6 小時成功抓取 Sportsbet 列表，今日零場"
+    return None, "冇最近 6 小時成功 Sportsbet 列表抓取紀錄，未能確認"
 
 
 def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tuple[bool, str]:
@@ -613,7 +613,7 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
 
     def betfair_state():
         e = au_exp()
-        if not e["known"]:
+        if not e["known"] and not e["meetings"]:
             return None, e["reason"]
         due, unknown = [], []
         for d, v in e["meetings"]:
@@ -655,6 +655,8 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         due, unknown = state
         if any(not folder or (newest_mtime([str(folder / "betfair_odds_history.json")]) or 0) < now_ - 30 * H for _, _, folder in due):
             return None
+        if not au_exp()["known"]:
+            return au_exp()["reason"]
         if unknown:
             return "未能確認首場開跑時間"
         return None
