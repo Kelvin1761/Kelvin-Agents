@@ -195,13 +195,13 @@ def test_au_prices_per_meeting_with_unopened_exemption(tmp_path, monkeypatch):
     _touch(d / "betfair_odds_history.json", NOW - H)
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
-    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "warn"
     import shutil
     shutil.rmtree(runs)
     _au_manifest(runs, NOW, [f"{day}|Bendigo", f"{day}|Tamworth"], unopened=[f"{day}|Tamworth"])
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "ok"
-    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "warn"
 
 
 def test_au_yesterdays_validation_does_not_prove_no_meetings_today(tmp_path, monkeypatch):
@@ -308,9 +308,11 @@ def test_hk_today_uses_hong_kong_date():
 def _db(tmp_path):
     db = tmp_path / "t.db"
     con = sqlite3.connect(db)
-    con.execute("CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, endpoint TEXT, status_code INT, fetched_at TEXT)")
+    con.execute("CREATE TABLE raw_api_responses (id INTEGER PRIMARY KEY, provider_name TEXT, endpoint TEXT, status_code INT, fetched_at TEXT, response_json TEXT)")
     con.execute("CREATE TABLE player_match_history (id INTEGER PRIMARY KEY, source_provider TEXT, provider_match_id TEXT, "
                 "player_id INT, tour TEXT, match_date TEXT, created_at TEXT, tournament_level TEXT, UNIQUE(source_provider, provider_match_id, player_id))")
+    con.execute("CREATE TABLE matches (source_provider TEXT, match_date TEXT, start_time_utc TEXT, tour TEXT, tournament_id INT)")
+    con.execute("CREATE TABLE tournament_levels (tournament_id INT, tour TEXT, level TEXT)")
     con.execute("CREATE TABLE betfair_price_snapshots (id INTEGER PRIMARY KEY, market_id TEXT, fetched_at TEXT)")
     con.commit()
     return db, con
@@ -666,7 +668,7 @@ def test_au_discovery_includes_meeting_missing_from_dashboard(tmp_path, monkeypa
         _touch(tmp_path / f"{day} Bendigo Race 1-8" / name, NOW - H)
     rows = _au_rows(tmp_path, monkeypatch, runs)
     assert rows["Sportsbet 賠率快照（逐場；未開盤場次豁免）"]["status"] == "dead"
-    assert rows["Betfair 賠率（逐場）"]["status"] == "dead"
+    assert rows["Betfair 賠率（逐場）"]["status"] == "warn"
 
 
 def test_manifest_directory_scan_error_is_not_ignored(tmp_path, monkeypatch):
@@ -735,3 +737,80 @@ def test_au_failed_empty_discovery_does_not_hide_confirmed_list(tmp_path):
     _manifest(tmp_path, "au", "2026-12-01", "new", "failed", now - timedelta(hours=1), "morning", {"steps": [{"step": "discover", "status": "ok", "race_day": "2026-12-01", "api_venues": []}]})
     result = D.au_expected(now.timestamp(), tmp_path)
     assert result["known"] and result["meetings"] == [("2026-12-01", "Bendigo")]
+
+
+def test_tennis_today_activity_fixtures_and_unreadable_db(tmp_path, monkeypatch):
+    db, con = _db(tmp_path)
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo("Australia/Sydney")).timestamp()
+    assert D.tennis_activity(now, db)[0] is False
+    source = D.Source('tennis', '盤口', 30, lambda: now)
+    assert D.check_sources([source], now, {'tennis': D.tennis_activity(now, db)})[0]['status'] == 'dormant'
+    con.execute("INSERT INTO matches (source_provider,match_date,start_time_utc) VALUES ('composite','2026-11-30','2026-11-30T23:00:00Z')")
+    con.commit()
+    assert D.tennis_activity(now, db)[0] is True
+    monkeypatch.setattr(D, '_tennis_db', lambda: tmp_path / 'missing.db')
+    assert D.domain_activity(now)['tennis'][0] is None
+    source = D.Source('tennis', '盤口', 30, lambda: now)
+    assert D.check_sources([source], now, {'tennis': D.domain_activity(now)['tennis']})[0]['status'] == 'warn'
+
+
+def test_tml_independent_group_activity_and_failed_import(tmp_path, monkeypatch):
+    db, con = _db(tmp_path)
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    con.execute("INSERT INTO player_match_history (source_provider,provider_match_id,player_id,tour,match_date,tournament_level) VALUES ('other','a',1,'ATP','2026-11-29','ATP_250')")
+    con.commit()
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    assert D.tennis_group_activity(now.timestamp(), 'ATP')[0] is True
+    assert D.tennis_group_activity(now.timestamp(), 'CHALLENGER')[0] is False
+    con.execute("INSERT INTO tournament_levels VALUES (1,'ATP','CHALLENGER')")
+    con.execute("INSERT INTO matches (tour,tournament_id,match_date) VALUES ('ATP',1,'2026-11-30')")
+    con.commit()
+    assert D.tennis_group_activity(now.timestamp(), 'CHALLENGER')[0] is True
+    _manifest(tmp_path, 'tennis', '2026-12-01', 'a', 'partial', now, 'daily', {'stage_timings': [{'stage': 'history_lowtier', 'status': 'failed'}]})
+    source = D.Source('tennis', 'TML', 504, lambda: now.timestamp(), active=lambda: (True, '有賽'), warning=lambda: D.tennis_import_warning(now.timestamp(), tmp_path))
+    result = D.check_sources([source], now.timestamp(), {})[0]
+    assert result['status'] == 'warn' and 'history_lowtier' in result['error']
+
+
+def test_au_two_empty_discoveries_required(tmp_path):
+    now = datetime(2026, 12, 1, 7, 45).astimezone()
+    step = {'steps': [{'step': 'discover', 'status': 'ok', 'race_day': '2026-12-01', 'api_venues': []}]}
+    _manifest(tmp_path, 'au', '2026-12-01', 'a', 'succeeded', now - timedelta(hours=3), 'morning', step)
+    assert not D.au_expected(now.timestamp(), tmp_path)['known']
+    _manifest(tmp_path, 'au', '2026-12-01', 'b', 'succeeded', now - timedelta(minutes=30), 'morning', step)
+    result = D.au_expected(now.timestamp(), tmp_path)
+    assert result['known'] and result['meetings'] == []
+    _manifest(tmp_path, 'au', '2026-12-01', 'c', 'failed', now, 'morning', {'steps': [{'step': 'discover', 'status': 'failed', 'race_day': '2026-12-01', 'api_venues': []}]})
+    assert not D.au_expected(now.timestamp(), tmp_path)['known']
+
+
+def test_au_betfair_sunshine_coast_before_and_after_deadline(tmp_path, monkeypatch):
+    now = datetime(2026, 11, 29, 7, 45).astimezone()
+    day = now.date().isoformat()
+    runs = tmp_path / 'runs'
+    _au_manifest(runs, now.timestamp(), [f'{day}|Sunshine Coast'])
+    folder = tmp_path / f'{day} Sunshine Coast Race 1-8'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': (now + timedelta(hours=6)).timestamp()}}))
+    monkeypatch.setattr(D, '_au_root', lambda: tmp_path)
+    def row(at):
+        source = next(s for s in D.build_sources(at, runs) if s.name == 'Betfair 賠率（逐場）')
+        return D.check_sources([source], at, {})[0]
+    early = row(now.timestamp())
+    assert early['status'] == 'ok' and '未到期' in early['active_reason']
+    assert row((now + timedelta(hours=5)).timestamp())['status'] == 'dead'
+    (folder / 'Race_Start_Times.json').unlink()
+    assert row(now.timestamp())['status'] == 'warn'
+
+
+def test_tml_latest_pipeline_source_errors_warn(tmp_path, monkeypatch):
+    db, con = _db(tmp_path)
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    payload = json.dumps({'errors': [{'source': 'history_lowtier', 'error': 'timeout'}]})
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,response_json) VALUES (?,?,?)", ('tennis_wc_pipeline', '/run-daily/source-errors', payload))
+    con.commit()
+    assert 'history_lowtier' in D.tennis_import_warning(now.timestamp(), tmp_path)
+    con.execute("INSERT INTO raw_api_responses (provider_name,endpoint,response_json) VALUES (?,?,?)", ('tennis_wc_pipeline', '/run-daily/source-errors', '{"errors": []}'))
+    con.commit()
+    assert D.tennis_import_warning(now.timestamp(), tmp_path) is None
