@@ -186,6 +186,25 @@ def test_starter_count_excludes_scratched(tmp_path):
         assert starter_count(tmp_path, 2) is None       # 讀唔到 → 唔知馬數，唔中止掃描
 
 
+def test_partial_outcome_records_every_reason():
+    """Sol 2026-11-30 (c2)：job_freshness 只豁免淨係 odds 嘅 partial，所以 producer 要明寫全部原因。"""
+    def partial_reasons(runlog, hard):
+        with patch.object(S, "close_browser"):
+            S.finish_run(runlog, True, hard)
+        calls = [c for c in runlog.step.call_args_list if c.args[:2] == ("outcome", "partial")]
+        return calls[-1].kwargs["reasons"]
+
+    def log(**extra):
+        rl = MagicMock()
+        rl.data = {"meetings_processed": [], "steps": [
+            {"step": "odds-snapshot", "meeting": "Gatton", "status": "missing"}], **extra}
+        return rl
+
+    assert partial_reasons(log(), False) == ["odds_missing"]
+    assert partial_reasons(log(), True) == ["hard_temporary", "odds_missing"]
+    assert partial_reasons(log(publication_rejected=["x"]), False) == ["odds_missing", "publication_rejected"]
+
+
 def test_win_only_large_field_is_not_unopened():
     from odds_quality import split_unopened_markets
     p = _payload({"Healthy": [[(3, 1.5)] * 5], "MissingPlace": [[(3, None)] * 5]})

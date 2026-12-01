@@ -371,4 +371,45 @@ def test_pytest_guard_and_run_hydrogen_subprocess(tmp_path, monkeypatch):
         RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
     data, err = RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
-    assert data == {"findings": []} and err == "" and captured["cmd"][3] == "third"
+    assert data == {"findings": [], "_writer": "hydrogen"} and err == "" and captured["cmd"][3] == "third"
+
+
+def test_run_hydrogen_falls_back_to_sonnet_read_only(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 gemini quota"))
+    seen = {}
+    def fake_claude(prompt, model, timeout=600, read_dirs=()):
+        seen.update(prompt=prompt, model=model, dirs=read_dirs)
+        return json.dumps({"findings": []}), ""
+    monkeypatch.setattr(RI.review_ai, "_claude", fake_claude)
+    data, err = RI.run_hydrogen(tmp_path)
+    assert not err and data["_writer"] == "sonnet" and seen["model"] == "sonnet"
+    assert seen["dirs"] == (tmp_path.resolve(),) and str(tmp_path.resolve()) in seen["prompt"]
+
+
+def test_run_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: ({"findings": []}, ""))
+    def boom(*a, **k):
+        raise AssertionError("claude must not be called")
+    monkeypatch.setattr(RI.review_ai, "_claude", boom)
+    data, err = RI.run_hydrogen(tmp_path)
+    assert not err and data["_writer"] == "hydrogen"
+
+
+def test_run_hydrogen_both_fail_keeps_quota_signal(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 429"))
+    monkeypatch.setattr(RI.review_ai, "_claude", lambda *a, **k: ("", "claude down"))
+    data, err = RI.run_hydrogen(tmp_path)
+    assert data is None and RI._is_quota_stop(err)
+
+
+def test_investigate_finds_archived_review(tmp_path):
+    out = tmp_path / "reviews" / "au"
+    out.mkdir(parents=True)
+    arch = tmp_path / "reviews" / "_archive" / "au" / "2026-11"
+    arch.mkdir(parents=True)
+    (arch / "2026-11-05.json").write_text(json.dumps({"date": "2026-11-05", "pair_autopsy": {"cases": []}}))
+    r = RI.investigate_day("au", "2026-11-05", out_dir=out, runner=lambda *a, **k: ("", ""))
+    assert r.get("status") != "no_review"

@@ -1,0 +1,49 @@
+{
+ "experiment": "EXP-20261201-08",
+ "hypothesis": "大幅縮程 修正（trip_change 縮程，模型高估）（H-au-2026-11-27-1）",
+ "terms": [
+  {
+   "key": "trip_cut",
+   "kind": "ind",
+   "name": "trip_cut",
+   "op": ">=",
+   "value": 1.0,
+   "lower_exclusive": null,
+   "bin": ""
+  }
+ ],
+ "fit": {
+  "source": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-debut-trainer-20261124/S2_LIVE.json",
+  "source_sha256": "53a20f5923c8751db86407da865fa364386a623cada751264b119945b72eb079",
+  "since": "2026-08-05",
+  "until": "2026-11-26",
+  "eligible_races_before_snapshot_filter": 4299,
+  "races": 3426,
+  "runners": 32835,
+  "days": 88,
+  "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
+  "a": -0.011488709282896836,
+  "alpha": 0.0853787259818214,
+  "gamma": 1.140756619961069,
+  "beta": {
+   "trip_cut": -0.3515662151073944
+  },
+  "indicator_coverage": {
+   "trip_cut": 0.03849550784224151
+  },
+  "reference_without_terms": {
+   "a": -0.011058135083103871,
+   "alpha": 0.0855915506875884,
+   "gamma": 1.1401107703549203
+  },
+  "in_sample_logloss": {
+   "without": 0.546485351393113,
+   "with": 0.5461679273055113,
+   "note": "in-sample，只供參考；唔係證據"
+  }
+ },
+ "weights": {
+  "trip_cut": -4.117726179027886
+ },
+ "unit": "ability 分 / term 單位（z = 場內 SD；ind = 0／1）"
+}

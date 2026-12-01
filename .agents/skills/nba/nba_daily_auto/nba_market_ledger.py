@@ -115,6 +115,17 @@ def ledger_root() -> Path:
     return Path.home() / "WongChoiData" / "NBA_Market_Eval"
 
 
+def read_root() -> Path:
+    """Read-only ledger root: same override as ledger_root(), but no test isolation guard.
+
+    Only for pure readers (e.g. hypothesis_judge via evaluate()); every writer keeps using
+    ledger_root(), which still refuses to reach the production ledger under pytest."""
+    override = os.environ.get(ENV_ROOT, "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "WongChoiData" / "NBA_Market_Eval"
+
+
 def ledger_path(root: Path, target_date: str) -> Path:
     date.fromisoformat(target_date)
     return root / "ledger" / f"{target_date}.jsonl"
@@ -166,7 +177,7 @@ def _row_key(row: Mapping[str, Any]) -> tuple:
             return (kind, *leg, row.get("captured_at"), row.get("price"),
                     "ou_two_way", row.get("complement_price"))
         return (kind, *leg, row.get("captured_at"), row.get("price"))
-    if kind == "model_obs":
+    if kind in {"model_obs", "ou_model_obs"}:
         return (kind, row.get("snapshot_id"), *leg)
     if kind == "sgm_obs":
         return (kind, row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))
@@ -358,7 +369,7 @@ def record_prices(
 
 
 def availability_rows(availability: Mapping[str, Any] | None, base: dict, flags: dict) -> list[dict]:
-    """One row per player on either injury list (ESPN roster feed or league report) at this snapshot.
+    """One row per player on the ESPN injury list at this snapshot.
 
     Recorded so day-to-day/questionable outcomes can be measured against box scores
     later (does a "Questionable" player actually play?). Observation only.
@@ -369,28 +380,15 @@ def availability_rows(availability: Mapping[str, Any] | None, base: dict, flags:
     from nba_identity import availability_name_key as name_key
     from nba_availability import classify_injury_status
     espn = availability.get("injuries") or {}
-    league = availability.get("official") or {}
     rows: dict[tuple, dict] = {}
     for team, players in espn.items():
         for name, status in (players or {}).items():
             rows[(team, name_key(name))] = {"player": name, "espn_status": status,
-                                                    "espn_level": classify_injury_status(status)}
-    for team, report in league.items():
-        if not isinstance(report, dict):
-            continue
-        for key, entry in (report.get("players") or {}).items():
-            row = rows.setdefault((team, key), {"player": entry.get("player")})
-            row.update(official_status=entry.get("status"), official_level=entry.get("level"),
-                       official_reason=entry.get("reason"))
-    out = []
-    for (team, key), row in rows.items():
-        report = league.get(team) if isinstance(league.get(team), dict) else {}
-        out.append({"row_type": "availability_obs", **base, **flags, "team": team, "name_key": key,
-                    "espn_status": None, "espn_level": None, "official_status": None, "official_level": None,
-                    **row, "official_report_status": report.get("status"),
-                    "official_report_time": report.get("report_time"),
-                    "official_submitted": report.get("submitted")})
-    return out
+                                            "espn_level": classify_injury_status(status)}
+    return [
+        {"row_type": "availability_obs", **base, **flags, "team": team, "name_key": key, **row}
+        for (team, key), row in rows.items()
+    ]
 
 
 def record_snapshot(
@@ -480,49 +478,25 @@ def record_snapshot(
                                           and price == _float(quote.get("decimal_odds")) and price >= 2.0),
                          "sportsbet_sgm_status": "ok" if verified else "unverified"})
         rows.extend(availability_rows(payload.get("availability"), base, flags))
-        for leg in payload.get("legs") or []:
+        model_legs = [(leg, "model_obs") for leg in payload.get("legs") or []]
+        model_legs += [(leg, "ou_model_obs") for leg in payload.get("two_way_legs") or []]
+        for leg, row_type in model_legs:
             line = _float(leg.get("line"))
             price = _float(leg.get("price"))
             if line is None or price is None:
                 continue
             rows.append({
-                "row_type": "model_obs", **base, **flags,
+                "row_type": row_type, **base, **flags,
                 "player": leg.get("player"), "team": leg.get("team"),
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
-                **{name: _float(leg.get(name)) for name in (*MODEL_VARIANTS, "p_l10_base_rate")},
+                "p_final": _float(leg.get("p_final")),
+                "p_l10_base_rate": _float(leg.get("p_l10_base_rate")),
                 "engine": leg.get("engine"),
-                # nba_engine (EXP-20261103-15) components, from the sidecar's own names. Until
-                # 2026-11-10 only the old engine's season_rate_v*_prob_S were copied, so S was
-                # never recorded for the new engine. Not MODEL_VARIANTS: evaluate() is untouched.
+                # nba_engine (EXP-20261103-15) components, from the sidecar's own names.
                 **{name: _float(leg.get(name)) for name in ENGINE_COMPONENTS},
-                "mc_model_version": leg.get("mc_model_version"),
                 "probability_model_id": leg.get("probability_model_id"),
                 "legacy_probability_model_id": leg.get("legacy_probability_model_id"),
-                # SHADOW fit layer: recorded for forward evidence, deliberately
-                # not in MODEL_VARIANTS so evaluate() is untouched.
-                "shadow_fit_prob_A": _float(leg.get("shadow_fit_prob_A")),
-                "shadow_fit_version": leg.get("shadow_fit_version"),
-                "shadow_fit_status": leg.get("shadow_fit_status"),
-                "shadow_fit_inputs": leg.get("shadow_fit_inputs"),
-                # SHADOW season-rate model S (EXP-20261025-11): same rule, not a MODEL_VARIANT.
-                "season_rate_prob_S": _float(leg.get("season_rate_prob_S")),
-                "season_rate_version": leg.get("season_rate_version"),
-                "season_rate_status": leg.get("season_rate_status"),
-                "season_rate_inputs": leg.get("season_rate_inputs"),
-                "season_rate_v2_prob_S": _float(leg.get("season_rate_v2_prob_S")),
-                "season_rate_v2_version": leg.get("season_rate_v2_version"),
-                "season_rate_v2_status": leg.get("season_rate_v2_status"),
-                "season_rate_v2_inputs": leg.get("season_rate_v2_inputs"),
-                "season_rate_v3_prob_S": _float(leg.get("season_rate_v3_prob_S")),
-                "season_rate_v3_version": leg.get("season_rate_v3_version"),
-                "season_rate_v3_status": leg.get("season_rate_v3_status"),
-                "season_rate_v3_inputs": leg.get("season_rate_v3_inputs"),
-                "season_rate_v4_prob_S": _float(leg.get("season_rate_v4_prob_S")),
-                "season_rate_v4_version": leg.get("season_rate_v4_version"),
-                "season_rate_v4_status": leg.get("season_rate_v4_status"),
-                "season_rate_v4_inputs": leg.get("season_rate_v4_inputs"),
-                "early_season_guard": leg.get("early_season_guard"),
                 "picked": bool(leg.get("picked")), "picked_in": leg.get("picked_in") or [],
                 "prop_training": nba_prop_training.observation(training_source, leg),
             })
@@ -761,7 +735,7 @@ def settle(
     for row in rows:
         if _excluded(row, exclusions):
             continue
-        if row.get("row_type") == "model_obs":
+        if row.get("row_type") in {"model_obs", "ou_model_obs"}:
             legs = [row]
         elif row.get("row_type") == "sgm_obs":
             legs = [{**leg, "game_tag": row.get("game_tag")} for leg in row.get("legs") or []]
@@ -788,6 +762,8 @@ def settle(
             continue
         verified = verify_legs([{"player": player, "stat": market, "line": line}], game)[0]
         cleared = verified.get("cleared")
+        if side == "under" and cleared is not None:
+            cleared = not cleared
         outcome = (
             "void" if verified.get("outcome") == "void"
             else "hit" if cleared is True
@@ -803,7 +779,8 @@ def settle(
             "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
             "actual": verified.get("actual"), "minutes": verified.get("minutes"),
             "outcome": outcome, "y": 1 if outcome == "hit" else 0 if outcome == "miss" else None,
-            "verify_status": verified.get("status"),
+            "verify_status": ("✅ HIT" if cleared else "❌ MISS") if side == "under" and cleared is not None
+                             else verified.get("status"),
             "results_path": Path(results_path).name, "results_sha256": sha,
             "settled_at": _iso(now),
         })

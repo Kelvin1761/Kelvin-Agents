@@ -43,6 +43,22 @@ def _run(date, pos="3", field="11"):
     }
 
 
+
+def setUpModule():
+    # unittest and pytest must isolate the recorder, including setUpClass writes.
+    global _first_seen_tmp, _first_seen_patch
+    from unittest.mock import patch
+    import au_formguide_first_seen
+    _first_seen_tmp = tempfile.TemporaryDirectory()
+    _first_seen_patch = patch.object(au_formguide_first_seen.wongchoi_paths, "AU_RACING", Path(_first_seen_tmp.name))
+    _first_seen_patch.start()
+
+
+def tearDownModule():
+    _first_seen_patch.stop()
+    _first_seen_tmp.cleanup()
+
+
 class RunDateTest(unittest.TestCase):
     def test_normalises_sportsbet_ddmmyyyy(self):
         self.assertEqual(run_date(_run("15/07/2026")), "2026-07-15")

@@ -13,9 +13,27 @@ import field_health_sports as F  # noqa: E402
 REPO = HERE.parents[4]
 
 
+def test_flatten_normalises_single_digit_ids_per_dict_and_is_branch_order_stable():
+    d = {"profiles": {"serve_return": {"7": {"hold": 0.6}, "5": {"hold": 0.5}}, "form": {"5": {"w": 1}, "7": {"w": 2}}}}
+    out = F.flatten(d, "evidence.")
+    # 每個 dict 自己按數值排序編號：5 → <id1>、7 → <id2>
+    assert out == {"evidence.profiles.serve_return.<id2>.hold": 0.6, "evidence.profiles.serve_return.<id1>.hold": 0.5,
+                   "evidence.profiles.form.<id1>.w": 1, "evidence.profiles.form.<id2>.w": 2}
+    d1 = {"profiles": {"serve_return": {"7": {"hold": 0.6}}}}
+    assert not any(any(x.isdigit() for x in k.split(".")) for k in F.flatten(d1))
+
+
+def test_flatten_branch_and_key_order_do_not_change_field_names():
+    """Sol：調換兩個 evidence 分支次序，serve_return 同一欄以前會由 <id1> 變 <id2>，令基線拆開。"""
+    a = {"profiles": {"serve_return": {"7": {"hold": 0.6}, "5": {"hold": 0.5}}, "form": {"7": {"w": 2}, "5": {"w": 1}}}}
+    b = {"profiles": {"form": {"5": {"w": 1}, "7": {"w": 2}}, "serve_return": {"5": {"hold": 0.5}, "7": {"hold": 0.6}}}}
+    assert F.flatten(a) == F.flatten(b)
+    assert set(F.flatten(a)) == set(F.flatten(b))
+
+
 def test_flatten_keeps_both_ids_and_skips_lists():
     d = {"a": 1, "profiles": {"serve_return": {"20833": {"hold": 0.6}, "87": {"hold": 0.5}}}, "xs": [1, 2]}
-    assert F.flatten(d) == {"a": 1, "profiles.serve_return.<id1>.hold": 0.6, "profiles.serve_return.<id2>.hold": 0.5}
+    assert F.flatten(d) == {"a": 1, "profiles.serve_return.<id1>.hold": 0.5, "profiles.serve_return.<id2>.hold": 0.6}
 
 
 def test_profile_counts():
@@ -106,5 +124,29 @@ def test_known_frozen_source_not_alerted():
     day = "2026-11-26"
     hist = [{"date": (date(2026, 11, 12) + timedelta(days=i)).isoformat(), "field": "source_lag.jeff_sackmann", "n": 1,
              "fill_rate": 1.0, "distinct": 1, "mean": 178.0 + i} for i in range(14)]
-    hist.append({"date": day, "field": "source_lag.jeff_sackmann", "n": 1, "fill_rate": 1, "distinct": 1, "mean": 192.0, "last_date": "x"})
+    hist.append({"date": day, "field": "source_lag.jeff_sackmann", "n": 1, "fill_rate": 1.0, "distinct": 1, "mean": 192.0, "last_date": "x"})
     assert F.alerts("tennis", day, hist) == []
+
+
+def test_weekly_table_filters_unmatured_week_before_last_eight(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    start = date(2026, 9, 28)  # 2026-W40 星期一；共寫 10 週到 W49（2026-11-30）
+    for i in range(10):
+        day = (start + timedelta(weeks=i)).isoformat()
+        F.write_day("nba", day, [{"field": "x", "n": 100, "fill_rate": 1.0, "distinct": 10, "mean": 1.0, "sd": 0.5}])
+    tbl = F.weekly_table("nba", weeks=8, today="2026-11-30")
+    weeks = [r["week"] for r in tbl]
+    assert "2026-W49" not in weeks
+    assert len(weeks) == 8 and weeks[0] == "2026-W41" and weeks[-1] == "2026-W48"
+
+
+def test_nba_rows_skips_absent_official_level(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv("WONGCHOI_NBA_MARKET_LEDGER_ROOT", str(tmp_path))
+    (tmp_path / "ledger").mkdir()
+    (tmp_path / "ledger" / "2026-11-30.jsonl").write_text(json.dumps({
+        "row_type": "availability_obs", "team": "BOS", "espn_level": "dtd", "espn_status": "Questionable",
+    }) + "\n", encoding="utf-8")
+    assert F.nba_rows("2026-11-30") == [
+        {"availability.espn_level": "dtd", "availability.espn_status": "Questionable", "availability.team": "BOS"}
+    ]

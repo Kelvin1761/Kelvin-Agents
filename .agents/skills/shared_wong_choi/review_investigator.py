@@ -562,10 +562,8 @@ def _is_quota_stop(err: str) -> bool:
     )
 
 
-def run_hydrogen(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
+def _run_hydrogen_raw(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
     """經 `codex_delegate.py run third` 叫 Hydrogen 唯讀讀封包，用 `review_ai._json_from` 解析 JSON。"""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_hydrogen，必須注入 runner")
     packet = Path(packet_dir)
     work = Path(tempfile.mkdtemp(prefix="review_inv_run_"))
     try:
@@ -611,6 +609,32 @@ def run_hydrogen(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TAS
         return None, f"{type(exc).__name__}: {exc}"
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_sonnet_packet(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
+    """Hydrogen 用唔到時嘅後備：Sonnet 經 `review_ai._claude`（空臨時 cwd、只有 Read／Grep／Glob、唔載 MCP）
+    只讀封包目錄（`--add-dir`）。同一份 task、同一個 JSON 合約；引文核實（verify）照舊。"""
+    packet = Path(packet_dir).resolve()
+    prompt = f"（封包目錄：{packet} —— 所有檔案喺呢個目錄入面，用絕對路徑讀；唔好讀目錄以外嘅嘢）\n\n{task}"
+    text, err = review_ai._claude(prompt, "sonnet", timeout=timeout, read_dirs=(packet,))
+    if err or not text:
+        return None, err or "Sonnet 冇回覆"
+    data = review_ai._json_from(text)
+    return (data, "") if data else (None, "Sonnet 冇出合法 JSON")
+
+
+def run_hydrogen(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
+    """Hydrogen（Gemini）先；失敗就退 Sonnet（Kelvin 2026-11-30）。成功結果會帶 `_writer`。
+    兩個都失敗：錯誤文字包含 Hydrogen 嘅（額度停派字眼照舊令 `_is_quota_stop` 成立）。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_hydrogen，必須注入 runner")
+    data, err = _run_hydrogen_raw(packet_dir, timeout, task)
+    if data is not None:
+        return dict(data, _writer="hydrogen"), ""
+    sdata, serr = _run_sonnet_packet(packet_dir, timeout, task)
+    if sdata is not None:
+        return dict(sdata, _writer="sonnet"), ""
+    return None, f"Hydrogen: {err}; Sonnet: {serr}"[-500:]
 
 
 # ---------------------------------------------------------------- 3. verify
@@ -829,6 +853,7 @@ def _run_case_into(
     kept_all: list[dict[str, Any]] = []
     dropped_all: list[dict[str, Any]] = []
     errors: list[str] = []
+    writers: set[str] = set()
     for phase, task in (("pre", PRE_TASK), ("post", POST_TASK)):
         phase_dir = pkt_dir / phase
         if not phase_dir.is_dir():
@@ -841,11 +866,14 @@ def _run_case_into(
                 return err or "gemini_quota_stop"
             errors.append(f"{phase}: {err or 'runner_failed'}")
             continue
+        if data.get("_writer"):
+            writers.add(str(data["_writer"]))
         kept, dropped = verify(data.get("findings") or [], phase_dir, phase)
         kept_all += kept
         dropped_all += [dict(d, phase=phase) for d in dropped]
     cases_out.append({"case_ref": case_ref, "findings_kept": kept_all, "findings_dropped": dropped_all,
-                      "error": "；".join(errors) or None})
+                      "error": "；".join(errors) or None,
+                      **({"writer": "+".join(sorted(writers))} if writers else {})})
     return None
 
 
@@ -865,7 +893,7 @@ def investigate_day(
 
     out = Path(out_dir) if out_dir is not None else PR.output_dir(domain)
     out.mkdir(parents=True, exist_ok=True)
-    done = out / f"{day}.investigate.json"
+    done = review_ai.review_file(out, f"{day}.investigate.json")
     lock_path = out / f".{day}.investigate.lock"
 
     # 帶 token 嘅鎖：過期（4 個鐘，長過最長 run）先可以搶；舊程序收尾只會刪自己 token 嘅鎖（Sol 2026-11-29）
@@ -895,7 +923,7 @@ def investigate_day(
             except ValueError:
                 pass
 
-        review_path = out / f"{day}.json"
+        review_path = review_ai.review_file(out, f"{day}.json")
         if not review_path.is_file():
             return {
                 "version": VERSION,

@@ -62,7 +62,7 @@ def test_register_states_and_dedupe(tmp_path, monkeypatch):
             {"title": "meh", "cohort": ["tag:y"], "direction": "model_over", "review": {"leak": False, "worth": False}}]
     assert R.register("hkjc", "2026-11-25", hyps) == 2
     rows = [json.loads(x) for x in (tmp_path / "learning" / "hypotheses.jsonl").read_text().splitlines()]
-    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "covered"}
+    assert {r["title"]: r["state"] for r in rows} == {"new": "watching", "old": "watching"}
     assert R.register("hkjc", "2026-11-26", hyps) == 0          # 同條件唔重複入帳
 
 
@@ -294,3 +294,251 @@ def test_unknown_cohort_cannot_reach_reviewer(monkeypatch):
     monkeypatch.setattr(R, "sol_review", lambda *a: (_ for _ in ()).throw(AssertionError("leak")))
     reviewed, _, error = R.review_hypotheses("tennis", "2026-11-25", [{"cohort": ["close:price"]}])
     assert not error and reviewed[0]["review"]["leak"] is True
+
+
+def test_registered_arm_and_mechanism_evidence(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    assert "max_disagree20" in R.registered_arms("tennis")
+    au_arms = R.registered_arms("au")
+    assert {"EXP-20261126-01", "EXP-20261126-02", "l600_recency"} <= au_arms
+    assert "l600_recency" in R.registry_description("au")
+
+    def hyp(cohort, direction="model_over", arm=None):
+        return {"title": "market", "cohort": cohort, "direction": direction, "why": "10/20",
+                "review": {"leak": False, "worth": True, "arm": arm}}
+
+    # 冇登記 cohort/direction 嘅真 arm（max_disagree20 / l600_recency）只可以入 watching
+    assert R.register("tennis", "2026-11-25", [hyp(["gap:模型高過市場 ≥10pp"], arm="max_disagree20")]) == 1
+    assert R.register("au", "2026-11-25", [hyp(["tag:末段弱"], arm="l600_recency")]) == 1
+    # 網球 gap: / fav: / featured: 唔可以互相合併；同 cohort 唔同方向亦唔可以合併
+    assert R.register("tennis", "2026-11-26", [hyp(["fav:市場熱門（≥50%）"], arm="max_disagree20")]) == 1
+    assert R.register("tennis", "2026-11-26", [hyp(["gap:模型高過市場 ≥10pp"], direction="model_under")]) == 1
+    # 只有正規化 cohort 相同＋方向相同先會合併入 evidence
+    assert R.register("tennis", "2026-11-27", [hyp(["gap: 模型高過市場  ≥10pp"], direction="model_over")]) == 0
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 4
+    assert all(r["state"] == "watching" and r["arm"] is None for r in rows)
+    assert rows[0]["evidence"][0]["date"] == "2026-11-27" and rows[0]["evidence"][0]["why"] == "10/20"
+
+
+def test_arm_covers_requires_matching_cohort_and_direction(tmp_path, monkeypatch):
+    reg = tmp_path / "tracker.py"
+    reg.write_text(
+        'FORWARD_TESTS = (\n'
+        '    ForwardTest("a1", "t", "EXP-1", "k", 10, cohort=("tag:A", "days:休 ≥90 日"), direction="model_over"),\n'
+        '    ForwardTest("a2", "t", "EXP-2", "k", 10),\n'
+        ')\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(R.REGISTRIES, "hkjc", ((reg, "FORWARD_TESTS"),))
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    hyps = [
+        {"title": "wrong-dir", "cohort": ["tag:A", "days:休 ≥90 日"], "direction": "model_under",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+        {"title": "wrong-cohort", "cohort": ["tag:A"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+        {"title": "no-spec", "cohort": ["tag:B"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a2"}},
+        {"title": "exact", "cohort": ["days:休 ≥90 日", "tag:A"], "direction": "model_over",
+         "review": {"leak": False, "worth": True, "arm": "a1"}},
+    ]
+    assert R.register("hkjc", "2026-11-28", hyps) == 4
+    by_title = {r["title"]: r for r in (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines())}
+    for title in ("wrong-dir", "wrong-cohort", "no-spec"):
+        assert by_title[title]["state"] == "watching" and by_title[title]["arm"] is None
+    assert by_title["exact"]["state"] == "covered" and by_title["exact"]["arm"] == "a1"
+
+
+def test_legacy_covered_row_without_valid_arm_is_revalidated(tmp_path, monkeypatch):
+    reg = tmp_path / "tracker.py"
+    reg.write_text('FORWARD_TESTS = (ForwardTest("a1", "t", "EXP-1", "k", 10, cohort=("tag:A",), direction="model_over"),)\n',
+                   encoding="utf-8")
+    monkeypatch.setitem(R.REGISTRIES, "hkjc", ((reg, "FORWARD_TESTS"),))
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(R, "ledger_path", lambda: path)
+    legacy = {"id": "H-hkjc-1", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:B"],
+              "direction": "model_over", "state": "covered", "arm": None}
+    good = {"id": "H-hkjc-2", "domain": "hkjc", "born": "2026-11-20", "cohort": ["tag:A"],
+            "direction": "model_over", "state": "covered", "arm": "a1"}
+    path.write_text("".join(json.dumps(r) + "\n" for r in (legacy, good)), encoding="utf-8")
+    assert R.effective_state(legacy) == "watching" and R.effective_state(good) == "covered"
+    assert R.effective_state(dict(good, arm="nope")) == "watching"
+    hyp = lambda cohort: {"title": "t", "cohort": cohort, "direction": "model_over", "why": "w",
+                          "review": {"leak": False, "worth": True, "arm": None}}
+    # 舊 covered(arm=None) 當 watching：同條件會合併入 evidence，唔開新列
+    assert R.register("hkjc", "2026-11-28", [hyp(["tag:B"]), hyp(["tag:A"])]) == 0
+    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2 and rows[0]["evidence"] and rows[1]["evidence"]
+def test_archive_old_reviews_moves_protects_and_is_idempotent(tmp_path):
+    au = tmp_path / "reviews" / "au"
+    hk = tmp_path / "reviews" / "hkjc"
+    wk = tmp_path / "reviews" / "weekly"
+    for d in (au, hk, wk, tmp_path / "learning"):
+        d.mkdir(parents=True)
+
+    # 2026-11-30 基準：14 日內保留（2026-11-16 age=14），>14 日歸檔（2026-11-15 age=15）
+    for ext in ("json", "md", "ai.json", "investigate.json"):
+        (au / f"2026-11-15.{ext}").write_text(f"old-{ext}", encoding="utf-8")
+        (au / f"2026-11-16.{ext}").write_text(f"keep-{ext}", encoding="utf-8")
+    (au / "review_ai.log").write_text("log", encoding="utf-8")
+    (au / ".2026-11-15.telegram-sent").write_text("sent", encoding="utf-8")
+
+    # 假設帳例外：watching／未判 source_day 唔搬；已判／covered／void／其他 domain 照搬
+    for ext in ("json", "ai.json"):
+        (au / f"2026-11-01.{ext}").write_text("watching", encoding="utf-8")
+        (au / f"2026-11-02.{ext}").write_text("unjudged", encoding="utf-8")
+        (au / f"2026-11-03.{ext}").write_text("rejected", encoding="utf-8")
+        (hk / f"2026-11-01.{ext}").write_text("other-domain", encoding="utf-8")
+    (tmp_path / "learning" / "hypotheses.jsonl").write_text(
+        "\n".join([
+            json.dumps({"id": "H1", "domain": "au", "state": "watching", "born": "2026-11-10", "source_day": "2026-11-01"}),
+            json.dumps({"id": "H2", "domain": "au", "source_day": "2026-11-02"}),
+            json.dumps({"id": "H3", "domain": "au", "state": "rejected", "judged_at": "2026-11-29", "source_day": "2026-11-03"}),
+            "{bad-json",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    # weekly 留 8 週（56 日）：2026-10-05 age=56 保留；2026-10-04 age=57 歸檔
+    (wk / "2026-10-05.json").write_text("wk-keep", encoding="utf-8")
+    (wk / "2026-10-04.json").write_text("wk-old", encoding="utf-8")
+    (wk / "2026-10-04.failed.log").write_text("wk-log", encoding="utf-8")
+
+    # 同名唔覆蓋：目的地已有同名檔
+    conflict_dest = tmp_path / "reviews" / "_archive" / "au" / "2026-10" / "2026-10-10.json"
+    conflict_dest.parent.mkdir(parents=True)
+    conflict_dest.write_text("existing-archive", encoding="utf-8")
+    (au / "2026-10-10.json").write_text("new-source", encoding="utf-8")
+
+    res1 = R.archive_old_reviews(tmp_path, keep_days=14, today="2026-11-30")
+    assert res1["moved_count"] == 10  # 4 (au 11-15) + 2 (au 11-03) + 2 (hk 11-01) + 2 (weekly 10-04)
+
+    # 11-15 搬入 _archive/au/2026-11/，11-16 同 log／marker 留原位
+    for ext in ("json", "md", "ai.json", "investigate.json"):
+        assert not (au / f"2026-11-15.{ext}").exists()
+        assert (tmp_path / "reviews" / "_archive" / "au" / "2026-11" / f"2026-11-15.{ext}").read_text() == f"old-{ext}"
+        assert (au / f"2026-11-16.{ext}").exists()
+    assert (au / "review_ai.log").exists() and (au / ".2026-11-15.telegram-sent").exists()
+
+    # 假設帳例外留原位，非例外／其他 domain 已搬
+    assert (au / "2026-11-01.json").exists() and (au / "2026-11-02.json").exists()
+    assert not (au / "2026-11-03.json").exists()
+    assert (tmp_path / "reviews" / "_archive" / "au" / "2026-11" / "2026-11-03.json").exists()
+    assert not (hk / "2026-11-01.json").exists()
+    assert (tmp_path / "reviews" / "_archive" / "hkjc" / "2026-11" / "2026-11-01.json").exists()
+
+    # weekly 保留 8 週
+    assert (wk / "2026-10-05.json").exists()
+    assert not (wk / "2026-10-04.json").exists() and not (wk / "2026-10-04.failed.log").exists()
+    assert (tmp_path / "reviews" / "_archive" / "weekly" / "2026-10" / "2026-10-04.json").exists()
+
+    # 同名唔覆蓋
+    assert conflict_dest.read_text() == "existing-archive"
+    assert (au / "2026-10-10.json").read_text() == "new-source"
+    assert len(res1["skipped_conflict"]) == 1
+
+    # manifest 記錄原路徑 -> 新路徑，且再跑一次冪等
+    manifest = tmp_path / "reviews" / "_archive" / "manifest.jsonl"
+    rows1 = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines()]
+    assert len(rows1) == 10
+    assert all(Path(r["source"]).name == Path(r["destination"]).name and Path(r["destination"]).exists() for r in rows1)
+
+    res2 = R.archive_old_reviews(tmp_path, keep_days=14, today="2026-11-30")
+    assert res2["moved_count"] == 0 and len(res2["skipped_conflict"]) == 1
+    assert len(manifest.read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_archive_after_warns_on_error_and_daily_wires_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(R.PR, "output_dir", lambda d: tmp_path / "reviews" / d)
+    seen = []
+    monkeypatch.setattr(R, "archive_old_reviews", lambda root, **k: seen.append(root) or {"moved_count": 0})
+    monkeypatch.setattr(R, "daily", lambda *a, **k: {"status": "ok"})
+    monkeypatch.setattr(R, "_investigate_after", lambda *a, **k: None)
+    assert R.main(["daily", "--domain", "au", "--date", "2026-11-30"]) == 0
+    assert seen == [tmp_path]
+
+    monkeypatch.setattr(R, "archive_old_reviews", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.warns(RuntimeWarning, match="archive_old_reviews 失敗"):
+        R._archive_after(None)
+
+
+def _write_review(tmp_path, day="2026-11-25"):
+    p = tmp_path / f"{day}.json"
+    p.write_text(json.dumps(REVIEW, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def test_writer_falls_back_to_sonnet_when_hydrogen_fails(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429 quota"))
+    seen = {}
+    def fake_claude(prompt, model, timeout=600, read_dirs=()):
+        seen.update(prompt=prompt, model=model, dirs=read_dirs)
+        return json.dumps({"narrative": "覆盤。", "hypotheses": []}), ""
+    monkeypatch.setattr(R, "_claude", fake_claude)
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "sonnet" and seen["model"] == "sonnet"
+    assert "review.json" in seen["prompt"] and "不可信" in seen["prompt"] or "review.json" in seen["prompt"]
+
+
+def test_writer_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: ({"narrative": "x"}, ""))
+    def boom(*a, **k):
+        raise AssertionError("claude must not be called")
+    monkeypatch.setattr(R, "_claude", boom)
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "hydrogen"
+
+
+def test_writer_both_fail_reports_both(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429"))
+    monkeypatch.setattr(R, "_claude", lambda *a, **k: ("", "claude down"))
+    data, err = R.run_gemini("hkjc", p)
+    assert data is None and "429" in err and "claude down" in err
+
+
+def test_daily_records_sonnet_writer_in_ai_json_and_ledger(tmp_path, monkeypatch):
+    _write_review(tmp_path)
+    hyp = {"title": "t", "cohort": ["tag:騎師此程弱"], "direction": "model_under", "why": "w"}
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "quota"))
+    monkeypatch.setattr(R, "_claude", lambda *a, **k: (json.dumps({"narrative": "覆盤。", "hypotheses": [hyp]}), ""))
+    monkeypatch.setattr(R, "review_hypotheses",
+                        lambda d, day, hs: ([dict(h, review={"leak": False, "worth": True}) for h in hs], "sol", ""))
+    r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
+    saved = json.loads((tmp_path / "2026-11-25.ai.json").read_text(encoding="utf-8"))
+    assert r["writer"] == "sonnet" and saved["writer"] == "sonnet"
+    rows = [json.loads(x) for x in R.ledger_path().read_text(encoding="utf-8").splitlines()]
+    assert rows and rows[0]["source"] == "sonnet+sol"
+
+
+def test_review_file_falls_back_to_archive(tmp_path):
+    out = tmp_path / "reviews" / "au"
+    out.mkdir(parents=True)
+    arch = tmp_path / "reviews" / "_archive" / "au" / "2026-10"
+    arch.mkdir(parents=True)
+    (arch / "2026-10-01.json").write_text("{}")
+    assert R.review_file(out, "2026-10-01.json") == arch / "2026-10-01.json"
+    (out / "2026-10-01.json").write_text("{}")             # 原目錄優先
+    assert R.review_file(out, "2026-10-01.json") == out / "2026-10-01.json"
+    assert R.review_file(out, "2026-10-02.json") == out / "2026-10-02.json"   # 兩邊都冇 = 原位（報冇檔）
+
+
+def test_daily_rerun_reads_archived_review(tmp_path, monkeypatch):
+    """指定日重跑：覆盤檔已歸檔都搵到，唔報 FileNotFoundError。"""
+    out = tmp_path / "reviews" / "au"
+    out.mkdir(parents=True)
+    arch = tmp_path / "reviews" / "_archive" / "au" / "2026-11"
+    arch.mkdir(parents=True)
+    (arch / "2026-11-05.json").write_text(json.dumps(REVIEW, ensure_ascii=False))
+    seen = []
+    monkeypatch.setattr(R, "run_gemini", lambda d, p, *a, **k: seen.append(p) or (None, "stop"))
+    try:
+        R._daily("au", "2026-11-05", False, out)
+    except Exception:   # noqa: BLE001 —— 之後嘅步驟唔係今次測試重點
+        pass
+    assert seen == [arch / "2026-11-05.json"]

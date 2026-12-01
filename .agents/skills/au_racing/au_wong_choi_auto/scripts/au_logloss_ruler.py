@@ -193,6 +193,8 @@ def evaluate(baseline, candidate, *, nnull=200, seed=0, version=CURRENT):
     return {"verdict": "REJECT" if failed else "PASS", "reason": failed[0] if failed else "logloss_supported_gain",
             "version": requested, "checks": checks, "races": len(rows), "days": len(days),
             "dlogloss": [d, float(np.percentile(bl, 2.5)), float(np.percentile(bl, 97.5))],
+            # 單邊賽日 cluster bootstrap p（H0：Δlogloss ≥ 0）。只供家族多重比較（Holm）用；唔入 verdict 判斷（2026-12-01 加，純新增輸出欄）
+            "p_dlogloss_ge0_boot": float((1 + int((bl >= 0).sum())) / (len(bl) + 1)) if np.isfinite(bl).all() else None,
             "beats_null_share": float((null > d).mean()) if len(null) else None,
             "gold_pp": [float(pt[0]), float(lo[0])], "good_pp": [float(pt[1]), float(lo[1])],
             "auc_delta": [float(pt[4] / 100), float(lo[4] / 100), float(hi[4] / 100)],

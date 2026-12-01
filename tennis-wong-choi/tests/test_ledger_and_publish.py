@@ -130,11 +130,11 @@ def test_top_up_sends_only_when_new_picks_and_respects_the_switch(conn, monkeypa
 
     sent = []
     monkeypatch.setattr(telegram, "notify", lambda text, audience="primary": sent.append(text))
-    monkeypatch.setattr(featured, "record", lambda c, d, label, now=None: [])
+    monkeypatch.setattr(featured, "record", lambda c, d, label, now=None, run_id=None: [])
     monkeypatch.setenv("TENNIS_NOTIFY_BETS", "1")
     telegram.publish_featured("2026-11-07", "23:00", main=False)
     assert sent == [], "no new picks, no message"
-    monkeypatch.setattr(featured, "record", lambda c, d, label, now=None: [{"prop_id": 1}])
+    monkeypatch.setattr(featured, "record", lambda c, d, label, now=None, run_id=None: [{"prop_id": 1}])
     monkeypatch.delenv("TENNIS_NOTIFY_BETS")
     telegram.publish_featured("2026-11-07", "23:00", main=False)
     assert sent == [], "TENNIS_NOTIFY_BETS off: nothing is sent"

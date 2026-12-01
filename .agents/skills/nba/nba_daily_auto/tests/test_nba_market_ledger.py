@@ -107,6 +107,30 @@ def _brief(path: Path) -> Path:
     return path
 
 
+def test_two_way_sidecar_snapshot_and_actual_settlement(root, tmp_path):
+    sys.path.insert(0, str(AUTO_DIR.parent / "nba_engine" / "tests"))
+    from test_featured import _leg
+    from nba_engine import report
+
+    odds = {"away_team": "BOS", "home_team": "LAL", "extraction_time": "2026-10-22 00:30:00",
+            "player_props_two_way": {"assists": {"Jayson Tatum": {"5.5": {"over": 1.9, "under": 1.9}}}}}
+    payload = report.sidecar("synthetic report production", odds, {}, [_leg(stat="AST", line=6, p=.4)], [], None, {})
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction=odds["extraction_time"], legs=[])
+    (snap / f"Game_{TAG}_Full_Analysis.md{ledger.SIDECAR_SUFFIX}").write_text(json.dumps(payload))
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    models = [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "ou_model_obs"]
+    assert {(r["side"], r["line"], r["p_final"]) for r in models} == {("over", 5.5, .4), ("under", 5.5, .6)}
+    brief = _brief(tmp_path / "brief.json")
+    data = json.loads(brief.read_text())
+    data["games"][0]["players"][0]["ast"] = 4
+    brief.write_text(json.dumps(data))
+    ledger.settle(DAY, brief, root=root)
+    settlements = [r for r in ledger.read_rows(root, DAY) if r["row_type"] == "settlement" and r["line"] == 5.5]
+    assert {r["side"]: r["y"] for r in settlements} == {"over": 0, "under": 1}
+    assert {r["side"]: r["verify_status"] for r in settlements} == {"over": "❌ MISS", "under": "✅ HIT"}
+
+
 def test_tests_cannot_reach_the_production_ledger(monkeypatch):
     monkeypatch.delenv(ledger.ENV_ROOT, raising=False)
     with pytest.raises(ledger.LedgerIsolationError):
@@ -243,8 +267,9 @@ def test_evaluation_metrics_clv_splits_and_sgm(root, tmp_path):
     assert report["by_picked"]["picked"]["legs"] == 1
     assert report["by_picked"]["not_picked"]["legs"] == 2
     assert set(report["by_market"]) == {"pts", "reb"}
-    # ML is missing on the 25+ leg, so its comparison only has one leg.
-    assert overall["variants"]["p_ml"]["market_raw_close"]["n"] == 1
+    # Retired variants are no longer written to new model_obs rows.
+    for retired_variant in ("p_hit_rate_10f", "p_ml", "p_monte_carlo"):
+        assert overall["variants"][retired_variant]["market_raw_close"] == {"n": 0}
     sgm = report["sgm"]
     assert sgm["counts"] == {"combos": 1, "settled": 1}
     assert sgm["model_adjusted"] == {"n": 1, "brier": round((0.17 - 1) ** 2, 5), "mean_p": 0.17, "realised_rate": 1.0}
@@ -511,3 +536,88 @@ def test_engine_components_are_recorded_from_the_sidecar(root, tmp_path):
         (0.5556, 0.61, 0.66, 0.62)
     assert rows[25.0]["p_s"] is None          # absent in the sidecar -> null, never invented
     assert "p_s" not in ledger.MODEL_VARIANTS  # recorded only; evaluate() unchanged
+
+
+RETIRED_MODEL_OBS_KEYS = {
+    "early_season_guard", "mc_model_version", "p_hit_rate_10f", "p_ml", "p_monte_carlo",
+    "shadow_fit_inputs", "shadow_fit_prob_A", "shadow_fit_status", "shadow_fit_version",
+    *(f"season_rate{ver}_{suffix}"
+      for ver in ("", "_v2", "_v3", "_v4")
+      for suffix in ("inputs", "prob_S", "status", "version")),
+}
+RETIRED_AVAILABILITY_KEYS = {
+    "official_level", "official_status", "official_reason",
+    "official_report_status", "official_report_time", "official_submitted",
+}
+
+
+def test_record_snapshot_omits_retired_fields(root, tmp_path):
+    """2026-11-30: retired fields must no longer be written to new ledger rows."""
+    leg_with_retired = {
+        **LEGS[0],
+        "p_l10_base_rate": 0.7,
+        "mc_model_version": "legacy-mc",
+        "early_season_guard": True,
+        "shadow_fit_prob_A": 0.5, "shadow_fit_version": "v1", "shadow_fit_status": "ok", "shadow_fit_inputs": {"mu": 1},
+        "season_rate_prob_S": 0.5, "season_rate_version": "v1", "season_rate_status": "ok", "season_rate_inputs": {"mu": 1},
+        "season_rate_v2_prob_S": 0.5, "season_rate_v2_version": "v2", "season_rate_v2_status": "ok", "season_rate_v2_inputs": {"mu": 1},
+        "season_rate_v3_prob_S": 0.5, "season_rate_v3_version": "v3", "season_rate_v3_status": "ok", "season_rate_v3_inputs": {"mu": 1},
+        "season_rate_v4_prob_S": 0.5, "season_rate_v4_version": "v4", "season_rate_v4_status": "ok", "season_rate_v4_inputs": {"mu": 1},
+    }
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-21 21:00:00", legs=[leg_with_retired, LEGS[1]])
+    sidecar_path = snap / f"Game_{TAG}_Full_Analysis.md{ledger.SIDECAR_SUFFIX}"
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["availability"] = {
+        "injuries": {"BOS": {"Jayson Tatum": "Questionable"}},
+        "official": {"BOS": {"status": "submitted", "report_time": "17:00", "submitted": True,
+                             "players": {"jaysontatum": {"player": "Jayson Tatum", "status": "Questionable",
+                                                         "level": "dtd", "reason": "ankle"}}}},
+    }
+    sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+
+    counts = ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    assert counts["model_obs"] == 2
+    rows = ledger.read_rows(root, DAY)
+    model_rows = [r for r in rows if r["row_type"] == "model_obs"]
+    avail_rows = [r for r in rows if r["row_type"] == "availability_obs"]
+    assert len(model_rows) == 2
+    assert len(avail_rows) == 1
+    for row in model_rows:
+        assert RETIRED_MODEL_OBS_KEYS.isdisjoint(row.keys())
+        assert "p_final" in row and "p_l10_base_rate" in row
+    assert RETIRED_AVAILABILITY_KEYS.isdisjoint(avail_rows[0].keys())
+    assert avail_rows[0]["espn_level"] == "dtd" and avail_rows[0]["espn_status"] == "Questionable"
+    report = ledger.evaluate(root=root)
+    assert report["overall"]["legs"] == 2
+
+
+def test_evaluate_keeps_backward_compat_for_legacy_model_obs_rows(root):
+    """Old ledger rows with retired variant columns still evaluate without error."""
+    base = {
+        "schema": ledger.SCHEMA, "target_date": DAY, "game_tag": TAG,
+        "snapshot_id": "20261022-003000", "snapshot_role": "production",
+        "snapshot_created_at": (TIP - timedelta(hours=12)).isoformat(),
+        "tip_off": ledger._iso(TIP), "tip_unknown": False, "post_tip": False, "late_write": False,
+        "season_phase": "EARLY_REGULAR",
+    }
+    ledger.append_rows(root, DAY, [
+        {"row_type": "price_obs", **base, "player": "Jayson Tatum", "market": "pts", "line": 20.0,
+         "side": "over", "price": 1.8, "complement_price": None, "price_source": "milestone_one_sided",
+         "captured_at": ledger._iso(TIP - timedelta(hours=12))},
+        {"row_type": "price_obs", **base, "player": "Jayson Tatum", "market": "pts", "line": 25.0,
+         "side": "over", "price": 3.2, "complement_price": None, "price_source": "milestone_one_sided",
+         "captured_at": ledger._iso(TIP - timedelta(hours=12))},
+        {"row_type": "model_obs", **base, "player": "Jayson Tatum", "team": "BOS", "market": "pts", "line": 20.0,
+         "side": "over", "price_at_model": 1.8, "p_final": 0.62, "p_hit_rate_10f": 0.6,
+         "p_ml": 0.55, "p_monte_carlo": 0.58},
+        {"row_type": "model_obs", **base, "player": "Jayson Tatum", "team": "BOS", "market": "pts", "line": 25.0,
+         "side": "over", "price_at_model": 3.2, "p_final": 0.30, "p_hit_rate_10f": 0.3,
+         "p_ml": None, "p_monte_carlo": 0.33},
+        {"row_type": "settlement", **base, "player": "Jayson Tatum", "market": "pts", "line": 20.0,
+         "side": "over", "outcome": "hit", "y": 1},
+        {"row_type": "settlement", **base, "player": "Jayson Tatum", "market": "pts", "line": 25.0,
+         "side": "over", "outcome": "hit", "y": 1},
+    ])
+    overall = ledger.evaluate(root=root)["overall"]
+    assert overall["variants"]["p_ml"]["market_raw_close"]["n"] == 1

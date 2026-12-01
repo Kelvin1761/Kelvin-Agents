@@ -20,8 +20,11 @@ def _write(path: Path, rows):
     path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
 
 
-def _field_rows(margin_dead: bool):
+def _field_rows(margin_dead: bool, with_time: bool = True):
     rows = []
+    if with_time:        # AU 預期 Time 一定有紀錄（lagged 欄位）
+        rows += [{"week": f"2026-W{w}", "source": "results_csv", "field": "Time", "n": 2000, "fill_rate": 1.0}
+                 for w in range(30, 42)]
     for w in ("2026-W37", "2026-W38", "2026-W39", "2026-W40", "2026-W41"):
         rows.append({"week": w, "source": "results_csv", "field": "Margin", "n": 2000,
                      "fill_rate": 0.0 if (margin_dead and w == "2026-W41") else 0.5})
@@ -58,6 +61,14 @@ class DigestTests(unittest.TestCase):
             _write(root / "AU_Field_Health.jsonl", _field_rows(margin_dead=False))
             text = digest.build("au", root, today=TODAY)
             self.assertIn("✅ 冇欄位變差", text)
+
+    def test_au_without_time_records_is_unjudged_not_quiet(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _write(root / "AU_Field_Health.jsonl", _field_rows(margin_dead=False, with_time=False))
+            text = digest.build("au", root, today=TODAY)
+            self.assertIn("未判", text)
+            self.assertNotIn("冇欄位變差", text)
 
     def test_no_ledgers_yet(self):
         with tempfile.TemporaryDirectory() as t:

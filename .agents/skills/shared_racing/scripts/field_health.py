@@ -46,6 +46,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_contract as dc  # noqa: E402
 
+LAGGED_FIELDS = {("results_csv", "Time"): 3}
+
+# 每個平台「一定要有紀錄」嘅 lagged 欄位：成個 series 冇紀錄 = 未判，唔係冇事。
+# HKJC 冇量 results_csv（results_csv_path 淨係 AU），所以暫時冇預期欄位；將來量咗就喺度加。
+EXPECTED_LAGGED = {"au": (("results_csv", "Time"),), "hkjc": ()}
+
 SOURCES = ("leaf", "evidence", "provenance", "results_csv")
 
 # 每週最少樣本先判。一個 5 場鄉郊場次唔係一個星期。
@@ -67,6 +73,12 @@ DEAD_HEALTHY_FLOOR = 0.50                  # 曾經 ≥50% 有值先叫得「死
 # 用 💀 —— 一個每週都嗌同一句嘅警報好快冇人睇，咁真嘅新問題就會被淹沒。
 # 修好咗就要由呢度剷走，否則佢復活亦睇唔到。
 ACKNOWLEDGED = {}
+
+# 已退出排名／監測嘅 leaf，只由退役週起排除；歷史週仍可追查。
+RETIRED_LEAVES = {
+    "proven_class_feature": "2026-W46",  # EXP-20261113-22
+    "trackwork_trend_score": "2026-W44",  # EXP-20261029-02
+}
 
 WEAK_STATES = frozenset({"fallback", "missing"})
 EMPTY_CELLS = frozenset({"", "—", "-", "nan", "None"})
@@ -386,60 +398,102 @@ def _dead_since(source: str, items: list[dict], week: str) -> str:
     return since
 
 
+def mature_week(week: str, source: str = "", field: str = "", today: dt.date | None = None) -> bool:
+    current_monday = (today or dt.date.today()) - dt.timedelta(days=(today or dt.date.today()).weekday())
+    start = dt.date.fromisoformat(week_start(week))
+    age = (current_monday - start).days // 7
+    return age >= max(1, LAGGED_FIELDS.get((source, field), 1))
+
+
+def _expected_check_week(target_week: str, source: str = "", field: str = "", today: dt.date | None = None) -> str:
+    ref = today or dt.date.today()
+    current_monday = ref - dt.timedelta(days=ref.weekday())
+    lag = max(1, LAGGED_FIELDS.get((source, field), 1))
+    max_mature = iso_week((current_monday - dt.timedelta(weeks=lag)).isoformat())
+    return min(target_week, max_mature) if max_mature else target_week
+
+
 def trend(rows: list[dict], week: str | None = None,
-          today: dt.date | None = None) -> tuple[str | None, list[dict]]:
+          today: dt.date | None = None, platform: str | None = None) -> tuple[str | None, list[dict]]:
     """目標週每條 series 同之前幾週比較。回傳 (week, findings)。"""
-    week = week or latest_week(rows, today)
-    if not week:
+    target_week = week or latest_week(rows, today)
+    if not target_week:
         return None, []
+    if not mature_week(target_week, today=today):
+        return target_week, []
     series: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
         series[(row["source"], row["field"])].append(row)
     findings = []
+    for source, field in EXPECTED_LAGGED.get(platform or "", ()):
+        if (source, field) not in series:
+            findings.append({
+                "week": _expected_check_week(target_week, source, field, today), "source": source,
+                "field": field, "status": "unjudged", "detail": "未判（成個帳冇呢個欄位嘅紀錄）",
+            })
     for (source, field), items in sorted(series.items()):
-        items = sorted(items, key=lambda r: r["week"])
-        history = [r for r in items if r["week"] < week and _enough(r)]
-        if len(history) < MIN_BASELINE_WEEKS:
+        check_week = _expected_check_week(target_week, source, field, today)
+        if source == "leaf" and check_week >= RETIRED_LEAVES.get(field, "9999-W99"):
             continue
-        current = next((r for r in items if r["week"] == week), None)
+        items = sorted(items, key=lambda r: r["week"])
+        history = [r for r in items if r["week"] < check_week and _enough(r)]
+        lagged = (source, field) in LAGGED_FIELDS
+        current = next((r for r in items if r["week"] == check_week), None)
+        if len(history) < MIN_BASELINE_WEEKS:
+            if lagged:       # 要等成熟週嘅欄位：基準唔夠 = 未判，唔可以靜靜當冇事
+                findings.append({
+                    "week": check_week, "source": source, "field": field, "status": "unjudged",
+                    "detail": f"未判（基準只有 {len(history)} 週，需要 {MIN_BASELINE_WEEKS} 週）",
+                })
+            continue
         if current is None:
+            if (source, field) in LAGGED_FIELDS:
+                findings.append({
+                    "week": check_week, "source": source, "field": field,
+                    "status": "unjudged", "detail": f"未判（缺 {check_week} 資料）",
+                })
             # 上一週仲有、今週冇 —— 欄位消失。只限 Logic 來源（CSV 欄位每週都會寫）。
-            if source != "results_csv" and history[-1]["week"] == _previous_week(week):
-                week_has_data = any(r["week"] == week and _enough(r) and r["source"] == source
+            elif source != "results_csv" and history[-1]["week"] == _previous_week(check_week):
+                week_has_data = any(r["week"] == check_week and _enough(r) and r["source"] == source
                                     for r in rows)
                 if week_has_data:
-                    findings.append({"week": week, "source": source, "field": field,
+                    findings.append({"week": check_week, "source": source, "field": field,
                                      "status": "missing", "detail": "上週仲有，今週完全消失"})
             continue
         if not _enough(current):
+            if lagged:
+                findings.append({
+                    "week": check_week, "source": source, "field": field, "status": "unjudged",
+                    "detail": f"未判（{check_week} 樣本不足：n={current.get('n') or 0}）",
+                })
             continue
         verdict = _judge(source, current, history)
         if verdict:
             status, detail = verdict
             provenance = next((r for r in series.get(("provenance", field), [])
-                               if r["week"] == week), {})
+                               if r["week"] == check_week), {})
             if source in {"leaf", "evidence"} and provenance.get("top_value") == "disabled_neutral":
                 share = provenance.get("top_share")
                 if share is not None:
                     detail += f"；其中 {share:.1%} 係引擎明確停用（disabled_neutral），唔等於抽取缺失"
             if source == "leaf":
                 evidence = next((r for r in series.get(("evidence", field), [])
-                                 if r["week"] == week), {})
+                                 if r["week"] == check_week), {})
                 weak = evidence.get("weak_rate")
                 if weak is not None:
                     detail += f"；同期證據 fallback／missing {weak:.1%}"
-            finding = {"week": week, "source": source, "field": field,
+            finding = {"week": check_week, "source": source, "field": field,
                        "status": status, "detail": detail, "n": current.get("n")}
             if status == "dead":
-                finding["since"] = _dead_since(source, items, week)
+                finding["since"] = _dead_since(source, items, check_week)
             reason = ACKNOWLEDGED.get((source, field))
             if reason and status == "dead":
                 finding["status"] = "known"
                 finding["detail"] = reason
             findings.append(finding)
-    order = {"dead": 0, "missing": 1, "degrading": 2, "known": 3}
+    order = {"dead": 0, "missing": 1, "degrading": 2, "unjudged": 3, "known": 4}
     findings.sort(key=lambda f: (order.get(f["status"], 9), f["source"], f["field"]))
-    return week, findings
+    return target_week, findings
 
 
 def _previous_week(week: str) -> str:
@@ -451,7 +505,7 @@ def _previous_week(week: str) -> str:
 SOURCE_LABELS = {"leaf": "leaf 分數", "evidence": "證據狀態",
                  "provenance": "分數來源", "results_csv": "結果 CSV",
                  "adjustment": "騎練調整項"}
-STATUS_ICONS = {"dead": "💀", "missing": "❓", "degrading": "📉", "known": "ℹ️"}
+STATUS_ICONS = {"dead": "💀", "missing": "❓", "degrading": "📉", "unjudged": "⏸️", "known": "ℹ️"}
 
 
 def known_line(known: list[dict]) -> str:
@@ -461,10 +515,13 @@ def known_line(known: list[dict]) -> str:
     return f"{STATUS_ICONS['known']} 已知死欄：" + "、".join(parts)
 
 
-def format_findings(platform: str, week: str | None, findings: list[dict], limit: int | None = None) -> str:
+def format_findings(platform: str, week: str | None, findings: list[dict], limit: int | None = None,
+                    *, today: dt.date | None = None) -> str:
     title = f"欄位健康趨勢 — {platform.upper()} {week or '(冇數據)'}"
     if not week:
         return f"{title}\n未有足夠紀錄，先跑 --record"
+    if not mature_week(week, today=today):
+        return f"{title}\n⏸️ 未判（{week} 尚未結束）"
     active = [f for f in findings if f["status"] != "known"]
     known = [f for f in findings if f["status"] == "known"]
     lines = [title]
@@ -473,14 +530,22 @@ def format_findings(platform: str, week: str | None, findings: list[dict], limit
     shown = active[:limit] if limit else active
     for f in shown:
         since = f.get("since")
-        tail = f"（{since} 起）" if since and since != f["week"] else ("（今週新出現）" if since else "")
+        diff_week = f.get("week") and f["week"] != week
+        parts = []
+        if diff_week:
+            parts.append(f"比較 {f['week']}")
+        if since and since != f["week"]:
+            parts.append(f"{since} 起")
+        elif since:
+            parts.append("該週新出現" if diff_week else "今週新出現")
+        tail = f"（{'；'.join(parts)}）" if parts else ""
         lines.append(f"{STATUS_ICONS.get(f['status'], '•')} [{SOURCE_LABELS.get(f['source'], f['source'])}] "
                      f"{f['field']}: {f['detail']}{tail}")
     if limit and len(active) > limit:
         lines.append(f"…另外 {len(active) - limit} 項（跑 field_health.py --trend 睇全部）")
     if known:
         lines.append(known_line(known))
-    if active:
+    if any(f["status"] in ("dead", "missing", "degrading") for f in active):
         lines.append("（只係警告。如果呢週改過引擎，leaf／來源變化可能係設計使然。）")
     return "\n".join(lines)
 
@@ -512,9 +577,12 @@ def main(argv=None) -> int:
         print(f"已記錄 {len(rows)} 行（{span}）→ {out}")
 
     if args.trend:
-        week, findings = trend(read_ledger(out), args.week)
+        week, findings = trend(read_ledger(out), args.week, platform=args.platform)
         if args.json:
-            print(json.dumps({"week": week, "findings": findings}, ensure_ascii=False, indent=2))
+            payload = {"week": week, "findings": findings}
+            if week and not mature_week(week):
+                payload["status"] = "unjudged"
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             print(format_findings(args.platform, week, findings))
     return 0
