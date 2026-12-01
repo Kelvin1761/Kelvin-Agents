@@ -444,6 +444,22 @@ def diff(a: dict, b: dict) -> list[str]:
     return out
 
 
+
+def setUpModule():
+    # unittest and pytest must isolate the recorder, including setUpClass writes.
+    global _first_seen_tmp, _first_seen_patch
+    from unittest.mock import patch
+    import au_formguide_first_seen
+    _first_seen_tmp = tempfile.TemporaryDirectory()
+    _first_seen_patch = patch.object(au_formguide_first_seen.wongchoi_paths, "AU_RACING", Path(_first_seen_tmp.name))
+    _first_seen_patch.start()
+
+
+def tearDownModule():
+    _first_seen_patch.stop()
+    _first_seen_tmp.cleanup()
+
+
 class FutureAppendInvarianceTests(unittest.TestCase):
     """每個 case：只喺**一個**來源加 F，D 嘅指紋一定要唔變。"""
 
