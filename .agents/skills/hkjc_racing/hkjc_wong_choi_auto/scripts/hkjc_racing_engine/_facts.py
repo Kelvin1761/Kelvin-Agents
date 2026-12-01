@@ -3,6 +3,7 @@
 No scoring here — only reading, parsing and normalising what the extractor wrote.
 """
 import datetime as _dt
+import os
 import re
 
 from .live_priors import (
@@ -416,6 +417,8 @@ class HorseFacts:
         if recent is not None:
             return recent
         if self._recent_jockey_history_rows():
+            if os.environ.get("WC_HKJC_JT_C1") == "1":
+                return self._profile_jockey_horse_record(current_jockey)
             # Recency table present but current jockey absent → no recent signal.
             return None
         # Legacy fallback: no 近6場 table → use full combo table row.
@@ -430,6 +433,43 @@ class HorseFacts:
                     "place_rate": row["place_rate"],
                 }
         return None
+
+    def _profile_jockey_horse_record(self, current_jockey):
+        """Experimental dated HK profile fallback; ambiguous dates are excluded."""
+        try:
+            today = _dt.date.fromisoformat(str(self.race_context.get("race_date") or "")[:10])
+        except (TypeError, ValueError):
+            return None
+        if not current_jockey:
+            return None
+        season = today.year if today.month >= 9 else today.year - 1
+        dates = {}
+        for row in self.data.get("hk_history") or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                day = _dt.date.fromisoformat(str(row.get("date") or ""))
+            except ValueError:
+                continue
+            if not (_dt.date(season - 1, 9, 1) <= day < today):
+                continue
+            dates.setdefault(day, []).append(row)
+        finishes = []
+        for rows in dates.values():
+            if len(rows) != 1 or self._clean(rows[0].get("jockey")) != current_jockey:
+                continue
+            raw = str(rows[0].get("placing") or "")
+            if re.fullmatch(r"[1-9]\d*", raw):
+                finishes.append(int(raw))
+        if not finishes:
+            return None
+        n = len(finishes)
+        wins = finishes.count(1)
+        return {"starts": float(n), "wins": float(wins),
+                "places": float(sum(x <= 2 for x in finishes)),
+                "avg_finish": round(sum(finishes) / n, 1),
+                "win_rate": round(100 * wins / n, 1),
+                "place_rate": round(100 * sum(x <= 3 for x in finishes) / n, 1)}
 
     def _recent_jockey_horse_record(self, current_jockey):
         """Current jockey's record over the horse's recent races (近6場 table).
