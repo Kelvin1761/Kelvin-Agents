@@ -30,13 +30,21 @@ def normalize_race_date(value):
     return None
 
 
+def require_iso_date(value):
+    """Target dates in any accepted format → ISO（Sol 2026-12-02：`20261101` 唔可以用原字串比較）。"""
+    normalized = normalize_race_date(value)
+    if normalized is None:
+        raise ValueError(f"invalid target date: {value!r}")
+    return normalized
+
+
 def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, audit=None):
     """Return observations visible by cutoff for races strictly before target_date.
 
     key, if supplied, is (track, race_date, race_number, distance). Cutoffs must
     be timezone-aware. Open read-only so a missing database cannot be created.
     """
-    date.fromisoformat(target_date)
+    target_date = require_iso_date(target_date)
     if cutoff_utc.tzinfo is None or cutoff_utc.utcoffset() is None:
         raise ValueError("cutoff must be timezone-aware")
     cutoff = cutoff_utc.astimezone(timezone.utc).isoformat(timespec="microseconds")

@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'au_wong_choi_auto' / 'scripts'))
 from au_racing_engine import full_time_speed as fts, sb_full_time as s2, winning_time_speed as wt
-from au_first_seen_query import first_seen_query, normalize_race_date
+from au_first_seen_query import first_seen_query, normalize_race_date, require_iso_date
 from claw_sportsbet_form import clean_run_track
 
 
@@ -48,6 +48,7 @@ def _visible_lines(db_path, target_date, cutoff, audit):
 
 def build_tables(db_path, target_date, cutoff):
     """Build cutoff tables; WinningTime conflicts retain the earliest-seen value."""
+    target_date = require_iso_date(target_date)   # 查詢同 builder 共用同一個 ISO 值
     raw = defaultdict(lambda: {'wt': set(), 'rows': {}, 'going': set(), 'rating': set(),
                                'class': set(), 'first_seen': '9999-99-99'})
     unique = {}
