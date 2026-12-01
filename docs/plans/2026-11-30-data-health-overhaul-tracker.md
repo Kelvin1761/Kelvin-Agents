@@ -123,6 +123,8 @@
 | NBA SGM 唔要朝早換注單（多數晚上已落注） | 🟡 做緊 | |
 | NBA SGM 加 Sportsbet 連結（似大細盤／網球） | 🟡 做緊 | |
 | 確保唔漏任何加落嚟嘅工作 | ✅ 呢張表 | |
+| 改善空間逐項核實（做咗未／冇問題就移除） | 🟡 查完：AU 試閘 71% = 假缺口（六仗截斷 disabled_neutral 當弱）→ 修計法移除；HKJC 人馬歷史 = 做緊（EXP-20261201-20），清單亂連舊實驗 → 修；TML 30 日 = 週內最大值，實際 ~9 日 → 改最新值；**網球場地 11-15 起 0%（新發現死數據）** → Terra 21:00 修＋重播；break point 67% → 一齊查；winsor10 → 12-02 tracker 自動判 retain；NBA S2 → gate | gap_report／surface 分支 |
+| NBA S2 開 gate 睇精選有冇更好 | 🟡 EXP-20261201-22 預先登記（精選重播 MS vs MS2，ROI 差 CI、換注數）→ Terra 21:00 | |
 
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
