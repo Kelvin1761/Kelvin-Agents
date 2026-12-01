@@ -1,0 +1,155 @@
+{
+ "coverage": {
+  "snapshot_meetings": 527,
+  "horses": 40325,
+  "field_present_pct": {
+   "venue_poor": 100.0,
+   "prep_runs": 70.9,
+   "days_since_last": 91.0,
+   "trip_cut": 89.6
+  },
+  "prep_cycle_has_history_pct": 95.8,
+  "agreement_with_engine_tags": {
+   "venue_poor": {
+    "agree": 8646,
+    "compared": 8646,
+    "pct": 100.0
+   },
+   "trip_cut": {
+    "agree": 8646,
+    "compared": 8646,
+    "pct": 100.0
+   },
+   "prep_third_up": {
+    "agree": 38700,
+    "compared": 38700,
+    "pct": 100.0
+   },
+   "days_bin": {
+    "agree": 38700,
+    "compared": 38700,
+    "pct": 100.0
+   }
+  },
+  "cohort_horses": {
+   "EXP-20261201-05": 3128,
+   "EXP-20261201-06": 4125,
+   "EXP-20261201-07": 2307,
+   "EXP-20261201-08": 1977
+  }
+ },
+ "history": {
+  "EXP-20261201-05": {
+   "hypothesis": "H-au-2026-11-26-1 同場未上過名 model_over",
+   "born": "2026-11-26",
+   "window": [
+    "2026-08-05",
+    "2026-10-27"
+   ],
+   "all_horses_in_window": 14305,
+   "cohort_horses": 1119,
+   "model": {
+    "n": 1119,
+    "days": 38,
+    "resid_pp": -1.49,
+    "ci95_pp": [
+     -3.73,
+     0.6
+    ]
+   },
+   "market": {
+    "n": 1102,
+    "days": 38,
+    "resid_pp": 0.78,
+    "ci95_pp": [
+     -1.08,
+     2.85
+    ]
+   }
+  },
+  "EXP-20261201-06": {
+   "hypothesis": "H-au-2026-11-26-2 休後第三仗 model_under",
+   "born": "2026-11-26",
+   "window": [
+    "2026-08-05",
+    "2026-10-27"
+   ],
+   "all_horses_in_window": 14305,
+   "cohort_horses": 1502,
+   "model": {
+    "n": 1502,
+    "days": 38,
+    "resid_pp": 0.63,
+    "ci95_pp": [
+     -1.28,
+     2.64
+    ]
+   },
+   "market": {
+    "n": 1489,
+    "days": 38,
+    "resid_pp": -1.32,
+    "ci95_pp": [
+     -3.33,
+     0.59
+    ]
+   }
+  },
+  "EXP-20261201-07": {
+   "hypothesis": "H-au-2026-11-26-3 隔 36–89 日 model_over",
+   "born": "2026-11-26",
+   "window": [
+    "2026-08-05",
+    "2026-10-27"
+   ],
+   "all_horses_in_window": 14305,
+   "cohort_horses": 902,
+   "model": {
+    "n": 902,
+    "days": 38,
+    "resid_pp": -0.13,
+    "ci95_pp": [
+     -3.04,
+     2.47
+    ]
+   },
+   "market": {
+    "n": 886,
+    "days": 38,
+    "resid_pp": 0.5,
+    "ci95_pp": [
+     -2.42,
+     3.11
+    ]
+   }
+  },
+  "EXP-20261201-08": {
+   "hypothesis": "H-au-2026-11-27-1 大幅縮程 model_over",
+   "born": "2026-11-27",
+   "window": [
+    "2026-08-05",
+    "2026-10-28"
+   ],
+   "all_horses_in_window": 14652,
+   "cohort_horses": 742,
+   "model": {
+    "n": 742,
+    "days": 39,
+    "resid_pp": -5.69,
+    "ci95_pp": [
+     -9.24,
+     -1.69
+    ]
+   },
+   "market": {
+    "n": 727,
+    "days": 39,
+    "resid_pp": -0.06,
+    "ci95_pp": [
+     -3.63,
+     3.72
+    ]
+   }
+  }
+ }
+}

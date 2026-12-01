@@ -2399,8 +2399,7 @@ class RacingEngine(NarrativeMixin):
         return {"starts": 0, "wins": 0, "seconds": 0, "thirds": 0, "places": 0}
 
     def _distance_m(self):
-        match = re.search(r"(\d+)", str(self.race_context.get("distance") or ""))
-        return int(match.group(1)) if match else 0
+        return _stab.distance_m(self.race_context.get("distance"))
 
     def _meeting_bias_brief(self):
         return str(self._track_context().get("meeting_bias") or "").strip()
@@ -3079,9 +3078,8 @@ class RacingEngine(NarrativeMixin):
     def _trip_change_adjustment(self, fq, fq_note):
         """大幅增程／縮程 → 近績質素分 −5（`stability.trip_change`）。"""
         trip_runs = self.data.get("form_quality_runs") or []
-        last_trip = parse_float(trip_runs[0].get("distance")) if trip_runs else None
         today_trip = self._distance_m()
-        delta, change = _stab.trip_change(today_trip, last_trip)
+        delta, change, last_trip = _stab.trip_change_from_runs(trip_runs, today_trip)
         if not delta:
             return fq, fq_note
         detail = getattr(self, "form_quality_detail", None)
