@@ -125,22 +125,34 @@ def run():
                 'logloss': sum(r['loss'] for r in rows)/n if n else None,
                 'stat': dict(Counter(r['market'] for r in rows)),
                 'clv': clv.summary([{'clv': r['clv']} for r in rows])}
-    days = sorted(day_stats)
-    rng, boot = random.Random(20261201), []
-    for _ in range(2000):
-        chosen = [rng.choice(days) for _ in days]
-        sample = {arm: [r for day in chosen for r in rows if r['day'] == day] for arm, rows in all_rows.items()}
-        if sample['ms'] and sample['ms2']:
-            boot.append(summary(sample['ms2'])['roi'] - summary(sample['ms'])['roi'])
-    boot.sort()
     def identity(r):
         return (r['day'], r['game_tag'], r['player'], r['market'], r['ou_line'], r['side'])
     a, b = (set(map(identity, all_rows[name])) for name in ('ms', 'ms2'))
+    days = sorted(day_stats)
+
+    def scenario(rows):
+        rng, boot = random.Random(20261201), []
+        for _ in range(2000):
+            chosen = [rng.choice(days) for _ in days]
+            sample = {arm: [r for day in chosen for r in arm_rows if r['day'] == day]
+                      for arm, arm_rows in rows.items()}
+            if sample['ms'] and sample['ms2']:
+                boot.append(summary(sample['ms2'])['roi'] - summary(sample['ms'])['roi'])
+        boot.sort()
+        ms, ms2 = summary(rows['ms']), summary(rows['ms2'])
+        return {'ms': ms, 'ms2': ms2,
+                'roi_difference': ms2['roi'] - ms['roi'] if ms['n'] and ms2['n'] else None,
+                'roi_difference_ci95': [boot[50], boot[1949]] if len(boot) == 2000 else None,
+                'bootstrap_valid': len(boot)}
+
     return {'days': day_stats, 's2_forward_legs': eligible_count, 'diagnostics': dict(diagnostics),
-            'ms': summary(all_rows['ms']), 'ms2': summary(all_rows['ms2']),
-            'roi_difference': summary(all_rows['ms2'])['roi'] - summary(all_rows['ms'])['roi'],
-            'roi_difference_ci95': [boot[50], boot[1949]] if len(boot) == 2000 else None,
-            'shared': len(a & b), 'only_ms': len(a - b), 'only_ms2': len(b - a), 'picks': all_rows}
+            'shared': len(a & b), 'only_ms': len(a - b), 'only_ms2': len(b - a),
+            'scenarios': {
+                'only_ms2_valid': scenario(all_rows),
+                'only_ms2_void': scenario({'ms': all_rows['ms'],
+                                           'ms2': [r for r in all_rows['ms2'] if identity(r) in a]}),
+            }, 'picks': all_rows}
+
 
 
 if __name__ == '__main__':
