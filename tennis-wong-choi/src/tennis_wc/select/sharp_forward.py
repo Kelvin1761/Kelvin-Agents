@@ -9,6 +9,11 @@ moving later never change a bet; ROI counts only these frozen rows.
 
 Paper only: never sent as a card, never on the dashboard, never a live bet.
 Changing any rule = a new experiment, not an edit here.
+
+STOPPED 2026-11-30 (Kelvin): 71 decided matches produced one bet -- after commission
+EV > 0 almost never happens, so the design has no sample. `record()` now writes
+nothing and the milestone push is off; the existing rows and read helpers stay for
+the record. The Betfair price collection continues (see `select/betfair_clv.py`).
 """
 from __future__ import annotations
 
@@ -27,6 +32,8 @@ PRICE_TOLERANCE = timedelta(minutes=20)
 START_TOLERANCE = timedelta(hours=6)
 EV_THRESHOLD = 0.0
 FIRST_LOOK, FINAL_VERDICT = 300, 1000
+STOPPED = True
+STOP_REASON = "Kelvin 2026-11-30 停：條件近乎冇樣本"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sharp_forward_picks (
@@ -147,6 +154,8 @@ def record(conn, now: datetime | None = None) -> dict:
     """Freeze every decision that is ready. Returns counts."""
     now = now or datetime.now(timezone.utc)
     ensure_schema(conn)
+    if STOPPED:
+        return {"stopped": True, "reason": STOP_REASON}
     counts = {"ready": 0, "no_market": 0, "no_price": 0, "decided": 0, "bets": 0}
     for snap in decision_snapshots(conn, now):
         counts["ready"] += 1

@@ -106,6 +106,13 @@ class StopAndPerfTests(unittest.TestCase):
         self.assertTrue(any("⛔" in l for l in lines))
         self.assertTrue(any("未到判決點，唔准提早停" in l for l in lines))
 
+    def test_stopped_without_verdict_shows_decision_and_reason(self):
+        r = fb.row("s", "Sharp", "EXP-S", status="stop", note="Kelvin 決定停止")
+        fb.publish("tennis", [r], now=NOW)
+        line = next(l for l in fb.render(fb.board(now=NOW)) if "Sharp" in l)
+        self.assertIn("已停：Kelvin 決定停止", line)
+        self.assertNotIn("判決 None", line)
+
     def test_nba_board_verdict_mapping(self):
         sys.path.insert(0, str(SKILLS / "nba" / "nba_daily_auto"))
         import nba_forward_tracker as t

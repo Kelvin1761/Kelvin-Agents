@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) | 2026-11-30 | Tennis | 停 EXP-20261116-23（Sportsbet 對 Betfair 紙上測試）；Betfair 價改做精選嘅 CLV／模型對比診斷 | **停測試**（71 場只 1 注，冇樣本）；新診斷只量度、唔准擇參 |
 | [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) | 2026-11-29 | NBA | SGM 揀腳改用 C（MS2 聯合機率最高）上線，B2 做 shadow，真報價比 ROI | **協議（上線前 commit）**：C 報價 ≥2.0 先出注、停損由零分開計；60 日＋C 150 注判一次；功效低，主要睇 C 會唔會明顯蝕多過 B2 |
 | [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) | 2026-11-27 | NBA | SGM（B2）揀腳改用 MS2 會唔會好啲（事後回測） | **探索，冇改 code**：只換 edge 冇分別（1 對 2）；揀 MS2 聯合機率最高全中 44.7% 對 32.1%（12 對 2），但組合平啲（2.12 對 2.45），粗略兩個都蝕；冇真 SGM 報價唔判。B2 池單腳 MS2 log-loss −0.0047 [−0.0078,−0.0016] |
 | [EXP-20261127-41](EXP-20261127-41-nba-ms2-golive-profit-forward-protocol.md) | 2026-11-27 | NBA | MS2 上線後盈利有冇改善（live MS2 對 shadow 舊 MS，同一張盤） | **協議（上線前 commit）**：p_final 改 MS2、舊 MS 做 `p_legacy` shadow；現有 forward 改讀 `p_legacy` 樣本唔斷；主指標全部 edge≥5pp 大細盤 ROI 差，28 日＋600 注判一次 |
@@ -684,6 +685,7 @@
 - [EXP-20261127-80](EXP-20261127-80-hkjc-scenario-magnitude-by-surface.md) — HKJC 情境幅度分草地／全天候量：全天候樣本細（CI ±8pp+），預先登記得守中過（反向）；Kelvin 揀全天候利放頭 ±6pp（量到 +10pp，未過 holdout）。另揭 2024–25 季賽果 `course` 全空（168 場全天候當草地）。
 - [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) — NBA SGM 揀腳用 MS2 回測：換 edge 冇用；揀聯合機率最高中得多但組合平啲，要真報價 shadow 先判。
 - [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) — NBA SGM 改用 C 上線協議＋真報價 forward（C vs B2 shadow，60 日／150 注）。
+- [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) — 停 Sportsbet 對 Betfair 紙上測試；Betfair 價做精選診斷基準（betfair_clv，只診斷）。
 - [EXP-20261201-02](EXP-20261201-02-nba-assists-residual-forward.md) — NBA 助攻大細腿殘差 forward：3,000 腿及 30 日後一次判決。
 - [EXP-20261201-03](EXP-20261201-03-nba-threes-residual-forward.md) — NBA 三分大細腿殘差 forward：3,000 腿及 30 日後一次判決。
 - [EXP-20261130-01](EXP-20261130-01-tennis-featured-data-completeness-gate.md) — 網球精選加數據完整度門檻（兩人發球 profile 都可用先上，12-01 live）；冇門檻舊規則由 shadow `no_data_gate` 追蹤。
