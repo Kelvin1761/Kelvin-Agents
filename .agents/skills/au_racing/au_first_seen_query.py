@@ -50,3 +50,36 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None):
         db.create_function("utc_timestamp", 1, utc_timestamp, deterministic=True)
         db.row_factory = sqlite3.Row
         return [dict(row) for row in db.execute(sql, params)]
+
+
+def target_formguide_version(db_path, meeting_date, venue, race_number, cutoff_utc):
+    """Return the latest committed source version visible at cutoff, or None.
+
+    The caller can use ``cache_key`` for derived data; it includes both the
+    precise UTC cutoff and the immutable database version ID and content hashes.
+    """
+    date.fromisoformat(meeting_date)
+    if cutoff_utc.tzinfo is None or cutoff_utc.utcoffset() is None:
+        raise ValueError("cutoff must be timezone-aware")
+    cutoff = cutoff_utc.astimezone(timezone.utc)
+    with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            "SELECT * FROM formguide_versions WHERE meeting_date = ? AND venue = ? AND race_number = ?",
+            (meeting_date, venue, str(race_number)),
+        )
+        visible = []
+        for row in rows:
+            observed = datetime.fromisoformat(row["observed_at_utc"])
+            if observed.tzinfo is None or observed.utcoffset() is None:
+                raise ValueError("stored timestamp must be timezone-aware")
+            observed = observed.astimezone(timezone.utc)
+            if observed <= cutoff:
+                visible.append((observed, row["id"], dict(row)))
+        if not visible:
+            return None
+        _, _, result = max(visible, key=lambda item: (item[0], item[1]))
+        result["cache_key"] = (str(Path(db_path).resolve()), meeting_date, venue,
+                               str(race_number), cutoff.isoformat(timespec="microseconds"),
+                               result["id"], result["sha256"], result.get("history_sha256"))
+        return result

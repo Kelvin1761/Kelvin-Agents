@@ -53,3 +53,30 @@ def test_cutoff_preserves_submillisecond_precision(tmp_path):
         ''')
     assert first_seen_query(path, '2026-01-02', datetime(2026, 1, 1, 0, 0, 0, 100, tzinfo=timezone.utc)) == []
     assert len(first_seen_query(path, '2026-01-02', datetime(2026, 1, 1, 0, 0, 0, 200, tzinfo=timezone.utc))) == 1
+
+
+def test_target_version_and_cache_key_respect_precise_cutoff(tmp_path):
+    from au_first_seen_query import target_formguide_version
+
+    path = tmp_path / 'versions.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+        CREATE TABLE formguide_versions (id INTEGER, meeting_date TEXT, venue TEXT,
+          race_number TEXT, observed_at_utc TEXT, sha256 TEXT, history_sha256 TEXT, content BLOB);
+        INSERT INTO formguide_versions VALUES (1,'2026-01-02','T','1','2026-01-01T00:00:00+00:00','a','h1',X'61');
+        INSERT INTO formguide_versions VALUES (2,'2026-01-02','T','1','2026-01-01T00:00:00.000200+00:00','b','h2',X'62');
+        ''')
+    early = datetime(2026, 1, 1, 0, 0, 0, 100, tzinfo=timezone.utc)
+    late = datetime(2026, 1, 1, 0, 0, 0, 200, tzinfo=timezone.utc)
+    first = target_formguide_version(path, '2026-01-02', 'T', 1, early)
+    second = target_formguide_version(path, '2026-01-02', 'T', 1, late)
+    assert first['content'] == b'a'
+    assert second['content'] == b'b'
+    assert first['cache_key'] != second['cache_key']
+    same_version = target_formguide_version(path, '2026-01-02', 'T', 1,
+                                           datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert same_version['id'] == first['id']
+    assert same_version['cache_key'] != first['cache_key']
+    assert target_formguide_version(path, '2026-01-02', 'T', 2, late) is None
+    with pytest.raises(ValueError):
+        target_formguide_version(path, '2026-01-02', 'T', 1, datetime(2026, 1, 1))
