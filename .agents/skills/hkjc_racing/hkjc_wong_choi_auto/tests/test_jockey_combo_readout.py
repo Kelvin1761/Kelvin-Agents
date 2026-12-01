@@ -9,6 +9,8 @@ AUTO = ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
 sys.path.insert(0, str(AUTO))
 
 from hkjc_racing_engine.engine_core import RacingEngine  # noqa: E402
+from hkjc_racing_engine.jockey_history import prior_rides_with_horse  # noqa: E402
+from hkjc_racing_engine.tags import _first_ride_tag  # noqa: E402
 
 BLOCK = """人馬組合統計 [V5.3 近2季]:**
   今場騎師: {jockey}
@@ -26,18 +28,46 @@ BLOCK = """人馬組合統計 [V5.3 近2季]:**
 """
 
 
-def _reason(jockey: str) -> str:
-    horse = {"horse_name": "鋼鐵安防", "jockey": jockey, "trainer": "徐雨石",
-             "_data": {"jockey_combo_block": BLOCK.format(jockey=jockey)}}
+def _horse(jockey: str, prior: int | None = None, note: str | None = None) -> dict:
+    data = {"jockey_combo_block": BLOCK.format(jockey=jockey)}
+    if prior is not None:
+        data["jockey_prior_rides"] = prior
+    if note is not None:
+        data["jockey_change_note"] = note
+    return {"horse_name": "鋼鐵安防", "jockey": jockey, "trainer": "徐雨石", "_data": data}
+
+
+def _reason(jockey: str, prior: int | None = None, note: str | None = None) -> str:
+    horse = _horse(jockey, prior, note)
     engine = RacingEngine(horse, {"venue": "跑馬地", "distance": "1200m"})
     rows = engine._data_readout({}, {"race_shape": 60.0, "trainer_signal": 60.0})
     return next(r["reason"] for r in rows if "／" in str(r.get("value", "")) and "徐雨石" in str(r.get("value", "")))
 
 
 def test_new_jockey_without_record_does_not_borrow_another_jockeys_row() -> None:
-    reason = _reason("紀仁安")
+    reason = _reason("紀仁安", prior=0)
     assert "4仗" not in reason and "黃寶妮" not in reason
     assert "首次策騎此駒" in reason
+
+
+def test_rode_before_two_seasons_is_not_called_first() -> None:
+    reason = _reason("紀仁安", prior=3)
+    assert "首次" not in reason and "近兩季未有合作（曾策此駒3次）" in reason
+
+
+def test_one_standard_structured_field_or_legacy_note() -> None:
+    assert prior_rides_with_horse(_horse("紀仁安", prior=0)) == 0
+    assert prior_rides_with_horse(_horse("紀仁安", note="今仗轉用騎師紀仁安（與此駒首次合作）")) == 0
+    assert prior_rides_with_horse(_horse("紀仁安", note="今仗轉用騎師紀仁安（曾策此駒2次，1勝）")) == 2
+    assert prior_rides_with_horse(_horse("紀仁安")) is None
+
+
+def test_first_ride_label_is_unscored_note() -> None:
+    tags = _first_ride_tag(_horse("紀仁安", prior=0))
+    assert [t["label"] for t in tags] == ["首次策騎"]
+    assert tags[0]["scored"] is False and "未入分" in tags[0]["why"]
+    assert _first_ride_tag(_horse("紀仁安", prior=2)) == []
+    assert _first_ride_tag(_horse("紀仁安")) == []
 
 
 def test_returning_jockey_still_shows_own_record() -> None:

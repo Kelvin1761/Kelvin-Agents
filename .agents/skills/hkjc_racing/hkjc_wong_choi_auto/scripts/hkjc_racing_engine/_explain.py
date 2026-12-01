@@ -5,6 +5,7 @@ Display only — nothing here may change a score (see display-only-changes-leak-
 import re
 from datetime import date
 
+from .jockey_history import prior_rides_with_horse
 from .matrix_mapper import (
     DEBUT_MATRIX_FORMULAS,
     MATRIX_FORMULAS,
@@ -668,8 +669,12 @@ class Explanations:
             parts_r.append(f"今仗轉用上格騎師{jc['jockey']}" if jscore >= 75 else f"今仗換上{jc['jockey']}")
         elif jc.get("jockey"):
             parts_r.append(f"續配{jc['jockey']}")
-        if row is None and jc.get("changed") and jc.get("jockey") and self._jockey_combo_rows():
-            parts_r.append("首次策騎此駒")
+        if row is None and jc.get("changed") and jc.get("jockey"):
+            prior = prior_rides_with_horse(self.horse_data)
+            if prior == 0:
+                parts_r.append("首次策騎此駒")
+            elif prior:
+                parts_r.append(f"近兩季未有合作（曾策此駒{prior}次）")
         if row and row.get("starts", 0) >= 1:
             wins, places, avg = int(row.get("wins", 0)), int(row.get("places", 0)), row.get("avg_finish", 0)
             rec = f"{int(row['starts'])}仗{wins}勝{places}上名、平均{avg:.1f}名"

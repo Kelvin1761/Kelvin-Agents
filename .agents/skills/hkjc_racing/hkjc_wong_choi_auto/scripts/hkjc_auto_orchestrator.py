@@ -276,6 +276,7 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             data["prev_jockey"] = last_j   # 換騎 chip 用（前→今），唔使再搵馬匹頁
         if declared and last_j and declared != last_j:
             prior = [e for e in ents if str(e.get("jockey") or "").strip() == declared]
+            data["jockey_prior_rides"] = len(prior)   # jockey_history.prior_rides_with_horse 讀（唯一標準）
             if prior:
                 wins = sum(1 for e in prior if e.get("placing") == 1)
                 win_txt = f"，{wins}勝" if wins else ""

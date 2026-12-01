@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 
 PURTON = "潘頓"
+from .jockey_history import prior_rides_with_horse
 from .distance_move import BIG_MOVE  # 大幅增減程門檻（400 米）只有一份：引擎組件
 # 首本路程（EXP-20261118-05，Kelvin 2026-11-18）：同程 ≥2 仗而且上名率 > 2/3。舊門檻（≥3 仗、上名率 ≥40% 或勝率 ≥25%）
 # 冇量過；回放只有上名率 >2/3 嗰組實際入頭三多過模型（dev／holdout 都 +3.5pp），34–66%、有贏過都 ≈0。
@@ -286,9 +287,15 @@ def _jockey_change_tag(horse: dict, auto: dict, runs: list[dict]) -> list[dict]:
                    if a.get("factor") == "換騎" and a.get("delta")), None)
     if scored:
         label = f"換騎（{prev}→{today}）" if prev and prev != today else f"換騎（今仗 {today}）"
-        first = "首次合作" in str(data.get("jockey_change_note") or "")
-        why = str(scored.get("evidence") or "") + ("；今仗騎師首次策騎此駒" if first else "")
-        return [_tag("jockey_change", label, "bad", why=why, scored=True)]
+        return [_tag("jockey_change", label, "bad", why=str(scored.get("evidence") or ""), scored=True)]
+    return []
+
+
+def _first_ride_tag(horse: dict) -> list[dict]:
+    """今仗騎師首次策騎此駒（按馬匹頁全部往績；Kelvin 2026-12-01 要獨立 label）。未入分。"""
+    if prior_rides_with_horse(horse) == 0:
+        return [_tag("first_ride", "首次策騎", "note",
+                     why="今仗騎師之前從未策騎此駒（按馬匹頁全部往績）。只係提示，未入分。")]
     return []
 
 
@@ -1003,7 +1010,7 @@ def _incident_tag(auto: dict) -> list[dict]:
 
 def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict,
                priority: str = "", extra: list | None = None, horses: dict | None = None) -> dict:
-    special = _trainer_tags(auto) + _jockey_change_tag(horse, auto, runs) + _distance_venue_tags(horse, auto, runs, meta) + _distance_move_tags(auto)
+    special = _trainer_tags(auto) + _jockey_change_tag(horse, auto, runs) + _first_ride_tag(horse) + _distance_venue_tags(horse, auto, runs, meta) + _distance_move_tags(auto)
     special += _surface_move_tags(horse, auto) + _class_move_tags(horse, meta) + _age_weight_tag(horse)
     venue = _same_distance_venue_tags(auto)
     if venue:   # 同一件事（同程）只出一個 chip：場地 chip 已講晒 distance_fit
