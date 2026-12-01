@@ -19,7 +19,8 @@ Kelvin 2026-11-24：佢自己唔再點用 Codex，全部交畀 Claude 決定幾�
   chore   Gemini Hydrogen —— 寫入簡單改動（只改檔、行唔到 shell；Gemini 停派就退返 Luna）
   sprint  Gemini Hydrogen —— 寫入快手 feature／測試／批量改（Terra 級但快好多；Gemini 停派就退返 Terra）
 
-分工（Kelvin 2026-11-25）：Opus 總指揮；Hydrogen＋Terra 做日常；Sol 把關；Astra 做設計同難題。
+分工（Kelvin 2026-11-25；12-01 改）：Opus 總指揮；Terra（＋Claude Sonnet／Haiku subagent）做日常；Sol 把關；Astra 做設計同難題。
+Hydrogen 只留畀自動化（覆盤寫手、自動維修診斷），route 唔再派日常（Kelvin 2026-12-01）。
 Codex 每週額度預算：Terra 45pp、Sol 30pp、Astra 15pp（design＋deep 共用），其餘預留。
 每次 Codex run 記低前後 7 日窗用量差（`weekly_pp`），超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 
@@ -996,10 +997,12 @@ def _probe_once() -> list[dict]:
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     # Kelvin 2026-11-30：多用 Claude Sonnet／Haiku subagent（Agent tool 嘅 model: "sonnet"／"haiku"）慳 Opus。
     # 佢哋同 Opus 共用 Claude 每週額度但平好多：排喺 Gemini／Codex 之後、Opus 之前；查詢用 Haiku、其餘用 Sonnet。
-    "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
-    "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
-    "edit": ("A", [("chore", "gemini"), ("sonnet", "claude"), ("chore", "codex"), ("opus", "")], "簡單機械式改動"),
-    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
+    # Kelvin 2026-12-01：Hydrogen（Gemini）退出日常分工，額度留畀自動化 —— 覆盤寫手（review_ai）同自動維修診斷
+    # （self_repair）直接叫 Hydrogen，唔經 route。日常改由 Codex／Claude subagent 做。
+    "lookup": ("A", [("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
+    "big-read": ("A", [("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
+    "edit": ("A", [("chore", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
+    "feature": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
     "heavy": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "大型實作、長時間腳本、重構（太大就拆細畀 sprint）"),
     "3d": ("C", [("grunt", "codex"), ("opus", "")], "3D／Blender（bpy）、遊戲素材；難題先 route design"),
     "review": ("B", [("review", "codex"), ("opus", "")], "B 級覆核：模型、leakage、release、排程（Opus 頂上時可加 third 輔助）"),

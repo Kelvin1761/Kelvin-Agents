@@ -144,7 +144,8 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
 唔使 Kelvin 開口。入口係 `.agents/scripts/codex_delegate.py`（`status` 報 Codex／Gemini 狀態、系列預算同收貨率；`route` 揀人；`run <角色>` 派工；Claude 額度用 `mcp__ccd_session_mgmt__get_usage` 睇），
 做法同 brief 範本喺 `.claude/skills/codex-delegate/`。角色一律揀該系列最新模型（`codex debug models`／`agy models` 即時讀，出新版即刻跟）。
 
-**分工（Kelvin 2026-11-25）：Opus 做總指揮，Hydrogen＋Terra 做日常，Sol 把關，Astra 做設計同難題。**
+**分工（Kelvin 2026-11-25；12-01 改）：Opus 做總指揮，Terra（＋Sonnet／Haiku subagent）做日常，Sol 把關，Astra 做設計同難題。**
+**Hydrogen 退出日常（Kelvin 2026-12-01）**：Gemini 額度只留畀自動化 —— 覆盤 AI 寫手（`review_ai`）同自動維修診斷（`self_repair`），佢哋直接叫 Hydrogen；`route` 唔再派日常工作畀 Hydrogen。下面講 Hydrogen 角色嘅段落只適用於呢兩個自動化用途。
 - **Opus（Claude）**：計劃、拆工、收貨、KEEP／REJECT、release、Telegram；Wong Choi 判斷；質素唔夠就親自落手。
 - **Hydrogen（Gemini，經 Antigravity CLI `agy`，Kelvin 嘅 Google 訂閱）**：`quick` 唯讀查詢、`chore` 簡單改動、`sprint` 快手 feature／測試／批量改
   （寫入角色只可以改檔、行唔到 shell）；`scan` = 一次過讀大批資料；`third` = 快速獨立檢查（唔係 Sol 級）。**唔准用 Gemini Flash／Lite**（Kelvin 2026-11-25：就退役兼太弱；`--model` 指定都會被拒）。
@@ -175,7 +176,7 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
 - 額度：Codex 本週 ≥95% 或 5 小時窗 ≥85% = 停派（`--force` 都越唔過）；剩低唔夠每日 4pp 撐到重置 = 只派 review／quick／chore。每次委派記入 `<WongChoiControl>/codex_delegations.jsonl`。
 - **按兩邊額度揀分工模式**（Kelvin 2026-11-24，怕 Opus 唔夠用）：開工先用 `get_usage` 攞 Claude 每週用量，跑
   `codex_delegate.py status --claude-weekly <%> --claude-resets <ISO>`。Claude 用得快過時間（≥10pp），或者 Codex 平均每日仲有 ≥8pp 而 Claude 唔係有大把（慢過時間 <15pp；Kelvin 2026-11-26：Codex 有額度就多 offload）
-  = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Hydrogen，Opus 只做計劃同判決。其他模式見 skill。
+  = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Sonnet／Luna，Opus 只做計劃同判決。其他模式見 skill。
   派工以 `route` 為準；分工模式只係背景。
   Claude 自己嘅搜尋／讀 log subagent 用 `model: "sonnet"`／`"haiku"`；Sol review 要貼 diff、限定檔案，細改動用 `--effort medium`。
 - **Sonnet／Haiku 層（Kelvin 2026-11-30）**：Claude 嘅 Sonnet／Haiku subagent（Agent tool 傳 `model: "sonnet"`／`"haiku"`）係正式分工層，
