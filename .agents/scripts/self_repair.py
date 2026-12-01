@@ -766,10 +766,17 @@ class SelfRepair:
                    if err_path else None)
         out_log = ((self.sys.tail(Path(out_path), 40) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
+        fingerprint_err, fingerprint_out = err_log, out_log
+        if historical:
+            # 舊 manifest 完成之後有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
+            end = manifest.get("completed_at") if manifest else None
+            window = {"started_at": end} if end else None
+            fingerprint_err = recent_log(err_log or "", window)
+            fingerprint_out = recent_log(out_log or "", window)
         cause = {"label": label,
                  "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
-                 "error": error_class(err_log, out_log)}
+                 "error": error_class(fingerprint_err, fingerprint_out)}
         payload = {"label": label, "reason": reason, "cause": cause,
                    "at": datetime.fromtimestamp(self.now).isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),

@@ -26,6 +26,7 @@ import plistlib
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -401,6 +402,41 @@ def plist_age_hours(label: str, now: float, plist_dir: Path | None = None) -> fl
         return None
 
 
+def _matching_control_result(path: str, manifest_path: str, manifest: dict | None) -> bool:
+    """Match the latest control-plane completion to its attempt-specific manifest."""
+    if not isinstance(manifest, dict):
+        return False
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 256 * 1024))
+            lines = stream.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            try:
+                result = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(result, dict) or result.get("schema_version") != "wong-choi-control-result/v1":
+                continue
+            keys = ("domain", "mode", "target_date", "scheduled_slot", "state")
+            artifacts = result.get("artifacts")
+            if not all(isinstance(manifest.get(k), str) and manifest[k] for k in keys):
+                return False
+            key = ":".join(("wc", manifest["domain"], "run", manifest["target_date"],
+                            quote(manifest["mode"].strip().lower(), safe="._-"),
+                            quote(manifest["scheduled_slot"].strip().lower(), safe="._-")))
+            attempt = manifest.get("attempt")
+            return (all(result.get(k) is not None and result.get(k) == manifest.get(k) for k in keys)
+                    and isinstance(artifacts, list) and manifest_path in artifacts
+                    and isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0
+                    and Path(manifest_path).name == f"attempt-{attempt}.json"
+                    and manifest.get("idempotency_key") == key
+                    and manifest.get("run_id") == f"{key}:attempt-{attempt}")
+    except OSError:
+        pass
+    return False
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -423,14 +459,16 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     manifest_ok = manifest_age is not None and manifest_age <= max_age
     # mtime 接近唔等於同一次 run；stderr-only 啟動失敗亦可能冇更新 stdout。
     current_evidence = bool(mhit and mhit[1].endswith('.json'))
-    if current_evidence and hit and hit[1] != mhit[1] and hit[0] > mhit[0]:
+    matched_result = bool(current_evidence and hit and hit[1] != mhit[1]
+                          and _matching_control_result(hit[1], mhit[1], data))
+    if current_evidence and hit and hit[1] != mhit[1] and hit[0] > mhit[0] and not matched_result:
         current_evidence = False
     if current_evidence:
         plist = Path(plist_dir or PLIST_DIR) / f"com.antigravity.{label}.plist"
         try:
             with plist.open('rb') as f:
                 stderr = plistlib.load(f).get('StandardErrorPath')
-            if stderr and Path(stderr).stat().st_mtime > mhit[0]:
+            if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]):
                 current_evidence = False
         except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
             pass

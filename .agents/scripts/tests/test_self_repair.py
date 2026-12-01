@@ -1118,7 +1118,7 @@ class Round5Tests(Round3Tests):
         manifest = str(self.tmp / 'old.json')
         fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err}))
         fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
-        fake.tails[err] = 'OSError: current failure'
+        fake.tails[err] = f'{sr._iso(NOW)} OSError: current failure'
         self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
                             'manifest_path': manifest}
         report = self.make(fake).run()
@@ -1127,6 +1127,64 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['state'], 'unknown')
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertIn('current failure', bundle['stderr_tail'])
+
+    def test_historical_bundle_fingerprint_excludes_old_stdout_error(self):
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+        err, out, manifest = (str(self.tmp / n) for n in ('err.log', 'out.log', 'old.json'))
+        fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err, 'StandardOutPath': out}))
+        fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
+        fake.tails[err] = f'{sr._iso(NOW)} OSError: current failure'
+        fake.tails[out] = f'{sr._iso(NOW - 86400)} ValueError: old failure'
+        self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                            'manifest_path': manifest}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+        self.assertEqual(bundle['cause']['error'], 'OSError')
+        self.assertIn('ValueError', bundle['stdout_tail'])
+
+    def test_nba_control_result_clears_incident_and_verifies_pending(self):
+        import os
+        label = 'nba-wong-choi.production'
+        manifest, out = self.tmp / 'attempt-1.json', self.tmp / 'production.log'
+        identity = {'domain': 'nba', 'mode': 'pregame', 'target_date': '2026-11-30',
+                    'scheduled_slot': '21:00', 'state': 'succeeded'}
+        key = 'wc:nba:run:2026-11-30:pregame:21%3A00'
+        manifest.write_text(json.dumps({**identity, 'attempt': 1, 'idempotency_key': key,
+                                        'run_id': key + ':attempt-1', **span(NOW + 1800)}))
+        out.write_text(json.dumps({'schema_version': 'wong-choi-control-result/v1',
+                                   **identity, 'artifacts': [str(manifest)]}) + '\n')
+        os.utime(manifest, (NOW + 1860, NOW + 1860))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        old = job_freshness.REGISTRY.get(label)
+        job_freshness.REGISTRY[label] = ([str(manifest), str(out)], 28)
+        self.addCleanup(lambda: job_freshness.REGISTRY.__setitem__(label, old) if old else job_freshness.REGISTRY.pop(label, None))
+        fresh = job_freshness.check(label, NOW + 3600, self.tmp)
+        self.assertTrue(fresh['current_run_evidence'])
+        self.assertEqual(job_freshness.classify(label, 0, NOW + 3600, self.tmp)[0], 'ok')
+        fake = FakeSystem(self.tmp, {label: _info(last_exit=0)})
+        self.fresh[label] = fresh
+        (self.control / 'self_repair_state.json').write_text(json.dumps({'incident_first_seen': {label: sr._iso(NOW)}}))
+        self.make(fake, now=NOW + 3600).run()
+        self.assertNotIn(label, self.state()['incident_first_seen'])
+        self.seed_pending(label)
+        self.make(fake, now=NOW + 3600).run()
+        self.assertNotIn(label, self.state()['pending_verification'])
+        self.assertTrue(any('已驗證' in msg for msg in fake.telegrams))
+
+        # 舊完成結果唔可以配另一個身份；只寫新 stderr 嘅啟動失敗亦唔可以自癒。
+        body = json.loads(out.read_text())
+        body['target_date'] = '2026-11-29'
+        out.write_text(json.dumps(body))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        self.assertFalse(job_freshness.check(label, NOW + 3600, self.tmp)['current_run_evidence'])
+        body['target_date'] = identity['target_date']
+        out.write_text(json.dumps(body))
+        os.utime(out, (NOW + 1860.001, NOW + 1860.001))
+        err = self.tmp / 'err.log'
+        err.write_text('OSError: startup failed')
+        os.utime(err, (NOW + 2000, NOW + 2000))
+        (self.tmp / f'com.antigravity.{label}.plist').write_bytes(plistlib.dumps({'StandardErrorPath': str(err)}))
+        self.assertFalse(job_freshness.check(label, NOW + 3600, self.tmp)['current_run_evidence'])
 
     def test_round6_old_healthy_manifest_cannot_clear_current_failed_exit(self):
         original = sr._iso(NOW - 3600)
