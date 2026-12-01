@@ -100,7 +100,7 @@ def clv_for(pick, day_q, now_utc):
         close = min(matches, key=lambda q: (abs(1 / q[5] - 1 / q[6]), q[3]))
         move = close[3] - line
         return {'status': 'line_moved', 'close_line': close[3], 'line_move': move,
-                'our_way': move > 0 if pick['side'] == 'under' else move < 0}
+                'our_way': move < 0 if pick['side'] == 'under' else move > 0}
     return {'status': 'unavailable'}
 
 

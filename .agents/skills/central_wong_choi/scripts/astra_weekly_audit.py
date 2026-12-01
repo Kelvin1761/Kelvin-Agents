@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,8 @@ def build_brief(commits: list[dict]) -> str:
 冇實據嘅唔好報；冇發現就直接講「冇發現」。按嚴重程度排，最嚴重先。
 **優先次序**：評分引擎（`*_racing_engine/`、`nba_engine/`、`tennis_wc/pricing/`）→ 抽取／scraper → 排程同發佈 → 其他。
 睇唔晒就照講冇睇到邊幾個 commit，唔好扮睇晒。
+報告結尾必須另起一行，按實際審完嘅 commit 輸出：
+`REVIEWED_SHAS: <sha1>,<sha2>`（用逗號分隔列出已完成審計嘅 SHA；一個都未審完寫 `REVIEWED_SHAS: none`）。
 
 ## 呢 7 日入咗 main 嘅 commit（{len(commits)} 個）
 {listing}
@@ -130,6 +133,101 @@ def write_state(status: str, **extra) -> Path:
     path.write_text(json.dumps({"status": status, "ts": time.time(), **extra}, ensure_ascii=False, indent=2),
                     encoding="utf-8")
     return path
+
+
+def read_queue() -> dict:
+    path = control_root() / "astra_audit" / "queue.json"
+    if not path.exists():
+        return {"head": last_audited_head(), "pending": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data.get("pending"), list):
+        raise ValueError("invalid audit queue")
+    return data
+
+
+def write_queue(queue: dict) -> None:
+    path = control_root() / "astra_audit" / "queue.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".queue-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(queue, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+_REVIEWED_LINE_RE = re.compile(r"^\s*(?:[-*]\s*)?(\*\*|`)?REVIEWED_SHAS(\*\*|`)?\s*:\s*(.*?)\s*$")
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def parse_reviewed_shas(report_text: str, commits: list[dict]) -> set[str]:
+    """只認：程式碼區塊（不論有冇關閉）以外、全報告唯一一行 `REVIEWED_SHAS`，而且係最後一個非空行、格式完整。
+
+    每個 token 要係 >=7 位 hex、剛好對上一個佇列 SHA、冇重複；Markdown 標記要成對；
+    任何一樣唔啱（包括出現第二個清單、清單喺未關閉嘅 code fence 入面）= 回傳空集合（成批留喺佇列）。"""
+    outside: list[str] = []
+    fence = None
+    lines = [ln for ln in report_text.splitlines() if ln.strip()]
+    for ln in lines:
+        fm = _FENCE_RE.match(ln)
+        if fence is None:
+            if fm:
+                fence = fm.group(1)
+                continue
+            if ln.strip():
+                outside.append(ln)
+        elif (fm and fm.group(1)[0] == fence[0]
+              and len(fm.group(1)) >= len(fence) and not fm.group(2).strip()):
+            fence = None
+    if fence is not None:            # 未關閉嘅 code fence：其後內容全部唔可信
+        return set()
+    marks = [ln for ln in outside if "REVIEWED_SHAS" in ln]
+    if len(marks) != 1 or not lines or lines[-1] != marks[0]:
+        return set()
+    if marks[0][:1] in (" ", "\t"):    # 縮排 = Markdown 程式碼範例，唔係真清單（Sol 2026-12-01）
+        return set()
+    m = _REVIEWED_LINE_RE.match(marks[0])
+    if not m:
+        return set()
+    opener, closer, raw = m.group(1), m.group(2), m.group(3).strip()
+    if closer is not None and closer != opener:
+        return set()
+    if opener is not None and closer is None:   # 整行包住：`**REVIEWED_SHAS: a,b**`／`` `REVIEWED_SHAS: a` ``
+        if not raw.endswith(opener):
+            return set()
+        raw = raw[: -len(opener)].strip()
+    elif opener is not None and raw.endswith(opener):
+        return set()
+    if raw.startswith("`") != raw.endswith("`") or raw.count("`") not in (0, 2):
+        return set()
+    raw = raw.strip("`").strip()
+    if "*" in raw or "`" in raw:
+        return set()
+    if not raw or raw.lower() in ("none", "無", "冇"):
+        return set()
+    reviewed: set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip().strip("'\"").lower()
+        if not _HEX_SHA_RE.match(tok):
+            return set()
+        hits = [c["sha"] for c in commits if c["sha"].lower().startswith(tok)]
+        if len(hits) != 1 or hits[0] in reviewed:
+            return set()
+        reviewed.add(hits[0])
+    return reviewed
+
+
+def extend_queue(queue: dict, head: str, commits: list[dict]) -> dict:
+    pending = list(queue["pending"])
+    known = {c["sha"] for c in pending}
+    for commit in reversed(commits):
+        if commit["sha"] not in known and any(is_code(f) for f in commit["files"]):
+            pending.append(commit)
+            known.add(commit["sha"])
+    return {"head": head, "pending": pending}
 
 
 def notify(text: str, dry_run: bool) -> bool:
@@ -159,17 +257,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         git("fetch", "-q", "origin")
         head = git("rev-parse", "origin/main").strip()
-        commits = weekly_commits(head, last_audited_head())
-    except (subprocess.SubprocessError, OSError) as exc:
+        queue = read_queue()
+        commits = weekly_commits(head, queue.get("head"))
+        queue = extend_queue(queue, head, commits)
+        if not args.dry_run:
+            write_queue(queue)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
         write_state("failed", error=f"git：{exc}"[-300:])
         notify(f"⚠️ Astra 每週審計（{today}）失敗：git fetch／log 出錯（{exc}）"[:500], args.dry_run)
         return 1
-    code_commits = [c for c in commits if any(is_code(f) for f in c["files"])]
+    code_commits = queue["pending"][:MAX_COMMITS]
     if not code_commits:
-        write_state("no_changes", head=head, commits=len(commits))
+        if not args.dry_run:
+            write_state("no_changes", head=head, commits=len(commits))
         notify(f"🔎 Astra 每週審計（{today}）：過去 7 日冇 code 改動，跳過。", args.dry_run)
         return 0
 
+    commits = code_commits
     brief_text = build_brief(commits)
     out_dir = control_root() / "astra_audit"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -210,10 +314,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     body = report.read_text(encoding="utf-8").strip()
+    reviewed = parse_reviewed_shas(body, code_commits)
     summary = body if len(body) <= 1500 else body[:1500] + "…"
-    sent = notify(f"🔎 Astra 每週審計（{today}，{len(code_commits)} 個 code commit）\n{summary}\n\n全文：{report}\n"
+    note = ""
+    if len(reviewed) < len(code_commits):
+        note = f"\n（確認審完 {len(reviewed)}/{len(code_commits)} 個 commit，其餘留喺佇列下週再審）"
+    sent = notify(f"🔎 Astra 每週審計（{today}，{len(code_commits)} 個 code commit）\n{summary}{note}\n\n全文：{report}\n"
            "（只係診斷，未改任何嘢；要修嘅由 Claude 判斷）", args.dry_run)
-    write_state("succeeded", head=head, commits=len(code_commits), report=str(report), notified=sent)
+    queue["pending"] = [c for c in queue["pending"] if c["sha"] not in reviewed]
+    write_queue(queue)
+    write_state("succeeded", head=head, commits=len(code_commits), reviewed=len(reviewed),
+                pending=len(queue["pending"]), report=str(report), notified=sent)
     return 0
 
 

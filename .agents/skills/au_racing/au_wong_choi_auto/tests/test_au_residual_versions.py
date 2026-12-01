@@ -206,6 +206,7 @@ def test_run_end_to_end_rolls_back_rewrite_after_window(root, monkeypatch):
     assert status["rollback_now"]["to"] == v1 and status["rollback_now"]["applied"]
     P._resolve_pointer.cache_clear()
     assert P.default_table_path().read_bytes() == d1 and V.load_pointer(live)["pinned"] is True
+    assert V.load_pointer(live)["history"][-2]["windows"][0]["acted"] is True
     again = shadow.run(live, races, apply=True)     # 已鎖定 → 唔再回退
     assert again["rollback_now"] is None and again["state"] == "pinned"
 
@@ -217,3 +218,150 @@ def test_run_without_apply_does_not_touch_pointer(root):
     before = (root / "AU_Trainer_Residual.active.json").read_bytes()
     status = shadow.run(live, [], apply=False, collect=lambda: [])
     assert status["state"] == "ok" and (root / "AU_Trainer_Residual.active.json").read_bytes() == before
+
+
+def test_failed_rollback_remains_retryable(root, monkeypatch):
+    live = root / P.TABLE_NAME
+    ptr = {"version": "new", "history": [{"version": "new", "previous": {"version": "old"},
+           "windows": [{"dlogloss": [0.1, 0.01, 0.2]}]}]}
+    monkeypatch.setattr(V, "load_pointer", lambda _live: ptr)
+    written = []
+    monkeypatch.setattr(V, "_write_pointer", lambda *args: written.append(args))
+    def fail(*args, **kwargs):
+        raise OSError("unreadable")
+    monkeypatch.setattr(V, "rollback", fail)
+    status = shadow.run(live, [], apply=True)
+    assert status["rollback_now"]["applied"] is False
+    assert status["state"] != "rolled_back"
+    assert not ptr["history"][0]["windows"][0].get("acted")
+    assert not written
+
+
+def test_missing_table_remains_pending_for_retry(root, monkeypatch):
+    d1, d2 = _payload(T1, "2026-11-01"), _payload(T2_REWRITE, "2026-11-02")
+    live = _write_live(root, d1)
+    V.commit(live, d1, as_of="2026-11-01", now=NOW1)
+    V.commit(live, d2, as_of="2026-11-02", now=NOW2)
+    monkeypatch.setattr(V, "read_table", lambda *args: None)
+    status = shadow.run(live, [], apply=True)
+    assert status["pending"] == 1
+    assert V.load_pointer(live)["history"][-1]["shadow"] == "pending"
+
+
+def test_rollback_pointer_and_acted_are_one_atomic_write(root, monkeypatch):
+    d1, d2 = _payload(T1, '2026-11-01'), _payload(T2_REWRITE, '2026-11-02')
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of='2026-11-01', now=NOW1)['version']
+    V.commit(live, d2, as_of='2026-11-02', now=NOW2)
+    ptr = V.load_pointer(live)
+    ptr['history'][-1]['windows'] = [{'dlogloss': [0.1, 0.01, 0.2]}]
+    V._write_pointer(live, ptr)
+    before = V._paths(live)[1].read_bytes()
+    monkeypatch.setattr(V, '_write_pointer', lambda *a: (_ for _ in ()).throw(OSError('write failed')))
+    result = shadow.run(live, [], apply=True)
+    assert not result['rollback_now']['applied']
+    assert V._paths(live)[1].read_bytes() == before
+    assert V.load_pointer(live)['version'] != v1
+
+
+def test_rollback_succeeds_when_event_log_write_fails_even_with_new_window(root, monkeypatch, capsys):
+    """Sol #6：指針寫入成功後 write_event 拋 OSError，即使當輪有新窗口令 changed=True，亦唔會覆蓋回退且 applied=True。"""
+    right = {"good": [["2026-08-01", 20.0, 50]], "bad": [["2026-08-01", -20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    wrong = {"good": [["2026-08-01", -20.0, 50]], "bad": [["2026-08-01", 20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    d1, d2 = _payload(right, "2026-08-01"), _payload(wrong, "2026-08-01", "y")
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of="2026-08-01", now=datetime(2026, 9, 20, 12, tzinfo=timezone.utc))["version"]
+    V.commit(live, d2, as_of="2026-08-01", now=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+    days = [f"2026-08-{d:02d}" for d in range(5, 32)] + [f"2026-09-{d:02d}" for d in range(1, 31)] \
+        + [f"2026-10-{d:02d}" for d in range(1, 9)]
+    races = [_race(d, i, True) for d in days for i in range(1, 9)]
+    for r in races:
+        r["rows"][3]["live"] += 1.0
+
+    def fail_event(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(V, "write_event", fail_event)
+    status = shadow.run(live, races, apply=True)
+    assert status["rollback_now"]["applied"] is True
+    assert status["rollback_now"]["to"] == v1
+    assert "OSError: disk full" in status["rollback_now"]["event_log_error"]
+    assert "warning" in status["rollback_now"]
+    assert status["state"] == "rolled_back"
+    assert "OSError: disk full" in capsys.readouterr().err
+    # 指針已真正指返 v1、鎖定、同標記 acted，冇被舊 ptr 覆蓋
+    ptr = V.load_pointer(live)
+    assert ptr["version"] == v1 and ptr["pinned"] is True
+    assert ptr["history"][-2]["windows"][0]["acted"] is True
+    P._resolve_pointer.cache_clear()
+    assert P.default_table_path().read_bytes() == d1
+
+
+def test_rollback_survives_event_log_and_stderr_double_failure(root, monkeypatch):
+    """Sol #6：事件日誌同 stderr 都寫唔到，rollback 都唔拋錯、回傳 event_log_error，shadow applied=True。"""
+    right = {"good": [["2026-08-01", 20.0, 50]], "bad": [["2026-08-01", -20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    wrong = {"good": [["2026-08-01", -20.0, 50]], "bad": [["2026-08-01", 20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    d1, d2 = _payload(right, "2026-08-01"), _payload(wrong, "2026-08-01", "y")
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of="2026-08-01", now=datetime(2026, 9, 20, 12, tzinfo=timezone.utc))["version"]
+    V.commit(live, d2, as_of="2026-08-01", now=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+
+    class BadErr:
+        def write(self, *a):
+            raise OSError("stderr closed")
+
+        def flush(self):
+            raise OSError("stderr closed")
+
+    def fail_event(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(V, "write_event", fail_event)
+    monkeypatch.setattr(V.sys, "stderr", BadErr())
+    ptr = V.rollback(live, to_version=v1, reason="t")
+    assert "disk full" in ptr["event_log_error"]
+    loaded = V.load_pointer(live)
+    assert loaded["version"] == v1 and loaded["pinned"] is True
+
+
+def test_shadow_run_survives_event_log_and_stderr_double_failure_with_new_window(root, monkeypatch):
+    """Sol #6 建議：shadow.run() 喺當輪新窗口＋事件日誌＋stderr 全部寫失敗下，仍然 applied、鎖定、窗口標記已處理。"""
+    right = {"good": [["2026-08-01", 20.0, 50]], "bad": [["2026-08-01", -20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    wrong = {"good": [["2026-08-01", -20.0, 50]], "bad": [["2026-08-01", 20.0, 50]], "mid": [["2026-08-01", 0.0, 50]]}
+    d1, d2 = _payload(right, "2026-08-01"), _payload(wrong, "2026-08-01", "y")
+    live = _write_live(root, d1)
+    v1 = V.commit(live, d1, as_of="2026-08-01", now=datetime(2026, 9, 20, 12, tzinfo=timezone.utc))["version"]
+    V.commit(live, d2, as_of="2026-08-01", now=datetime(2026, 9, 30, 12, tzinfo=timezone.utc))
+    days = [f"2026-08-{d:02d}" for d in range(5, 32)] + [f"2026-09-{d:02d}" for d in range(1, 31)] \
+        + [f"2026-10-{d:02d}" for d in range(1, 9)]
+    races = [_race(d, i, True) for d in days for i in range(1, 9)]
+    for r in races:
+        r["rows"][3]["live"] += 1.0
+
+    class BadErr:
+        def write(self, *a):
+            raise OSError("stderr closed")
+
+        def flush(self):
+            raise OSError("stderr closed")
+
+    def fail_event(*args, **kwargs):
+        raise OSError("disk full")
+
+    writes = []
+    write_pointer = V._write_pointer
+
+    def record_pointer(*args, **kwargs):
+        writes.append(1)
+        return write_pointer(*args, **kwargs)
+
+    monkeypatch.setattr(V, "write_event", fail_event)
+    monkeypatch.setattr(V.sys, "stderr", BadErr())
+    monkeypatch.setattr(V, "_write_pointer", record_pointer)
+    status = shadow.run(live, races, apply=True)
+    assert status["rollback_now"]["applied"] is True
+    assert "disk full" in status["rollback_now"]["event_log_error"]
+    assert len(writes) == 1
+    ptr = V.load_pointer(live)
+    assert ptr["version"] == v1 and ptr["pinned"] is True
+    assert ptr["history"][-2]["windows"][0]["acted"] is True

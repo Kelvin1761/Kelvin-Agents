@@ -118,7 +118,10 @@ def render(b: dict, *, show_decided: bool = False) -> list[str]:
                 if t["status"] == "collecting":
                     perf += "（未到判決點，唔准提早停）"
             if t["status"] == "stop":
-                note = f" —— 預先登記判決 {t.get('verdict')}：建議停（由 Kelvin 決定）"
+                if t.get("verdict"):
+                    note = f" —— 預先登記判決 {t['verdict']}：建議停（由 Kelvin 決定）" + note
+                else:
+                    note = " —— 已停" + (f"：{t['note']}" if t.get("note") else "")
             lines.append(f"   {ICON[t['status']]} {t['label']}（{t['experiment']}）：{n}/{m} {t['unit']}{perf}{note}")
     return lines
 

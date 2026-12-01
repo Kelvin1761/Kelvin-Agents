@@ -41,6 +41,7 @@ for _p in (str(HERE), str(SHARED), str(REPO)):
         sys.path.insert(0, _p)
 
 import model_probability as M  # noqa: E402
+from cohort_defs import days_bin  # noqa: E402
 
 VERSION = "post-review-v1"
 TRAIL_DAYS = {"au": 20, "hkjc": 10}
@@ -82,15 +83,8 @@ def _tags(pa: dict) -> list[dict]:
 
 
 def _days_bin(d) -> str | None:
-    if d in (None, ""):
-        return None
-    try:
-        d = float(d)
-    except (TypeError, ValueError):
-        return None
-    if d <= 0:
-        return None
-    return "隔 ≤14 日" if d <= 14 else "隔 15–35 日" if d <= 35 else "隔 36–89 日" if d <= 89 else "休 ≥90 日"
+    """相隔日數組別：定義喺 `cohort_defs.days_bin`（覆盤同 AU forward arm 共用一份）。"""
+    return days_bin(d)
 
 
 INCIDENT_LABELS = {"B": "受阻", "S": "出閘慢", "W": "走外疊冇遮擋", "M": "醫療事故", "R": "騎法被查詢"}

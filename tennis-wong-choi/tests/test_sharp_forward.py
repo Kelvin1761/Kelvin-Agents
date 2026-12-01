@@ -12,6 +12,13 @@ DECISION = datetime(2026, 11, 16, 10, 5, tzinfo=timezone.utc)
 START = "2026-11-17T02:00:00Z"
 
 
+@pytest.fixture(autouse=True)
+def _legacy_rules_live(monkeypatch, request):
+    """The rules below are the frozen historical design; the experiment itself is stopped."""
+    if "stopped" not in request.node.name:
+        monkeypatch.setattr(SF, "STOPPED", False)
+
+
 @pytest.fixture
 def conn():
     c = sqlite3.connect(":memory:")
@@ -156,11 +163,24 @@ def test_tick_reports_betfair_errors_without_dying(conn):
     def boom(c):
         raise RuntimeError("no session")
 
-    out = tick.run_tick(conn, snapshot=boom, record=lambda c: {"decided": 0})
-    assert out["betfair_error"].startswith("RuntimeError") and out["decisions"] == {"decided": 0}
+    out = tick.run_tick(conn, snapshot=boom)
+    assert out["betfair_error"].startswith("RuntimeError") and "decisions" not in out
 
 
 def test_loose_name_match_handles_trimmed_surnames():
     assert SF._orientation("Guiomar Maristany   Zuleta", "Martina Trevisan",
                            "Martina Trevisan", "Guiomar Maristany Zuleta De Reales") == "swapped"
     assert SF._orientation("Maria Garcia", "Gaia Maduzzi", "Maria Garcia Cid", "Anna Maduzzi") is None
+
+
+def test_stopped_makes_no_new_decisions_and_no_milestone(conn, tmp_path, monkeypatch):
+    monkeypatch.setattr(SF, "STOPPED", True)
+    sb(conn, DECISION, 1.70, 2.20)
+    BF.snapshot(conn, DECISION, fake_rpc([market()], [book("1.1", 2.5, 2.6, 1.6, 1.62)]))
+    out = SF.record(conn, DECISION + timedelta(minutes=25))
+    assert out["stopped"] is True
+    assert conn.execute("SELECT COUNT(*) FROM sharp_forward_picks").fetchone()[0] == 0
+    import tennis_wc.publish.telegram as T
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda *a, **k: sent.append(1) or True)
+    assert T.sharp_forward_milestone(tmp_path) is None and sent == []

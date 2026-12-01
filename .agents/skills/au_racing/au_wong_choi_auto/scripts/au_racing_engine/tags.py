@@ -98,6 +98,21 @@ def _leaf_impact(matrix_scores, dim, leaf, delta):
     return float(delta) * float(share) * float(w)
 
 
+def is_venue_poor(venue, same):
+    """「同場未上過名」：有場名、同場紀錄完整、出賽 ≥2 而 0 上名（而且唔係場地專家）。
+
+    標籤（`_track_tags`）同 forward arm（`au_hypothesis_forward` 嘅 venue_poor 欄）叫同一個函數。"""
+    return bool(venue and not _good_record(same) and same.get("complete")
+                and same["starts"] >= 2 and not same["places"])
+
+
+def venue_poor_from_raw(track_stats_line, venue):
+    """由快照原始欄位（`_data.track_stats_line` ＋ 場名）判 `is_venue_poor`；冇紀錄行 → None（唔喺組別）。"""
+    if not str(track_stats_line or "").strip() or not venue:
+        return None
+    return is_venue_poor(venue, _track.records(track_stats_line, None)["同場"])
+
+
 def _distance_tags(eng):
     out = []
     dist = eng._distance_m()
@@ -128,7 +143,7 @@ def _track_tags(eng, wet_feature):
         out.append(_tag("venue_specialist", f"場地專家（{venue} {_rec_text(same)}）", "good",
                         why=f"{venue} {_rec_text(same)}；場地與地況適性有加分。", scored=bool(impact and impact > 0),
                         impact=impact))
-    elif venue and same.get("complete") and same["starts"] >= 2 and not same["places"]:
+    elif is_venue_poor(venue, same):
         impact = _leaf_impact({}, "track", "track_score", part[0]) if part else None
         out.append(_tag("venue_poor", f"同場未上過名（{venue} {same['starts']}戰）", "bad",
                         why=f"{venue} 跑過 {same['starts']} 次都未上名；場地與地況適性有扣分。", scored=True, impact=impact))

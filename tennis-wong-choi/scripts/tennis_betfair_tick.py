@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Every 15 min: Betfair tennis MATCH_ODDS capture + Sportsbet-vs-Betfair paper decisions.
+"""Every 15 min: Betfair tennis MATCH_ODDS price capture.
 
-EXP-20261116-23. Read-only on Betfair (the AU client refuses any non-read
-method). Writes only `betfair_markets`, `betfair_price_snapshots` and
-`sharp_forward_picks`; the card, 精選, dashboard and every replay never read
-them. Never sends Telegram (the 18:00 daily run sends the milestones) and never
+EXP-20261116-23 (Sportsbet-vs-Betfair paper decisions) was stopped 2026-11-30;
+the prices are kept as the benchmark for the 精選 diagnostic (EXP-20261130-01,
+`select/betfair_clv.py`). Read-only on Betfair (the AU client refuses any non-read
+method). Writes only `betfair_markets` and `betfair_price_snapshots`; the card,
+精選, dashboard and every replay never read them. Never sends Telegram (the 18:00 daily run sends the milestones) and never
 touches the daily run's lock or control-plane slots.
 """
 from __future__ import annotations
@@ -39,21 +40,15 @@ def log(message: str) -> None:
         handle.write(line + "\n")
 
 
-def run_tick(conn, *, snapshot=None, record=None) -> dict:
-    from tennis_wc.select import sharp_forward
+def run_tick(conn, *, snapshot=None) -> dict:
     from tennis_wc.sources import betfair_prices
 
     snapshot = snapshot or betfair_prices.snapshot
-    record = record or sharp_forward.record
     out: dict = {}
     try:
         out["betfair"] = snapshot(conn)
     except Exception as exc:  # noqa: BLE001 -- a tick must report, not die
         out["betfair_error"] = f"{type(exc).__name__}: {exc}"
-    try:
-        out["decisions"] = record(conn)
-    except Exception as exc:  # noqa: BLE001
-        out["decisions_error"] = f"{type(exc).__name__}: {exc}"
     return out
 
 

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -63,8 +64,13 @@ LAUNCHCTL_NOT_FOUND = 113  # "Could not find service"
 DISK_MIN_GB = 10.0
 UNLOADED_CONFIRM_SECONDS = 25 * 60
 ACTIVATION_RECENT_SECONDS = 2 * 3600
-DAILY_LIMIT = {"bootstrap": 2, "kickstart": 1, "cleaner": 1, "llm": 1}
+DAILY_LIMIT = {"bootstrap": 2, "kickstart": 1, "cleaner": 1, "llm": 6}
 STATE_KEEP_DAYS = 14
+LOCK_STARVATION_STREAK = job_freshness.LOCK_STARVATION_STREAK  # 同一 job 連續 N 輪見到新嘅撞鎖 run = 餓死，要報
+SUMMARY_HOUR = 20                    # 淨係 benign／pending 嘅日子，本機 20:00 後發一次每日摘要
+VERIFY_OK_STATES = {"ok", "succeeded", "complete", "completed"}
+VERIFY_WAIT_STATES = {"ready", "running", "dormant", "pending", "queued", "started"}
+LOG_APPROX_WINDOW = 600.0            # 冇 manifest（純 log job）：以檔案最後寫入前 10 分鐘估算
 
 # 唯一可以自動 bootstrap／kickstart 嘅 job：StartInterval／密集日曆 tick，有自己 flock，晚咗開一次唔會雙重做嘢。
 REPAIR_SAFE: dict[str, str] = {
@@ -186,6 +192,27 @@ class System:
             return f"(讀唔到 {path}：{type(exc).__name__})"
         return "\n".join(text.splitlines()[-lines:])
 
+    def newest_output(self, patterns: list[str]):
+        return job_freshness.newest(patterns)
+
+    def read_json(self, path: str) -> dict | None:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def mtime(self, path: Path) -> float | None:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
+
+    def commit_deployed(self, sha: str) -> bool:
+        """修正 commit 已經喺生產 scheduler checkout 入面（祖先 of HEAD）。"""
+        rc, _ = self._run(["git", "-C", str(SCHED), "merge-base", "--is-ancestor", sha, "HEAD"], timeout=20)
+        return rc == 0
+
     def send_telegram(self, text: str) -> dict:
         sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
         import racing_telegram  # noqa: PLC0415
@@ -197,6 +224,89 @@ class System:
             proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fh,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         return proc.pid
+
+
+_LOG_TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\s?(Z|[+-]\d{2}:?\d{2})?")
+_ERR_CLASS_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout|Interrupt|Exit))\b")
+
+
+def _line_ts(line: str) -> float | None:
+    """行頭（前 48 個字）嘅時間戳 → epoch。支援 ISO／`YYYY-MM-DD HH:MM:SS,mmm`／`[..]`／有冇時區；
+    冇時區當本機時間。唔係行頭嘅日期（訊息內文）唔認。"""
+    m = _LOG_TS_RE.search(line[:48])
+    if not m:
+        return None
+    day, clock, frac, tz = m.groups()
+    text = f"{day}T{clock}" + (f".{frac[:6]}" if frac else "")
+    if tz:
+        tz = "+00:00" if tz == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
+        text += tz
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def run_window(manifest: dict | None) -> tuple[float, float | None] | None:
+    """run manifest → (開始, 結束)。結束冇（仲跑緊）= None（開放）。冇 manifest 但知 log 最後寫入時間 = 估算窗。"""
+    if not manifest:
+        return None
+    started, completed = manifest.get("started_at"), manifest.get("completed_at")
+    if not started and manifest.get("text"):      # 舊格式：manifest["text"] 係 JSON 文字
+        try:
+            data = json.loads(manifest["text"])
+            started, completed = data.get("started_at"), data.get("completed_at")
+        except (TypeError, ValueError, AttributeError):
+            pass
+    start = _parse_iso_ts(started)
+    if start is not None:
+        return start, _parse_iso_ts(completed)
+    approx = manifest.get("approx_end")
+    if isinstance(approx, (int, float)):
+        return approx - LOG_APPROX_WINDOW, float(approx)
+    return None
+
+
+def recent_log(text: str, manifest: dict | None, file_mtime: float | None = None) -> str:
+    """只保留屬於本次 run 嘅 log（開始 ≤ 行頭時間戳 ≤ 結束，前後留少少誤差）。
+    冇時間戳嘅行（traceback、續行）跟住上一行有時間戳嘅行去留，所以 traceback 會連埋。
+    成份 log 都冇時間戳（共用 stderr）：run 開始時冇記低檔案位置，分唔到邊啲係本次 run 寫嘅 = 唔收（fail closed）。
+    `file_mtime` 只係保留參數，唔再用嚟收尾段。結束時間之後嘅行一律唔收。"""
+    win = run_window(manifest)
+    if win is None:
+        return "(無可靠 run 開始時間，省略 log)"
+    start, end = win
+    lo = start                                     # 嚴格由 manifest 開始時間起（唔收前一輪）
+    hi = end                                       # 結束後一行都唔收（冇容差）
+    lines = text.splitlines()
+    stamps = [_line_ts(ln) for ln in lines]
+    keep: list[str] = []
+    if any(t is not None for t in stamps):
+        inside = False
+        for ln, ts in zip(lines, stamps):
+            if ts is not None:
+                inside = ts >= lo and (hi is None or ts <= hi)
+            if inside:
+                keep.append(ln)
+    return "\n".join(keep[-120:]) if keep else "(無可核實屬於本次 run 嘅 log)"
+
+
+def error_class(*texts: str | None) -> str:
+    """診斷包入面最後一個 Xxx(Error|Exception|Timeout…) 類別；冇 = "none"。"""
+    found = "none"
+    for text in texts:
+        for m in _ERR_CLASS_RE.finditer(text or ""):
+            found = m.group(1)
+    return found
+
+
+def cause_fingerprint(cause: dict) -> str:
+    key = json.dumps([cause.get("label"), cause.get("state"), cause.get("exit"), cause.get("error")],
+                     ensure_ascii=False)
+    return hashlib.sha256(key.encode()).hexdigest()
 
 
 def parse_launchctl_print(text: str) -> dict:
@@ -231,11 +341,51 @@ def load_state(path: Path) -> dict:
     return data
 
 
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts).astimezone().isoformat()
+
+
+def _parse_iso_ts(val: str | None) -> float | None:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def _fresh_run_ts(fresh: dict | None, now: float) -> float | None:
+    if not isinstance(fresh, dict):
+        return None
+    ts = _parse_iso_ts(fresh.get("run_at"))
+    if ts is not None:
+        return ts
+    age_hours = fresh.get("age_hours")
+    if isinstance(age_hours, (int, float)) and not isinstance(age_hours, bool):
+        return now - float(age_hours) * 3600
+    return None
+
+
 def prune_state(state: dict, today: str) -> dict:
+    # 舊格式先需要從 notified 遷移；空字典係有效新格式，唔可以重新回填舊事故。
+    if "first_seen_migrated" not in state and "incident_first_seen" in state:
+        state["first_seen_migrated"] = True
     cutoff = (datetime.fromisoformat(today) - timedelta(days=STATE_KEEP_DAYS)).date().isoformat()
-    for key in ("actions", "notified"):
+    for key in ("actions", "notified", "daily_stats"):
         state[key] = {d: v for d, v in (state.get(key) or {}).items() if d >= cutoff}
     state.setdefault("unloaded_seen", {})
+    state.setdefault("pending_verification", {})
+    state.setdefault("incident_first_seen", {})
+    state.setdefault("rejected_commits", {})
+    state.setdefault("lock_streak", {})
+    state.setdefault("llm_by_label", {})
+    state.setdefault("verification_outbox", [])
+    llm_cut = datetime.fromisoformat(today).timestamp() - 8 * 86400
+    state["llm_fingerprints"] = {k: v for k, v in (state.get("llm_fingerprints") or {}).items()
+                                 if isinstance(v, (int, float)) and v >= llm_cut}
     return state
 
 
@@ -257,16 +407,19 @@ class Report:
     skipped: list = field(default_factory=list)      # 見到但唔郁（同埋原因）
     unknown: list = field(default_factory=list)      # 要人／LLM 睇
     notes: list = field(default_factory=list)
+    summary: dict = field(default_factory=dict)
+    summary_line: str = ""
 
     def as_dict(self) -> dict:
         return {"dry_run": self.dry_run, "date": self.today, "actions": self.actions,
-                "skipped": self.skipped, "unknown": self.unknown, "notes": self.notes}
+                "skipped": self.skipped, "unknown": self.unknown, "notes": self.notes,
+                "summary": self.summary, "summary_line": self.summary_line}
 
 
 class SelfRepair:
     def __init__(self, system: System | None = None, *, dry_run: bool = True, now: float | None = None,
                  control: Path = CONTROL, freshness=job_freshness.check,
-                 allow_llm: bool = False, holder_records=None):
+                 allow_llm: bool = False, holder_records=None, summary_hour: int = SUMMARY_HOUR):
         self.sys = system or System()
         self.dry_run = dry_run
         self.now = time.time() if now is None else now
@@ -278,6 +431,9 @@ class SelfRepair:
         self.holder_records = HOLDER_RECORDS if holder_records is None else holder_records
         self.report = Report(dry_run=dry_run, today=self.today)
         self.frozen_reason: str | None = None  # 有值 = 今輪一律唔動手
+        self._pending_probe: dict[str, tuple[str, dict | str | None, dict | None]] = {}
+        self.summary_hour = summary_hour
+        self._fetch_ok: bool | None = None
         try:
             self.state = prune_state(load_state(self.state_path), self.today)
             self.state_ok = True
@@ -345,6 +501,37 @@ class SelfRepair:
             self.frozen_reason = self.frozen_reason or reason
             self.report.notes.append(f"release 互鎖：{reason}，今輪唔動手")
 
+    def _record_daily(self, bucket: str, key: str) -> None:
+        day = self.state.setdefault("daily_stats", {}).setdefault(self.today, {})
+        items = day.setdefault(bucket, [])
+        if key not in items:
+            items.append(key)
+
+    def _fresh_benign(self, label: str, fresh: dict) -> str | None:
+        benign = fresh.get("benign")
+        if benign is None and "benign" not in fresh and isinstance(fresh.get("run_json"), dict):
+            benign = job_freshness.benign_failure(label, fresh["run_json"])
+        return benign
+
+    def summary_counts(self) -> dict[str, int]:
+        day_stats = (self.state.get("daily_stats") or {}).get(self.today) or {}
+        actions_today = (self.state.get("actions") or {}).get(self.today) or {}
+        auto_n = sum(int(v or 0) for k, v in actions_today.items() if not str(k).startswith("llm:"))
+        if self.dry_run:
+            auto_n += len(self.report.actions)
+        return {
+            "benign": len(day_stats.get("benign") or []),
+            "pending": len(self.state.get("pending_verification") or {}),
+            "verified": len(day_stats.get("verified") or []),
+            "opus": len(day_stats.get("opus") or []),
+            "auto": auto_n,
+        }
+
+    def summary_line(self) -> str:
+        c = self.summary_counts()
+        return (f"今日：benign {c['benign']}｜等驗證 {c['pending']}｜已驗證 {c['verified']}"
+                f"｜要 Opus {c['opus']}｜自動動作 {c['auto']}")
+
     # ── 1 + 2：launchd job ──
     def check_jobs(self) -> None:
         plists = self.sys.installed_plists()
@@ -353,11 +540,33 @@ class SelfRepair:
         ignored = self._ignored()
         busy = [str(p) for p in PRODUCTION_LOCKS if self.sys.file_in_use(p)]
         seen = self.state["unloaded_seen"]
+        pending = self.state.get("pending_verification") or {}
         for label, plist in plists.items():
             if label in ignored:
                 self.report.skipped.append({"label": label, "reason": "self_repair_ignore.json"})
                 continue
             status, info = self.sys.launchctl_print(label)
+            if label in pending:
+                seen.pop(label, None)
+                if status == "missing" or label not in job_freshness.REGISTRY:
+                    # job 已卸載／未登記輸出 = 永遠驗證唔到；取消 pending，照常處理（bootstrap／告警）
+                    self._drop_pending(label, "job 冇 load" if status == "missing" else "未登記輸出，驗證唔到")
+                else:
+                    fresh = self.freshness(label, self.now) if status == "loaded" else None
+                    self._pending_probe[label] = (status, info, fresh)
+                    if (fresh and fresh.get("fresh") and not
+                            (fresh.get("state") == "blocked" and
+                             (fresh.get("lock_blocked") or fresh.get("skipped_locked"))) and
+                            fresh.get("current_run_evidence", True)):
+                        self.state["lock_streak"].pop(label, None)
+                    if (fresh and fresh.get("fresh") and fresh.get("state") == "blocked"
+                            and (fresh.get("lock_blocked") or fresh.get("skipped_locked"))
+                            and not self._fresh_benign(label, fresh)):
+                        streak = self._lock_streak(label, fresh)
+                        if streak >= LOCK_STARVATION_STREAK:
+                            self._unknown(label, plist, info, fresh,
+                                          f"連續 {streak} 輪撞鎖跳過（主排程長期揸住鎖，餓死緊）")
+                    continue
             if status == "error":
                 self._unknown(label, plist, None, None, f"launchctl 查唔到狀態：{info}")
                 continue
@@ -372,10 +581,35 @@ class SelfRepair:
             if fresh.get("pending_first_run"):
                 self.report.skipped.append({"label": label, "reason": "新裝、未到第一次排程"})
                 continue
-            if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
+            benign = self._fresh_benign(label, fresh)
+            exit_code = info.get("last_exit")
+            exit_bad = exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            lock_blocked = bool(fresh.get("fresh") and state == "blocked" and
+                                (fresh.get("lock_blocked") or fresh.get("skipped_locked")))
+            if fresh.get("fresh") and not lock_blocked:
+                self.state["lock_streak"].pop(label, None)
+            if fresh.get("fresh") and benign and not (exit_bad and not fresh.get("current_run_evidence", True)):
+                self._record_daily("benign", f"{label}:{fresh.get('run_at') or benign}")
+                self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
+                self._resolve_llm(label)
                 continue
-            if fresh.get("fresh") and state == "blocked" and fresh.get("skipped_locked"):
-                self.report.skipped.append({"label": label, "reason": "最新 run 撞鎖跳過，下一轉會做返"})
+            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES)
+                                      and not fresh.get("current_run_evidence", True))
+            if fresh.get("fresh") and uncertain:
+                if exit_bad:
+                    self._unknown(label, plist, info, fresh, f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
+                continue
+            if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
+                self.state["incident_first_seen"].pop(label, None)
+                self._resolve_llm(label)
+                continue
+            if lock_blocked:
+                streak = self._lock_streak(label, fresh)
+                if streak >= LOCK_STARVATION_STREAK:
+                    self._unknown(label, plist, info, fresh,
+                                  f"連續 {streak} 輪撞鎖跳過（主排程長期揸住鎖，餓死緊）")
+                else:
+                    self.report.skipped.append({"label": label, "reason": f"最新 run 撞鎖跳過（連續 {streak}），下一轉會做返"})
                 continue
             if fresh.get("fresh"):
                 self._unknown(label, plist, info, fresh, "最新 run 自己寫住失敗（新鮮但 failed）")
@@ -395,6 +629,44 @@ class SelfRepair:
             self._act("kickstart", label,
                       f"輸出 {fresh.get('age_hours')} 鐘前（上限 {fresh.get('max_age_hours')}）；{REPAIR_SAFE[label]}",
                       lambda label=label: self.sys.kickstart(label))
+
+    def _lock_streak(self, label: str, fresh: dict) -> int:
+        """撞鎖連續輪數。manifest 有可靠連續數（job_freshness.lock_streak > 0）就以佢為準；
+        冇（無工作範圍 / 無計數）先用跨巡查累計（同一個 run 唔重覆數；見到任何非撞鎖 run 喺 check_jobs 歸零）。"""
+        shared = fresh.get("lock_streak")
+        shared = shared if isinstance(shared, int) and not isinstance(shared, bool) and shared > 0 else 0
+        streaks = self.state.setdefault("lock_streak", {})
+        cur = streaks.get(label) or {"n": 0, "last": None}
+        marker = fresh.get("run_at") or fresh.get("age_hours")
+        if marker != cur.get("last"):
+            cur = {"n": int(cur.get("n") or 0) + 1, "last": marker}
+        streaks[label] = cur
+        if shared > 0:                               # 有可靠 manifest 連續數 = 權威（交替成功／撞鎖唔會被累計誤升級）
+            streaks[label] = {"n": 0, "last": marker}
+            return shared
+        return cur["n"]                              # 冇 manifest 連續數嘅 job 先用跨巡查累計（見到非撞鎖 run 會歸零）
+
+    def _resolve_llm(self, label: str) -> None:
+        """事故解決 → 清走 LLM 去重指紋，之後同一個 job 再出事會重新診斷。"""
+        fps = (self.state.get("llm_by_label") or {}).pop(label, None)
+        if isinstance(fps, str):                      # 舊 state：一個 label 一個指紋
+            fps = [fps]
+        for fp in fps or []:
+            (self.state.get("llm_fingerprints") or {}).pop(fp, None)
+
+    def _queue_event(self, kind: str, label: str, commit: str, why: str = "") -> None:
+        self.state.setdefault("verification_outbox", []).append(
+            {"kind": kind, "label": label, "commit": commit, "why": why})
+
+    def _drop_pending(self, label: str, why: str) -> None:
+        pending = self.state.setdefault("pending_verification", {})
+        pinfo = pending.pop(label, None) or {}
+        commit = str(pinfo.get("commit") or "")
+        if commit:
+            rej = self.state.setdefault("rejected_commits", {}).setdefault(label, [])
+            if commit not in rej:
+                rej.append(commit)
+        self._queue_event("dropped", label, commit, why)
 
     def _unloaded(self, label: str, plist: Path, disabled: set[str] | None, paused: set[str], seen: dict) -> None:
         if label in paused:
@@ -474,17 +746,44 @@ class SelfRepair:
         except (OSError, plistlib.InvalidFileException, ValueError):
             pass
         manifest = None
-        hit = job_freshness.newest(job_freshness.REGISTRY.get(label, ([], 0))[0])
+        chosen = (fresh or {}).get("manifest_path")
+        hit = None
+        if chosen:                                           # 沿用健康檢查揀中嘅 manifest（唔好再按 mtime 重揀）
+            hit = (0.0, str(chosen))
+        else:
+            hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
         if hit and hit[1].endswith(".json"):
-            manifest = {"path": hit[1], "text": self.sys.tail(Path(hit[1]), 200)}
-        payload = {"label": label, "reason": reason, "at": datetime.fromtimestamp(self.now).isoformat(),
+            data = self.sys.read_json(hit[1]) or {}          # 讀成個 manifest（唔係尾 200 行，會截斷）
+            manifest = {"path": hit[1], "text": self.sys.tail(Path(hit[1]), 200),
+                        "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
+                        "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
+        elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
+            manifest = {"path": hit[1], "approx_end": hit[0]}
+        historical = bool(fresh and fresh.get("current_run_evidence") is False)
+        if historical and manifest:
+            manifest["historical"] = True
+        err_log = ((self.sys.tail(Path(err_path)) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
+                   if err_path else None)
+        out_log = ((self.sys.tail(Path(out_path), 40) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
+                   if out_path else None)
+        fingerprint_err, fingerprint_out = err_log, out_log
+        if historical:
+            # 舊 manifest 完成之後有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
+            end = manifest.get("completed_at") if manifest else None
+            window = {"started_at": end} if end else None
+            fingerprint_err = recent_log(err_log or "", window)
+            fingerprint_out = recent_log(out_log or "", window)
+        cause = {"label": label,
+                 "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
+                 "exit": info.get("last_exit") if isinstance(info, dict) else None,
+                 "error": error_class(fingerprint_err, fingerprint_out)}
+        payload = {"label": label, "reason": reason, "cause": cause,
+                   "at": datetime.fromtimestamp(self.now).isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
-                   "stderr_tail": self.sys.tail(Path(err_path)) if err_path else None,
-                   "stdout_tail": self.sys.tail(Path(out_path), 40) if out_path else None,
-                   "manifest": manifest}
+                   "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        self.report.unknown.append({"label": label, "reason": reason, "bundle": str(bundle)})
+        self.report.unknown.append({"label": label, "reason": reason, "bundle": str(bundle), "cause": cause})
 
     # ── 通知 + 可選 LLM（唯讀） ──
     def diagnosis_command(self, label: str, bundle: str, worktree: Path | None = None) -> list[str]:
@@ -497,10 +796,270 @@ class SelfRepair:
         name = f"self-repair-{label.replace('.', '-')}-{self.today.replace('-', '')}"
         return MAIN_REPO / ".claude" / "worktrees" / name
 
+    def _git_fetch(self, args: list[str], timeout: float) -> bool:
+        rc, out = self.sys._run(["git", "-C", str(MAIN_REPO), *args], timeout=timeout)
+        if rc != 0:
+            reason = f"git fetch 失敗 rc={rc}: {out.strip()[-200:]}"
+            self.state["last_fetch_failure"] = {"at": _iso(self.now), "reason": reason}
+            self.report.notes.append(f"{reason}；今輪唔接納候選修正 commit，下輪再試")
+            return False
+        self.state.pop("last_fetch_failure", None)
+        return True
+
+    def _find_fix_commit(self, label: str, since_iso: str) -> str | None:
+        rejected = set((self.state.get("rejected_commits") or {}).get(label) or [])
+        if self._fetch_ok is None:                   # origin/main 要新，否則永遠見唔到修正
+            self._fetch_ok = self._git_fetch(["fetch", "-q", "origin", "main"], 60)
+        if not self._fetch_ok:                       # 舊 origin/main 搵到嘅 SHA 唔可信 → 下輪再試
+            return None
+        # 只認 commit message 明寫呢個 label；唔好用「self-repair」—— 一個修正會令全部事故當已修（2026-11-30）
+        rc, out = self.sys._run([
+            "git", "-C", str(MAIN_REPO), "log", "origin/main",
+            f"--since={since_iso}",
+            "--fixed-strings", "--grep", label,
+            "--format=%H",
+            "-n", "10",
+        ])
+        if rc != 0 or not out.strip():
+            return None
+        for line in out.splitlines():
+            sha = line.strip()
+            if sha and sha not in rejected:
+                return sha
+        return None
+
+    def check_verifications(self) -> None:
+        if not self.state_ok:
+            return
+        pending = self.state.setdefault("pending_verification", {})
+        first_seen = self.state.setdefault("incident_first_seen", {})
+        notified_days = self.state.get("notified") or {}
+        for label, pinfo in list(pending.items()):
+            commit = str(pinfo.get("commit") or "")
+            since_ts = _parse_iso_ts(pinfo.get("since"))
+            # 修正要真係部署到生產 scheduler 先開始計；之後開跑嘅 run 先可以驗證
+            deployed_ts = _parse_iso_ts(pinfo.get("deployed_at"))
+            if deployed_ts is None and commit and self.sys.commit_deployed(commit):
+                pinfo["deployed_at"] = _iso(self.now)
+                deployed_ts = self.now
+            max_age = job_freshness.REGISTRY.get(label, ([], 1.0))[1]
+            deadline = max(2 * float(max_age), 1.0) * 3600
+            anchor = deployed_ts if deployed_ts is not None else since_ts
+            timed_out = anchor is not None and self.now - anchor > deadline
+
+            def _expire(why: str) -> None:
+                pending.pop(label, None)
+                self._queue_event("expired", label, commit, why)
+                if commit:
+                    rej = self.state.setdefault("rejected_commits", {}).setdefault(label, [])
+                    if commit not in rej:
+                        rej.append(commit)
+
+            def _wait(why: str) -> None:
+                # 已完成但未算驗證到（撞鎖／退出碼未知／輸出過期…）都計落限期；過咗限期就恢復正常告警
+                if timed_out:
+                    _expire(f"{deadline / 3600:g} 鐘內未能驗證：{why}")
+                else:
+                    self.report.skipped.append({"label": label, "reason": f"等驗證中（commit {commit[:7]}）：{why}"})
+
+            probe = self._pending_probe.get(label)
+            fresh = probe[2] if probe else None
+            info = probe[1] if probe else None
+            # 合資格 run：知道開始時間（≥ 部署時間）同完成時間。淨係 log mtime／run_at 一律唔算。
+            started = _parse_iso_ts(fresh.get("started_at")) if isinstance(fresh, dict) else None
+            completed = _parse_iso_ts(fresh.get("completed_at")) if isinstance(fresh, dict) else None
+            eligible = (deployed_ts is not None and started is not None and completed is not None
+                        and started >= deployed_ts and completed >= started)
+            if eligible and anchor is not None and completed - anchor > deadline:
+                _expire(f"{deadline / 3600:g} 鐘限期內未見到已完成嘅新 run（最新 run 完成得太遲）")
+                continue
+            if timed_out and not eligible:
+                _expire(f"{deadline / 3600:g} 鐘內未見到已完成嘅新 run")
+                continue
+            if probe is None:
+                continue
+            if deployed_ts is None:
+                self.report.skipped.append({"label": label, "reason": f"等驗證中：修正 {commit[:7]} 未部署到 scheduler"})
+                continue
+            if fresh is None:
+                continue
+            if fresh.get("current_run_evidence") is False:
+                _wait("manifest 未能對應當前 run")
+                continue
+            state = (fresh.get("state") or "").lower()
+            running = bool(isinstance(info, dict) and info.get("running"))
+            wait = None
+            if started is None or completed is None:
+                wait = "最新 run 冇明確開始／完成時間（淨係 log 更新唔夠）"
+            elif completed < started:
+                wait = "最新 run 完成時間早過開始時間（manifest 矛盾）"
+            elif started < deployed_ts:
+                wait = "未有修正部署後開跑嘅新 run"
+            elif running or state in VERIFY_WAIT_STATES:
+                wait = f"最新 run 未完成（{state or 'running'}）"
+            if wait:
+                _wait(wait)
+                continue
+            benign = self._fresh_benign(label, fresh)
+            # 先判斷有冇實跑：撞鎖跳過（無論連續第幾次）都未執行待驗證工作，只可以繼續等，唔可以驗證或者判無效。
+            # 撞鎖嘅告警級別由 check_jobs 另外處理。
+            if state == "blocked" and (fresh.get("lock_blocked") or fresh.get("skipped_locked")):
+                _wait("新 run 撞鎖跳過（未實跑），等下一次實跑")
+                continue
+            last_exit = info.get("last_exit") if isinstance(info, dict) else None
+            exit_ok = last_exit == 0 or (last_exit == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            fresh_ok = fresh.get("fresh_manifest", fresh.get("fresh"))
+            if fresh_ok and state in job_freshness.FAILED_STATES and not benign:
+                if state == "blocked" and fresh.get("skipped_locked"):
+                    _wait("新 run 撞鎖跳過，等下一次實跑")
+                    continue
+                verdict = "fail"
+            elif benign == "superseded_blocked":
+                _wait("新 run 撞鎖、被取代，唔算實跑")
+                continue
+            elif fresh_ok and (benign or state in VERIFY_OK_STATES):
+                if last_exit is None:
+                    _wait("退出碼未知")
+                    continue
+                if not exit_ok:
+                    _wait(f"run {state} 但退出碼 {last_exit}")
+                    continue
+                verdict = "ok"
+            else:
+                _wait("輸出未新鮮或狀態唔係健康")
+                continue
+            pending.pop(label, None)
+            if verdict == "ok":
+                self._queue_event("ok", label, commit)
+                first_seen.pop(label, None)
+                self._resolve_llm(label)
+                self._record_daily("verified", label)
+            else:
+                self._queue_event("fail", label, commit)
+                first_seen[label] = _iso(self.now)
+                if commit:
+                    rej = self.state.setdefault("rejected_commits", {}).setdefault(label, [])
+                    if commit not in rej:
+                        rej.append(commit)
+                self._record_daily("opus", label)
+                notified_today = self.state["notified"].setdefault(self.today, [])
+                if label not in notified_today:
+                    notified_today.append(label)
+
+        just_seen: set[str] = set()
+        # incident_first_seen = 第一次偵測到嘅時間（搵修正 commit 嘅起點），同告警送達狀態無關。
+        # 舊 state（冇 incident_first_seen）靠 notified 補值只做一次（遷移）；之後復發一律用本次偵測時間，
+        # 否則舊 SHA 會被重新揀入 pending，吞咗新告警（Sol round 5 (e)）。
+        migrate = not self.state.get("first_seen_migrated")
+        for u in self.report.unknown:
+            lab = u["label"]
+            if lab not in first_seen and lab not in pending:
+                if migrate:
+                    for day, labs in sorted(notified_days.items()):
+                        if lab in (labs or []):
+                            first_seen[lab] = f"{day}T00:00:00"
+                            break
+                    else:
+                        first_seen[lab] = _iso(self.now)
+                        just_seen.add(lab)
+                else:
+                    first_seen[lab] = _iso(self.now)
+                    just_seen.add(lab)
+        self.state["first_seen_migrated"] = True
+
+        for label, since_iso in list(first_seen.items()):
+            if label in pending or label in just_seen:    # 今輪先偵測到：修正一定喺之後，下輪先搵
+                continue
+            sha = self._find_fix_commit(label, since_iso)
+            if sha:
+                pending[label] = {"since": _iso(self.now), "commit": sha}
+                self.report.unknown = [u for u in self.report.unknown if u["label"] != label]
+                self.report.skipped.append({
+                    "label": label,
+                    "reason": f"已有修正 commit {sha[:7]}，入 pending 等新 run 驗證",
+                })
+
+    @staticmethod
+    def _sent_ok(result) -> bool:
+        """真係送達先算：disabled／dry_run／empty／零 part 都唔算（留 outbox 重試）。"""
+        if not isinstance(result, dict):
+            return False
+        if result.get("status") in ("disabled", "dry_run", "empty_message", "not_configured"):
+            return False
+        parts = result.get("sent_parts")
+        if isinstance(parts, int) and not isinstance(parts, bool) and parts <= 0:
+            return False
+        return result.get("ok") is True or result.get("status") in ("sent", "ok")
+
+    _EVENT_HEAD = {
+        "ok": "✅ {label} 修正已驗證",
+        "fail": "❌ {label} 修正無效",
+        "expired": "⏱️ {label} 修正驗證逾時，恢復正常告警",
+        "dropped": "⚠️ {label} 修正驗證取消，恢復正常告警",
+    }
+
+    def _send_outbox(self, summary_line: str) -> bool:
+        """驗證結果訊息：發送失敗就留喺 outbox，下輪重試。→ 今輪有冇真係發出去。"""
+        outbox = self.state.setdefault("verification_outbox", [])
+        sent_any = False
+        for ev in list(outbox):
+            head = self._EVENT_HEAD.get(ev.get("kind"), "ℹ️ {label} 驗證事件").format(label=ev.get("label"))
+            if ev.get("commit"):
+                head += f"（commit {str(ev['commit'])[:7]}）"
+            if ev.get("why"):
+                head += f"：{ev['why']}"
+            msg = f"{head}\n{summary_line}"
+            if self.dry_run:
+                self.report.notes.append("dry-run：唔發 Telegram。會發：\n" + msg)
+                continue
+            result = self.sys.send_telegram(msg)
+            self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
+            if self._sent_ok(result):
+                outbox.remove(ev)
+                sent_any = True
+            else:
+                self.report.notes.append(f"驗證訊息發送失敗（{ev.get('label')}），保留喺 outbox 下輪重試")
+        return sent_any
+
+    def _maybe_daily_summary(self, summary_line: str, carried: bool) -> None:
+        """每日摘要（一日最多一次）：今日有 benign／等驗證／已驗證／Opus／自動動作先發。
+        已經喺今輪另一條訊息帶咗摘要行 → 當今日發過。純摘要等到 `summary_hour` 之後先發，數字先有意義。"""
+        if not self.state_ok or self.state.get("summary_sent") == self.today:
+            return
+        if carried:
+            if not self.dry_run:
+                self.state["summary_sent"] = self.today
+            return
+        counts = self.summary_counts()
+        if not any(counts.values()) or datetime.fromtimestamp(self.now).hour < self.summary_hour:
+            return
+        msg = "📋 排程自動維修每日摘要\n" + summary_line
+        if self.dry_run:
+            self.report.notes.append("dry-run：唔發 Telegram。會發：\n" + msg)
+            return
+        result = self.sys.send_telegram(msg)
+        self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
+        if self._sent_ok(result):
+            self.state["summary_sent"] = self.today
+
     def notify(self) -> None:
+        if self.state_ok:
+            for u in self.report.unknown:
+                self._record_daily("opus", u["label"])
+        summary_line = self.summary_line()
+        self.report.summary = self.summary_counts()
+        self.report.summary_line = summary_line
+        carried = self._send_outbox(summary_line) if self.state_ok else False
         notified = self.state["notified"].setdefault(self.today, [])
-        fresh = [u for u in self.report.unknown if u["label"] not in notified]
+        def notification_key(u):
+            return u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
+        fresh = [u for u in self.report.unknown if notification_key(u) not in notified]
         if not fresh:
+            if self.allow_llm and self.state_ok and not self.dry_run:
+                for item in self.report.unknown:
+                    if item.get("bundle"):
+                        self._launch_llm(item)
+            self._maybe_daily_summary(summary_line, carried)
             return
         lines = [f"🛠️ 排程自動維修：{len(fresh)} 個問題唔識自己修"]
         lines.extend(f"• {u['label']}：{u['reason']}" for u in fresh)
@@ -508,34 +1067,57 @@ class SelfRepair:
             lines.append("已自動處理：" + "、".join(f"{a['kind']} {a['label']}（{a['result']}）" for a in self.report.actions))
         first = next((u for u in fresh if u.get("bundle")), None)
         if first:
-            wt = self.worktree_for(first["label"])
             lines.append(f"診斷包：{Path(first['bundle']).parent}")
             if self.allow_llm:
                 lines.append("Hydrogen 會先診斷（唯讀），結果另一條 Telegram；搞唔掂會講明要 Opus 處理。")
             else:
                 lines.append("手動診斷：開 Claude Code，叫佢讀上面嘅診斷包。")
+        lines.append(summary_line)
         text = "\n".join(lines)
         if self.dry_run:
             self.report.notes.append("dry-run：唔發 Telegram。會發：\n" + text)
             return
         result = self.sys.send_telegram(text)
         self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
-        notified.extend(u["label"] for u in fresh)
+        if self._sent_ok(result):
+            # 送達咗先記已通知；帶咗摘要行嘅告警就當今日摘要（失敗／disabled／零 part 都唔算，下輪重試）
+            notified.extend(notification_key(u) for u in fresh)
+            if self.state_ok:
+                self._maybe_daily_summary(summary_line, True)
+        else:
+            self.report.notes.append("告警發送失敗，唔記已通知，下輪重試")
         self._save_state()
-        if self.allow_llm and first and self.state_ok:
-            self._launch_llm(first)
+        if self.allow_llm and self.state_ok:
+            for item in self.report.unknown:
+                if item.get("bundle"):
+                    self._launch_llm(item)
 
     def _launch_llm(self, item: dict) -> None:
+        cause = item.get("cause") or {"label": item["label"], "state": "unknown", "exit": None, "error": "none"}
+        fingerprint = cause_fingerprint(cause)
+        diagnosed = self.state.setdefault("llm_fingerprints", {})
+        previous = diagnosed.get(fingerprint)
+        if previous is not None and self.now - previous < 3 * 86400:
+            return
         if not self._allowed("llm", "all"):
-            self.report.notes.append("LLM 診斷今日已開過一次")
+            self.report.notes.append("LLM 診斷今日已達上限")
             return
         wt = self.worktree_for(item["label"])
         if not wt.exists():
-            self.sys._run(["git", "-C", str(MAIN_REPO), "fetch", "origin"], timeout=120)
+            if not self._git_fetch(["fetch", "origin"], 120):    # 舊 origin/main 開 worktree 會診斷錯 code
+                self.report.notes.append("LLM 診斷延後：fetch 失敗，下輪再試")
+                return
             rc, out = self.sys._run(["git", "-C", str(MAIN_REPO), "worktree", "add", "--detach", str(wt), "origin/main"])
             if rc != 0:
                 self.report.notes.append(f"開 worktree 失敗：{out.strip()[-200:]}")
                 return
+        diagnosed[fingerprint] = self.now
+        by_label = self.state.setdefault("llm_by_label", {})
+        fps = by_label.get(item["label"])
+        fps = [fps] if isinstance(fps, str) else list(fps or [])
+        if fingerprint not in fps:
+            fps.append(fingerprint)                   # 同一 label 每種故障各自追蹤；恢復先一次清晒
+        by_label[item["label"]] = fps
         self._reserve("llm", "all")
         out = Path(item["bundle"]).with_suffix(".diagnosis.md")
         pid = self.sys.spawn_llm(self.diagnosis_command(item["label"], item["bundle"], wt), wt, out.with_suffix(".log"))
@@ -550,7 +1132,8 @@ class SelfRepair:
             except BlockingIOError:
                 self.report.notes.append("另一個 self_repair 跑緊，今輪唔做")
                 return self.report
-            for step in (self.check_release_activity, self.check_jobs, self.check_holders, self.check_disk):
+            for step in (self.check_release_activity, self.check_jobs, self.check_holders,
+                         self.check_disk, self.check_verifications):
                 try:
                     step()
                 except Exception as exc:  # noqa: BLE001 — 一步壞唔好令其他步唔做
@@ -572,8 +1155,10 @@ def render(report: Report) -> str:
     for u in report.unknown:
         out.append(f"❓ {u['label']}：{u['reason']}" + (f"（{u['bundle']}）" if u.get("bundle") else ""))
     out.extend(f"ℹ️  {n}" for n in report.notes)
-    if len(out) == 1:
-        out.append("✅ 冇嘢要修")
+    if report.summary_line:
+        out.append(f"📊 {report.summary_line}")
+    if len(out) == 1 or (len(out) == 2 and report.summary_line):
+        out.insert(1, "✅ 冇嘢要修")
     return "\n".join(out)
 
 

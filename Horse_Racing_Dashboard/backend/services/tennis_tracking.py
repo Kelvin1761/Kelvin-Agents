@@ -123,7 +123,7 @@ def _courts(c):
     return {key: str(r.get("surface") or "") for key, r in best.items()}
 
 
-def _shadow_arms(c):
+def _shadow_arms(c, log_dir=None):
     """精選 shadow arms (paper only) beside the real 精選 over the same match dates.
 
     Rules, labels and the verdict ruler come from tennis_wc itself
@@ -162,16 +162,35 @@ def _shadow_arms(c):
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
         perf = featured.performance(shadow)
+        verdict = featured.forward_verdict(perf)
+        target = featured.FORWARD_FIRST_VERDICT
+        progress = None
+        if arm.name == "no_data_gate":
+            # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數
+            inp = featured_shadow.gate_inputs(c)
+            cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
+            try:  # 已凍結嘅 no_data_gate:600 判決優先（同總板一樣，唔重算）
+                from tennis_wc.publish.telegram import load_forward_state
+                state = load_forward_state(log_dir)
+            except Exception:  # noqa: BLE001
+                state = {}
+            verdict, target = featured.gate_display_verdict(cmp, state), featured.GATE_FINAL_VERDICT
+            shadow, real = inp["shadow"], inp["live"]
+            perf = featured.performance(shadow)
+            dates = inp["paired_days"]
+            progress = {"settled": cmp["live_settled"], "target": target, "paired_days": cmp["paired_days"],
+                        "days": cmp["days"]}
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
-            "since": dates[0] if dates else None, "target": featured.FORWARD_FIRST_VERDICT,
-            "verdict": featured.forward_verdict(perf),
+            "since": dates[0] if dates else None, "target": target,
+            "verdict": verdict,
             "shadow": summary(perf), "real_same_dates": summary(featured.performance(real)),
+            "progress": progress,
         })
     return arms
 
 
-def export_tennis_tracking(db_path):
+def export_tennis_tracking(db_path, log_dir=None):
     result = {
         "status": "unavailable",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -331,7 +350,7 @@ def export_tennis_tracking(db_path):
             if len(ids) != len(set(ids)):
                 raise ValueError("duplicate_tennis_tracking_identity")
             try:
-                result["shadow_arms"] = _shadow_arms(c)
+                result["shadow_arms"] = _shadow_arms(c, log_dir)
             except sqlite3.Error:
                 result["shadow_arms"] = []
             result.update(

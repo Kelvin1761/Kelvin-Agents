@@ -34,6 +34,32 @@ for _p in (str(HERE), str(RACING), str(REPO)):
 LOW_FILL, HIGH_WEAK, DROP = 0.80, 0.50, 0.20
 OLD_REJECT_DAYS = 60
 MAX_PER_DOMAIN = 15
+LAG_WEEKS = 3
+
+# 延遲補數欄：results_csv 嘅 Time 由匹馬「下一仗往績」倒推（EXP-20261127-10），最近幾週天然未齊 → 只睇 ≥LAG_WEEKS 週前。
+# 待 learning 分支（claude-learning-fixes-20261130）合併後改用 field_health.mature_week／LAGGED_FIELDS。
+LAGGED_FIELDS = {("results_csv", "Time")}
+
+# 事件／條件欄：只喺事件發生（或者條件成立）先有值，填充率天然 <100%，唔係缺口（2026-11-30）。field → 原因。
+EVENT_FIELDS = {
+    "換騎": "HKJC adjustment：冇換騎就冇記錄",
+    "evidence.quote.line": "網球獨贏盤冇讓分線，只有有線嘅 family 先有",
+}
+
+
+def _week_start(week: str) -> Date:
+    y, w = week.split("-W")
+    return Date.fromisocalendar(int(y), int(w), 1)
+
+
+def _iso_week(day: Date) -> str:
+    y, w, _ = day.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def _numeric_segment(field: str) -> bool:
+    """欄名有純數字 segment（例如 `…serve_return.7.hold`）= 夾咗真球員 ID，每日轉人 → 「冇咗」係假。"""
+    return any(seg.isdigit() for seg in str(field).split("."))
 
 
 def control_root() -> Path:
@@ -73,25 +99,39 @@ def _is_known(field: str, known: list[dict]) -> bool:
     return False
 
 
-def field_gaps(rows: list[dict], known: list[dict] | None = None) -> dict:
+def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | None = None) -> dict:
     """→ 缺口清單，用最新一週對 8 週前。**只有** `known_retired_fields.json` 列明嘅欄先隱藏（要寫原因＋實驗）；
     其他 0% 欄（一直空、或者近 3 週變 0%）照當缺口 —— 「睇落似停用」唔可以靠估（Kelvin 2026-11-26）。"""
     known = known or []
+    current = _iso_week(Date.fromisoformat(today) if today else Date.today())
+    rows = [r for r in rows if r["week"] < current]          # 未完結嘅週樣本未齊（週一 W49 令 11 欄「冇咗」）
     weeks = sorted({r["week"] for r in rows})
     if not weeks:
-        return {"week": None, "gaps": [], "always_empty": []}
+        return {"week": None, "gaps": [], "gaps_total": 0, "known_retired_hidden": [], "known_retired_total": 0}
     latest, first = weeks[-1], weeks[0]
+    lag_cut = _iso_week(_week_start(latest) - timedelta(weeks=LAG_WEEKS))
     by = defaultdict(dict)
     for r in rows:
         by[(r.get("source"), r["field"])][r["week"]] = r
+    # 成熟週 = 最新完結週往前 LAG_WEEKS 週（全域週曆，唔睇個別欄有冇紀錄）；嗰週全域都冇資料就退去之前最近嘅全域週
+    older_weeks = [w for w in weeks if w <= lag_cut]
+    mature = max(older_weeks) if older_weeks else None
     gaps, hidden = [], []
-    prev = weeks[-2] if len(weeks) > 1 else None
     for (src, field), wk in by.items():
-        now = wk.get(latest)
+        if field in EVENT_FIELDS or _numeric_segment(field):
+            continue
+        lat = latest
+        if (src, field) in LAGGED_FIELDS:                    # 延遲補數欄：先按共用規則定成熟週，再睇欄喺嗰週有冇消失
+            if mature is None:
+                continue
+            lat = mature
+        earlier = [w for w in weeks if w < lat]
+        prev = earlier[-1] if earlier else None
+        now = wk.get(lat)
         if not now:
             if prev and prev in wk and not _is_known(field, known):    # 上週仲有、今週冇咗（Sol）
                 gaps.append({"field": field, "source": src, "fill_rate": None, "weak_rate": None, "n": 0,
-                             "why": f"{latest} 冇咗呢欄（{prev} 仲有）"})
+                             "why": f"{lat} 冇咗呢欄（{prev} 仲有）"})
             continue
         if _is_known(field, known):
             hidden.append(field)
@@ -182,7 +222,7 @@ def build(today: str | None = None) -> dict:
     for dom in ("au", "hkjc", "nba", "tennis"):
         try:
             rows = _racing_rows(dom) if dom in ("au", "hkjc") else _sports_rows(dom)
-            domains[dom] = field_gaps(rows, known_retired(dom))
+            domains[dom] = field_gaps(rows, known_retired(dom), today)
         except Exception as exc:  # noqa: BLE001 — 一個 domain 讀唔到唔阻其他
             domains[dom] = {"error": f"{type(exc).__name__}: {exc}"}
     rej = old_rejects(today)

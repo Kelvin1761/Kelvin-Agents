@@ -34,6 +34,16 @@ def _read(p: Path):
         return None
 
 
+def _sibling(root: Path, key: str, p: Path, suffix: str) -> Path:
+    """同日嘅 .ai.json／.investigate.json：先睇 p 隔離，再睇原目錄同歸檔。"""
+    name = p.stem + suffix
+    for cand in (p.with_name(name), root / "reviews" / key / name,
+                 root / "reviews" / "_archive" / key / p.stem[:7] / name):
+        if cand.exists():
+            return cand
+    return p.with_name(name)
+
+
 def _cohorts(rv: dict) -> list[dict]:
     keep = ("label", "today_n", "today_hits", "today_resid_pp", "trail_model_resid_pp", "trail_model_ci_pp",
             "trail_market_resid_pp", "reading")
@@ -236,14 +246,21 @@ def export_learning_board(root: Path | None = None) -> dict:
     domains = {}
     for key, label in DOMAINS:
         d = root / "reviews" / key
-        files = sorted(p for p in d.glob("????-??-??.json")) if d.is_dir() else []
+        by_day: dict[str, Path] = {}
+        # 14 日後覆盤檔歸檔去 reviews/_archive/<domain>/<YYYY-MM>/；兩邊都讀、同日去重（原目錄優先）
+        arch = root / "reviews" / "_archive" / key
+        for src in (sorted(arch.glob("????-??/????-??-??.json")) if arch.is_dir() else []):
+            by_day[src.stem] = src
+        for src in (sorted(d.glob("????-??-??.json")) if d.is_dir() else []):
+            by_day[src.stem] = src
+        files = [by_day[k] for k in sorted(by_day)]
         days = []
         for p in files[-DAYS:][::-1]:
             rv = _read(p)
             if isinstance(rv, dict):
                 try:      # 壞檔唔好拖死成個匯出（Sol）
-                    day = _day(key, rv, _read(p.with_suffix(".ai.json")))
-                    day["investigate"] = _investigate(_read(p.with_suffix(".investigate.json")))
+                    day = _day(key, rv, _read(_sibling(root, key, p, ".ai.json")))
+                    day["investigate"] = _investigate(_read(_sibling(root, key, p, ".investigate.json")))
                     days.append(day)
                 except Exception:  # noqa: BLE001
                     days.append({"date": rv.get("date"), "summary": {}, "error": "覆盤檔格式唔啱"})

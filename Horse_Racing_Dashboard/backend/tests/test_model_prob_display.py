@@ -29,7 +29,7 @@ def _setup(tmp_path, **override):
 
 def test_same_formula_as_model_probability(tmp_path):
     M, params, csv = _setup(tmp_path)
-    got = D.race_probabilities(csv, "au", str(tmp_path))
+    got = D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26")
     raws = [62.0, 58.5, 60.0, 50.0]
     t3, w = M.top3_probs(raws, params, "au"), M.win_probs(raws, params["beta_win"])
     for i, n in enumerate((1, 2, 3, 4)):
@@ -42,7 +42,7 @@ def test_same_formula_as_model_probability(tmp_path):
 @pytest.mark.parametrize("override", [{"status": "insufficient"}, {"model_id": "au_golden:old"}, {"alpha": None}])
 def test_not_shown_unless_current_and_ok(tmp_path, override):
     _, _, csv = _setup(tmp_path, **override)
-    assert D.race_probabilities(csv, "au", str(tmp_path)) == {}
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26") == {}
 
 
 def test_missing_files_mean_no_probability(tmp_path):
@@ -58,7 +58,7 @@ def test_attach_is_display_only(tmp_path):
             self.horse_number, self.ability_score, self.final_grade, self.model_probability = n, score, "A", None
     horses = [H(1, 70.0), H(2, 65.0), H(9, 50.0)]       # 9 號唔喺 CSV → 唔掛
     before = [(h.horse_number, h.ability_score, h.final_grade) for h in horses]
-    assert D.attach(horses, csv, "au", str(tmp_path)) == 2
+    assert D.attach(horses, csv, "au", str(tmp_path), race_date="2026-11-26") == 2
     assert [(h.horse_number, h.ability_score, h.final_grade) for h in horses] == before
     assert horses[2].model_probability is None and horses[0].model_probability["top3"] > 0
 
@@ -83,3 +83,11 @@ def test_calibration_board_export(tmp_path):
     assert secs["nba"]["available"] and secs["nba"]["market_gap"] == 0.04
     with pytest.raises(Exception):
         export_calibration_board(tmp_path / "missing.json")
+
+
+def test_calibration_must_precede_meeting_date(tmp_path):
+    _, _, csv = _setup(tmp_path)
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-25") == {}
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-24") == {}
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26")
+    assert D.race_probabilities(csv, "au", str(tmp_path), race_date=None) == {}

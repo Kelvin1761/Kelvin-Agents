@@ -33,6 +33,28 @@ _RETURN_COLUMNS = (
 )
 
 
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def profile_dict_usable(profile) -> bool:
+    """The ONE usability criterion for a serve profile (EXP-20261130-01).
+
+    ``profile`` is a ServeReturnProfile's ``asdict()`` form (what pricing evidence stores) or any mapping with
+    ``matches`` and ``serve``. Usable = finite ``matches`` >= MIN_SAMPLES and a finite ``serve.hold_rate`` in 0..1.
+    ``ServeReturnProfile.is_usable`` and the 精選 data gate both call this, so they cannot disagree.
+    """
+    if not isinstance(profile, dict):
+        return False
+    serve = profile.get("serve")
+    if not isinstance(serve, dict):
+        return False
+    hold, matches = serve.get("hold_rate"), profile.get("matches")
+    if not _finite_number(hold) or not _finite_number(matches):
+        return False
+    return 0.0 <= hold <= 1.0 and matches >= MIN_SAMPLES
+
+
 @dataclass(frozen=True)
 class ServeReturnProfile:
     player_id: int
@@ -47,7 +69,7 @@ class ServeReturnProfile:
     @property
     def is_usable(self) -> bool:
         """Enough serve history to say anything at all."""
-        return self.matches >= MIN_SAMPLES and self.serve.get("hold_rate") is not None
+        return profile_dict_usable({"matches": self.matches, "serve": self.serve})
 
     def get(self, name: str):
         if name in self.serve:

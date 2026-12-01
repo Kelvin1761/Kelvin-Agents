@@ -102,9 +102,9 @@ Gemini 寫 → Python 核數字 → Sol 審假設（Sonnet 後備） → 假設�
   喺每日覆盤後檢查，250／600 注第一次夠數推 Telegram（state：`data/logs/featured-forward-state.json`）。
   新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
   由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
-  **Sportsbet 對 Betfair 紙上測試**（EXP-20261116-23）：`scripts/tennis_betfair_tick.py`（launchd `.betfair`，每 15 分鐘）
-  用 AU 嘅只讀 Betfair client（credentials `~/.wongchoi_betfair.env`）抓網球 `MATCH_ODDS`，每場喺 21:00 嗰輪 Sportsbet 價做**一次**
-  決定就凍結（`select/sharp_forward.py`，表 `sharp_forward_picks`），價之後再郁都唔換注；`sharp_forward_milestone` 300／1,000 注推 primary。
+  **Sportsbet 對 Betfair 紙上測試**（EXP-20261116-23）**已停**（Kelvin 2026-11-30，012bbf87）：唔再寫新決定、唔再推 milestone，總板顯示「已停」。
+  `scripts/tennis_betfair_tick.py`（launchd `.betfair`，每 15 分鐘，AU 只讀 Betfair client，credentials `~/.wongchoi_betfair.env`）照抓 `MATCH_ODDS`，
+  改餵 **精選 vs Betfair 收市價診斷**（EXP-20261201-10，`select/betfair_clv.py`，表 `betfair_clv`，18:00 覆盤後記錄；`tennis-wc betfair-clv`）——只診斷，唔准用嚟調模型或改精選規則。
 
 - **NBA**：加入 `.agents/skills/nba/nba_daily_auto/nba_forward_tracker.py` 嘅 `FORWARD_TESTS`（指住一個凍結評估腳本，
   要有 `status`／`evaluate(only=...)`）。postgame `_forward_tracker` 每晚跑，第一次夠數自動評估一次、凍結結果並經
@@ -178,6 +178,11 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
   = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Hydrogen，Opus 只做計劃同判決。其他模式見 skill。
   派工以 `route` 為準；分工模式只係背景。
   Claude 自己嘅搜尋／讀 log subagent 用 `model: "sonnet"`／`"haiku"`；Sol review 要貼 diff、限定檔案，細改動用 `--effort medium`。
+- **Sonnet／Haiku 層（Kelvin 2026-11-30）**：Claude 嘅 Sonnet／Haiku subagent（Agent tool 傳 `model: "sonnet"`／`"haiku"`）係正式分工層，
+  排喺 Gemini／Codex 之後、Opus 之前：查詢 → Haiku；讀大批資料、機械式改動、細 feature、重活 → Sonnet。`route` 會直接答
+  「Claude Sonnet／Haiku subagent」。**覆核、設計、終審唔落 Sonnet／Haiku**（要獨立意見：Sol／Astra，冇就 Opus）。
+  Opus 只做計劃、判決、收貨、保存、Telegram。Gemini 撞 429 會按訊息「Resets in …」停派到真正重置時間（唔再淨係 5 個鐘）。
+- **數據來源只用免費（Kelvin 2026-11-30）**：唔考慮任何要付費嘅數據來源／API；盡量由免費來源攞多啲有用數據。
 
 ### 大型暫存一律放外置碟
 

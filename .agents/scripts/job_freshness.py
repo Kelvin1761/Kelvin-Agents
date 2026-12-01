@@ -5,7 +5,7 @@
 相反一個 job 靜靜冇再寫輸出（退出碼 0、或者根本冇再跑）就冇人知。
 
 規則（`健康.sh`「自動化排程」用）：
-  * 有登記嘅 job：輸出新鮮 → ✅（退出碼非 0 就註明「已自癒」）；輸出過期 → ❌（唔理退出碼）。
+  * 有登記嘅 job：輸出過期 → ❌；退出碼非 0 而無崩潰時間證明恢復 → ⚠️。
   * 冇登記（冇可靠每次都寫嘅檔，例如 hkjc live、開機 job）→ 照舊睇退出碼。
   * 從未寫過輸出、而 plist 裝咗未夠最大年齡 → ✅「新裝、未到第一次排程」（2026-11-26：astra-audit
     11-25 裝、每週一先跑，被報 ❌）。一有輸出、或者 plist 舊過最大年齡，就照舊判。
@@ -22,8 +22,11 @@ import argparse
 import glob
 import json
 import os
+import plistlib
 import time
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -81,6 +84,8 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 每 30 分鐘；live 寫 latest.json、dry-run 寫 latest-dryrun.json（任何一個新就算）。未安裝前唔會喺 LaunchAgents。
     "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
+    # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
+    "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
     "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
@@ -90,11 +95,254 @@ UNREGISTERED_REASON = {
     "nba-wong-choi.startup": "淨係開機跑",
 }
 # 結束碼 1 = 搵到問題嘅數目（設計如此），唔係 job 壞
-EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health"}
+EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health", "central-wong-choi.data-health"}
 
 
 FAILED_STATES = {"failed", "partial", "blocked", "error"}
 HEALTHY_STATES = {"succeeded", "dormant", "complete", "completed", "ok", "running"}
+SUPERSEDED_WINDOW_SECONDS = 6 * 3600
+LOCK_STARVATION_STREAK = 5   # 同一工作範圍連續撞鎖 ≥5 次 = 餓死，唔再當 benign
+AU_ODDS_ONLY_REASONS = {"odds_missing", "display_issues"}  # au_daily_schedule.finish_run 寫嘅 partial 原因
+_AU_BAD_MEETING_STATUSES = {
+    "pending_extraction", "refresh_deferred", "temporary_failure",
+    "reflection_failed", "analysed_partial", "awaiting_source",
+    "failed", "pending_results", "partial_results",
+    "archive_blocked_corpus", "archive_conflict",
+    "no_local_folder", "source_never_listed",
+}
+
+
+def _read_json(path: str) -> dict | None:
+    if not path.endswith(".json"):
+        return None
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _parse_iso_ts(val: str | None) -> float | None:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.timestamp()
+
+
+def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float | None:
+    if isinstance(data, dict):
+        for key in ("completed_at", "started_at"):
+            val = data.get(key)
+            if val:
+                ts = _parse_iso_ts(str(val))
+                if ts is not None:
+                    return ts
+    return fallback_ts
+
+
+def _is_lock_blocked(run_json: dict) -> bool:
+    if str(run_json.get("status") or "").lower() in {"skipped_locked", "locked"}:
+        return True
+    if str(run_json.get("reason") or "").lower() == "scheduler_locked":
+        return True
+    ops = run_json.get("operations")
+    for op in ops if isinstance(ops, list) else []:
+        if not isinstance(op, dict):
+            continue
+        if str(op.get("status") or "").lower() in {"skipped_locked", "locked"}:
+            return True
+        detail = op.get("detail")
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        if isinstance(payload, dict):
+            if str(payload.get("status") or "").lower() in {"skipped_locked", "locked"}:
+                return True
+            if str(payload.get("reason") or "").lower() == "scheduler_locked":
+                return True
+    return False
+
+
+def _au_source_payload(run_json: dict) -> dict | None:
+    if isinstance(run_json.get("steps"), list):
+        return run_json
+    ops = run_json.get("operations")
+    if not isinstance(ops, list) or not ops:
+        return None
+    found: dict | None = None
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        op_status = str(op.get("status") or "").lower()
+        if op_status in {"failed", "blocked", "error", "adapter_timeout"} or op_status.startswith("adapter_exception:"):
+            return None
+        detail = op.get("detail")
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        if isinstance(payload, dict):
+            found = payload
+    return found
+
+
+def _is_au_odds_degraded_only(label: str, run_json: dict) -> bool:
+    is_au = (
+        label.startswith("au-wong-choi.")
+        or label.startswith("au.")
+        or str(run_json.get("domain") or "").lower() == "au"
+    )
+    if not is_au:
+        return False
+    payload = _au_source_payload(run_json)
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("errors") or payload.get("publication_rejected"):
+        return False
+    steps = payload.get("steps")
+    if not isinstance(steps, list):
+        return False
+    prog = payload.get("progressive_publication")
+    if isinstance(prog, dict) and (prog.get("complete") is not True or prog.get("pending")
+                                   or prog.get("rejected") or prog.get("worker_error")):
+        return False  # 逐批發佈未完成／有 pending／被拒 = 唔係「淨係 odds」
+    has_odds_degraded = False
+    reasons_ok = False
+    verify_live_ok = False
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        step_name = s.get("step")
+        step_status = s.get("status")
+        if step_name == "outcome" and step_status == "odds-degraded":
+            has_odds_degraded = True
+        elif step_name == "outcome" and step_status == "partial":
+            # producer 一定要明寫全部 partial 原因，而且全部都係 odds；冇寫（舊 run）= 唔豁免
+            reasons = s.get("reasons")
+            if (s.get("retryable") or not isinstance(reasons, list) or not reasons
+                    or not set(reasons) <= AU_ODDS_ONLY_REASONS):
+                return False
+            reasons_ok = True
+        elif step_name == "outcome" and step_status == "needs-attention":
+            return False
+        elif step_name == "site-gate" and step_status == "tripped":
+            return False
+        elif step_name == "verify-live":
+            if step_status == "ok":
+                verify_live_ok = True
+            elif step_status == "failed":
+                return False
+    if not has_odds_degraded or not reasons_ok:
+        return False
+    for m in payload.get("meetings_processed") or []:
+        if isinstance(m, dict) and str(m.get("status") or "").lower() in _AU_BAD_MEETING_STATUSES:
+            return False
+    dv = payload.get("dashboard_validation")
+    if isinstance(dv, dict) and dv.get("ok") is False:
+        return False
+    deploy = payload.get("cloudflare_deployment")
+    if not isinstance(deploy, dict) or deploy.get("ok") is not True:
+        return False
+    verified = deploy.get("verified")
+    if isinstance(verified, dict) and verified.get("ok") is not True:
+        return False
+    return (isinstance(verified, dict) and verified.get("ok") is True) or deploy.get("skipped") == "no-change" or verify_live_ok
+
+
+def _scope(d: dict) -> tuple | None:
+    """工作範圍 = (mode, target_date, slot)。mode／target_date 缺一就冇範圍（fail closed）。"""
+    mode, day = d.get("mode"), d.get("target_date")
+    if not mode or not day:
+        return None
+    return (str(mode), str(day), d.get("scheduled_slot"))
+
+
+def _same_scope(a: tuple, b: tuple) -> bool:
+    return a[0] == b[0] and a[1] == b[1] and (a[2] is None or b[2] is None or a[2] == b[2])
+
+
+def _blocked_streak(label: str, scope: tuple, t0: float) -> int:
+    """同一 label＋mode＋target_date、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。
+    **唔睇 slot**：NBA postgame 呢類 job 每輪 slot 都唔同，按 slot 計永遠 =1（Sol 覆核 2026-11-30）。"""
+    runs = []
+    for pat in REGISTRY.get(label, ([], 0))[0]:
+        for path in glob.iglob(pat):
+            other = _read_json(path)
+            sc = _scope(other) if other else None
+            if not sc or sc[0] != scope[0] or sc[1] != scope[1]:
+                continue
+            ts = _run_timestamp(other, fallback_ts=None)
+            if ts is not None and ts <= t0:
+                st = str(other.get("state") or other.get("status") or "").lower()
+                runs.append((ts, st == "blocked" and _is_lock_blocked(other)))
+    streak = 0
+    for _ts, blocked in sorted(runs, reverse=True):
+        if not blocked:
+            break
+        streak += 1
+    return streak
+
+
+def lock_streak(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> int:
+    """撞鎖連續次數嘅**唯一**定義（job_freshness.benign_failure 同 self_repair 共用）：
+    取 manifest 自己寫嘅 consecutive_skips 同磁碟上同範圍連續撞鎖 run 數嘅較大者。"""
+    if not isinstance(run_json, dict):
+        return 0
+    n = _payload_skips(run_json)
+    t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
+    scope = _scope(run_json)
+    if t0 is not None and scope is not None:
+        n = max(n, _blocked_streak(label, scope, t0))
+    return n
+
+
+def _payload_skips(run_json: dict) -> int:
+    best = 0
+    for op in run_json.get("operations") or []:
+        detail = op.get("detail") if isinstance(op, dict) else None
+        payload = detail.get("source_payload") if isinstance(detail, dict) else None
+        n = payload.get("consecutive_skips") if isinstance(payload, dict) else None
+        if isinstance(n, int) and not isinstance(n, bool):
+            best = max(best, n)
+    return best
+
+
+def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> str | None:
+    """窄版可忽略失敗：(a) 撞鎖後 6 個鐘內、**同一工作範圍**（mode＋target_date＋slot）有 ok/succeeded，
+    而且未連續撞鎖 ≥5 次；(b) AU partial 嘅原因（producer 明寫）淨係 odds 且部署驗證成功。"""
+    if not isinstance(run_json, dict):
+        return None
+    state = str(run_json.get("state") or run_json.get("status") or "").lower()
+    if state == "blocked" and _is_lock_blocked(run_json):
+        t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
+        scope = _scope(run_json)
+        if t0 is None or scope is None:
+            return None
+        if lock_streak(label, run_json, _run_ts=_run_ts) >= LOCK_STARVATION_STREAK:
+            return None
+        for pat in REGISTRY.get(label, ([], 0))[0]:
+            for path in glob.iglob(pat):
+                other = _read_json(path)
+                if not other:
+                    continue
+                other_scope = _scope(other)
+                # 成功 run 一定要有同樣嘅 slot：冇 scheduled_slot 嘅成功唔可以取代指定 slot
+                if other_scope is None or not _same_scope(scope, other_scope) or other_scope[2] != scope[2]:
+                    continue
+                other_state = str(other.get("state") or other.get("status") or "").lower()
+                if other_state not in {"ok", "succeeded"}:
+                    continue
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    mtime = None
+                t1 = _run_timestamp(other, fallback_ts=mtime)
+                if t1 is not None and 0 < (t1 - t0) <= SUPERSEDED_WINDOW_SECONDS:
+                    return "superseded_blocked"
+        return None
+    if state == "partial" and _is_au_odds_degraded_only(label, run_json):
+        return "odds_degraded_only"
+    return None
 
 
 def newest(patterns: list[str]) -> tuple[float, str] | None:
@@ -156,6 +404,41 @@ def plist_age_hours(label: str, now: float, plist_dir: Path | None = None) -> fl
         return None
 
 
+def _matching_control_result(path: str, manifest_path: str, manifest: dict | None) -> bool:
+    """Match the latest control-plane completion to its attempt-specific manifest."""
+    if not isinstance(manifest, dict):
+        return False
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 256 * 1024))
+            lines = stream.read().decode("utf-8", errors="replace").splitlines()
+        for line in reversed(lines):
+            try:
+                result = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(result, dict) or result.get("schema_version") != "wong-choi-control-result/v1":
+                continue
+            keys = ("domain", "mode", "target_date", "scheduled_slot", "state")
+            artifacts = result.get("artifacts")
+            if not all(isinstance(manifest.get(k), str) and manifest[k] for k in keys):
+                return False
+            key = ":".join(("wc", manifest["domain"], "run", manifest["target_date"],
+                            quote(manifest["mode"].strip().lower(), safe="._-"),
+                            quote(manifest["scheduled_slot"].strip().lower(), safe="._-")))
+            attempt = manifest.get("attempt")
+            return (all(result.get(k) is not None and result.get(k) == manifest.get(k) for k in keys)
+                    and isinstance(artifacts, list) and manifest_path in artifacts
+                    and isinstance(attempt, int) and not isinstance(attempt, bool) and attempt > 0
+                    and Path(manifest_path).name == f"attempt-{attempt}.json"
+                    and manifest.get("idempotency_key") == key
+                    and manifest.get("run_id") == f"{key}:attempt-{attempt}")
+    except OSError:
+        pass
+    return False
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -167,12 +450,50 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
         pending = installed is not None and installed <= max_age
+    # 有 stdout 又有 manifest 嘅 job（NBA production）：run 資料一定讀 manifest，唔好俾較新嘅 stdout 遮住
+    mhit = hit
+    if hit and not hit[1].endswith(".json"):
+        mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
+    data = _read_json(mhit[1]) if mhit else None
+    manifest_age = None if mhit is None else (now - mhit[0]) / 3600
+    # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
+    # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
+    manifest_ok = manifest_age is not None and manifest_age <= max_age
+    # mtime 接近唔等於同一次 run；stderr-only 啟動失敗亦可能冇更新 stdout。
+    current_evidence = bool(mhit and mhit[1].endswith('.json'))
+    matched_result = bool(current_evidence and hit and hit[1] != mhit[1]
+                          and _matching_control_result(hit[1], mhit[1], data))
+    if current_evidence and hit and hit[1] != mhit[1] and hit[0] > mhit[0] and not matched_result:
+        current_evidence = False
+    if current_evidence:
+        plist = Path(plist_dir or PLIST_DIR) / f"com.antigravity.{label}.plist"
+        try:
+            with plist.open('rb') as f:
+                stderr = plistlib.load(f).get('StandardErrorPath')
+            if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]):
+                current_evidence = False
+        except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
+            pass
+    sdata = data if manifest_ok else None
+    run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
+    benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
+    sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
+    lock_blocked = bool(sdata) and sstate == "blocked" and _is_lock_blocked(sdata)
     return {"label": label, "registered": True, "max_age_hours": max_age,
             "age_hours": None if age is None else round(age, 2),
             "fresh": age is not None and age <= max_age,
             "pending_first_run": pending,
-            "state": run_state(hit[1]) if hit else None,
-            "skipped_locked": bool(hit) and skipped_locked(hit[1])}
+            "state": run_state(mhit[1]) if (mhit and manifest_ok) else None,
+            "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
+            "lock_blocked": lock_blocked,
+            "fresh_manifest": manifest_ok,
+            "current_run_evidence": current_evidence,
+            "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,
+            "benign": benign,
+            "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0]) if lock_blocked else 0,
+            "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
+            "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
+            "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
 def classify(label: str, exit_code: int | None, now: float | None = None,
@@ -184,11 +505,16 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
             return "ok", label
         return "warn", f"{label} 上次退出碼 {exit_code}（{c['reason']}，冇輸出可以核對）"
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
-    if c.get("pending_first_run"):
+    if c.get("pending_first_run") and (exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN)):
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
     if not c["fresh"]:
         return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+    if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
+        return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
+        streak = c.get("lock_streak") or 0
+        if streak >= LOCK_STARVATION_STREAK:
+            return "bad", f"{label} 連續 {streak} 輪撞鎖跳過（{age}；主排程長期揸住鎖，餓死緊）"
         return "warn", f"{label} 最新 run 撞鎖跳過（{age}；另一個 run 揸住鎖，下一轉會做返）"
     if (c.get("state") or "").lower() in FAILED_STATES:
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）
@@ -196,7 +522,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         return "ok", f"{label}（輸出 {age}）"
     # 退出碼非 0：只有最新 run 自己寫住成功／休眠先算自癒。淨係 log 新鮮唔夠 —— 失敗嗰次都會寫 log（Sol 覆核）。
-    if (c.get("state") or "").lower() in HEALTHY_STATES:
+    if c.get("current_run_evidence") and (c.get("state") or "").lower() in HEALTHY_STATES:
         return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
     return "warn", f"{label} 上次退出碼 {exit_code}（輸出 {age}，但冇 run 狀態可以證明已自癒）"
 
@@ -217,6 +543,7 @@ def main(argv=None) -> int:
     else:
         for r in rows:
             mark = ("🆕" if r.get("pending_first_run") else
+                    "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")
             print(f"{mark} {r['label']:38s} {r['age_hours']} / {r['max_age_hours']} 鐘  {r['state'] or ''}")
