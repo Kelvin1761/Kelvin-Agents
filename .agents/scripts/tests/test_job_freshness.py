@@ -66,6 +66,22 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertEqual(level, "ok")
         self.assertIn("已自癒", msg)
 
+    def test_older_success_cannot_prove_crash_healed(self):
+        d = self.t / "runs" / "2026-11-24"
+        d.mkdir(parents=True)
+        p = d / "attempt-2.json"
+        p.write_text(json.dumps({"state": "succeeded"}))
+        now = time.time()
+        os.utime(p, (now - 12 * 3600, now - 12 * 3600))
+        jf.REGISTRY["x.manifest"] = ([str(p)], 24)
+        stderr = self.t / "err.log"                              # 崩潰寫 stderr（比舊成功 manifest 新）
+        stderr.write_text("Traceback")
+        (jf.PLIST_DIR / "com.antigravity.x.manifest.plist").write_bytes(
+            plistlib.dumps({"StandardErrorPath": str(stderr)}))
+        level, msg = jf.classify("x.manifest", 2, now=now)
+        self.assertEqual(level, "warn")
+        self.assertIn("冇 run 狀態可以證明", msg)
+
     def test_stale_output_is_bad_even_with_exit_zero(self):
         p = self.t / "x.log"
         p.write_text("hi")

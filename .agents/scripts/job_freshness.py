@@ -5,7 +5,7 @@
 相反一個 job 靜靜冇再寫輸出（退出碼 0、或者根本冇再跑）就冇人知。
 
 規則（`健康.sh`「自動化排程」用）：
-  * 有登記嘅 job：輸出新鮮 → ✅（退出碼非 0 就註明「已自癒」）；輸出過期 → ❌（唔理退出碼）。
+  * 有登記嘅 job：輸出過期 → ❌；退出碼非 0 而無崩潰時間證明恢復 → ⚠️。
   * 冇登記（冇可靠每次都寫嘅檔，例如 hkjc live、開機 job）→ 照舊睇退出碼。
   * 從未寫過輸出、而 plist 裝咗未夠最大年齡 → ✅「新裝、未到第一次排程」（2026-11-26：astra-audit
     11-25 裝、每週一先跑，被報 ❌）。一有輸出、或者 plist 舊過最大年齡，就照舊判。
@@ -84,6 +84,8 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 每 30 分鐘；live 寫 latest.json、dry-run 寫 latest-dryrun.json（任何一個新就算）。未安裝前唔會喺 LaunchAgents。
     "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
+    # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
+    "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
     "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
@@ -93,7 +95,7 @@ UNREGISTERED_REASON = {
     "nba-wong-choi.startup": "淨係開機跑",
 }
 # 結束碼 1 = 搵到問題嘅數目（設計如此），唔係 job 壞
-EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health"}
+EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health", "central-wong-choi.data-health"}
 
 
 FAILED_STATES = {"failed", "partial", "blocked", "error"}
@@ -503,7 +505,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
             return "ok", label
         return "warn", f"{label} 上次退出碼 {exit_code}（{c['reason']}，冇輸出可以核對）"
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
-    if c.get("pending_first_run"):
+    if c.get("pending_first_run") and (exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN)):
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
     if not c["fresh"]:
         return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
