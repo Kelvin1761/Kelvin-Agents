@@ -10,8 +10,12 @@ spec.loader.exec_module(eval_mod)
 
 
 def make_rows(market, residual, days=30):
-    return [{'d': f'2026-12-{day:02}', 'market': market, 'side': 'over' if n % 2 else 'under',
-             'p': 1 - residual, 'y': 1} for day in range(1, days + 1) for n in range(100)]
+    y = int(residual >= 0)
+    p = y - residual
+    return [{'d': f'2026-12-{day:02}', 'player': f'P{n}', 'line': 5.5,
+             'market': market, 'side': 'over' if n % 2 else 'under',
+             'p': p if n % 2 else 1 - p, 'y': y if n % 2 else 1 - y}
+            for day in range(1, days + 1) for n in range(100)]
 
 
 @pytest.mark.parametrize('test,market,residual,expected', [
@@ -20,8 +24,6 @@ def make_rows(market, residual, days=30):
 ])
 def test_judgments_and_locked_result(tmp_path, test, market, residual, expected):
     rows = make_rows(market, residual)
-    if residual < 0:
-        rows = [{**r, 'y': 0, 'p': -residual} for r in rows]
     result = eval_mod.evaluate(out_dir=tmp_path, only=test, rows=rows)[test]
     assert result['verdict'] == expected
     assert eval_mod.evaluate(out_dir=tmp_path, only=test, rows=[])[test] == result
@@ -86,3 +88,32 @@ def test_competing_first_result_wins(tmp_path, monkeypatch):
     monkeypatch.setattr(eval_mod.os, 'link', race)
     assert eval_mod.evaluate(out_dir=tmp_path, only='AST', rows=make_rows('ast', .1))['AST'] == winner
     assert len(list(tmp_path.iterdir())) == 1
+
+
+@pytest.mark.parametrize('test,market,y,p,delta', [
+    ('AST', 'ast', 1, .4, .6), ('FG3', 'fg3m', 0, .8, -.8),
+])
+def test_paired_sides_use_over_and_count_unique_lines(tmp_path, test, market, y, p, delta):
+    rows = []
+    for day in range(1, 31):
+        for n in range(100):
+            base = {'d': f'2026-12-{day:02}', 'player': f'P{n}', 'market': market, 'line': 5.5}
+            rows.extend([{**base, 'side': 'under', 'p': 1 - p, 'y': 1 - y},
+                         {**base, 'side': 'over', 'p': p, 'y': y}])
+    assert not eval_mod.status(rows=rows[:-2])[test]['ready']
+    result = eval_mod.evaluate(out_dir=tmp_path, only=test, rows=rows)[test]
+    assert result['verdict'] == 'supported'
+    assert result['n_legs'] == 3000
+    assert result['primary_delta'] == pytest.approx(delta)
+    assert result['ci95'] == pytest.approx([delta, delta])
+    assert result['sides']['over']['n'] == result['sides']['under']['n'] == 3000
+
+
+def test_under_only_converted_and_over_preferred():
+    base = {'d': '2026-12-01', 'player': 'P', 'market': 'ast', 'line': 5.5}
+    under = {**base, 'side': 'under', 'y': 0, 'p': .7}
+    over = {**base, 'side': 'over', 'y': 1, 'p': .4}
+    converted = eval_mod._primary_rows([under])[0]
+    assert converted['y'] == 1 and converted['p'] == pytest.approx(.3)
+    assert eval_mod._primary_rows([under, over]) == [over]
+    assert eval_mod._primary_rows([over, under]) == [over]

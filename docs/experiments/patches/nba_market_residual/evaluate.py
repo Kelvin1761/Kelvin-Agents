@@ -41,6 +41,7 @@ def legs(root=None):
             m = next((r for r in observations if sid is not None and r.get('snapshot_id') == sid and ledger_api._pre_tip(r)), None)
             s = settlements.get(key, {})
             if (not m or m.get('market') not in ('ast', 'fg3m')
+                    or not m.get('player') or (m.get('side') or 'over') not in ('over', 'under')
                     or s.get('outcome') == 'void' or s.get('y') not in (0, 1)):
                 continue
             try:
@@ -50,8 +51,19 @@ def legs(root=None):
                 continue
             if not 0 <= p <= 1 or not math.isfinite(line) or line % 1 != .5:
                 continue
-            out.append({'d': path.stem, 'market': m['market'], 'side': m.get('side') or 'over', 'p': p, 'y': s['y']})
+            out.append({'d': path.stem, 'player': m['player'], 'line': line, 'market': m['market'],
+                        'side': m.get('side') or 'over', 'p': p, 'y': s['y']})
     return out
+
+
+def _primary_rows(rows):
+    selected = {}
+    for r in rows:
+        key = (r['d'], r['player'], r['market'], r['line'])
+        if key not in selected or (r['side'] == 'over' and selected[key]['side'] != 'over'):
+            selected[key] = r
+    return [{**r, 'y': 1 - r['y'], 'p': 1 - r['p']} if r['side'] == 'under' else r
+            for r in selected.values()]
 
 
 def _cut(rows, market):
@@ -62,7 +74,7 @@ def _cut(rows, market):
     taken = []
     for i, day in enumerate(sorted(grouped), 1):
         taken.extend(grouped[day])
-        if i >= 30 and len(taken) >= 3000:
+        if i >= 30 and len(_primary_rows(taken)) >= 3000:
             return taken, True
     return taken, False
 
@@ -72,14 +84,15 @@ def status(ledger=None, analysis=None, *, rows=None):
     result = {}
     for test, (market, _) in TESTS.items():
         selected, ready = _cut(rows, market)
-        result[test] = {'days': len({r['d'] for r in selected}), 'flagged_legs': len(selected),
+        result[test] = {'days': len({r['d'] for r in selected}), 'flagged_legs': len(_primary_rows(selected)),
                         'checkpoint': dict(CHECKPOINT), 'ready': ready}
     return result
 
 
 def _judge(rows, test):
+    primary = _primary_rows(rows)
     groups = defaultdict(list)
-    for r in rows:
+    for r in primary:
         groups[r['d']].append(r['y'] - r['p'])
     days = sorted(groups)
     rng = random.Random(20261130)
@@ -101,7 +114,7 @@ def _judge(rows, test):
         subset = [r for r in rows if r['side'] == side]
         sides[side] = {'n': len(subset), 'residual': sum(r['y'] - r['p'] for r in subset) / len(subset) if subset else None}
     return {'test': test, 'experiment': TESTS[test][1], 'status': 'decided', 'verdict': verdict,
-            'n_legs': len(rows), 'days': len(days), 'primary_delta': sum(r['y'] - r['p'] for r in rows) / len(rows),
+            'n_legs': len(primary), 'days': len(days), 'primary_delta': sum(r['y'] - r['p'] for r in primary) / len(primary),
             'ci95': [lo, hi], 'sides': sides}
 
 
