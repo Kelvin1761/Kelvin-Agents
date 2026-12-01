@@ -124,3 +124,23 @@ def test_investigate_export_keeps_only_verified_findings():
     assert out["cases"][0]["findings"][0]["evidence"] == ["PRE_horse_7.md:34"]
     assert _investigate(None) is None and _investigate({"cases": "x"}) is None
     assert _investigate(dict(inv, version="review-investigator-v1")) is None      # 舊版核實較鬆，唔顯示
+
+
+def test_export_reads_archived_reviews_and_dedupes(tmp_path):
+    """歸檔（reviews/_archive）後 Dashboard 歷史唔縮短；同日兩邊都有就只出一次（原目錄優先）。"""
+    live = tmp_path / "reviews" / "hkjc"
+    live.mkdir(parents=True)
+    arch = tmp_path / "reviews" / "_archive" / "hkjc" / "2026-11"
+    arch.mkdir(parents=True)
+    for i in range(1, 9):                                  # 8 日全部喺歸檔
+        (arch / f"2026-11-{i:02d}.json").write_text(json.dumps({"date": f"2026-11-{i:02d}", "summary": {"races": i}}))
+    (arch / "2026-11-08.ai.json").write_text(json.dumps({"status": "ok", "narrative": "歸檔版"}))
+    (live / "2026-11-08.json").write_text(json.dumps({"date": "2026-11-08", "summary": {"races": 99}}))   # 同日重複
+    (live / "2026-11-20.json").write_text(json.dumps({"date": "2026-11-20", "summary": {"races": 20}}))
+    days = export_learning_board(tmp_path)["domains"]["hkjc"]["days"]
+    dates = [d["date"] for d in days]
+    assert dates == ["2026-11-20", "2026-11-08", "2026-11-07", "2026-11-06", "2026-11-05", "2026-11-04", "2026-11-03"]
+    assert len(dates) == len(set(dates))
+    d8 = days[1]
+    assert d8["summary"]["races"] == 99                    # 原目錄優先
+    assert d8["ai"] is not None                            # 歸檔入面嘅 .ai.json 照讀

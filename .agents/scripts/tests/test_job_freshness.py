@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -38,6 +40,32 @@ class JobFreshnessTests(unittest.TestCase):
         (self.t / "x.log").write_text("hi")                      # 失敗嗰次都會寫 log，證明唔到自癒
         self.assertEqual(jf.classify("x.log", 75)[0], "warn")
 
+    def test_newer_stdout_or_stderr_cannot_identify_manifest_run(self):
+        now = time.time()
+        manifest = self.t / 'attempt.json'
+        stdout = self.t / 'out.log'
+        stderr = self.t / 'err.log'
+        manifest.write_text(json.dumps({'state': 'succeeded'}))
+        stdout.write_text('output')
+        stderr.write_text('OSError')
+        jf.REGISTRY['x.mixed'] = ([str(manifest), str(stdout)], 28)
+        (jf.PLIST_DIR / 'com.antigravity.x.mixed.plist').write_bytes(
+            plistlib.dumps({'StandardErrorPath': str(stderr)}))
+        for stdout_age, stderr_age in ((30, 300), (300, 30)):
+            os.utime(manifest, (now - 250, now - 250))
+            os.utime(stdout, (now - stdout_age, now - stdout_age))
+            os.utime(stderr, (now - stderr_age, now - stderr_age))
+            self.assertFalse(jf.check('x.mixed', now)['current_run_evidence'])
+            self.assertEqual(jf.classify('x.mixed', 1, now)[0], 'warn')
+
+    def test_newest_manifest_succeeded_heals_nonzero_exit(self):
+        d = self.t / "runs" / "2026-11-24"
+        d.mkdir(parents=True)
+        (d / "attempt-2.json").write_text(json.dumps({"state": "succeeded"}))
+        level, msg = jf.classify("x.manifest", 75)
+        self.assertEqual(level, "ok")
+        self.assertIn("已自癒", msg)
+
     def test_older_success_cannot_prove_crash_healed(self):
         d = self.t / "runs" / "2026-11-24"
         d.mkdir(parents=True)
@@ -46,6 +74,10 @@ class JobFreshnessTests(unittest.TestCase):
         now = time.time()
         os.utime(p, (now - 12 * 3600, now - 12 * 3600))
         jf.REGISTRY["x.manifest"] = ([str(p)], 24)
+        stderr = self.t / "err.log"                              # 崩潰寫 stderr（比舊成功 manifest 新）
+        stderr.write_text("Traceback")
+        (jf.PLIST_DIR / "com.antigravity.x.manifest.plist").write_bytes(
+            plistlib.dumps({"StandardErrorPath": str(stderr)}))
         level, msg = jf.classify("x.manifest", 2, now=now)
         self.assertEqual(level, "warn")
         self.assertIn("冇 run 狀態可以證明", msg)
@@ -166,6 +198,274 @@ class JobFreshnessTests(unittest.TestCase):
                   for p in self._plist_dir.glob("com.antigravity.*.plist")}
         known = set(self._reg) | set(jf.UNREGISTERED_REASON)
         self.assertFalse(labels - known, f"新 launchd job 未登記輸出：{sorted(labels - known)}")
+
+    def test_benign_failure_superseded_blocked_within_6h_and_timeout_fails(self):
+        d = self.t / "runs" / "2026-11-30"
+        d.mkdir(parents=True)
+        blocked = {"state": "blocked", "completed_at": "2026-11-30T10:00:00+00:00",
+                   "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+                   "operations": [{"status": "skipped_locked", "detail": {"source_payload": {"status": "skipped_locked"}}}]}
+        (d / "attempt-1.json").write_text(json.dumps(blocked))
+        # 冇後續成功 → 唔當 benign
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        # 7 個鐘後先成功（超 6 個鐘窗）→ 唔當 benign
+        (d / "attempt-2.json").write_text(json.dumps({"state": "succeeded", "completed_at": "2026-11-30T17:01:00+00:00",
+                                                          "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00"}))
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        # 2 個鐘後有 ok/succeeded → 回 superseded_blocked
+        (d / "attempt-3.json").write_text(json.dumps({"status": "ok", "completed_at": "2026-11-30T12:00:00+00:00",
+                                                          "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00"}))
+        self.assertEqual(jf.benign_failure("x.manifest", blocked), "superseded_blocked")
+        # 非撞鎖（firewall_blocked）唔當 benign
+        firewall = {"state": "blocked", "completed_at": "2026-11-30T10:00:00+00:00",
+                    "operations": [{"status": "blocked", "detail": {"source_payload": {"status": "firewall_blocked"}}}]}
+        self.assertIsNone(jf.benign_failure("x.manifest", firewall))
+        # classify 經 benign_failure 判 ok
+        os.utime(d / "attempt-1.json", (time.time(), time.time()))
+        os.utime(d / "attempt-3.json", (time.time() - 10, time.time() - 10))
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "ok")
+        self.assertIn("superseded_blocked", msg)
+
+    def test_benign_failure_au_odds_degraded_only_and_rejects_other_causes(self):
+        jf.REGISTRY["au-wong-choi.evening"] = ([str(self.t / "au" / "attempt-*.json")], 28)
+        d = self.t / "au"
+        d.mkdir(parents=True)
+        good_au = {
+            "domain": "au",
+            "state": "partial",
+            "operations": [{"operation": "predict", "status": "partial", "detail": {"exit_code": 75, "source_payload": {
+                "status": "partial",
+                "errors": [],
+                "meetings_processed": [{"meeting": "Randwick", "status": "analysed"}],
+                "dashboard_validation": {"ok": True, "quality_issues": ["Randwick R1: dashboard win/place odds 0/8 runners"]},
+                "cloudflare_deployment": {"ok": True, "verified": {"ok": True}},
+                "steps": [
+                    {"step": "verify-live", "status": "ok"},
+                    {"step": "outcome", "status": "odds-degraded", "meetings": ["Randwick"]},
+                    {"step": "outcome", "status": "partial", "retryable": None, "reasons": ["odds_missing"]},
+                ],
+            }}}],
+        }
+        (d / "attempt-1.json").write_text(json.dumps(good_au))
+        self.assertEqual(jf.benign_failure("au-wong-choi.evening", good_au), "odds_degraded_only")
+        level, msg = jf.classify("au-wong-choi.evening", 75)
+        self.assertEqual(level, "ok")
+        self.assertIn("odds_degraded_only", msg)
+
+        # 有 retryable / errors / 未驗證部署 → 照報 bad
+        with_retry = json.loads(json.dumps(good_au))
+        with_retry["operations"][0]["detail"]["source_payload"]["steps"][2]["retryable"] = ["pending_extraction"]
+        self.assertIsNone(jf.benign_failure("au-wong-choi.evening", with_retry))
+        (d / "attempt-1.json").write_text(json.dumps(with_retry))
+        self.assertEqual(jf.classify("au-wong-choi.evening", 75)[0], "bad")
+
+        unverified = json.loads(json.dumps(good_au))
+        unverified["operations"][0]["detail"]["source_payload"]["cloudflare_deployment"] = {"ok": True, "verified": {"ok": False}}
+        self.assertIsNone(jf.benign_failure("au-wong-choi.evening", unverified))
+
+        # 非 AU label 唔認 odds_degraded_only
+        non_au = json.loads(json.dumps(good_au))
+        non_au["domain"] = "nba"
+        self.assertIsNone(jf.benign_failure("nba-wong-choi.production", non_au))
+
+    def _au(self, **over):
+        import copy
+        base = {"domain": "au", "state": "partial", "operations": [{"operation": "predict", "status": "partial", "detail": {"source_payload": {
+            "status": "partial", "errors": [], "meetings_processed": [{"meeting": "R", "status": "analysed"}],
+            "dashboard_validation": {"ok": True}, "cloudflare_deployment": {"ok": True, "verified": {"ok": True}},
+            "steps": [{"step": "outcome", "status": "odds-degraded", "meetings": ["R"]},
+                      {"step": "outcome", "status": "partial", "reasons": ["odds_missing", "display_issues"]}]}}}]}
+        run = copy.deepcopy(base)
+        payload = run["operations"][0]["detail"]["source_payload"]
+        for k, v in over.items():
+            if k == "reasons":
+                payload["steps"][1]["reasons"] = v
+            elif k == "no_reasons":
+                payload["steps"][1].pop("reasons")
+            else:
+                payload[k] = v
+        return run
+
+    def test_au_partial_needs_explicit_odds_only_reasons_and_complete_publication(self):
+        """Sol 2026-11-30 (c2)：producer 冇明寫原因／逐批發佈未完成／原因夾雜其他 = 唔 benign。"""
+        label = "au-wong-choi.evening"
+        self.assertEqual(jf.benign_failure(label, self._au()), "odds_degraded_only")
+        self.assertIsNone(jf.benign_failure(label, self._au(no_reasons=True)))
+        self.assertIsNone(jf.benign_failure(label, self._au(reasons=["odds_missing", "hard_temporary"])))
+        self.assertIsNone(jf.benign_failure(label, self._au(reasons=["publication_rejected"])))
+        # 逐批發佈 complete=false + pending，沿用上一批部署成功 → 唔 benign
+        self.assertIsNone(jf.benign_failure(label, self._au(
+            progressive_publication={"complete": False, "pending": ["Randwick"], "published": {}})))
+        self.assertEqual(jf.benign_failure(label, self._au(
+            progressive_publication={"complete": True, "pending": [], "rejected": {}})), "odds_degraded_only")
+
+    def test_superseded_blocked_requires_same_scope_and_escalates_on_starvation(self):
+        """Sol 2026-11-30 (c1)：同 label 不同 target_date／mode 嘅成功唔算；連撞 ≥5 次照報。"""
+        d = self.t / "runs" / "d"
+        d.mkdir(parents=True)
+
+        def blocked(hh, day="2026-11-30", mode="lineup", skips=None):
+            payload = {"status": "blocked", "reason": "scheduler_locked"}
+            if skips:
+                payload["consecutive_skips"] = skips
+            return {"state": "blocked", "mode": mode, "target_date": day, "scheduled_slot": "20:00",
+                    "completed_at": f"2026-11-30T{hh:02d}:00:00+00:00",
+                    "operations": [{"status": "blocked", "detail": {"source_payload": payload}}]}
+
+        def ok(hh, day="2026-11-30", mode="lineup"):
+            return {"state": "succeeded", "mode": mode, "target_date": day, "scheduled_slot": "20:00",
+                    "completed_at": f"2026-11-30T{hh:02d}:30:00+00:00"}
+
+        first = blocked(1)
+        (d / "attempt-b1.json").write_text(json.dumps(first))
+        # 不同 target_date 嘅成功 → 唔算同範圍
+        (d / "attempt-s1.json").write_text(json.dumps(ok(2, day="2026-12-01")))
+        self.assertIsNone(jf.benign_failure("x.manifest", first))
+        # 不同 mode → 唔算
+        (d / "attempt-s2.json").write_text(json.dumps(ok(2, mode="prerace")))
+        self.assertIsNone(jf.benign_failure("x.manifest", first))
+        # 同範圍成功 → benign
+        (d / "attempt-s3.json").write_text(json.dumps(ok(2)))
+        self.assertEqual(jf.benign_failure("x.manifest", first), "superseded_blocked")
+        # 冇 mode／target_date 嘅 blocked → fail closed
+        self.assertIsNone(jf.benign_failure("x.manifest", {k: v for k, v in first.items() if k != "target_date"}))
+        # HKJC 自報連續 5 次 → 照報
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked(1, skips=5)))
+        # 連續 5 個撞鎖 manifest（中間冇成功），之後先有成功 → 第 5 個唔 benign
+        for p in d.glob("attempt-*.json"):
+            p.unlink()
+        for i in range(5):
+            (d / f"attempt-b{i}.json").write_text(json.dumps(blocked(i + 1)))
+        (d / "attempt-s9.json").write_text(json.dumps(ok(9)))
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked(5)))
+        self.assertEqual(jf.benign_failure("x.manifest", blocked(4)), "superseded_blocked")
+
+    def test_success_without_slot_cannot_supersede_specific_slot(self):
+        """Sol round 3 (c1)：缺 scheduled_slot 嘅成功唔可以取代指定 slot 嘅撞鎖。"""
+        d = self.t / "runs" / "e"
+        d.mkdir(parents=True)
+        blocked = {"state": "blocked", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+                   "completed_at": "2026-11-30T01:00:00+00:00",
+                   "operations": [{"status": "blocked", "detail": {"source_payload": {
+                       "status": "blocked", "reason": "scheduler_locked"}}}]}
+        (d / "attempt-b.json").write_text(json.dumps(blocked))
+        (d / "attempt-s.json").write_text(json.dumps({
+            "state": "succeeded", "mode": "lineup", "target_date": "2026-11-30",
+            "completed_at": "2026-11-30T02:00:00+00:00"}))
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked))
+        (d / "attempt-s2.json").write_text(json.dumps({
+            "state": "succeeded", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+            "completed_at": "2026-11-30T02:10:00+00:00"}))
+        self.assertEqual(jf.benign_failure("x.manifest", blocked), "superseded_blocked")
+
+    def test_lock_streak_is_one_shared_definition(self):
+        d = self.t / "runs" / "f"
+        d.mkdir(parents=True)
+
+        def blocked(hh):
+            return {"state": "blocked", "mode": "lineup", "target_date": "2026-11-30", "scheduled_slot": "20:00",
+                    "completed_at": f"2026-11-30T{hh:02d}:00:00+00:00",
+                    "operations": [{"status": "blocked", "detail": {"source_payload": {
+                        "status": "blocked", "reason": "scheduler_locked"}}}]}
+        for i in range(5):
+            (d / f"attempt-b{i}.json").write_text(json.dumps(blocked(i + 1)))
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(5)), 5)
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(3)), 3)
+        os.utime(d / "attempt-b4.json", None)
+        self.assertEqual(jf.check("x.manifest")["lock_streak"], 5)
+
+    def test_round4_varying_slots_still_escalate_and_health_classify_agrees(self):
+        """Sol round 4 (c1)：NBA postgame 每輪 slot 都唔同，連 5 輪撞鎖都要升級；健康.sh classify 同一個定義。"""
+        d = self.t / "runs" / "g"
+        d.mkdir(parents=True)
+
+        def blocked(i):
+            return {"state": "blocked", "mode": "postgame", "target_date": "2026-11-30",
+                    "scheduled_slot": f"0{i}:15",
+                    "completed_at": f"2026-11-30T0{i}:20:00+00:00",
+                    "operations": [{"status": "skipped_locked", "detail": {}}]}
+        for i in range(1, 6):
+            (d / f"attempt-b{i}.json").write_text(json.dumps(blocked(i)))
+        self.assertEqual(jf.lock_streak("x.manifest", blocked(5)), 5)
+        self.assertIsNone(jf.benign_failure("x.manifest", blocked(5)))
+        c = jf.check("x.manifest")
+        self.assertEqual(c["lock_streak"], 5)
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "bad", msg)
+        self.assertIn("連續 5 輪", msg)
+        (d / "attempt-b5.json").unlink()
+        os.utime(d / "attempt-b4.json", None)
+        level, msg = jf.classify("x.manifest", 0)
+        self.assertEqual(level, "warn", msg)
+
+    def test_round4_newer_stdout_does_not_mask_same_run_manifest(self):
+        """Sol round 4 (d)：stdout 較新都要讀 manifest 嘅 state／起訖。"""
+        d = self.t / "runs" / "h"
+        d.mkdir(parents=True)
+        man = d / "attempt-1.json"
+        man.write_text(json.dumps({"state": "succeeded", "mode": "pregame", "target_date": "2026-11-30",
+                                   "started_at": "2026-11-30T01:00:00+00:00",
+                                   "completed_at": "2026-11-30T01:05:00+00:00"}))
+        log = self.t / "prod.log"
+        log.write_text("later stdout\n")
+        os.utime(man, (time.time() - 60, time.time() - 60))
+        jf.REGISTRY["x.both"] = ([str(self.t / "runs" / "*" / "attempt-*.json"), str(log)], 2)
+        c = jf.check("x.both")
+        self.assertEqual(c["state"], "succeeded")
+        self.assertEqual(c["started_at"], "2026-11-30T01:00:00+00:00")
+        self.assertTrue(c["fresh_manifest"])
+
+    def test_round5_fresh_stdout_does_not_lend_freshness_to_old_manifest_state(self):
+        """Sol round 5：48 小時前 manifest ＋ 新 stdout，狀態證據要當未知。"""
+        d = self.t / "runs" / "old"
+        d.mkdir(parents=True)
+        log = self.t / "prod2.log"
+        log.write_text("fresh stdout\n")
+        jf.REGISTRY["x.both2"] = ([str(self.t / "runs" / "*" / "attempt-*.json"), str(log)], 28)
+        man = d / "attempt-1.json"
+        old = time.time() - 48 * 3600
+        for state, code, want in (("succeeded", 75, "warn"), ("failed", 0, "ok")):
+            man.write_text(json.dumps({"state": state}))
+            os.utime(man, (old, old))
+            c = jf.check("x.both2")
+            self.assertTrue(c["fresh"])
+            self.assertFalse(c["fresh_manifest"])
+            self.assertIsNone(c["state"])
+            self.assertEqual(jf.classify("x.both2", code)[0], want, state)
+        # manifest 本身夠新就照用
+        os.utime(man, None)
+        man.write_text(json.dumps({"state": "failed"}))
+        self.assertEqual(jf.classify("x.both2", 0)[0], "bad")
+
+    def test_round5_alternating_success_and_blocked_streak_stays_one(self):
+        d = self.t / "runs" / "alt"
+        d.mkdir(parents=True)
+        base = time.time() - 3600
+        for i in range(6):
+            blocked = i % 2 == 1
+            ts = datetime.fromtimestamp(base + i * 600).astimezone().isoformat()
+            body = {"state": "blocked" if blocked else "succeeded", "mode": "postgame",
+                    "target_date": "2026-11-30", "scheduled_slot": f"s{i}", "completed_at": ts}
+            if blocked:
+                body["operations"] = [{"status": "skipped_locked", "detail": {}}]
+            f = d / f"attempt-{i}.json"
+            f.write_text(json.dumps(body))
+            os.utime(f, (base + i * 600, base + i * 600))
+        self.assertEqual(jf.check("x.manifest")["lock_streak"], 1)
+
+    def test_round6_yesterday_success_cannot_explain_current_failed_exit(self):
+        d = self.t / "runs" / "yesterday"
+        d.mkdir(parents=True)
+        man, log = d / "attempt-1.json", self.t / "production.log"
+        man.write_text(json.dumps({"state": "succeeded"}))
+        log.write_text("current run\n")
+        now = time.time()
+        os.utime(man, (now - 24 * 3600, now - 24 * 3600))
+        os.utime(log, (now - 30, now - 30))
+        jf.REGISTRY["x.production"] = ([str(man), str(log)], 28)
+        self.assertEqual(jf.classify("x.production", 75, now)[0], "warn")
+        self.assertFalse(jf.check("x.production", now)["current_run_evidence"])
 
 
 if __name__ == "__main__":

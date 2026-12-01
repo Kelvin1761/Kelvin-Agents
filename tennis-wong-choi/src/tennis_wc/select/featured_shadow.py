@@ -50,12 +50,15 @@ class ShadowArm:
     excluded_families: frozenset = frozenset()
     label: str = ""  # one line for the dashboard; the rule itself is the fields above
     max_disagreement: float | None = None  # keep only edge <= this (None = no limit)
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 ARM_LABELS = {
     "cap3": "唔揀賠率 3.0 或以上",
     "no_game_hcp": "唔揀全場讓局",
     "max_disagree20": "唔揀模型同市場差距 >20pp",
+    "no_data_gate": "冇數據完整度門檻（舊規則；12-01 起 live 要兩位球員發球數據齊）",
 }
 
 
@@ -65,6 +68,8 @@ ARMS: dict[str, ShadowArm] = {
                              frozenset({"player_game_handicap"}), label=ARM_LABELS["no_game_hcp"]),
     "max_disagree20": ShadowArm("max_disagree20", float("inf"), "EXP-20261125-10",
                                 label=ARM_LABELS["max_disagree20"], max_disagreement=0.20),
+    # 2026-11-30：live 加數據完整度門檻之後，紙上追蹤「冇門檻會揀咩」。
+    "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"]),
 }
 
 SCHEMA = """
@@ -112,7 +117,8 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     """Freeze new shadow picks for every arm; return the newly added rows per arm."""
     now = now or datetime.now(timezone.utc)
     ensure_schema(conn)
-    pool = candidates if candidates is not None else featured.candidates(conn, match_date, now)
+    # shadow arm 一律用冇數據門檻嘅候選池：現有 arm 嘅預先登記規則係「舊規則＋自己嘅篩選」，唔隨 live 改變。
+    pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
     added: dict[str, list[dict]] = {}
     for arm in ARMS.values():
         existing = conn.execute(

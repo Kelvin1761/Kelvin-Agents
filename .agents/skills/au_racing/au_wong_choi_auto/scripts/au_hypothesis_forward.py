@@ -88,6 +88,8 @@ class Arm:
     target_days: int
     target_races: int
     terms: tuple[Term, ...]
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
     @property
     def frozen_path(self) -> Path:

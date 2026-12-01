@@ -195,11 +195,11 @@ def _find_version(live: Path, version: str) -> dict | None:
 
 
 def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None = None,
-             now: datetime | None = None) -> dict:
+             now: datetime | None = None, pointer: dict | None = None) -> dict:
     """指針指返 `to_version` 並鎖定（`pinned`）。唔刪任何版本檔。→ 新指針。"""
     live = Path(live)
     moment = _now(now)
-    ptr = load_pointer(live)
+    ptr = pointer if pointer is not None else load_pointer(live)
     if not ptr:
         raise ValueError("冇版本指針，冇嘢可以回退")
     target = _find_version(live, to_version)
@@ -215,7 +215,15 @@ def rollback(live: Path, *, to_version: str, reason: str, evidence: dict | None 
                "previous": current, "pinned": True, "rolled_back_from": current, "rollback": event,
                "history": (list(ptr.get("history") or []) + [{**target, **event, "shadow": "not_needed"}])[-HISTORY_KEEP:]}
     _write_pointer(live, new_ptr)
-    write_event(live, event)
+    try:
+        write_event(live, event)
+    except Exception as exc:   # noqa: BLE001 -- 指針已寫好，日誌失敗唔准令回退變拋錯
+        err = f"{type(exc).__name__}: {exc}"
+        try:
+            print(f"⚠️ rollback 事件日誌寫入失敗（指針已回退並鎖定）：{err}", file=sys.stderr)
+        except Exception:   # noqa: BLE001 -- stderr 都寫唔到：照回傳 event_log_error
+            pass
+        return {**new_ptr, "event_log_error": err}
     return new_ptr
 
 

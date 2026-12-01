@@ -719,7 +719,7 @@ def test_hk_watch_notification_date_counts(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"notifications": {"racecard_available": "2026-11-29|ShaTin"}}))
     monkeypatch.setenv("WC_HKJC_STATE", str(state))
-    assert D.hk_sections_expected(tmp_path, _hk_ts(2026, 12, 5)) == Date(2026, 11, 29)
+    assert D.hk_sections_expected(tmp_path, _hk_ts(2026, 12, 5), tmp_path / "runs") == Date(2026, 11, 29)
 
 
 def test_hk_previous_watch_meeting_survives_new_watch(tmp_path, monkeypatch):

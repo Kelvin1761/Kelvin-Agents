@@ -109,7 +109,7 @@ def nba_rows(day: str, trail: int, root: Path | None = None) -> tuple[list[dict]
     sys.path.insert(0, str(NBA_AUTO))
     import nba_market_ledger as L
     lo, hi = _days(day, trail)
-    rep = L.evaluate(root=root, since=lo, until=hi, return_legs=True)
+    rep = L.evaluate(root=root or L.read_root(), since=lo, until=hi, return_legs=True)
     rows = []
     for leg in rep.get("legs") or []:
         if leg.get("y") is None or leg.get("p_final") is None:

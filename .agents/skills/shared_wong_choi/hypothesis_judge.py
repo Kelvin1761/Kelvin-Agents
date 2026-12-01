@@ -25,7 +25,7 @@ import os
 import sys
 import tempfile
 from collections import defaultdict
-from datetime import date as Date, datetime, timedelta, timezone
+from datetime import date as Date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +45,14 @@ BOOT = 2000
 
 
 def control_root() -> Path:
-    return Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or (Path.home() / "WongChoiData" / "WongChoiControl"))
+    for var in ("WONGCHOI_CONTROL_STATE_ROOT", "WC_TEST_CONTROL_ROOT"):
+        override = os.environ.get(var, "").strip()
+        if override:
+            return Path(override).expanduser()
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # pytest 跑緊測試而冇設控制根時，唔可以讀寫生產 hypotheses.jsonl
+        return Path(tempfile.gettempdir()) / f"wc-hypothesis-judge-pytest-{os.getpid()}"
+    return Path.home() / "WongChoiData" / "WongChoiControl"
 
 
 def ledger_path() -> Path:
@@ -132,19 +139,34 @@ def _read_ledger(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
 
 
-def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> dict:
+def _basis(h: dict) -> tuple:
+    """計算所用嘅條件；落筆前要核對帳面仍然一樣（retag 可能喺計算期間改咗 cohort／born）。"""
+    return (h.get("domain"), tuple(h.get("cohort") or []), h.get("direction"), h.get("born"))
+
+
+def _effective_state(h: dict) -> str:
+    """舊 covered 冇有效 arm（冇 arm／arm 對唔上）當 watching 去判，唔好永遠冇人驗。"""
+    if h.get("state") != "covered":
+        return h.get("state")
+    import review_ai
+    return review_ai.effective_state(h)
+
+
+def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledger: Path | None = None) -> dict:
     """先喺鎖外面計（讀成個窗口要幾分鐘，唔好阻住 review_ai.register），之後攞鎖重讀帳、只更新仲係 watching 嘅。"""
     today = today or Date.today().isoformat()
-    path = ledger_path()
+    path = Path(ledger) if ledger is not None else ledger_path()
     if not path.exists():
         return {"judged": [], "watching": 0}
     todo = [h for h in _read_ledger(path)
-            if h.get("state") == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
+            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
             and h.get("born")]
     cache: dict[tuple, list] = {}
     updates: dict[str, dict] = {}
+    basis: dict[str, tuple] = {}
     for h in todo:
         key = (h.get("domain"), h["born"])
+        basis[h["id"]] = _basis(h)
         if key not in cache:
             try:
                 cache[key] = rows_fn(h["domain"], h["born"], today)
@@ -152,7 +174,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> d
                 updates[h["id"]] = {"last_error": f"{type(exc).__name__}: {exc}", "checked_at": today}
                 continue
         out = judge(h, cache[key])
-        upd = {"progress": out["progress"], "checked_at": today}
+        upd = {"progress": out["progress"], "checked_at": today, "last_ok": today}
         if out["state"] != "watching":
             upd.update(state=out["state"], result=out["result"], judged_at=today)
         updates[h["id"]] = upd
@@ -163,8 +185,12 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> d
         judged = []
         for h in hyps:
             upd = updates.get(h.get("id"))
-            if not upd or h.get("state") != "watching" or h.get("judged_at"):
+            if not upd or _effective_state(h) != "watching" or h.get("judged_at"):
                 continue                          # 計緊嗰陣已經俾人改咗 → 唔覆蓋
+            if basis.get(h.get("id")) != _basis(h):
+                continue                          # 條件（domain／cohort／direction／born）改咗 → 唔寫，下次重算
+            if "last_ok" in upd:
+                h.pop("last_error", None)
             h.update(upd)
             if upd.get("judged_at"):
                 judged.append(h)
@@ -179,7 +205,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for) -> d
         sys.path.insert(0, str(RACING))
         import racing_telegram as T
         T.send_message(telegram_text(judged), audience="primary")
-    return {"judged": judged, "watching": sum(1 for h in hyps if h.get("state") == "watching")}
+    return {"judged": judged, "watching": sum(1 for h in hyps if _effective_state(h) == "watching")}
 
 
 def telegram_text(judged: list[dict]) -> str:

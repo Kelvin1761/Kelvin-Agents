@@ -178,6 +178,11 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
   = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Hydrogen，Opus 只做計劃同判決。其他模式見 skill。
   派工以 `route` 為準；分工模式只係背景。
   Claude 自己嘅搜尋／讀 log subagent 用 `model: "sonnet"`／`"haiku"`；Sol review 要貼 diff、限定檔案，細改動用 `--effort medium`。
+- **Sonnet／Haiku 層（Kelvin 2026-11-30）**：Claude 嘅 Sonnet／Haiku subagent（Agent tool 傳 `model: "sonnet"`／`"haiku"`）係正式分工層，
+  排喺 Gemini／Codex 之後、Opus 之前：查詢 → Haiku；讀大批資料、機械式改動、細 feature、重活 → Sonnet。`route` 會直接答
+  「Claude Sonnet／Haiku subagent」。**覆核、設計、終審唔落 Sonnet／Haiku**（要獨立意見：Sol／Astra，冇就 Opus）。
+  Opus 只做計劃、判決、收貨、保存、Telegram。Gemini 撞 429 會按訊息「Resets in …」停派到真正重置時間（唔再淨係 5 個鐘）。
+- **數據來源只用免費（Kelvin 2026-11-30）**：唔考慮任何要付費嘅數據來源／API；盡量由免費來源攞多啲有用數據。
 
 ### 大型暫存一律放外置碟
 

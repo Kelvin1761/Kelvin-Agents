@@ -25,6 +25,8 @@ class ForwardTest:
     script: str          # repo-relative frozen evaluation script
     test: str            # test name inside that script
     action: str          # 夠數之後要做乜
+    cohort: tuple[str, ...] = ()
+    direction: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -173,15 +175,18 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     """NBA 進度嘅計數欄唔一樣（注／日／宗）：揀第一個有 checkpoint 嘅欄。"""
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
+    verdict = _board_verdict(item.get("verdict"))
+    has_verdict = bool(verdict and verdict not in ("未夠數", "未有判決") and not str(verdict).startswith("➡️"))  # 中期「繼續」唔係終判
+    status = "decided" if has_verdict else ("ready" if item.get("ready") else "collecting")
     cp = item.get("checkpoint") or {}
     fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "注"), ("days", "日"), ("events", "宗"))
     for field, unit in fields:
         if field in cp:
             return fb.row(test.key, test.label, test.experiment, count=item.get(field), minimum=cp[field],
-                          unit=unit, status="ready" if item.get("ready") else "collecting",
-                          note=(f"注數 {item.get('bets', 0)}／{cp.get('bets', 150 if test.test == 'SC' else 600)}" if test.test in ("MP", "SC") else (test.action if item.get("ready") else "")),
-                          verdict=_board_verdict(item.get("verdict")))
-    return fb.row(test.key, test.label, test.experiment, status="ready" if item.get("ready") else "collecting")
+                          unit=unit, status=status,
+                          note=(f"注數 {item.get('bets', 0)}／{cp.get('bets', 150 if test.test == 'SC' else 600)}" if test.test in ("MP", "SC") else (test.action if item.get("ready") or has_verdict else "")),
+                          verdict=verdict)
+    return fb.row(test.key, test.label, test.experiment, status=status, verdict=verdict)
 
 
 def summary_line(report: dict) -> str:

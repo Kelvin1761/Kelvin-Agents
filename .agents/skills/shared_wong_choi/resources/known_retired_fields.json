@@ -5,43 +5,50 @@
    "domain": "nba",
    "field": "mc_model_version",
    "reason": "引擎重寫剷走 Monte Carlo",
-   "exp": "EXP-20261103-15"
+   "exp": "EXP-20261103-15",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "p_monte_carlo",
    "reason": "引擎重寫剷走 Monte Carlo",
-   "exp": "EXP-20261103-15"
+   "exp": "EXP-20261103-15",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "p_ml",
    "reason": "引擎重寫剷走 ML",
-   "exp": "EXP-20261103-15"
+   "exp": "EXP-20261103-15",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "p_hit_rate_10f",
    "reason": "引擎重寫剷走 10 因子",
-   "exp": "EXP-20261103-15"
+   "exp": "EXP-20261103-15",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "season_rate_*",
    "reason": "shadow 測試中止",
-   "exp": "EXP-20261103-16"
+   "exp": "EXP-20261103-16",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "shadow_fit_*",
    "reason": "shadow 測試中止",
-   "exp": "EXP-20261103-16"
+   "exp": "EXP-20261103-16",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "nba",
    "field": "early_season_guard",
    "reason": "舊引擎欄位，新引擎冇",
-   "exp": "EXP-20261103-15"
+   "exp": "EXP-20261103-15",
+   "removed_from_writer": "2026-11-30"
   },
   {
    "domain": "hkjc",
@@ -59,7 +66,8 @@
    "domain": "nba",
    "field": "availability.official_level",
    "reason": "官方傷停報告 EXP-20261101-60 剷走（Kelvin 決定）；EXP-20261127-02 重新量度：精選凍結嗰刻 0 個 ESPN 漏咗嘅開盤球員 → 確認停用",
-   "exp": "EXP-20261127-02"
+   "exp": "EXP-20261127-02",
+   "removed_from_writer": "2026-11-30"
   }
  ]
 }
