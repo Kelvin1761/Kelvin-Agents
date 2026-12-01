@@ -10,12 +10,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'au_wong_choi_auto' / 'scripts'))
 from au_racing_engine import full_time_speed as fts, sb_full_time as s2, winning_time_speed as wt
-from au_first_seen_query import first_seen_query
+from au_first_seen_query import first_seen_query, normalize_race_date
+from claw_sportsbet_form import clean_run_track
 
 
-def _visible_lines(db_path, target_date, cutoff):
+def _visible_lines(db_path, target_date, cutoff, audit):
     """Match each recorded row to its source line; never infer unrecorded history."""
-    rows = first_seen_query(db_path, target_date, cutoff)
+    rows = first_seen_query(db_path, target_date, cutoff, audit=audit)
     cache = {}
     for row in rows:
         version = row['version_id']
@@ -26,34 +27,42 @@ def _visible_lines(db_path, target_date, cutoff):
             cache[version] = {name: body for name, body in blocks}
         body = cache[version].get(fts.norm(row['horse']))
         if body is None:
-            raise ValueError(f"missing source horse in version {version}, ordinal {row['ordinal']}")
+            audit['unmatched_source_rows'] += 1
+            continue
         candidates = []
         for line in body.splitlines():
             m = fts.RUN.match(line)
             if not m:
                 continue
-            if (m[3], m[2], m[4]) == (str(row['race_date']), str(row['race_number']), str(row['distance'])):
+            if (m[3], m[2], m[4]) == (normalize_race_date(row['race_date']), str(row['race_number']), str(row['distance'])):
                 # The recorded track precedes the renderer's trial/First Start cleanup.
-                track = re.sub(r'(?i)barrier\s+trial|\*\*\(TRIAL\)\*\*|^first\s*start\s+', '', str(row['track'] or '')).strip()
+                track = clean_run_track(row['track'])
                 rendered = re.sub(r'\*\*\(TRIAL\)\*\*', '', m[1]).strip()
                 if track.casefold() == rendered.casefold():
                     candidates.append(line)
         if len(set(candidates)) != 1:
-            raise ValueError(f"ambiguous source run in version {version}, ordinal {row['ordinal']}")
+            audit['unmatched_source_rows'] += 1
+            continue
         yield row, candidates[0]
 
 
 def build_tables(db_path, target_date, cutoff):
-    """Return S2 and speed-reference payloads as known at one precise cutoff."""
+    """Build cutoff tables; WinningTime conflicts retain the earliest-seen value."""
     raw = defaultdict(lambda: {'wt': set(), 'rows': {}, 'going': set(), 'rating': set(),
                                'class': set(), 'first_seen': '9999-99-99'})
     unique = {}
     conflicts = 0
-    for row, line in _visible_lines(db_path, target_date, cutoff):
+    audit = defaultdict(int)
+    for row, line in _visible_lines(db_path, target_date, cutoff, audit):
         body = f"[1] {row['horse']} (1)\n{line}"
-        s2.block_runs(body, target_date, raw=raw, first_seen=row['observed_at_utc'])
-        run = wt.parse_run(line)
+        try:
+            run = wt.parse_run(line)
+            s2.block_runs(body, target_date, raw=raw, first_seen=row['observed_at_utc'])
+        except (ValueError, TypeError, OverflowError):
+            audit['unparseable_run_rows'] += 1
+            continue
         if run is None:
+            audit['unparseable_run_rows'] += 1
             continue
         key = (run['track'], run['date'], run['race'], run['distance'])
         previous = unique.get(key)
@@ -61,7 +70,7 @@ def build_tables(db_path, target_date, cutoff):
             conflicts += 1
             continue
         unique.setdefault(key, run)
-    events, audit = [], defaultdict(int)
+    events = []
     for key, ev in raw.items():
         if len(ev['wt']) != 1:
             audit['conflict_events'] += 1

@@ -19,7 +19,18 @@ def replay_cutoff(target_date):
     return datetime.combine(day, time.min, ZoneInfo("Australia/Sydney")).astimezone(timezone.utc)
 
 
-def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None):
+def normalize_race_date(value):
+    """Return an ISO calendar date, or None if the source is unparseable."""
+    value = str(value or "").strip()
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%d/%m/%Y", "%d/%m/%y"):
+        try:
+            return datetime.strptime(value, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, audit=None):
     """Return observations visible by cutoff for races strictly before target_date.
 
     key, if supplied, is (track, race_date, race_number, distance). Cutoffs must
@@ -32,16 +43,16 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None):
     sql = ("SELECT h.*, v.observed_at_utc, v.meeting_date, v.venue, "
            "v.race_number AS source_race_number, v.sha256, v.content "
            "FROM formguide_history h JOIN formguide_versions v ON v.id=h.version_id "
-           "WHERE h.race_date < ? AND utc_timestamp(v.observed_at_utc) <= ?")
-    params = [target_date, cutoff]
+           "WHERE utc_timestamp(v.observed_at_utc) <= ?")
+    params = [cutoff]
     if horse is not None:
         sql += " AND h.horse = ?"
         params.append(horse)
     if key is not None:
         if len(key) != 4:
             raise ValueError("key must have four fields")
-        sql += " AND h.track = ? AND h.race_date = ? AND h.race_number = ? AND h.distance = ?"
-        params.extend(str(value) for value in key)
+        sql += " AND h.track = ? AND h.race_number = ? AND h.distance = ?"
+        params.extend(str(value) for value in (key[0], key[2], key[3]))
     sql += " ORDER BY utc_timestamp(v.observed_at_utc), v.id, h.ordinal"
     with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
         def utc_timestamp(value):
@@ -52,7 +63,18 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None):
 
         db.create_function("utc_timestamp", 1, utc_timestamp, deterministic=True)
         db.row_factory = sqlite3.Row
-        return [dict(row) for row in db.execute(sql, params)]
+        result = []
+        for record in db.execute(sql, params):
+            row = dict(record)
+            normalized = normalize_race_date(row["race_date"])
+            if normalized is None:
+                if audit is not None:
+                    audit["invalid_date_rows"] += 1
+                continue
+            if normalized >= target_date or (key is not None and normalized != normalize_race_date(key[1])):
+                continue
+            result.append(row)
+        return result
 
 
 def target_formguide_version(db_path, meeting_date, venue, race_number, cutoff_utc):

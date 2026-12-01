@@ -47,3 +47,27 @@ def test_builders_exclude_later_conflict_horse_and_class(tmp_path):
     import json
     assert json.loads(gzip.decompress((out / 'AU_SB_FullTime_FirstSeen.json.gz').read_bytes())) == first[0]
     assert json.loads((out / 'AU_Speed_Reference_FirstSeen.json').read_text()) == first[1]
+
+
+def test_builder_handles_extractor_lines_and_bad_records(tmp_path):
+    from claw_sportsbet_form import run_line
+    path = tmp_path / 'extractor.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT, venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT, race_date TEXT, race_number TEXT, distance TEXT, horse TEXT, winning_time TEXT, margin TEXT, going TEXT, race_class TEXT);''')
+        runs = [
+            {'header': {'track': 'First Start Track', 'date': '01/11/2026', 'race': '1', 'dist': '1200', 'going': 'Good4'}, 'winning_time': '70', 'margin': '1', 'prize': '$10000'},
+            {'header': {'track': 'Jump Out Track', 'date': '02/11/2026', 'race': '2', 'dist': '1200', 'going': 'Good4'}, 'is_trial': True},
+            {'header': {'track': 'Track', 'date': '', 'race': '3', 'dist': '1200', 'going': 'Good4'}},
+        ]
+        lines = [run_line(run)[0] for run in runs]
+        content = ('[1] A (1)\n' + '\n'.join(lines) + '\n').encode()
+        db.execute('INSERT INTO formguide_versions VALUES (?,?,?,?,?,?,?)', (1, '2026-12-01T00:00:00+00:00', '2026-12-02', 'T', '1', 'a', content))
+        for i, (track, date) in enumerate([('First Start Track', '20261101'), ('Jump Out Track', '2026-11-02'), ('Track', ''), ('Missing', '2026-11-03')]):
+            db.execute('INSERT INTO formguide_history VALUES (?,?,?,?,?,?,?,?,?,?,?)', (1, i, track, date, str(i + 1), '1200', 'A', '70', '1', 'Good4', 'BM64'))
+    s2, wt = build_tables(path, '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert s2['audit']['invalid_date_rows'] == 1
+    assert s2['audit']['unmatched_source_rows'] == 1
+    assert s2['audit']['unparseable_run_rows'] >= 1
+    assert len(s2['events']) == len(wt['rows']) == 1
+    assert wt['rows'][0]['track'] == 'Track'

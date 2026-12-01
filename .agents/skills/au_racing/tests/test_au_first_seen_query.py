@@ -80,3 +80,19 @@ def test_target_version_and_cache_key_respect_precise_cutoff(tmp_path):
     assert target_formguide_version(path, '2026-01-02', 'T', 2, late) is None
     with pytest.raises(ValueError):
         target_formguide_version(path, '2026-01-02', 'T', 1, datetime(2026, 1, 1))
+
+
+def test_query_normalizes_dates_and_excludes_invalid(tmp_path):
+    path = tmp_path / 'dates.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT, venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT, race_date TEXT, race_number TEXT, distance TEXT, horse TEXT);
+        INSERT INTO formguide_versions VALUES (1,'2026-10-01T00:00:00+00:00','2026-11-01','T','1','a',X'61');''')
+        for i, value in enumerate(('20261101', '01/11/26', '', 'bad', '31/10/26', '20261030')):
+            db.execute('INSERT INTO formguide_history VALUES (1,?,?,?,?,?,?)', (i, 'T', value, '1', '1200', str(i)))
+    from collections import defaultdict
+    audit = defaultdict(int)
+    rows = first_seen_query(path, '2026-11-01', datetime(2026, 11, 1, tzinfo=timezone.utc), audit=audit)
+    assert [row['horse'] for row in rows] == ['4', '5']
+    assert audit['invalid_date_rows'] == 2
+    assert len(first_seen_query(path, '2026-11-01', datetime(2026, 11, 1, tzinfo=timezone.utc), key=('T', '2026-10-31', 1, 1200))) == 1
