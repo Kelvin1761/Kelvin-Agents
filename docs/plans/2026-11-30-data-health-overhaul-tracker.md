@@ -128,6 +128,16 @@
 | 跑 MS2 gate 同時再改善 MS2 | 🟡 EXP-20261201-23 walk-forward 5 候選（凍結/擴窗重擬合/逐 stat/S+S2/MSR）＋Holm；贏家要紙上 forward 先上 → Terra 21:02 | |
 | Codex 聽日重置，盡量 offload | 🟡 今晚 20:52–21:06 排咗 11 單 Codex（Astra×1、Sol×2、Terra×8）；Opus 只做計劃／收貨／發佈；撞 5 小時上限就順延 | |
 
+## E. 四個旺財全面審計（Kelvin 12-01：full audit／health／bug fix／改善／refit，Codex 為主、多啲 Astra，一次 1–2 單）
+
+| 步 | 內容 | 狀態 |
+|---|---|---|
+| 0 | 今晚 11 單收完 → Opus 跑 `./健康.sh`＋完整 `./檢查.sh` 做基線 | ⏳ |
+| 1a | Astra 深度審計 AU＋HKJC（同時 2 單；brief 喺 session scratchpad audit/） | ⏳ 排隊（今晚嗰批完先開） |
+| 1b | Astra 深度審計 NBA＋網球 | ⏳ 排隊 |
+| 2 | Opus 分流：bug → Terra 修＋Sol 覆核＋發佈；改善／refit → 預先登記＋功效＋model gate；唔值得 → 記原因 | ⏳ |
+| 3 | 逐批執行（每次 1–2 單；Terra 兩次唔掂升 Astra） | ⏳ |
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
