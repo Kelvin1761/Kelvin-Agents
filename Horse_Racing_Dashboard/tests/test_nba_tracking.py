@@ -97,8 +97,8 @@ def test_projection_merge_keeps_cold_history_but_obeys_locally_covered_dates():
     cached={'sports':{'nba':{'validation_status':'blocked','tracking':old}}}
     fresh={'sports':{'nba':{'validation_status':'blocked','tracking':{'status':'valid','covered_dates':['2026-10-26'],'records':[]}}}}
     result=_merge_sports_feed(cached,fresh)['sports']['nba']['tracking']
-    assert result['records']==[{'id':'cold','day':'2026-10-25'}]
-    assert result['retained_dates']==['2026-10-25']
+    assert result['records']==[{'id':'cold','day':'2026-10-25'}, {'id':'covered','day':'2026-10-26'}]
+    assert result['retained_dates']==['2026-10-25', '2026-10-26']
 
 
 
@@ -510,3 +510,33 @@ def test_upgrade_only_on_switch_day_and_c_no_bet_keeps_b2(tmp_path, monkeypatch)
     assert row['rule'] == 'banker-b2-v1' and row['state'] != 'void' and 'morning_update' not in row
     assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', '2026-12-01', 'final_refresh') is False
     assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', nba_tracking.SGM_SWITCH_DAY, 'production') is False
+
+
+def test_new_policy_never_creates_morning_bet_even_without_production_bet(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'production', probability=.2)
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T21:30:00+00:00')
+    assert build(tmp_path)['records'] == []
+
+
+def test_new_policy_never_creates_morning_bet_without_production_snapshot(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'morning', role='final_refresh')
+    assert build(tmp_path)['records'] == []
+
+
+def test_role_precedes_timestamp_when_selecting_sgm(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'production', created='2026-10-24T10:00:00+00:00')
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T09:00:00+00:00')
+    assert build(tmp_path)['records'][0]['snapshot_id'] == 'production'
+
+
+def test_merge_empty_local_records_preserves_both_cached_kinds():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+    old={'status':'valid','records':[{'id':'sgm','day':DAY}], 'featured_records':[{'id':'featured','day':DAY}]}
+    fresh={'status':'valid','covered_dates':[DAY],'records':[], 'featured_records':[]}
+    result=_merge_sports_feed({'sports':{'nba':{'tracking':old}}}, {'sports':{'nba':{'tracking':fresh}}})['sports']['nba']['tracking']
+    assert result['records'] == old['records']
+    assert result['featured_records'] == old['featured_records']
