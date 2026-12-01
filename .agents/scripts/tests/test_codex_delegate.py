@@ -432,6 +432,57 @@ class TeamSplitTest(unittest.TestCase):
         self.assertIsNone(cd.over_budget("terra", lim, entries))
         self.assertIsNone(cd.over_budget("luna", lim, entries))
 
+    def test_overlapping_runs_share_observed_usage(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 100, now - 10, 20, 30),
+                   entry("gpt-6.2-sol", now - 100, now - 10, 20, 30)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 5)
+        self.assertAlmostEqual(spent["sol"], 5)
+        self.assertAlmostEqual(sum(spent.values()), 10)
+
+    def test_staggered_runs_share_only_overlap(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 90, now - 30, 0, 8),
+                   entry("gpt-6.2-sol", now - 60, now, 4, 10)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 6)
+        self.assertAlmostEqual(spent["sol"], 4)
+
+    def test_stale_reading_does_not_count_same_increase_twice(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(begin, end, before, after):
+            return {"ts": begin, "model": "gpt-6.1-terra", "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry(now - 90, now - 60, 20, 30),
+                   entry(now - 50, now - 10, 25, 30)]
+        self.assertAlmostEqual(cd.family_spent(lim, entries)["terra"], 10)
+
+    def test_same_timestamp_readings_do_not_drop_increment(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 100, now - 10, 20, 25),
+                   entry("gpt-6.2-sol", now - 100, now - 10, 20, 30)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 5)
+        self.assertAlmostEqual(spent["sol"], 5)
+
     def test_grade_summary_maps_to_model(self):
         now = time.time()
         entries = [
