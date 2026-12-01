@@ -68,7 +68,7 @@ def _ingest_odds_row(provider_name: str, date: str, row: dict, raw_id: int, now:
         if own:
             _create_provisional_match_for_odds(provider_name,date,row,raw_id)
     with get_connection() as conn:
-        match_id,blocked=_resolve_odds_fixture(conn,row,date,provider_name=provider_name)
+        match_id,blocked,swapped=_resolve_odds_fixture(conn,row,date,provider_name=provider_name)
     if blocked:
         logging.getLogger(__name__).warning("odds identity rejected: %s/%s",provider_name,row.get('event_id'))
         return False
@@ -78,6 +78,7 @@ def _ingest_odds_row(provider_name: str, date: str, row: dict, raw_id: int, now:
 
     if match_id is None:
         match_id = _create_provisional_match_for_odds(provider_name, date, row, raw_id)
+        swapped = False
     else:
         # An EXISTING fixture never learned its start time. Only the
         # create path carried `_row_start_time_utc`, so a match first seen
@@ -91,7 +92,7 @@ def _ingest_odds_row(provider_name: str, date: str, row: dict, raw_id: int, now:
         _backfill_match_start_time(match_id, row)
     with get_connection() as conn:
         a_odds, b_odds, a_open, b_open = _oriented_positional_odds(
-            conn, match_id, row)
+            conn, match_id, row, swapped=swapped)
         if a_odds is not None and b_odds is not None:
             conn.execute(
                 """
@@ -117,12 +118,13 @@ def _ingest_odds_row(provider_name: str, date: str, row: dict, raw_id: int, now:
                     now,
                 ),
             )
-        _insert_market_odds(conn, row, match_id, provider_name, raw_id, now)
+        _insert_market_odds(conn, row, match_id, provider_name, raw_id, now, swapped=swapped)
     return True
 
 
 def _insert_market_odds(conn, row: dict, match_id: int | None, provider_name: str, raw_id: int, now: str,
-                        *, table: str = "market_odds_snapshots", fetched_at: str | None = None) -> None:
+                        *, table: str = "market_odds_snapshots", fetched_at: str | None = None,
+                        swapped: bool | None = None) -> None:
     from tennis_wc.store.markets import record_market_capture
 
     record_market_capture(conn,match_id,row,provider_name,raw_id,now,table)
@@ -130,7 +132,7 @@ def _insert_market_odds(conn, row: dict, match_id: int | None, provider_name: st
     # the scrape can list players in the opposite order to the fixture-created
     # match, and a flipped side mirror-flips every downstream factor readout.
     side_row = row
-    if match_id is not None:
+    if match_id is not None and swapped is None:
         match_players = conn.execute(
             """
             SELECT pa.name AS player_a_name, pb.name AS player_b_name
@@ -178,7 +180,7 @@ def _insert_market_odds(conn, row: dict, match_id: int | None, provider_name: st
                     market.get("market_key") or row.get("market", "unknown"),
                     market.get("market_name") or market.get("market_key") or "Unknown",
                     selection_name,
-                    _selection_side(side_row, selection_name),
+                    _oriented_selection_side(side_row, selection_name, swapped),
                     selection.get("line"),
                     float(odds),
                     provider_name,
@@ -188,6 +190,13 @@ def _insert_market_odds(conn, row: dict, match_id: int | None, provider_name: st
                 ),
             )
 
+
+
+def _oriented_selection_side(row: dict, selection_name: str, swapped: bool | None) -> str | None:
+    side = _selection_side(row, selection_name)
+    if swapped and side in {"player_a", "player_b"}:
+        return "player_b" if side == "player_a" else "player_a"
+    return side
 
 def _prune_stale_sportsbet_odds_for_date(provider_name: str, match_date: str,
                                          active_event_ids: set[str], *, raw_id: int | None = None,
@@ -287,7 +296,7 @@ def _selection_side(row: dict, selection_name: str) -> str | None:
     )
 
 
-def _oriented_positional_odds(conn, match_id: int | None, row: dict) -> tuple:
+def _oriented_positional_odds(conn, match_id: int | None, row: dict, *, swapped: bool | None = None) -> tuple:
     """`(a, b, a_open, b_open)` ordered to the LINKED fixture's players.
 
     Every provider fills `player_a_odds` from its OWN first listed player, and
@@ -302,6 +311,8 @@ def _oriented_positional_odds(conn, match_id: int | None, row: dict) -> tuple:
     b = row.get("player_b_odds")
     a_open = row.get("player_a_open_odds")
     b_open = row.get("player_b_open_odds")
+    if swapped is not None:
+        return (b, a, b_open, a_open) if swapped else (a, b, a_open, b_open)
     if match_id is None:
         return a, b, a_open, b_open
     players = conn.execute(
@@ -428,11 +439,11 @@ def _backfill_match_start_time(match_id: int, row: dict) -> bool:
     return cursor.rowcount > 0
 
 
-def _find_match_id_for_odds(conn, match_date: str, row: dict) -> int | None:
+def _find_match_id_for_odds(conn, match_date: str, row: dict) -> tuple[int | None, bool | None]:
     player_a = _normalise_name(row.get("player_a_name"))
     player_b = _normalise_name(row.get("player_b_name"))
     if not player_a or not player_b:
-        return None
+        return None, None
 
     dates = _nearby_dates(match_date)
     placeholders = ",".join("?" for _ in dates)
@@ -440,53 +451,72 @@ def _find_match_id_for_odds(conn, match_date: str, row: dict) -> int | None:
         f"""SELECT m.id,p1.name AS player_a_name,p2.name AS player_b_name FROM matches m
         JOIN players p1 ON p1.id=m.player_a_id JOIN players p2 ON p2.id=m.player_b_id
         WHERE m.match_date IN ({placeholders}) AND {active_fixture_clause(conn)}""",dates).fetchall()
-    matches=[int(m['id']) for m in rows if _pair_matches(m,row)]
+    matches=[(int(m['id']), _pair_orientation(m, row)) for m in rows if _pair_orientation(m, row) is not None]
     if len(matches)>1:
         raise ValueError('ambiguous odds fixture pair')
-    return matches[0] if matches else None
+    return matches[0] if matches else (None, None)
 
 
 def _pair_matches(match, row: dict) -> bool:
-    from tennis_wc.sources.entity_mapping import _identity_agrees
+    return _pair_orientation(match, row) is not None
+
+
+def _pair_orientation(match, row: dict) -> bool | None:
+    from tennis_wc.sources.name_matching import normalise_player_name
+
+    def agrees(left, right):
+        a = normalise_player_name(left).split()
+        b = normalise_player_name(right).split()
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        # Only middle names may be inserted or omitted, in order.
+        def subsequence(shorter, longer):
+            remaining = iter(longer)
+            return all(any(token == candidate for candidate in remaining) for token in shorter)
+
+        return (len(a) >= 2 and len(b) >= 2 and len(a[0]) > 1
+                and len(b[0]) > 1 and a[0] == b[0] and a[-1] == b[-1]
+                and (subsequence(a[1:-1], b[1:-1]) or subsequence(b[1:-1], a[1:-1])))
 
     names = [row.get('player_a_name'), row.get('player_b_name')]
     stored = [match['player_a_name'], match['player_b_name']]
-    if not all(names) or not all(stored):
+    matrix = [[agrees(old, new) for new in names] for old in stored]
+    if matrix == [[True, False], [False, True]]:
         return False
-    agrees = [[_identity_agrees({'name': old, 'tour': 'UNKNOWN'}, new, 'UNKNOWN',
-                                allow_middle_omission=True)
-               for new in names] for old in stored]
-    # Each name must identify exactly one side, in either order.
-    return agrees in ([[True, False], [False, True]], [[False, True], [True, False]])
+    if matrix == [[False, True], [True, False]]:
+        return True
+    return None
 
 
 def _resolve_odds_fixture(conn, row: dict, match_date: str | None = None, *,
-                          explicit_id: int | None = None, provider_name: str = '') -> tuple[int | None,bool]:
+                          explicit_id: int | None = None, provider_name: str = '') -> tuple[int | None, bool, bool | None]:
     ensure_fixture_schema(conn)
     where,params=('m.id=?',(explicit_id,)) if explicit_id is not None else ('m.market_event_id=?',(str(row.get('event_id')),))
     rows=conn.execute(f"""SELECT m.*,pa.name AS player_a_name,pb.name AS player_b_name FROM matches m
         JOIN players pa ON pa.id=m.player_a_id JOIN players pb ON pb.id=m.player_b_id WHERE {where}""",params).fetchall()
     if not row.get('player_a_name') or not row.get('player_b_name'):
         # Static mock rows carry a trusted explicit fixture key; live rows need both names.
-        return (int(rows[0]['id']),False) if provider_name=='mock' and len(rows)==1 else (None,True)
+        return (int(rows[0]['id']), False, False) if provider_name=='mock' and len(rows)==1 else (None, True, None)
     matched=[r for r in rows if _pair_matches(r,row) and r['fixture_status'] in {'ACTIVE','NOT_LISTED'}]
     if len(matched)==1:
-        return int(matched[0]['id']),False
+        return int(matched[0]['id']), False, _pair_orientation(matched[0], row)
     if rows:
         # Conflicting event identifiers must not attach a new pair's prices to old forecasts.
         for r in rows:
             if not _pair_matches(r,row) and r['fixture_status'] in {'ACTIVE','NOT_LISTED'}:
                 quarantine_fixture(conn,int(r['id']),row,utc_now())
-        return None,True
+        return None,True,None
     if explicit_id is not None:
-        return None,True
+        return None,True,None
     if match_date:
         try:
-            match_id=_find_match_id_for_odds(conn,match_date,row)
+            match_id,swapped=_find_match_id_for_odds(conn,match_date,row)
         except ValueError:
-            return None,True
-        return match_id,False
-    return None,False
+            return None,True,None
+        return match_id,False,swapped
+    return None,False,None
 
 
 def _nearby_dates(match_date: str) -> list[str]:
@@ -597,7 +627,7 @@ def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: b
         return _store_preclose_event(row, match_id, provider.provider_name, raw_id)
     now = utc_now()
     with get_connection() as conn:
-        match_id,blocked=_resolve_odds_fixture(conn,row,explicit_id=match_id,provider_name=provider.provider_name)
+        match_id,blocked,swapped=_resolve_odds_fixture(conn,row,explicit_id=match_id,provider_name=provider.provider_name)
         if blocked:
             return 0
         if _sportsbet_in_play(provider.provider_name, row):
@@ -609,7 +639,7 @@ def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: b
                     raw_id, now, 'market_odds_snapshots',
                 )
             return 0
-        a_odds, b_odds, a_open, b_open = _oriented_positional_odds(conn, match_id, row)
+        a_odds, b_odds, a_open, b_open = _oriented_positional_odds(conn, match_id, row, swapped=swapped)
         if a_odds is not None and b_odds is not None:
             conn.execute(
                 """
@@ -635,7 +665,7 @@ def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: b
                     now,
                 ),
             )
-        _insert_market_odds(conn, row, match_id, provider.provider_name, raw_id, now)
+        _insert_market_odds(conn, row, match_id, provider.provider_name, raw_id, now, swapped=swapped)
     return 1
 
 
@@ -659,10 +689,10 @@ def _store_preclose_event(row: dict, match_id: int | None, provider_name: str, r
     # The capture time: a close is defined against the start by WHEN we saw it.
     fetched_at = row.get("timestamp") or now
     with get_connection() as conn:
-        match_id,blocked=_resolve_odds_fixture(conn,row,explicit_id=match_id,provider_name=provider_name)
+        match_id,blocked,swapped=_resolve_odds_fixture(conn,row,explicit_id=match_id,provider_name=provider_name)
         if blocked:
             return 0
-        a_odds, b_odds, a_open, b_open = _oriented_positional_odds(conn, match_id, row)
+        a_odds, b_odds, a_open, b_open = _oriented_positional_odds(conn, match_id, row, swapped=swapped)
         if a_odds is not None and b_odds is not None:
             conn.execute(
                 """
@@ -679,7 +709,7 @@ def _store_preclose_event(row: dict, match_id: int | None, provider_name: str, r
             )
         _insert_market_odds(conn, row | {"bookmaker": row.get("bookmaker") or provider_name},
                             match_id, provider_name, raw_id, now,
-                            table="preclose_market_odds_snapshots", fetched_at=fetched_at)
+                            table="preclose_market_odds_snapshots", fetched_at=fetched_at, swapped=swapped)
     return 1
 
 
