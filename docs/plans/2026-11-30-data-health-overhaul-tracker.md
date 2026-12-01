@@ -62,6 +62,8 @@
 
 | B29 | 12-01 13:30：✅ NBA 助攻／三分 forward c66787ed；✅ 每日數據健康 a4b3964b（launchd 已喺 wongchoi-scheduler 裝好，07:45；第一份報告捉到 TML history_lowtier identity_conflict_held＝A7 掛錯人，同兩個撞鎖未補跑排程）；✅ 精選門檻跟進 1bb250e9（重播 2,466 場數值差異 0；唯一差異 0.069→0.068 係 Python 3.14 `sum()` 補償加法，3.9 重跑一致）；✅ 停 Sportsbet 對 Betfair＋Betfair CLV 012bbf87（重算：104 場，Betfair 收市 log loss 0.589 對模型 0.666；正式 betfair_clv 表發佈前係空，唔使重算）；🟡 AGENTS.md 網球一節更新發佈中。⏳ 15:50 Codex 重置後自動派：Sol 覆核網球身份根因修正、Astra 設計歷史修復（Terra 三輪失敗升級） | 🟡 | |
 
+| B30 | 12-01 16:30（Kelvin「go ahead」HKJC A/B＋AU 首見閘 2–3）：網球身份 —— Sol 判根因修正 FIX（完全唔改名會令縮寫名對唔到 Sportsbet → DISPUTED 冇盤；held 彙總要入 source-errors），Terra 已修（同人先升級姓名），Sol 第 2 輪覆核中；歷史修復 Astra 六步設計（逐場撤銷錯配再重匯、複本 dry-run、排名＋Elo 一齊驗、定價重播、單一 transaction）→ `designs/2026-12-01-astra-tennis-tml-identity-repair.md`，根因上線後開第 2 步。HKJC A/B（改號 EXP-20261201-20）：Astra 設計 → `designs/2026-12-01-astra-hkjc-jockey-history-combo.md`（C1 用 hk_history 當季＋上季逐仗；C2 10–39 仗組合殘差 k=20；功效 5 種子 ≥3 PASS 先開），Terra 做第 1–4 步（外置碟 worktree）。AU 首見閘第 2 步：Terra 第 2 輪（遷移、旁路表、dry-run）；第 3 步切 live 要第 2 步上線兼數據累積 | 🟡 | |
+
 ### 重置之後（Kelvin：Codex 用盡後重置、返 balance 模式）要接住做
 1. **精選門檻跟進第三輪**（wt-gate2，HEAD 8d2671f4，網球 636 測試過）：重播（Sonnet 撞 5 小時上限中斷）要重跑；冇數值差異就 Opus 覆核後發佈。
 2. **每日數據健康**（wt-dh，d8b02c30）：Sol 最後一輪 FIX —— 網球／AU 活躍訊號要用 run 自己嘅目標賽日（tennis daily 18:00、AU discover.race_day）、AU discover 回空當失敗唔當零場、HKJC watch 見過嘅賽日、TML 匯入結果、退出碼 2＋舊成功唔可以判自癒。
