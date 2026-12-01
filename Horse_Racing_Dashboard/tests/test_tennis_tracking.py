@@ -271,3 +271,75 @@ def test_shadow_arms_empty_without_the_table(tmp_path):
     path = tmp_path / "db"
     database(path).close()
     assert export_tennis_tracking(path)["shadow_arms"] == []
+
+
+def _gate_db(path, *, shadow_runs):
+    """60 個賽日、每日 10 注 live 全贏；shadow 零注，run log 有／冇。"""
+    c = database(path)
+    c.execute(
+        "CREATE TABLE featured_picks(id INTEGER PRIMARY KEY,prop_id INTEGER,match_id INTEGER,"
+        "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
+        "feed_market_name TEXT,feed_selection_name TEXT,start_time_utc TEXT,odds REAL,edge REAL,"
+        "ev REAL,model_prob REAL,featured_at TEXT,run_id TEXT)")
+    c.execute(
+        "CREATE TABLE featured_shadow_picks(id INTEGER PRIMARY KEY,arm TEXT,prop_id INTEGER,match_id INTEGER,"
+        "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
+        "start_time_utc TEXT,odds REAL,edge REAL,ev REAL,model_prob REAL,featured_at TEXT)")
+    c.execute("CREATE TABLE featured_run_log(match_date TEXT,run_label TEXT,run_id TEXT,ran_at TEXT,PRIMARY KEY(match_date,run_label,run_id))")
+    c.execute("CREATE TABLE featured_shadow_runs(arm TEXT,match_date TEXT,run_label TEXT,run_id TEXT,ran_at TEXT,"
+              "PRIMARY KEY(arm,match_date,run_label,run_id))")
+    days = [f"2026-12-{d:02d}" for d in range(2, 31)] + [f"2027-01-{d:02d}" for d in range(1, 32)]
+    pid = 100
+    for day in days:
+        c.execute("INSERT INTO featured_run_log VALUES(?,?,'r1',?)", (day, "21:00", day + "T00:00:00Z"))
+        if shadow_runs:
+            c.execute("INSERT INTO featured_shadow_runs VALUES('no_data_gate',?,?,'r1',?)", (day, "21:00", day + "T00:00:00Z"))
+        for _ in range(10):
+            pid += 1
+            c.execute("INSERT INTO prop_tracker VALUES(?,1,?,1,'k','s',2.0,1,'WON',1,'t',1)", (pid, day))
+            c.execute("INSERT INTO featured_picks VALUES(?,?,1,?,1,'21:00','k','s','l','m','s','t',2.0,0.1,0.1,0.5,'t','r1')",
+                      (pid, pid, day))
+    c.commit()
+    c.close()
+
+
+def test_gate_arm_progress_uses_live_denominator_and_same_verified_pairs(tmp_path):
+    path = tmp_path / "paired"
+    _gate_db(path, shadow_runs=True)
+    arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["no_data_gate"]
+    assert arm["progress"]["settled"] == 600 and arm["target"] == 600 and arm["progress"]["paired_days"] == 60
+    assert arm["verdict"] == "GATE_HELPS"                                   # shadow 有跑完零注 → 600 live 可判
+
+
+def test_gate_arm_not_judged_when_shadow_has_no_run_records(tmp_path):
+    path = tmp_path / "unpaired"
+    _gate_db(path, shadow_runs=False)
+    arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["no_data_gate"]
+    assert arm["verdict"] is None and arm["progress"]["settled"] == 0 and arm["progress"]["paired_days"] == 0
+
+
+def test_gate_arm_shows_frozen_600_verdict_not_recompute(tmp_path, monkeypatch):
+    path = tmp_path / "frozen"
+    _gate_db(path, shadow_runs=True)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "featured-forward-state.json").write_text('{"no_data_gate:600": {"verdict": "GATE_HURTS"}}')
+    monkeypatch.setenv("TENNIS_LOG_DIR", str(logs))
+    arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["no_data_gate"]
+    assert arm["verdict"] == "GATE_HURTS"                                   # 即時重算係 GATE_HELPS，但已凍結判決優先
+
+
+def test_snapshot_uses_runtime_state_next_to_db(tmp_path, monkeypatch):
+    from services.multisport_exporter import export_tennis_snapshot
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    path = runtime / "tennis_wc.db"
+    _gate_db(path, shadow_runs=True)
+    logs = runtime / "data" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "featured-forward-state.json").write_text('{"no_data_gate:600": {"verdict": "GATE_HURTS"}}')
+    monkeypatch.delenv("TENNIS_LOG_DIR", raising=False)
+    snapshot = export_tennis_snapshot(path)
+    arm = {a["name"]: a for a in snapshot["tracking"]["shadow_arms"]}["no_data_gate"]
+    assert arm["verdict"] == "GATE_HURTS"

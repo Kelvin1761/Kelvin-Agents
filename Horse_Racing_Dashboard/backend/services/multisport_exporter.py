@@ -1595,7 +1595,9 @@ def export_tennis_snapshot(db_path: Path, target_date: Optional[str] = None) -> 
     from .tennis_tracking import export_tennis_tracking
 
     snapshot = _export_tennis_recommendations_snapshot(db_path, target_date)
-    snapshot["tracking"] = export_tennis_tracking(db_path)
+    snapshot["tracking"] = export_tennis_tracking(
+        db_path, log_dir=Path(os.environ["TENNIS_LOG_DIR"]) if os.environ.get("TENNIS_LOG_DIR")
+        else Path(db_path).parent / "data" / "logs")
     return snapshot
 
 

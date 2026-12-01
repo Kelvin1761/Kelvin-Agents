@@ -152,17 +152,29 @@ class _Match:
         self.start = meta["start_time_utc"] or None
         self.label = f"{meta['a_name']} vs {meta['b_name']}"
         self.evidence = capture_context(conn, meta["id"], now, quotes)
+        self._profiles = self._capture_serve_profiles()
+
+    def _capture_serve_profiles(self) -> dict:
+        """Both players' serve profiles, once per match, whatever families get priced.
+
+        EXP-20261130-01: a family's 精選 eligibility must not depend on sibling markets, so the
+        evidence always carries both profiles. ``holds()`` reuses these (same inputs, same result).
+        """
+        m = self.meta
+        profiles = {}
+        for pid in (m["player_a_id"], m["player_b_id"]):
+            profiles[pid] = serve_return_profile(self.conn, pid, m["match_date"],
+                                                 surface=m["surface"], start_time=self.start)
+        self.evidence["profiles"].setdefault("serve_return", {}).update(
+            {str(pid): asdict(p) for pid, p in profiles.items()})
+        return profiles
 
     def holds(self, subject_id: int, *, fitted: bool) -> tuple[float, float] | None:
-        """(subject hold, opponent hold); records both serve profiles in the evidence."""
+        """(subject hold, opponent hold); both serve profiles are already in the evidence."""
         m = self.meta
         opponent_id = m["player_b_id"] if subject_id == m["player_a_id"] else m["player_a_id"]
-        server = serve_return_profile(self.conn, subject_id, m["match_date"],
-                                      surface=m["surface"], start_time=self.start)
-        returner = serve_return_profile(self.conn, opponent_id, m["match_date"],
-                                        surface=m["surface"], start_time=self.start)
-        self.evidence["profiles"].setdefault("serve_return", {}).update(
-            {str(p.player_id): asdict(p) for p in (server, returner)})
+        server = self._profiles[subject_id]
+        returner = self._profiles[opponent_id]
         if fitted:
             subject, opponent = estimate_hold_fitted(server, returner), estimate_hold_fitted(returner, server)
         else:
