@@ -4570,11 +4570,10 @@ function renderLearningBoard() {
   const gr = lb.gap_report;
   const zhDom = { au: 'AU 賽馬', hkjc: '香港賽馬', nba: 'NBA', tennis: '網球' };
   const gapHtml = gr && gr.domains ? Object.entries(gr.domains).map(([k, d]) => {
-    const items = (d.gaps || []).map(g => `<li><b>${esc(g.field)}</b>：${esc(g.why)}</li>`).join('');
-    const rej = (d.old_rejects || []).map(r => `<li><small>${esc(r.id)}（${esc(r.date)}）可以重評</small></li>`).join('');
+    const items = (d.gaps || []).map(g => `<li><b>${esc(g.field)}</b>：${esc(g.why)}${(g.ongoing_experiments || []).length ? `<br><small>進行中：${g.ongoing_experiments.map(esc).join("、")}</small>` : (g.related_rejects || []).length ? `<br><small>可以重評：${g.related_rejects.map(esc).join("、")}</small>` : ""}</li>`).join('');
     const extra = d.known_retired_total ? `確認停用 ${Number(d.known_retired_total)} 欄（已隱藏）` : '';
     if (d.error) return `<article class="calib-card"><h3>${esc(zhDom[k] || k)}</h3><p class="calib-card__meta">⚠️ 讀唔到：${esc(d.error)}（唔代表冇缺口）</p></article>`;
-    return `<article class="calib-card"><h3>${esc(zhDom[k] || k)} <small>缺口 ${lbN(d.gaps_total ?? 0)}${extra ? '・' + esc(extra) : ''}</small></h3>${items || rej ? `<ul class="lb-list">${items}${rej}</ul>` : '<p class="calib-card__meta">冇明顯缺口</p>'}</article>`;
+    return `<article class="calib-card"><h3>${esc(zhDom[k] || k)} <small>缺口 ${lbN(d.gaps_total ?? 0)}${extra ? '・' + esc(extra) : ''}</small></h3>${items ? `<ul class="lb-list">${items}</ul>` : '<p class="calib-card__meta">冇明顯缺口</p>'}</article>`;
   }).join('') : '';
   const gapPanel = gapHtml ? `<section class="pf-panel"><h2 class="pf-h2">🔍 改善空間 <small>${esc(gr.date || '')}・填唔滿嘅輸入欄＋可以重評嘅舊 REJECT；唔准假設已經做晒</small></h2><div class="calib-grid">${gapHtml}</div></section>` : '';
   return `<section class="pf-panel">

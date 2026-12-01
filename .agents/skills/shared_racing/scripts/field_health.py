@@ -144,6 +144,9 @@ def _evidence_and_provenance(paths) -> tuple[dict, dict, int]:
         races += 1
         for pa in horses:
             for leaf, state in (pa.get("feature_evidence_state") or {}).items():
+                if (pa.get("score_provenance") or {}).get(leaf) == "disabled_neutral":
+                    weak[leaf]["disabled"] += 1
+                    continue
                 weak[leaf]["n"] += 1
                 if state in WEAK_STATES:
                     weak[leaf]["weak"] += 1
@@ -195,6 +198,7 @@ def measure_logic_week(week: str, paths, platform: str) -> list[dict]:
             "week": week, "source": "evidence", "field": leaf,
             "n": counts["n"], "races": ev_races,
             "weak_rate": round(counts["weak"] / counts["n"], 4) if counts["n"] else None,
+            "disabled_rate": round(counts["disabled"] / (counts["n"] + counts["disabled"]), 4) if counts["n"] + counts["disabled"] else None,
         })
     for leaf, counts in sorted(provenance.items()):
         total = sum(counts.values())
