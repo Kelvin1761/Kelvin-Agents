@@ -348,6 +348,37 @@ def test_morning_refresh_without_a_slip_cancels_it_as_void(tmp_path):
     assert row['morning_update']['cancelled'] is True and row['morning_update']['from']['odds']==2.5
 
 
+# ── Kelvin 2026-12-01：由 2026-12-02 賽日起，21:00 注單朝早唔換、唔作廢 ──────────
+
+def _no_morning_change(monkeypatch):
+    import services.nba_tracking as nt
+    assert nt.NO_MORNING_CHANGE_FROM=='2026-12-02'
+    monkeypatch.setattr(nt,'NO_MORNING_CHANGE_FROM',DAY)   # 測試日當生效日
+
+
+def test_from_new_day_a_changed_morning_slip_does_not_replace_the_2100_slip(tmp_path,monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path,'z-2100')
+    _swap_leg(publication(tmp_path,'a-0830',role='final_refresh',created='2026-10-24T21:30:00+00:00'))
+    (row,)=build(tmp_path)['records']
+    assert row['snapshot_id']=='z-2100' and row['odds']==2.5 and 'morning_update' not in row
+    assert [l['player'] for l in row['legs']]==['First Player','Second Player']
+
+
+def test_from_new_day_a_morning_no_bet_does_not_void_the_2100_slip(tmp_path,monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path,'z-2100')
+    publication(tmp_path,'a-0830',probability=.2,role='final_refresh',created='2026-10-24T21:30:00+00:00')
+    (row,)=build(tmp_path)['records']
+    assert row['state']!='void' and 'morning_update' not in row
+
+
+def test_sgm_record_carries_sportsbet_event_id_for_the_link(tmp_path):
+    publication(tmp_path,'z-2100')
+    row=build(tmp_path)['records'][0]
+    assert 'sportsbet_event_id' in row
+
+
 def test_each_leg_carries_what_it_was_priced_from(tmp_path):
     folder=publication(tmp_path,'why')
     explain={'opponent':'DEN','l10':[8,7,5],'avg':6.7,'median':7,'minutes_l10':32.1,
