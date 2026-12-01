@@ -36,7 +36,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "AST", "FG3"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -64,6 +64,31 @@ def test_loader_failure_is_reported_not_raised(tmp_path):
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
                            notify=lambda k, m: None, loader=boom)
     assert all("error" in v for v in report.values())
+
+
+def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypatch):
+    tests = tracker.FORWARD_TESTS[:2]
+    published, sent = [], []
+    class Script:
+        def status(self, ledger, analysis):
+            return {t.test: {"ready": True, "days": 30, "flagged_legs": 3000,
+                             "checkpoint": {"days": 30, "flagged_legs": 3000}} for t in tests}
+        def evaluate(self, ledger, analysis, reports, only=None):
+            if only == 'AST':
+                raise ValueError('bad locked JSON')
+            return {only: {"test": only, "verdict": "undecided", "ci95": [0, 0], "sides": {}}}
+    class Board:
+        def row(self, *args, **kwargs):
+            return {"key": args[0], **kwargs}
+        def publish(self, domain, rows):
+            published.extend(rows)
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=tests,
+                           loader=lambda _: Script(), notify=lambda key, msg: sent.append(key))
+    assert 'bad locked JSON' in report[tests[0].key]['error']
+    assert report[tests[1].key]['verdict'] == 'UNDECIDED'
+    assert sent == [f'forward-ready:{tests[1].key}']
+    assert len(published) == 2 and published[0]['status'] == 'error'
 
 
 def test_script_ignores_rows_before_forward_start(tmp_path):
