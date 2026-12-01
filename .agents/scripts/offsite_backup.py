@@ -426,12 +426,33 @@ def unpack(parts: list[Path], key_file: str, dest: Path) -> None:
         raise BackupError(f"解包失敗：{proc.stderr[-400:]}")
 
 
-def _encrypt_json(obj: dict, key_file: str, path: Path) -> None:
+def _encrypt_json(obj: dict, key_file: str, path: Path, attempts: int = 2) -> None:
+    """2026-12-01：12-01 04:00 run 上載完 4 個鐘後喺呢度失敗，但舊 code 吞咗 openssl 錯誤，查唔到原因。
+    而家：喺內置碟細暫存檔加密（manifest 細，唔依賴長時間 run 之後嘅外置碟），失敗重試一次，錯誤保留 stderr＋退出碼。"""
     raw = json.dumps(obj, ensure_ascii=False).encode()
-    proc = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", str(PBKDF2_ITER), "-salt",
-                           "-pass", f"file:{key_file}", "-out", str(path)], input=raw, capture_output=True)
-    if proc.returncode != 0:
-        raise BackupError("manifest 加密失敗")
+    path = Path(path)
+    errors = []
+    for attempt in range(1, attempts + 1):
+        with tempfile.TemporaryDirectory(prefix="offsite-manifest-") as tmp:
+            out = Path(tmp) / "manifest.enc"
+            try:
+                proc = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", str(PBKDF2_ITER), "-salt",
+                                       "-pass", f"file:{key_file}", "-out", str(out)],
+                                      input=raw, capture_output=True, timeout=300)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"第 {attempt} 次：{type(exc).__name__}: {exc}")
+                continue
+            if proc.returncode == 0 and out.exists() and out.stat().st_size > 0:
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(out, path)
+                    return
+                except OSError as exc:
+                    errors.append(f"第 {attempt} 次：寫去 {path} 失敗：{exc}")
+                    continue
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip()[-300:]
+            errors.append(f"第 {attempt} 次：openssl rc={proc.returncode}：{err or '（冇 stderr）'}")
+    raise BackupError("manifest 加密失敗：" + "；".join(errors))
 
 
 def _decrypt_json(path: Path, key_file: str) -> dict:
@@ -496,12 +517,12 @@ def _tennis_snapshot(workdir: Path) -> Path | None:
 
 # ---------------------------------------------------------------- run
 
-def _lock():
+def _lock(wait: bool = False):
     path = STATE.with_suffix(".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(path, "w")
     try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except BlockingIOError as exc:
         fh.close()
         raise BackupError("另一個異地備份 run 進行緊") from exc
@@ -518,8 +539,23 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
         lock.close()
 
 
+def _key_fingerprint(key_file: str | Path) -> str:
+    return _sha256(Path(key_file))[:16]
+
+
+def _latest_key(key_file: str | Path) -> str:
+    return f"manifests/LATEST.{_key_fingerprint(key_file)}"
+
+
 def _run_locked(dry_run, cfg, be, sources):
-    state = read_state()
+    stored = read_state()
+    identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+    profiles = dict(stored.get("profiles") or {})
+    # Legacy state has no key fingerprint: retain it for inspection but do not
+    # reuse objects whose encryption key cannot be established.
+    if not profiles and (stored.get("generations") or stored.get("pending")) and not stored.get("profile_id"):
+        profiles["legacy_unverified"] = {k: v for k, v in stored.items() if k != "profiles"}
+    state = dict(profiles.get(identity) or {})
     prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
     work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot()))
@@ -537,8 +573,13 @@ def _run_locked(dry_run, cfg, be, sources):
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
-        if absent and state.get("generations") and not dry_run:
-            _, prev_manifest = _remote_manifest(be, cfg, work)
+        if absent and not state.get("generations") and profiles:
+            raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))
+        if absent and state.get("generations"):
+            # LATEST is shared across keys; read this profile’s own last generation.
+            previous = work / "previous-manifest.enc"
+            be.get(f"manifests/{state['generations'][-1]}.enc", previous)
+            prev_manifest = _decrypt_json(previous, cfg["key_file"])
             carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
         groups = plan_groups([(p, r) for p, r in srcs if r.exists()])
         if tdb:
@@ -597,7 +638,10 @@ def _run_locked(dry_run, cfg, be, sources):
                 # journal：撞正 run 中途被殺（launchd／斷電）都唔使由頭傳
                 pend[g["name"]] = {"fingerprint": fp, "objects": objs}
                 state["pending"] = pend
-                write_state(state)
+                # journal 一定寫入「目前 (目的地,鑰匙)」profile：下一個 run 只會讀自己嗰個 profile，
+                # 其他目的地／鑰匙嘅 journal 永遠唔會被沿用。
+                profiles[identity] = dict(state)
+                write_state({**state, "profile_id": identity, "profiles": profiles})
             manifest["groups"].append(entry)
         manifest["groups"].extend(carried)
         summary = {"generation": gen, "groups": len(groups) + len(carried), "uploaded_groups": uploaded,
@@ -612,6 +656,7 @@ def _run_locked(dry_run, cfg, be, sources):
         be.put(f"manifests/{gen}.enc", mpath)
         latest = work / "LATEST"
         latest.write_text(gen + "\n", encoding="utf-8")
+        be.put(_latest_key(cfg["key_file"]), latest)
         be.put("manifests/LATEST", latest)
         gens = (state.get("generations") or []) + [gen]
         # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走
@@ -637,7 +682,8 @@ def _run_locked(dry_run, cfg, be, sources):
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
             "gen_objects": gen_objects, "all_objects": sorted(live),
         })
-        write_state(state)
+        profiles[identity] = dict(state)
+        write_state({**state, "profile_id": identity, "profiles": profiles})
         return summary
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -649,7 +695,6 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
     """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
     cfg = cfg or load_config()
     be = backend_for(cfg["backend"])
-    state = read_state()
     work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
     try:
         gen, manifest = _remote_manifest(be, cfg, work)
@@ -696,18 +741,34 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         ok = bool(results) and all(r["missing"] == 0 and r["size_mismatch"] == 0 and r["content_mismatch"] == 0
                                    for r in results)
         report = {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
-        state["last_drill"] = report
-        write_state(state)
+        identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+        # 收尾要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
+        lock = _lock(wait=True)
+        try:
+            state = read_state()
+            profiles = dict(state.get("profiles") or {})
+            prof = dict(profiles.get(identity) or {})
+            prof["last_drill"] = report
+            profiles[identity] = prof
+            merged = {**state, "profiles": profiles}
+            if state.get("profile_id") == identity:
+                merged["last_drill"] = report      # 頂層只鏡像目前 profile
+            write_state(merged)
+        finally:
+            lock.close()
         return report
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tuple[str, dict]:
-    """由遠端讀（唔靠本機 state）：LATEST → manifest。"""
+    """由遠端讀（唔靠本機 state）：先讀按鑰匙分隔嘅 LATEST，冇先跌返共用 LATEST → manifest。"""
     if generation is None:
         p = work / "LATEST"
-        be.get("manifests/LATEST", p)
+        try:
+            be.get(_latest_key(cfg["key_file"]), p)
+        except BackupError:
+            be.get("manifests/LATEST", p)
         generation = p.read_text(encoding="utf-8").strip()
     mpath = work / "manifest.enc"
     be.get(f"manifests/{generation}.enc", mpath)
@@ -754,10 +815,20 @@ def status(now: datetime | None = None) -> dict:
     """健康檢查用：configured／fresh／drill。"""
     now = now or datetime.now(timezone.utc)
     state = read_state()
-    out = {"configured": CONFIG.exists(), "backend": state.get("backend"),
-           "last_success": state.get("last_success"), "generations": len(state.get("generations") or []),
-           "last_drill_ok": (state.get("last_drill") or {}).get("ok"),
-           "last_drill_at": (state.get("last_drill") or {}).get("at")}
+    prof = None
+    try:
+        cfg = load_config()
+        ident = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+        prof = (state.get("profiles") or {}).get(ident)
+    except Exception:
+        pass
+    # 只信目前配置（目的地＋鑰匙）對應嘅 profile；其他 profile／頂層舊狀態一律唔算
+    prof = prof or {}
+    drill = prof.get("last_drill")
+    out = {"configured": CONFIG.exists(), "backend": prof.get("backend"),
+           "last_success": prof.get("last_success"), "generations": len(prof.get("generations") or []),
+           "last_drill_ok": (drill or {}).get("ok"),
+           "last_drill_at": (drill or {}).get("at")}
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)

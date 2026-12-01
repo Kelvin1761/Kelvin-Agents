@@ -1,0 +1,49 @@
+{
+ "experiment": "EXP-20261201-06",
+ "hypothesis": "休後第三仗 修正（completed_prep_runs = 2，模型低估）（H-au-2026-11-26-2）",
+ "terms": [
+  {
+   "key": "third_up",
+   "kind": "ind",
+   "name": "prep_runs",
+   "op": "==",
+   "value": 2.0,
+   "lower_exclusive": null,
+   "bin": ""
+  }
+ ],
+ "fit": {
+  "source": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-debut-trainer-20261124/S2_LIVE.json",
+  "source_sha256": "53a20f5923c8751db86407da865fa364386a623cada751264b119945b72eb079",
+  "since": "2026-08-05",
+  "until": "2026-11-26",
+  "eligible_races_before_snapshot_filter": 4299,
+  "races": 3426,
+  "runners": 32835,
+  "days": 88,
+  "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
+  "a": -0.011103399568212432,
+  "alpha": 0.08557434653932296,
+  "gamma": 1.1405578388034086,
+  "beta": {
+   "third_up": 0.19489450292190996
+  },
+  "indicator_coverage": {
+   "third_up": 0.1012943505405817
+  },
+  "reference_without_terms": {
+   "a": -0.011058135083103871,
+   "alpha": 0.0855915506875884,
+   "gamma": 1.1401107703549203
+  },
+  "in_sample_logloss": {
+   "without": 0.546485351393113,
+   "with": 0.546206991711462,
+   "note": "in-sample，只供參考；唔係證據"
+  }
+ },
+ "weights": {
+  "third_up": 2.2774874808112315
+ },
+ "unit": "ability 分 / term 單位（z = 場內 SD；ind = 0／1）"
+}

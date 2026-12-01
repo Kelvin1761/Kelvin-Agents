@@ -1919,7 +1919,7 @@ def refresh_trial_runs(logic_data: dict, facts_path: Path | None) -> int:
     return refreshed
 
 
-def refresh_form_quality(logic_data: dict, facts_path: Path | None) -> int:
+def refresh_form_quality(logic_data: dict, facts_path: Path | None, *, meeting_date: str | None = None) -> int:
     """Re-derive 近績質素 from the race Formguide for every runner. → runners refreshed.
 
     Same pattern as `refresh_pf_own_l600`: stored Logic files predate this leaf,
@@ -1935,8 +1935,9 @@ def refresh_form_quality(logic_data: dict, facts_path: Path | None) -> int:
         formguide = _formguide_path_for_facts(Path(facts_path), int(race_number or 0))
     except (OSError, ValueError):
         formguide = None
-    date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(Path(facts_path)).name)
-    meeting_date = date_match.group(1) if date_match else ""
+    if not meeting_date:        # 賽日可以明傳（offload 快照路徑冇日期資料夾）；冇傳就由資料夾名推
+        date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(Path(facts_path)).name)
+        meeting_date = date_match.group(1) if date_match else ""
     digests = {}
     if formguide and formguide.exists():
         text = formguide.read_text(encoding="utf-8")

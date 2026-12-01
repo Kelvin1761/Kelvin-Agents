@@ -33,6 +33,22 @@ def _history(in_running: str) -> str:
     )
 
 
+
+def setUpModule():
+    # unittest and pytest must isolate the recorder, including setUpClass writes.
+    global _first_seen_tmp, _first_seen_patch
+    from unittest.mock import patch
+    import au_formguide_first_seen
+    _first_seen_tmp = tempfile.TemporaryDirectory()
+    _first_seen_patch = patch.object(au_formguide_first_seen.wongchoi_paths, "AU_RACING", Path(_first_seen_tmp.name))
+    _first_seen_patch.start()
+
+
+def tearDownModule():
+    _first_seen_patch.stop()
+    _first_seen_tmp.cleanup()
+
+
 class InRunningCheckpointTest(unittest.TestCase):
     def test_1200_checkpoint_does_not_drop_the_whole_position_chain(self):
         run = parse_race(_history(
