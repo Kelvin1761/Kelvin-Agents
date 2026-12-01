@@ -90,3 +90,54 @@ def bootstrap_holm(rows, seed=20261201, draws=2000):
                              "p_holm": float(adjusted[idx]),
                              "holm_upper": float(np.quantile(boot[:, idx], 1 - alpha))}
     return result
+
+
+def paired_legs(records, day):
+    """Pair earliest production observations with settled legs; report exclusions.
+
+    The caller supplies ledger records; this function performs no I/O. Selecting the
+    observation precedes checking components so a later snapshot cannot fill gaps.
+    """
+    from collections import Counter
+
+    models, settlements = {}, {}
+    counts = Counter()
+    for row in records:
+        kind = row.get("row_type")
+        if kind not in ("model_obs", "settlement"):
+            continue
+        try:
+            key = (row["game_tag"], row["player"], row["market"], float(row["line"]))
+        except (KeyError, TypeError, ValueError):
+            counts["invalid_key"] += 1
+            continue
+        if kind == "settlement":
+            if key in settlements and settlements[key] != row:
+                counts["duplicate_settlement"] += 1
+            settlements[key] = row
+        elif (row.get("snapshot_role") == "production" and row.get("post_tip") is False
+              and row.get("recorded_at")):
+            if key not in models or row["recorded_at"] < models[key]["recorded_at"]:
+                models[key] = row
+    output = []
+    for key, model in models.items():
+        settlement = settlements.get(key)
+        if not settlement or settlement.get("outcome") == "void" or settlement.get("y") not in (0, 1):
+            counts["unsettled_or_void"] += 1
+            continue
+        if key[2] not in STATS:
+            counts["unsupported_stat"] += 1
+            continue
+        try:
+            baseline = model.get("p_legacy")
+            baseline = float(model["p_final"] if baseline is None else baseline)
+            price, s, s2 = (float(model[x]) for x in ("price_at_model", "p_s", "p_s2"))
+            if not (price > 1 and all(math.isfinite(x) and 0 < x < 1 for x in (baseline, s, s2))):
+                raise ValueError("invalid probability or price")
+        except (KeyError, TypeError, ValueError):
+            counts["missing_or_invalid_components"] += 1
+            continue
+        output.append({"key": key, "day": day, "stat": key[2], "price": price,
+                       "s": s, "s2": s2, "baseline": baseline, "y": int(settlement["y"])})
+    counts["paired"] = len(output)
+    return output, dict(counts)
