@@ -13,7 +13,7 @@
 | A4 | 週審 #2–#5（AU WinningTime 首次可見日期閘、sb_full_time as-of、資料根） | 🟡 要 Astra 重新設計（mtime 方案會令 live 死欄） | 分支 claude-weekly-fixes-20261130 |
 | A5 | 自學循環：covered 要真 arm、按方向去重、重標 19 條、hypothesis_judge 清舊錯、field_health 成熟週／退役 leaf、health_sweep 過濾退役欄、grade ts 撞 | 🟡 Sol 再覆核排隊；通過後先跑 retag `--apply` | 分支 claude-learning-fixes-20261130 |
 | A6 | 自動維修改善（只餵新 log、LLM 每事故 1 次、benign 分類、等驗證、統計） | 🔴 Sol 判 FIX，要第三輪 | 分支 claude-self-repair-20261130 |
-| A7 | Tennis TML 身份錯配：停止 ingest 覆寫姓名 | 🟡 分支已 push；歷史修復第三輪排隊 | 分支 claude-tennis-identity-20261130 |
+| A7 | Tennis TML 身份錯配：停止 ingest 覆寫姓名 | 🟡 分支已 push；根因修正等 Sol、歷史修復升級 Astra 設計（12-01） | 分支 claude-tennis-identity-20261130 |
 | A8 | HKJC 騎練組合／人馬歷史下跌：診斷＝正常（≥10 仗門檻、近 6 場窗口）；補缺口 A/B（人馬歷史 fallback 兩季表、騎練組合收縮） | 🟡 Terra 排隊 | 分支 claude-hkjc-jt-gap-20261130 |
 | A9 | AU 四個假設修正 arm（同場未上過名、休後第三仗、隔 36–89 日、大幅縮程）＋發現窗前歷史檢查 | 🟡 Terra 排隊 | 分支 claude-auarms-20261130 |
 | A10 | Forward：網球向市場收縮（0.9 市場＋0.1 模型）、NBA 助攻低估、NBA 三分高估 | 🟡 Terra 排隊 | 分支 claude-fwd-20261130 |
@@ -59,6 +59,8 @@
 | B27 | 12-01 08:45：✅ 週審 #1#6#10（異地備份 profile＋續傳 journal 跟 profile、AU 回退原子、週審清單）已發佈；異地備份 04:00 run 上載完 4 個鐘後 manifest 加密失敗（舊 code 吞原因）→ 加密改內置碟暫存＋重試＋保留 stderr，發佈中；聽朝 04:00 會全部重傳一次 | 🟡 | |
 
 | B28 | 12-01 12:30（新 session 接手，offload-max；Codex 5 小時窗 11:20 到 86% 停派，最後兩份覆核 Opus 自己做）：✅ AU 首次可見閘第 1 步 b5c53cc4（Sol SHIP；舊 Formguide 遷移留待第 2 步）；✅ 自動維修 0d2a881d（Sol 多輪，剩診斷指紋「連續兩輪冇 manifest」邊界 Opus 判可接受）；✅ AU 四個修正 arm bcd84583（第一次發佈因 AU 模型說明未重新生成被 gate 擋，已補）；🟡 NBA 助攻／三分 forward（Sol SHIP；主指標 Opus 定：全部轉大盤方向＋按日球員項目線去重，避免大細逐對抵消）發佈中；🟡 每日數據健康（Terra 7 輪、Sol 6 輪、最後 Opus 覆核；第一次發佈撞 `$DHD_RC）` shell 陷阱，已修重發）；🟡 精選門檻跟進（Sol SHIP）等網球重播；🟡 Betfair CLV（Opus 覆核 PASS）等重播完喺 DB 複本重算 EXP-20261201-10 數字再發 | 🟡 | |
+
+| B29 | 12-01 13:30：✅ NBA 助攻／三分 forward c66787ed；✅ 每日數據健康 a4b3964b（launchd 已喺 wongchoi-scheduler 裝好，07:45；第一份報告捉到 TML history_lowtier identity_conflict_held＝A7 掛錯人，同兩個撞鎖未補跑排程）；✅ 精選門檻跟進 1bb250e9（重播 2,466 場數值差異 0；唯一差異 0.069→0.068 係 Python 3.14 `sum()` 補償加法，3.9 重跑一致）；✅ 停 Sportsbet 對 Betfair＋Betfair CLV 012bbf87（重算：104 場，Betfair 收市 log loss 0.589 對模型 0.666；正式 betfair_clv 表發佈前係空，唔使重算）；🟡 AGENTS.md 網球一節更新發佈中。⏳ 15:50 Codex 重置後自動派：Sol 覆核網球身份根因修正、Astra 設計歷史修復（Terra 三輪失敗升級） | 🟡 | |
 
 ### 重置之後（Kelvin：Codex 用盡後重置、返 balance 模式）要接住做
 1. **精選門檻跟進第三輪**（wt-gate2，HEAD 8d2671f4，網球 636 測試過）：重播（Sonnet 撞 5 小時上限中斷）要重跑；冇數值差異就 Opus 覆核後發佈。
