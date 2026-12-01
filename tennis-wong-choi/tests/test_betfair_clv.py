@@ -22,12 +22,12 @@ def conn():
         CREATE TABLE match_results (match_id INTEGER, winner_player_id INTEGER, source_provider TEXT);
         CREATE TABLE predictions (id INTEGER PRIMARY KEY, match_id INTEGER, selection_player_id INTEGER,
             model_probability REAL, created_at TEXT);
-        CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, subject_player_id INTEGER);
+        CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, subject_player_id INTEGER, side TEXT);
         CREATE TABLE featured_picks (id INTEGER PRIMARY KEY, prop_id INTEGER, match_id INTEGER, match_date TEXT,
             market_key TEXT, featured_at TEXT);
         INSERT INTO players VALUES (1, 'Tristan Schoolkate'), (2, 'Carl Emil Overbeck');
         INSERT INTO matches VALUES (10, '2026-11-17', '2026-11-17T02:00:00Z', 1, 2, 'ACTIVE');
-        INSERT INTO prop_tracker VALUES (5, 1);
+        INSERT INTO prop_tracker VALUES (5, 1, 'over');
         INSERT INTO featured_picks VALUES (1, 5, 10, '2026-11-17', 'player_win_a_set_1', '%s');
         INSERT INTO predictions VALUES (1, 10, 1, 0.70, '%s');
     """ % (BF.iso(PICK_AT), BF.iso(PICK_AT - timedelta(hours=1))))
@@ -101,3 +101,62 @@ def test_prediction_after_pick_time_is_not_used(conn):
     conn.execute("DELETE FROM predictions")
     conn.execute("INSERT INTO predictions VALUES (2, 10, 1, 0.9, ?)", (BF.iso(PICK_AT + timedelta(hours=1)),))
     assert C.model_p_a(conn, 10, 1, BF.iso(PICK_AT)) is None
+
+
+def test_earlier_market_start_caps_pick_and_close(conn):
+    snap(conn, START - timedelta(minutes=25), 2.0, 2.02, 1.98, 2.0)
+    snap(conn, START - timedelta(minutes=6), 1.4, 1.42, 3.3, 3.35)
+    conn.execute("UPDATE betfair_markets SET market_start_utc = ?", (BF.iso(START - timedelta(minutes=20)),))
+    conn.execute("UPDATE featured_picks SET featured_at = ?", (BF.iso(START - timedelta(minutes=1)),))
+    C.record(conn, START + timedelta(hours=1))
+    row = conn.execute("SELECT * FROM betfair_clv").fetchone()
+    assert row["pick_snapshot_id"] == row["close_snapshot_id"]
+    assert row["bf_pick_p_a"] == row["bf_close_p_a"]
+
+
+def test_later_last_seen_does_not_prove_pre_cutoff_freshness(conn):
+    snap(conn, PICK_AT - timedelta(hours=2), 2.0, 2.02, 1.98, 2.0)
+    snap(conn, PICK_AT + timedelta(minutes=1), 2.0, 2.02, 1.98, 2.0)
+    assert C.pick_price(conn, "1.1", PICK_AT, START) is None
+    assert C.close_price(conn, "1.1", PICK_AT, PICK_AT) is None
+
+
+def test_snapshot_timestamp_is_after_book_rpc(conn):
+    after = START + timedelta(seconds=2)
+    bk = {"marketId": "1.1", "status": "OPEN", "inplay": False, "runners": [
+        {"selectionId": i, "ex": {"availableToBack": [{"price": 2}], "availableToLay": [{"price": 2.02}]}}
+        for i in (100, 101)]}
+    BF.snapshot(conn, START - timedelta(seconds=1),
+                lambda m, p: [mk_market()] if m == "listMarketCatalogue" else [bk], clock=lambda: after)
+    assert conn.execute("SELECT fetched_at FROM betfair_price_snapshots").fetchone()[0] == BF.iso(after)
+    assert C.close_price(conn, "1.1", START, START) is None
+
+
+@pytest.mark.parametrize("family", ["player_game_handicap", "player_first_set_game_handicap", "player_set_handicap"])
+@pytest.mark.parametrize("choice,expected", [("over", "a"), ("under", "b")])
+def test_handicap_direction_follows_actual_selection(conn, family, choice, expected):
+    conn.execute("UPDATE featured_picks SET market_key = ?", (family + "_1.5",))
+    conn.execute("UPDATE prop_tracker SET side = ?", (choice,))
+    snap(conn, PICK_AT - timedelta(minutes=5), 2.0, 2.02, 1.98, 2.0)
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    C.record(conn, START + timedelta(hours=1))
+    row = conn.execute("SELECT * FROM betfair_clv").fetchone()
+    assert row["subject_side"] == expected
+    assert (row["move_subject"] > 0) == (expected == "a")
+    difference = row["model_p_a"] - row["bf_close_p_a"]
+    assert row["model_minus_close_subject"] == pytest.approx(difference if expected == "a" else -difference)
+
+
+@pytest.mark.parametrize("choice", ["over", "under"])
+def test_total_games_has_no_direction_but_retains_match_probabilities(conn, choice):
+    conn.execute("UPDATE featured_picks SET market_key = 'player_total_games_1_10.5'")
+    conn.execute("UPDATE prop_tracker SET side = ?", (choice,))
+    snap(conn, PICK_AT - timedelta(minutes=5), 2.0, 2.02, 1.98, 2.0)
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn')")
+    C.record(conn, START + timedelta(hours=1))
+    row = conn.execute("SELECT * FROM betfair_clv").fetchone()
+    for field in ("subject_side", "bf_pick_p_subject", "bf_close_p_subject", "move_subject", "model_minus_close_subject"):
+        assert row[field] is None
+    assert row["model_p_a"] is not None and row["bf_close_p_a"] is not None
+    assert C.summary(conn)["n_scored"] == 1

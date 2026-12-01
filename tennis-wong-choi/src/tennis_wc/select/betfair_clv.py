@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 
 from tennis_wc.select import sharp_forward as sf
 from tennis_wc.sources import betfair_prices as bf
+from tennis_wc.pricing.families import family_for_market
 
 MAX_AGE = timedelta(minutes=30)
 
@@ -78,10 +79,7 @@ def pick_price(conn, market_id: str, featured_at: datetime, start: datetime) -> 
 def close_price(conn, market_id: str, start: datetime, market_start: datetime | None) -> dict | None:
     """Last pre-start, non-in-play price (closing proxy), fresh within MAX_AGE of the start."""
     cutoff = min(start, market_start) if market_start else start
-    row = bf.last_before(conn, market_id, cutoff)
-    if row and _utc(row["last_seen_at"]) < cutoff - MAX_AGE:
-        return None
-    return row
+    return bf.price_before(conn, market_id, cutoff - timedelta(seconds=1), MAX_AGE - timedelta(seconds=1))
 
 
 def model_p_a(conn, match_id: int, player_a_id: int, featured_at: str) -> float | None:
@@ -125,7 +123,7 @@ def record(conn, now: datetime | None = None) -> dict:
     counts = {"new": 0, "no_market": 0, "no_close": 0, "winners": 0}
     picks = conn.execute(
         """SELECT f.id, f.match_id, f.match_date, f.market_key, f.featured_at, m.start_time_utc,
-                  m.player_a_id, pa.name AS a_name, pb.name AS b_name, p.subject_player_id
+                  m.player_a_id, pa.name AS a_name, pb.name AS b_name, p.subject_player_id, p.side
            FROM featured_picks f
            JOIN matches m ON m.id = f.match_id
            JOIN players pa ON pa.id = m.player_a_id
@@ -145,16 +143,21 @@ def record(conn, now: datetime | None = None) -> dict:
         market_id, orientation = found
         mrow = conn.execute("SELECT market_start_utc FROM betfair_markets WHERE market_id = ?",
                             (market_id,)).fetchone()
-        close = close_price(conn, market_id, start, _utc(mrow["market_start_utc"]) if mrow else None)
+        market_start = _utc(mrow["market_start_utc"]) if mrow and mrow["market_start_utc"] else None
+        cutoff = min(start, market_start) if market_start else start
+        close = close_price(conn, market_id, start, market_start)
         bf_close = _p_a(close, orientation)
         if bf_close is None:
             counts["no_close"] += 1
             continue
-        pick = pick_price(conn, market_id, _utc(r["featured_at"]), start)
+        pick = pick_price(conn, market_id, _utc(r["featured_at"]), cutoff)
         bf_pick = _p_a(pick, orientation)
         model = model_p_a(conn, r["match_id"], r["player_a_id"], r["featured_at"])
         side = None
-        if r["subject_player_id"] is not None:
+        family = family_for_market(r["market_key"] or "")
+        if family in {"player_game_handicap", "player_first_set_game_handicap", "player_set_handicap"}:
+            side = {"over": "a", "under": "b"}.get(r["side"])
+        elif family != "player_total_games" and r["subject_player_id"] is not None:
             m = conn.execute("SELECT player_a_id, player_b_id FROM matches WHERE id = ?", (r["match_id"],)).fetchone()
             side = "a" if r["subject_player_id"] == m["player_a_id"] else "b" if r["subject_player_id"] == m["player_b_id"] else None
         d = clv_math(bf_pick, bf_close, model, side)

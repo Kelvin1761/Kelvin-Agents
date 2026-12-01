@@ -139,8 +139,10 @@ def store(conn, market: dict, row: dict, now: datetime) -> str:
     return "new"
 
 
-def snapshot(conn, now: datetime | None = None, rpc=None) -> dict:
-    now = now or datetime.now(timezone.utc)
+def snapshot(conn, now: datetime | None = None, rpc=None, *, clock=None) -> dict:
+    fixed_time = now is not None and clock is None
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    now = now or clock()
     rpc = rpc or client_rpc()
     ensure_schema(conn)
     markets = {m["marketId"]: m for m in catalogue(now, rpc)}
@@ -149,13 +151,14 @@ def snapshot(conn, now: datetime | None = None, rpc=None) -> dict:
     for start in range(0, len(ids), BOOK_CHUNK):
         books = rpc("listMarketBook", {"marketIds": ids[start:start + BOOK_CHUNK],
                                        "priceProjection": {"priceData": ["EX_BEST_OFFERS"]}}) or []
+        observed_at = now if fixed_time else clock()
         for book in books:
             market = markets.get(book.get("marketId"))
             row = price_row(book, market) if market else None
             if row is None:
                 counts["missing"] += 1
                 continue
-            counts[store(conn, market, row, now)] += 1
+            counts[store(conn, market, row, observed_at)] += 1
     conn.commit()
     return counts
 
@@ -173,8 +176,9 @@ def price_before(conn, market_id: str, moment: datetime, max_age: timedelta) -> 
     """Nearest price at/before `moment` (never after) that was still being seen within `max_age` of it."""
     row = conn.execute(
         "SELECT * FROM betfair_price_snapshots WHERE market_id = ? AND fetched_at <= ? "
-        "AND last_seen_at >= ? AND in_play = 0 ORDER BY fetched_at DESC LIMIT 1",
-        (market_id, iso(moment), iso(moment - max_age))).fetchone()
+        "AND (fetched_at >= ? OR (last_seen_at >= ? AND last_seen_at <= ?)) "
+        "AND in_play = 0 ORDER BY fetched_at DESC LIMIT 1",
+        (market_id, iso(moment), iso(moment - max_age), iso(moment - max_age), iso(moment))).fetchone()
     return dict(row) if row else None
 
 
