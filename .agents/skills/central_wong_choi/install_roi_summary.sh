@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 安裝每朝 09:00（悉尼）旺財 ROI 總結。--status／--uninstall 同 durability 一樣。
+# 安裝旺財每晚 ROI 總結後備 job（22:30／23:45 悉尼；正常由 AU 結算觸發）。--status／--uninstall 同 durability 一樣。
 set -eu
 
 SKILL_DIR="${0:A:h}"
@@ -37,4 +37,4 @@ chmod 644 "$DEST"
 launchctl bootout "gui/$UID_NUM" "$DEST" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" "$DEST"
 launchctl enable "gui/$UID_NUM/$LABEL"
-print -r -- "已安裝 ${LABEL}：每朝悉尼時間 09:00 發旺財 ROI 總結（Kelvin + Heison）"
+print -r -- "已安裝 ${LABEL}：每晚一條旺財 ROI 總結（AU 結算觸發；後備 22:30／23:45 悉尼）"

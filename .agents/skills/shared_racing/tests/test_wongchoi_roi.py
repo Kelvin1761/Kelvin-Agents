@@ -83,3 +83,38 @@ def test_missing_or_corrupt_ledger_renders_empty_board(tmp_path):
     path.write_text("{not json")
     text = roi.render(today="2026-11-05", path=path)
     assert text.count("未有紀錄") == len(roi.DOMAINS)
+
+
+def test_daily_summary_is_sent_once_per_day(tmp_path, monkeypatch):
+    """2026-11-06：每晚只一條。AU 觸發之後，23:45 後備唔可以再發。"""
+    path = tmp_path / "roi_board.json"
+    _seed(path)
+    import racing_telegram
+
+    sent = []
+    monkeypatch.setattr(racing_telegram, "send_message",
+                        lambda text, **kw: sent.append(text) or {"ok": True, "status": "sent"})
+    assert roi.publish_daily("2026-11-06", path=path)["status"] == "sent"
+    assert roi.publish_daily("2026-11-06", path=path)["status"] == "already_sent"
+    assert len(sent) == 1 and sent[0].startswith(roi.SUMMARY_TITLE)
+    assert roi.publish_daily("2026-11-07", path=path)["status"] == "sent"
+    assert len(sent) == 2
+
+
+def test_failed_send_is_not_marked_so_the_safety_slot_retries(tmp_path, monkeypatch):
+    path = tmp_path / "roi_board.json"
+    _seed(path)
+    import racing_telegram
+
+    monkeypatch.setattr(racing_telegram, "send_message",
+                        lambda text, **kw: {"ok": False, "status": "request_failed"})
+    roi.publish_daily("2026-11-06", path=path)
+    assert not roi.summary_sent("2026-11-06", path)
+
+
+def test_2230_slot_waits_for_au_on_race_days(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(roi, "au_has_races", lambda day: True)
+    monkeypatch.setattr(roi, "publish_daily", lambda *a, **k: (_ for _ in ()).throw(AssertionError))
+    assert roi.main(["--summary", "--if-no-au-races", "--date", "2026-11-06"]) == 0
+    assert "等 AU 結算完" in capsys.readouterr().out

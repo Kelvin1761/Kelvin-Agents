@@ -7,8 +7,8 @@ Heison 冇辦法一眼比較。Kelvin 2026-11-05 定咗標準：
 
   * 每個旺財只報四樣嘢：落咗幾多注、中幾多注、ROI（單位）、ROI%。
   * 兩個時間窗：最近一次結算嗰日 + 累計。
-  * 任何一個旺財結算完，就發成塊板（標明邊個啱啱更新），其他旺財照列。
-  * 每朝另外發一條總結（`--summary`，由 launchd 叫）。
+  * 每晚只發一條總結（2026-11-06 改）：AU 晚更結算完即發；冇 AU 賽事就 22:30；
+    23:45 保險。各旺財結算時只寫 ledger，唔再各自發板（見 `publish_daily`）。
   * HKJC 暫時唔計 —— 佢未有落注定義。
 
 做法：每個旺財結算之後將自己嘅數字寫入一個共用 ledger
@@ -250,17 +250,69 @@ def publish(updated: str | None = None, *, today: str | None = None,
     return result
 
 
+SUMMARY_TITLE = "📊 旺財每日 ROI 總結"
+
+
+def summary_sent(day: str, path: Path | None = None) -> bool:
+    return load(path).get("summary_sent") == day
+
+
+def _mark_summary_sent(day: str, path: Path) -> None:
+    with _locked(path):
+        data = load(path)
+        data["summary_sent"] = day
+        _write(path, data)
+
+
+def publish_daily(today: str | None = None, *, path: Path | None = None,
+                  dry_run: bool = False, force: bool = False) -> dict:
+    """每日一條總結（Kelvin + Heison）。同一日只會發一次。
+
+    Kelvin 2026-11-06：唔要每個旺財結算各發一塊板，淨係每晚一條。觸發點：
+      1. AU 晚更結算完當日賽果（`au_daily_schedule.push_roi_board`）——
+         過去 8 晚喺 22:10–23:07；
+      2. 22:30 launchd：當日冇 AU 賽事先發（`--if-no-au-races`）；
+      3. 23:45 launchd：保險，今日仲未發就發。
+    """
+    today = today or date.today().isoformat()
+    path = Path(path or ledger_path())
+    if not force and summary_sent(today, path):
+        return {"ok": True, "status": "already_sent", "text": ""}
+    result = publish(today=today, path=path, dry_run=dry_run, title=SUMMARY_TITLE)
+    if result.get("ok") and not dry_run and result.get("status") == "sent":
+        _mark_summary_sent(today, path)
+    return result
+
+
+def au_has_races(day: str) -> bool:
+    """`day` 有冇 AU 場次資料夾（未歸檔或者已歸檔都計）。"""
+    repo = HERE.parents[3]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from wongchoi_paths import AU_RACING  # noqa: PLC0415
+
+    root = Path(AU_RACING)
+    return any(d.is_dir() for base in (root, root / "Archive") for d in base.glob(f"{day} *"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="旺財統一 ROI 板")
     parser.add_argument("--summary", action="store_true",
-                        help="發每朝總結（Kelvin + Heison）")
+                        help="發每日總結（Kelvin + Heison；同一日只發一次）")
+    parser.add_argument("--if-no-au-races", action="store_true",
+                        help="今日有 AU 賽事就唔發（等 AU 結算完自己觸發）")
     parser.add_argument("--date", help="訊息日期（預設今日）")
+    parser.add_argument("--force", action="store_true", help="今日發過都再發")
     parser.add_argument("--dry-run", action="store_true", help="只印，唔發")
     args = parser.parse_args(argv)
+    today = args.date or date.today().isoformat()
     if not args.summary:
-        print(render(today=args.date))
+        print(render(today=today, title=SUMMARY_TITLE))
         return 0
-    result = publish(today=args.date, dry_run=args.dry_run, title="☀️ 旺財每日 ROI 總結")
+    if args.if_no_au_races and au_has_races(today):
+        print(f"{today} 有 AU 賽事 —— 等 AU 結算完先發（23:45 保險）")
+        return 0
+    result = publish_daily(today, dry_run=args.dry_run, force=args.force)
     print(result.get("text", ""))
     print(f"Telegram: {result.get('status')}")
     return 0 if result.get("ok") else 1

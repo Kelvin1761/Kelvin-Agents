@@ -215,9 +215,9 @@ def card(today: date) -> None:
 
 
 def daily(today: date) -> None:
-    """18:00: review + settle yesterday, ROI board, archive; warm tomorrow."""
+    """18:00: review + settle yesterday, ROI ledger, archive; warm tomorrow."""
     from tennis_wc import run
-    from tennis_wc.publish.telegram import forward_milestone, send_roi_board
+    from tennis_wc.publish.telegram import forward_milestone, record_roi_board
 
     yesterday = (today - timedelta(days=1)).isoformat()
     preflight()
@@ -226,11 +226,11 @@ def daily(today: date) -> None:
     review = run.review_day(yesterday)
     log(f"Review: graded={review['settlement']['graded']} voided={review['settlement']['voided']} "
         f"pending_for_date={review['pending_for_date']}")
-    if os.environ.get("TENNIS_NOTIFY_PERFORMANCE") == "1":
-        try:
-            send_roi_board(yesterday, today.isoformat())
-        except Exception as exc:  # noqa: BLE001
-            log(f"ROI board skipped: {exc}")
+    # Recorded only; the one nightly Wong Choi ROI summary is sent after AU settles.
+    try:
+        record_roi_board(yesterday)
+    except Exception as exc:  # noqa: BLE001
+        log(f"ROI ledger update skipped: {exc}")
     try:
         forward_milestone(LOG_DIR)
     except Exception as exc:  # noqa: BLE001

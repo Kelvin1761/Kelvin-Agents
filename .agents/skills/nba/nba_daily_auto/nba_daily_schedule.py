@@ -1476,21 +1476,13 @@ def _record_settlement_evidence(archive: Path, target_date: str, log: RunLog) ->
     )
 
 
-def _roi_board_text(log: RunLog) -> str | None:
-    try:
-        import wongchoi_roi
-        return wongchoi_roi.render(updated="nba", today=date.today().isoformat())
-    except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
-        log.step("telegram_roi_board", "failed", error=f"{type(exc).__name__}: {exc}")
-        return None
-
-
 def _record_roi_board(target_date: str, log: RunLog) -> bool:
     """Write the dashboard's bet tracking into the unified ROI ledger; never blocks postgame.
 
     2026-11-05 (Kelvin): every Wong Choi reports ROI in one format on one board
     (``wongchoi_roi``), so the postgame review no longer carries its own
-    「📊 落注追蹤」 block. The numbers are still the dashboard's own records
+    「📊 落注追蹤」 block. 2026-11-06: NBA only records here; the one nightly
+    summary is sent after AU settles (``wongchoi_roi.publish_daily``). The numbers are still the dashboard's own records
     (first verified 21:00 publication, $1 flat), so the board and the dashboard
     always agree. Research ROI files are still written.
     """
@@ -1713,7 +1705,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
     elif archive.is_dir():
         try:
             performance_message = postgame_message(target_date, archive)
-            board_has_bets = _record_roi_board(target_date, log)
+            _record_roi_board(target_date, log)
             performance_message += "\n\n" + _steady_stop_text(target_date, log)
             performance_message += "\n\n" + _reliability_text(target_date, log)
         except ValueError as exc:
@@ -1735,10 +1727,6 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                 audience="content",
             )
             log.step("telegram_performance", str(performance.get("status") or "unknown"))
-            board_text = _roi_board_text(log) if board_has_bets else None
-            if board_text:
-                board = notify_once(f"roi-board:{target_date}", board_text, audience="content")
-                log.step("telegram_roi_board", str(board.get("status") or "unknown"))
     else:
         log.step("telegram_performance", "skipped", reason="archive_path_unavailable")
     return "archived"

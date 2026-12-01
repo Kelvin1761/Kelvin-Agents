@@ -1062,24 +1062,36 @@ class TestReflectionPush(unittest.TestCase):
         fake_roi.publish.assert_not_called()
         return pushed, runlog
 
-    def test_settle_records_ledger_and_publishes_unified_board(self):
-        """2026-11-05：結算唔再推「📊 落注結算」，改為寫 ledger + 發統一 ROI 板。"""
+    def _settle(self, day, today):
         runlog = unittest.mock.MagicMock()
         runlog.notify_enabled = True
         recorded = []
         fake_bet = unittest.mock.MagicMock()
-        fake_bet.record_roi = lambda day: (recorded.append(day),
-                                           {"latest": {"bets": 3}})[1]
+        fake_bet.record_roi = lambda d: (recorded.append(d), {"latest": {"bets": 3}})[1]
         fake_notify = unittest.mock.MagicMock()
         fake_roi = unittest.mock.MagicMock()
-        fake_roi.publish.return_value = {"ok": True, "status": "sent"}
+        fake_roi.publish_daily.return_value = {"ok": True, "status": "sent"}
+        fake_date = unittest.mock.MagicMock(wraps=S.date)
+        fake_date.today.return_value = S.date.fromisoformat(today)
         with unittest.mock.patch.dict(sys.modules, {"au_notify": fake_notify,
                                                     "au_betting": fake_bet,
-                                                    "wongchoi_roi": fake_roi}):
-            S.push_betting(runlog, "2026-11-04", "settle")
-        self.assertEqual(recorded, ["2026-11-04"])
-        fake_roi.publish.assert_called_once_with("au")
+                                                    "wongchoi_roi": fake_roi}), \
+                unittest.mock.patch.object(S, "date", fake_date):
+            S.push_betting(runlog, day, "settle")
         fake_notify.push.assert_not_called()
+        return recorded, fake_roi
+
+    def test_settling_today_records_and_sends_the_one_daily_summary(self):
+        """2026-11-06：每晚一條總結，由 AU 結算當日賽事觸發。"""
+        recorded, roi = self._settle("2026-11-06", "2026-11-06")
+        self.assertEqual(recorded, ["2026-11-06"])
+        roi.publish_daily.assert_called_once_with("2026-11-06")
+        roi.publish.assert_not_called()
+
+    def test_settling_an_old_day_after_midnight_only_records(self):
+        recorded, roi = self._settle("2026-11-05", "2026-11-06")
+        self.assertEqual(recorded, ["2026-11-05"])
+        roi.publish_daily.assert_not_called()
 
     def test_pushes_once_per_race_day_that_was_archived(self):
         pushed, _ = self._push(["2026-08-09 Wagga Race 1-7",

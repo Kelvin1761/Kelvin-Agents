@@ -138,15 +138,15 @@ def featured_performance(match_date: str) -> dict:
     return {"daily": featured.performance(day), "overall": featured.performance(overall)}
 
 
-def send_roi_board(match_date: str, today: str) -> bool:
-    """Yesterday's settled 精選 onto the unified Wong Choi ROI board (only if any settled)."""
+def record_roi_board(match_date: str) -> dict:
+    """Write yesterday's settled 精選 into the unified Wong Choi ROI ledger.
+
+    Nothing is sent here: Kelvin (2026-11-06) wants one nightly summary for
+    every Wong Choi, sent after AU settles (``wongchoi_roi.publish_daily``).
+    """
     perf = featured_performance(match_date)
-    board = _roi_board()
-    entry = board.record("tennis", day=match_date, latest=_roi_row(perf["daily"]),
-                         cumulative=_roi_row(perf["overall"]))
-    if not (entry.get("latest") or {}).get("bets"):
-        return False
-    return notify(board.render(updated="tennis", today=today), audience="content")
+    return _roi_board().record("tennis", day=match_date, latest=_roi_row(perf["daily"]),
+                               cumulative=_roi_row(perf["overall"]))
 
 
 def forward_milestone(log_dir: Path) -> str | None:

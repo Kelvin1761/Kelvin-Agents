@@ -11,12 +11,19 @@
   </array>
   <key>WorkingDirectory</key>
   <string>__PROJECT_ROOT__</string>
-  <!-- 每朝 09:00 悉尼：旺財每日 ROI 總結（Kelvin + Heison）。 -->
+  <!-- 旺財每晚 ROI 總結（Kelvin + Heison，每日一條）。正常由 AU 晚更結算完觸發；
+       22:30 = 當日冇 AU 賽事先發；23:45 = 保險，今日仲未發就發。 -->
   <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key><integer>9</integer>
-    <key>Minute</key><integer>0</integer>
-  </dict>
+  <array>
+    <dict>
+      <key>Hour</key><integer>22</integer>
+      <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+      <key>Hour</key><integer>23</integer>
+      <key>Minute</key><integer>45</integer>
+    </dict>
+  </array>
   <key>StandardOutPath</key>
   <string>__SCRIPT_DIR__/logs/roi-summary.out</string>
   <key>StandardErrorPath</key>

@@ -4335,21 +4335,24 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
 
 
 def push_roi_board(runlog: RunLog, day: str) -> None:
-    """結算 → 寫入統一 ROI ledger → 發統一 ROI 板（Kelvin + Heison）。
+    """結算 → 寫入統一 ROI ledger →（當日賽事先）發每日 ROI 總結。
 
-    2026-11-05 Kelvin：所有旺財嘅 ROI 用同一個格式（注數、中、ROI、ROI%，
-    最近一日 + 累計），任何一個結算完都發成塊板。舊嘅「📊 落注結算」逐馬場明細
-    唔再推，`au_betting.py settle <日期>` 仲印得到。
+    2026-11-06 Kelvin：每晚只要一條總結，包晒所有旺財。AU 係最遲結算嘅
+    （過去 8 晚 22:10–23:07），所以由佢觸發；NBA／網球自己結算時只寫 ledger。
+    補結算舊日子（例如凌晨補漏）只寫 ledger，唔發 —— 否則過咗午夜會為「新一日」
+    提早發一條。冇 AU 賽事嘅日子由 22:30 launchd 發；23:45 保險。
+    舊嘅「📊 落注結算」逐馬場明細仲可以 `au_betting.py settle <日期>` 印。
     """
     try:
         import au_betting
         import wongchoi_roi
 
-        entry = au_betting.record_roi(day)
-        if not (entry.get("latest") or {}).get("bets"):
-            runlog.step("roi-board", "skipped", day=day, detail="當日冇已結算注")
+        au_betting.record_roi(day)
+        today = date.today().isoformat()
+        if day != today:
+            runlog.step("roi-board", "recorded", day=day, detail="唔係今日賽事，只寫 ledger")
             return
-        result = wongchoi_roi.publish("au")
+        result = wongchoi_roi.publish_daily(today)
         runlog.step("roi-board", "ok" if result.get("ok") else "failed", day=day,
                     detail=str(result.get("status")))
     except Exception as exc:  # noqa: BLE001 —— 報告唔可以令 run 失敗
