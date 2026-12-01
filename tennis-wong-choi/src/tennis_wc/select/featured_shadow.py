@@ -50,6 +50,7 @@ class ShadowArm:
     excluded_families: frozenset = frozenset()
     label: str = ""  # one line for the dashboard; the rule itself is the fields above
     max_disagreement: float | None = None  # keep only edge <= this (None = no limit)
+    since: str | None = None  # no rows for match dates before this (None = no limit)
     cohort: tuple[str, ...] = ()
     direction: str = ""
 
@@ -69,7 +70,8 @@ ARMS: dict[str, ShadowArm] = {
     "max_disagree20": ShadowArm("max_disagree20", float("inf"), "EXP-20261125-10",
                                 label=ARM_LABELS["max_disagree20"], max_disagreement=0.20),
     # 2026-11-30：live 加數據完整度門檻之後，紙上追蹤「冇門檻會揀咩」。
-    "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"]),
+    "no_data_gate": ShadowArm("no_data_gate", float("inf"), "EXP-20261130-01", label=ARM_LABELS["no_data_gate"],
+                                since=featured.DATA_GATE_SINCE),
 }
 
 SCHEMA = """
@@ -96,8 +98,27 @@ CREATE TABLE IF NOT EXISTS featured_shadow_picks (
 """
 
 
+# 每個 arm 每次 pass 跑完（包括零注）寫一行；同 featured_run_log 配對先知邊日有完整對照（EXP-20261130-01）。
+RUN_LOG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS featured_shadow_runs (
+    arm TEXT NOT NULL,
+    match_date TEXT NOT NULL,
+    run_label TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    ran_at TEXT NOT NULL,
+    PRIMARY KEY (arm, match_date, run_label, run_id)
+)
+"""
+
+
 def ensure_schema(conn) -> None:
     conn.execute(SCHEMA)
+    if "run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_shadow_picks)")}:
+        conn.execute("ALTER TABLE featured_shadow_picks ADD COLUMN run_id TEXT")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(featured_shadow_runs)").fetchall()]
+    if cols and "run_id" not in cols:
+        conn.execute("DROP TABLE featured_shadow_runs")  # 未上線嘅第一版 run log（冇 run_id），重建
+    conn.execute(RUN_LOG_SCHEMA)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_featured_shadow_arm_date "
         "ON featured_shadow_picks(arm, match_date)"
@@ -113,14 +134,21 @@ def arm_candidates(arm: ShadowArm, candidates: list[featured.Candidate]) -> list
 
 
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
-           *, candidates: list[featured.Candidate] | None = None) -> dict[str, list[dict]]:
-    """Freeze new shadow picks for every arm; return the newly added rows per arm."""
+           *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None) -> dict[str, list[dict]]:
+    """Freeze new shadow picks for every arm; return the newly added rows per arm.
+
+    ``run_id`` 要同同一輪 featured.record 一樣（publish_featured 傳同一個），先可以逐輪配對。
+    """
     now = now or datetime.now(timezone.utc)
+    run_id = run_id or featured.default_run_id(run_label, now)
     ensure_schema(conn)
     # shadow arm 一律用冇數據門檻嘅候選池：現有 arm 嘅預先登記規則係「舊規則＋自己嘅篩選」，唔隨 live 改變。
     pool = candidates if candidates is not None else featured.candidates(conn, match_date, now, require_complete=False)
     added: dict[str, list[dict]] = {}
     for arm in ARMS.values():
+        if arm.since and match_date < arm.since:
+            added[arm.name] = []
+            continue
         existing = conn.execute(
             "SELECT match_id, rank FROM featured_shadow_picks WHERE arm = ? AND match_date = ?",
             (arm.name, match_date),
@@ -132,7 +160,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         for offset, c in enumerate(picks):
             row = {
                 "arm": arm.name, "prop_id": c.prop_id, "match_id": c.match_id,
-                "match_date": match_date, "rank": next_rank + offset, "run_label": run_label,
+                "match_date": match_date, "rank": next_rank + offset, "run_label": run_label, "run_id": run_id,
                 "market_key": c.market_key, "selection": c.selection, "match_label": c.match_label,
                 "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge, "ev": c.ev,
                 "model_prob": c.model_prob, "featured_at": featured._iso(now),
@@ -144,12 +172,18 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             )
             rows.append(row)
         added[arm.name] = rows
+        conn.execute("INSERT OR IGNORE INTO featured_shadow_runs (arm, match_date, run_label, run_id, ran_at) "
+                     "VALUES (?,?,?,?,?)", (arm.name, match_date, run_label, run_id, featured._iso(now)))
     conn.commit()
     return added
 
 
-def picks_with_results(conn, arm: str) -> list[dict]:
-    ensure_schema(conn)
+def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]:
+    if read_only:
+        if not _has_table(conn, "featured_shadow_picks"):
+            return []
+    else:
+        ensure_schema(conn)
     rows = []
     for r in conn.execute(
         "SELECT s.*, p.result_status FROM featured_shadow_picks s "
@@ -170,3 +204,106 @@ def real_arm_same_dates(conn, shadow_rows: list[dict]) -> dict:
     real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1])
             if r["match_date"] in set(dates)]
     return featured.performance(real)
+
+
+def _has_table(conn, name: str) -> bool:
+    return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def _runs(conn, sql: str, params=()) -> dict[str, set[tuple[str, str]]]:
+    out: dict[str, set[tuple[str, str]]] = {}
+    for r in conn.execute(sql, params).fetchall():
+        out.setdefault(r[0], set()).add((r[1], r[2]))
+    return out
+
+
+def paired_days(conn) -> list[str]:
+    """live 同 no_data_gate 逐輪配對完整嘅賽日（唯讀；EXP-20261130-01）。
+
+    配對單位 = 同一輪（run_label ＋ run_id，publish_featured 兩邊用同一個）。一日配對 =
+      * live 同 no_data_gate 嘅所有輪次完全相同（包括零注 pass）；
+      * 兩邊每注都記有對應輪次 ID；舊注冇 ID 即無法核實；
+      * 非過渡日、門檻日起。
+    同 label 重跑出新 live 注但 shadow 冇跟跑 → run_id 對唔上 → 嗰日未配對。
+    """
+    if not (_has_table(conn, "featured_run_log") and _has_table(conn, "featured_shadow_runs")):
+        return []
+    live = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_run_log WHERE match_date >= ?",
+                 (featured.DATA_GATE_SINCE,))
+    shadow = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
+                         "WHERE arm = 'no_data_gate' AND match_date >= ?", (featured.DATA_GATE_SINCE,))
+    # Legacy picks have no provable run identity; reject the entire day.
+    picks = {}
+    for table, where in (("featured_picks", "1=1"),
+                         ("featured_shadow_picks", "arm='no_data_gate'")):
+        if not _has_table(conn, table):
+            continue
+        columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        run_column = "run_id" if "run_id" in columns else "NULL"
+        for day, label, run_id in conn.execute(
+                f"SELECT match_date, run_label, {run_column} FROM {table} WHERE {where} AND match_date >= ?",
+                (featured.DATA_GATE_SINCE,)):
+            picks.setdefault(day, set()).add((label, run_id))
+    out = []
+    for day, runs in live.items():
+        if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
+            continue
+        if not picks.get(day, set()) <= runs:
+            continue
+        out.append(day)
+    return sorted(out)
+
+
+def gate_inputs(conn) -> dict:
+    """EXP-20261130-01 唯一資料來源（唯讀）：已核實配對日子，加兩邊喺嗰啲日子嘅注。
+
+    進度（門檻後 live 已結算注數）、判決、dashboard 同總板全部由呢度出，唔會各自砌。
+    """
+    # Respect an existing caller transaction; otherwise own a read transaction.
+    own_transaction = not conn.in_transaction
+    if own_transaction:
+        conn.execute("BEGIN")
+    try:
+        days = paired_days(conn)
+        keep = set(days)
+        live = [r for r in featured.picks_with_results(conn, since=featured.DATA_GATE_SINCE, read_only=True)
+                if r["match_date"] in keep]
+        shadow = [r for r in picks_with_results(conn, "no_data_gate", read_only=True) if r["match_date"] in keep]
+        return {"paired_days": days, "live": live, "shadow": shadow}
+    finally:
+        if own_transaction:
+            conn.rollback()
+
+
+def old_rule_series(conn) -> list[dict]:
+    """EXP-20261105-10 舊規則連續序列。
+
+    只納入可核實按舊規則、喺原輪次凍結嘅紀錄：
+      * 切換日之前嘅 live 精選；
+      * 過渡日（TRANSITION_DAYS）只納入原輪次（``featured.TRANSITION_OLD_RULE_PASS``：run_label ＋ 該輪凍結時刻）
+        凍結嘅 live 注；之後嘅 23:00／09:00 補揀、同 label 重跑（門檻已上線）、同嗰日嘅 no_data_gate 紙上注一律唔入；
+      * 切換日起（非過渡日）嘅 no_data_gate 紙上注。
+    """
+    live = featured.picks_with_results(conn)
+    pre, _ = featured.split_by_gate(live)
+    transition = []
+    for day, (label, frozen_at) in sorted(featured.TRANSITION_OLD_RULE_PASS.items()):
+        transition += [r for r in live if r["match_date"] == day and r["run_label"] == label
+                       and str(r["featured_at"]) == frozen_at]
+    return pre + transition + [
+        r for r in picks_with_results(conn, "no_data_gate")
+        if r["match_date"] >= featured.DATA_GATE_SINCE and r["match_date"] not in featured.TRANSITION_DAYS]
+
+
+def gated_live_series(conn) -> list[dict]:
+    """門檻後 live 精選，限兩邊全部結算嘅配對日（EXP-20261130-01 進度分母，同判決一樣）。"""
+    inp = gate_inputs(conn)
+    cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
+    keep = set(cmp["settled_days"])
+    return [r for r in inp["live"] if r["match_date"] in keep]
+
+
+def gate_comparison(conn) -> dict:
+    """EXP-20261130-01 判決資料：同一份已核實配對資料出進度同判決（見 featured.gate_comparison）。"""
+    inp = gate_inputs(conn)
+    return featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])

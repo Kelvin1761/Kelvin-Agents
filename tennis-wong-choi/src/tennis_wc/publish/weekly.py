@@ -44,7 +44,8 @@ def weekly_text(today: str) -> str:
             close = _close(conn, pick)
             if close:
                 moves.append(close / float(pick["odds"]) - 1.0)
-        perf = featured.performance(featured.picks_with_results(conn))
+        from tennis_wc.select import featured_shadow
+        perf = featured.performance(featured_shadow.old_rule_series(conn))
     by_label = Counter(p["run_label"] for p in picks)
     lines = [f"🎾 Tennis 精選｜每週時間檢查（{start} 至 {today}）",
              f"精選 {len(picks)} 注：21:00 {by_label.get('21:00', 0)}｜23:00 {by_label.get('23:00', 0)}"
@@ -60,7 +61,7 @@ def weekly_text(today: str) -> str:
     else:
         lines.append("出 card 價 → 開賽前價：未有可比較嘅報價")
     roi = f"{perf['roi']:+.1%}" if perf["roi"] is not None else "—"
-    lines.append(f"前向測試：已結算 {perf['settled']}／{featured.FORWARD_FIRST_VERDICT} 注｜ROI {roi}")
+    lines.append(f"前向測試（舊規則序列）：已結算 {perf['settled']}／{featured.FORWARD_FIRST_VERDICT} 注｜ROI {roi}")
     return "\n".join(lines)
 
 

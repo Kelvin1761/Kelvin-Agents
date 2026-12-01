@@ -67,12 +67,12 @@ def test_milestone_sends_once_per_arm(tmp_path, monkeypatch, conn):
         yield conn
 
     monkeypatch.setattr(db, "get_connection", fake_conn)
-    monkeypatch.setattr(S, "picks_with_results", lambda c, arm: rows)
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: rows)
     sent = []
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
     assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
-    assert len(sent) == len(S.ARMS) and all(audience == "primary" for _, audience in sent)
+    assert len(sent) == len(S.ARMS) - 1 and all(audience == "primary" for _, audience in sent)
     assert any("cap3" in msg for msg, _ in sent)
     assert "cap3:250" in json.loads((tmp_path / T.FORWARD_STATE).read_text())
 
@@ -124,7 +124,7 @@ def test_max_disagree20_reaches_milestone(tmp_path, monkeypatch, conn):
         yield conn
 
     monkeypatch.setattr(db, "get_connection", fake_conn)
-    monkeypatch.setattr(S, "picks_with_results", lambda c, arm: rows)
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: rows)
     sent = []
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     out = T.shadow_forward_milestones(tmp_path)
@@ -145,9 +145,32 @@ def test_forward_board_lists_max_disagree20(tmp_path, monkeypatch, conn):
     monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
     monkeypatch.setattr(db, "get_connection", fake_conn)
     monkeypatch.setattr(F, "picks_with_results", lambda c, **kw: [])
-    monkeypatch.setattr(S, "picks_with_results", lambda c, arm: [])
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: [])
     monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
     T.publish_forward_board(tmp_path)
     tests = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
     row = next(t for t in tests if t["key"] == "shadow_max_disagree20")
     assert row["experiment"] == "EXP-20261125-10" and "20pp" in row["label"]
+
+
+def test_forward_board_shows_frozen_milestone_verdict(tmp_path, monkeypatch, conn):
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.select.sharp_forward as SF
+    import tennis_wc.store.db as db
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+
+    rows = [{"match_date": "2026-11-07", "result_status": "WON", "unit_profit": 1.0}] * 260   # 即時重算 = ELIGIBLE
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "old_rule_series", lambda c: rows)
+    monkeypatch.setattr(F, "picks_with_results", lambda c, **kw: [])
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: [])
+    monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps({"250": {"verdict": "CONTINUE_TO_600", "settled": 250}}))
+    T.publish_forward_board(tmp_path)
+    tests = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+    assert next(t for t in tests if t["key"] == "featured")["verdict"] == "CONTINUE_TO_600"
