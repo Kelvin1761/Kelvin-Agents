@@ -58,6 +58,8 @@
 
 | B27 | 12-01 08:45：✅ 週審 #1#6#10（異地備份 profile＋續傳 journal 跟 profile、AU 回退原子、週審清單）已發佈；異地備份 04:00 run 上載完 4 個鐘後 manifest 加密失敗（舊 code 吞原因）→ 加密改內置碟暫存＋重試＋保留 stderr，發佈中；聽朝 04:00 會全部重傳一次 | 🟡 | |
 
+| B28 | 12-01 12:30（新 session 接手，offload-max；Codex 5 小時窗 11:20 到 86% 停派，最後兩份覆核 Opus 自己做）：✅ AU 首次可見閘第 1 步 b5c53cc4（Sol SHIP；舊 Formguide 遷移留待第 2 步）；✅ 自動維修 0d2a881d（Sol 多輪，剩診斷指紋「連續兩輪冇 manifest」邊界 Opus 判可接受）；✅ AU 四個修正 arm bcd84583（第一次發佈因 AU 模型說明未重新生成被 gate 擋，已補）；🟡 NBA 助攻／三分 forward（Sol SHIP；主指標 Opus 定：全部轉大盤方向＋按日球員項目線去重，避免大細逐對抵消）發佈中；🟡 每日數據健康（Terra 7 輪、Sol 6 輪、最後 Opus 覆核；第一次發佈撞 `$DHD_RC）` shell 陷阱，已修重發）；🟡 精選門檻跟進（Sol SHIP）等網球重播；🟡 Betfair CLV（Opus 覆核 PASS）等重播完喺 DB 複本重算 EXP-20261201-10 數字再發 | 🟡 | |
+
 ### 重置之後（Kelvin：Codex 用盡後重置、返 balance 模式）要接住做
 1. **精選門檻跟進第三輪**（wt-gate2，HEAD 8d2671f4，網球 636 測試過）：重播（Sonnet 撞 5 小時上限中斷）要重跑；冇數值差異就 Opus 覆核後發佈。
 2. **每日數據健康**（wt-dh，d8b02c30）：Sol 最後一輪 FIX —— 網球／AU 活躍訊號要用 run 自己嘅目標賽日（tennis daily 18:00、AU discover.race_day）、AU discover 回空當失敗唔當零場、HKJC watch 見過嘅賽日、TML 匯入結果、退出碼 2＋舊成功唔可以判自癒。
