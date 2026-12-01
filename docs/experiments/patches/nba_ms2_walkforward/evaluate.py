@@ -54,9 +54,11 @@ def predict(training, target, arm):
         z = x @ coef
         loss = np.logaddexp(0, z).sum() - y @ z + .5 * np.dot(penalty * coef, coef)
         grad = x.T @ (expit(z) - y) + penalty * coef
-        return loss, grad
+        # Scale the entire objective (including ridge) equally for numerical stability.
+        return loss / len(y), grad / len(y)
 
-    result = minimize(objective, np.zeros(x.shape[1]), jac=True, method="BFGS")
+    result = minimize(objective, np.zeros(x.shape[1]), jac=True, method="BFGS",
+                      options={"gtol": 1e-8, "maxiter": 2000})
     if not result.success:
         raise RuntimeError(f"{arm} fit failed: {result.message}")
     return expit(design(target, arm) @ result.x)
@@ -96,7 +98,7 @@ def bootstrap_holm(rows, seed=20261201, draws=2000):
     return result
 
 
-def walk_forward(rows, start="2026-11-12"):
+def walk_forward(rows, start="2026-11-27"):
     """Return per-day, paired losses and explicit fit failures, without any I/O."""
     by_day = defaultdict(list)
     for row in rows:

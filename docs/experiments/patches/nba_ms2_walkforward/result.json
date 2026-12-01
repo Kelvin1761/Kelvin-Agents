@@ -1,0 +1,262 @@
+{
+  "evaluation_start": "2026-11-27",
+  "paired_by_day": {
+    "2026-11-28": 1685,
+    "2026-11-29": 834,
+    "2026-11-30": 1553,
+    "2026-12-01": 1016
+  },
+  "exclusions_by_day": {
+    "2026-11-03": {
+      "unsettled_or_void": 128,
+      "missing_or_invalid_components": 2012,
+      "paired": 0
+    },
+    "2026-11-05": {
+      "unsettled_or_void": 82,
+      "missing_or_invalid_components": 1970,
+      "paired": 0
+    },
+    "2026-11-06": {
+      "missing_or_invalid_components": 342,
+      "paired": 0
+    },
+    "2026-11-07": {
+      "missing_or_invalid_components": 1499,
+      "unsettled_or_void": 106,
+      "paired": 0
+    },
+    "2026-11-08": {
+      "missing_or_invalid_components": 818,
+      "unsettled_or_void": 20,
+      "paired": 0
+    },
+    "2026-11-09": {
+      "missing_or_invalid_components": 919,
+      "unsettled_or_void": 61,
+      "paired": 0
+    },
+    "2026-11-10": {
+      "missing_or_invalid_components": 1222,
+      "unsettled_or_void": 126,
+      "paired": 0
+    },
+    "2026-11-11": {
+      "missing_or_invalid_components": 1133,
+      "unsettled_or_void": 80,
+      "paired": 0
+    },
+    "2026-11-12": {
+      "unsettled_or_void": 114,
+      "missing_or_invalid_components": 82,
+      "paired": 1452
+    },
+    "2026-11-13": {
+      "missing_or_invalid_components": 26,
+      "unsettled_or_void": 21,
+      "paired": 771
+    },
+    "2026-11-14": {
+      "missing_or_invalid_components": 53,
+      "unsettled_or_void": 57,
+      "paired": 1268
+    },
+    "2026-11-15": {
+      "unsettled_or_void": 149,
+      "missing_or_invalid_components": 19,
+      "paired": 708
+    },
+    "2026-11-16": {
+      "unsettled_or_void": 106,
+      "missing_or_invalid_components": 17,
+      "paired": 1533
+    },
+    "2026-11-17": {
+      "unsettled_or_void": 61,
+      "paired": 1371
+    },
+    "2026-11-18": {
+      "unsettled_or_void": 54,
+      "paired": 1026
+    },
+    "2026-11-19": {
+      "paired": 0
+    },
+    "2026-11-20": {
+      "unsettled_or_void": 40,
+      "paired": 614
+    },
+    "2026-11-21": {
+      "unsettled_or_void": 20,
+      "paired": 1657
+    },
+    "2026-11-22": {
+      "unsettled_or_void": 88,
+      "paired": 863
+    },
+    "2026-11-23": {
+      "unsettled_or_void": 66,
+      "missing_or_invalid_components": 10,
+      "paired": 997
+    },
+    "2026-11-24": {
+      "unsettled_or_void": 57,
+      "paired": 1524
+    },
+    "2026-11-25": {
+      "unsettled_or_void": 22,
+      "paired": 579
+    },
+    "2026-11-26": {
+      "unsettled_or_void": 49,
+      "missing_or_invalid_components": 6,
+      "paired": 1424
+    },
+    "2026-11-28": {
+      "unsettled_or_void": 54,
+      "paired": 1685
+    },
+    "2026-11-29": {
+      "unsettled_or_void": 127,
+      "paired": 834
+    },
+    "2026-11-30": {
+      "unsettled_or_void": 54,
+      "missing_or_invalid_components": 9,
+      "paired": 1553
+    },
+    "2026-12-01": {
+      "duplicate_settlement": 17,
+      "unsettled_or_void": 152,
+      "paired": 1016
+    },
+    "2026-12-02": {
+      "unsettled_or_void": 1262,
+      "paired": 0
+    }
+  },
+  "fit_failures": [],
+  "small_sample": true,
+  "logloss": {
+    "C0": {
+      "delta": -0.0019795267963574376,
+      "ci95": [
+        -0.00399474637096986,
+        -0.0009224566779297835
+      ],
+      "p_holm": 0.002498750624687656,
+      "holm_upper": -0.0007864748716358074
+    },
+    "C3": {
+      "delta": -0.0008860619189667739,
+      "ci95": [
+        -0.003931914037602181,
+        0.0016552014193713747
+      ],
+      "p_holm": 1.0,
+      "holm_upper": 0.0017827824492616295
+    },
+    "C1": {
+      "delta": -0.0006995263622027487,
+      "ci95": [
+        -0.0034538980253672105,
+        0.001703945663147806
+      ],
+      "p_holm": 1.0,
+      "holm_upper": 0.0017764062816142908
+    },
+    "C2": {
+      "delta": -0.0006078790571048459,
+      "ci95": [
+        -0.0034573439843112066,
+        0.0020619856729643046
+      ],
+      "p_holm": 1.0,
+      "holm_upper": 0.0020619856729643046
+    },
+    "C4": {
+      "delta": -0.0004463749130720892,
+      "ci95": [
+        -0.0030780725449934313,
+        0.0019432948013452978
+      ],
+      "p_holm": 1.0,
+      "holm_upper": 0.0017812753242337422
+    }
+  },
+  "featured_replay": {
+    "status": "replayed",
+    "arms": {
+      "C0": {
+        "n": 15,
+        "wins": 7,
+        "roi": -0.18533333333333335,
+        "base_n": 18,
+        "base_roi": -0.23222222222222222,
+        "shared": 5,
+        "base_only": 13,
+        "candidate_only": 10,
+        "roi_delta_ci95": [
+          -0.20658823529411768,
+          0.28503759398496237
+        ]
+      },
+      "C1": {
+        "n": 9,
+        "wins": 3,
+        "roi": -0.4444444444444444,
+        "base_n": 18,
+        "base_roi": -0.23222222222222222,
+        "shared": 2,
+        "base_only": 16,
+        "candidate_only": 7,
+        "roi_delta_ci95": [
+          -0.8050526315789474,
+          0.4577777777777777
+        ]
+      },
+      "C2": {
+        "n": 6,
+        "wins": 1,
+        "roi": -0.6733333333333333,
+        "base_n": 18,
+        "base_roi": -0.23222222222222222,
+        "shared": 2,
+        "base_only": 16,
+        "candidate_only": 4,
+        "roi_delta_ci95": [
+          -0.9021052631578947,
+          -0.20499999999999996
+        ]
+      },
+      "C3": {
+        "n": 12,
+        "wins": 5,
+        "roi": -0.2533333333333334,
+        "base_n": 18,
+        "base_roi": -0.23222222222222222,
+        "shared": 2,
+        "base_only": 16,
+        "candidate_only": 10,
+        "roi_delta_ci95": [
+          -0.6701435406698565,
+          0.5084444444444444
+        ]
+      },
+      "C4": {
+        "n": 7,
+        "wins": 3,
+        "roi": -0.28571428571428575,
+        "base_n": 18,
+        "base_roi": -0.23222222222222222,
+        "shared": 2,
+        "base_only": 16,
+        "candidate_only": 5,
+        "roi_delta_ci95": [
+          -0.7711111111111112,
+          0.9644444444444443
+        ]
+      }
+    }
+  }
+}
