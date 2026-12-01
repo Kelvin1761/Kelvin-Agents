@@ -132,8 +132,8 @@
 
 | 步 | 內容 | 狀態 |
 |---|---|---|
-| 0 | 今晚 11 單收完 → Opus 跑 `./健康.sh`＋完整 `./檢查.sh` 做基線 | ⏳ |
-| 1a | Astra 深度審計 AU＋HKJC（同時 2 單；brief 喺 session scratchpad audit/） | ⏳ 排隊（今晚嗰批完先開） |
+| 0 | 健康基線（12-01 21:20）：4 ❌ —— 主 checkout 落後 28 commit ✅ 已 ff；AU 12 個 11-28／29 賽後抽場次 ✅ 補排除（發佈中）；**AU 30 日 SLO 57.3%**（網球 94.9%）→ 交 Astra AU 審計追根因（連埋點解週末成批賽後重抽、結果 CSV Time 40%）；異地備份（已知，12-02 04:00）；內置碟 14–15GB（worktree＋暫存 <2GB，係系統層面，未急）；未保存 worktree 6 個 ✅ 全部 commit＋push（gear-events 分叉推去 -local-20261201） | 🟡 |
+| 1a | Codex 總隊列 14 單（一次 2 單，12-02 01:52 額度重置後自動行；進度 scratchpad audit/queue-progress.txt）：先清今晚積壓 10 單，再 Astra 審計 AU＋HKJC | ⏳ |
 | 1b | Astra 深度審計 NBA＋網球 | ⏳ 排隊 |
 | 2 | Opus 分流：bug → Terra 修＋Sol 覆核＋發佈；改善／refit → 預先登記＋功效＋model gate；唔值得 → 記原因 | ⏳ |
 | 3 | 逐批執行（每次 1–2 單；Terra 兩次唔掂升 Astra） | ⏳ |
