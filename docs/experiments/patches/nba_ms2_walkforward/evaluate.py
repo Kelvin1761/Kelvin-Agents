@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from datetime import datetime
 
 import numpy as np
 from scipy.optimize import minimize
@@ -11,6 +12,7 @@ from scipy.special import expit
 STATS = ("pts", "reb", "ast", "fg3m")
 ARMS = ("C0", "C1", "C2", "C3", "C4")
 FROZEN = {"pts": -0.2285, "reb": -0.1958, "ast": -0.1767, "fg3m": -0.0545}
+MS2_START = "2026-11-29"
 
 
 def logit(p):
@@ -64,6 +66,8 @@ def bootstrap_holm(rows, seed=20261201, draws=2000):
     """Rows contain day and paired candidate-minus-baseline losses for all arms."""
     grouped = defaultdict(list)
     for row in rows:
+        if any(a not in row for a in ARMS):
+            raise ValueError("missing arm prediction; report failures rather than judging")
         grouped[row["day"]].append([row[a] for a in ARMS])
     days = sorted(grouped)
     if len(days) < 2:
@@ -92,6 +96,33 @@ def bootstrap_holm(rows, seed=20261201, draws=2000):
     return result
 
 
+def walk_forward(rows, start="2026-11-12"):
+    """Return per-day, paired losses and explicit fit failures, without any I/O."""
+    by_day = defaultdict(list)
+    for row in rows:
+        if row["day"] >= "2026-11-03":
+            by_day[row["day"]].append(row)
+    paired, failures = [], []
+    for day in sorted(d for d in by_day if d >= start):
+        training = [row for d in sorted(by_day) if d < day for row in by_day[d]]
+        target = by_day[day]
+        predictions = {}
+        for arm in ARMS:
+            try:
+                predictions[arm] = predict(training, target, arm)
+            except (ValueError, RuntimeError) as exc:
+                failures.append({"day": day, "arm": arm, "reason": str(exc)})
+        for index, row in enumerate(target):
+            def loss(p):
+                p = float(np.clip(p, 1e-15, 1 - 1e-15))
+                return -math.log(p if row["y"] else 1 - p)
+            base = loss(row["baseline"])
+            paired.append({"day": day, "key": row["key"],
+                           **{arm: loss(predictions[arm][index]) - base
+                              for arm in predictions}})
+    return paired, failures
+
+
 def paired_legs(records, day):
     """Pair earliest production observations with settled legs; report exclusions.
 
@@ -100,11 +131,14 @@ def paired_legs(records, day):
     """
     from collections import Counter
 
-    models, settlements = {}, {}
+    models, settlements, model_times, settlement_times = {}, {}, {}, {}
     counts = Counter()
     for row in records:
         kind = row.get("row_type")
         if kind not in ("model_obs", "settlement"):
+            continue
+        if row.get("target_date", day) != day:
+            counts["wrong_target_date"] += 1
             continue
         try:
             key = (row["game_tag"], row["player"], row["market"], float(row["line"]))
@@ -112,13 +146,28 @@ def paired_legs(records, day):
             counts["invalid_key"] += 1
             continue
         if kind == "settlement":
+            try:
+                when = datetime.fromisoformat(row["settled_at"].replace("Z", "+00:00"))
+                if when.utcoffset() is None:
+                    raise ValueError("naive timestamp")
+            except (KeyError, ValueError, TypeError, AttributeError):
+                counts["invalid_settlement_time"] += 1
+                continue
             if key in settlements and settlements[key] != row:
                 counts["duplicate_settlement"] += 1
-            settlements[key] = row
+            if key not in settlements or when < settlement_times[key]:
+                settlements[key], settlement_times[key] = row, when
         elif (row.get("snapshot_role") == "production" and row.get("post_tip") is False
-              and row.get("recorded_at")):
-            if key not in models or row["recorded_at"] < models[key]["recorded_at"]:
-                models[key] = row
+              and row.get("late_write") is not True and row.get("tip_unknown") is not True):
+            try:
+                when = datetime.fromisoformat(row["recorded_at"].replace("Z", "+00:00"))
+                if when.utcoffset() is None:
+                    raise ValueError("naive timestamp")
+            except (KeyError, ValueError, TypeError, AttributeError):
+                counts["invalid_model_time"] += 1
+                continue
+            if key not in models or when < model_times[key]:
+                models[key], model_times[key] = row, when
     output = []
     for key, model in models.items():
         settlement = settlements.get(key)
@@ -128,11 +177,15 @@ def paired_legs(records, day):
         if key[2] not in STATS:
             counts["unsupported_stat"] += 1
             continue
+        if model.get("p_final" if day < MS2_START else "p_legacy") is None:
+            counts["missing_baseline"] += 1
+            continue
         try:
-            baseline = model.get("p_legacy")
-            baseline = float(model["p_final"] if baseline is None else baseline)
+            published = float(model["p_final"])
+            baseline = float(model["p_final"] if day < MS2_START else model["p_legacy"])
             price, s, s2 = (float(model[x]) for x in ("price_at_model", "p_s", "p_s2"))
-            if not (price > 1 and all(math.isfinite(x) and 0 < x < 1 for x in (baseline, s, s2))):
+            if not (math.isfinite(price) and price > 1
+                    and all(math.isfinite(x) and 0 <= x <= 1 for x in (published, baseline, s, s2))):
                 raise ValueError("invalid probability or price")
         except (KeyError, TypeError, ValueError):
             counts["missing_or_invalid_components"] += 1
