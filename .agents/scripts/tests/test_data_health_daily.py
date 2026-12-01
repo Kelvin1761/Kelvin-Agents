@@ -567,9 +567,28 @@ def test_real_launchd_exit_code_reaches_classify(tmp_path, monkeypatch):
 
 def test_launchd_last_exit_parses_launchctl(monkeypatch):
     import subprocess
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="x\n\tlast exit code = 78\n"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="x\n\tlast exit code = 78\n", returncode=0))
     assert D.launchd_last_exit("lab") == 78
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no launchctl")))
+    with pytest.raises(RuntimeError, match="查詢失敗"):
+        D.launchd_last_exit("lab")
+
+
+def test_unloaded_launchd_with_fresh_output_is_warn(tmp_path, monkeypatch):
+    import subprocess
+    import job_freshness as J
+    plist = tmp_path / "Library" / "LaunchAgents"
+    plist.mkdir(parents=True)
+    (plist / "com.antigravity.lab.plist").write_text("x")
+    out = tmp_path / "out.json"
+    out.write_text('{"state":"succeeded"}')
+    monkeypatch.setattr(D, "HOME", tmp_path)
+    monkeypatch.setattr(J, "REGISTRY", {"lab": ([str(out)], 24)})
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="", returncode=113))
+    levels = {}
+    assert D.schedule_freshness(levels)[0]["level"] == "warn"
+    assert levels["lab"] == "warn"
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout="state = running", returncode=0))
     assert D.launchd_last_exit("lab") is None
 
 
@@ -699,3 +718,20 @@ def test_hk_watch_notification_date_counts(tmp_path, monkeypatch):
     state.write_text(json.dumps({"notifications": {"racecard_available": "2026-11-29|ShaTin"}}))
     monkeypatch.setenv("WC_HKJC_STATE", str(state))
     assert D.hk_sections_expected(tmp_path, _hk_ts(2026, 12, 5)) == Date(2026, 11, 29)
+
+
+def test_hk_previous_watch_meeting_survives_new_watch(tmp_path, monkeypatch):
+    monkeypatch.setenv("WC_HKJC_STATE", str(tmp_path / "missing"))
+    now = _hk_ts(2026, 12, 5)
+    runs = tmp_path / "runs"
+    _manifest(runs, "hkjc", "2026-11-28", "x", "succeeded", datetime(2026, 11, 28, tzinfo=timezone.utc), "watch", {"meeting": "2026-11-29|ShaTin"})
+    _hk_watch(runs, now, "2026-12-06|ShaTin")
+    assert D.hk_sections_expected(tmp_path, now, runs) == Date(2026, 11, 29)
+
+
+def test_au_failed_empty_discovery_does_not_hide_confirmed_list(tmp_path):
+    now = datetime(2026, 12, 1, 7, 45).astimezone()
+    _manifest(tmp_path, "au", "2026-12-01", "old", "succeeded", now - timedelta(hours=2), "morning", {"steps": [{"step": "discover", "status": "ok", "race_day": "2026-12-01", "api_venues": ["Bendigo"]}]})
+    _manifest(tmp_path, "au", "2026-12-01", "new", "failed", now - timedelta(hours=1), "morning", {"steps": [{"step": "discover", "status": "ok", "race_day": "2026-12-01", "api_venues": []}]})
+    result = D.au_expected(now.timestamp(), tmp_path)
+    assert result["known"] and result["meetings"] == [("2026-12-01", "Bendigo")]

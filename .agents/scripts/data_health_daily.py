@@ -310,9 +310,8 @@ def au_expected(now: float, runs: Path | None = None) -> dict:
             for step in sp.get("steps") or []:
                 if (schedule is None and step.get("step") == "discover" and step.get("status") == "ok"
                         and step.get("race_day") == today and isinstance(step.get("api_venues"), list)):
-                    if not step["api_venues"]:
-                        return {"meetings": [], "odds_not_open": set(), "known": False, "reason": "AU discover API 場次名單為空，未能證實無賽"}
-                    schedule = {str(v) for v in step["api_venues"] if v}
+                    if step["api_venues"]:
+                        schedule = {str(v) for v in step["api_venues"] if v}
             dv = sp.get("dashboard_validation")
             if not isinstance(dv, dict):
                 continue
@@ -410,11 +409,28 @@ def hk_scheduler_race_days() -> set[Date]:
     return set()
 
 
-def hk_sections_expected(root: Path, now: float | None = None) -> Date | None:
+def hk_watch_race_days(runs: Path | None = None) -> set[Date]:
+    """Read retained watch manifests, including days no longer in scheduler state."""
+    base = (runs or (control_root() / "runs")) / "hkjc"
+    out = set()
+    for path in _glob_checked(str(base / "*" / "watch" / "*" / "attempt-*.json")):
+        try:
+            manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        for op in manifest.get("operations") or []:
+            payload = ((op.get("detail") or {}).get("source_payload") or {}) if isinstance(op, dict) else {}
+            m = re.match(r"^(\d{4}-\d{2}-\d{2})\|(ShaTin|HappyValley)$", str(payload.get("meeting", "")))
+            if m and manifest.get("state") in ACTIVE_STATES:
+                out.add(Date.fromisoformat(m.group(1)))
+    return out
+
+
+def hk_sections_expected(root: Path, now: float | None = None, runs: Path | None = None) -> Date | None:
     """pit_sections 應該已覆蓋嘅最後一個賽日 = 最近一個已過 HK_SECTIONS_GRACE_DAYS 日嘅賽日
     （賽日資料夾 ∪ 排程 state 見過嘅賽日，所以資料夾缺失都唔會漏）。"""
     cutoff = hk_today(now) - timedelta(days=HK_SECTIONS_GRACE_DAYS)
-    ds = {d for d, _ in hk_meeting_dirs(root) if d <= cutoff} | {d for d in hk_scheduler_race_days() if d <= cutoff}
+    ds = {d for d, _ in hk_meeting_dirs(root) if d <= cutoff} | {d for d in hk_scheduler_race_days() | hk_watch_race_days(runs) if d <= cutoff}
     return max(ds) if ds else None
 
 
@@ -521,11 +537,11 @@ def build_sources(now: float | None = None, runs: Path | None = None) -> list[So
         return f
 
     def hk_sections_since():
-        e = hk_sections_expected(hk, now_)
+        e = hk_sections_expected(hk, now_, runs)
         return None if e is None else _hk_midnight_ts(e)
 
     def hk_sections_active():
-        e = hk_sections_expected(hk, now_)
+        e = hk_sections_expected(hk, now_, runs)
         return (True, f"應已覆蓋賽日 {e}") if e else (False, "冇已過緩衝嘅賽日資料夾")
 
     return [
@@ -684,8 +700,10 @@ def launchd_last_exit(label: str) -> int | None:
     try:
         r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/com.antigravity.{label}"],
                            capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"launchctl 查詢失敗: {exc}") from exc
+    if r.returncode:
+        raise RuntimeError(f"launchctl 服務未載入／查詢失敗 (exit {r.returncode})")
     m = re.search(r"last exit code = (-?\d+)", r.stdout or "")
     return int(m.group(1)) if m else None
 
@@ -708,7 +726,7 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
         try:
             level, msg = J.classify(label, launchd_last_exit(label))
         except Exception as exc:  # noqa: BLE001
-            level, msg = "bad", f"{type(exc).__name__}: {exc}"
+            level, msg = "warn", f"{type(exc).__name__}: {exc}"
         if levels is not None:
             levels[label] = level
         if level in ("bad", "warn"):
