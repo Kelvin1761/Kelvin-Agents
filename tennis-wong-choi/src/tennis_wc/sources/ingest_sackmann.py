@@ -118,8 +118,9 @@ def ingest_tml_low_tier_history(start_year: int, end_year: int, include_quali: b
             imported["skipped_duplicates"] += stats.get("skipped_duplicates", 0)
             imported["skipped_invalid_identities"] += stats["skipped_invalid_identities"]
             imported["held_identity_conflicts"] += stats["held_identity_conflicts"]
-            for held in stats["held"]:
+            for held in stats["held"][:20]:
                 imported["errors"].append({"kind": kind, "year": year, "error": "identity_conflict_held", **held})
+            for held in stats["held"]:
                 key = (held.get("provider_id"), held.get("old_name"), held.get("new_name"))
                 held_counts[key] = held_counts.get(key, 0) + 1
     imported["held_by_identity"] = [

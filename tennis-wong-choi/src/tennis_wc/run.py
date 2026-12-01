@@ -60,6 +60,10 @@ def _degradations(label: str, result) -> list[dict]:
                              "cached_latest_ranking_date": fallback.get("cached_latest_ranking_date"),
                              "error": fallback.get("error")})
     if isinstance(result, dict):
+        if result.get("held_identity_conflicts"):
+            warnings.append({"source": label, "warning": "identity_conflicts_summary",
+                             "held_identity_conflicts": result["held_identity_conflicts"],
+                             "held_by_identity": result.get("held_by_identity", [])})
         for err in result.get("errors") or []:
             if isinstance(err, dict):
                 warnings.append({"source": label, "warning": str(err.get("error") or "error"),

@@ -253,3 +253,25 @@ def test_rejected_enrichment_is_not_counted_as_a_success(fixture_feed, monkeypat
     result=ingest_odds.enrich_sportsbet_event_markets('2026-10-26')
     assert result['events']==1 and result['enriched']==0 and result['failed']==1
     assert result['errors'][0]['error']=='event_identity_rejected'
+
+
+def test_full_name_upgrade_allows_sportsbet_event(fixture_feed, monkeypatch):
+    from tennis_wc.sources.entity_mapping import get_or_create_player
+    pid = get_or_create_player('mock', '1', 'T Fritz', 'ATP', 0)
+    row = fixture_row()
+    row['player_b_name'] = 'T Fritz'
+    fixture_feed.rows = [row]
+    ingest_matches.ingest_upcoming_matches('2026-10-26')
+    assert get_or_create_player('mock', '1', 'Taylor Fritz', 'ATP', 0) == pid
+    class Book:
+        provider_name = 'sportsbet'
+        def fetch_event_odds(self, *args):
+            return dict(event_id='185138', player_a_name='Stefanos Tsitsipas', player_b_name='Taylor Fritz',
+                        bookmaker='Sportsbet', market='match_winner', player_a_odds=2.1, player_b_odds=1.8)
+    monkeypatch.setattr(ingest_odds, 'get_odds_provider', lambda: Book())
+    with get_connection() as c:
+        mid = c.execute('SELECT id FROM matches').fetchone()[0]
+    assert ingest_odds.ingest_event_odds('185138', mid) > 0
+    with get_connection() as c:
+        assert c.execute('SELECT name FROM players WHERE id=?', (pid,)).fetchone()[0] == 'Taylor Fritz'
+        assert c.execute('SELECT fixture_status FROM matches WHERE id=?', (mid,)).fetchone()[0] != 'DISPUTED'
