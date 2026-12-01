@@ -357,12 +357,15 @@ def publish_forward_board(log_dir: Path) -> int:
                            status=status(perf["settled"], featured.FORWARD_FINAL_VERDICT,
                                          str(featured.FORWARD_FINAL_VERDICT)),
                            **perf_fields(perf, lambda p: featured.display_verdict(p, state))))
-        gp = featured.performance(featured_shadow.gated_live_series(conn))
+        gate_inputs = featured_shadow.gate_inputs(conn)
+        gate_cmp = featured.gate_comparison(gate_inputs["live"], gate_inputs["shadow"], gate_inputs["paired_days"])
+        settled_days = set(gate_cmp["settled_days"])
+        gp = featured.performance([r for r in gate_inputs["live"] if r["match_date"] in settled_days])
         rows.append(fb.row("featured_gated", "網球精選（數據門檻後 live，獨立序列）", featured.GATE_EXPERIMENT,
                            count=gp["settled"], minimum=featured.GATE_FINAL_VERDICT, unit="注",
                            status=status(gp["settled"], featured.GATE_FINAL_VERDICT,
                                          f"no_data_gate:{featured.GATE_FINAL_VERDICT}"),
-                           **perf_fields(gp, lambda _p: featured.gate_display_verdict(featured_shadow.gate_comparison(conn), state))))
+                           **perf_fields(gp, lambda _p: featured.gate_display_verdict(gate_cmp, state))))
         for arm in featured_shadow.ARMS.values():
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）

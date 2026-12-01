@@ -498,3 +498,67 @@ def test_gate_inputs_uses_single_read_snapshot(tmp_path, monkeypatch):
     assert featured_shadow.gate_inputs(reader)["paired_days"] == []
     reader.close()
     writer.close()
+
+
+def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from tennis_wc.publish import telegram
+    from tennis_wc.store import db
+
+    path = tmp_path / "board.sqlite"
+    source = _db()
+    _schemas(source)
+    pid = 0
+    for day_num in range(2, 32):
+        day = f"2026-12-{day_num:02d}"
+        _run(source, day)
+        for _ in range(20 if day_num < 31 else 19):
+            pid += 1
+            source.execute("INSERT INTO prop_tracker (id, result_status) VALUES (?, 'WON')", (pid,))
+            _insert_live(source, pid, day)
+    assert pid == 599
+    _run(source, "2027-01-01")
+    source.execute("INSERT INTO prop_tracker (id, result_status) VALUES (600, 'PENDING')")
+    _insert_live(source, 600, "2027-01-01")
+    source.commit()
+    reader = sqlite3.connect(path)
+    source.backup(reader)
+    reader.execute("PRAGMA journal_mode=WAL")
+    reader.row_factory = sqlite3.Row
+    writer = sqlite3.connect(path)
+
+    @contextmanager
+    def fake_connection():
+        yield reader
+
+    original = featured_shadow.gate_inputs
+    calls = []
+
+    def settle_after_snapshot(conn):
+        result = original(conn)
+        calls.append(1)
+        writer.execute("UPDATE prop_tracker SET result_status='WON' WHERE id=600")
+        writer.commit()
+        return result
+
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    monkeypatch.setattr(db, "get_connection", fake_connection)
+    monkeypatch.setattr(featured_shadow, "gate_inputs", settle_after_snapshot)
+
+    def gate_row():
+        telegram.publish_forward_board(tmp_path)
+        rows = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+        return next(row for row in rows if row["key"] == "featured_gated")
+
+    row = gate_row()
+    assert len(calls) == 1
+    assert (row["count"], row["status"], row.get("verdict")) == (599, "collecting", None)
+    monkeypatch.setattr(featured_shadow, "gate_inputs", original)
+    row = gate_row()
+    assert (row["count"], row["status"], row["verdict"]) == (600, "ready", "GATE_HELPS")
+    (tmp_path / telegram.FORWARD_STATE).write_text(json.dumps({"no_data_gate:600": {"verdict": "GATE_HURTS"}}))
+    row = gate_row()
+    assert (row["count"], row["status"], row["verdict"]) == (600, "decided", "GATE_HURTS")
+    reader.close()
+    writer.close()
+    source.close()
