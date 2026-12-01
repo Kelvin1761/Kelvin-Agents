@@ -93,6 +93,22 @@ def trip_change(today_m, last_m):
     return TRIP_CHANGE_PEN, "增程" if today_m > last_m else "縮程"
 
 
+def distance_m(text):
+    """今場路程（米）：由 `race_analysis.distance`（例 "1800m"）取第一組數字；讀唔到 = 0。引擎同假設 arm 共用。"""
+    m = re.search(r"(\d+)", str(text or ""))
+    return int(m.group(1)) if m else 0
+
+
+def trip_change_from_runs(runs, today_m):
+    """→ (扣分, "增程"／"縮程"／"", 上仗米數)。`runs` = `_data.form_quality_runs`（最新一仗喺最前）。
+
+    引擎入分（`_trip_change_adjustment`）、標籤「大幅縮程」同 forward arm 全部叫呢一個函數，唔另寫門檻。"""
+    from .scoring import parse_float
+    last = parse_float(runs[0].get("distance")) if runs else None
+    delta, change = trip_change(today_m, last)
+    return delta, change, last
+
+
 _HEAVY = re.compile(r"\bHeavy\b", re.I)
 
 

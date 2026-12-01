@@ -33,8 +33,6 @@ class ForwardTest:
     action: str          # 夠數之後要做乜
     status_file: str = ""
     ready_from_status: bool = False   # True = 跟狀態檔自己嘅 boolean `ready`（只限要同時夠賽日＋場數嘅測試）
-    cohort: tuple[str, ...] = ()
-    direction: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -130,6 +128,22 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "EXP-20261126-02", "status_file", 2000, "場",
                 "要同時夠 60 個賽日同 2,000 場；夠數自動判一次（m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
                 status_file="au-hyp-forward-EXP-20261126-02.json", ready_from_status=True),
+    ForwardTest("c_venue_poor", "同場未上過名 修正（venue_poor，模型高估，shadow 唔郁排名）",
+                "EXP-20261201-05", "status_file", 2000, "場",
+                "要同時夠 60 個賽日同 2,000 場；四個修正 arm 全部夠數先一次過判（家族 Holm＋m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
+                status_file="au-hyp-forward-EXP-20261201-05.json", ready_from_status=True),
+    ForwardTest("c_third_up", "休後第三仗 修正（模型低估，shadow 唔郁排名）",
+                "EXP-20261201-06", "status_file", 2000, "場",
+                "要同時夠 60 個賽日同 2,000 場；四個修正 arm 全部夠數先一次過判（家族 Holm＋m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
+                status_file="au-hyp-forward-EXP-20261201-06.json", ready_from_status=True),
+    ForwardTest("c_days36_89", "隔 36–89 日 修正（模型高估，shadow 唔郁排名）",
+                "EXP-20261201-07", "status_file", 2000, "場",
+                "要同時夠 60 個賽日同 2,000 場；四個修正 arm 全部夠數先一次過判（家族 Holm＋m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
+                status_file="au-hyp-forward-EXP-20261201-07.json", ready_from_status=True),
+    ForwardTest("c_trip_cut", "大幅縮程 修正（模型高估，shadow 唔郁排名）",
+                "EXP-20261201-08", "status_file", 2000, "場",
+                "要同時夠 60 個賽日同 2,000 場；四個修正 arm 全部夠數先一次過判（家族 Holm＋m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
+                status_file="au-hyp-forward-EXP-20261201-08.json", ready_from_status=True),
 )
 
 _S2_DAYS = re.compile(r"forward days with snapshot \+ results:\s*(\d+)\s*/\s*(\d+)")
