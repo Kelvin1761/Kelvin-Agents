@@ -40,3 +40,21 @@ def test_conflicting_latest_history_is_unknown(tmp_path, monkeypatch):
             conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,'Soma Bay','ATP','jeff_sackmann',?,'2025-01-01','2025-01-01')", (tid, f'2025-{tid}'))
             conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'jeff_sackmann',0,'2025-01-01','2025-01-01')", (tid, surface))
         assert historical_challenger_surface(conn, 'ATP Soma Bay Challenger', 'ATP', '2026-12-01') is None
+
+
+def test_city_aliases_and_conflicts(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.confirmed_metadata import historical_challenger_surface
+
+    init_db()
+    with get_connection() as conn:
+        for tid, name, surface in ((1, 'Florianópolis 1', 'clay'), (2, 'Florianopolis 2', 'clay')):
+            conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,?,'ATP','tennismylife_history',?,'2025','2025')", (tid, name, f'2025-{tid}'))
+            conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'tennismylife_history',0,'2025-01-01','2025-01-01')", (tid, surface))
+        resolve = lambda name: historical_challenger_surface(conn, name, 'ATP', '2026-11-20')
+        assert resolve('ATP Challenger 75 Florianopolis Quals')['surface'] == 'clay'
+        assert resolve('ATP Challenger 75 Florianopolis Beach') is None
+        conn.execute("UPDATE tournament_levels SET surface='hard' WHERE tournament_id=2")
+        assert resolve('ATP Challenger 75 Florianopolis') is None

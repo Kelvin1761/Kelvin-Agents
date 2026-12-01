@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
@@ -22,13 +23,20 @@ NAME_HEURISTIC_METADATA_PROVIDER = "competition_name_heuristic"
 HISTORICAL_SURFACE_PROVIDER = "historical_challenger_surface"
 
 
+def _challenger_location(value: str) -> str:
+    """Normalize a whole location, never a partial or fuzzy location match."""
+    value = unicodedata.normalize("NFKD", value.casefold())
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    value = re.sub(r"\b(?:atp|challenger|qualifying|qualifiers|qualifier|quals|qual|qs|q)\b", " ", value)
+    value = re.sub(r"\b\d+\b", " ", value)
+    return " ".join(re.findall(r"[a-z]+", value))
+
+
 def historical_challenger_surface(conn, competition: str, tour: str, match_date: str) -> dict | None:
     """Exact Challenger name and tour, using only previously available prior seasons."""
     if (tour or '').upper() != 'ATP' or is_doubles_competition(competition):
         return None
-    name = re.sub(r'^ATP\s+(?:Challenger\s+\d+\s+)?', '', competition, flags=re.I)
-    name = re.sub(r'\s+Challenger(?:\s+\d+)?', '', name, flags=re.I)
-    name = re.sub(r'\s+(?:Q|Qs|Qualifying|Qualifiers)$', '', name, flags=re.I).strip()
+    name = _challenger_location(competition)
     if not re.search(r'\bchallenger\b', competition, re.I) or not name:
         return None
     try:
@@ -36,9 +44,9 @@ def historical_challenger_surface(conn, competition: str, tour: str, match_date:
     except (ValueError, TypeError):
         return None
     rows = conn.execute("""
-        SELECT t.external_id, tl.surface, tl.raw_response_id, t.source_provider
+        SELECT t.name, t.external_id, tl.surface, tl.raw_response_id, t.source_provider
         FROM tournaments t JOIN tournament_levels tl ON tl.tournament_id = t.id
-        WHERE lower(trim(t.name)) = lower(?) AND t.tour = 'ATP'
+        WHERE t.tour = 'ATP'
           AND t.source_provider IN ('jeff_sackmann', 'tennismylife_history')
           AND tl.source_provider = t.source_provider AND upper(tl.level) = 'CHALLENGER'
           AND lower(tl.surface) IN ('hard', 'clay', 'grass', 'carpet')
@@ -46,7 +54,8 @@ def historical_challenger_surface(conn, competition: str, tour: str, match_date:
           AND CAST(substr(t.external_id, 1, 4) AS INTEGER) < ?
           AND substr(tl.created_at, 1, 10) <= ? AND substr(tl.updated_at, 1, 10) <= ?
         ORDER BY t.external_id DESC, t.source_provider
-    """, (name, year, match_date, match_date)).fetchall()
+    """, (year, match_date, match_date)).fetchall()
+    rows = [row for row in rows if _challenger_location(row['name']) == name]
     if not rows:
         return None
     latest = rows[0]['external_id'][:4]
