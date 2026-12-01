@@ -532,6 +532,14 @@ def test_role_precedes_timestamp_when_selecting_sgm(tmp_path, monkeypatch):
     assert build(tmp_path)['records'][0]['snapshot_id'] == 'production'
 
 
+def test_before_effective_day_keeps_original_chronological_order(tmp_path):
+    """Sol 2026-12-02：生效日前唔好將 production 排先 —— 較早冇單嘅 refresh、較後有單嘅 production，原單維持（唔變 void）。"""
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T09:00:00+00:00', probability=.2)
+    publication(tmp_path, 'production', created='2026-10-24T10:00:00+00:00')
+    row = build(tmp_path)['records'][0]
+    assert row['snapshot_id'] == 'production' and row['state'] != 'void' and 'morning_update' not in row
+
+
 def test_merge_empty_local_records_preserves_both_cached_kinds():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from generate_static import _merge_sports_feed

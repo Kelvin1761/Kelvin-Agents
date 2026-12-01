@@ -295,7 +295,9 @@ def build_tracking(roots, ledger_root, firewall):
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
 
-        for tag, report, odds_path, published in sorted(publications, key=publication_order):
+        # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
+        sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
+        for tag, report, odds_path, published in sorted(publications, key=sgm_order):
             if tag in excluded:
                 continue
             try:
