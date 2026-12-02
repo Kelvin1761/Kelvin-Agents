@@ -1,0 +1,12 @@
+# EXP-20261202-06：M2 上場時間（P1）shadow forward —— 預先登記
+
+- **日期**：2026-12-02（任何 forward 數據之前 commit）
+- **狀態**：進行中（待接線）
+- **來源**：EXP-20261202-05 P1 —— 上季 holdout 持續傷缺子集分鐘 MAE −0.29 [−0.41, −0.18]，但今季樣本細。
+- **接線（唔改發佈）**：`nba_minutes.py` 加 `pool_persist`（上一場已缺陣而 21:00 production ESPN `Out` 嘅常規球員平時分鐘總和）同 P1 兩個交互項；係數凍結 = EXP-20261202-05 dev 擬合（`patches/nba_minutes_m2/result_m2.json` 同 fit 腳本重現）；每腿多一個 `p_s3`（同 `p_s2` 一樣計法，只換時間預測）寫 sidecar／ledger `model_obs`。`p_final` 唔變。
+- **母體**：12-03 起每腿第一個開波前 production model_obs，有 `p_s2`、`p_s3`、價、結算。
+- **主指標（兩個，都要過）**：
+  1. 分鐘：持續傷缺 ≥ 20 嘅球員場次，P1 預測分鐘對 V2 嘅 MAE 差（按日 bootstrap 2,000，seed 20261206）CI 上限 < 0；全體 CI 上限 ≤ 0。
+  2. 機率：MS2 用 `p_s3` 代 `p_s2`（凍結 MS2 係數）對 live MS2 嘅 log-loss 差 CI 上限 < 0（全腿）。
+- **夠數**：持續傷缺子集 ≥ 400 球員場次**而且** ≥ 21 個比賽日；判一次、凍結；`nba_forward_tracker` 登記，夠數 Telegram primary。
+- **過咗**：交 Kelvin 決定以 P1 取代 minutes_v2（新 probability_model_id、精選新 RULE、forward）。唔准提早判、改門檻。
