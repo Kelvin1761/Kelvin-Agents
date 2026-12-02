@@ -180,9 +180,9 @@ def _why(row, sidecar):
         return None
     out = {k: row.get(k) for k in ('price', 'p_market', 'p_s', 'p_c', 'p_final', 'p_l10_base_rate', 'hit_l5', 'cov',
                                     'p_s2', 'p_s3', 'minutes_ratio', 'minutes_ratio_m2', 'pool_persist')}
+    out.update(row.get('explain') or {})
     if not str(row.get('probability_model_id') or '').startswith('nba_engine:ms2m2:'):
         out.update(p_s3=None, minutes_ratio_m2=None)   # 回退 v2 嘅報告唔顯示 M2 數字（Sol 12-03）
-    out.update(row.get('explain') or {})
     out['rule'] = (sidecar.get('selection_diagnostics') or {}).get('rule')
     return out
 
