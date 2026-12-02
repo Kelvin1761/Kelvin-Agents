@@ -163,6 +163,12 @@
 - M2 持續傷缺分鐘（EXP-20261202-05 NEEDS MORE TESTING → Kelvin 決定先上線＋rollback forward EXP-20261202-06）：ef1980a2 待 Sol（queue3 第一單）；Ware 12-03：v2 24.9 → M2 26.0（實際 29–31），只追到部分。
 - M3（Astra 設計，queue3 第一對）：情境矩陣 —— 傷退（頂上嘅人／本身正選隊友／板凳）、復出（本人限時／頂上嘅人回落／正選隊友 usage 收返）、多人同時缺陣、位置角色、對手方；分鐘＋每分鐘產出；先做歷史量化研究交 Opus 揀格再建模。depth chart 路線已 REJECT（EXP-20261121-60）。
 
+### E6. 12-03 凌晨
+- ✅ **NBA M2 上線 e4f07a72**（Sol 三輪：持續傷缺定義、ledger 記錄、tracker SR／M2F 摘要 KeyError、M2F 剔 tip_unknown、dashboard 按模型 ID 顯示 M2 欄）；Telegram 已發。M2F forward 監察中。
+- AU 數據（audata）：Terra 做咗時間只補空值＋`Time_Source`、首見查詢懶讀、Sunshine Coast Poly；commit f40eb651（分支 `claude-au-audit-data-20261202`），Sol 窄覆核跑緊。未套用正式資料（2,727 補值要 dry-run 核數）。
+- NBA 避開 arm（disagree）：Terra r1 冇改檔（卡喺重建 v1 精選）→ 改用已發佈 `featured_records`，r2 排 queue4 第 2 單（wt-nbahyp 已 ff 去 e4f07a72）。
+- AU 開跑後封存：r2 排 queue4。
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
