@@ -58,7 +58,7 @@ from au_archive_calibrator import ARCHIVE_ROOT, HISTORICAL_RESULTS_CSV  # noqa: 
 from au_racing_engine.source_alignment import normalize_horse_name  # noqa: E402
 
 FIELDNAMES = ["Date", "Track", "Race", "Distance", "Condition", "Pos", "Horse",
-              "Barrier", "Weight", "Jockey", "Trainer", "Margin", "SP", "Time"]
+              "Barrier", "Weight", "Jockey", "Trainer", "Margin", "SP", "Time", "Time_Source"]
 
 MEETING_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (.+?)(?: Race \d+-\d+)?$")
 TITLE_RE = re.compile(r"^#\s*(.+?)\s+Race Results\s*—\s*(\d{4}-\d{2}-\d{2})", re.M)
@@ -199,6 +199,9 @@ def load_sb_csv(path: Path, stats: dict) -> list[dict]:
             margin = str(row.get("Margin") or "").strip()
             sp = str(row.get("SP") or "").strip()
             record = {key: str(row.get(key) or "").strip() for key in FIELDNAMES}
+            for column in row:
+                if column and re.fullmatch(r"time[_ ]?source", column, re.I):
+                    record[column] = str(row.get(column) or "").strip()
             record["Pos"] = int(row["Pos"])
             # normalise onto the legacy conventions (see collect())
             if margin and not margin.endswith("L") and margin != "—":
@@ -352,7 +355,7 @@ def collect(archive_root: Path, min_finishers: int) -> tuple[list[dict], dict]:
                         "SP": f"${f['sp']}" if f["sp"] else "",
                         # Reflector 冇逐駒時間；夜間 au_result_times.fill_times
                         # 只補空值，優先官方時間，否則按頭馬時間推算。
-                        "Time": "",
+                        "Time": "", "Time_Source": "",
                     })
     return rows, stats
 
@@ -601,6 +604,50 @@ def fill_missing(results_csv: Path, archive_root: Path, apply: bool,
     return 0
 
 
+def merge_times(existing_rows, source_rows):
+    """Fill only uniquely matched result times; ambiguity and conflicts are reported."""
+    def identity(row):
+        base = result_identity(row)
+        pos = str(row.get("Pos") or "").strip()
+        if not all(base) or not pos.isdigit():
+            return None
+        return (*base, str(int(pos)))
+
+    sources, targets = defaultdict(list), defaultdict(list)
+    for row in source_rows:
+        key = identity(row)
+        if key and str(row.get("Time") or "").strip():
+            sources[key].append(row)
+    for row in existing_rows:
+        key = identity(row)
+        if key:
+            targets[key].append(row)
+    fills, conflicts = [], []
+    for key, matches in targets.items():
+        candidates = sources.get(key, [])
+        if not candidates:
+            continue
+        if len(matches) != 1 or len(candidates) != 1:
+            conflicts.append({"key": key, "reason": "ambiguous_identity"})
+            continue
+        target, source = matches[0], candidates[0]
+        if "Time_Source" in source and "Time_Source" not in target:
+            target["Time_Source"] = ""
+        columns = ["Time"] + [c for c in target if re.fullmatch(r"time[_ ]?source", c, re.I)]
+        differences = [c for c in columns if str(target.get(c) or "").strip()
+                       and str(source.get(c) or "").strip()
+                       and str(target[c]).strip() != str(source[c]).strip()]
+        if differences:
+            conflicts.append({"key": key, "reason": "conflicting_values", "values": {c: {"existing": target.get(c), "source": source.get(c)} for c in differences}})
+            continue
+        if not str(target.get("Time") or "").strip():
+            for column in columns:
+                if not str(target.get(column) or "").strip() and str(source.get(column) or "").strip():
+                    target[column] = source[column]
+            fills.append(key)
+    return fills, conflicts
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -619,10 +666,13 @@ def main() -> int:
     ap.add_argument("--fill-missing", action="store_true",
                     help="填返現有行嘅空白 Barrier / Weight（由 Logic.json），"
                          "唔加新行、唔覆蓋任何已有值")
+    ap.add_argument("--fill-time", action="store_true", help="only fill missing times from --sb-csv")
     ap.add_argument("--sb-lineage", type=Path, help="exact dated-run source identity/hash lineage for --fill-missing --sb-csv")
     ap.add_argument("--fill-report", type=Path, help="explicit metadata fill diff/conflict JSON; may write in dry-run")
     args = ap.parse_args()
 
+    if args.fill_time and (args.fill_missing or not args.sb_csv):
+        ap.error("--fill-time requires --sb-csv and cannot be combined with --fill-missing")
     if not args.fill_missing and (args.sb_lineage or args.fill_report):
         ap.error("--sb-lineage and --fill-report require --fill-missing")
     if args.fill_missing:
@@ -634,13 +684,25 @@ def main() -> int:
     rows, stats = [], defaultdict(int)
     if args.sb_csv:
         rows.extend(load_sb_csv(args.sb_csv, stats))
-    reflector_rows, reflector_stats = collect(args.archive_root, args.min_finishers)
+    reflector_rows, reflector_stats = ([], {}) if args.fill_time else collect(args.archive_root, args.min_finishers)
     for key, value in reflector_stats.items():
         stats[key] += value
     rows.extend(reflector_rows)
     stats["people_filled"] = fill_people(rows, pre_race_people(args.archive_root))
     known, existing_count = existing_keys(args.results_csv)
-    fresh = [r for r in rows
+    existing_rows, fieldnames = [], list(FIELDNAMES)
+    if args.results_csv.exists():
+        with args.results_csv.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fieldnames = reader.fieldnames or fieldnames
+            if "Time_Source" not in fieldnames:
+                fieldnames = [*fieldnames, "Time_Source"]
+            existing_rows = list(reader)
+    fills, conflicts = merge_times(existing_rows, rows)
+    print(f"time fills: {len(fills)}; conflicts: {len(conflicts)}")
+    for conflict in conflicts:
+        print(f"time conflict: {conflict}")
+    fresh = [r for r in ([] if args.fill_time else rows)
              if result_identity(r) not in known]
 
     seen = set()
@@ -666,8 +728,8 @@ def main() -> int:
     if not args.apply:
         print("\ndry run — nothing written. re-run with --apply")
         return 0
-    if not deduped:
-        print("\nnothing to add.")
+    if not deduped and not fills:
+        print("\nnothing to add or fill.")
         return 0
 
     with results_csv_lock(args.results_csv):
@@ -677,17 +739,23 @@ def main() -> int:
             shutil.copy2(args.results_csv, backup)
             print(f"\nbackup: {backup.name}")
 
-        existing_rows = []
         if args.results_csv.exists():
             with args.results_csv.open(encoding="utf-8-sig", newline="") as handle:
-                existing_rows = list(csv.DictReader(handle))
+                reader = csv.DictReader(handle)
+                fieldnames = reader.fieldnames or fieldnames
+                if "Time_Source" not in fieldnames:
+                    fieldnames = [*fieldnames, "Time_Source"]
+                existing_rows = list(reader)
+            fills, conflicts = merge_times(existing_rows, rows)
+            known = {result_identity(row) for row in existing_rows}
+            deduped = [row for row in deduped if result_identity(row) not in known]
 
         tmp = args.results_csv.with_suffix(".csv.tmp")
         with tmp.open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=FIELDNAMES)
+            writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
             writer.writeheader()
             for row in existing_rows:
-                writer.writerow({k: row.get(k, "") for k in FIELDNAMES})
+                writer.writerow(row)
             for row in deduped:
                 writer.writerow(row)
         tmp.replace(args.results_csv)

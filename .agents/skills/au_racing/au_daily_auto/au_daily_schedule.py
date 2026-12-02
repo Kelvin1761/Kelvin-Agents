@@ -365,6 +365,8 @@ def _venue_key(name: str) -> str:
     key = normalise(name)
     # Sportsbetform includes the sponsor; the API names the same Poly track
     # without it. Keep the surface suffix: Gold Coast turf is a different card.
+    if key == "sunshinecoastpolytrack":
+        key = "sunshinecoastpoly"
     if key.startswith("aquispark"):
         key = key[len("aquispark"):]
     for long, short in _VENUE_ALIASES:
@@ -416,7 +418,7 @@ def match_venue(slug: str, api_venues: list[str]) -> str | None:
     exact = [v for v in api_venues if _venue_key(v) == want]
     if exact:
         return exact[0]
-    if want == "goldcoastpoly":
+    if want in {"goldcoastpoly", "sunshinecoastpoly"}:
         return None  # Never let the prefix fallback select Gold Coast turf.
     # A compound slug can name two places.  Check all of its components before
     # prefix/first-token fallbacks; otherwise `mindarie_halidon` with both
@@ -3087,6 +3089,10 @@ def stored_race_state(folder: Path) -> dict[int, dict]:
 # 都係同一族），六個真 slug 全部配得中而且唔會亂配。
 def index_slug_for(index: dict, folder_name: str) -> str | None:
     venue = re.sub(r"\s+Race\s+[\d\-]+$", "", folder_name[11:]).strip()
+    # 完全同 key 先揀（Sol 12-03：Poly 資料夾唔可以被排先嘅草地 slug 搶走）
+    for slug in index:
+        if _venue_key(slug) == _venue_key(venue):
+            return slug
     for slug in index:
         if match_venue(slug, [venue]):
             return slug
