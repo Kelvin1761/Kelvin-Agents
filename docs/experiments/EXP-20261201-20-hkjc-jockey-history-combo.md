@@ -21,3 +21,10 @@
   - **KEEP（追市場軌）** = v5.2 PASS **而且** `gap_change` 點估計 ≤ 0；**KEEP（贏市場軌）** = 市場尺 B PASS。
   - 否則 REJECT（v5.2 primary 回歸）或 NEEDS MORE TESTING（v5.2 未過但冇回歸）。
   - dev 入圍先由 Opus 按合約開一次 holdout 確認；上唔上線由 Kelvin 決定。唔准改窗／門檻救。
+
+## C1 dev 結果（Opus 2026-12-02 跑，冇用 Codex）
+`hkjc_replay_compare_v5.py .scratch/baseline-r5.jsonl .scratch/c1-r5.jsonl --window dev`：2,488 場／264 日。
+- Δlog-loss（每匹）−0.00006 [−0.00013, −0.00000]，好過 null 98%；場內 AUC +0.0004 [+0.0001, +0.0007]；Gold +0.08 [0.00, +0.20]；Good +0.08 [−0.12, +0.28]；爭勝馬頭二 PL −0.0002 [−0.0007, +0.0003]；頭二入頭三 +4 匹 [−2, +11]；首選贏 +1。
+- **v5.2：PASS**（四項護欄全過）。
+- 市場尺（sp，dev 3,042 場）：同市場差距 baseline +0.16812 → 候選 +0.16782，`gap_change` −0.00030 [−0.00082, +0.00020]（點估計 ≤0，CI 跨零）；m3 贏市場軌 FAIL（win CI 下界唔 >0）。
+- **按預先登記：KEEP（追市場軌）候選** —— 效果細（只影響 1.3% 馬次）。下一步：holdout（2024-09-01…2026-07-31）一次確認，跑緊；之後交 Kelvin 決定上唔上線。
