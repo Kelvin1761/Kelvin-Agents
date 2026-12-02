@@ -118,3 +118,15 @@ def test_compact_target_date_is_normalized_before_comparison(tmp_path):
     assert compact == first_seen_query(path, '2026-01-02', cutoff)
     with pytest.raises(ValueError):
         first_seen_query(path, 'not-a-date', cutoff)
+
+
+def test_content_shared_across_history_rows(tmp_path):
+    path = tmp_path / 'shared.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT, venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, race_date TEXT);
+        INSERT INTO formguide_versions VALUES (1,'2026-01-01T00:00:00+00:00','2026-01-02','T','1','a',zeroblob(10000));
+        INSERT INTO formguide_history VALUES (1,0,'2025-01-01');
+        INSERT INTO formguide_history VALUES (1,1,'2025-02-01');''')
+    rows = first_seen_query(path, '2026-01-02', datetime(2026, 1, 2, tzinfo=timezone.utc))
+    assert len(rows) == 2 and rows[0]['content'] is rows[1]['content']

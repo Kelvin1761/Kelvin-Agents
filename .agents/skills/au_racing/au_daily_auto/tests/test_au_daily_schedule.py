@@ -2621,3 +2621,10 @@ class TestBetfairDisplayPrices(unittest.TestCase):
         self.assertEqual(runlog.data.get("warnings") or [], [])
         self.assertTrue(any(s.get("step") == "betfair-prices" and s.get("status") == "skipped"
                             for s in runlog.data.get("steps", [])))
+
+
+def test_sunshine_coast_poly_never_matches_turf():
+    venues = ['Sunshine Coast', 'Sunshine Coast Poly Track']
+    assert S.match_venue('sunshine_coast', venues) == 'Sunshine Coast'
+    assert S.match_venue('sunshine_coast_poly', venues) == 'Sunshine Coast Poly Track'
+    assert S.match_venue('sunshine_coast_poly', ['Sunshine Coast']) is None
