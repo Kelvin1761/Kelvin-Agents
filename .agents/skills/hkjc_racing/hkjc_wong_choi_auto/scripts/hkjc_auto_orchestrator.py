@@ -196,6 +196,10 @@ def _enrich_profile_history(horses, *, as_of_date=None):
     for h_obj in horses.values():
         if not isinstance(h_obj, dict):
             continue
+        data = h_obj.get("_data")
+        if isinstance(data, dict):
+            for key in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
+                data.pop(key, None)
         tw = h_obj.get("trackwork")
         hid = tw.get("horseid") if isinstance(tw, dict) else None
         if not hid:
@@ -270,12 +274,15 @@ def _enrich_profile_history(horses, *, as_of_date=None):
         # Jockey change vs LAST start (authoritative: entries[0] = most recent race).
         # Only flag a real change, and if the new rider has ridden THIS horse before,
         # report the horse's running style under that rider.
-        declared = str(h_obj.get("jockey") or "").strip()
-        last_j = str(ents[0].get("jockey") or "").strip()
+        from hkjc_racing_engine.jockey_history import clean_jockey_name
+        declared = clean_jockey_name(h_obj.get("jockey"))
+        last_j = clean_jockey_name(ents[0].get("jockey"))
         if last_j:
             data["prev_jockey"] = last_j   # 換騎 chip 用（前→今），唔使再搵馬匹頁
         if declared and last_j and declared != last_j:
-            prior = [e for e in ents if str(e.get("jockey") or "").strip() == declared]
+            prior = [e for e in ents if clean_jockey_name(e.get("jockey")) == declared]
+            data["jockey_prior_rides_for"] = declared
+            data["jockey_prior_rides"] = len(prior)   # jockey_history.prior_rides_with_horse 讀（唯一標準）
             if prior:
                 wins = sum(1 for e in prior if e.get("placing") == 1)
                 win_txt = f"，{wins}勝" if wins else ""

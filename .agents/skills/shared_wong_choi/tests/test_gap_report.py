@@ -135,3 +135,22 @@ def test_lagged_time_disappearing_in_mature_week_is_reported_not_masked_by_older
     ok = rows + [_wk("2026-W45", "Time", 0.95)]
     assert G.field_gaps(ok, today="2026-11-30")["gaps"] == []
     assert G.field_gaps([r for r in rows if r["field"] != "Time"], today="2026-11-30")["gaps"] == []
+
+
+def test_related_experiments_require_field_and_ongoing_overrides_reject(tmp_path):
+    (tmp_path / 'EXP-20260801-01-reject.md').write_text('HKJC 人馬歷史 REJECT', encoding='utf-8')
+    (tmp_path / 'EXP-20260801-02-unrelated.md').write_text('HKJC 場地偏差 REJECT', encoding='utf-8')
+    ongoing = tmp_path / 'EXP-20261201-20-current.md'
+    ongoing.write_text('# HKJC 人馬歷史\n- **狀態**：NEEDS MORE TESTING。\n', encoding='utf-8')
+    domains = {'hkjc': {'gaps': [{'field': '人馬歷史'}, {'field': 'other'}]}}
+    rejects = {'hkjc': [{'id': 'EXP-20260801-01'}, {'id': 'EXP-20260801-02'}]}
+    G.attach_experiments(domains, rejects, tmp_path)
+    a, b = domains['hkjc']['gaps']
+    assert a['ongoing_experiments'] == ['EXP-20261201-20'] and 'related_rejects' not in a
+    assert 'related_rejects' not in b
+    ongoing.unlink()
+    G.attach_experiments(domains := {'hkjc': {'gaps': [{'field': '人馬歷史'}]}}, rejects, tmp_path)
+    assert domains['hkjc']['gaps'][0]['related_rejects'] == ['EXP-20260801-01']
+    assert G._experiment_status('狀態：REJECT；進行中') is None
+    assert G._experiment_status('正文提及 NEEDS MORE TESTING') is None
+    assert not G._field_mentioned('trial_score_extra', 'trial_score')

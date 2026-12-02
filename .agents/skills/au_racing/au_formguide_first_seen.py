@@ -26,7 +26,11 @@ def record_formguide(path, content, meeting_date, venue, race_no, runs):
             race_number TEXT NOT NULL, source_file TEXT NOT NULL,
             sha256 TEXT NOT NULL, history_sha256 TEXT NOT NULL,
             observed_at_utc TEXT NOT NULL, content BLOB NOT NULL,
+            provenance TEXT NOT NULL DEFAULT 'captured',
             UNIQUE(meeting_date, venue, race_number, sha256, history_sha256))""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(formguide_versions)")}
+        if "provenance" not in columns:
+            db.execute("ALTER TABLE formguide_versions ADD COLUMN provenance TEXT NOT NULL DEFAULT 'captured'")
         db.execute("""CREATE TABLE IF NOT EXISTS formguide_history (
             version_id INTEGER NOT NULL REFERENCES formguide_versions(id),
             ordinal INTEGER NOT NULL, track TEXT, race_date TEXT, race_number TEXT,

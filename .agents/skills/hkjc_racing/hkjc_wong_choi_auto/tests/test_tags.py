@@ -221,7 +221,9 @@ def test_jockey_change_always_names_both_riders():
     auto = {"trainer_signal_detail": {"adjustments": [{"factor": "換騎", "delta": -1.0, "evidence": "沿用原騎較好"}]}}
     horse = {"jockey": "何澤堯", "_data": {"prev_jockey": "楊明綸", "jockey_change_note": "今仗轉用騎師何澤堯（與此駒首次合作）"}}
     t = tags._jockey_change_tag(horse, auto, runs=[])
-    assert t[0]["label"] == "換騎（楊明綸→何澤堯）" and "首次策騎此駒" in t[0]["why"]
+    assert t[0]["label"] == "換騎（楊明綸→何澤堯）"
+    # 首次策騎而家係獨立 label（Kelvin 2026-12-01），唔再塞入換騎 tooltip
+    assert [x["label"] for x in tags._first_ride_tag(horse)] == ["首次策騎"]
     t = tags._jockey_change_tag({"jockey": "班德禮", "_data": {}}, auto, runs=[])
     assert t[0]["label"] == "換騎（今仗 班德禮）"
 

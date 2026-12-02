@@ -45,6 +45,11 @@ SGM_UPGRADES = {('banker-b2-v1', 'banker-c-ms2-v1')}
 SGM_SWITCH_DAY = '2026-11-30'   # the only target date whose B2 21:00 slips may be upgraded by a C morning refresh
 
 
+# Kelvin 2026-12-01：「唔要朝早換注單，多數注前一晚已經落咗。」由呢個賽日起，21:00 已出嘅 SGM 注單
+# 唔會被朝早 final refresh 替換或者作廢；之前嘅賽日照舊（唔改寫已記錄歷史，包括 11-30 C 取代 B2）。
+NO_MORNING_CHANGE_FROM = '2026-12-02'
+
+
 def _upgrade(published_rule, refresh_rule, day, role):
     return role == 'final_refresh' and day == SGM_SWITCH_DAY and (published_rule, refresh_rule) in SGM_UPGRADES
 
@@ -266,18 +271,41 @@ def build_tracking(roots, ledger_root, firewall):
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
-        for tag, report, odds_path, published in sorted(publications, key=lambda r:(r[3],str(r[1]))):
+        def publication_order(row):
+            try:
+                role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
+                captured = datetime.fromisoformat(row[3].replace('Z', '+00:00'))
+                return (0 if role == 'production' else 1, captured, str(row[1]))
+            except (OSError, ValueError, TypeError, AttributeError):
+                return (2, datetime.max.replace(tzinfo=timezone.utc), str(row[1]))
+
+        # Featured tracking keeps its chronological selection independently of SGM.
+        for tag, report, odds_path, published in sorted(
+                publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
+            if tag in excluded or tag in featured_seen:
+                continue
+            try:
+                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
+                odds = json.loads(odds_path.read_text())
+                if nba_report_sidecar(report):
+                    featured_seen.add(tag)
+                    for pick in sidecar.get('featured') or []:
+                        if _valid_pick(pick):
+                            day_picks.append((pick, tag, report, odds, published))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+
+        # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
+        sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
+        for tag, report, odds_path, published in sorted(publications, key=sgm_order):
             if tag in excluded:
                 continue
             try:
                 sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
                 odds = json.loads(odds_path.read_text())
-                if tag not in featured_seen and nba_report_sidecar(report):
-                    featured_seen.add(tag)
-                    for pick in sidecar.get('featured') or []:
-                        if _valid_pick(pick):
-                            day_picks.append((pick, tag, report, odds, published))
                 role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                if day >= NO_MORNING_CHANGE_FROM and role != 'production':
+                    continue  # Featured picks above remain independent of SGM policy.
                 rule = sidecar.get('sgm_rule') or 'banker-b2-v1'
                 if role == 'production':
                     production_rules.setdefault(tag, rule)
@@ -300,9 +328,12 @@ def build_tracking(roots, ledger_root, firewall):
                 if not (steady and card):
                     card = _research_card(sidecar, odds, day, tag, published) or card
                 prior = selected.get(tag)
+                if prior is not None and day >= NO_MORNING_CHANGE_FROM:
+                    continue   # Kelvin 2026-12-01：21:00 已出嘅注單朝早唔換、唔作廢
                 if prior is not None:
                     # Kelvin 2026-11-11: a morning refresh that changes a slip replaces it;
                     # the record keeps what the 21:00 slip was. Same legs = no update.
+                    # （只適用 2026-12-02 之前嘅賽日，保持已記錄歷史不變。）
                     old = records[prior]
                     cross = rule != old['rule']
                     if cross and not _upgrade(old['rule'], rule, day, role):
@@ -343,6 +374,7 @@ def build_tracking(roots, ledger_root, firewall):
                 state, profit = settle_sgm(card.get('odds'), states)
                 records.append({'id':card['id'], 'day':day, 'event_name':card['event_name'], 'game_tag':tag,
                                 'start_time_utc':odds.get('event_start_time'), 'published_at':published,
+                                'sportsbet_event_id':odds.get('sportsbet_event_id'),
                                 'snapshot_id':report.parent.name, 'odds':card['odds'], 'stake':1,
                                 'tracking_kind':card['tracking_kind'], 'model_version':sidecar.get('sgm_rule') or card.get('model_version'),
                                 'rule': sidecar.get('sgm_rule') or 'banker-b2-v1',

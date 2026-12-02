@@ -166,7 +166,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
 DOMAIN_KEYS = {"au": (r"\bAU\b",), "hkjc": (r"HKJC",), "nba": (r"\bNBA\b",), "tennis": (r"Tennis", r"網球")}
 
 
-def old_rejects(today: str, index: Path | None = None) -> dict[str, list[dict]]:
+def old_rejects(today: str, index: Path | None = None, limit: int | None = 8) -> dict[str, list[dict]]:
     index = index or (REPO / "docs" / "experiments" / "INDEX.md")
     cutoff = (Date.fromisoformat(today) - timedelta(days=OLD_REJECT_DAYS)).isoformat()
     out = defaultdict(list)
@@ -199,7 +199,65 @@ def old_rejects(today: str, index: Path | None = None) -> dict[str, list[dict]]:
                 text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line).strip("-| ").strip()
                 out[dom].append({"id": m.group(0), "date": d, "text": text[:220]})
                 break
-    return {k: v[-8:][::-1] for k, v in out.items()}
+    return {k: (v[-limit:] if limit else v)[::-1] for k, v in out.items()}
+
+
+# Explicit aliases avoid guessing that a broad concept is the same field.
+FIELD_ALIASES = {
+    "trial_score": ("trial score", "試閘分", "試閘"),
+    "人馬歷史": ("人馬往績", "ts_history", "jockey horse history", "jockey-horse history"),
+}
+
+
+def _field_mentioned(text: str, field: str) -> bool:
+    for term in (field, *FIELD_ALIASES.get(field, ())):
+        pattern = re.escape(term)
+        if term.isascii():
+            pattern = r"(?<![\w])" + pattern + r"(?![\w])"
+        if re.search(pattern, text, re.IGNORECASE):
+            return True
+    return False
+
+
+def _experiment_status(text: str) -> str | None:
+    # Only an unambiguous status in the header qualifies; body mentions are not verdicts.
+    for line in text.splitlines()[:20]:
+        match = re.match(r"^\s*(?:[-*]\s*)?(?:\*\*)?狀態(?:\*\*)?\s*[:：]\s*(.*)$", line)
+        if match:
+            status = match.group(1).replace("**", "").strip()
+            if re.match(r"^(?:NEEDS MORE TESTING|進行中)(?=$|[\s。；;（(／/—-])", status, re.I):
+                return "ongoing"
+            return None
+    return None
+
+
+def attach_experiments(domains: dict, rejects: dict, directory: Path | None = None) -> None:
+    directory = directory or REPO / "docs" / "experiments"
+    files = {}
+    for path in sorted(directory.glob("EXP-*.md")):
+        match = re.match(r"(EXP-\d{8}-\w+)", path.name)
+        if not match:
+            continue
+        try:
+            files[match.group(1)] = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    for domain, data in domains.items():
+        candidates = rejects.get(domain, [])
+        for gap in data.get("gaps", []):
+            field = gap["field"]
+            # Require the experiment itself to identify its domain, not merely another record.
+            ongoing = [exp for exp, body in files.items()
+                       if _experiment_status(body) == "ongoing"
+                       and any(re.search(p, body[:2000], re.I) for p in DOMAIN_KEYS[domain])
+                       and _field_mentioned(body, field)]
+            if ongoing:
+                gap["ongoing_experiments"] = sorted(ongoing, reverse=True)[:3]
+            else:
+                related = [r["id"] for r in candidates
+                           if r["id"] in files and _field_mentioned(files[r["id"]], field)]
+                if related:
+                    gap["related_rejects"] = related[:3]
 
 
 def watching(root: Path) -> list[dict]:
@@ -225,9 +283,10 @@ def build(today: str | None = None) -> dict:
             domains[dom] = field_gaps(rows, known_retired(dom), today)
         except Exception as exc:  # noqa: BLE001 — 一個 domain 讀唔到唔阻其他
             domains[dom] = {"error": f"{type(exc).__name__}: {exc}"}
-    rej = old_rejects(today)
+    rej = old_rejects(today, limit=None)
+    attach_experiments(domains, rej)
     for dom in domains:
-        domains[dom]["old_rejects"] = rej.get(dom, [])
+        domains[dom]["old_rejects"] = rej.get(dom, [])[:8]
     return {"version": "gap-report-v1", "date": today, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "rule": "唔准講「已經做晒」：呢度係仲未補嘅輸入、仲喺觀察嘅假設、可以重評嘅舊 REJECT（Kelvin 2026-11-26）",
             "domains": domains, "watching_hypotheses": watching(control_root())}

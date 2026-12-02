@@ -432,6 +432,57 @@ class TeamSplitTest(unittest.TestCase):
         self.assertIsNone(cd.over_budget("terra", lim, entries))
         self.assertIsNone(cd.over_budget("luna", lim, entries))
 
+    def test_overlapping_runs_share_observed_usage(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 100, now - 10, 20, 30),
+                   entry("gpt-6.2-sol", now - 100, now - 10, 20, 30)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 5)
+        self.assertAlmostEqual(spent["sol"], 5)
+        self.assertAlmostEqual(sum(spent.values()), 10)
+
+    def test_staggered_runs_share_only_overlap(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 90, now - 30, 0, 8),
+                   entry("gpt-6.2-sol", now - 60, now, 4, 10)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 6)
+        self.assertAlmostEqual(spent["sol"], 4)
+
+    def test_stale_reading_does_not_count_same_increase_twice(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(begin, end, before, after):
+            return {"ts": begin, "model": "gpt-6.1-terra", "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry(now - 90, now - 60, 20, 30),
+                   entry(now - 50, now - 10, 25, 30)]
+        self.assertAlmostEqual(cd.family_spent(lim, entries)["terra"], 10)
+
+    def test_same_timestamp_readings_do_not_drop_increment(self):
+        lim = self.limits()
+        now = time.time()
+        def entry(model, begin, end, before, after):
+            return {"ts": begin, "model": model, "weekly_pp": after - before,
+                    "weekly_observation": {"start": begin, "end": end, "before": before,
+                                           "after": after, "resets_at": lim.weekly.resets_at}}
+        entries = [entry("gpt-6.1-terra", now - 100, now - 10, 20, 25),
+                   entry("gpt-6.2-sol", now - 100, now - 10, 20, 30)]
+        spent = cd.family_spent(lim, entries)
+        self.assertAlmostEqual(spent["terra"], 5)
+        self.assertAlmostEqual(spent["sol"], 5)
+
     def test_grade_summary_maps_to_model(self):
         now = time.time()
         entries = [
@@ -620,15 +671,16 @@ class RouteTest(unittest.TestCase):
             return cd.route(task, self.lim(), state, gem, claude)
 
     def test_default_chain_first_choice(self):
-        self.assertEqual((self.r("lookup")["role"], self.r("lookup")["provider"]), ("quick", "gemini"))
-        self.assertEqual(self.r("feature")["role"], "sprint")
+        # Kelvin 2026-12-01：Hydrogen 退出日常，額度留畀自動化
+        self.assertEqual((self.r("lookup")["role"], self.r("lookup")["provider"]), ("haiku", "claude"))
+        self.assertEqual(self.r("feature")["role"], "grunt")
         self.assertEqual(self.r("review")["role"], "review")
         self.assertEqual(self.r("design")["role"], "design")
 
     def test_gemini_down_falls_to_codex(self):
         r = self.r("feature", gem="Gemini 額度用完")
         self.assertEqual((r["role"], r["provider"]), ("grunt", "codex"))
-        self.assertEqual(len(r["skipped"]), 1)
+        self.assertEqual(len(r["skipped"]), 0)          # 日常本身已唔派 Gemini
 
     def test_sol_over_budget_opus_reviews(self):
         r = self.r("review", budget={"sol": "Sol 超預算"})
@@ -646,7 +698,7 @@ class RouteTest(unittest.TestCase):
     def test_everything_exhausted(self):
         r = self.r("feature", state="stop", gem="x", claude=97.0)
         self.assertIsNone(r["role"])
-        self.assertEqual(len(r["skipped"]), 4)         # sprint、grunt、sonnet、opus
+        self.assertEqual(len(r["skipped"]), 3)         # grunt、sonnet、opus
 
     def test_reviews_and_design_never_go_to_sonnet_or_haiku(self):
         # 覆核／設計要獨立意見：Codex 停派都係 Opus，唔落平價 subagent（2026-11-30）
@@ -727,7 +779,12 @@ class SurplusTest(unittest.TestCase):
         self.assertEqual((r["role"], r["provider"]), ("grunt", "codex"))
         self.assertIn("唔用就嘥", r["surplus"])
         self.assertEqual(self.r("lookup", self.lim(30, 1))["provider"], "codex")
-        self.assertEqual(self.r("feature", self.lim(30, 5))["provider"], "gemini")  # 冇餘照舊
+        self.assertEqual(self.r("feature", self.lim(30, 5))["provider"], "codex")  # 冇餘照舊（日常唔再派 Gemini）
+
+    def test_daily_routes_never_use_hydrogen(self):
+        """Kelvin 2026-12-01：Gemini 額度只留畀覆盤寫手同自動維修診斷。"""
+        for task, (_, chain, _) in cd.ROUTES.items():
+            self.assertNotIn("gemini", [prov for _, prov in chain], task)
 
     def test_claude_surplus_opus_does_daily_but_not_reviews(self):
         self.assertEqual(self.r("edit", self.lim(50, 5), claude=40, claude_days=2)["role"], "sonnet")

@@ -5,6 +5,7 @@ Display only — nothing here may change a score (see display-only-changes-leak-
 import re
 from datetime import date
 
+from .jockey_history import prior_rides_with_horse
 from .matrix_mapper import (
     DEBUT_MATRIX_FORMULAS,
     MATRIX_FORMULAS,
@@ -376,10 +377,10 @@ class Explanations:
     def _jockey_combo_detail(self):
         """Concrete 騎練 reason: combo record + whether jockey changed this run."""
         rows = self._jockey_combo_rows()
-        cur = next((r for r in rows if r.get("jockey") and self._current_declared_jockey()
-                    and r["jockey"] in self._current_declared_jockey()), None)
-        if not cur and rows:
-            cur = rows[0]
+        from .jockey_history import clean_jockey_name
+        jockey = clean_jockey_name(self.horse_data.get("jockey"))
+        cur = next((r for r in rows if jockey and clean_jockey_name(r.get("jockey")) == jockey), None)
+        # 今仗騎師唔喺人馬紀錄 = 未策騎過此駒；唔可以借第一行（以前會將黃寶妮嘅 4 仗寫成紀仁安嘅，2026-12-01）
         # 「換騎」以近6場表逐仗判斷（上仗騎師 vs 今仗）——唔靠 digest 有冇
         # 「今場沿用」四隻字（舊 heuristic 令續配都被寫成「今仗換上」）。
         changed = self._is_jockey_changed()
@@ -669,6 +670,12 @@ class Explanations:
             parts_r.append(f"今仗轉用上格騎師{jc['jockey']}" if jscore >= 75 else f"今仗換上{jc['jockey']}")
         elif jc.get("jockey"):
             parts_r.append(f"續配{jc['jockey']}")
+        if row is None and jc.get("changed") and jc.get("jockey"):
+            prior = prior_rides_with_horse(self.horse_data)
+            if prior == 0:
+                parts_r.append("首次策騎此駒")
+            elif prior:
+                parts_r.append(f"近兩季未有合作（曾策此駒{prior}次）")
         if row and row.get("starts", 0) >= 1:
             wins, places, avg = int(row.get("wins", 0)), int(row.get("places", 0)), row.get("avg_finish", 0)
             rec = f"{int(row['starts'])}仗{wins}勝{places}上名、平均{avg:.1f}名"

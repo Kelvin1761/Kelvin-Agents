@@ -690,3 +690,6 @@
 - [EXP-20261201-03](EXP-20261201-03-nba-threes-residual-forward.md) — NBA 三分大細腿殘差 forward：3,000 腿及 30 日後一次判決。
 - [EXP-20261130-01](EXP-20261130-01-tennis-featured-data-completeness-gate.md) — 網球精選加數據完整度門檻（兩人發球 profile 都可用先上，12-01 live）；冇門檻舊規則由 shadow `no_data_gate` 追蹤。
 - [EXP-20261201-05](EXP-20261201-05-au-correction-arms-forward.md) — AU 四個自學假設修正 arm（同場未上過名／休後第三仗／隔 36–89 日／大幅縮程；EXP-20261201-05…08）預先登記 forward：欄位由原始快照欄位推導（同標籤同函數）、frozen w、發現窗外歷史檢查（只有縮程仍顯著）；紙上 shadow。
+- [EXP-20261201-20](EXP-20261201-20-hkjc-jockey-history-combo.md) — HKJC 人馬歷史 fallback（hk_history 逐仗）＋騎練組合 10–39 仗收縮：進行中（Astra 設計、Terra 功效）；原 EXP-20261130-01 改號。
+- [EXP-20261201-22](EXP-20261201-22-nba-ms2-publish-gate.md) — NBA MS2 精選重播 gate：作廢（MS2 11-27 已上線，baseline 混咗）；乾淨比較見 -23。
+- [EXP-20261201-23](EXP-20261201-23-nba-ms2-improvement-walkforward.md) — NBA MS2 改善 walk-forward（11-28…12-01 新數據）：凍結 MS2 對舊 MS 再確認（−0.0020，Holm 過）；四個改良版都唔過 → 維持現行。

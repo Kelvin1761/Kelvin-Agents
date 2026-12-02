@@ -320,11 +320,11 @@ def weekly_table(domain: str, weeks: int = 8, today: str | Date | None = None) -
     out = []
     for (wk, field), xs in sorted(agg.items()):
         if wk in keep:
-            means = [x["mean"] for x in xs if x.get("mean") is not None]
+            latest = max(xs, key=lambda x: x["date"])
             out.append({"week": wk, "source": "daily", "field": field, "n": round(statistics.fmean(x["n"] for x in xs)),
                         "fill_rate": round(statistics.fmean(x["fill_rate"] for x in xs), 4),
                         "distinct": round(statistics.fmean(x["distinct"] for x in xs), 1),
-                        **({"mean": round(max(means), 2)} if field.startswith("source_lag.") and means else {})})
+                        **({"mean": round(latest["mean"], 2)} if field.startswith("source_lag.") and latest.get("mean") is not None else {})})
     return out
 
 

@@ -144,7 +144,8 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
 唔使 Kelvin 開口。入口係 `.agents/scripts/codex_delegate.py`（`status` 報 Codex／Gemini 狀態、系列預算同收貨率；`route` 揀人；`run <角色>` 派工；Claude 額度用 `mcp__ccd_session_mgmt__get_usage` 睇），
 做法同 brief 範本喺 `.claude/skills/codex-delegate/`。角色一律揀該系列最新模型（`codex debug models`／`agy models` 即時讀，出新版即刻跟）。
 
-**分工（Kelvin 2026-11-25）：Opus 做總指揮，Hydrogen＋Terra 做日常，Sol 把關，Astra 做設計同難題。**
+**分工（Kelvin 2026-11-25；12-01 改）：Opus 做總指揮，Terra（＋Sonnet／Haiku subagent）做日常，Sol 把關，Astra 做設計同難題。**
+**Hydrogen 退出日常（Kelvin 2026-12-01）**：Gemini 額度只留畀自動化 —— 覆盤 AI 寫手（`review_ai`）同自動維修診斷（`self_repair`），佢哋直接叫 Hydrogen；`route` 唔再派日常工作畀 Hydrogen。下面講 Hydrogen 角色嘅段落只適用於呢兩個自動化用途。
 - **Opus（Claude）**：計劃、拆工、收貨、KEEP／REJECT、release、Telegram；Wong Choi 判斷；質素唔夠就親自落手。
 - **Hydrogen（Gemini，經 Antigravity CLI `agy`，Kelvin 嘅 Google 訂閱）**：`quick` 唯讀查詢、`chore` 簡單改動、`sprint` 快手 feature／測試／批量改
   （寫入角色只可以改檔、行唔到 shell）；`scan` = 一次過讀大批資料；`third` = 快速獨立檢查（唔係 Sol 級）。**唔准用 Gemini Flash／Lite**（Kelvin 2026-11-25：就退役兼太弱；`--model` 指定都會被拒）。
@@ -175,7 +176,7 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
 - 額度：Codex 本週 ≥95% 或 5 小時窗 ≥85% = 停派（`--force` 都越唔過）；剩低唔夠每日 4pp 撐到重置 = 只派 review／quick／chore。每次委派記入 `<WongChoiControl>/codex_delegations.jsonl`。
 - **按兩邊額度揀分工模式**（Kelvin 2026-11-24，怕 Opus 唔夠用）：開工先用 `get_usage` 攞 Claude 每週用量，跑
   `codex_delegate.py status --claude-weekly <%> --claude-resets <ISO>`。Claude 用得快過時間（≥10pp），或者 Codex 平均每日仲有 ≥8pp 而 Claude 唔係有大把（慢過時間 <15pp；Kelvin 2026-11-26：Codex 有額度就多 offload）
-  = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Hydrogen，Opus 只做計劃同判決。其他模式見 skill。
+  = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Sonnet／Luna，Opus 只做計劃同判決。其他模式見 skill。
   派工以 `route` 為準；分工模式只係背景。
   Claude 自己嘅搜尋／讀 log subagent 用 `model: "sonnet"`／`"haiku"`；Sol review 要貼 diff、限定檔案，細改動用 `--effort medium`。
 - **Sonnet／Haiku 層（Kelvin 2026-11-30）**：Claude 嘅 Sonnet／Haiku subagent（Agent tool 傳 `model: "sonnet"`／`"haiku"`）係正式分工層，
@@ -653,9 +654,9 @@ Deploy wrapper：
 - **大細盤精選（紙上盤，EXP-20261110-01）**：`nba_engine/featured.py` 每場揀一注寫入 sidecar `featured`；dashboard tracking 放喺
   `featured_records`（**唔入** `records`，所以 SGM 嗰行 ROI、穩膽停損、SGM 顯示都唔受影響）；21:00 card 同覆盤文字喺
   `nba_daily_auto/nba_featured_card.py`。改揀注規則 = 開新版本（新 `RULE`），唔准改舊版。
-- **朝早更新（Kelvin 2026-11-11）**：final refresh（06:30…13:00）如果令某場 SGM 注單變咗（腿唔同），dashboard
-  就換做新版本（`nba_tracking` 記錄 `morning_update.from` = 21:00 原本），並經 `audience="content"` Telegram 列明邊張改咗；
-  冇合資格組合就當取消、作廢不計。同一組腿只係價變唔算更新。**大細盤精選唔跟**（EXP-20261110-01 凍結喺 21:00 價）。
+- **朝早唔換注單（Kelvin 2026-12-01，取代 11-11 朝早更新）**：由 2026-12-02 賽日起，21:00 已出嘅 SGM 注單，朝早 final refresh
+  唔會替換、唔會作廢（多數注前一晚已落）；21:00 未有注單嘅場朝早先出就照記（`nba_tracking.NO_MORNING_CHANGE_FROM`）。
+  之前賽日嘅朝早更新紀錄（`morning_update`）照保留。SGM 卡同大細盤／網球一樣有 Sportsbet 連結（未結算先出）。
 - **S2 shadow（EXP-20261111-05）**：`nba_minutes.py` 計賽前時間特徵 → package `minutes_context` → 每條腿 `p_s2`（sidecar／ledger）。
   **唔入 `p_final`**；forward 判 MS2（S 份額 0.35）對現行 MS。
 - **大細盤精選排頂，SGM 只追蹤（Kelvin 2026-11-16）**：dashboard NBA「今日投注」精選放最頂、SGM 放下面；ROI 只計精選（見上面 ROI 口徑）。

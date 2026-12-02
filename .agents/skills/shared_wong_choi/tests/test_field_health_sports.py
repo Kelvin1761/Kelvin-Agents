@@ -150,3 +150,12 @@ def test_nba_rows_skips_absent_official_level(tmp_path, monkeypatch):
     assert F.nba_rows("2026-11-30") == [
         {"availability.espn_level": "dtd", "availability.espn_status": "Questionable", "availability.team": "BOS"}
     ]
+
+
+def test_weekly_source_lag_uses_latest_date(monkeypatch):
+    rows = [{'date': day, 'field': 'source_lag.tml', 'n': 1, 'fill_rate': 1, 'distinct': 1, 'mean': lag}
+            for day, lag in [('2026-11-29', 9), ('2026-11-23', 30)]]
+    monkeypatch.setattr(F, 'load', lambda domain: rows)
+    assert F.weekly_table('tennis', today='2026-11-30')[0]['mean'] == 9
+    rows[0]['mean'] = None
+    assert 'mean' not in F.weekly_table('tennis', today='2026-11-30')[0]

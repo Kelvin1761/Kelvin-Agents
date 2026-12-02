@@ -19,9 +19,10 @@ Kelvin 2026-11-24：佢自己唔再點用 Codex，全部交畀 Claude 決定幾�
   chore   Gemini Hydrogen —— 寫入簡單改動（只改檔、行唔到 shell；Gemini 停派就退返 Luna）
   sprint  Gemini Hydrogen —— 寫入快手 feature／測試／批量改（Terra 級但快好多；Gemini 停派就退返 Terra）
 
-分工（Kelvin 2026-11-25）：Opus 總指揮；Hydrogen＋Terra 做日常；Sol 把關；Astra 做設計同難題。
+分工（Kelvin 2026-11-25；12-01 改）：Opus 總指揮；Terra（＋Claude Sonnet／Haiku subagent）做日常；Sol 把關；Astra 做設計同難題。
+Hydrogen 只留畀自動化（覆盤寫手、自動維修診斷），route 唔再派日常（Kelvin 2026-12-01）。
 Codex 每週額度預算：Terra 45pp、Sol 30pp、Astra 15pp（design＋deep 共用），其餘預留。
-每次 Codex run 記低前後 7 日窗用量差（`weekly_pp`），超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
+每次 Codex run 記低前後 7 日窗讀數，重疊期間按時間分攤；超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 
 Gemini 經 Antigravity CLI（`agy`，Kelvin 嘅 Google 訂閱；舊 Gemini CLI 2026-11-25 已唔再支援個人用戶）。
 agy 冇得讀額度：撞到 429／RESOURCE_EXHAUSTED 就自動停派 5 個鐘（`gemini_quota.json`）。
@@ -572,19 +573,47 @@ def _family_of(model: str | None) -> str | None:
 
 
 def family_spent(limits: Limits | None, entries: list[dict] | None = None) -> dict[str, float] | None:
-    """今個 7 日窗每個 Codex 系列食咗幾多 pp（由每次 run 嘅 weekly_pp 加埋）。冇窗資料 = None。"""
+    """今個 7 日窗按重疊時間分攤讀數增量；舊紀錄沿用原有差額。冇窗資料 = None。"""
     if not limits or not limits.weekly:
         return None
     if time.time() >= limits.weekly.resets_at:
         return {}  # 讀到嘅窗已經重置咗（session 檔舊）：當新窗，唔好用舊數鎖死預算
     start = limits.weekly.resets_at - limits.weekly.window_minutes * 60
     out: dict[str, float] = {}
+    intervals = []
+    samples = []
     for e in _ledger_entries() if entries is None else entries:
         if e.get("type") == "grade" or e.get("ts", 0) < start or e.get("weekly_pp") is None:
             continue
         fam = _family_of(e.get("model"))
-        if fam:
-            out[fam] = out.get(fam, 0.0) + max(0.0, float(e["weekly_pp"]))
+        if not fam:
+            continue
+        observation = e.get("weekly_observation")
+        if observation and abs(observation["resets_at"] - limits.weekly.resets_at) < 3600:
+            begin, end = observation["start"], observation["end"]
+            if end > begin:
+                intervals.append((begin, end, fam))
+                samples.extend(((begin, observation["before"]), (end, observation["after"])))
+                continue
+        # 舊紀錄冇讀數時間，無法可靠重算。
+        out[fam] = out.get(fam, 0.0) + max(0.0, float(e["weekly_pp"]))
+    # 同一時間可能有多個讀數；先合併，避免零長度段吞掉增量。
+    readings = {}
+    for timestamp, value in samples:
+        readings[timestamp] = max(readings.get(timestamp, value), value)
+    samples = sorted(readings.items())
+    high_water = samples[0][1] if samples else 0.0
+    for (left, _), (right, after) in zip(samples, samples[1:]):
+        delta = max(0.0, after - high_water)
+        high_water = max(high_water, after)
+        overlaps = [(fam, max(0.0, min(end, right) - max(begin, left)))
+                    for begin, end, fam in intervals]
+        total = sum(duration for _, duration in overlaps)
+        if total:
+            for fam, duration in overlaps:
+                if duration:
+                    out[fam] = out.get(fam, 0.0) + delta * duration / total
+
     return out
 
 
@@ -689,7 +718,7 @@ def cmd_status(args) -> int:
         print(f"  {mark} {role:<6} {latest_gemini(effort):<26} {'寫入' if write else '唯讀'}{fb}")
     spent = family_spent(limits)
     if spent is not None:
-        print("Codex 每週預算（pp，按每次 run 前後用量差估算）：" + "，".join(
+        print("Codex 每週預算（pp，重疊時間分攤估算；舊紀錄沿用舊算法）：" + "，".join(
             f"{fam.title()} {spent.get(fam, 0.0):.1f}/{cap:.0f}" for fam, cap in FAMILY_BUDGET_PP.items()))
     grades = grade_summary()
     if grades:
@@ -996,10 +1025,12 @@ def _probe_once() -> list[dict]:
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     # Kelvin 2026-11-30：多用 Claude Sonnet／Haiku subagent（Agent tool 嘅 model: "sonnet"／"haiku"）慳 Opus。
     # 佢哋同 Opus 共用 Claude 每週額度但平好多：排喺 Gemini／Codex 之後、Opus 之前；查詢用 Haiku、其餘用 Sonnet。
-    "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
-    "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
-    "edit": ("A", [("chore", "gemini"), ("sonnet", "claude"), ("chore", "codex"), ("opus", "")], "簡單機械式改動"),
-    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
+    # Kelvin 2026-12-01：Hydrogen（Gemini）退出日常分工，額度留畀自動化 —— 覆盤寫手（review_ai）同自動維修診斷
+    # （self_repair）直接叫 Hydrogen，唔經 route。日常改由 Codex／Claude subagent 做。
+    "lookup": ("A", [("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
+    "big-read": ("A", [("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
+    "edit": ("A", [("chore", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
+    "feature": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
     "heavy": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "大型實作、長時間腳本、重構（太大就拆細畀 sprint）"),
     "3d": ("C", [("grunt", "codex"), ("opus", "")], "3D／Blender（bpy）、遊戲素材；難題先 route design"),
     "review": ("B", [("review", "codex"), ("opus", "")], "B 級覆核：模型、leakage、release、排程（Opus 頂上時可加 third 輔助）"),
@@ -1331,6 +1362,7 @@ def cmd_run(args) -> int:
         if (args.model or "").startswith("gemini-"):
             args.model = None  # Gemini 模型名唔可以帶去 Codex
     before = read_limits()
+    before_at = time.time()
     state, why = budget_state(before)
     if state == "stop":
         # --force 都唔可以越過停派線（AGENTS.md）
@@ -1416,9 +1448,13 @@ def cmd_run(args) -> int:
     changes = changed_files(cwd) if sandbox != "read-only" else []
     weekly_pp = None
     after = read_limits()
+    after_at = time.time()
+    observation = None
     if before and after and before.weekly and after.weekly \
             and abs(before.weekly.resets_at - after.weekly.resets_at) < 3600:
         weekly_pp = round(after.weekly.used - before.weekly.used, 2)
+        observation = {"start": before_at, "end": after_at, "before": before.weekly.used,
+                       "after": after.weekly.used, "resets_at": before.weekly.resets_at}
 
     entry = {
         "ts": started, "role": role, "model": model, "effort": args.effort or ROLES[role][1],
@@ -1426,7 +1462,7 @@ def cmd_run(args) -> int:
         "thread_id": thread_id, "budget_state": state, "forced": forced,
         "input_tokens": usage.get("input_tokens"), "cached_input_tokens": usage.get("cached_input_tokens"),
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
-        "weekly_pp": weekly_pp,
+        "weekly_pp": weekly_pp, "weekly_observation": observation,
         "title": args.title, "error": None if ok else (" | ".join(errors) or "冇輸出"),
     }
     if append_ledger(entry) is None:

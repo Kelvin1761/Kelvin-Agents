@@ -85,6 +85,90 @@
       "dropped_form_rows": 9,
       "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
       "decided": "2026-11-25 Claude，跟 Kelvin 2026-10-15 既定規則（賽後抽＝頁面累積統計已計埋賽果；PIT 重抽已經冇可能）"
+    },
+    {
+      "meeting": "2026-11-29 Warrnambool Race 1-9",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 30,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-29 Traralgon Race 1-8",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 10,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-29 Hobart Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 30,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Yarra Valley Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 25,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Wagga Riverside Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 11,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Sandown Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 44,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Rosehill Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 45,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Morphettville Race 1-9",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 33,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Kempsey Race 1-6",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 8,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Kembla Grange Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 5,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Gold Coast Race 1-8",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 7,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-11-28 Doomben Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 32,
+      "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
+      "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
     }
   ]
 }
