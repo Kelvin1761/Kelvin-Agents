@@ -46,7 +46,8 @@ def rows(ledger=None):
             if r.get('row_type') == 'settlement' and r.get('outcome') in ('hit', 'miss') and _verified_settlement(r):
                 settle.setdefault(key, r)
             elif (r.get('row_type') == 'model_obs' and r.get('snapshot_role') == 'production' and r.get('post_tip') is False
-                  and not r.get('late_write') and str(r.get('probability_model_id') or '').startswith(PREFIX)):
+                  and not r.get('late_write') and r.get('tip_unknown') is not True
+                  and str(r.get('probability_model_id') or '').startswith(PREFIX)):
                 if key not in obs or str(r.get('recorded_at')) < str(obs[key].get('recorded_at')):
                     obs[key] = r
         for key, r in obs.items():

@@ -206,3 +206,15 @@ def test_s2_frozen_verdict_shows_decided_on_board():
     row = tracker._board_row(fb, interim, {"bets": 260, "checkpoint": {"bets": 250}, "ready": True,
                                            "verdict": "➡️ 繼續（中期唔判 PASS）"})
     assert row["status"] == "ready"
+
+
+def test_summary_and_verdicts_cover_sgm_return_and_m2():
+    """Sol 2026-12-03：SR／M2F 唔可以跌落「宗數」分支（KeyError 'events'），判決要顯示啱。"""
+    report = {t.key: {"days": 3, "bets": 10, "persist_player_games": 5, "events": 0, "event_legs": 0, "flagged_legs": 0,
+                      "checkpoint": {"days": 30, "bets": 100, "persist_player_games": 400, "events": 1, "event_legs": 1, "flagged_legs": 1}}
+              for t in tracker.FORWARD_TESTS}
+    line = tracker.summary_line(report)
+    assert "EXP-20261202-01 SR 3/30 日、10/100 注" in line and "持續傷缺 5/400 場次" in line
+    assert tracker._verdict({"test": "SR", "verdict": "bring_back"}).startswith("✅ 建議復出")
+    assert tracker._verdict({"test": "M2F", "verdict": "recommend_rollback"}).startswith("⚠️ 建議退回")
+    assert tracker._verdict({"test": "M2F", "verdict": "keep"}) == "維持 M2"
