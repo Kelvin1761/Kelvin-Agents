@@ -696,3 +696,4 @@
 - [EXP-20261202-01](EXP-20261202-01-nba-sgm-c-return-forward.md) — NBA SGM 穩膽（C 公式）復出 forward：11-30 起，≥30 日＋≥100 注判一次絕對 ROI CI。
 - [EXP-20261202-02](EXP-20261202-02-nba-miss-hypotheses-backtest.md) — NBA 精選失手三假設 ledger 回測（分鐘突變／模型市場分歧／前場主力缺陣籃板）：進行中。
 - [EXP-20261202-03](EXP-20261202-03-nba-featured-disagree-shadow-protocol.md) — NBA 精選剔走模型市場分歧 ≥15pp 紙上 shadow＋避開分鐘突變／前場主力缺陣籃板（12-03 起；各自被剔注 150 注判 ROI CI，Holm）：進行中。
+- [EXP-20261202-04](EXP-20261202-04-nba-ms2-disagreement-blend.md) — MS2 分歧保險掣（|S2−市場|≥15pp 另一個 S2 權重）walk-forward：進行中。
