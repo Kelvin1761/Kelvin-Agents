@@ -699,3 +699,4 @@
 - [EXP-20261202-04](EXP-20261202-04-nba-ms2-disagreement-blend.md) — MS2 分歧保險掣（|S2−市場|≥15pp 另一個 S2 權重）walk-forward：進行中。
 - [EXP-20261202-05](EXP-20261202-05-nba-minutes-role-change.md) — NBA 上場時間模型 M2：持續傷缺釋放分鐘＋接手正選＋減弱回歸：進行中。
 - [EXP-20261202-06](EXP-20261202-06-nba-minutes-m2-shadow-forward.md) — M2 上場時間 P1 shadow forward（p_s3；持續傷缺 400 場次＋21 日判）：進行中。
+- [EXP-20261203-01](EXP-20261203-01-nba-absence-return-scenario-study.md) — NBA 主力傷退／復出情境矩陣歷史量化（M3 第 1–2 步）：進行中。
