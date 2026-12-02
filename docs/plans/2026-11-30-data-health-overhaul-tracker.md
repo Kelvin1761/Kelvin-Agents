@@ -158,6 +158,11 @@
 - Astra NBA 審計第二次撞 5 小時上限失敗（冇自動重試）→ queue4 最尾單獨重派。
 - 隊列：queue3（AU×2、換騎、NBA 避開 arm、HKJC×4、Sol 場地）等 12-03 01:57；queue4 只喺 queue3 正常完成後開。週額度 30%。
 
+### E5. NBA 主力傷退／復出 blind spot（Kelvin 12-02：「blindspot 太大，要修；要全面」）
+- M1 MS2 分歧項 REJECT（EXP-20261202-04）。
+- M2 持續傷缺分鐘（EXP-20261202-05 NEEDS MORE TESTING → Kelvin 決定先上線＋rollback forward EXP-20261202-06）：ef1980a2 待 Sol（queue3 第一單）；Ware 12-03：v2 24.9 → M2 26.0（實際 29–31），只追到部分。
+- M3（Astra 設計，queue3 第一對）：情境矩陣 —— 傷退（頂上嘅人／本身正選隊友／板凳）、復出（本人限時／頂上嘅人回落／正選隊友 usage 收返）、多人同時缺陣、位置角色、對手方；分鐘＋每分鐘產出；先做歷史量化研究交 Opus 揀格再建模。depth chart 路線已 REJECT（EXP-20261121-60）。
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
