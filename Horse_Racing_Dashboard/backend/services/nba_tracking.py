@@ -143,6 +143,7 @@ def _featured_records(day, day_picks, actuals, sources=()):
         else:
             state, actual = 'pending', None
         profit = round(pick['price'] - 1, 2) if state == 'won' else -1 if state == 'lost' else None
+        why = _featured_why(report, pick)
         out.append({'id': f'nba:{day}:{tag}:featured', 'day': day, 'event_name': tag.replace('_', ' @ '),
                     'game_tag': tag, 'start_time_utc': odds.get('event_start_time'), 'published_at': published,
                     'sportsbet_event_id': odds.get('sportsbet_event_id'),
@@ -154,9 +155,23 @@ def _featured_records(day, day_picks, actuals, sources=()):
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual,
-                              'settled_at': row.get('settled_at')}],
+                              'settled_at': row.get('settled_at'), 'why': why}],
                     'settled_at': row.get('settled_at')})
     return out
+
+
+def _featured_why(report, pick):
+    """Kelvin 2026-12-02：精選都要有「點解揀」。O/U 線借同一球員同一 stat 嘅 milestone 腿（featured.py：
+    over X.5 == ceil(X.5)+），所以分析數據就係嗰條腿嘅 explain／機率。只顯示，唔影響揀注或結算。"""
+    try:
+        sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    row = next((l for l in sidecar.get('legs') or [] if isinstance(l, dict)
+                and l.get('player') == pick.get('player') and l.get('market') == pick.get('market')
+                and _number(l.get('line')) and _number(pick.get('milestone_line'))
+                and float(l['line']) == float(pick['milestone_line'])), None)
+    return _why(row, sidecar)
 
 
 def _why(row, sidecar):
