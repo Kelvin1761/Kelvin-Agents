@@ -3536,6 +3536,17 @@ def missing_race_day_odds(folder: Path, day: str) -> list[int]:
                                 field_size=starter_count(folder, race))]
 
 
+def odds_not_open_for_meeting(runlog: RunLog, meeting: str) -> bool:
+    """Only exempt an exact dated venue already classified by dashboard validation."""
+    key = archive_dashboard_key(meeting)
+    day, _, venue = key.partition("|")
+    for item in (runlog.data.get("dashboard_validation") or {}).get("odds_not_open") or []:
+        other_day, sep, other_venue = str(item).partition("|")
+        if sep and day == other_day and normalise(venue) == normalise(other_venue):
+            return True
+    return False
+
+
 def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) -> bool:
     """Refresh completed overnight meetings skipped by the fill-today analyser.
 
@@ -3544,9 +3555,11 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
     yet published is therefore skipped as complete during discovery without
     receiving a race-day odds snapshot. Refresh only those stale folders.
     """
+    runlog.data["fill_today_odds_non_odds_failure"] = False
     day = today.isoformat()
     stale = [(folder, missing_race_day_odds(folder, day)) for folder in folders]
-    stale = [(folder, races) for folder, races in stale if races]
+    stale = [(folder, races) for folder, races in stale
+             if races and not odds_not_open_for_meeting(runlog, folder.name)]
     if not stale:
         return True
     runlog.step(
@@ -3557,9 +3570,11 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
     )
     api = events_by_day(api_next_events(runlog))
     if not api.get(day):
+        runlog.data["fill_today_odds_non_odds_failure"] = True
         runlog.step("fill-today-odds", "failed", detail="NextEvents API 冇今日資料")
         return False
     ok = True
+    non_odds_failure = False
     for folder, _races in stale:
         try:
             refresh_one_meeting(runlog, folder, api)
@@ -3571,11 +3586,14 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
                 runlog.warn(f"{folder.name}: 覆核後仍冇有效當日 win/place odds R{remaining}")
         except TemporaryFailure as exc:
             ok = False
+            non_odds_failure = True
             runlog.meeting(folder.name, "refresh_deferred", detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             ok = False
+            non_odds_failure = True
             runlog.error("fill-today-odds", f"{folder.name}: {type(exc).__name__}: {exc}")
     runlog.step("fill-today-odds", "ok" if ok else "partial")
+    runlog.data["fill_today_odds_non_odds_failure"] = non_odds_failure
     return ok
 
 
@@ -4673,7 +4691,8 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
         if step.get("step") == "odds-snapshot":
             latest_odds[step.get("meeting")] = step.get("status")
     missing_odds = sorted(str(name) for name, status in latest_odds.items()
-                          if status in {"missing", "partial"})
+                          if status in {"missing", "partial"}
+                          and not odds_not_open_for_meeting(runlog, str(name)))
     display_issues = (runlog.data.get("dashboard_validation") or {}).get("quality_issues") or []
     if missing_odds or display_issues:
         runlog.step("outcome", "odds-degraded", meetings=missing_odds,
@@ -4973,7 +4992,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             for folder in filled:
                 if folder not in updated:
                     updated.append(folder)
-            if not refresh_fill_today_odds(runlog, filled, today):
+            if (not refresh_fill_today_odds(runlog, filled, today)
+                    and runlog.data.get("fill_today_odds_non_odds_failure", True)):
                 temporary = True
         except TemporaryFailure as exc:
             # 今日冇賽事、索引頁攞唔到 —— 都唔應該令早更失敗。

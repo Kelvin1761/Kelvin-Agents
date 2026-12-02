@@ -59,6 +59,25 @@ def test_missing_odds_change_success_exit_and_later_recovery_clears_it():
         assert S.finish_run(runlog, True, False) == S.EXIT_OK
 
 
+def test_unopened_venue_is_exempt_only_for_exact_day_and_venue(tmp_path):
+    sandown = "2026-12-02 Sandown Race 1-8"
+    runlog = MagicMock()
+    runlog.data = {"meetings_processed": [], "steps": [
+        {"step": "odds-snapshot", "meeting": sandown, "status": "missing"}],
+        "dashboard_validation": {"odds_not_open": ["2026-12-02|Sandown"]}}
+    with patch.object(S, "close_browser"):
+        assert S.finish_run(runlog, True, False) == S.EXIT_OK
+        runlog.data["dashboard_validation"]["odds_not_open"] = ["2026-12-01|Sandown"]
+        assert S.finish_run(runlog, True, False) == S.EXIT_TEMPORARY
+    folder = tmp_path / sandown
+    folder.mkdir()
+    (folder / "12-02 Race 1 Racecard.md").write_text("card")
+    runlog.data["dashboard_validation"]["odds_not_open"] = ["2026-12-02|Sandown"]
+    with patch.object(S, "api_next_events") as api:
+        assert S.refresh_fill_today_odds(runlog, [folder], date(2026, 12, 2))
+        api.assert_not_called()
+
+
 def test_dashboard_checks_prices_per_race_and_runner():
     payload = {"meetings": [{"date": "2026-10-16", "venue": "Gatton", "region": "au"}],
                "races": {"2026-10-16|Gatton": {"races_by_analyst": {"Kelvin": [
