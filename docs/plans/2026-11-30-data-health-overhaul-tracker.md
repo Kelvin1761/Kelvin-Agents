@@ -146,6 +146,12 @@
 - 隊列：queue2（網球場地 r3、Astra HKJC／NBA／網球審計）→ queue3（AU 修正兩單、換騎 A/B/D）。
 - 已知 bug 待修：codex_delegate 讀數過舊時連探測都攔（12-02 用 codex exec 手動解）。
 
+### E3. 12-02 傍晚
+- NBA 失手假設（EXP-20261202-02）：H2 分歧 ≥15pp 支持（−7pp，Holm .0015）；H1 分鐘突變、H3 前場缺陣籃板、H4 主力復出全部唔支持（Kelvin 理論；模型＋市場已計入）。精選紙上 shadow EXP-20261202-03：DS／AV_H1／AV_H3／AV_H4 四 arm（12-03 起，被剔注 150 判，Holm）＋SGM_AV（SGM 復出 forward 內）。實作 → queue3。
+- Astra HKJC 審計：M 字頭馬晨操全漏（46/46）＋連帶漏轉場分（竹蜻蜓 +1.12）、退出當上仗、表現數字路程估錯、forward 配對門檻、10/07 排除、快照揀選、證據路徑、初出顯示 → queue3 四單 Terra。
+- 網球場地：Challenger 11 月 561/592（95%）；Sol 覆核排 queue3；Opus 本機重播（main 對後備）跑緊。
+- Codex：15:52 重置後兩份 Astra＋三單 Terra 已用 5 小時窗 92%（週 14%）；隊列 20:52 繼續。
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
