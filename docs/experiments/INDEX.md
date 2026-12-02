@@ -694,3 +694,4 @@
 - [EXP-20261201-22](EXP-20261201-22-nba-ms2-publish-gate.md) — NBA MS2 精選重播 gate：作廢（MS2 11-27 已上線，baseline 混咗）；乾淨比較見 -23。
 - [EXP-20261201-23](EXP-20261201-23-nba-ms2-improvement-walkforward.md) — NBA MS2 改善 walk-forward（11-28…12-01 新數據）：凍結 MS2 對舊 MS 再確認（−0.0020，Holm 過）；四個改良版都唔過 → 維持現行。
 - [EXP-20261202-01](EXP-20261202-01-nba-sgm-c-return-forward.md) — NBA SGM 穩膽（C 公式）復出 forward：11-30 起，≥30 日＋≥100 注判一次絕對 ROI CI。
+- [EXP-20261202-02](EXP-20261202-02-nba-miss-hypotheses-backtest.md) — NBA 精選失手三假設 ledger 回測（分鐘突變／模型市場分歧／前場主力缺陣籃板）：進行中。
