@@ -1,6 +1,7 @@
 """Leaf scores: every 0–100 sub-score that feeds a 9D dimension, plus the
 jockey/trainer context adjustments and the composite (`_ability_score`).
 """
+import os
 import re
 
 from . import scoring
@@ -1081,6 +1082,9 @@ class LeafScores:
         return 0.0
 
     def _jockey_change_adjustment(self, jockey_change_rows):
+        # EXP-20261201-21: isolated, opt-in removal of the existing penalty.
+        if os.environ.get("WC_HKJC_JC_ARM") == "C":
+            return 0.0
         keep = jockey_change_rows.get(False) if jockey_change_rows else None
         change = jockey_change_rows.get(True) if jockey_change_rows else None
         if not keep or not change:
