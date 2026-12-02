@@ -126,6 +126,18 @@ class ConfirmedTournamentMeta:
 CONFIRMED_TOURNAMENTS: tuple[ConfirmedTournamentMeta, ...] = (
     ConfirmedTournamentMeta(
         tour="WTA",
+        tournament_name="IEB+ Argentina Open, Buenos Aires",
+        level="125",
+        surface="Clay",
+        indoor_outdoor=None,
+        source_url="https://wtafiles.wtatennis.com/pdf/draws/2026/2052/OP.pdf",
+        source_note="WTA order of play identifies Trevisan v Akli; composite 867 is a provider ID, not a WTA ID",
+        aliases=("867-2026",),
+        valid_from="2026-11-22",
+        valid_until="2026-11-29",
+    ),
+    ConfirmedTournamentMeta(
+        tour="WTA",
         tournament_name="Toray Pan Pacific Open Tennis",
         level="WTA_500",
         surface="Hard",
