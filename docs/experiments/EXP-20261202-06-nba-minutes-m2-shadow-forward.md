@@ -17,3 +17,7 @@
 - **live**：時間預測改用 P1（minutes_m2）→ `p_s3`；發佈 `p_final` = MS2 公式用 `p_s3`（凍結 MS2 係數不變）；新 `probability_model_id`；精選新 RULE 版本（F250／F1000 由新版本重新計）。
 - **rollback shadow**：舊 MS2（用 `p_s2`）照計，寫 `p_ms2_v2`；`WC_NBA_MINUTES_MODEL=v2` 即時回退。
 - **forward 監察（凍結）**：同上面主指標，但方向調轉做護欄：夠數（持續傷缺 ≥400 球員場次＋≥21 日）時，若舊 MS2（`p_s2`）對新 `p_final` 嘅 log-loss 差 CI 上限 < 0（舊版顯著較好）→ `recommend_rollback`（Kelvin 決定）；否則維持。分鐘 MAE 子集照報。
+
+## 修訂 2（Opus 2026-12-02，實作前定）
+- 跟 MS2 11-27 上線先例：**唔開新精選 RULE**、F250／F1000 唔重設；記錄以 `probability_model_id`（`nba_engine:ms2m2:` vs `nba_engine:ms2:`）分模型。
+- 實測（Ware，12-03 情境）：Turner 入 `pool_persist`（25.0），v2 24.9 → M2 26.0 分鐘（近兩場實際 29–31）：方向啱但只追到部分。已知限制：比賽中受傷嘅第一場（上一場有打）唔算持續傷缺。
