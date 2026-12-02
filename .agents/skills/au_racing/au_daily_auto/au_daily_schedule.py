@@ -3089,6 +3089,10 @@ def stored_race_state(folder: Path) -> dict[int, dict]:
 # 都係同一族），六個真 slug 全部配得中而且唔會亂配。
 def index_slug_for(index: dict, folder_name: str) -> str | None:
     venue = re.sub(r"\s+Race\s+[\d\-]+$", "", folder_name[11:]).strip()
+    # 完全同 key 先揀（Sol 12-03：Poly 資料夾唔可以被排先嘅草地 slug 搶走）
+    for slug in index:
+        if _venue_key(slug) == _venue_key(venue):
+            return slug
     for slug in index:
         if match_venue(slug, [venue]):
             return slug
