@@ -28,3 +28,6 @@ A、B、C 僅處理 baseline 實際觸發的換騎 −1.5，沿用現有上仗�
 ## Opus 補充（2026-12-02，開跑前）
 - Terra 核實：`features/jockey.py:69` 騎師冇評級（tier 60）時以**匹馬** PDF 海外往績代填騎師分 70／85。Opus 查 2026 年全部 HKJC 場次 Logic：**觸發 0 次**（連續評級覆蓋晒現役騎師）。國際賽周客串騎師可能觸發 → 由 D 臂截住（基礎分 60）；live 暫時唔另外改。
 - 預先登記由 Opus commit（Codex 委派規則唔准 commit）。
+
+## Opus 裁定（2026-12-02，dev dump 之前）
+「loader 開檔前限日期」改為跟 HKJC 慣例：`hkjc_history_replay_eval.py run --meeting-root hkjc-history/replay_all --since 2020-09-01 --until 2024-07-31` 限 dev 窗；harness 載入全庫但逐賽日 as-of，洩漏由「追加未來賽果不變性」測試證明（同 EXP-20261201-20 一致）。其餘登記不變。
