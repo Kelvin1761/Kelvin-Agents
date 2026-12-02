@@ -21,3 +21,7 @@
 ## 修訂 2（Opus 2026-12-02，Kelvin「主力 returned 都會影響」；forward 數據前 commit）
 - **AV_H4（避開主力復出）**：精選注球員係「復出主力」本人，或者佢嘅隊友（定義同 EXP-20261202-02 H4）→ 剔走。
 - 加入同一個 Holm 家族（DS、AV_H1、AV_H3、AV_H4 四個），其餘判決規則不變。
+
+## 修訂 3（Opus 2026-12-02，Kelvin「this apply to sgm as well」；SGM 復出 forward 0 日數據時 commit）
+- **SGM_AV（次要，同 EXP-20261202-01 一齊判）**：用 EXP-20261202-01 同一批 C 正式注單（`nba_sgm_c` 凍結載入），每張注單標記「含任何一條 DS／AV_H1／AV_H3／AV_H4 腿」對「乾淨」。兩組各自報命中率同 $1 平注 ROI＋按日 bootstrap CI；夠數 = EXP-20261202-01 判決嗰陣（≥30 日＋≥100 注）。
+- 判讀：如果「含避開腿」組 ROI CI 上限 < 0 而且差過乾淨組，就建議 SGM 揀腿加避開規則（要另開 RULE 版本＋forward；Kelvin 決定）。唔郁 SGM 現行揀腿。
