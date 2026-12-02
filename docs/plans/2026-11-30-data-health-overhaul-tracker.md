@@ -152,6 +152,12 @@
 - 網球場地：Challenger 11 月 561/592（95%）；Sol 覆核排 queue3；Opus 本機重播（main 對後備）跑緊。
 - Codex：15:52 重置後兩份 Astra＋三單 Terra 已用 5 小時窗 92%（週 14%）；隊列 20:52 繼續。
 
+### E4. 12-02 晚
+- 網球場地後備影響量度：直接重播 0（上線後先生效，PIT 正確）；模擬 11 月 → 4.5% 盤 model_prob 變，中位 0.30pp、最大 2.78pp。已入 Sol brief。
+- Astra 網球審計：精選重播偷睇下一輪價、主卡舊價（11/52 轉價／撤盤）、CLV 用混價勝率低估差距（0.1021 → 0.0832）、Elo `INSERT OR IGNORE` 留舊值（歷史修復時處理）、dashboard 理由／機率顯示、manifest 遮住部分失敗、資料年齡假設 → queue4 四單 Terra。
+- Astra NBA 審計第二次撞 5 小時上限失敗（冇自動重試）→ queue4 最尾單獨重派。
+- 隊列：queue3（AU×2、換騎、NBA 避開 arm、HKJC×4、Sol 場地）等 12-03 01:57；queue4 只喺 queue3 正常完成後開。週額度 30%。
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
