@@ -694,3 +694,8 @@
 - [EXP-20261201-22](EXP-20261201-22-nba-ms2-publish-gate.md) — NBA MS2 精選重播 gate：作廢（MS2 11-27 已上線，baseline 混咗）；乾淨比較見 -23。
 - [EXP-20261201-23](EXP-20261201-23-nba-ms2-improvement-walkforward.md) — NBA MS2 改善 walk-forward（11-28…12-01 新數據）：凍結 MS2 對舊 MS 再確認（−0.0020，Holm 過）；四個改良版都唔過 → 維持現行。
 - [EXP-20261202-01](EXP-20261202-01-nba-sgm-c-return-forward.md) — NBA SGM 穩膽（C 公式）復出 forward：11-30 起，≥30 日＋≥100 注判一次絕對 ROI CI。
+- [EXP-20261202-02](EXP-20261202-02-nba-miss-hypotheses-backtest.md) — NBA 精選失手三假設 ledger 回測（分鐘突變／模型市場分歧／前場主力缺陣籃板）：進行中。
+- [EXP-20261202-03](EXP-20261202-03-nba-featured-disagree-shadow-protocol.md) — NBA 精選剔走模型市場分歧 ≥15pp 紙上 shadow＋避開分鐘突變／前場主力缺陣籃板（12-03 起；各自被剔注 150 注判 ROI CI，Holm）：進行中。
+- [EXP-20261202-04](EXP-20261202-04-nba-ms2-disagreement-blend.md) — MS2 分歧保險掣（|S2−市場|≥15pp 另一個 S2 權重）walk-forward：進行中。
+- [EXP-20261202-05](EXP-20261202-05-nba-minutes-role-change.md) — NBA 上場時間模型 M2：持續傷缺釋放分鐘＋接手正選＋減弱回歸：進行中。
+- [EXP-20261202-06](EXP-20261202-06-nba-minutes-m2-shadow-forward.md) — M2 上場時間 P1 shadow forward（p_s3；持續傷缺 400 場次＋21 日判）：進行中。
