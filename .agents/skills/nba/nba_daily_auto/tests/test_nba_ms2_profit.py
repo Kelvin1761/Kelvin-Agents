@@ -71,6 +71,15 @@ def test_snapshot_manifest_and_missing_legacy(tmp_path):
 def test_partial_settlement_and_frozen_result(tmp_path, monkeypatch):
     ev = module('mp_partial_test', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
     monkeypatch.setattr(ev, 'production_games', fixture_games)
+    # 固定測試時鐘（12-03 時間炸彈：11-29 嘅 grace 期過咗就唔再 pending）；零 production 改動
+    real = ev.datetime
+
+    class FixedClock(real):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = real(2026, 11, 30, 12, 0, tzinfo=ev.SYDNEY)
+            return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+    monkeypatch.setattr(ev, 'datetime', FixedClock)
     root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
     ledger.mkdir()
     for day in ('2026-11-29', '2026-11-30'):

@@ -178,7 +178,8 @@ def _why(row, sidecar):
     """What this leg was priced and picked from, for the dashboard's「點解揀」panel. Display only."""
     if not isinstance(row, dict):
         return None
-    out = {k: row.get(k) for k in ('price', 'p_market', 'p_s', 'p_c', 'p_final', 'p_l10_base_rate', 'hit_l5', 'cov')}
+    out = {k: row.get(k) for k in ('price', 'p_market', 'p_s', 'p_c', 'p_final', 'p_l10_base_rate', 'hit_l5', 'cov',
+                                    'p_s2', 'p_s3', 'minutes_ratio', 'minutes_ratio_m2', 'pool_persist')}
     out.update(row.get('explain') or {})
     out['rule'] = (sidecar.get('selection_diagnostics') or {}).get('rule')
     return out

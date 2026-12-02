@@ -147,8 +147,12 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     for t in (away, home):
         # 持續傷缺：上一場已缺陣（absent_prev）而 21:00 ESPN 列 Out 嘅常規球員分鐘總和
         roster = players.get(t, []) or []
-        out_ids = {str(p.get("player_id")) for p in roster
-                   if classify_injury_status(_injury(package.get("injuries"), t, p.get("name", "")) or p.get("status")) == "out"}
+        out_ids = set()
+        for p in roster:
+            raw = _injury(package.get("injuries"), t, p.get("name", "")) or p.get("status")
+            # 同訓練一致（當場 DNP）：Out／Doubtful／停賽計；離隊（not on verified roster）唔計 —— Sol 12-03
+            if classify_injury_status(raw) == "out" and "roster" not in str(raw or "").lower():
+                out_ids.add(str(p.get("player_id")))
         persist_by_team[t] = round(sum(float(m) for pid, m in (absent_prev.get(t) or {}).items() if str(pid) in out_ids), 3)
     for category, by_player in (odds.get("player_props") or {}).items():
         stat = CATEGORY.get(category)

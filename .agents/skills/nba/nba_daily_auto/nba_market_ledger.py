@@ -497,6 +497,10 @@ def record_snapshot(
                 **{name: _float(leg.get(name)) for name in ENGINE_COMPONENTS},
                 "probability_model_id": leg.get("probability_model_id"),
                 "legacy_probability_model_id": leg.get("legacy_probability_model_id"),
+                # M2 forward（EXP-20261202-06）：持續傷缺分鐘同兩個時間比例（只記錄）
+                "pool_persist": _float(leg.get("pool_persist")),
+                "minutes_ratio": _float(leg.get("minutes_ratio")),
+                "minutes_ratio_m2": _float(leg.get("minutes_ratio_m2")),
                 "picked": bool(leg.get("picked")), "picked_in": leg.get("picked_in") or [],
                 "prop_training": nba_prop_training.observation(training_source, leg),
             })
