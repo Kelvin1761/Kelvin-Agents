@@ -138,6 +138,14 @@
 | 2 | Opus 分流：bug → Terra 修＋Sol 覆核＋發佈；改善／refit → 預先登記＋功效＋model gate；唔值得 → 記原因 | ⏳ |
 | 3 | 逐批執行（每次 1–2 單；Terra 兩次唔掂升 Astra） | ⏳ |
 
+### E2. 12-02 進度（Codex 12-02 15:52 重置；只准一條隊列 ≤2 單、唔自動重試）
+- ✅ 上線：gap_report 修正 5c92ecde；AU 首見閘第 2 步 e774a858；Sol 三項修正 87a82908；codex 預算分攤 424cfb5b；NBA 精選「點解揀」＋SGM C 復出 forward（EXP-20261202-01）ee171e92；文件：EXP-20 判決 196b28b0、MS2 記錄 fb41a93a。
+- ❌ REJECT：HKJC 人馬歷史 C1（dev PASS、holdout 確認唔到）、C2（冇訊號）。
+- 更正：MS2 11-27 已上線（Opus 冇查清楚就開 gate；記憶已記）。
+- Astra AU 審計 10 項：#1 開跑後改排名（9 場）、#3 Time 合併 2,727 可補、#5 未開盤豁免矛盾、#8 首見查詢 755MB、#9 Sunshine Coast Poly → queue3 修；#6 覆盤口徑 Opus 定「逐場開跑前最後已發佈版」；#2 排除場地可用賽前快照回放、#10 新研究 → 稍後。
+- 隊列：queue2（網球場地 r3、Astra HKJC／NBA／網球審計）→ queue3（AU 修正兩單、換騎 A/B/D）。
+- 已知 bug 待修：codex_delegate 讀數過舊時連探測都攔（12-02 用 codex exec 手動解）。
+
 ## C. 決策紀錄
 - 11-30 Kelvin：Codex 40pp 今明兩日用盡；Terra／Astra 超預算照派。
 - 11-30 Opus：AU 假設 9／14（>90 vs ≥90 日）合併，統一 ≥90。
