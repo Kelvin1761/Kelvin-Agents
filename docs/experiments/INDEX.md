@@ -693,3 +693,4 @@
 - [EXP-20261201-20](EXP-20261201-20-hkjc-jockey-history-combo.md) — HKJC 人馬歷史 fallback（hk_history 逐仗）＋騎練組合 10–39 仗收縮：**REJECT** —— C1 dev v5.2 PASS 但 holdout 確認唔到；C2 冇訊號；原 EXP-20261130-01 改號。
 - [EXP-20261201-22](EXP-20261201-22-nba-ms2-publish-gate.md) — NBA MS2 精選重播 gate：作廢（MS2 11-27 已上線，baseline 混咗）；乾淨比較見 -23。
 - [EXP-20261201-23](EXP-20261201-23-nba-ms2-improvement-walkforward.md) — NBA MS2 改善 walk-forward（11-28…12-01 新數據）：凍結 MS2 對舊 MS 再確認（−0.0020，Holm 過）；四個改良版都唔過 → 維持現行。
+- [EXP-20261202-01](EXP-20261202-01-nba-sgm-c-return-forward.md) — NBA SGM 穩膽（C 公式）復出 forward：11-30 起，≥30 日＋≥100 注判一次絕對 ROI CI。

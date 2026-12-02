@@ -548,3 +548,17 @@ def test_merge_empty_local_records_preserves_both_cached_kinds():
     result=_merge_sports_feed({'sports':{'nba':{'tracking':old}}}, {'sports':{'nba':{'tracking':fresh}}})['sports']['nba']['tracking']
     assert result['records'] == old['records']
     assert result['featured_records'] == old['featured_records']
+
+
+def test_featured_pick_carries_milestone_leg_analysis(tmp_path):
+    """Kelvin 2026-12-02：精選都要有「點解揀」—— 借同一球員同一 stat 嘅 milestone 腿 explain。"""
+    import services.nba_tracking as nt
+    report = tmp_path / 'Game_A_B_Full_Analysis.md'
+    sidecar = {'legs': [{'player': 'P', 'market': 'reb', 'line': 4.0, 'price': 1.3, 'p_final': .7, 'p_s': .68,
+                         'explain': {'l10': [5, 3, 4], 'avg': 4.0, 'expect': {'mu': 4.2}}},
+                        {'player': 'P', 'market': 'reb', 'line': 5.0, 'price': 2.0, 'p_final': .4}]}
+    Path(str(report) + '.market_legs.json').write_text(json.dumps(sidecar))
+    why = nt._featured_why(report, {'player': 'P', 'market': 'reb', 'milestone_line': 4.0})
+    assert why['l10'] == [5, 3, 4] and why['p_s'] == .68 and why['expect']['mu'] == 4.2
+    assert nt._featured_why(report, {'player': 'Q', 'market': 'reb', 'milestone_line': 4.0}) is None
+    assert nt._featured_why(tmp_path / 'missing.md', {'player': 'P', 'market': 'reb', 'milestone_line': 4.0}) is None
