@@ -32,12 +32,19 @@ def config(path: str | None = None) -> dict:
 
 
 def probability_model_id(cfg: dict | None = None) -> str:
-    """Identity of the published probability: every coefficient, no descriptive notes."""
+    """Identity of the published probability: every coefficient, no descriptive notes.
+
+    M2 minutes (EXP-20261202-06) is published unless WC_NBA_MINUTES_MODEL=v2; the id says which.
+    """
+    import os
     c = cfg or config()
-    numbers = {name: {k: v for k, v in c[name].items() if not k.startswith("_")}
-               for name in ("c_layer", "ms_layer", "ms2_layer", "season_rate", "minutes_v2")}
+    names = ("c_layer", "ms_layer", "ms2_layer", "season_rate", "minutes_v2")
+    m2 = os.environ.get("WC_NBA_MINUTES_MODEL", "m2") != "v2" and "minutes_m2" in c
+    if m2:
+        names = names + ("minutes_m2",)
+    numbers = {name: {k: v for k, v in c[name].items() if not k.startswith("_")} for name in names}
     raw = json.dumps(numbers, sort_keys=True, allow_nan=False).encode()
-    return f"nba_engine:ms2:{hashlib.sha256(raw).hexdigest()[:16]}"
+    return f"nba_engine:{'ms2m2' if m2 else 'ms2'}:{hashlib.sha256(raw).hexdigest()[:16]}"
 
 
 
