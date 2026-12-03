@@ -14,6 +14,15 @@ def player_name_key(name: str) -> str:
     return ' '.join(text.split())
 
 
+
+PROVIDER_ALIASES = {"alexandre sarr": "alex sarr"}
+
+
+def cross_book_key(name: str) -> str:
+    """Normalize identities across bookmakers without changing existing keys."""
+    key = player_name_key(name)
+    return PROVIDER_ALIASES.get(key, key)
+
 def availability_name_key(name) -> str:
     """Compact key for injury lists ('First Last' or 'Last,First'), suffixes dropped.
 

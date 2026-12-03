@@ -1,0 +1,170 @@
+import json
+import sys
+from pathlib import Path
+
+NBA = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(NBA))
+sys.path.insert(0, str(NBA / 'nba_daily_auto'))
+
+from nba_identity import cross_book_key, player_name_key
+from nba_ladbrokes import _write_once, match_event, parse_event_card, quote_sgm
+
+
+def test_parser():
+    card = {'markets': {'m': {'id': 'm', 'name': 'To Score 20+ Points'},
+                        'o': {'id': 'o', 'name': 'Player Points O/U - Alex Sarr', 'handicap': 19.5}},
+            'entrants': {'a': {'id': 'a', 'market_id': 'm', 'name': 'Alexandre Sarr (Washington Wizards)'},
+                         'b': {'id': 'b', 'market_id': 'o', 'name': 'Over'}},
+            'prices': {'a:1:': {'odds': {'numerator': 3, 'denominator': 2}},
+                       'b:1:': {'odds': {'numerator': 10, 'denominator': 11}}}}
+    result = parse_event_card(card)
+    assert result['milestones']['points']['Alexandre Sarr']['20']['price'] == 2.5
+    assert result['two_way']['points']['Alex Sarr']['line'] == 19.5
+    assert result['two_way']['points']['Alex Sarr']['over']['price'] == 1.909
+    assert cross_book_key('Alexandre Sarr') == cross_book_key('Alex Sarr')
+    assert player_name_key('Alexandre Sarr') == 'alexandre sarr'
+
+
+def test_match_and_write_once(tmp_path):
+    odds = {'away_team': 'Washington Wizards', 'home_team': 'Miami Heat', 'event_start_time': '2026-12-04T01:00:00Z'}
+    event = {'away_team': 'WAS', 'home_team': 'MIA', 'advertised_start': '2026-12-04T03:59:00Z'}
+    assert match_event(odds, [event]) == event
+    assert match_event(odds, [event, event]) is None
+    path = tmp_path / 'record.json'
+    assert _write_once(path, {'first': True})
+    assert not _write_once(path, {'first': False})
+    assert json.loads(path.read_text()) == {'first': True}
+
+
+def test_quote_batch():
+    def get(url, timeout):
+        assert timeout == 20 and 'event_selections=' in url
+        return {'prices': [{'event_id': 'e', 'odds': {'numerator': 73, 'denominator': 50}}]}
+    assert quote_sgm('e', [[{'market_id': 'm', 'entrant_id': 'a'}], []], get=get) == [2.46, None]
+
+
+def test_paper_arm_selection_and_write_once(tmp_path):
+    from dataclasses import dataclass
+    from nba_ladbrokes import paper_arm
+
+    @dataclass
+    class Leg:
+        player: str
+        team: str
+        stat: str
+        line: float
+        price: float
+        p_final: float
+
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    def write(path, value):
+        path.write_text(json.dumps(value))
+    write(snapshot / 'manifest.json', {'snapshot_role': 'production'})
+    write(snapshot / 'Sportsbet_Odds_WAS_MIA.json', {'event_start_time': '2026-12-04T01:00:00Z'})
+    write(snapshot / 'nba_game_data_WAS_MIA.json', {'meta': {'season_phase': 'REGULAR'}})
+    rows = [Leg('Alex Sarr', 'WAS', 'PTS', 20, 1.5, .8), Leg('Other', 'MIA', 'REB', 5, 1.4, .7)]
+    sidelegs = [{'player': l.player, 'market': {'PTS': 'pts', 'REB': 'reb'}[l.stat], 'line': l.line, 'p_final': l.p_final} for l in rows]
+    write(snapshot / 'Game_WAS_MIA_Full_Analysis.md.market_legs.json', {'legs': sidelegs, 'combos': [{'combo_id': '1', 'legs': sidelegs, 'sportsbet_sgm_price': 2.1}]})
+    write(tmp_path / 'Ladbrokes_Odds_WAS_MIA.json', {'ladbrokes_event_id': 'event', 'milestones': {'points': {'Alexandre Sarr': {'20': {'price': 1.7, 'market_id': 'm1', 'entrant_id': 'e1'}}}, 'rebounds': {'Other': {'5': {'price': 1.6, 'market_id': 'm2', 'entrant_id': 'e2'}}}}})
+    def select(legs, phase):
+        assert phase == 'REGULAR' and [l.price for l in legs] == [1.7, 1.6]
+        return legs, 'c'
+    prices = iter([2.4, 2.3])
+    def quote(event, combos):   # 一個組合一次報價（唔靠回傳次序）
+        assert event == 'event' and len(combos) == 1
+        return [next(prices)]
+    run = lambda: paper_arm(tmp_path, '2026-12-04', snapshot, build=lambda *_: (rows, {}), select=select, quote=quote)
+    assert run()['written'] == ['WAS_MIA']
+    record = json.loads((tmp_path / 'Ladbrokes_SGM_WAS_MIA.json').read_text())
+    assert record['decision'] == 'BET' and record['odds'] == 2.4
+    assert record['legs'][0]['sb_price'] == 1.5 and record['sb_combo']['lb_sgm_odds'] == 2.3
+    assert run()['existing'] == ['WAS_MIA']
+
+
+def test_scheduler_ladbrokes_failure_is_isolated(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    class Log:
+        def __init__(self):
+            self.calls = []
+        def step(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+    log = Log()
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    def fail(*args, **kwargs):
+        raise OSError('unavailable')
+    monkeypatch.setattr(schedule.subprocess, 'Popen', fail)
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, log)
+    assert log.calls[0][0] == ('ladbrokes', 'failed')
+
+
+def test_paper_arm_quote_failure_writes_nothing(tmp_path):
+    from dataclasses import dataclass
+    from nba_ladbrokes import paper_arm
+
+    @dataclass
+    class Leg:
+        player: str
+        team: str
+        stat: str
+        line: float
+        price: float
+        p_final: float
+
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    write = lambda path, value: path.write_text(json.dumps(value))
+    write(snapshot / 'manifest.json', {'snapshot_role': 'production'})
+    write(snapshot / 'Sportsbet_Odds_WAS_MIA.json', {'event_start_time': '2026-12-04T01:00:00Z'})
+    write(snapshot / 'nba_game_data_WAS_MIA.json', {'meta': {}})
+    rows = [Leg('A', 'WAS', 'PTS', 20, 1.5, .8)]
+    side = [{'player': 'A', 'market': 'pts', 'line': 20, 'p_final': .8}]
+    write(snapshot / 'Game_WAS_MIA_Full_Analysis.md.market_legs.json', {'legs': side, 'combos': []})
+    write(tmp_path / 'Ladbrokes_Odds_WAS_MIA.json', {'ladbrokes_event_id': 'e', 'milestones': {'points': {'A': {'20': {'price': 1.7, 'market_id': 'm', 'entrant_id': 'x'}}}}})
+    def quote(event, combos):
+        raise OSError('temporary')
+    result = paper_arm(tmp_path, '2026-12-04', snapshot, build=lambda *_: (rows, {}), select=lambda legs, phase: (legs, 'c'), quote=quote)
+    assert result['skipped'] == {'WAS_MIA': 'quote_failed_retry_later'}
+    assert not (tmp_path / 'Ladbrokes_SGM_WAS_MIA.json').exists()
+
+
+def test_scheduler_ladbrokes_runs_detached(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    calls = []
+    class Log:
+        def step(self, *args, **kwargs):
+            calls.append((args, kwargs))
+    class Proc:
+        pid = 4242
+    seen = {}
+    def popen(cmd, **kwargs):
+        seen.update(kwargs)
+        return Proc()
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', popen)
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, Log())
+    assert calls[0][0] == ('ladbrokes', 'started') and seen['start_new_session'] is True
+    assert (tmp_path / 'Ladbrokes_Capture.log').exists()
+
+
+def test_main_deploys_dashboard_only_when_new_slips_written(tmp_path, monkeypatch):
+    import nba_ladbrokes as mod
+    snap = tmp_path / 'snap'
+    snap.mkdir()
+    (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production'}))
+    deploys = []
+    monkeypatch.setattr(mod, 'capture', lambda *a, **k: {})
+    monkeypatch.setattr(mod, '_deploy_dashboard', lambda folder: deploys.append(folder) or 'ok')
+    args = ['--folder', str(tmp_path), '--date', '2026-12-04', '--snapshot', str(snap)]
+    monkeypatch.setattr(mod, 'paper_arm', lambda *a, **k: {'written': [], 'existing': ['A_B'], 'skipped': {}})
+    assert mod.main(args) == 0 and deploys == []
+    monkeypatch.setattr(mod, 'paper_arm', lambda *a, **k: {'written': ['A_B'], 'existing': [], 'skipped': {}})
+    assert mod.main(args) == 0 and deploys == [tmp_path]
+    import signal
+    signal.alarm(0)
+
+
+def test_deploy_dashboard_respects_disable(monkeypatch, tmp_path):
+    import nba_ladbrokes as mod
+    monkeypatch.setenv('WC_DISABLE_POST_SUCCESS_DEPLOY', '1')
+    assert mod._deploy_dashboard(tmp_path) == 'disabled'

@@ -3137,3 +3137,12 @@ test('featured CLV displays close, line movement, pending and notice',()=>{
   assert.match(html,/收市 \+1\.2pp/);assert.match(html,/收市線 20\.5→21\.5（順）/);
   assert.match(html,/收市價：開波後先有/);assert.match(html,/收市價對照（CLV）/);
 });
+
+test('NBA Ladbrokes paper section displays separate settled slips', () => {
+  const rec={id:'nba:2026-12-04:BOS_NYK:ladbrokes_sgm',day:'2026-12-04',game_tag:'BOS_NYK',event_name:'BOS @ NYK',odds:2.5,state:'won',profit:1.5,legs:[{player:'Player',market:'pts',line:20,lb_price:1.6,sb_price:1.5,state:'won',actual:25}]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[rec]}}}}});
+  const html=api.renderSportsWorkspace('nba');
+  assert.match(html,/Ladbrokes SGM（紙上追蹤）/);
+  assert.match(html,/LB 價 1\.60 \/ SB 價 1\.50/);
+  assert.match(html,/注數 1 · 中 1/);
+});

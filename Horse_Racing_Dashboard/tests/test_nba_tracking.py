@@ -562,3 +562,32 @@ def test_featured_pick_carries_milestone_leg_analysis(tmp_path):
     assert why['l10'] == [5, 3, 4] and why['p_s'] == .68 and why['expect']['mu'] == 4.2
     assert nt._featured_why(report, {'player': 'Q', 'market': 'reb', 'milestone_line': 4.0}) is None
     assert nt._featured_why(tmp_path / 'missing.md', {'player': 'P', 'market': 'reb', 'milestone_line': 4.0}) is None
+
+
+def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
+    day = '2026-12-04'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    legs = [{'player': 'First Player', 'team': 'BOS', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4},
+            {'player': 'Second Player', 'team': 'NYK', 'market': 'reb', 'line': 6, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4}]
+    payload = {'target_date': day, 'tag': TAG, 'decision': 'BET', 'odds': 2.5, 'legs': legs, 'sb_combo': {},
+               'captured_at': '2026-12-03T10:10:00+00:00', 'event_start_time': '2026-12-04T00:40:00+00:00'}
+    (folder / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(payload))
+    # 開波後先報價嘅紀錄唔計（EXP-20261203-41）
+    (folder / 'Ladbrokes_SGM_LATE_TAG.json').write_text(json.dumps({**payload, 'tag': 'LATE_TAG', 'captured_at': '2026-12-04T01:00:00+00:00'}))
+    (folder / 'Ladbrokes_SGM_NO_BET.json').write_text(json.dumps({**payload, 'tag': 'NO_BET', 'decision': 'NO_BET'}))
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    def settle(outcomes):
+        rows = [{**leg, 'row_type': 'settlement', 'target_date': day, 'game_tag': TAG, 'outcome': outcome,
+                 'actual': 25, 'results_sha256': 'a'*64, 'settled_at': '2026-10-25T03:00:00+00:00'} for leg, outcome in zip(legs, outcomes)]
+        (ledger / f'{day}.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+    settle(['hit', 'hit'])
+    out = build(tmp_path)
+    assert out['records'] == [] and out['featured_records'] == []
+    assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['profit'] == 1.5
+    assert out['ladbrokes_summary']['bets'] == 1 and out['ladbrokes_summary']['wins'] == 1
+    settle(['miss', 'void'])
+    out = build(tmp_path)
+    assert out['ladbrokes_records'][0]['state'] == 'void'
+    assert out['ladbrokes_summary']['bets'] == 0
