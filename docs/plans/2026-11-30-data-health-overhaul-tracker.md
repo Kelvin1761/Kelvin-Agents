@@ -190,3 +190,16 @@
 - 網球 TML 覆蓋 ⚠️ = 身份閘攔住衝突行（KE64 等），即「TML 身份歷史修復」待辦，唔係匯入壞。
 - 自動維修 Luna 後備診斷唔識用工具（只列工具清單）→ 跟進：後備改 Terra low。
 - HKJC 晨操 ID（Astra #1#2）、forward 門檻（#5#8）：Terra r1 → Sol FIX → r2 隊列中。
+
+### E8. 12-03 晚 → 12-04 朝（Opus 自動跑；Kelvin「auto run until we finish」）
+已上 main（全部 Sol SHIP、full gate 過、Telegram primary 已報）：
+- f409c78d HKJC 晨操官方 ID＋品牌後備；8c382672 HKJC 表現數字官方路程（dev REJECT 但 Kelvin 批「數據修正」上）。
+- 62d97447 網球審計（精選數據閘、重播用當時賽程狀態）；7e43a0c0 網球場地後備（r1–r10，as-of 版本化 `meta_changed_at`）。
+- 3bda9144 NBA 避開 arm 紙上評估＋tracker；**事故**：用 `git checkout 分支 -- 檔` 砌 release 覆蓋咗 Ladbrokes／SBE 5 個 forward 登記 → 35ab3093 三方合併補返（記憶：release-checkout-overwrite-drops-main-changes）。之後一律 `merge --squash`／`apply --3way`。
+- f0ff9844 HKJC forward tracker 版本化證據、7 日讀者窗、首次達標 at-least-once。
+- **b57ddace NBA M3 上場時間上線**（12-04 21:00 起；EXP-20261203-01 修訂 7／8）：dev (a) 受影響 MAE −0.150 [−0.243,−0.059]；今季 (b) log-loss +0.00001 [−0.00008,+0.00009] 冇顯著變差；returning 特徵今季未驗到（21:00 仍 Out）；M3F forward 監察；`WC_NBA_MINUTES_MODEL=m2` 退回。生產 id `nba_engine:ms2m3:208dc2de:7fd7e774f78377ba` 已核。
+未完成（交接）：
+- 網球審計 #2/#6/#7/#9（`wt-tncard`）、HKJC 審計 #3/#6/#7/#9（`wt-hkjcfix`）：Terra 排 12-04 09:52 自動開跑（Codex 5 小時窗 81%）。結果喺 `results/r-tn-card.md`、`r-hkjc-fix.md`，要 Opus 收貨＋Sol 覆核＋發佈。
+- AU 逐場發佈版本索引（開跑後封存）：session 卡 task_39ea780f 等 Kelvin 開；`claude-au-freeze-20261203` 只作參考。
+- 隊列後續：jchange3（EXP-20261201-21）、NBA Astra 審計拆細重派、AU #2/#10、TML 身份修復＋Elo INSERT OR IGNORE、自動維修 Luna→Terra 後備；網球 tennisdata／heuristic 級別行未收緊。
+- 額度：Claude 本週 94%（12-06 14:00 重置）→ 只做必要；Gemini 用晒（12-10 20:10）→ review_ai／self_repair 嘅 Hydrogen 會失敗。
