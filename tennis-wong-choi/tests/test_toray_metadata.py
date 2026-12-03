@@ -103,3 +103,25 @@ def test_undated_existing_metadata_is_unchanged():
     before = confirmed_competition_meta("ATP Halle", "ATP")
     assert confirmed_competition_meta("ATP Halle", "ATP", match_date="2027-06-01") == before
     assert before.level == "ATP_500" and before.surface == "Grass"
+
+
+def test_reused_numeric_id_requires_tour_and_edition(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.pricing.props import _match_meta
+
+    init_db()
+    with get_connection() as conn:
+        conn.execute("INSERT INTO tournaments (id,name,tour,external_id,source_provider,created_at,updated_at) VALUES (1,'867-2026','WTA','867-2026','test','2026','2026')")
+        for pid in (1, 2):
+            conn.execute("INSERT INTO players (id,name,tour,source_provider,created_at,updated_at) VALUES (?,?,'WTA','test','2026','2026')", (pid, str(pid)))
+        conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (1,'WTA','125','Clay','curated_tournament_metadata',0,'2026-11-23','2026-11-23')")
+        for mid, tour, day in ((1,'WTA','2026-11-23'), (2,'UNKNOWN','2026-11-30'), (3,'WTA','2026-11-30'), (4,'ATP','2026-11-23'), (5,'UNKNOWN','2026-11-23'), (6,'WTA','2027-11-23')):
+            conn.execute("INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at) VALUES (?,?,?,?,1,1,2,'R32','test','2026','2026')", (mid, str(mid), tour, day))
+        assert _match_meta(conn, 1)['surface'] == 'Clay'
+        for mid in (2, 3, 4, 5, 6):
+            meta = _match_meta(conn, mid)
+            assert meta['surface'] is None and meta['tournament_level'] is None
+        conn.execute("UPDATE tournament_levels SET updated_at='2026-11-30'")
+        assert _match_meta(conn, 1)['surface'] is None

@@ -443,9 +443,9 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                         # This invalidates an older inference without rewriting PIT history.
                         conn.execute("""
                             INSERT INTO historical_fixture_surfaces
-                              (tournament_id, tour, season, surface, raw_response_id, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                        """, (int(row['tournament_id']), resolved_tour, match_date[:4],
+                              (tournament_id, tour, season, match_date, surface, raw_response_id, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, (int(row['tournament_id']), resolved_tour, match_date[:4], match_date,
                               historical['surface'] if historical else '',
                               historical['raw_response_id'] if historical else raw_id, now))
             conn.execute(

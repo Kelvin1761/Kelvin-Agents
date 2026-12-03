@@ -68,12 +68,7 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
                pa.tour AS player_a_tour, pb.tour AS player_b_tour,
                pa.name AS a_name, pb.name AS b_name,
                (SELECT t.name FROM tournaments t WHERE t.id = m.tournament_id) AS tournament_name,
-               (SELECT tl.level FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id AND tl.source_provider != 'historical_challenger_surface' ORDER BY (tl.source_provider = 'competition_name_heuristic'), tl.id DESC LIMIT 1) AS tournament_level,
-               (SELECT tl.surface FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id AND tl.surface IS NOT NULL
-                   AND tl.source_provider != 'historical_challenger_surface'
-                 ORDER BY (tl.source_provider = 'competition_name_heuristic'), tl.id DESC LIMIT 1) AS surface
+               m.tournament_id
         FROM matches m JOIN players pa ON pa.id = m.player_a_id
                        JOIN players pb ON pb.id = m.player_b_id
         WHERE m.id = ?""", (match_id,)).fetchone()
@@ -81,25 +76,34 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
         return None
     meta = dict(row)
     from tennis_wc.sources.confirmed_metadata import outside_confirmed_metadata_dates
-    if outside_confirmed_metadata_dates(meta['tournament_name'], meta['tour'], meta['match_date']):
-        valid = conn.execute("""
-            SELECT level, surface FROM tournament_levels
-            WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
-              AND source_provider NOT IN ('historical_challenger_surface', 'curated_tournament_metadata')
-            ORDER BY (source_provider = 'competition_name_heuristic'), id DESC
-        """, (match_id,)).fetchall()
-        meta['tournament_level'] = valid[0]['level'] if valid else None
-        meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
-    if meta['surface'] is None and as_of and conn.execute(
+    rows = conn.execute("""
+        SELECT level, surface, tour, source_provider, updated_at FROM tournament_levels
+        WHERE tournament_id = ? AND source_provider != 'historical_challenger_surface'
+        ORDER BY (source_provider = 'competition_name_heuristic'), id DESC
+    """, (meta['tournament_id'],)).fetchall()
+    # Curated inferences are tied to their tour and, where specified, edition.
+    # UNKNOWN is not evidence of a tour; do not reuse any inferred row for it.
+    valid = [r for r in rows if r['source_provider'] != 'curated_tournament_metadata' or (
+        meta['tour'] in ('ATP', 'WTA') and r['tour'] == meta['tour']
+        and not outside_confirmed_metadata_dates(meta['tournament_name'], r['tour'], meta['match_date'])
+        and not outside_confirmed_metadata_dates(meta['tournament_name'], r['tour'], (r['updated_at'] or '')[:10])
+    )]
+    meta['tournament_level'] = valid[0]['level'] if valid else None
+    meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
+    if meta['surface'] is None and meta['tour'] in ('ATP', 'WTA') and as_of and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_fixture_surfaces'"
-    ).fetchone():
+    ).fetchone() and 'match_date' in {r['name'] for r in conn.execute(
+        'PRAGMA table_info(historical_fixture_surfaces)'
+    )}:
+        # Edition boundaries are unavailable here: only the date explicitly
+        # recorded at backfill is provable; legacy undated rows are ignored.
         fallback = conn.execute("""
             SELECT surface FROM historical_fixture_surfaces
             WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
-              AND tour = ? AND season = substr(?, 1, 4)
+              AND tour = ? AND season = substr(?, 1, 4) AND match_date = ?
               AND julianday(created_at) < julianday(?)
             ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
-        """, (match_id, meta['tour'], meta['match_date'], as_of)).fetchone()
+        """, (match_id, meta['tour'], meta['match_date'], meta['match_date'], as_of)).fetchone()
         if fallback:
             meta['surface'] = fallback['surface'] or None
     return meta

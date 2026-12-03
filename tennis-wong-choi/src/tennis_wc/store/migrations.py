@@ -201,6 +201,7 @@ CREATE TABLE IF NOT EXISTS historical_fixture_surfaces (
     tournament_id INTEGER NOT NULL,
     tour TEXT NOT NULL,
     season TEXT NOT NULL,
+    match_date TEXT,
     surface TEXT NOT NULL,
     raw_response_id INTEGER NOT NULL,
     created_at TEXT NOT NULL
@@ -547,6 +548,9 @@ def init_db() -> None:
 
 
 def _ensure_compat_columns(conn) -> None:
+    surface_columns = {row["name"] for row in conn.execute("PRAGMA table_info(historical_fixture_surfaces)")}
+    if "match_date" not in surface_columns:
+        conn.execute("ALTER TABLE historical_fixture_surfaces ADD COLUMN match_date TEXT")
     history_columns = {row["name"] for row in conn.execute("PRAGMA table_info(player_match_history)").fetchall()}
     for name, ddl in {
         "ace_count": "ALTER TABLE player_match_history ADD COLUMN ace_count REAL",
