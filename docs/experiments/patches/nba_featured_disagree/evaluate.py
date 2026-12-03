@@ -35,6 +35,7 @@ REPO = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 EXPERIMENT = 'EXP-20261202-03'
 START = '2026-12-03'
+DEADLINE = '2027-06-30'
 LEDGER = Path.home() / 'WongChoiData/NBA_Market_Eval/ledger'
 REPORTS = Path.home() / 'WongChoiData/NBA_Market_Eval/reports'
 ARMS = ('DS', 'AV_H1', 'AV_H3', 'AV_H4')
@@ -89,7 +90,7 @@ def load_ledger(ledger=None):
     ledger = Path(ledger or LEDGER)
     obs, minutes, rebs = {}, defaultdict(dict), defaultdict(dict)
     avail = defaultdict(dict)        # (day, game_tag) -> {snapshot: (recorded_at, [(team, player, status)])}
-    team_days = defaultdict(set)     # team -> days it had a game (any model_obs / settlement row)
+    team_days = defaultdict(lambda: defaultdict(list))  # team -> day -> observation timestamps
     unsafe_model_games = set()
     player_team = {}                 # (day, player) -> team
     for path in sorted(ledger.glob('*.jsonl')):
@@ -103,9 +104,9 @@ def load_ledger(ledger=None):
                 continue
             t = r.get('row_type')
             if t == 'settlement':
-                for team in _teams(r.get('game_tag')):
-                    team_days[team].add(day)
                 if r.get('outcome') in ('hit', 'miss', 'void') and verified(r):
+                    for team in _teams(r.get('game_tag')):
+                        team_days[team][day].append(r.get('settled_at'))
                     mins = _minutes(r.get('minutes'))
                     if mins is not None and r.get('player'):
                         minutes[r['player']].setdefault(day, []).append((r.get('settled_at'), mins))
@@ -122,7 +123,7 @@ def load_ledger(ledger=None):
                     unsafe_model_games.add((day, r.get('game_tag')))
                 if _eligible(r):
                     for team in _teams(r.get('game_tag')):
-                        team_days[team].add(day)
+                        team_days[team][day].append(r.get('recorded_at'))
                     if r.get('team') and r.get('player'):
                         player_team[(day, r['player'])] = r['team']
                     m = STAT.get(str(r.get('market')).lower())
@@ -213,7 +214,10 @@ def _returning_core(data, player, team, day, out_today, cutoff):
         return False
     if player in out_today:
         return False
-    prev_days = [d for d in data['team_days'].get(team, ()) if d < day]
+    observed_at = _timestamp(cutoff)
+    prev_days = [d for d, timestamps in data['team_days'].get(team, {}).items()
+                 if d < day and any((ts := _timestamp(value)) is not None and ts <= observed_at
+                                    for value in timestamps)]
     if not prev_days:
         return None
     prev = max(prev_days)
@@ -520,10 +524,12 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'interim': True,
                              'verdict': 'report_only', **_arm_result(rows, arm, INTERIM)}
         else:
-            if _counts(rows, name)['removed'] < FINAL:
-                results[name] = {'status': 'not_ready', 'bets': _counts(rows, name)['removed'], 'checkpoint': FINAL}
+            # Freeze raw p from games through the registered deadline, even on a later retry.
+            final_rows = [r for r in rows if r['day'] <= DEADLINE]
+            if _counts(final_rows, name)['removed'] < FINAL:
+                results[name] = {'status': 'not_ready', 'bets': _counts(final_rows, name)['removed'], 'checkpoint': FINAL}
                 continue
-            res = _arm_result(rows, name)
+            res = _arm_result(final_rows, name)
             results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now,
                              'holm_p': None, 'verdict': 'holm_pending', **res}
         _write(out_dir / f'{EXPERIMENT}-{name}-result.json', results[name])
@@ -541,7 +547,7 @@ def _judge_family(out_dir, results, now):
     family_path = out_dir / f'{EXPERIMENT}-holm-result.json'
     family = json.loads(family_path.read_text(encoding='utf-8')) if family_path.is_file() else None
     raw = {a: frozen(a) for a in ARMS}
-    if family is None and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= '2027-06-30'):
+    if family is None and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= DEADLINE):
         adjusted = stats.holm({a: (raw[a] or {}).get('p_one_sided') for a in ARMS})
         family = {'adjusted': adjusted, 'frozen_at': now, 'eligible': [a for a in ARMS if raw[a]]}
         _write(family_path, family)

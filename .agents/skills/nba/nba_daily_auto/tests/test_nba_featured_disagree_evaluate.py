@@ -126,7 +126,7 @@ def test_holm_is_independent_of_freezing_order(tmp_path):
 
 def test_h4_no_six_game_minimum():
     data = {'minutes': {'Star': {'2026-11-01': [('2026-11-01T00:00:00+00:00', 30)], '2026-11-02': [('2026-11-02T00:00:00+00:00', 0)]}},
-            'team_days': {'AAA': {'2026-11-02'}}, 'avail': {}}
+            'team_days': {'AAA': {'2026-11-02': ['2026-11-02T00:00:00+00:00']}}, 'avail': {}}
     assert ev._returning_core(data, 'Star', 'AAA', '2026-12-03', set(), '2026-12-03T00:00:00+00:00') is True
 
 
@@ -204,3 +204,34 @@ def test_export_join_timeout(monkeypatch):
     monkeypatch.setattr(ev, '_export_worker', hangs_after_send)
     with pytest.warns(RuntimeWarning), pytest.raises(TimeoutError, match='join'):
         ev._export_with_timeout(Path('.'), timeout=0.1)
+
+
+def test_late_settlement_cannot_replace_previous_team_game(tmp_path):
+    root = _ledger(tmp_path)
+    _write(root, {'2026-12-01': [_settle('2026-12-01', 'Star', 'AAA_BBB', '0:00')]})
+    before = _tags(root, 'Star', 'AAA', 'reb', 8)['AV_H4']
+    late = _settle('2026-12-02', 'Mate', 'AAA_BBB', '20:00')
+    late['settled_at'] = '2026-12-03T00:00:00+00:00'
+    _write(root, {'2026-12-02': [late]})
+    assert before is True
+    assert _tags(root, 'Star', 'AAA', 'reb', 8)['AV_H4'] is before
+
+
+def test_deadline_retry_excludes_later_games_from_frozen_family(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    class July(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 7, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(ev, 'datetime', July)
+    rows = [{'id': str(i), 'day': '2027-06-30', 'state': 'lost', 'pnl': -1,
+             'tags': {'DS': True, 'AV_H1': i < 149, 'AV_H3': False, 'AV_H4': False}}
+            for i in range(150)]
+    rows.append({'id': 'late', 'day': '2027-07-01', 'state': 'won', 'pnl': 100,
+                 'tags': {a: True for a in ev.ARMS}})
+    result = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, sgm_days=[])
+    family = json.loads((tmp_path / f'{ev.EXPERIMENT}-holm-result.json').read_text())
+    assert result['DS']['n_bets'] == 150 and result['DS']['roi'] == -1
+    assert result['AV_H1']['status'] == 'not_ready' and result['AV_H1']['bets'] == 149
+    assert family['eligible'] == ['DS'] and family['adjusted']['AV_H1'] == 1
+    assert not (tmp_path / f'{ev.EXPERIMENT}-AV_H1-result.json').exists()
