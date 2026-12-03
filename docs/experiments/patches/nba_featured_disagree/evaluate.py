@@ -21,6 +21,7 @@ import argparse
 import importlib.util
 import json
 import math
+import multiprocessing
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -72,6 +73,12 @@ def _teams(tag):
     return [t for t in str(tag or '').split('_') if t]
 
 
+def _eligible(row):
+    # Ledger flags are derived from capture and write times against a known tip.
+    return (row.get('snapshot_role') == 'production' and row.get('tip_unknown') is False
+            and row.get('post_tip') is False and row.get('late_write') is False)
+
+
 def load_ledger(ledger=None):
     """One pass over the ledger → pure lookup tables. Nothing here is indexed by 'today'."""
     verified = _backend()._verified_settlement
@@ -79,6 +86,7 @@ def load_ledger(ledger=None):
     obs, minutes, rebs = {}, defaultdict(dict), defaultdict(dict)
     avail = defaultdict(dict)        # (day, game_tag) -> {snapshot: (recorded_at, [(team, player, status)])}
     team_days = defaultdict(set)     # team -> days it had a game (any model_obs / settlement row)
+    unsafe_model_games = set()
     player_team = {}                 # (day, player) -> team
     for path in sorted(ledger.glob('*.jsonl')):
         day = path.stem
@@ -101,16 +109,18 @@ def load_ledger(ledger=None):
                     if m == 'reb' and isinstance(r.get('actual'), (int, float)) and not isinstance(r.get('actual'), bool):
                         rebs[r['player']][day] = float(r['actual'])
             elif t == 'availability_obs':
-                if r.get('snapshot_role') == 'production' and not r.get('post_tip') and not r.get('late_write'):
+                if _eligible(r):
                     slot = avail[(day, r.get('game_tag'))].setdefault(r.get('snapshot_id'), [str(r.get('recorded_at')), []])
                     slot[0] = min(slot[0], str(r.get('recorded_at')))
                     slot[1].append((r.get('team'), r.get('player'), r.get('espn_status')))
             elif t == 'model_obs':
-                for team in _teams(r.get('game_tag')):
-                    team_days[team].add(day)
-                if r.get('team') and r.get('player'):
-                    player_team[(day, r['player'])] = r['team']
-                if (r.get('snapshot_role') == 'production' and not r.get('post_tip') and not r.get('late_write')):
+                if not _eligible(r):
+                    unsafe_model_games.add((day, r.get('game_tag')))
+                if _eligible(r):
+                    for team in _teams(r.get('game_tag')):
+                        team_days[team].add(day)
+                    if r.get('team') and r.get('player'):
+                        player_team[(day, r['player'])] = r['team']
                     m = STAT.get(str(r.get('market')).lower())
                     if m is None:
                         continue
@@ -122,7 +132,7 @@ def load_ledger(ledger=None):
                     if prev is None or str(r.get('recorded_at')) < str(prev.get('recorded_at')):
                         obs[key] = r
     return {'obs': obs, 'minutes': minutes, 'rebs': rebs, 'avail': avail,
-            'team_days': team_days, 'player_team': player_team}
+            'team_days': team_days, 'player_team': player_team, 'unsafe_model_games': unsafe_model_games}
 
 
 def _out_set(data, day, game_tag):
@@ -171,8 +181,10 @@ def _h3(data, day, tag, team, player, market):
 def _returning_core(data, player, team, day, out_today):
     """復出主力 → True／False；history 唔夠（< 6 場有上場）→ None。"""
     played = [m for m in _history(data['minutes'].get(player, {}), day) if m > 0][-10:]
-    if len(played) < 6 or sum(played) / len(played) < 28:
-        return None if len(played) < 6 else False
+    if not played:
+        return None
+    if sum(played) / len(played) < 28:
+        return False
     if player in out_today:
         return False
     prev_days = [d for d in data['team_days'].get(team, ()) if d < day]
@@ -197,6 +209,8 @@ def _h4(data, day, tag, team, player):
     for who in sorted({player} | mates):
         if _returning_core(data, who, team, day, out_today) is True:
             return True   # history 唔夠嘅球員唔係「復出主力」，唔算 unknown
+    if (day, tag) in data.get('unsafe_model_games', set()):
+        return None
     return False
 
 
@@ -232,10 +246,39 @@ def _cache():
     return sys.modules.setdefault('_nba_featured_disagree_cache', type(sys)('_cache')).__dict__
 
 
+def _export_worker(repo, conn):
+    try:
+        conn.send((True, _backend().export_tracking(repo)))
+    except Exception as exc:
+        conn.send((False, f'{type(exc).__name__}: {exc}'))
+    finally:
+        conn.close()
+
+
+def _export_with_timeout(repo, timeout=300):
+    ctx = multiprocessing.get_context('fork')
+    parent, child = ctx.Pipe(False)
+    process = ctx.Process(target=_export_worker, args=(repo, child), daemon=True)
+    process.start()
+    child.close()
+    try:
+        if not parent.poll(timeout):
+            raise TimeoutError('export_tracking timeout')
+        ok, result = parent.recv()
+        if not ok:
+            raise RuntimeError(result)
+        return result
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.terminate()
+        process.join()
+
+
 def featured_records(repo: Path = REPO):
     cache = _cache()
     if 'records' not in cache:
-        tracking = _backend().export_tracking(repo)
+        tracking = _export_with_timeout(repo)
         if tracking.get('status') not in ('valid', 'stale'):
             raise RuntimeError(f"tracking_{tracking.get('status')}")
         cache['records'] = [r for r in tracking.get('featured_records') or []
@@ -253,7 +296,7 @@ def build_rows(data, records):
     for rec in sorted(records, key=lambda r: (r['day'], r['id'])):
         if rec.get('state') not in ('won', 'lost', 'pending') or not isinstance(rec.get('odds'), (int, float)):
             continue
-        row = {'id': rec['id'], 'day': rec['day'], 'state': rec['state'], 'tags': tag_pick(data, rec)}
+        row = {'id': rec['id'], 'day': rec['day'], 'state': rec['state'], 'tags': tag_pick(data, rec), 'stat': STAT.get(str(rec['legs'][0].get('market')).lower(), 'unknown')}
         if rec['state'] != 'pending':
             row['pnl'] = pnl(rec)
         rows.append(row)
@@ -362,14 +405,19 @@ def _write(path: Path, result):
     tmp.replace(path)
 
 
-def _arm_result(rows, arm):
-    removed = arm_rows(rows, arm)
+def _arm_result(rows, arm, limit=FINAL):
+    removed = arm_rows(rows, arm)[:limit]
+    cutoff = rows.index(removed[-1]) + 1 if removed else 0
+    rows = rows[:cutoff]
     done = [r for r in rows if r['state'] != 'pending']
     kept = [r for r in done if r['tags'][arm] is False]
     summary = stats.cluster_roi([{'day': r['day'], 'pnl': r['pnl']} for r in removed])
     return {'n_bets': summary['n'], 'roi': summary['roi'], 'ci95': summary['ci95'], 'p_one_sided': summary['p_one_sided'],
             'hit_rate': sum(r['state'] == 'won' for r in removed) / len(removed) if removed else None,
             'days': len({r['day'] for r in removed}),
+            'by_stat': {stat: {'n_bets': len(group), 'roi': sum(r['pnl'] for r in group) / len(group)}
+                        for stat in sorted({r.get('stat', 'unknown') for r in removed})
+                        if (group := [r for r in removed if r.get('stat', 'unknown') == stat])},
             'kept_roi': stats.cluster_roi([{'day': r['day'], 'pnl': r['pnl']} for r in kept])['roi'],
             'all_roi': stats.cluster_roi([{'day': r['day'], 'pnl': r['pnl']} for r in done])['roi'],
             **{k: v for k, v in _counts(rows, arm).items() if k != 'pending_removed'}}
@@ -403,9 +451,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             results[name] = cached
         else:
             todo.append(name)
-    if not todo:
-        return results
-    data = data if data is not None else load_ledger(ledger)
+    data = data if data is not None else (load_ledger(ledger) if todo else None)
     if rows is None and any(n != 'SGM_AV' for n in todo):
         rows = build_rows(data, featured_records())
     now = datetime.now(timezone.utc).isoformat()
@@ -423,18 +469,29 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
                 results[name] = {'status': 'not_ready', 'bets': _counts(rows, arm)['removed'], 'checkpoint': INTERIM}
                 continue
             results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'interim': True,
-                             'verdict': 'report_only', **_arm_result(rows, arm)}
+                             'verdict': 'report_only', **_arm_result(rows, arm, INTERIM)}
         else:
             if _counts(rows, name)['removed'] < FINAL:
                 results[name] = {'status': 'not_ready', 'bets': _counts(rows, name)['removed'], 'checkpoint': FINAL}
                 continue
             res = _arm_result(rows, name)
-            # Holm over the four-arm family: only arms with a frozen final result contribute a p-value.
-            p = {a: (res['p_one_sided'] if a == name else (frozen(a) or {}).get('p_one_sided')) for a in ARMS}
-            holm = stats.holm(p)[name]
-            results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'holm_p': holm,
-                             'verdict': _verdict(holm, res['ci95'][0], res['ci95'][1]), **res}
+            results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now,
+                             'holm_p': None, 'verdict': 'holm_pending', **res}
         _write(out_dir / f'{EXPERIMENT}-{name}-result.json', results[name])
+    # Freeze the family once only, at all-ready or the season deadline.
+    family_path = out_dir / f'{EXPERIMENT}-holm-result.json'
+    family = json.loads(family_path.read_text(encoding='utf-8')) if family_path.is_file() else None
+    raw = {a: frozen(a) for a in ARMS}
+    if family is None and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= '2027-06-30'):
+        adjusted = stats.holm({a: (raw[a] or {}).get('p_one_sided') for a in ARMS})
+        family = {'adjusted': adjusted, 'frozen_at': now, 'eligible': [a for a in ARMS if raw[a]]}
+        _write(family_path, family)
+    if family:
+        for a in ARMS:
+            if a in results and raw[a] and a in family['eligible']:
+                hp = family['adjusted'][a]
+                results[a] = {**results[a], 'holm_p': hp,
+                              'verdict': _verdict(hp, *results[a]['ci95'])}
     return results
 
 

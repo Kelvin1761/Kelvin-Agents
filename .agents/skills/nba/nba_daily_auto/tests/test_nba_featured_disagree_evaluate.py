@@ -19,7 +19,7 @@ def _settle(day, player, tag, minutes, market='pts', actual=10, line=5.0):
 
 def _write(root, rows_by_day):
     for day, rows in rows_by_day.items():
-        (root / f'{day}.jsonl').write_text('\n'.join(json.dumps({'target_date': day, **r}) for r in rows))
+        (root / f'{day}.jsonl').write_text('\n'.join(json.dumps({'target_date': day, 'tip_unknown': False, 'post_tip': False, 'late_write': False, **r}) for r in rows))
 
 
 def _ledger(tmp_path, with_future=False):
@@ -80,8 +80,59 @@ def test_evaluate_freezes_and_holm_uses_only_frozen_arms(tmp_path):
     rows = [{'id': f'r{i}', 'day': f'2026-12-{i % 20 + 1:02d}', 'state': 'lost', 'pnl': -1.0,
              'tags': {'DS': True, 'AV_H1': False, 'AV_H3': None, 'AV_H4': False}} for i in range(150)]
     out = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, only='DS')
-    assert out['DS']['n_bets'] == 150 and out['DS']['verdict'] == 'recommend'
+    assert out['DS']['n_bets'] == 150 and out['DS']['verdict'] == 'holm_pending'
     assert ev.evaluate(out_dir=tmp_path, rows=[], data={}, only='DS')['DS']['n_bets'] == 150   # frozen, not recomputed
     assert ev.evaluate(out_dir=tmp_path, rows=rows, data={}, only='AV_H1')['AV_H1']['status'] == 'not_ready'
     st = ev.status(rows=rows, sgm_days=[])
     assert st['DS']['ready'] and st['AV_H3']['unknown'] == 150 and st['AV_H1']['removed'] == 0
+
+
+def test_unknown_tip_excluded_and_h4_teammate_not_leaked(tmp_path):
+    root = _ledger(tmp_path)
+    path = root / '2026-12-03.jsonl'
+    entries = [json.loads(line) for line in path.read_text().splitlines()]
+    entries[1]['tip_unknown'] = True
+    path.write_text('\n'.join(json.dumps(r) for r in entries))
+    tags = _tags(root, 'Mate', 'AAA', 'pts', 6)
+    assert tags['AV_H4'] is None
+    assert _tags(root, 'Star', 'AAA', 'reb', 8)['DS'] is None
+    entries[2]['tip_unknown'] = True
+    path.write_text('\n'.join(json.dumps(r) for r in entries))
+    assert _tags(root, 'Star', 'AAA', 'reb', 8)['AV_H3'] is None
+
+
+def test_interim_uses_first_60_and_reports_stats(tmp_path):
+    rows = [{'id': str(i), 'day': '2026-12-03', 'state': 'lost', 'pnl': -1,
+             'stat': 'pts' if i < 30 else 'reb', 'tags': {a: True for a in ev.ARMS}} for i in range(80)]
+    result = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, only='DS_I')['DS_I']
+    assert result['n_bets'] == 60
+    assert result['by_stat']['pts']['n_bets'] == 30
+    assert result['by_stat']['reb']['n_bets'] == 30
+
+
+def test_holm_is_independent_of_freezing_order(tmp_path):
+    rows = [{'id': str(i), 'day': '2026-12-03', 'state': 'lost', 'pnl': -1,
+             'tags': {a: True for a in ev.ARMS}} for i in range(150)]
+    results = []
+    for index, order in enumerate((ev.ARMS, tuple(reversed(ev.ARMS)))):
+        out = tmp_path / str(index)
+        for arm in order:
+            ev.evaluate(out_dir=out, rows=rows, data={}, only=arm)
+        final = ev.evaluate(out_dir=out, rows=rows, data={}, sgm_days=[])
+        results.append({a: (final[a]['holm_p'], final[a]['verdict']) for a in ev.ARMS})
+    assert results[0] == results[1]
+    assert all(v[1] == 'recommend' for v in results[0].values())
+
+
+def test_h4_no_six_game_minimum():
+    data = {'minutes': {'Star': {'2026-11-01': 30, '2026-11-02': 0}},
+            'team_days': {'AAA': {'2026-11-02'}}, 'avail': {}}
+    assert ev._returning_core(data, 'Star', 'AAA', '2026-12-03', set()) is True
+
+
+def test_export_timeout_terminates_worker(monkeypatch):
+    import time
+    monkeypatch.setattr(ev, '_export_worker', lambda repo, conn: time.sleep(5))
+    import pytest
+    with pytest.raises(TimeoutError):
+        ev._export_with_timeout(Path('.'), timeout=0.05)

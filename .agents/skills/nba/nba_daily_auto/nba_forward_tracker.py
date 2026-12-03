@@ -125,7 +125,7 @@ def _verdict(result: dict) -> str:
         return "⛔ STOP（明顯蝕緊）" if result.get("stop") else "➡️ 繼續（中期唔判 PASS）"
     if result.get("test") in ("DS", "AV_H1", "AV_H3", "AV_H4"):   # EXP-20261202-03 精選避開 arm
         return {"recommend": "✅ 建議上線剔走（Kelvin 決定）", "reject": "REJECT（剔走咗會賺嘅注）",
-                "undecided": "未有證據（照記）"}.get(result.get("verdict"), "未有判決")
+                "undecided": "未有證據（照記）", "holm_pending": "原始 p 已凍結，Holm 待定"}.get(result.get("verdict"), "未有判決")
     if str(result.get("test", "")).endswith("_I") and result.get("interim"):
         return "➡️ 中期只報（唔判決）"
     if result.get("test") == "SGM_AV":
@@ -151,7 +151,7 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         holm = result.get("holm_p")
         return (f"被剔走 {result.get('n_bets')} 注、{result.get('days')} 日；平注 ROI {pct(result.get('roi'))} "
                 f"[{pct(ci[0])}, {pct(ci[1])}]；保留注 ROI {pct(result.get('kept_roi'))}；未能標記 {result.get('unknown')} 注"
-                + ("" if holm is None else f"；Holm p {holm:.3f}"))
+                + (f"；原始 p {result['p_one_sided']:.3f}；Holm 待定" if holm is None and result.get("p_one_sided") is not None else ("" if holm is None else f"；Holm p {holm:.3f}")))
     if test.test == "SR":
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；命中 {fmt(result.get('hit_rate'))}")
@@ -210,10 +210,41 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
           loader: Callable = _load) -> dict:
     """→ {key: progress}。夠數就凍結評估一次並 notify（notify_once 保證唔會重覆推）。"""
     report: dict = {}
+    grouped = None
+    group_error = None
+    disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
     for test in tests:
         try:
-            module = loader(test.script)
-            progress = module.status(ledger, analysis)[test.test]
+            if test.script == disagree_script and loader is _load:
+                if grouped is None and group_error is None:
+                    try:
+                        module = loader(test.script)
+                        module._cache().clear()
+                        data = module.load_ledger(ledger)
+                        rows = module.build_rows(data, module.featured_records())
+                        try:
+                            days = module._sgm_days(ledger, analysis)
+                            sgm_error = None
+                        except Exception as exc:  # secondary SGM must not block featured arms
+                            days = []
+                            sgm_error = f"{type(exc).__name__}: {exc}"
+                        states = module.status(ledger, analysis, rows=rows, sgm_days=days)
+                        if sgm_error:
+                            states["SGM_AV"] = {"error": sgm_error, "ready": False}
+                        results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data)
+                        grouped = (states, results)
+                    except TimeoutError:
+                        group_error = {"status": "skipped: timeout", "error": "export_tracking timeout"}
+                        print("WARNING: NBA disagree tracker skipped: export_tracking timeout")
+                    except Exception as exc:
+                        group_error = {"error": f"{type(exc).__name__}: {exc}"}
+                if group_error is not None:
+                    report[test.key] = dict(group_error)
+                    continue
+                progress = grouped[0][test.test]
+            else:
+                module = loader(test.script)
+                progress = module.status(ledger, analysis)[test.test]
         except Exception as exc:  # noqa: BLE001 — a tracker failure must never block postgame
             report[test.key] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
@@ -221,12 +252,14 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         if not progress.get("ready"):
             continue
         try:
-            result = module.evaluate(ledger, analysis, reports, only=test.test)[test.test]
+            result = (grouped[1][test.test] if test.script == disagree_script and loader is _load
+                      else module.evaluate(ledger, analysis, reports, only=test.test)[test.test])
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
             report[test.key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
             continue
         progress["verdict"] = _verdict(result)   # forward 總板：判決點嘅預先登記判決（STOP／REJECT → ⛔）
-        notify(f"forward-ready:{test.key}",
+        suffix = ":holm" if result.get("holm_p") is not None else ""
+        notify(f"forward-ready:{test.key}{suffix}",
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
                f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")

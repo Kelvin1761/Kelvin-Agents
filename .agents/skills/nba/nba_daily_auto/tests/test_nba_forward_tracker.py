@@ -218,3 +218,28 @@ def test_summary_and_verdicts_cover_sgm_return_and_m2():
     assert tracker._verdict({"test": "SR", "verdict": "bring_back"}).startswith("✅ 建議復出")
     assert tracker._verdict({"test": "M2F", "verdict": "recommend_rollback"}).startswith("⚠️ 建議退回")
     assert tracker._verdict({"test": "M2F", "verdict": "keep"}) == "維持 M2"
+
+
+def test_disagree_group_loads_once_and_timeout_isolated(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    tests = tuple(t for t in tracker.FORWARD_TESTS if t.test in ('DS', 'AV_H1', 'SGM_AV'))
+    calls = []
+    class Module:
+        def _cache(self): return {}
+        def load_ledger(self, ledger): calls.append('ledger'); return {}
+        def featured_records(self): calls.append('records'); return []
+        def build_rows(self, data, records): return []
+        def _sgm_days(self, ledger, analysis): calls.append('sgm'); return []
+        def status(self, *args, **kwargs): return {t.test: {'ready': False} for t in tests}
+        def evaluate(self, *args, **kwargs): calls.append('evaluate'); return {}
+    module = Module()
+    def loader(script): return module
+    monkeypatch.setattr(tracker, '_load', loader)
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(publish=lambda *a: None, row=lambda *a, **k: {}))
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tests, loader=loader)
+    assert calls == ['ledger', 'records', 'sgm', 'evaluate']
+    def timeout(): raise TimeoutError('slow')
+    module.featured_records = timeout
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tests, loader=loader)
+    assert all(report[t.key]['status'] == 'skipped: timeout' for t in tests)
+    assert 'WARNING' in capsys.readouterr().out
