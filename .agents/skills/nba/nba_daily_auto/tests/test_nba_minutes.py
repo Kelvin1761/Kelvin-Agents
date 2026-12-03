@@ -36,3 +36,11 @@ def test_ratio_is_none_outside_the_fitted_population_and_clipped_inside():
     assert 0.5 <= blowout < close <= 1.6                       # a starter loses minutes in a lopsided game
     rested = M.minutes_ratio({**base, "gap_last": 10}, 2.0, True, coef)
     assert rested < close                                       # back from more than a week out
+
+
+def test_missing_starter_flags_are_unknown():
+    games = [_game(f'2026-11-0{i}', str(i), {'p': 30}) for i in range(1, 6)]
+    def lookup(g):
+        return M.StarterSet([], ['p'] if int(g['event_id']) <= 2 else [])
+    f = M.team_features(games, 'AAA', date(2026, 11, 6), lookup)['p']
+    assert f['start_known'] == 2 and f['start_share'] == 0

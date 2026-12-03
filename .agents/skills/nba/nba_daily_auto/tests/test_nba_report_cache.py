@@ -145,3 +145,30 @@ def test_roster_change_reextracts_history_before_generating_a_report(inputs, mon
         assert o.process_single_game("MEM_CHI", str(odds), str(odds.parent), "2026-10-11")
     stages = [(c.args[0], c.args[1]) for c in calls.call_args_list]
     assert any(script == o.NBA_EXTRACTOR and "--date" in args for script, args in stages)
+
+
+@pytest.mark.parametrize("mode", ["m2", "v2"])
+def test_minutes_model_switch_cannot_reuse_m3_report(inputs, monkeypatch, mode):
+    odds, extractor, report, cache = inputs
+    monkeypatch.delenv("WC_NBA_MINUTES_MODEL", raising=False)
+    cache.write_text(json.dumps({"inputs": o.report_inputs(str(odds), str(extractor)), "report": o._file_digest(str(report))}))
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", mode)
+    assert not o.report_cache_current(str(report), str(odds), str(extractor))
+    monkeypatch.delenv("WC_NBA_MINUTES_MODEL")
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+
+
+def test_m3_coefficient_change_cannot_reuse_report(inputs, monkeypatch, tmp_path):
+    import nba_minutes
+    odds, extractor, report, cache = inputs
+    monkeypatch.delenv("WC_NBA_MINUTES_MODEL", raising=False)
+    coef = tmp_path / "coef.json"
+    coef.write_text('{"features": ["first_game_out_pool"], "coef": [0]}')
+    monkeypatch.setattr(nba_minutes, "M3_COEF_PATH", coef)
+    cache.write_text(json.dumps({"inputs": o.report_inputs(str(odds), str(extractor)), "report": o._file_digest(str(report))}))
+    assert o.report_cache_current(str(report), str(odds), str(extractor))
+    coef.write_text('{"features": ["first_game_out_pool"], "coef": [0.01]}')
+    assert not o.report_cache_current(str(report), str(odds), str(extractor))
+    coef.write_text('{"features": [], "coef": [], "note": NaN}')      # 壞檔：唔拋錯，只係唔同 inputs
+    assert not o.report_cache_current(str(report), str(odds), str(extractor))

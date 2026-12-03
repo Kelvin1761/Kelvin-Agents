@@ -1,0 +1,14 @@
+{
+  "features": [
+    "first_game_out_pool",
+    "first_x_bench",
+    "returning_pool",
+    "returning_x_bench"
+  ],
+  "coef": [
+    0.027514906372074665,
+    0.03695233609125593,
+    -0.02783056019181529,
+    -0.03789728988715299
+  ]
+}

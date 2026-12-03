@@ -701,3 +701,4 @@
 - [EXP-20261202-06](EXP-20261202-06-nba-minutes-m2-shadow-forward.md) — M2 上場時間 P1 shadow forward（p_s3；持續傷缺 400 場次＋21 日判）：進行中。
 - [EXP-20261203-02](EXP-20261203-02-hkjc-performance-figure-official-distance.md) HKJC 表現數字改用官方路程（Astra #4；預先登記，待 dev 判決）
 - [EXP-20261203-41](EXP-20261203-41-nba-ladbrokes-cross-book-forward.md) — NBA Ladbrokes 對 Sportsbet：Ladbrokes SGM 紙上追蹤（LS）＋揀較高價（BP）、價差訊號（GAP）、模型喺 Ladbrokes／Sportsbet 有冇 edge（LBE／SBE，12-04 加 SBE）預先登記 forward（12-04 起）：進行中。
+- [EXP-20261203-01](EXP-20261203-01-nba-absence-return-scenario-study.md) — NBA 主力傷退／復出情境矩陣歷史量化（M3 第 1–2 步）：進行中。

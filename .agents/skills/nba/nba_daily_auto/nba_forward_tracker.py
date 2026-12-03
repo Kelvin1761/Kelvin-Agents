@@ -67,6 +67,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_c", "SGM C 對 B2：真報價 ROI 差",
                 "EXP-20261129-10 SC", "docs/experiments/patches/nba_sgm_c/evaluate.py", "SC",
                 "CI 下限 > 0 = C 較好；上限 < 0 = 建議退返 B2（Kelvin 決定）；跨零 = C 照留"),
+    ForwardTest("minutes_m3", "M3 上場時間 rollback 監察：M3 對 M2",
+                "EXP-20261203-01 M3F", "docs/experiments/patches/nba_minutes_m3_forward/evaluate.py", "M3F",
+                "M2 log-loss 顯著較好建議回退 m2；門檻沿用 M2，待 Opus 確認"),
     ForwardTest("minutes_m2", "M2 上場時間（持續傷缺）上線後 rollback 監察：新 p_final 對舊 MS2",
                 "EXP-20261202-06 M2F", "docs/experiments/patches/nba_minutes_m2_forward/evaluate.py", "M2F",
                 "舊 MS2 log-loss 顯著較好（Δ CI 下限 > 0）= 建議退回（WC_NBA_MINUTES_MODEL=v2，Kelvin 決定）；否則維持 M2"),
@@ -153,6 +156,8 @@ def _verdict(result: dict) -> str:
         return {"profitable": "✅ 有利潤（Kelvin 決定）", "losing": "蝕緊", "undecided": "未有證據（繼續追蹤）",
                 "worth": "✅ 值得兩邊比價", "not_worth": "唔值得", "signal": "✅ 價差係訊號（研究）", "no_signal": "價差唔係訊號",
                 "supported": "✅ 有 edge（紙上）", "rejected": "❌ 冇 edge"}.get(result.get("verdict"), "未有判決")
+    if result.get("test") == "M3F":
+        return {"recommend_rollback": "⚠️ 建議退回 M2（Kelvin 決定）", "keep": "維持 M3"}.get(result.get("verdict"), "未有判決")
     if result.get("test") == "M2F":         # EXP-20261202-06 M2 rollback 監察
         return {"recommend_rollback": "⚠️ 建議退回舊 MS2（Kelvin 決定）", "keep": "維持 M2"}.get(result.get("verdict"), "未有判決")
     return "✅ PASS（訊號成立）" if result.get("pass") else "❌ 未過（冇證據）"
@@ -182,12 +187,12 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         level = f"{(result.get('ci_level') or 0.95) * 100:.1f}%"
         return (f"{result.get('n_rows')} {unit}、{result.get('days')} 日；{what} {fmt(result.get('value'))} "
                 f"{level} CI [{fmt(ci[0])}, {fmt(ci[1])}]")
-    if test.test == "M2F":
+    if test.test in ("M2F", "M3F"):
         ll = lambda v: "N/A" if v is None else f"{v:+.4f}"  # noqa: E731
         sub = result.get("persist_subset") or {}
         sci = sub.get("ci95") or [None, None]
         return (f"{result.get('n_legs')} 腿；log-loss 新−舊 {ll(result.get('delta_new_minus_old'))} [{ll(ci[0])}, {ll(ci[1])}]；"
-                f"持續傷缺子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
+                f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
         return (f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} "
@@ -289,7 +294,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             continue
         progress["verdict"] = _verdict(result)   # forward 總板：判決點嘅預先登記判決（STOP／REJECT → ⛔）
         suffix = ":holm" if result.get("holm_p") is not None else ""
-        notify(f"forward-ready:{test.key}{suffix}",
+        version = progress.get("coefficient_version") if test.test == "M3F" else None
+        notify(f"forward-ready:{test.key}{suffix}" + (f":{version}" if version else ""),
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
                f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
@@ -323,6 +329,10 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     has_verdict = bool(verdict and verdict not in ("未夠數", "未有判決") and not str(verdict).startswith("➡️"))  # 中期「繼續」唔係終判
     status = "decided" if has_verdict else ("ready" if item.get("ready") else "collecting")
     cp = item.get("checkpoint") or {}
+    if test.test == "M3F":
+        return fb.row(test.key, test.label, test.experiment, count=item.get("persist_player_games"),
+                      minimum=cp.get("persist_player_games"), unit="場次", status=status,
+                      note=f"{item.get('days', 0)}／{cp.get('days', 0)} 日；係數 {item.get('coefficient_version', '未知')}", verdict=verdict)
     if test.test in ("AST", "FG3"):
         return fb.row(test.key, test.label, test.experiment, count=item.get("days"), minimum=cp.get("days"),
                       unit="日", status="ready" if item.get("ready") else "collecting",
@@ -355,7 +365,7 @@ def summary_line(report: dict) -> str:
         elif test.test in ("SR", "LS", "BP", "GAP", "LBE", "SBE"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} "
                          + {"GAP": "場", "LBE": "腿", "SBE": "腿"}.get(test.test, "注") + (" ✅" if item.get("ready") else ""))
-        elif test.test == "M2F":
+        elif test.test in ("M2F", "M3F"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"持續傷缺 {item.get('persist_player_games')}/{item['checkpoint']['persist_player_games']} 場次"
                          + (" ✅" if item.get("ready") else ""))

@@ -1,0 +1,79 @@
+{
+ "experiment": "EXP-20261203-01",
+ "revision": 7,
+ "part": "season_b",
+ "seed": 20261205,
+ "n_boot": 2000,
+ "code_commit": "c3466103e2eb74bd3150179f444ebf3cad003a96",
+ "coef_sha256": "208dc2de809b53afd12e35c5d422b00c6128605faf42910aaa515e654c4f0ac7",
+ "window": {
+  "from": "2026-11-01",
+  "legs_ledger": 37893,
+  "legs_scored": 35199,
+  "days": 30
+ },
+ "excluded": {
+  "unsettled": 2173,
+  "leg_not_rebuilt": 74,
+  "m3_history_unavailable_cache_miss(m2_consistency_only)": 447
+ },
+ "summary": {
+  "all": {
+   "delta_m3_minus_m2": 6.192734071418537e-06,
+   "ci95": [
+    -7.566487637411565e-05,
+    8.594845094812549e-05
+   ],
+   "n_legs": 35199,
+   "n_days": 30
+  },
+  "affected": {
+   "delta_m3_minus_m2": 0.00016936911156166363,
+   "ci95": [
+    -0.001619236980015619,
+    0.003096421517774671
+   ],
+   "n_legs": 1287,
+   "n_days": 10
+  },
+  "moved": {
+   "delta_m3_minus_m2": 0.0001976228890116601,
+   "ci95": [
+    -0.0018840937412521732,
+    0.003529539097721036
+   ],
+   "n_legs": 1103,
+   "n_days": 8
+  }
+ },
+ "consistency_m2_vs_ledger_p_ms3": {
+  "n": 447,
+  "max_abs_diff": 4.9752416902859586e-05,
+  "over_tol": 0,
+  "tol": 0.0001,
+  "settled_n": 0
+ },
+ "consistency_v2_replay_vs_ledger": {
+  "n": 26537,
+  "max_abs_diff": 4.999991454548644e-05,
+  "over_tol": 0,
+  "tol": 0.0001,
+  "settled_n": 24584
+ },
+ "zero_feature_m3_ne_m2": {
+  "n": 0,
+  "tol": 1e-12
+ },
+ "history_reconstruction_vs_package_teams": {
+  "packages": 229,
+  "worst_abs_diff": 0.0,
+  "packages_with_any_diff_gt_1e-9": 0,
+  "players_missing_in_reconstruction": 0
+ },
+ "affected_feature_counts": {
+  "first_only": 1287,
+  "returning_only": 0,
+  "both": 0
+ },
+ "m2_production_settled_legs": 0
+}

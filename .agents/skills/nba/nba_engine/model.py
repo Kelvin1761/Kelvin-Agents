@@ -31,20 +31,49 @@ def config(path: str | None = None) -> dict:
     return json.loads(Path(path or Path(__file__).with_name("config.json")).read_text(encoding="utf-8"))
 
 
+def minutes_mode() -> str:
+    """Effective minutes model from WC_NBA_MINUTES_MODEL: "v2", "m2", or (default／anything else) "m3"."""
+    import os
+    value = os.environ.get("WC_NBA_MINUTES_MODEL", "m3")
+    return value if value in ("v2", "m2") else "m3"
+
+
+def m3_coefficient_sha() -> str | None:
+    """sha256 of the frozen M3 coefficient file, or None when it is unreadable／invalid（唔准拋錯）。"""
+    try:
+        from nba_minutes import M3_COEF_PATH, load_m3_coefficients
+        load_m3_coefficients()
+        return hashlib.sha256(M3_COEF_PATH.read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+
 def probability_model_id(cfg: dict | None = None) -> str:
     """Identity of the published probability: every coefficient, no descriptive notes.
 
-    M2 minutes (EXP-20261202-06) is published unless WC_NBA_MINUTES_MODEL=v2; the id says which.
+    M2 minutes (EXP-20261202-06) is published unless WC_NBA_MINUTES_MODEL=v2; M3 (EXP-20261203-01)
+    on top unless =m2 or =v2; the id says which. Bad M3 coefficients never raise: warn and say M2.
     """
-    import os
     c = cfg or config()
+    mode = minutes_mode()
     names = ("c_layer", "ms_layer", "ms2_layer", "season_rate", "minutes_v2")
-    m2 = os.environ.get("WC_NBA_MINUTES_MODEL", "m2") != "v2" and "minutes_m2" in c
+    m2 = mode != "v2" and "minutes_m2" in c
     if m2:
         names = names + ("minutes_m2",)
     numbers = {name: {k: v for k, v in c[name].items() if not k.startswith("_")} for name in names}
+    coef_sha = None
+    if m2 and mode == "m3":
+        coef_sha = m3_coefficient_sha()
+        if coef_sha is None:
+            import warnings
+            warnings.warn("M3 coefficients invalid; using M2")
+        else:
+            from nba_minutes import M3_COEF_PATH
+            numbers["minutes_m3"] = json.loads(M3_COEF_PATH.read_text(encoding="utf-8"))
+    m3 = coef_sha is not None
     raw = json.dumps(numbers, sort_keys=True, allow_nan=False).encode()
-    return f"nba_engine:{'ms2m2' if m2 else 'ms2'}:{hashlib.sha256(raw).hexdigest()[:16]}"
+    version = f"{coef_sha[:8]}:" if m3 else ""
+    return f"nba_engine:{'ms2m3' if m3 else 'ms2m2' if m2 else 'ms2'}:{version}{hashlib.sha256(raw).hexdigest()[:16]}"
 
 
 

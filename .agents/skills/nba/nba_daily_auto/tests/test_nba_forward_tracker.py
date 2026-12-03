@@ -36,7 +36,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -266,3 +266,33 @@ def test_evaluation_not_ready_never_notifies(tmp_path, monkeypatch):
                            loader=lambda _: Script(), notify=lambda *args: sent.append(args))
     assert not sent and not report[test.key]['ready']
     assert report[test.key]['evaluation']['bets'] == 149
+
+
+def test_m3_summary_and_board_counts(monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'M3F')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', [test])
+    item = {'days': 4, 'persist_player_games': 30, 'checkpoint': {'days': 21, 'persist_player_games': 400}, 'coefficient_version': '12345678'}
+    assert '30/400' in tracker.summary_line({test.key: item})
+    class Board:
+        def row(self, *args, **kwargs):
+            return kwargs
+    row = tracker._board_row(Board(), test, item)
+    assert row['count'] == 30 and row['minimum'] == 400 and '12345678' in row['note']
+
+
+def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
+    path = REPO / 'docs/experiments/patches/nba_minutes_m3_forward/evaluate.py'
+    spec = importlib.util.spec_from_file_location('m3_eval_test', path)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    monkeypatch.setattr(ev, '_verified_settlement', lambda row: True)
+    day = '2026-12-03'
+    base = {'target_date': day, 'game_tag': 'A_B', 'player': 'Player', 'market': 'pts', 'line': 10}
+    obs = {**base, 'row_type': 'model_obs', 'snapshot_role': 'production', 'post_tip': False,
+           'recorded_at': '01', 'p_ms2_m2': .4, 'p_ms4': .5, 'first_game_out_pool': 30}
+    settlement = {**base, 'row_type': 'settlement', 'outcome': 'hit'}
+    rows = [{**obs, 'probability_model_id': f'nba_engine:ms2m3:{v}:abc'} for v in ('11111111', '22222222')]
+    (tmp_path / f'{day}.jsonl').write_text('\n'.join(json.dumps(r) for r in [*rows, settlement]))
+    assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abc')) == 1
+    assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abd')) == 0     # 同 sha、其餘係數唔同 = 另一段
+    assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:33333333:abc')) == 0

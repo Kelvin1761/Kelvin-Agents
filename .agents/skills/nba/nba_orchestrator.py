@@ -323,6 +323,11 @@ def report_inputs(sportsbet_json: str, extractor_json: str) -> dict:
               for name in sorted(os.listdir(ENGINE_DIR)) if name.endswith((".py", ".json"))}
     inputs = {"schema_version": 3, "sportsbet": _file_digest(sportsbet_json),
               "extractor": _file_digest(extractor_json), "engine": engine}
+    # 發佈用邊個分鐘模型（WC_NBA_MINUTES_MODEL）＋ M3 係數 sha：切 m2／v2 一定唔准沿用 M3 報告（Sol 12-04）
+    from nba_engine import model as _engine_model
+    mode = _engine_model.minutes_mode()
+    inputs["minutes_model"] = {"mode": mode,
+                               "m3_coef_sha": _engine_model.m3_coefficient_sha() if mode == "m3" else None}
     revision = subprocess.run(
         ["git", "-C", WORKSPACE_ROOT, "rev-parse", "HEAD"],
         capture_output=True, text=True, check=False,

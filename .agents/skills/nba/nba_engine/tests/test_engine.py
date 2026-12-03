@@ -430,4 +430,206 @@ def test_m2_rollback_env_publishes_v2(monkeypatch):
     assert all(l.p_final == l.p_ms2 for l in legs if l.p_ms2 is not None)
     assert model.probability_model_id().startswith("nba_engine:ms2:")
     monkeypatch.delenv("WC_NBA_MINUTES_MODEL")
+    assert model.probability_model_id().startswith("nba_engine:ms2m3:")
+
+
+def test_m3_pools_shadow_and_rollback(monkeypatch, tmp_path):
+    import nba_minutes
+    coef = tmp_path / "empty.json"
+    coef.write_text('{"features": ["first_game_out_pool"], "coef": [0]}')
+    monkeypatch.setattr(nba_minutes, "M3_COEF_PATH", coef)
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['meta']['availability'] = {'rosters': {'AAA': ['Return', 'Big Man']}}
+    package['minutes_context']['m3_history'] = {'AAA': {
+        'AAA9': {'average': 32, 'missed': 0},
+        'AAA8': {'average': 30, 'missed': 3},
+        'AAA7': {'average': 40, 'missed': 0},  # no verified roster
+    }}
+    legs, _ = build_legs(odds, package)
+    away = [leg for leg in legs if leg.team == 'AAA']
+    assert away and all((leg.first_game_out_pool, leg.returning_pool) == (32, 30) for leg in away)
+    assert all(leg.p_final == leg.p_ms2_m2 for leg in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m3:')
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm2')
+    assert all(leg.p_final == leg.p_ms2_m2 for leg in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m2:')
+
+
+def test_m3_bench_interactions_use_recent_start_share(monkeypatch, tmp_path):
+    import json
+    import nba_minutes
+    coef = tmp_path / 'coef.json'
+    coef.write_text(json.dumps({'features': ['first_x_bench', 'returning_x_bench'], 'coef': [0.1, -0.1]}))
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['meta']['availability'] = {'rosters': {'AAA': ['Return', 'Big Man']}}
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}, 'AAA8': {'average': 30, 'missed': 3}}}
+    legs, _ = build_legs(odds, package)
+    away = [leg for leg in legs if leg.team == 'AAA']
+    assert away and all(leg.minutes_ratio_m3 == round(leg.minutes_ratio_m2 + 0.2 / 24, 4) for leg in away)
+
+
+def test_m3_excludes_departed_and_rollback_ignores_bad_coefficients(monkeypatch, tmp_path):
+    import nba_minutes
+    import pytest
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Departed', 'player_id': 'old', 'status': ''})
+    package['minutes_context']['m3_history'] = {'AAA': {'old': {'average': 35, 'missed': 4}}}
+    coef = tmp_path / 'bad.json'
+    coef.write_text('{bad')
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm2')
+    legs, _ = build_legs(odds, package)
+    assert all(l.returning_pool == 0 and l.p_final == l.p_ms2_m2 for l in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m2:')
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    with pytest.warns(UserWarning):
+        legs, _ = build_legs(odds, package)
+        identity = model.probability_model_id()
+    assert identity.startswith('nba_engine:ms2m2:')
+    assert all(l.p_final == l.p_ms2_m2 for l in legs)
+
+
+def test_m3_real_coefficients_only_affect_nonzero_features(monkeypatch):
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    odds, package = _m2_game('Out')
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}}}
+    legs, _ = build_legs(odds, package)
+    affected = [l for l in legs if l.team == 'AAA' and l.minutes_ratio_m2 is not None]
+    unaffected = [l for l in legs if l.team == 'BBB' and l.minutes_ratio_m2 is not None]
+    assert affected and any(l.minutes_ratio_m3 != l.minutes_ratio_m2 for l in affected)
+    assert all(l.minutes_ratio_m3 == l.minutes_ratio_m2 for l in unaffected)
+
+
+def test_m3_unknown_starts_do_not_trigger_bench_interaction(monkeypatch, tmp_path):
+    import json
+    import nba_minutes
+    coef = tmp_path / 'coef.json'
+    coef.write_text(json.dumps({'features': ['first_x_bench'], 'coef': [1]}))
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    odds, package = _m2_game('Out')
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}}}
+    for f in package['minutes_context']['teams']['AAA'].values():
+        f.update(start_known=2, m3_start_share=0)
+    legs, _ = build_legs(odds, package)
+    assert all(l.minutes_ratio_m3 == l.minutes_ratio_m2 for l in legs if l.team == 'AAA')
+
+
+# --- r4 (Sol 12-04)：M2 逐位不變、離隊、舊 package、壞係數 -------------------------------
+def _m2_fields(legs):
+    return [(l.team, l.player, l.line, l.pool_persist, l.minutes_ratio_m2, l.p_s3, l.p_ms3, l.p_ms2_m2, l.p_final) for l in legs]
+
+
+def test_m2_unchanged_by_roster_metadata_and_m3_inputs(monkeypatch):
+    """WC_NBA_MINUTES_MODEL=m2：M2 數字同 origin/main 一樣——舊 package（只靠 status=Out）持續傷缺池仍然 26，
+    加 roster 元數據／m3_history／離隊球員都唔准郁到 M2 任何欄位。"""
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m2")
+    odds, base = _m2_game("Out")
+    base_legs, _ = build_legs(odds, base)
+    assert all(l.pool_persist == 26.0 for l in base_legs if l.team == "AAA")
+    # 舊 package：球員只靠 status=Out，傷停表冇佢，roster 元數據都冇
+    odds, old = _m2_game("")
+    old["injuries"] = {"AAA": {}, "BBB": {}}
+    next(p for p in old["players"]["AAA"] if p["player_id"] == "AAA9")["status"] = "Out"
+    old_legs, _ = build_legs(odds, old)
+    assert [l.pool_persist for l in old_legs if l.team == "AAA"] == [26.0] * len([l for l in old_legs if l.team == "AAA"])
+    assert _m2_fields(old_legs) == _m2_fields(base_legs)
+    # 新 package：有 roster 元數據（球員唔喺名單 = 離隊）、有 m3_history、有離隊球員喺傷停表
+    odds, new = _m2_game("Out")
+    new["meta"]["availability"] = {"rosters": {"AAA": ["AAA Star0", "AAA Star1", "AAA Star2"], "BBB": []}}
+    new["players"]["AAA"].append({"name": "Gone", "player_id": "old", "status": "Not On Verified Roster"})
+    new["injuries"]["AAA"]["Gone"] = "Not On Verified Roster"
+    new["minutes_context"]["m3_history"] = {"AAA": {"AAA9": {"average": 32, "missed": 0}, "old": {"average": 35, "missed": 4}}, "BBB": {}}
+    assert _m2_fields(build_legs(odds, new)[0]) == _m2_fields(base_legs)
+    # m3 模式下 M2 欄位（p_ms3／pool_persist／minutes_ratio_m2）同樣唔變
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m3")
+    m3_legs, _ = build_legs(odds, new)
+    assert [l[:8] for l in _m2_fields(m3_legs)] == [l[:8] for l in _m2_fields(base_legs)]
+
+
+def test_m3_departed_via_injury_table_is_not_returning(monkeypatch):
+    """傷停表將離隊球員加返入 roster（Not On Verified Roster）——缺席四場都唔當復出。"""
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m3")
+    odds, package = _m2_game("Out")
+    package["meta"]["availability"] = {"rosters": {"AAA": ["AAA Star0", "Big Man"], "BBB": []}}
+    package["players"]["AAA"].append({"name": "Gone", "player_id": "old", "status": "Not On Verified Roster"})
+    package["injuries"]["AAA"]["Gone"] = "Not On Verified Roster"
+    package["minutes_context"]["m3_history"] = {"AAA": {"old": {"average": 35, "missed": 4}, "AAA9": {"average": 32, "missed": 0}}, "BBB": {}}
+    legs, _ = build_legs(odds, package)
+    away = [l for l in legs if l.team == "AAA"]
+    assert away and all((l.returning_pool, l.first_game_out_pool) == (0, 32) for l in away)
+    # 冇 Not On Verified Roster 字眼、但 roster 元數據冇佢 = 都係離隊
+    package["players"]["AAA"][-1]["status"] = ""
+    package["injuries"]["AAA"]["Gone"] = "Out"
+    legs, _ = build_legs(odds, package)
+    assert all(l.returning_pool == 0 for l in legs if l.team == "AAA")
+
+
+def test_old_package_without_m3_history_falls_back_to_m2_with_warning(monkeypatch):
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m3")
+    odds, package = _m2_game("Out")          # _m2_game 冇 m3_history = 舊 extractor package
+    assert "m3_history" not in package["minutes_context"]
+    with pytest.warns(UserWarning, match="M3 history missing"):
+        legs, _ = build_legs(odds, package)
+    assert legs and all(l.p_ms4 is None and l.minutes_ratio_m3 is None and (l.first_game_out_pool, l.returning_pool) == (0, 0) for l in legs)
+    assert all(l.p_final == l.p_ms2_m2 or l.p_ms3 is None for l in legs)
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m2")
+    m2_legs, _ = build_legs(odds, package)
+    assert [l.p_final for l in legs] == [l.p_final for l in m2_legs]
+
+
+@pytest.mark.parametrize("content", [
+    '{"features": [], "coef": [], "note": NaN}',
+    '{"features": ["first_game_out_pool"], "coef": [NaN]}',
+    '{"features": ["first_game_out_pool"], "coef": [Infinity]}',
+    '{"features": ["first_game_out_pool"], "coef": ["x"]}',
+    '[1, 2]', '{bad', '',
+    '{"features": [], "coef": []}',                                   # 空陣列 = 壞檔，唔准靜靜標 M3
+    '{"features": ["first_game_out_pool", "returning_pool"], "coef": [0.1]}',   # 長度唔一致
+    '{"features": ["first_game_out_pool"], "coef": [0.1], "note": 1e999}',      # 溢出成 inf
+    '{"features": ["first_game_out_pool"], "coef": [1e999]}',
+    '{"features": ["first_game_out_pool"], "coef": [0.1], "meta": {"x": [1, {"y": -1e999}]}}',
+    '{"features": ["first_game_out_pool"], "coef": [0.1], "big": %s}' % ("9" * 400),
+])
+def test_bad_m3_coefficients_warn_and_fall_back_to_m2_never_raise(monkeypatch, tmp_path, content):
+    import nba_minutes
+    coef = tmp_path / "bad.json"
+    coef.write_text(content)
+    monkeypatch.setattr(nba_minutes, "M3_COEF_PATH", coef)
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m3")
+    odds, package = _m2_game("Out")
+    package["minutes_context"]["m3_history"] = {"AAA": {"AAA9": {"average": 32, "missed": 0}}, "BBB": {}}
+    with pytest.warns(UserWarning):
+        legs, _ = build_legs(odds, package)
+        identity = model.probability_model_id()
+    assert identity.startswith("nba_engine:ms2m2:")
+    assert legs and all(l.p_ms4 is None and l.p_final == l.p_ms2_m2 for l in legs)
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m2")
     assert model.probability_model_id().startswith("nba_engine:ms2m2:")
+
+
+def test_m3_returning_needs_verified_roster_metadata(monkeypatch):
+    """冇 ESPN 名單元數據就無從確認未離隊：復出池保守當 0（首場缺陣池靠 Out 狀態，唔受影響）。"""
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m3")
+    odds, package = _m2_game("Out")
+    package["players"]["AAA"].append({"name": "Return", "player_id": "AAA8", "status": ""})
+    package["minutes_context"]["m3_history"] = {"AAA": {"AAA8": {"average": 30, "missed": 3}, "AAA9": {"average": 32, "missed": 0}}, "BBB": {}}
+    away = [l for l in build_legs(odds, package)[0] if l.team == "AAA"]
+    assert away and all((l.returning_pool, l.first_game_out_pool) == (0, 32) for l in away)
+
+
+def test_malformed_m3_history_entry_is_skipped_in_every_mode(monkeypatch):
+    """傷缺球員歷史缺 average／missed 或者壞數字：跳過該球員，三個模式都唔准中斷（新引入嘅 M3 風險，origin/main 冇讀 m3_history）。"""
+    odds, package = _m2_game("Out")
+    package["minutes_context"]["m3_history"] = {"AAA": {
+        "AAA9": {"missed": 0}, "x1": {"average": None, "missed": 0}, "x2": "bad",
+        "x3": {"average": float("nan"), "missed": 0}, "x4": {"average": 30}}, "BBB": {}}
+    for mode in ("m3", "m2", "v2"):
+        monkeypatch.setenv("WC_NBA_MINUTES_MODEL", mode)
+        legs, _ = build_legs(odds, package)
+        assert legs and all(l.first_game_out_pool == 0 and l.returning_pool == 0 for l in legs)
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m2")
+    base, _ = build_legs(odds, _m2_game("Out")[1])
+    assert _m2_fields(legs) == _m2_fields(base)

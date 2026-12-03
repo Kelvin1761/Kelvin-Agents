@@ -7,12 +7,12 @@ computed here, once.
 from __future__ import annotations
 
 import math
-import os
+import warnings
 from dataclasses import asdict, dataclass, field
 
 from nba_availability import classify_injury_status
 from nba_identity import player_name_key
-from nba_minutes import minutes_ratio, minutes_ratio_m2
+from nba_minutes import minutes_ratio, minutes_ratio_m2, minutes_ratio_m3
 from nba_schedule import canonical_team_abbr
 
 from . import model
@@ -58,10 +58,20 @@ class Leg:
     minutes_ratio_m2: float | None = None
     pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
 
+    p_s4: float | None = None
+    p_ms2_m2: float | None = None
+    p_ms4: float | None = None
+    minutes_ratio_m3: float | None = None
+    first_game_out_pool: float = 0.0
+    returning_pool: float = 0.0
+
     @property
     def p_final(self) -> float | None:
         # Kelvin 2026-12-02: M2 先上線＋forward 監察；WC_NBA_MINUTES_MODEL=v2 即時回退到 MS2(p_s2)。
-        if os.environ.get("WC_NBA_MINUTES_MODEL", "m2") != "v2" and self.p_ms3 is not None:
+        mode = model.minutes_mode()
+        if mode == "m3" and self.p_ms4 is not None:
+            return self.p_ms4
+        if mode != "v2" and self.p_ms3 is not None:
             return self.p_ms3
         return self.p_ms2 if self.p_ms2 is not None else self.p_legacy
 
@@ -131,6 +141,48 @@ def _spread(odds: dict) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _departed(package: dict, team: str, player: dict, raw_status) -> bool:
+    """球員已離隊：ESPN 現役 roster 冇佢（傷停表亦會將佢加返入 roster，標 Not On Verified Roster）。"""
+    if "roster" in str(raw_status or "").lower() or player.get("roster_verified") is False:
+        return True
+    rosters = ((package.get("meta") or {}).get("availability") or {}).get("rosters") or {}
+    names = rosters.get(team)
+    if isinstance(names, list) and names:
+        return player_name_key(player.get("name", "")) not in {player_name_key(n) for n in names}
+    return False
+
+
+def _clean_history(history) -> dict:
+    """{player_id: (average, missed)}；缺欄位／非有限數字／格式壞嘅球員跳過（唔准令發佈中斷）。"""
+    clean = {}
+    for pid, v in (history or {}).items():
+        try:
+            avg, missed = float(v["average"]), int(v["missed"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(avg) and avg > 0 and missed >= 0:
+            clean[str(pid)] = (avg, missed)
+    return clean
+
+
+def _verified_roster_ids(package: dict, team: str, roster: list) -> set:
+    """現役 roster（ESPN 球隊名單，唔包傷停表加入嘅離隊球員）內嘅 player_id；冇名單元數據 = 空（保守）。"""
+    names = (((package.get("meta") or {}).get("availability") or {}).get("rosters") or {}).get(team)
+    if not isinstance(names, list):
+        return set()
+    keys = {player_name_key(n) for n in names}
+    return {str(p.get("player_id")) for p in roster if player_name_key(p.get("name", "")) in keys}
+
+
+def _m3_history(package: dict, team: str):
+    """M3 池嘅歷史輸入；舊 extractor package 冇 `m3_history` = M3 不可用（None），唔准當 0。"""
+    ctx = package.get("minutes_context") or {}
+    raw = ctx.get("m3_history")
+    if not isinstance(raw, dict):
+        return None
+    return raw.get(team) if isinstance(raw.get(team), dict) else {}
+
+
 def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     """All scoreable milestone legs of one game, plus counts of what was skipped and why."""
     away, home = odds["away_team"], odds["home_team"]
@@ -144,15 +196,34 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     absent_prev = ((package.get("minutes_context") or {}).get("absent_prev") or {})
     away_spread = _spread(odds)
     persist_by_team = {}
+    m3_by_team = {}
+    m3_on = model.minutes_mode() == "m3"
     for t in (away, home):
         # 持續傷缺：上一場已缺陣（absent_prev）而 21:00 ESPN 列 Out 嘅常規球員分鐘總和
         roster = players.get(t, []) or []
         out_ids = set()
+        departed_ids = set()
         for p in roster:
             raw = _injury(package.get("injuries"), t, p.get("name", "")) or p.get("status")
             # 同訓練一致（當場 DNP）：Out／Doubtful／停賽計；離隊（not on verified roster）唔計 —— Sol 12-03
             if classify_injury_status(raw) == "out" and "roster" not in str(raw or "").lower():
                 out_ids.add(str(p.get("player_id")))
+            if _departed(package, t, p, raw):
+                departed_ids.add(str(p.get("player_id")))
+        # M3 特徵（只影響 M3；M2 上面嘅 out_ids／persist 同 origin/main 逐位一樣）：
+        # 離隊球員（傷停表會將佢哋加返入 roster，標 "Not On Verified Roster"）唔計入任何池。
+        history = _m3_history(package, t)
+        on_roster = _verified_roster_ids(package, t, roster)
+        if history is None and m3_on:
+            warnings.warn(f"M3 history missing for {t} (old extractor package); M3 features unavailable, using M2")
+        valid = _clean_history(history)
+        m3_by_team[t] = None if history is None else {
+            "first_game_out_pool": sum(avg for pid, (avg, missed) in valid.items()
+                                       if pid in out_ids and pid not in departed_ids and missed == 0),
+            "returning_pool": sum(avg for pid, (avg, missed) in valid.items()
+                                  if pid not in out_ids and pid not in departed_ids
+                                  and missed >= 3 and pid in on_roster),
+        }
         persist_by_team[t] = round(sum(float(m) for pid, m in (absent_prev.get(t) or {}).items() if str(pid) in out_ids), 3)
     for category, by_player in (odds.get("player_props") or {}).items():
         stat = CATEGORY.get(category)
@@ -189,6 +260,16 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
             ratio_m2 = minutes_ratio_m2((minutes_ctx.get(team) or {}).get(str(p.get("player_id"))),
                                         team_spread, team_spread is not None and team_spread < 0,
                                         minutes_coef_m2, pool_persist) if minutes_coef_m2 else None
+            f = (minutes_ctx.get(team) or {}).get(str(p.get("player_id"))) or {}
+            pools = m3_by_team[team] or {"first_game_out_pool": 0.0, "returning_pool": 0.0}
+            bench = float(f.get("start_known", 5) >= 3 and f.get("m3_start_share", f.get("start_share", 1.0)) < 0.5)
+            m3_features = {**pools, "first_x_bench": pools["first_game_out_pool"] * bench, "returning_x_bench": pools["returning_pool"] * bench}
+            ratio_m3 = None
+            if m3_on and m3_by_team[team] is not None:
+                try:
+                    ratio_m3 = minutes_ratio_m3(ratio_m2, f.get("m_hl", 0), m3_features)
+                except Exception as exc:  # 壞係數／壞輸入：退 M2，唔准中斷發佈
+                    warnings.warn(f"M3 coefficients invalid; using M2: {exc}")
             fit = model.season_fit(gamelog.get("season_log"), stat, opp_ctx, season, team)
             expect = None if fit is None else {
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
@@ -204,6 +285,8 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio)
                 p_s3 = None if ratio_m2 is None else model.s2_prob(
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m2)
+                p_s4 = None if ratio_m3 is None else model.s2_prob(
+                    gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m3)
                 legs.append(Leg(
                     player=name, team=team, opponent=opponent, stat=stat, line=line, price=price,
                     l10=l10, minutes_l10=round(minutes, 1), hit_l10=hit10, hit_l5=_rate(l10[:5], line),
@@ -216,5 +299,9 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
                     p_s3=p_s3, p_ms3=model.ms2_prob(stat, price, p_s3),
                     minutes_ratio_m2=None if ratio_m2 is None else round(ratio_m2, 4),
-                    pool_persist=pool_persist))
+                    pool_persist=pool_persist, p_s4=p_s4, p_ms2_m2=(model.ms2_prob(stat, price, p_s3)
+                        or model.ms2_prob(stat, price, p_s2) or model.ms_prob(stat, price, p_s)
+                        or model.c_prob(stat, price, hit10)),
+                    p_ms4=model.ms2_prob(stat, price, p_s4),
+                    minutes_ratio_m3=None if ratio_m3 is None else round(ratio_m3, 4), **pools))
     return legs, skipped
