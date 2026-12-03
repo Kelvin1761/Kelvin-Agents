@@ -1345,6 +1345,8 @@ def archive_meeting(runlog: RunLog, folder: Path, races: list) -> dict:
         return {"races": races}
     ARCHIVE_ROOT.mkdir(parents=True, exist_ok=True)
     shutil.move(str(folder), str(destination))
+    shutil.rmtree(destination / ".race_freeze_backup", ignore_errors=True)
+    shutil.rmtree(destination / ".race_freeze_backup.staging", ignore_errors=True)
     runlog.meeting(folder.name, "archived", races=races)
     return {"archived": True, "races": races}
 
@@ -2743,17 +2745,25 @@ def backup_race_outputs(runlog, folder: Path) -> None:
         backups = runlog._race_freeze_backups = {}
     if folder in backups or not folder.is_dir():
         return
-    scratch = PROJECT_ROOT / ".scratch"
-    scratch.mkdir(exist_ok=True)
-    temporary = tempfile.TemporaryDirectory(prefix="au-race-freeze-", dir=scratch)
-    if not hasattr(runlog, "_race_freeze_tempdirs"):
-        runlog._race_freeze_tempdirs = []
-    runlog._race_freeze_tempdirs.append(temporary)
-    dest = Path(temporary.name)
+    dest = folder / ".race_freeze_backup"
+    if dest.exists():
+        if not (dest / "pending.json").is_file():
+            raise ValueError(f"{folder.name}: incomplete race freeze backup")
+        backups[folder] = dest
+        return
+    staging = folder / ".race_freeze_backup.staging"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
     for pattern in ("Race_*_Logic.json", "Race_*_Auto_Analysis.md",
                     "Race_*_Auto_Scoring.csv", "Meeting_Auto_Scoring.csv"):
         for source in folder.glob(pattern):
-            shutil.copy2(source, dest / source.name)
+            shutil.copy2(source, staging / source.name)
+    (staging / "pending.json").write_text(json.dumps({
+        "run_id": str(getattr(runlog, "path", "unknown")),
+        "created_at": datetime.now().astimezone().isoformat(),
+    }), encoding="utf-8")
+    staging.rename(dest)
     backups[folder] = dest
 
 
@@ -2985,6 +2995,12 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     for folder in meeting_dirs:
         try:
             restore_started_races(runlog, folder)
+        except Exception as exc:  # noqa: BLE001 - quarantine this meeting only
+            reason = f"freeze_failed: {type(exc).__name__}: {exc}"
+            runlog.data.setdefault("freeze_failed", {})[folder.name] = reason
+            runlog.step("race-freeze", "freeze_failed", meeting=folder.name, detail=reason)
+            continue
+        try:
             recommendations = scoring_recommendations(folder)
             captured_at = (
                 datetime.now(ZoneInfo(TIMEZONE))
@@ -4100,6 +4116,8 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
     # 攔住咗發佈。合併一個已歸檔嘅場次無論點都係錯，所以喺呢度硬性擋。
     live_dirs = []
     for folder in meeting_dirs:
+        if folder.name in runlog.data.get("freeze_failed", {}):
+            continue
         if not folder.exists():
             runlog.warn(f"{folder.name} 喺合併之前已經唔喺度（多數係啱啱歸檔咗）"
                         f"—— 唔合併")
@@ -4700,7 +4718,8 @@ def step_mirror_reports(runlog: RunLog, meeting_dirs: list[Path]) -> None:
         for item in ([src] if src.is_file() else sorted(src.rglob("*"))):
             if streak >= MIRROR_FAIL_STREAK:
                 break
-            if not item.is_file() or item.name == ".DS_Store":
+            if (not item.is_file() or item.name == ".DS_Store"
+                    or any(part.startswith(".race_freeze_backup") for part in item.parts)):
                 continue
             canonical_dst = AU_RACING_MIRROR / item.relative_to(AU_RACING)
             fallback_dst = mirror_fallback_path(canonical_dst)
@@ -4886,8 +4905,9 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
         if mode == "settle":
             push_roi_board(runlog, day)
             return
-        text = ({"list": lambda d: au_betting.bet_list(d, "first"),
-                 "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
+        excluded = set(runlog.data.get("freeze_failed", {}))
+        text = ({"list": lambda d: au_betting.bet_list(d, "first", exclude_meetings=excluded),
+                 "update": lambda d: au_betting.bet_list(d, "last", exclude_meetings=excluded)}[mode])(day)
         if not text:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
@@ -5114,7 +5134,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if folder.is_dir() and folder.parent != ARCHIVE_ROOT and folder not in updated:
             updated.append(folder)
     evidence_ok = step_prediction_evidence(runlog, updated)
-    if not evidence_ok:
+    if not evidence_ok or runlog.data.get("freeze_failed"):
         temporary = True
     ok = step_dashboard(
         runlog,

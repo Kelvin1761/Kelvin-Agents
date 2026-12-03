@@ -162,10 +162,12 @@ def _folders(day: str):
     return [seen[k] for k in sorted(seen)]
 
 
-def bet_list(day: str, which: str = "first") -> str | None:
+def bet_list(day: str, which: str = "first", *, exclude_meetings=()) -> str | None:
     """落注單。`which='last'` = 早更更新版。"""
     blocks, n_bets, n_watch, when_all, tag_all = [], 0, 0, set(), set()
     for folder in _folders(day):
+        if folder.name in exclude_meetings:
+            continue
         rows, whens, tags = meeting_bets(folder, which)
         when_all.update(whens)
         tag_all.update(tags)

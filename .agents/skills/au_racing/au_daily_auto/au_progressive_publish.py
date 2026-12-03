@@ -137,6 +137,9 @@ class ProgressivePublisher:
         queue_started = time.monotonic()
         evidence_ok = self.schedule.step_prediction_evidence(self.runlog, [folder])
         self.evidence_seconds += time.monotonic() - queue_started
+        if folder.name in self.runlog.data.get("freeze_failed", {}):
+            self.schedule.reject_publication(self.runlog, folder, "freeze_failed")
+            return
         if not evidence_ok:
             self.schedule.reject_publication(self.runlog, folder, "prediction evidence failed")
             self.queue_seconds += time.monotonic() - queue_started
