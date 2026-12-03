@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -322,6 +323,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
 )
 
 STALLED_AFTER_ROWS = 20
+READER_WINDOW_SECONDS = 7 * 86400  # 舊證據版本保留期（手動讀者拎咗舊路徑）
 
 
 def _results_races(meeting_dir: Path) -> dict:
@@ -610,12 +612,21 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     for test in FORWARD_TESTS:
         item = progress(test, root=root, ledger=ledger, state=state)
         rows.append((test, item))
+        paired_sent = tracker.setdefault("paired_ready_notified", {})
+        pending = tracker.setdefault("paired_pending", {})
+        if test.kind == "harness_ab" and test.key in pending:
+            if paired_sent.get(test.key):
+                pending.pop(test.key, None)
+            else:   # 首次達標嘅通知未發成功：唔理而家配對數，照舊訊息重試
+                if notify(pending[test.key]["message"]):
+                    paired_sent[test.key] = True
+                    messages.append(pending.pop(test.key)["message"])
+                continue
         first_decided = item["status"] == "decided" and item.get("first_enough_notify")
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
         paired_notification = test.kind == "harness_ab" and (first_decided or marker == "ready")
-        paired_sent = tracker.setdefault("paired_ready_notified", {})
         already = {marker, "ready"} if first_decided else {marker}
         if paired_sent.get(test.key) if paired_notification else sent.get(test.key) in already:
             continue
@@ -633,9 +644,17 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                        f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
+        if paired_notification:   # 先持久記低「達標待發」，發成功先清
+            version = ""
+            try:
+                version = (root / "Forward_Checks" / test.experiment / test.key / ".current").read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+            pending[test.key] = {"count": item["count"], "version": version, "message": message}
         if notify(message):
             if paired_notification:
                 paired_sent[test.key] = True
+                pending.pop(test.key, None)
             else:
                 sent[test.key] = marker
             messages.append(message)
@@ -736,8 +755,9 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                 paired_state[test.key] = paired
                 try:   # 只留新版本同上一個版本；清理失敗只警告，唔影響判決
                     keep = {version.name, previous}
+                    cutoff = time.time() - READER_WINDOW_SECONDS   # 手動讀者攞咗舊路徑，7 日內唔刪
                     for stale in folder.glob(".evidence-*"):
-                        if stale.name not in keep and stale.is_dir():
+                        if stale.name not in keep and stale.is_dir() and stale.stat().st_mtime < cutoff:
                             shutil.rmtree(stale)
                 except Exception as exc:  # noqa: BLE001
                     lines.append(f"⚠️ {test.label} 舊證據版本清理失敗（唔影響判決）：{exc}")
