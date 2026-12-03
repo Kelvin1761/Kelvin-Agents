@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 
 from nba_availability import classify_injury_status
 from nba_identity import player_name_key
-from nba_minutes import minutes_ratio, minutes_ratio_m2
+from nba_minutes import minutes_ratio, minutes_ratio_m2, minutes_ratio_m3
 from nba_schedule import canonical_team_abbr
 
 from . import model
@@ -58,10 +58,20 @@ class Leg:
     minutes_ratio_m2: float | None = None
     pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
 
+    p_s4: float | None = None
+    p_ms2_m2: float | None = None
+    p_ms4: float | None = None
+    minutes_ratio_m3: float | None = None
+    first_game_out_pool: float = 0.0
+    returning_pool: float = 0.0
+
     @property
     def p_final(self) -> float | None:
         # Kelvin 2026-12-02: M2 先上線＋forward 監察；WC_NBA_MINUTES_MODEL=v2 即時回退到 MS2(p_s2)。
-        if os.environ.get("WC_NBA_MINUTES_MODEL", "m2") != "v2" and self.p_ms3 is not None:
+        mode = os.environ.get("WC_NBA_MINUTES_MODEL", "m3")
+        if mode not in ("m2", "v2") and self.p_ms4 is not None:
+            return self.p_ms4
+        if mode != "v2" and self.p_ms3 is not None:
             return self.p_ms3
         return self.p_ms2 if self.p_ms2 is not None else self.p_legacy
 
@@ -144,6 +154,7 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     absent_prev = ((package.get("minutes_context") or {}).get("absent_prev") or {})
     away_spread = _spread(odds)
     persist_by_team = {}
+    m3_by_team = {}
     for t in (away, home):
         # 持續傷缺：上一場已缺陣（absent_prev）而 21:00 ESPN 列 Out 嘅常規球員分鐘總和
         roster = players.get(t, []) or []
@@ -153,6 +164,11 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
             # 同訓練一致（當場 DNP）：Out／Doubtful／停賽計；離隊（not on verified roster）唔計 —— Sol 12-03
             if classify_injury_status(raw) == "out" and "roster" not in str(raw or "").lower():
                 out_ids.add(str(p.get("player_id")))
+        history = ((package.get("minutes_context") or {}).get("m3_history") or {}).get(t, {})
+        m3_by_team[t] = {
+            "first_game_out_pool": sum(float(v["average"]) for pid, v in history.items() if str(pid) in out_ids and v["missed"] == 0),
+            "returning_pool": sum(float(v["average"]) for pid, v in history.items() if str(pid) not in out_ids and v["missed"] >= 3 and any(str(p.get("player_id")) == str(pid) for p in roster)),
+        }
         persist_by_team[t] = round(sum(float(m) for pid, m in (absent_prev.get(t) or {}).items() if str(pid) in out_ids), 3)
     for category, by_player in (odds.get("player_props") or {}).items():
         stat = CATEGORY.get(category)
@@ -189,6 +205,11 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
             ratio_m2 = minutes_ratio_m2((minutes_ctx.get(team) or {}).get(str(p.get("player_id"))),
                                         team_spread, team_spread is not None and team_spread < 0,
                                         minutes_coef_m2, pool_persist) if minutes_coef_m2 else None
+            f = (minutes_ctx.get(team) or {}).get(str(p.get("player_id"))) or {}
+            pools = m3_by_team[team]
+            bench = float(f.get("start_share", 1.0) < 0.5)
+            m3_features = {**pools, "first_x_bench": pools["first_game_out_pool"] * bench, "returning_x_bench": pools["returning_pool"] * bench}
+            ratio_m3 = minutes_ratio_m3(ratio_m2, f.get("m_hl", 0), m3_features)
             fit = model.season_fit(gamelog.get("season_log"), stat, opp_ctx, season, team)
             expect = None if fit is None else {
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
@@ -204,6 +225,8 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio)
                 p_s3 = None if ratio_m2 is None else model.s2_prob(
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m2)
+                p_s4 = None if ratio_m3 is None else model.s2_prob(
+                    gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m3)
                 legs.append(Leg(
                     player=name, team=team, opponent=opponent, stat=stat, line=line, price=price,
                     l10=l10, minutes_l10=round(minutes, 1), hit_l10=hit10, hit_l5=_rate(l10[:5], line),
@@ -216,5 +239,9 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
                     p_s3=p_s3, p_ms3=model.ms2_prob(stat, price, p_s3),
                     minutes_ratio_m2=None if ratio_m2 is None else round(ratio_m2, 4),
-                    pool_persist=pool_persist))
+                    pool_persist=pool_persist, p_s4=p_s4, p_ms2_m2=(model.ms2_prob(stat, price, p_s3)
+                        or model.ms2_prob(stat, price, p_s2) or model.ms_prob(stat, price, p_s)
+                        or model.c_prob(stat, price, hit10)),
+                    p_ms4=model.ms2_prob(stat, price, p_s4),
+                    minutes_ratio_m3=None if ratio_m3 is None else round(ratio_m3, 4), **pools))
     return legs, skipped

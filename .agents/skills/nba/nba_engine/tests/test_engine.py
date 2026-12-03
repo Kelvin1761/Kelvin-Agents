@@ -430,4 +430,36 @@ def test_m2_rollback_env_publishes_v2(monkeypatch):
     assert all(l.p_final == l.p_ms2 for l in legs if l.p_ms2 is not None)
     assert model.probability_model_id().startswith("nba_engine:ms2:")
     monkeypatch.delenv("WC_NBA_MINUTES_MODEL")
-    assert model.probability_model_id().startswith("nba_engine:ms2m2:")
+    assert model.probability_model_id().startswith("nba_engine:ms2m3:")
+
+
+def test_m3_pools_shadow_and_rollback(monkeypatch):
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['minutes_context']['m3_history'] = {'AAA': {
+        'AAA9': {'average': 32, 'missed': 0},
+        'AAA8': {'average': 30, 'missed': 3},
+        'AAA7': {'average': 40, 'missed': 0},  # no verified roster
+    }}
+    legs, _ = build_legs(odds, package)
+    away = [leg for leg in legs if leg.team == 'AAA']
+    assert away and all((leg.first_game_out_pool, leg.returning_pool) == (32, 30) for leg in away)
+    assert all(leg.p_final == leg.p_ms2_m2 for leg in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m3:')
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm2')
+    assert all(leg.p_final == leg.p_ms2_m2 for leg in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m2:')
+
+
+def test_m3_bench_interactions_use_recent_start_share(monkeypatch, tmp_path):
+    import json
+    import nba_minutes
+    coef = tmp_path / 'coef.json'
+    coef.write_text(json.dumps({'features': ['first_x_bench', 'returning_x_bench'], 'coef': [0.1, -0.1]}))
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}, 'AAA8': {'average': 30, 'missed': 3}}}
+    legs, _ = build_legs(odds, package)
+    away = [leg for leg in legs if leg.team == 'AAA']
+    assert away and all(leg.minutes_ratio_m3 == round(leg.minutes_ratio_m2 + 0.2 / 24, 4) for leg in away)

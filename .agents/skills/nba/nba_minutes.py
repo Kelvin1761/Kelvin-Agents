@@ -16,6 +16,7 @@ absences and feeds `p_s3`, which is published (Kelvin 2026-12-02); `WC_NBA_MINUT
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections import defaultdict
 from datetime import date
@@ -27,6 +28,8 @@ MIN_BASE = 15.0          # ... and a base projection of at least 15 minutes
 STARTER, BENCH = 28.0, 22.0
 REGULAR_MINUTES, REGULAR_GAMES, REGULAR_DAYS = 15.0, 3, 14
 RATIO_CLIP = (0.5, 1.6)
+M3_COEF_PATH = Path(__file__).parent / "nba_engine" / "minutes_m3_coef.json"
+M3_FEATURES = ("first_game_out_pool", "first_x_bench", "returning_pool", "returning_x_bench")
 FEATURE_NAMES = (
     "const", "m_hl", "season_minus_hl", "last_minus_hl", "l10_minus_hl", "over_32",
     "b2b", "b2b_starter", "gap_over_7", "missed_prev",
@@ -65,7 +68,7 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
     return set(found)
 
 
-def team_features(games: list[dict], team: str, game_day: date, starters_of, absent: dict | None = None) -> dict[str, dict]:
+def team_features(games: list[dict], team: str, game_day: date, starters_of, absent: dict | None = None, m3_history: dict | None = None) -> dict[str, dict]:
     """{espn_id: features} for every player of `team` with enough history before `game_day`.
 
     If `absent` is a dict, it is filled with {espn_id: team average minutes} of the regulars who
@@ -108,6 +111,18 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
                 pool_prev += team_average(pid)
                 if absent is not None:
                     absent[pid] = team_average(pid)
+
+    if m3_history is not None and previous is not None:
+        for pid, rows in history.items():
+            mins = [m for _, t, m, _ in rows[-10:] if t == team]
+            if rows[-1][1] != team or len(mins) < 5 or sum(mins) / len(mins) < 28:
+                continue
+            missed = 0
+            for _, played in reversed(team_games):
+                if pid in played:
+                    break
+                missed += 1
+            m3_history[pid] = {"average": sum(mins) / len(mins), "missed": missed}
 
     out = {}
     for pid, rows in history.items():
@@ -171,6 +186,30 @@ def minutes_ratio_m2(f: dict | None, spread, favourite: bool, coefficients: list
     return min(max(predicted / f["m_hl"], RATIO_CLIP[0]), RATIO_CLIP[1])
 
 
+def minutes_ratio_m3(m2_ratio: float | None, base_minutes: float, features: dict, *, coef_path=None) -> float | None:
+    """Apply frozen M3 minute corrections to the M2 forecast; missing file/features mean zero.
+
+    Malformed coefficients are rejected instead of silently publishing a partial model.
+    """
+    if m2_ratio is None:
+        return None
+    path = Path(coef_path) if coef_path is not None else M3_COEF_PATH
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"features": [], "coef": []}
+    names, coefs = data["features"], data["coef"]
+    if (not isinstance(names, list) or not isinstance(coefs, list) or len(names) != len(coefs)
+            or len(set(names)) != len(names) or any(n not in M3_FEATURES for n in names)):
+        raise ValueError("invalid M3 coefficient schema")
+    delta = sum(float(c) * float(features.get(n, 0.0)) for n, c in zip(names, coefs))
+    if not math.isfinite(delta) or not math.isfinite(base_minutes) or base_minutes <= 0:
+        raise ValueError("invalid M3 minutes or coefficients")
+    if delta == 0:
+        return m2_ratio
+    return m2_ratio + delta / base_minutes
+
+
 def minutes_ratio(f: dict | None, spread, favourite: bool, coefficients: list[float]) -> float | None:
     """v2 minutes / base minutes, or None when the player is outside the fitted population."""
     if not f or spread is None or f.get("games", 0) < MIN_GAMES or f.get("m_hl", 0.0) < MIN_BASE:
@@ -202,10 +241,11 @@ def game_context(season: str, date_to: str, game_day: date, teams, *, get=None) 
     # A player's history may include games for another team (a trade); those games are in
     # `games` too, but only games of these two teams need starter flags fetched eagerly.
     absent = {team: {} for team in teams}
-    features = {team: team_features(_with_history(games, relevant, team), team, game_day, starters_of, absent[team])
+    m3_history = {team: {} for team in teams}
+    features = {team: team_features(_with_history(games, relevant, team), team, game_day, starters_of, absent[team], m3_history[team])
                 for team in teams}
     return {"status": "available", "contract": 1, "season": season, "history_date_to": date_to,
-            "teams": features, "absent_prev": absent}
+            "teams": features, "absent_prev": absent, "m3_history": m3_history}
 
 
 def _with_history(games, relevant, team):

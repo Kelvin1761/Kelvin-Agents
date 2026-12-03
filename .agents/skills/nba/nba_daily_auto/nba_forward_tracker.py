@@ -67,6 +67,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_c", "SGM C 對 B2：真報價 ROI 差",
                 "EXP-20261129-10 SC", "docs/experiments/patches/nba_sgm_c/evaluate.py", "SC",
                 "CI 下限 > 0 = C 較好；上限 < 0 = 建議退返 B2（Kelvin 決定）；跨零 = C 照留"),
+    ForwardTest("minutes_m3", "M3 上場時間 rollback 監察：M3 對 M2",
+                "EXP-20261203-01 M3F", "docs/experiments/patches/nba_minutes_m3_forward/evaluate.py", "M3F",
+                "M2 log-loss 顯著較好建議回退 m2；門檻沿用 M2，待 Opus 確認"),
     ForwardTest("minutes_m2", "M2 上場時間（持續傷缺）上線後 rollback 監察：新 p_final 對舊 MS2",
                 "EXP-20261202-06 M2F", "docs/experiments/patches/nba_minutes_m2_forward/evaluate.py", "M2F",
                 "舊 MS2 log-loss 顯著較好（Δ CI 下限 > 0）= 建議退回（WC_NBA_MINUTES_MODEL=v2，Kelvin 決定）；否則維持 M2"),
@@ -116,6 +119,8 @@ def _verdict(result: dict) -> str:
         return {"profitable": "✅ 有利潤（Kelvin 決定）", "losing": "蝕緊", "undecided": "未有證據（繼續追蹤）",
                 "worth": "✅ 值得兩邊比價", "not_worth": "唔值得", "signal": "✅ 價差係訊號（研究）", "no_signal": "價差唔係訊號",
                 "supported": "✅ 有 edge（紙上）", "rejected": "❌ 冇 edge"}.get(result.get("verdict"), "未有判決")
+    if result.get("test") == "M3F":
+        return {"recommend_rollback": "⚠️ 建議退回 M2（Kelvin 決定）", "keep": "維持 M3"}.get(result.get("verdict"), "未有判決")
     if result.get("test") == "M2F":         # EXP-20261202-06 M2 rollback 監察
         return {"recommend_rollback": "⚠️ 建議退回舊 MS2（Kelvin 決定）", "keep": "維持 M2"}.get(result.get("verdict"), "未有判決")
     return "✅ PASS（訊號成立）" if result.get("pass") else "❌ 未過（冇證據）"
@@ -134,12 +139,12 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         level = f"{(result.get('ci_level') or 0.95) * 100:.1f}%"
         return (f"{result.get('n_rows')} {unit}、{result.get('days')} 日；{what} {fmt(result.get('value'))} "
                 f"{level} CI [{fmt(ci[0])}, {fmt(ci[1])}]")
-    if test.test == "M2F":
+    if test.test in ("M2F", "M3F"):
         ll = lambda v: "N/A" if v is None else f"{v:+.4f}"  # noqa: E731
         sub = result.get("persist_subset") or {}
         sci = sub.get("ci95") or [None, None]
         return (f"{result.get('n_legs')} 腿；log-loss 新−舊 {ll(result.get('delta_new_minus_old'))} [{ll(ci[0])}, {ll(ci[1])}]；"
-                f"持續傷缺子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
+                f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
         return (f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} "

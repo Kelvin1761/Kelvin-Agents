@@ -43,8 +43,12 @@ def probability_model_id(cfg: dict | None = None) -> str:
     if m2:
         names = names + ("minutes_m2",)
     numbers = {name: {k: v for k, v in c[name].items() if not k.startswith("_")} for name in names}
+    m3 = m2 and os.environ.get("WC_NBA_MINUTES_MODEL", "m3") not in ("m2", "v2")
+    if m3:
+        from nba_minutes import M3_COEF_PATH
+        numbers["minutes_m3"] = json.loads(M3_COEF_PATH.read_text(encoding="utf-8"))
     raw = json.dumps(numbers, sort_keys=True, allow_nan=False).encode()
-    return f"nba_engine:{'ms2m2' if m2 else 'ms2'}:{hashlib.sha256(raw).hexdigest()[:16]}"
+    return f"nba_engine:{'ms2m3' if m3 else 'ms2m2' if m2 else 'ms2'}:{hashlib.sha256(raw).hexdigest()[:16]}"
 
 
 

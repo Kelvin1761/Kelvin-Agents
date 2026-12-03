@@ -498,6 +498,7 @@ def record_snapshot(
                 "probability_model_id": leg.get("probability_model_id"),
                 "legacy_probability_model_id": leg.get("legacy_probability_model_id"),
                 # M2 forward（EXP-20261202-06）：持續傷缺分鐘同兩個時間比例（只記錄）
+                **{name: _float(leg.get(name)) for name in ("p_s4", "p_ms4", "p_ms2_m2", "minutes_ratio_m3", "first_game_out_pool", "returning_pool")},
                 "pool_persist": _float(leg.get("pool_persist")),
                 "minutes_ratio": _float(leg.get("minutes_ratio")),
                 "minutes_ratio_m2": _float(leg.get("minutes_ratio_m2")),

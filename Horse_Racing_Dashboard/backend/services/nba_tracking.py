@@ -179,9 +179,12 @@ def _why(row, sidecar):
     if not isinstance(row, dict):
         return None
     out = {k: row.get(k) for k in ('price', 'p_market', 'p_s', 'p_c', 'p_final', 'p_l10_base_rate', 'hit_l5', 'cov',
-                                    'p_s2', 'p_s3', 'minutes_ratio', 'minutes_ratio_m2', 'pool_persist')}
+                                    'p_s2', 'p_s3', 'p_s4', 'minutes_ratio', 'minutes_ratio_m2', 'minutes_ratio_m3', 'pool_persist', 'first_game_out_pool', 'returning_pool')}
     out.update(row.get('explain') or {})
-    if not str(row.get('probability_model_id') or '').startswith('nba_engine:ms2m2:'):
+    identity = str(row.get('probability_model_id') or '')
+    if not identity.startswith('nba_engine:ms2m3:'):
+        out.update(p_s4=None, minutes_ratio_m3=None, first_game_out_pool=None, returning_pool=None)
+    if not identity.startswith(('nba_engine:ms2m2:', 'nba_engine:ms2m3:')):
         out.update(p_s3=None, minutes_ratio_m2=None)   # 回退 v2 嘅報告唔顯示 M2 數字（Sol 12-03）
     out['rule'] = (sidecar.get('selection_diagnostics') or {}).get('rule')
     return out
