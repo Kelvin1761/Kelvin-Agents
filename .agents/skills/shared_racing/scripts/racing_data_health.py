@@ -489,19 +489,37 @@ def scan_meeting(platform: str, meeting_dir: Path) -> dict:
             trackwork_paths = [p for p in meeting_dir.glob("*晨操.json")
                                if _race_number(p) == race_number and is_materialized_file(p)]
             present = set()
+            no_recent = set()
             if len(trackwork_paths) == 1:
                 try:
                     tw = json.loads(trackwork_paths[0].read_text(encoding="utf-8"))
                     rows = tw.get("horses", {})
                     if isinstance(rows, dict):
-                        present = {str(n) for n, row in rows.items()
-                                   if isinstance(row, dict) and row.get("status") not in ("failed", "missing")}
+                        for n, row in rows.items():
+                            n = str(n)
+                            if n not in source_numbers or not isinstance(row, dict):
+                                continue
+                            if row.get("status") not in ("failed", "missing"):
+                                present.add(n)
+                            elif row.get("status") == "missing":
+                                # Extractor uses missing when a fetch returns no entries;
+                                # legacy artifacts do not validate the page content.
+                                present.add(n)
+                                no_recent.add(n)
+                            expected = source_names.get(n)
+                            actual = _strip_name_annotation(row.get("horse_name") or "")
+                            if expected and actual != expected:
+                                race_issues.append({"severity": "error", "code": "TRACKWORK_NAME_MISMATCH",
+                                                    "horse": n, "message": f"排位={expected} 晨操={actual or '（冇馬名）'}"})
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
             missing = source_numbers - present
             if missing:
                 race_issues.append({"severity": "warning", "code": "MISSING_TRACKWORK_RUNNERS",
                                     "message": f"晨操缺少馬號: {sorted(missing, key=_horse_number_key)}"})
+            if no_recent:
+                race_issues.append({"severity": "warning", "code": "NO_RECENT_TRACKWORK",
+                                    "message": f"冇近期晨操馬號: {sorted(no_recent, key=_horse_number_key)}"})
 
         ranks: list[int] = []
         names: list[str] = []

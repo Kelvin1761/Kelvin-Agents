@@ -8,6 +8,7 @@ Main entry point for the Python-only deterministic scoring pipeline.
 import os
 import sys
 import json
+import logging
 import argparse
 import re
 import tempfile
@@ -201,7 +202,11 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             for key in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
                 data.pop(key, None)
         tw = h_obj.get("trackwork")
-        hid = h_obj.get("hkjc_horse_id") or (tw.get("horseid") if isinstance(tw, dict) else None)
+        tw_id = tw.get("horseid") if isinstance(tw, dict) else None
+        card_id = h_obj.get("hkjc_horse_id")
+        if tw_id and card_id and str(tw_id).upper() != str(card_id).upper():
+            logging.warning("晨操 ID %s 與排位 ID %s 不一致，沿用晨操 ID", tw_id, card_id)
+        hid = tw_id or card_id
         if not hid:
             continue
         try:
@@ -564,7 +569,7 @@ def _parse_racecard_meta(text):
         race_class = cm.group(1).strip()
     info = {}
     numbered_blocks = list(
-        re.finditer(r"^馬號:\s*\d+.*?(?=^馬號:\s*\d+|\Z)", text, re.M | re.S)
+        re.finditer(r"^馬號:[ \t]*(?:S\d+|\d+)\b.*?(?=^馬號:[ \t]*(?:S\d+|\d+)\b|\Z)", text, re.M | re.S | re.I)
     )
     blocks = (
         [match.group(0) for match in numbered_blocks]

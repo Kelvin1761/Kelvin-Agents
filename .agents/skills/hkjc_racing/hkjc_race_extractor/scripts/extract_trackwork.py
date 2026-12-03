@@ -185,18 +185,17 @@ def parse_racecard_horse_list(output_dir: Path, race_no: int) -> list[dict[str, 
     if not candidates:
         return []
     text = candidates[0].read_text(encoding="utf-8")
-    blocks = re.split(r"\n(?=馬號:\s*\d+)", text)
+    blocks = re.split(r"(?=^馬號:[ \t]*(?:S\d+|\d+)\b)", text, flags=re.M | re.I)
     horses: list[dict[str, Any]] = []
     for block in blocks:
-        no_m = re.search(r"馬號:\s*(\d+)", block)
+        no_m = re.search(r"^馬號:[ \t]*(\d+)\b", block, re.M)
         name_m = re.search(r"馬名:\s*(.+)", block)
-        brand_m = re.search(r"烙號:\s*([A-Z]\d{3})", block)
         trainer_m = re.search(r"練馬師:\s*(.+)", block)
         jockey_m = re.search(r"騎師:\s*(.+)", block)
         if not (no_m and name_m):
             continue
         id_m = re.search(r"HKJC馬匹ID:\s*(HK_\d{4}_[A-Z]\d{3})", block, re.I)
-        horseid = id_m.group(1).upper() if id_m else (brand_to_horseid(brand_m.group(1)) if brand_m else "")
+        horseid = id_m.group(1).upper() if id_m else ""
         horses.append({
             "horse_no": int(no_m.group(1)),
             "horseid": horseid,

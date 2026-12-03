@@ -99,7 +99,7 @@ def test_racecard_official_ids_and_future_brand_fallback(tmp_path):
         '馬號: 2\n馬名: 後備\n烙號: N234\n'
         '馬號: 3\n馬名: 無號\n', encoding='utf-8')
     horses = xt.parse_racecard_horse_list(tmp_path, 1)
-    assert [h['horseid'] for h in horses] == ['HK_2027_M123', 'HK_2027_N234', '']
+    assert [h['horseid'] for h in horses] == ['HK_2027_M123', '', '']
     assert xt.brand_to_horseid('Z123')
 
 
@@ -114,3 +114,11 @@ def test_missing_id_is_not_reported_ok(tmp_path, monkeypatch):
     result = json.loads(next(tmp_path.glob('*晨操.json')).read_text())
     assert result['status'] == 'partial'
     assert result['horses']['1']['status'] == 'failed'
+
+
+def test_reserve_row_does_not_supply_previous_runner_id(tmp_path):
+    (tmp_path / '2026 Race 1 排位表.md').write_text(
+        '馬號: 1\n馬名: 正選\n馬號: S1\n馬名: 後備\nHKJC馬匹ID: HK_2024_K205\n'
+        '馬號: 2\n馬名: 正選二\n', encoding='utf-8')
+    horses = xt.parse_racecard_horse_list(tmp_path, 1)
+    assert [(h['horse_no'], h['horseid']) for h in horses] == [(1, ''), (2, '')]
