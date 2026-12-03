@@ -1228,6 +1228,27 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
+def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
+    """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
+
+    子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S），輸出寫入當日資料夾 Ladbrokes_Capture.log。
+    """
+    try:
+        if snapshot_manifest(snapshot).get("snapshot_role") != "production":
+            return
+        with (folder / "Ladbrokes_Capture.log").open("a", encoding="utf-8") as stream:
+            stream.write(f"--- {datetime.now(SYDNEY).isoformat()} snapshot={snapshot.name}\n")
+            stream.flush()
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
+                 "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)],
+                stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+        log.step("ladbrokes", "started", pid=proc.pid, snapshot=snapshot.name)
+    except Exception as exc:
+        log.step("ladbrokes", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def send_partial_betting_card(
     target_date: str, snapshot: Path, blocked_tags: list[str], log: Any
 ) -> None:
@@ -1391,6 +1412,7 @@ def run_pregame(
             )
             if (partial is not None and freshness_role is FreshnessRole.PRODUCTION
                     and season_context["automation_mode"] != "shadow"):
+                _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
@@ -1439,6 +1461,9 @@ def run_pregame(
                 freshness_role=freshness_role.value,
                 refreshable_games=sorted(refreshable_tags),
             )
+
+    if freshness_role is FreshnessRole.PRODUCTION:
+        _ladbrokes_step(target_date, folder, snapshot, log)
 
     recorded_snapshot = snapshot
     _market_ledger(

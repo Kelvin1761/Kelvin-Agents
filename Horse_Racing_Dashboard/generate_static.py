@@ -44,7 +44,7 @@ from services.race_display_metadata import (
 )
 from services.multisport_exporter import build_multisport_feed, sydney_today
 from services.au_display_policy import apply_au_display_policy
-from services.nba_tracking import TRACKING_START_DATE
+from services.nba_tracking import TRACKING_START_DATE, ladbrokes_summary
 from services.hkjc_insights import export_insights as export_hkjc_insights
 from services.hkjc_roi_meta import export_race_meta as export_hkjc_race_meta
 from services.roi_board_export import export_roi_board
@@ -926,6 +926,11 @@ def _merge_sports_feed(cached, fresh, today=None):
                     if r.get('day') not in featured_days}
         featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
+        lb_days = {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
+        lb = {r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', []) if r.get('day') not in lb_days}
+        lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', [])})
+        nba['tracking']['ladbrokes_records'] = sorted(lb.values(), key=lambda r: (r.get('day', ''), r['id']))
+        nba['tracking']['ladbrokes_summary'] = ladbrokes_summary(nba['tracking']['ladbrokes_records'])
     elif old_tracking:
         nba['tracking'] = copy.deepcopy(old_tracking)
         nba['tracking']['status'] = 'stale'
