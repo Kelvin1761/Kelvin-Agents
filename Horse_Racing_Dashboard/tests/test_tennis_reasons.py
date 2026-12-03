@@ -107,3 +107,13 @@ def test_export_attaches_reasons_and_the_odds_blind_model_probability(tmp_path):
     assert "贏嘅機會係 62%" in text and "99%" not in text  # a later prediction is never used
     (prop,) = [r for r in export_tennis_tracking(path)["records"] if r["kind"] == "prop"]
     assert "reasons" not in prop
+
+
+def test_legacy_pick_ignores_predictions_after_pick(tmp_path):
+    path = tmp_path / "db"
+    _db(path)
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM predictions WHERE id=1")
+    (pick,) = [r for r in export_tennis_tracking(path)["records"] if r["kind"] == "featured"]
+    assert "99%" not in "\n".join(pick["reasons"])
+    assert "贏嘅機會" not in "\n".join(pick["reasons"])

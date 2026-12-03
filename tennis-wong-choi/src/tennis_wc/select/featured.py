@@ -17,6 +17,7 @@ yet started, within the same ten-a-day cap.
 from __future__ import annotations
 
 import math
+import json
 import random
 import uuid
 from dataclasses import dataclass
@@ -80,6 +81,8 @@ def ensure_schema(conn) -> None:
     conn.execute(SCHEMA)
     if "run_id" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
         conn.execute("ALTER TABLE featured_picks ADD COLUMN run_id TEXT")
+    if "frozen_evidence_json" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
+        conn.execute("ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(featured_run_log)").fetchall()]
     if cols and "run_id" not in cols:
         conn.execute("DROP TABLE featured_run_log")  # 未上線嘅第一版 run log（冇 run_id），重建
@@ -117,6 +120,7 @@ class Candidate:
     model_prob: float | None
     feed_market_name: str = ""
     feed_selection_name: str = ""
+    frozen_evidence_json: str | None = None
 
 
 def _sort_key(c: Candidate) -> tuple:
@@ -217,6 +221,51 @@ def _live_quality(evidence_json) -> float | None:
     return evidence.get("source_quality") if evidence else None
 
 
+class ReplayUnavailable(RuntimeError):
+    """The current price rows cannot reconstruct this historical pass."""
+
+
+def _replay_fixture(conn, match_id, now, current_status=None):
+    """(開賽時間, 輪次時賽事狀態)；任何一樣斷定唔到就係 None。
+
+    開賽時間 = 輪次前最新快照；狀態 = ``fixture_status_at``（轉換行封存嘅係「改之前」狀態）。
+    """
+    import sqlite3
+    from tennis_wc.sources.fixture_versions import fixture_status_at
+
+    try:
+        rows = conn.execute("SELECT fixture_json, observed_at FROM fixture_observations "
+                            "WHERE match_id = ?", (match_id,)).fetchall()
+    except sqlite3.Error:
+        return None, None
+    now_second = now.replace(microsecond=0)
+    earlier, same_second = [], []
+    for row in rows:
+        observed = _utc(row['observed_at'])
+        if observed is None:
+            continue
+        second = observed.replace(microsecond=0)
+        if second > now_second:
+            continue
+        try:
+            start = _utc(json.loads(row['fixture_json']).get('start_time_utc'))
+        except (ValueError, TypeError, AttributeError):
+            start = None
+        (same_second if second == now_second else earlier).append((observed, start))
+    if not earlier and not same_second:
+        return None, None
+    # REFRESH 冇開賽時間 = 正式寫入保留原時間（COALESCE），所以沿用最近一個有開賽時間嘅快照。
+    start = None
+    for moment in sorted({o for o, st in earlier if st is not None}, reverse=True):
+        starts = {st for o, st in earlier if o == moment and st is not None}
+        start = starts.pop() if len(starts) == 1 else None
+        break
+    # 同一秒內改開賽時間：分唔清輪次前定後 = 無法斷定。
+    if any(st is not None and st != start for _, st in same_second):
+        start = None
+    return start, fixture_status_at(conn, match_id, now, current_status)
+
+
 def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = True,
                require_complete: bool | None = None) -> list[Candidate]:
     """Value props for the date that are bettable right now under the formal profile.
@@ -230,26 +279,34 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
 
     rows = conn.execute(
         """
-        SELECT p.id, p.match_id, p.market_key, p.selection, p.match_label,
-               p.feed_market_name, p.feed_selection_name,
-               p.decimal_odds, p.edge, p.ev, p.model_prob_raw, p.blended_prob,
-               p.pricing_evidence_json, p.priced_at, p.recorded_at,
+        SELECT p.*,
                m.start_time_utc, m.fixture_status, m.source_provider,
                m.player_a_id, m.player_b_id
         FROM prop_tracker p
         JOIN matches m ON m.id = p.match_id
-        WHERE p.match_date = ? AND p.is_value = 1
+        WHERE p.match_date = ?
           AND (? = 0 OR p.result_status = 'PENDING')
         """,
         (match_date, 1 if pending_only else 0),
     ).fetchall()
     out: list[Candidate] = []
     for r in rows:
-        start = _utc(r["start_time_utc"])
-        priced = _utc(r["priced_at"] or r["recorded_at"])
+        if pending_only:
+            start, fixture_status = _utc(r["start_time_utc"]), r["fixture_status"]
+        else:
+            start, fixture_status = _replay_fixture(conn, r["match_id"], now, r["fixture_status"])
+        priced = _utc(r["priced_at"] if not pending_only else (r["priced_at"] or r["recorded_at"]))
+        if not pending_only and (priced is None or priced > now):
+            raise ReplayUnavailable(f"無法重播 {match_date}：價格版本缺失或晚於輪次（prop {r['id']}）")
+        if not pending_only and start is None:
+            raise ReplayUnavailable(f"無法重播 {match_date}：輪次開賽時間無法確認（prop {r['id']}）")
+        if not pending_only and fixture_status is None:
+            raise ReplayUnavailable(f"無法重播 {match_date}：輪次賽事狀態無法確認（prop {r['id']}）")
+        if r["is_value"] != 1:
+            continue
         if start is None or priced is None or not (priced < start) or now >= start:
             continue
-        if r["fixture_status"] == "DISPUTED" or r["source_provider"] == "mock":
+        if fixture_status == "DISPUTED" or r["source_provider"] == "mock":
             continue
         if family_for_market(r["market_key"] or "") not in FAMILIES:
             continue
@@ -263,12 +320,13 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
         out.append(Candidate(
             prop_id=int(r["id"]), match_id=int(r["match_id"]),
             market_key=r["market_key"], selection=str(r["selection"] or ""),
-            match_label=str(r["match_label"] or ""), start_time_utc=r["start_time_utc"],
+            match_label=str(r["match_label"] or ""), start_time_utc=_iso(start) if not pending_only else r["start_time_utc"],
             odds=float(r["decimal_odds"]), edge=float(r["edge"] or 0.0),
             ev=float(r["ev"] or 0.0),
             model_prob=None if r["model_prob_raw"] is None else float(r["model_prob_raw"]),
             feed_market_name=str(r["feed_market_name"] or ""),
             feed_selection_name=str(r["feed_selection_name"] or ""),
+            frozen_evidence_json=json.dumps({"prop": dict(r), "match": {"player_a_id": r["player_a_id"], "player_b_id": r["player_b_id"]}}),
         ))
     return out
 
@@ -302,6 +360,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "feed_market_name": c.feed_market_name, "feed_selection_name": c.feed_selection_name,
             "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge,
             "ev": c.ev, "model_prob": c.model_prob, "featured_at": _iso(now),
+            "frozen_evidence_json": c.frozen_evidence_json,
         }
         conn.execute(
             f"INSERT OR IGNORE INTO featured_picks ({', '.join(row)}) "

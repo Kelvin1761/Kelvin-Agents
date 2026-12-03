@@ -72,7 +72,7 @@ def _match_predictions(c, match_ids):
         return {}
     try:
         rows = c.execute(
-            "SELECT match_id, selection_player_id, model_probability, no_vig_market_probability, created_at "
+            "SELECT id, match_id, selection_player_id, model_probability, no_vig_market_probability, created_at "
             f"FROM predictions WHERE match_id IN ({','.join('?' * len(ids))}) ORDER BY id", ids).fetchall()
     except sqlite3.Error:
         return {}
@@ -88,7 +88,7 @@ def _prediction_at(rows, featured_at):
     if not rows or cutoff is None:
         return None
     usable = [r for r in rows if (made := _time(r.get("created_at"))) is not None and made <= cutoff]
-    return usable[-1] if usable else None
+    return max(usable, key=lambda r: (_time(r["created_at"]), r["id"])) if usable else None
 
 
 def _sportsbet_event_id(c, match_id, cache):
@@ -291,7 +291,7 @@ def export_tennis_tracking(db_path, log_dir=None):
             # Read separately so a database without the table adds no warning.
             prop_by_id = {r["id"]: r for r in sources["prop_tracker"] or []}
             featured_rows = _rows(c, "featured_picks") or []
-            match_preds = _match_predictions(c, {f.get("match_id") for f in featured_rows})
+            predictions = _match_predictions(c, [f.get("match_id") for f in featured_rows])
             for f in featured_rows:
                 base = prop_by_id.get(f.get("prop_id"), {})
                 status = str(base.get("result_status") or "PENDING").upper()
@@ -299,8 +299,17 @@ def export_tennis_tracking(db_path, log_dir=None):
                 pnl = None
                 if frozen and frozen > 1:
                     pnl = {"WON": frozen - 1, "LOST": -1.0, "VOID": 0.0}.get(status)
+                try:
+                    evidence = json.loads(f.get("frozen_evidence_json") or "{}")
+                    evidence = evidence if isinstance(evidence, dict) else {}
+                    frozen_prop = evidence.get("prop") if isinstance(evidence.get("prop"), dict) else {}
+                    frozen_match = evidence.get("match") if isinstance(evidence.get("match"), dict) else {}
+                except (ValueError, TypeError):
+                    frozen_prop, frozen_match = {}, {}
                 row = {
-                    **base,
+                    **frozen_prop,
+                    # Legacy pick (no frozen prop): same identity fallback as the reasons.
+                    **({} if frozen_prop else {"subject_player_id": base.get("subject_player_id")}),
                     "match_id": f.get("match_id"),
                     "market_key": f.get("market_key"),
                     "selection": f.get("feed_selection_name") or f.get("selection"),
@@ -324,13 +333,13 @@ def export_tennis_tracking(db_path, log_dir=None):
                 )
                 # The pick was chosen on the odds-blind model probability; the
                 # blended value on the prop row is the market for some families.
-                if _number(f.get("model_prob")) is not None:
-                    record["model_probability"] = _number(f.get("model_prob"))
-                fixture = matches.get(f.get("match_id"), {})
-                record["reasons"] = pick_reasons(
-                    f, base, fixture, players,
-                    _prediction_at(match_preds.get(f.get("match_id")), f.get("featured_at")),
-                    courts.get((fixture.get("tournament_id"), fixture.get("tour"))))
+                record["model_probability"] = _number(f.get("model_prob"))
+                # Legacy picks have no frozen prop: use identity only, never mutable pricing evidence.
+                identity = frozen_prop or {k: base.get(k) for k in ("side", "subject_player_id")}
+                match = frozen_match or matches.get(f.get("match_id"), {})
+                prediction = (_prediction_at(predictions.get(f.get("match_id")), f.get("featured_at"))
+                              if not frozen_prop else None)
+                record["reasons"] = pick_reasons(f, identity, match, players, prediction, None)
                 records.append(record)
             props = {r["id"]: r for r in sources["prop_tracker"] or []}
             for r in sources["prop_live_bets"] or []:

@@ -343,3 +343,59 @@ def test_snapshot_uses_runtime_state_next_to_db(tmp_path, monkeypatch):
     snapshot = export_tennis_snapshot(path)
     arm = {a["name"]: a for a in snapshot["tracking"]["shadow_arms"]}["no_data_gate"]
     assert arm["verdict"] == "GATE_HURTS"
+
+
+def test_featured_uses_archived_probability_when_prop_is_repriced(tmp_path):
+    path = tmp_path / 'db'
+    c = database(path)
+    prop(c, 1)
+    c.execute('ALTER TABLE prop_tracker ADD COLUMN blended_prob REAL')
+    c.execute('UPDATE prop_tracker SET blended_prob=0.7541 WHERE id=1')
+    c.execute('CREATE TABLE featured_picks (id INTEGER, prop_id INTEGER, match_id INTEGER, match_date TEXT, rank INTEGER, market_key TEXT, selection TEXT, odds REAL, edge REAL, ev REAL, model_prob REAL, featured_at TEXT)')
+    c.execute("INSERT INTO featured_picks VALUES (1,1,1,'2026-10-27',1,'first_set_winner_1','Player A',2.0,0.1,0.1,0.716,'2026-10-26T10:00:00Z')")
+    c.commit()
+    c.close()
+    pick = next(r for r in export_tennis_tracking(path)['records'] if r['kind'] == 'featured')
+    assert pick['model_probability'] == 0.716
+    assert all('75%' not in reason for reason in pick['reasons'])
+    assert pick['subject_player_id'] is None
+
+
+def test_prediction_at_same_second_uses_larger_id():
+    from services.tennis_tracking import _match_predictions, _prediction_at
+
+    rows = [
+        {"id": 9, "created_at": "2026-12-02T01:00:00Z"},
+        {"id": 3, "created_at": "2026-12-02T01:00:00Z"},
+        {"id": 10, "created_at": "2026-12-02T01:00:01Z"},
+    ]
+    assert _prediction_at(rows, "2026-12-02T01:00:00Z")["id"] == 9
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE predictions (id INTEGER, match_id INTEGER, selection_player_id INTEGER, model_probability REAL, no_vig_market_probability REAL, created_at TEXT)")
+    conn.executemany("INSERT INTO predictions VALUES (?, 1, 1, 0.5, 0.5, ?)",
+                     [(row["id"], row["created_at"]) for row in rows])
+    assert _prediction_at(_match_predictions(conn, [1])[1], "2026-12-02T01:00:00Z")["id"] == 9
+    conn.close()
+
+
+def test_legacy_featured_pick_exports_subject_identity_from_prop(tmp_path):
+    path = tmp_path / "db"
+    c = database(path)
+    prop(c, 1)
+    c.execute("ALTER TABLE prop_tracker ADD COLUMN subject_player_id INTEGER")
+    c.execute("UPDATE prop_tracker SET subject_player_id=2 WHERE id=1")
+    c.execute(
+        "CREATE TABLE featured_picks(id INTEGER PRIMARY KEY,prop_id INTEGER,match_id INTEGER,"
+        "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
+        "feed_market_name TEXT,feed_selection_name TEXT,start_time_utc TEXT,odds REAL,edge REAL,"
+        "ev REAL,model_prob REAL,featured_at TEXT)"
+    )
+    c.execute(
+        "INSERT INTO featured_picks VALUES(1,1,1,'2026-10-27',1,'21:00','first_set_winner_1','Player B',"
+        "'Player A vs Player B','Set 1 Winner','Player B',NULL,2.4,0.2,0.1,0.5,'2026-10-26T10:00:00Z')"
+    )
+    c.commit()
+    c.close()
+    (pick,) = [r for r in export_tennis_tracking(path)["records"] if r["kind"] == "featured"]
+    assert pick["subject_player_id"] == 2 and pick["subject_player_name"] == "Player B"

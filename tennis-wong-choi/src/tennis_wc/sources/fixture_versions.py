@@ -92,3 +92,58 @@ def quarantine_fixture(conn, match_id: int, incoming: dict, now: str, *, reason:
     old=dict(conn.execute('SELECT * FROM matches WHERE id=?',(match_id,)).fetchone())
     _observe(conn,match_id,{**old,'incoming_odds_pair':incoming},reason,now)
     conn.execute("UPDATE matches SET fixture_status='DISPUTED' WHERE id=?",(match_id,))
+
+
+# `fixture_observations` 語意（逐個寫入點核實）：
+#   CREATED／REFRESH  = 當刻「之後」嘅入參快照，冇 fixture_status。
+#   SUPERSEDED／NOT_LISTED／DISPUTED 原因碼（EVENT_PAIR_CONFLICT 等）= 改狀態「之前」嘅舊 matches 行，
+#   所以 fixture_status 係「改之前」嘅狀態。
+# 即係：時刻 T 嘅狀態 = T 之後第一個轉換行封存嘅舊狀態；T 之後冇轉換行 = matches 現狀。
+# REFRESH 會靜靜將 NOT_LISTED 變返 ACTIVE（冇封存），所以 ACTIVE／NOT_LISTED 之間可能混淆；
+# DISPUTED 唔會被 REFRESH 改，所以「T 時係咪 DISPUTED」呢條問題答得準。
+_NON_TRANSITION_KINDS = frozenset({'CREATED', 'REFRESH'})
+
+
+def fixture_status_at(conn, match_id: int, at, current_status: str | None) -> str | None:
+    """Fixture status of ``match_id`` at aware datetime ``at``; None = cannot be determined."""
+    import sqlite3
+    from datetime import datetime
+
+    def parse(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else None
+
+    try:
+        has_kind = 'observation_kind' in {r[1] for r in conn.execute('PRAGMA table_info(fixture_observations)')}
+        has_id = 'id' in {r[1] for r in conn.execute('PRAGMA table_info(fixture_observations)')}
+        rows = conn.execute(
+            f"SELECT fixture_json, observed_at{', observation_kind' if has_kind else ''}"
+            f"{', id' if has_id else ''} FROM fixture_observations WHERE match_id=?", (match_id,)).fetchall()
+    except sqlite3.Error:
+        return None
+    after = []
+    for row in rows:
+        kind = row['observation_kind'] if has_kind else None
+        try:
+            fixture = json.loads(row['fixture_json'])
+            stored = fixture.get('fixture_status') if isinstance(fixture, dict) else None
+        except (ValueError, TypeError):
+            fixture, stored = None, None
+        stored = stored if isinstance(stored, str) and stored.strip() else None
+        is_transition = (kind not in _NON_TRANSITION_KINDS) if has_kind else stored is not None
+        if not is_transition:
+            continue
+        observed = parse(row['observed_at'])
+        if observed is None:
+            return None                      # 轉換行時間唔明 = 排唔到次序
+        if observed.replace(microsecond=0) == at.replace(microsecond=0):
+            return None                      # 同一秒：分唔清輪次同轉換邊個先
+        if observed > at:
+            after.append((observed, row['id'] if has_id else 0, stored))
+    if after:
+        return min(after, key=lambda item: item[:2])[2]   # None = 轉換行冇封存狀態 = 無法斷定
+    status = current_status
+    return status if isinstance(status, str) and status.strip() else None

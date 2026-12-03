@@ -562,3 +562,80 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     reader.close()
     writer.close()
     source.close()
+
+
+def test_replay_rejects_seventeen_later_prices_instead_of_inventing_picks(monkeypatch):
+    monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
+    monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
+    conn = _db()
+    _seed(conn, "2026-12-02", complete=True)
+    conn.execute("UPDATE prop_tracker SET priced_at='2026-12-02T03:00:00Z'")
+    for i in range(2, 18):
+        conn.execute("INSERT INTO prop_tracker SELECT ?, match_id, match_date, market_key, selection, match_label, feed_market_name, feed_selection_name, decimal_odds, edge, ev, model_prob_raw, blended_prob, pricing_evidence_json, priced_at, recorded_at, is_value, result_status, actual_value FROM prop_tracker WHERE id=1", (i,))
+    assert len(featured.candidates(conn, "2026-12-02", _now("2026-12-02"), require_complete=False)) == 17
+    with pytest.raises(featured.ReplayUnavailable, match="無法重播"):
+        featured.candidates(conn, "2026-12-02", _now("2026-12-02"), pending_only=False)
+
+
+def test_live_null_priced_at_matches_recorded_at_fallback(monkeypatch):
+    monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
+    monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
+    conn = _db()
+    _seed(conn, "2026-12-02", complete=True)
+    expected = featured.candidates(conn, "2026-12-02", _now("2026-12-02"))
+    conn.execute("UPDATE prop_tracker SET priced_at=NULL")
+    assert [c.prop_id for c in featured.candidates(conn, "2026-12-02", _now("2026-12-02"))] == [c.prop_id for c in expected]
+
+
+def test_replay_uses_observed_start_and_rejects_unknown(monkeypatch):
+    monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
+    monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
+    conn = _db()
+    _seed(conn, "2026-12-02", complete=True)
+    with pytest.raises(featured.ReplayUnavailable, match="開賽時間"):
+        featured.candidates(conn, "2026-12-02", _now("2026-12-02"), pending_only=False)
+    conn.execute("CREATE TABLE fixture_observations (match_id INT, fixture_json TEXT, observed_at TEXT)")
+    conn.execute("INSERT INTO fixture_observations VALUES (1, ?, ?)",
+                 (json.dumps({"start_time_utc": "2026-12-02T01:30:00Z", "fixture_status": "ACTIVE"}), "2026-12-02T01:00:00Z"))
+    assert featured.candidates(conn, "2026-12-02", _now("2026-12-02"), pending_only=False) == []
+    conn.execute("UPDATE fixture_observations SET fixture_json=?", (json.dumps({"start_time_utc": "2026-12-02T03:00:00Z", "fixture_status": "ACTIVE"}),))
+    picks = featured.candidates(conn, "2026-12-02", _now("2026-12-02"), pending_only=False)
+    assert len(picks) == 1 and featured._utc(picks[0].start_time_utc).hour == 3
+
+
+def test_record_freezes_pricing_evidence_before_reprice(monkeypatch):
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    conn = _db()
+    _seed(conn, '2026-12-02', complete=True)
+    featured.record(conn, '2026-12-02', '21:00', _now('2026-12-02'))
+    conn.execute('UPDATE prop_tracker SET model_prob_raw=0.7541, pricing_evidence_json=NULL')
+    frozen = json.loads(conn.execute('SELECT frozen_evidence_json FROM featured_picks').fetchone()[0])
+    assert frozen['prop']['model_prob_raw'] == 0.6
+    assert frozen['prop']['pricing_evidence_json'] is not None
+
+
+def test_replay_status_is_pre_change_state_of_first_later_transition(monkeypatch):
+    """轉換行封存「改之前」狀態：輪次之後先改 DISPUTED 照揀，無法斷定就報無法重播。"""
+    monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
+    monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
+    conn = _db()
+    _seed(conn, "2026-12-02", complete=True)
+    conn.execute("CREATE TABLE fixture_observations (match_id INT, fixture_json TEXT, observed_at TEXT)")
+    start = json.dumps({"start_time_utc": "2026-12-02T03:00:00Z"})
+    conn.execute("INSERT INTO fixture_observations VALUES (1, ?, ?)", (start, "2026-12-02T01:00:00Z"))
+    conn.execute("UPDATE matches SET fixture_status='DISPUTED'")
+    now = _now("2026-12-02")
+    # 輪次後（03:00）先 DISPUTED，封存舊 ACTIVE -> 輪次時係 ACTIVE
+    pre = json.dumps({"start_time_utc": "2026-12-02T03:00:00Z", "fixture_status": "ACTIVE"})
+    conn.execute("INSERT INTO fixture_observations VALUES (1, ?, ?)", (pre, "2026-12-02T03:30:00Z"))
+    assert len(featured.candidates(conn, "2026-12-02", now, pending_only=False)) == 1
+    assert featured.candidates(conn, "2026-12-02", now) == []          # live 用現狀，唔變
+    # 轉換行冇封存狀態 -> 無法斷定
+    conn.execute("UPDATE fixture_observations SET fixture_json=? WHERE observed_at LIKE '%03:30%'", (start,))
+    conn.execute("DELETE FROM fixture_observations WHERE observed_at LIKE '%03:30%'")
+    # 無轉換行 + 現狀 DISPUTED = 輪次時已 DISPUTED
+    assert featured.candidates(conn, "2026-12-02", now, pending_only=False) == []
+    conn.execute("UPDATE matches SET fixture_status=NULL")
+    with pytest.raises(featured.ReplayUnavailable, match="賽事狀態"):
+        featured.candidates(conn, "2026-12-02", now, pending_only=False)
