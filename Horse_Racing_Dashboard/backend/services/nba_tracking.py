@@ -174,6 +174,9 @@ def _featured_why(report, pick):
     return _why(row, sidecar)
 
 
+LADBROKES_STAT = {'pts': 'PTS', 'reb': 'REB', 'ast': 'AST', 'fg3m': '3PM'}   # 同 SGM 卡嘅 stat 標籤
+
+
 def _why(row, sidecar):
     """What this leg was priced and picked from, for the dashboard's「點解揀」panel. Display only."""
     if not isinstance(row, dict):
@@ -294,7 +297,12 @@ def build_tracking(roots, ledger_root, firewall):
             settlements, actuals = {}, {}
         if None in excluded:
             continue
+        publications = []
+        for folder in sources:
+            publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
         if day >= '2026-12-04':
+            # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
+            reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
             for folder in sources:
                 for file in sorted(folder.glob('Ladbrokes_SGM_*.json')):
                     try:
@@ -313,32 +321,38 @@ def build_tracking(roots, ledger_root, firewall):
                                 continue
                         except (TypeError, ValueError):
                             continue
+                        sidecar, priced = {}, {}
+                        report = reports.get((data.get('snapshot_id'), tag))
+                        if report is not None:
+                            try:
+                                sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+                                priced = {_key(tag, l): l for l in sidecar.get('legs', []) if isinstance(l, dict)}
+                            except (OSError, ValueError):
+                                sidecar, priced = {}, {}
                         legs = []
                         for leg in data['legs']:
                             result = settlements.get(_key(tag, leg), {})
                             legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'sb_price', 'p_final')},
+                                         'stat': LADBROKES_STAT.get(leg.get('market'), leg.get('market')),
+                                         'why': _why(priced.get(_key(tag, leg)), sidecar),
                                          'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
                                          'actual': result.get('actual')})
                         state, profit = settle_sgm(odds, [leg['state'] for leg in legs])
-                        event_name = tag
-                        odds_paths = [folder / f'Ladbrokes_Odds_{tag}.json', folder / f'Sportsbet_Odds_{tag}.json']
-                        for odds_path in odds_paths:
-                            try:
-                                event_name = json.loads(odds_path.read_text()).get('event_name') or tag
-                                break
-                            except (OSError, ValueError, AttributeError):
-                                continue
+                        event_name = tag.replace('_', ' @ ')   # 標題同其他 NBA 卡一致；Ladbrokes 名只用嚟砌連結
+                        try:
+                            lb_name = json.loads((folder / f'Ladbrokes_Odds_{tag}.json').read_text()).get('event_name')
+                        except (OSError, ValueError, AttributeError):
+                            lb_name = None
                         combo = data.get('sb_combo') or {}
                         ladbrokes_records.append({'id': identity, 'day': day, 'game_tag': tag, 'event_name': event_name,
+                            'book': 'ladbrokes', 'tracking_kind': 'formal', 'ladbrokes_event_id': data.get('ladbrokes_event_id'),
+                            'ladbrokes_event_name': lb_name,
                             'start_time_utc': data.get('event_start_time'), 'odds': odds, 'stake': 1, 'rule': data.get('rule'),
                             'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
-        publications = []
-        for folder in sources:
-            publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
         def publication_order(row):
             try:

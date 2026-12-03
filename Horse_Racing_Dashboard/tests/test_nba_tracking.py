@@ -587,6 +587,9 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     assert out['records'] == [] and out['featured_records'] == []
     assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['profit'] == 1.5
     assert out['ladbrokes_summary']['bets'] == 1 and out['ladbrokes_summary']['wins'] == 1
+    rec = out['ladbrokes_records'][0]   # 同 Sportsbet SGM 卡同一個形狀（Kelvin 2026-12-03）
+    assert rec['book'] == 'ladbrokes' and rec['tracking_kind'] == 'formal'
+    assert [leg['stat'] for leg in rec['legs']] == ['PTS', 'REB']
     settle(['miss', 'void'])
     out = build(tmp_path)
     assert out['ladbrokes_records'][0]['state'] == 'void'
