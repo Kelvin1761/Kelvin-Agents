@@ -366,13 +366,17 @@ def _race_count(root: Path, since: str) -> int:
 
 def _group_race_count(root: Path, since: str) -> int:
     """Races with results whose racecard 班次 is a Group race (一級賽／二級賽／三級賽)."""
-    count = 0
+    return len(_group_race_keys(root, since))
+
+
+def _group_race_keys(root: Path, since: str) -> set:
+    keys = set()
     for meeting in _meetings(root, since):
         for race_no in _results_races(meeting):
             cards = list(meeting.glob(f"* Race {race_no} 排位表.md"))
             if cards and re.search(r"^班次:.*級賽", cards[0].read_text(encoding="utf-8", errors="replace"), re.M):
-                count += 1
-    return count
+                keys.add((meeting.name, int(race_no)))
+    return keys
 
 
 def _harness_count(test: "ForwardTest", root: Path) -> int:
@@ -479,7 +483,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged:
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
-                "note": judged.get("line", "")}
+                "note": judged.get("line", ""),
+                "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
@@ -512,10 +517,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
         if not isinstance(paired, int):
-            return {"count": None, "minimum": test.minimum, "status": "unknown",
+            return {"count": None, "minimum": test.minimum, "status": "collecting",
                     "note": "未核實兩臂配對；等待評估"}
         count = paired
         note = "已核實兩臂配對（上次評估）"
+        if test.extra.get("count_filter") == "group":
+            note += "；夠數後需要 Claude 手動評估分級賽"
     elif test.kind == "awt_races":
         count = _awt_race_count(root, test.since)
         note = ""
@@ -593,13 +600,18 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         already = {marker, "ready"} if first_decided else {marker}      # 舊 state 因「夠數」標咗 ready = 已提過
         if sent.get(test.key) in already:
             continue      # 已經因為「夠數」提過就唔重複（舊 state 標 ready）
-        if first_decided:
+        if first_decided and test.kind == "harness_ab":
+            message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
+                       f"{item['note']}\n要做：{test.action}")
+        elif first_decided:
             message = (f"⏰ Forward 測試夠數兼 rollback gate 有判決：{test.label}（{test.experiment}）"
                        f"{item['count']}/{item['minimum']}｜{item.get('verdict')}\n"
                        f"要做：Kelvin 決定留／退（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
         elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
-                       f"要做：{test.action}\n記錄：docs/experiments/{test.experiment}*.md")
+                       f"要做：{test.action}"
+                       f"{'；需要 Claude 手動評估分級賽' if test.extra.get('count_filter') == 'group' else ''}\n"
+                       f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
         if notify(message):
@@ -646,7 +658,7 @@ def _key_list(keys: set) -> list:
 def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     """Read-only lookup for existing evidence, including the legacy shared directory."""
     folder = out_dir / test.experiment / test.key
-    if not folder.exists():
+    if not (folder / ".complete").is_file():
         folder = out_dir / test.experiment
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
 
@@ -662,16 +674,14 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         # 再跑一次 arm，發出誤導嘅「建議上線／維持現狀」（2026-11-11，weight_rating_gap）。
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
-        # Harness compares all classes; group-only pre-registration cannot safely be judged.
-        if test.extra.get("count_filter") == "group":
-            continue
         count = _harness_count(test, root)
-        if count < test.minimum:
+        if count < test.minimum and (test.extra.get("count_filter") != "group" or count == 0):
             continue
         folder = out_dir / test.experiment / test.key
         folder.mkdir(parents=True, exist_ok=True)
         base, cand, cmp_path = folder / "fwd_base.jsonl", folder / "fwd_candidate.jsonl", folder / "compare.json"
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
+        (folder / ".complete").unlink(missing_ok=True)
         tracker.setdefault("paired", {}).pop(test.key, None)
         steps = (
             [python, str(harness), "run", "--since", test.since, "--out", str(base)],
@@ -688,9 +698,16 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         if not failed:
             try:
                 base_keys, cand_keys = _eligible_keys(base), _eligible_keys(cand)
-                paired = len(base_keys & cand_keys)
+                paired_keys = base_keys & cand_keys
+                if test.extra.get("count_filter") == "group":
+                    paired_keys &= _group_race_keys(root, test.since)
+                paired = len(paired_keys)
                 tracker["paired"][test.key] = paired
                 if paired < test.minimum:
+                    continue
+                # The comparator cannot filter Group races; leave the decision to Claude.
+                if test.extra.get("count_filter") == "group":
+                    lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
                     continue
                 code, output = run_cmd(steps[2], timeout=3600, env_overlay=env)
                 if code != 0:
@@ -707,6 +724,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
             continue
+        (folder / ".complete").write_text("complete\n", encoding="utf-8")
         # 兩邊完全冇分別（低覆蓋訊號冇觸發）唔可以當「全部 ≥ 0」—— 否則一定判「建議退回」（Sol 覆核 2026-11-24）。
         # 唔凍結，下次夠數再判。
         if all(abs(deltas[k]) < 1e-12 for k in ("gold", "good", "ndcg")):
@@ -717,6 +735,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
                 f"Good Δ {100 * deltas['good']:+.2f}pp、NDCG Δ {deltas['ndcg']:+.4f} → {verdict}")
         judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
+                            "first_enough_notify": True,
                             "missing_baseline": _key_list(cand_keys - base_keys),
                             "missing_candidate": _key_list(base_keys - cand_keys),
                             "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()

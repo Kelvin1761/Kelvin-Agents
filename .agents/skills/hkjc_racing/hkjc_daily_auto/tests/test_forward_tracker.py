@@ -277,7 +277,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
-    assert item["count"] is None and item["status"] == "unknown"
+    assert item["count"] is None and item["status"] == "collecting"
 
 
 def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
@@ -368,6 +368,8 @@ def test_legacy_evidence_lookup_and_keyed_paths(tmp_path):
     legacy.mkdir()
     assert tracker.evidence_paths(tmp_path, test)[0] == legacy / "fwd_base.jsonl"
     (legacy / test.key).mkdir()
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / "fwd_base.jsonl"
+    (legacy / test.key / ".complete").write_text("complete")
     assert tracker.evidence_paths(tmp_path, test)[0] == legacy / test.key / "fwd_base.jsonl"
 
 
@@ -378,3 +380,54 @@ def test_eligible_keys_match_dead_fields_and_last_row(tmp_path):
             {"meeting": "m", "race": 3, "error": "failed"}]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert tracker._eligible_keys(path) == {("m", 1)}
+
+
+def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=2)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    _meeting(tmp_path, "2026-11-22_ShaTin", 3, group={1})
+    state = {}
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        rows = [{"meeting": "2026-11-22_ShaTin", "race": i} for i in (1, 2, 3)]
+        Path(cmd[cmd.index("--out") + 1]).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return 0, "ok"
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 1
+    card = tmp_path / "2026-11-22_ShaTin" / "11-22 Race 2 排位表.md"
+    card.write_text("班次: 二級賽\n")
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert len(calls) == 4 and not state[tracker.STATE_KEY]["judged"]
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 2
+    messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert len(messages) == 1 and "Claude 手動評估" in messages[0]
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+
+
+def test_judged_ab_notifies_once_and_retries_failure(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    run, _ = _fake_run((0.01, 0.01, 0.01))
+    state = {}
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: False)
+    assert len(tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)) == 1
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+
+
+def test_incomplete_replay_uses_legacy_and_unready_board_collects(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    legacy = tmp_path / "out" / test.experiment
+    legacy.mkdir(parents=True)
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    tracker.judge_ready({}, root=tmp_path, run_cmd=lambda *a, **k: (1, "failed"), harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert tracker.evidence_paths(tmp_path / "out", test)[0] == legacy / "fwd_base.jsonl"
+    board = tmp_path / "board"
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(board))
+    tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    row = json.loads((board / "hkjc.json").read_text())["tests"][0]
+    assert row["status"] == "collecting" and row["count"] is None
