@@ -36,7 +36,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -218,6 +218,13 @@ def test_summary_and_verdicts_cover_sgm_return_and_m2():
     assert tracker._verdict({"test": "SR", "verdict": "bring_back"}).startswith("✅ 建議復出")
     assert tracker._verdict({"test": "M2F", "verdict": "recommend_rollback"}).startswith("⚠️ 建議退回")
     assert tracker._verdict({"test": "M2F", "verdict": "keep"}) == "維持 M2"
+
+
+def test_ladbrokes_verdict_and_numbers_render():
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == "GAP")
+    result = {"test": "GAP", "verdict": "no_signal", "value": -0.01, "ci": [-0.05, 0.03], "ci_level": 0.9667, "n_rows": 900, "days": 30}
+    assert tracker._verdict(result) == "價差唔係訊號"
+    assert "900 腿" in tracker._numbers(test, result) and "96.7%" in tracker._numbers(test, result)
 
 
 def test_disagree_group_loads_once_and_timeout_isolated(tmp_path, monkeypatch, capsys):
