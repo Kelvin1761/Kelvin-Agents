@@ -132,7 +132,8 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
             # LS — Ladbrokes SGM slip
             slip = next((x for x in (_read(d / f'Ladbrokes_SGM_{tag}.json') for d in dirs) if x), None)
             slip_cap = _ts((slip or {}).get('captured_at'))
-            slip_ok = bool(slip and slip_cap and tip and published_at and slip_cap < tip
+            slip_ok = bool(slip and slip.get('snapshot_id') == Path(report).parent.name   # 同一份 production 快照
+                           and slip_cap and tip and published_at and slip_cap < tip
                            and abs(slip_cap - published_at) <= MAX_CAPTURE_LAG)   # 報價要喺開波前、21:00 發佈附近
             if slip_ok and slip.get('rule') == LB_RULE and slip.get('decision') == 'BET' and (slip.get('odds') or 0) >= 2.0:
                 states = []
@@ -144,12 +145,12 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 elif 'void' not in states:
                     win = all(s == 'hit' for s in states)
                     rec['LS'].append({'tag': tag, 'win': win, 'pnl': slip['odds'] * win - 1})
-            if lb_idx is None:
-                continue
-            # BP — featured picks at the best of two prices
+            # BP — 全部精選先入池（冇 Ladbrokes 價嘅場都計入每日上限排名），之後先剔冇 LB 價
             for pick in sidecar.get('featured') or []:
                 if isinstance(pick, dict) and 'edge' in pick and 'player' in pick:
                     day_picks.append((dict(pick, game_tag=tag), lb_idx))
+            if lb_idx is None:
+                continue
             # GAP / LBE — milestone legs priced at both books
             for leg in sidecar.get('legs') or []:
                 stat = STAT.get(leg.get('market'))
@@ -179,7 +180,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
         index = {id(p): idx for p, idx in day_picks}
         for pick in ranked:
             tag, idx = pick['game_tag'], index[id(pick)]
-            if availability.matches(pulled.get(tag), pick):
+            if idx is None or availability.matches(pulled.get(tag), pick):
                 continue
             stat = STAT.get(pick.get('market'))
             got = idx.get((stat, cross_book_key(pick.get('player', ''))), {}).get('ou')
@@ -211,18 +212,19 @@ def _units(test, rows):
 
 
 def progress(days, test):
-    cp, used, n = CHECKPOINTS[test], [], 0
+    cp, used, n, plus, minus = CHECKPOINTS[test], [], 0, 0, 0
+    sides_ok = test != 'GAP'
     for d in days:
         if not d[test]:
             continue
         used.append(d)
         n += _units(test, d[test])
-        if len(used) >= cp['days'] and n >= cp['n']:
+        if test == 'GAP':      # 兩組都要有 ≥ GAP_MIN_SIDE 腿先算夠數（喺截樣本條件入面）
+            plus += sum(r['grp'] == '+' for r in d['GAP'])
+            minus += sum(r['grp'] == '-' for r in d['GAP'])
+            sides_ok = min(plus, minus) >= GAP_MIN_SIDE
+        if len(used) >= cp['days'] and n >= cp['n'] and sides_ok:
             break
-    sides_ok = True
-    if test == 'GAP':          # 兩組都要有 ≥ GAP_MIN_SIDE 腿先算夠數
-        rows = [r for d in used for r in d['GAP']]
-        sides_ok = min(sum(r['grp'] == '+' for r in rows), sum(r['grp'] == '-' for r in rows)) >= GAP_MIN_SIDE
     checkpoint = {'days': cp['days'], 'bets': cp['n']}      # 'bets' = 注／腿；GAP = 場（tracker 嘅欄位名）
     return {'days': len(used), 'bets': n, 'checkpoint': checkpoint, 'ready': len(used) >= cp['days'] and n >= cp['n'] and sides_ok,
             'last_day': used[-1]['day'] if used else None}
@@ -317,7 +319,12 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(f'.{os.getpid()}.tmp')
         tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1))
-        tmp.replace(path)
+        try:                   # 凍結：只寫一次，已有就用已有嗰份
+            os.link(tmp, path)
+        except FileExistsError:
+            result = json.loads(path.read_text())
+        finally:
+            tmp.unlink()
         out[test] = result
     return out
 

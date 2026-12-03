@@ -317,8 +317,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     import signal
 
+    class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Exception／OSError 食咗（Sol 第二輪）
+        pass
+
     def _timeout(_signum, _frame):
-        raise TimeoutError(f'nba_ladbrokes exceeded {MAX_RUNTIME_S}s')
+        raise RuntimeLimit(f'nba_ladbrokes exceeded {MAX_RUNTIME_S}s')
     signal.signal(signal.SIGALRM, _timeout)   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器
     signal.alarm(MAX_RUNTIME_S)
     snapshot = Path(args.snapshot)
