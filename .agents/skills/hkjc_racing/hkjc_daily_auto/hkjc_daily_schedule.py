@@ -2086,6 +2086,7 @@ def forward_tracker_section(state: dict, state_path: Path) -> str:
             out_dir=HK_RACING / "Forward_Checks", stamp=stamp)
         if judged:
             text += "\n\n" + "\n".join(judged)
+        forward_tracker_remind(state, state_path)
         text += forward_tracker.section(state, root=HK_RACING,
                                         ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME)
     except Exception as exc:  # noqa: BLE001

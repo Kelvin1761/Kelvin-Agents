@@ -400,6 +400,9 @@ def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
     card.write_text("班次: 二級賽\n")
     tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
     assert len(calls) == 4 and not state[tracker.STATE_KEY]["judged"]
+    base, candidate, _ = tracker.evidence_paths(tmp_path / "out", test)
+    assert base.parent == tmp_path / "out" / test.experiment / test.key
+    assert base.is_file() and candidate.is_file()
     assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 2
     messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
     assert len(messages) == 1 and "Claude 手動評估" in messages[0]
@@ -431,3 +434,15 @@ def test_incomplete_replay_uses_legacy_and_unready_board_collects(tmp_path, monk
     tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
     row = json.loads((board / "hkjc.json").read_text())["tests"][0]
     assert row["status"] == "collecting" and row["count"] is None
+
+
+def test_old_rough_ready_still_notifies_once_when_paired(tmp_path, monkeypatch):
+    test = _test("group_model_shadow")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    state = {tracker.STATE_KEY: {"notified": {test.key: "ready"},
+                                 "paired": {test.key: test.minimum}}}
+    sent = []
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "Claude 手動評估" in sent[0]
+    assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True

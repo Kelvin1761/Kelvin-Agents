@@ -597,9 +597,11 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        already = {marker, "ready"} if first_decided else {marker}      # 舊 state 因「夠數」標咗 ready = 已提過
-        if sent.get(test.key) in already:
-            continue      # 已經因為「夠數」提過就唔重複（舊 state 標 ready）
+        paired_notification = test.kind == "harness_ab" and (first_decided or marker == "ready")
+        paired_sent = tracker.setdefault("paired_ready_notified", {})
+        already = {marker, "ready"} if first_decided else {marker}
+        if paired_sent.get(test.key) if paired_notification else sent.get(test.key) in already:
+            continue
         if first_decided and test.kind == "harness_ab":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
@@ -615,7 +617,10 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
         if notify(message):
-            sent[test.key] = marker
+            if paired_notification:
+                paired_sent[test.key] = True
+            else:
+                sent[test.key] = marker
             messages.append(message)
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
@@ -707,6 +712,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                     continue
                 # The comparator cannot filter Group races; leave the decision to Claude.
                 if test.extra.get("count_filter") == "group":
+                    (folder / ".complete").write_text("complete\n", encoding="utf-8")
                     lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
                     continue
                 code, output = run_cmd(steps[2], timeout=3600, env_overlay=env)
