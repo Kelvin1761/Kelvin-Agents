@@ -196,6 +196,16 @@ CREATE TABLE IF NOT EXISTS tournament_levels (
     UNIQUE(tournament_id, tour, source_provider)
 );
 
+CREATE TABLE IF NOT EXISTS historical_fixture_surfaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL,
+    tour TEXT NOT NULL,
+    season TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    raw_response_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS player_opponent_rank_bucket_stats (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     player_id INTEGER NOT NULL,

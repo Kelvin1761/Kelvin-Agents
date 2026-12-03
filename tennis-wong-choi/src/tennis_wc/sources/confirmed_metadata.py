@@ -28,11 +28,11 @@ def _challenger_location(value: str) -> str:
     value = unicodedata.normalize("NFKD", value.casefold())
     value = "".join(c for c in value if not unicodedata.combining(c))
     value = re.sub(r"\b(?:atp|challenger|qualifying|qualifiers|qualifier|quals|qual|qs|q)\b", " ", value)
-    value = re.sub(r"\b\d+\b", " ", value)
-    return " ".join(re.findall(r"[a-z]+", value))
+    value = re.sub(r"\b(?:50|75|100|125|175)\b", " ", value)
+    return " ".join(re.findall(r"[a-z]+|[0-9]+", value))
 
 
-def historical_challenger_surface(conn, competition: str, tour: str, match_date: str) -> dict | None:
+def historical_challenger_surface(conn, competition: str, tour: str, match_date: str, as_of: str | None = None) -> dict | None:
     """Exact Challenger name and tour, using only previously available prior seasons."""
     if (tour or '').upper() != 'ATP' or is_doubles_competition(competition):
         return None
@@ -43,6 +43,8 @@ def historical_challenger_surface(conn, competition: str, tour: str, match_date:
         year = date.fromisoformat(match_date).year
     except (ValueError, TypeError):
         return None
+    if not as_of:
+        return None
     rows = conn.execute("""
         SELECT t.name, t.external_id, tl.surface, tl.raw_response_id, t.source_provider
         FROM tournaments t JOIN tournament_levels tl ON tl.tournament_id = t.id
@@ -52,14 +54,25 @@ def historical_challenger_surface(conn, competition: str, tour: str, match_date:
           AND lower(tl.surface) IN ('hard', 'clay', 'grass', 'carpet')
           AND substr(t.external_id, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
           AND CAST(substr(t.external_id, 1, 4) AS INTEGER) < ?
-          AND substr(tl.created_at, 1, 10) <= ? AND substr(tl.updated_at, 1, 10) <= ?
+          AND julianday(tl.created_at) < julianday(?) AND julianday(tl.updated_at) < julianday(?)
         ORDER BY t.external_id DESC, t.source_provider
-    """, (year, match_date, match_date)).fetchall()
-    rows = [row for row in rows if _challenger_location(row['name']) == name]
-    if not rows:
+    """, (year, as_of, as_of)).fetchall()
+    # An unnumbered fixture cannot be distinguished from multiple editions in one city.
+    city = re.sub(r'\b[0-9]+\b', '', name).strip()
+    if not re.search(r'\b[0-9]+\b', name) and any(
+        re.sub(r'\b[0-9]+\b', '', _challenger_location(r['name'])).strip() == city
+        and re.search(r'\b[0-9]+\b', _challenger_location(r['name'])) for r in rows
+    ):
         return None
-    latest = rows[0]['external_id'][:4]
-    recent = [r for r in rows if r['external_id'][:4] == latest]
+    city_rows = [r for r in rows if re.sub(r'\b[0-9]+\b', '',
+                 _challenger_location(r['name'])).strip() == city]
+    if not city_rows:
+        return None
+    latest = city_rows[0]['external_id'][:4]
+    recent = [r for r in city_rows if r['external_id'][:4] == latest
+              and _challenger_location(r['name']) == name]
+    if not recent:
+        return None
     if len({r['surface'].lower() for r in recent}) != 1:
         return None
     row = recent[0]
@@ -425,7 +438,7 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     source = NAME_HEURISTIC_METADATA_PROVIDER
                     source_url = "sportsbet competition name"
                     if level == 'CHALLENGER':
-                        historical = historical_challenger_surface(conn, name, resolved_tour, match_date)
+                        historical = historical_challenger_surface(conn, name, resolved_tour, match_date, now)
                         if historical:
                             conn.execute("""
                                 INSERT INTO tournament_levels
@@ -436,6 +449,17 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                                   level=excluded.level, updated_at=excluded.updated_at
                             """, (int(row['tournament_id']), resolved_tour, level,
                                   NAME_HEURISTIC_METADATA_PROVIDER, raw_id, now, now))
+                            conn.execute("""
+                                INSERT INTO historical_fixture_surfaces
+                                  (tournament_id, tour, season, surface, raw_response_id, created_at)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                            """, (int(row['tournament_id']), resolved_tour, match_date[:4],
+                                  historical['surface'], historical['raw_response_id'], now))
+                            applied.append({"tournament": name, "tour": resolved_tour,
+                                            "level": level, "surface": historical['surface'],
+                                            "source": HISTORICAL_SURFACE_PROVIDER,
+                                            "source_url": historical['source_url']})
+                            continue
                             surface = historical['surface']
                             source = HISTORICAL_SURFACE_PROVIDER
                             source_url = historical['source_url']

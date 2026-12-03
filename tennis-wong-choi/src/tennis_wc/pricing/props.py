@@ -61,7 +61,7 @@ _PLAYER_NAME_IN_MARKET = {
 
 # --------------------------------------------------------------------------- match context
 
-def _match_meta(conn, match_id: int) -> dict | None:
+def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
     row = conn.execute("""
         SELECT m.id, m.player_a_id, m.player_b_id, m.match_date, m.tour,
                m.start_time_utc, m.round,
@@ -69,17 +69,40 @@ def _match_meta(conn, match_id: int) -> dict | None:
                pa.name AS a_name, pb.name AS b_name,
                (SELECT t.name FROM tournaments t WHERE t.id = m.tournament_id) AS tournament_name,
                (SELECT tl.level FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id ORDER BY tl.id DESC LIMIT 1) AS tournament_level,
+                 WHERE tl.tournament_id = m.tournament_id AND tl.source_provider != 'historical_challenger_surface' ORDER BY tl.id DESC LIMIT 1) AS tournament_level,
                (SELECT tl.surface FROM tournament_levels tl
                  WHERE tl.tournament_id = m.tournament_id AND tl.surface IS NOT NULL
-                   AND (tl.source_provider != 'historical_challenger_surface'
-                        OR (tl.tour = m.tour AND substr(tl.created_at, 1, 4) = substr(m.match_date, 1, 4)
-                            AND substr(tl.updated_at, 1, 10) <= m.match_date))
-                 ORDER BY (tl.source_provider = 'historical_challenger_surface') ASC, tl.id DESC LIMIT 1) AS surface
+                   AND tl.source_provider != 'historical_challenger_surface'
+                 ORDER BY tl.id DESC LIMIT 1) AS surface
         FROM matches m JOIN players pa ON pa.id = m.player_a_id
                        JOIN players pb ON pb.id = m.player_b_id
         WHERE m.id = ?""", (match_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    meta = dict(row)
+    from tennis_wc.sources.confirmed_metadata import outside_confirmed_metadata_dates
+    if outside_confirmed_metadata_dates(meta['tournament_name'], meta['tour'], meta['match_date']):
+        valid = conn.execute("""
+            SELECT level, surface FROM tournament_levels
+            WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
+              AND source_provider NOT IN ('historical_challenger_surface', 'curated_tournament_metadata')
+            ORDER BY id DESC
+        """, (match_id,)).fetchall()
+        meta['tournament_level'] = valid[0]['level'] if valid else None
+        meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
+    if meta['surface'] is None and as_of and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_fixture_surfaces'"
+    ).fetchone():
+        fallback = conn.execute("""
+            SELECT surface FROM historical_fixture_surfaces
+            WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
+              AND tour = ? AND season = substr(?, 1, 4)
+              AND julianday(created_at) < julianday(?)
+            ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
+        """, (match_id, meta['tour'], meta['match_date'], as_of)).fetchone()
+        if fallback:
+            meta['surface'] = fallback['surface']
+    return meta
 
 
 def tier_of(tournament_name: str | None, level: str | None = None) -> str:
@@ -301,7 +324,7 @@ def price_date(conn, match_date: str, now: str) -> list[dict]:
 
     out: list[dict] = []
     for match_id, match_rows in by_match.items():
-        meta = _match_meta(conn, match_id)
+        meta = _match_meta(conn, match_id, now)
         if (not meta or "/" in str(meta["a_name"] or "") or "/" in str(meta["b_name"] or "")
                 or match_id in conflicts or not _is_best_of_three(meta)):
             continue  # doubles, disputed results, or not a verified best-of-three

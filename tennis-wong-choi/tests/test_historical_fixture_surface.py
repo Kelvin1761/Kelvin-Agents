@@ -20,13 +20,13 @@ def test_fixture_surface_backfill_and_missing(tmp_path, monkeypatch):
             conn.execute("INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at) VALUES (?,?,'ATP','2026-12-01',?,1,2,'R32','sportsbet','2026','2026')", (mid, str(mid), tid))
     metadata.backfill_confirmed_metadata_for_date('2026-12-01')
     with get_connection() as conn:
-        assert _match_meta(conn, 1)['surface'] == 'clay'
-        assert _match_meta(conn, 2)['surface'] is None
-        row = conn.execute("SELECT * FROM tournament_levels WHERE tournament_id=1 AND source_provider=?", (metadata.HISTORICAL_SURFACE_PROVIDER,)).fetchone()
+        assert _match_meta(conn, 1, '2026-12-01T10:00:00Z')['surface'] == 'clay'
+        assert _match_meta(conn, 2, '2026-12-01T10:00:00Z')['surface'] is None
+        row = conn.execute("SELECT * FROM historical_fixture_surfaces WHERE tournament_id=1", ()).fetchone()
         assert row['raw_response_id'] == 0
-        assert metadata.historical_challenger_surface(conn, 'ATP Soma Bay Challenger', 'ATP', '2025-12-01') is None
-        conn.execute("UPDATE tournament_levels SET updated_at='2026-12-02T00:00:00Z' WHERE id=?", (row['id'],))
-        assert _match_meta(conn, 1)['surface'] is None
+        assert metadata.historical_challenger_surface(conn, 'ATP Soma Bay Challenger', 'ATP', '2025-12-01', '2025-12-01T10:00:00Z') is None
+        conn.execute("UPDATE historical_fixture_surfaces SET created_at='2026-12-01T20:00:00Z' WHERE id=?", (row['id'],))
+        assert _match_meta(conn, 1, '2026-12-01T10:00:00Z')['surface'] is None
 
 
 def test_conflicting_latest_history_is_unknown(tmp_path, monkeypatch):
@@ -39,7 +39,7 @@ def test_conflicting_latest_history_is_unknown(tmp_path, monkeypatch):
         for tid, surface in ((1, 'clay'), (2, 'hard')):
             conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,'Soma Bay','ATP','jeff_sackmann',?,'2025-01-01','2025-01-01')", (tid, f'2025-{tid}'))
             conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'jeff_sackmann',0,'2025-01-01','2025-01-01')", (tid, surface))
-        assert historical_challenger_surface(conn, 'ATP Soma Bay Challenger', 'ATP', '2026-12-01') is None
+        assert historical_challenger_surface(conn, 'ATP Soma Bay Challenger', 'ATP', '2026-12-01', '2026-12-01T10:00:00Z') is None
 
 
 def test_city_aliases_and_conflicts(tmp_path, monkeypatch):
@@ -53,8 +53,45 @@ def test_city_aliases_and_conflicts(tmp_path, monkeypatch):
         for tid, name, surface in ((1, 'Florianópolis 1', 'clay'), (2, 'Florianopolis 2', 'clay')):
             conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,?,'ATP','tennismylife_history',?,'2025','2025')", (tid, name, f'2025-{tid}'))
             conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'tennismylife_history',0,'2025-01-01','2025-01-01')", (tid, surface))
-        resolve = lambda name: historical_challenger_surface(conn, name, 'ATP', '2026-11-20')
-        assert resolve('ATP Challenger 75 Florianopolis Quals')['surface'] == 'clay'
+        resolve = lambda name: historical_challenger_surface(conn, name, 'ATP', '2026-11-20', '2026-11-20T10:00:00Z')
+        assert resolve('ATP Challenger 75 Florianopolis Quals') is None
+        assert resolve('ATP Challenger 75 Florianopolis 2')['surface'] == 'clay'
         assert resolve('ATP Challenger 75 Florianopolis Beach') is None
         conn.execute("UPDATE tournament_levels SET surface='hard' WHERE tournament_id=2")
         assert resolve('ATP Challenger 75 Florianopolis') is None
+
+
+def test_versions_preserve_pit_and_level(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.pricing.props import _match_meta
+    init_db()
+    with get_connection() as conn:
+        for pid in (1, 2):
+            conn.execute("INSERT INTO players (id,name,tour,source_provider,created_at,updated_at) VALUES (?,?,'ATP','test','2025','2025')", (pid, str(pid)))
+        conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (1,'ATP Test Challenger','ATP','sportsbet','x','2025','2025')")
+        conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (1,'ATP','ITF',NULL,'test',0,'2025','2025')")
+        for mid, day in ((1, '2026-12-01'), (2, '2027-12-01')):
+            conn.execute("INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at) VALUES (?,?,'ATP',?,1,1,2,'R32','test','2025','2025')", (mid, str(mid), day))
+        conn.executemany("INSERT INTO historical_fixture_surfaces (tournament_id,tour,season,surface,raw_response_id,created_at) VALUES (1,'ATP',?,?,0,?)", [('2026','clay','2026-12-01T20:00:00Z'), ('2027','hard','2027-12-01T09:00:00Z')])
+        assert _match_meta(conn, 1, '2026-12-01T10:00:00Z')['surface'] is None
+        assert _match_meta(conn, 1, '2026-12-01T21:00:00Z')['surface'] == 'clay'
+        assert _match_meta(conn, 2, '2027-12-01T10:00:00Z')['surface'] == 'hard'
+        assert _match_meta(conn, 2, '2027-12-01T10:00:00Z')['tournament_level'] == 'ITF'
+        assert _match_meta(conn, 1, '2026-12-01T21:00:00Z')['surface'] == 'clay'
+        conn.execute("UPDATE tournament_levels SET surface='grass' WHERE tournament_id=1")
+        assert _match_meta(conn, 2, '2027-12-01T10:00:00Z')['surface'] == 'grass'
+
+
+def test_latest_season_must_contain_same_numbered_event(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources.confirmed_metadata import historical_challenger_surface
+    init_db()
+    with get_connection() as conn:
+        for tid, name, year, surface in ((1, 'City 1', '2025', 'clay'), (2, 'City 2', '2024', 'hard')):
+            conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,?,'ATP','jeff_sackmann',?,'2024','2024')", (tid, name, year + '-id'))
+            conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'jeff_sackmann',0,'2025-01-01','2025-01-01')", (tid, surface))
+        assert historical_challenger_surface(conn, 'ATP City 2 Challenger', 'ATP', '2026-01-01', '2026-01-01T10:00:00Z') is None
