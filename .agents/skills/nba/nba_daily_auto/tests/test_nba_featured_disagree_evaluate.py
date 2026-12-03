@@ -233,5 +233,7 @@ def test_deadline_retry_excludes_later_games_from_frozen_family(monkeypatch, tmp
     family = json.loads((tmp_path / f'{ev.EXPERIMENT}-holm-result.json').read_text())
     assert result['DS']['n_bets'] == 150 and result['DS']['roi'] == -1
     assert result['AV_H1']['status'] == 'not_ready' and result['AV_H1']['bets'] == 149
+    progress = ev.status(rows=rows, sgm_days=[])['AV_H1']
+    assert progress['bets'] == 149 and not progress['ready']
     assert family['eligible'] == ['DS'] and family['adjusted']['AV_H1'] == 1
     assert not (tmp_path / f'{ev.EXPERIMENT}-AV_H1-result.json').exists()

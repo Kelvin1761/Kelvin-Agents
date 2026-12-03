@@ -243,3 +243,19 @@ def test_disagree_group_loads_once_and_timeout_isolated(tmp_path, monkeypatch, c
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tests, loader=loader)
     assert all(report[t.key]['status'] == 'skipped: timeout' for t in tests)
     assert 'WARNING' in capsys.readouterr().out
+
+
+def test_evaluation_not_ready_never_notifies(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'AV_H1')
+    class Script:
+        def status(self, *args):
+            return {'AV_H1': {'ready': True, 'bets': 150, 'checkpoint': {'bets': 150}}}
+        def evaluate(self, *args, **kwargs):
+            return {'AV_H1': {'status': 'not_ready', 'bets': 149}}
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(publish=lambda *a: None, row=lambda *a, **k: {}))
+    sent = []
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
+                           loader=lambda _: Script(), notify=lambda *args: sent.append(args))
+    assert not sent and not report[test.key]['ready']
+    assert report[test.key]['evaluation']['bets'] == 149

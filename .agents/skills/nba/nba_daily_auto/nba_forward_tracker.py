@@ -257,6 +257,9 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
             report[test.key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
             continue
+        if result.get("status") == "not_ready":
+            report[test.key] = {**progress, "ready": False, "evaluation": result}
+            continue
         progress["verdict"] = _verdict(result)   # forward 總板：判決點嘅預先登記判決（STOP／REJECT → ⛔）
         suffix = ":holm" if result.get("holm_p") is not None else ""
         notify(f"forward-ready:{test.key}{suffix}",

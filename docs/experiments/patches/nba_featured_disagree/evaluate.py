@@ -367,17 +367,28 @@ def _counts(rows, arm):
             'pending_removed': sum(r['state'] == 'pending' and r['tags'][arm] is True for r in rows)}
 
 
+def _final_rows(rows):
+    """Final checkpoint counts only games through the registered deadline."""
+    return [r for r in rows if r['day'] <= DEADLINE]
+
+
 def status(ledger=None, analysis=None, *, rows=None, sgm_days=None):
     if rows is None:
         rows = build_rows(load_ledger(ledger), featured_records())
     out = {}
+    final_rows = _final_rows(rows)
     for arm in ARMS:
-        c = _counts(rows, arm)
+        c = _counts(final_rows, arm)
         base = {'bets': c['removed'], 'removed': c['removed'], 'kept': c['kept'], 'unknown': c['unknown'],
-                'pending_removed': c['pending_removed'], 'picks': len([r for r in rows if r['state'] != 'pending']),
-                'days': len({r['day'] for r in rows if r['state'] != 'pending'}), 'start': START}
+                'pending_removed': c['pending_removed'], 'picks': len([r for r in final_rows if r['state'] != 'pending']),
+                'days': len({r['day'] for r in final_rows if r['state'] != 'pending'}), 'start': START}
         out[arm] = {**base, 'checkpoint': {'bets': FINAL}, 'ready': c['removed'] >= FINAL}
-        out[arm + '_I'] = {**base, 'checkpoint': {'bets': INTERIM}, 'ready': c['removed'] >= INTERIM}
+        # Interim retains its existing all-rows checkpoint semantics.
+        interim = _counts(rows, arm)
+        interim_base = {**base, **interim, 'bets': interim['removed'],
+                        'picks': sum(r['state'] != 'pending' for r in rows),
+                        'days': len({r['day'] for r in rows if r['state'] != 'pending'})}
+        out[arm + '_I'] = {**interim_base, 'checkpoint': {'bets': INTERIM}, 'ready': interim['removed'] >= INTERIM}
     out['SGM_AV'] = _sgm_status(ledger, analysis, sgm_days)
     return out
 
@@ -525,7 +536,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
                              'verdict': 'report_only', **_arm_result(rows, arm, INTERIM)}
         else:
             # Freeze raw p from games through the registered deadline, even on a later retry.
-            final_rows = [r for r in rows if r['day'] <= DEADLINE]
+            final_rows = _final_rows(rows)
             if _counts(final_rows, name)['removed'] < FINAL:
                 results[name] = {'status': 'not_ready', 'bets': _counts(final_rows, name)['removed'], 'checkpoint': FINAL}
                 continue
