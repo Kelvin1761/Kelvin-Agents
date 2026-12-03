@@ -95,7 +95,8 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                         waiting = True
                     continue
                 if state in ('won', 'lost'):
-                    arms[arm].append({'pnl': profit, 'win': state == 'won', 'leg_hits': states.count('won'), 'leg_n': len(states)})
+                    arms[arm].append({'pnl': profit, 'win': state == 'won', 'leg_hits': states.count('won'), 'leg_n': len(states),
+                                      'tag': tag, 'legs': legs})   # tag/legs: additive keys for EXP-20261202-03 SGM_AV
         if waiting and helpers.grace_state({}, day, GRACE) == 'pending':
             diagnostics['pending'].append(day)
             break

@@ -36,7 +36,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "AST", "FG3", "LS", "BP", "GAP", "LBE", "SBE"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -220,8 +220,42 @@ def test_summary_and_verdicts_cover_sgm_return_and_m2():
     assert tracker._verdict({"test": "M2F", "verdict": "keep"}) == "維持 M2"
 
 
-def test_ladbrokes_verdict_and_numbers_render():
-    test = next(t for t in tracker.FORWARD_TESTS if t.test == "GAP")
-    result = {"test": "GAP", "verdict": "no_signal", "value": -0.01, "ci": [-0.05, 0.03], "ci_level": 0.9667, "n_rows": 900, "days": 30}
-    assert tracker._verdict(result) == "價差唔係訊號"
-    assert "900 腿" in tracker._numbers(test, result) and "96.7%" in tracker._numbers(test, result)
+def test_disagree_group_loads_once_and_timeout_isolated(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    tests = tuple(t for t in tracker.FORWARD_TESTS if t.test in ('DS', 'AV_H1', 'SGM_AV'))
+    calls = []
+    class Module:
+        def _cache(self): return {}
+        def load_ledger(self, ledger): calls.append('ledger'); return {}
+        def featured_records(self): calls.append('records'); return []
+        def build_rows(self, data, records): return []
+        def _sgm_days(self, ledger, analysis): calls.append('sgm'); return []
+        def status(self, *args, **kwargs): return {t.test: {'ready': False} for t in tests}
+        def evaluate(self, *args, **kwargs): calls.append('evaluate'); return {}
+    module = Module()
+    def loader(script): return module
+    monkeypatch.setattr(tracker, '_load', loader)
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(publish=lambda *a: None, row=lambda *a, **k: {}))
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tests, loader=loader)
+    assert calls == ['ledger', 'records', 'sgm', 'evaluate']
+    def timeout(): raise TimeoutError('slow')
+    module.featured_records = timeout
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tests, loader=loader)
+    assert all(report[t.key]['status'] == 'skipped: timeout' for t in tests)
+    assert 'WARNING' in capsys.readouterr().out
+
+
+def test_evaluation_not_ready_never_notifies(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'AV_H1')
+    class Script:
+        def status(self, *args):
+            return {'AV_H1': {'ready': True, 'bets': 150, 'checkpoint': {'bets': 150}}}
+        def evaluate(self, *args, **kwargs):
+            return {'AV_H1': {'status': 'not_ready', 'bets': 149}}
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(publish=lambda *a: None, row=lambda *a, **k: {}))
+    sent = []
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
+                           loader=lambda _: Script(), notify=lambda *args: sent.append(args))
+    assert not sent and not report[test.key]['ready']
+    assert report[test.key]['evaluation']['bets'] == 149
