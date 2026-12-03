@@ -35,6 +35,14 @@ def test_exact_alias_still_matches():
     assert m is not None and m.level == "ATP_500" and m.surface == "Grass"
 
 
+def test_composite_867_is_only_the_verified_2026_wta_edition():
+    match = confirmed_competition_meta("867-2026", "WTA", match_date="2026-11-23")
+    assert match is not None and (match.level, match.surface) == ("125", "Clay")
+    assert confirmed_competition_meta("867-2026", "ATP", match_date="2026-11-23") is None
+    assert confirmed_competition_meta("867-2026", "WTA", match_date="2026-11-30") is None
+    assert confirmed_competition_meta("1038-2026", "WTA", match_date="2026-11-23") is None
+
+
 def test_sponsor_prefixed_name_recovered_by_token_subset():
     # "VANDA Pharmaceuticals Berlin Tennis Open" must resolve to WTA Berlin 500
     # even though the sponsor prefix breaks an exact-name match.

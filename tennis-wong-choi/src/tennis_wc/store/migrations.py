@@ -193,7 +193,20 @@ CREATE TABLE IF NOT EXISTS tournament_levels (
     raw_response_id INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    meta_changed_at TEXT,
     UNIQUE(tournament_id, tour, source_provider)
+);
+
+CREATE TABLE IF NOT EXISTS historical_fixture_surfaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL,
+    tour TEXT NOT NULL,
+    season TEXT NOT NULL,
+    match_date TEXT,
+    competition_name TEXT,
+    surface TEXT NOT NULL,
+    raw_response_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS player_opponent_rank_bucket_stats (
@@ -537,6 +550,15 @@ def init_db() -> None:
 
 
 def _ensure_compat_columns(conn) -> None:
+    surface_columns = {row["name"] for row in conn.execute("PRAGMA table_info(historical_fixture_surfaces)")}
+    if "match_date" not in surface_columns:
+        conn.execute("ALTER TABLE historical_fixture_surfaces ADD COLUMN match_date TEXT")
+    if "competition_name" not in surface_columns:
+        conn.execute("ALTER TABLE historical_fixture_surfaces ADD COLUMN competition_name TEXT")
+    level_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tournament_levels)")}
+    if "meta_changed_at" not in level_columns:
+        conn.execute("ALTER TABLE tournament_levels ADD COLUMN meta_changed_at TEXT")
+    conn.execute("UPDATE tournament_levels SET meta_changed_at = COALESCE(updated_at, created_at) WHERE meta_changed_at IS NULL")
     history_columns = {row["name"] for row in conn.execute("PRAGMA table_info(player_match_history)").fetchall()}
     for name, ddl in {
         "ace_count": "ALTER TABLE player_match_history ADD COLUMN ace_count REAL",

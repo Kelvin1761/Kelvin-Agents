@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
@@ -19,6 +20,64 @@ TENNISDATA_METADATA_PROVIDER = "tennisdata_tournament_index"
 # 125K"). Level/tour only — a name never proves the surface, so surface stays
 # None (honest) and the segment-risk discount for low tiers still applies.
 NAME_HEURISTIC_METADATA_PROVIDER = "competition_name_heuristic"
+HISTORICAL_SURFACE_PROVIDER = "historical_challenger_surface"
+
+
+def _challenger_location(value: str) -> str:
+    """Normalize a whole location, never a partial or fuzzy location match."""
+    value = unicodedata.normalize("NFKD", value.casefold())
+    value = "".join(c for c in value if not unicodedata.combining(c))
+    value = re.sub(r"\b(?:atp|challenger|qualifying|qualifiers|qualifier|quals|qual|qs|q)\b", " ", value)
+    value = re.sub(r"\b(?:50|75|100|125|175)\b", " ", value)
+    return " ".join(re.findall(r"[a-z]+|[0-9]+", value))
+
+
+def historical_challenger_surface(conn, competition: str, tour: str, match_date: str, as_of: str | None = None) -> dict | None:
+    """Exact Challenger name and tour, using only previously available prior seasons."""
+    if (tour or '').upper() != 'ATP' or is_doubles_competition(competition):
+        return None
+    name = _challenger_location(competition)
+    if not re.search(r'\bchallenger\b', competition, re.I) or not name:
+        return None
+    try:
+        year = date.fromisoformat(match_date).year
+    except (ValueError, TypeError):
+        return None
+    if not as_of:
+        return None
+    rows = conn.execute("""
+        SELECT t.name, t.external_id, tl.surface, tl.raw_response_id, t.source_provider
+        FROM tournaments t JOIN tournament_levels tl ON tl.tournament_id = t.id
+        WHERE t.tour = 'ATP'
+          AND t.source_provider IN ('jeff_sackmann', 'tennismylife_history')
+          AND tl.source_provider = t.source_provider AND upper(tl.level) = 'CHALLENGER'
+          AND lower(tl.surface) IN ('hard', 'clay', 'grass', 'carpet')
+          AND substr(t.external_id, 1, 4) GLOB '[0-9][0-9][0-9][0-9]'
+          AND CAST(substr(t.external_id, 1, 4) AS INTEGER) < ?
+          AND julianday(tl.created_at) < julianday(?) AND julianday(tl.updated_at) < julianday(?)
+        ORDER BY t.external_id DESC, t.source_provider
+    """, (year, as_of, as_of)).fetchall()
+    # An unnumbered fixture cannot be distinguished from multiple editions in one city.
+    city = re.sub(r'\b[0-9]+\b', '', name).strip()
+    if not re.search(r'\b[0-9]+\b', name) and any(
+        re.sub(r'\b[0-9]+\b', '', _challenger_location(r['name'])).strip() == city
+        and re.search(r'\b[0-9]+\b', _challenger_location(r['name'])) for r in rows
+    ):
+        return None
+    city_rows = [r for r in rows if re.sub(r'\b[0-9]+\b', '',
+                 _challenger_location(r['name'])).strip() == city]
+    if not city_rows:
+        return None
+    latest = city_rows[0]['external_id'][:4]
+    recent = [r for r in city_rows if r['external_id'][:4] == latest
+              and _challenger_location(r['name']) == name]
+    if not recent:
+        return None
+    if len({r['surface'].lower() for r in recent}) != 1:
+        return None
+    row = recent[0]
+    return {'surface': row['surface'].lower(), 'raw_response_id': row['raw_response_id'],
+            'source_url': f"{row['source_provider']}:{row['external_id']}"}
 
 
 def tennisdata_competition_meta(competition: str | None, tour: str | None) -> dict | None:
@@ -78,6 +137,18 @@ class ConfirmedTournamentMeta:
 
 
 CONFIRMED_TOURNAMENTS: tuple[ConfirmedTournamentMeta, ...] = (
+    ConfirmedTournamentMeta(
+        tour="WTA",
+        tournament_name="IEB+ Argentina Open, Buenos Aires",
+        level="125",
+        surface="Clay",
+        indoor_outdoor=None,
+        source_url="https://wtafiles.wtatennis.com/pdf/draws/2026/2052/OP.pdf",
+        source_note="WTA order of play identifies Trevisan v Akli; composite 867 is a provider ID, not a WTA ID",
+        aliases=("867-2026",),
+        valid_from="2026-11-22",
+        valid_until="2026-11-29",
+    ),
     ConfirmedTournamentMeta(
         tour="WTA",
         tournament_name="Toray Pan Pacific Open Tennis",
@@ -225,6 +296,39 @@ def outside_confirmed_metadata_dates(competition: str | None, tour: str | None, 
     return bool(scoped) and not any(_within_confirmed_dates(meta, match_date) for meta in scoped)
 
 
+def curated_row_applies(conn, row, tournament_name: str | None, match_tour: str | None,
+                        match_date: str | None, as_of: str | None = None) -> bool:
+    """The ONE rule for reading a persisted curated tournament_levels row.
+
+    The row is an inference tied to a tour, a tournament name/alias and an
+    edition (the confirmed entry's own dated window at the match date, never the
+    write date). UNKNOWN is not evidence of a tour. With ``as_of`` the row (and
+    its latest surface/level change) must already exist at that timestamp.
+    Shared by pricing (props) and the main-market features.
+    """
+    tour = (match_tour or "").upper()
+    if tour not in ("ATP", "WTA") or str(row["tour"]).upper() != tour:
+        return False
+    entry = confirmed_competition_meta(tournament_name, tour, match_date=match_date)
+    if entry is None or entry.tour.upper() != tour or entry.level != row["level"]:
+        return False
+    if (entry.surface or None) != (row["surface"] or None):
+        return False
+    if as_of:
+        keys = row.keys()
+        # Un-migrated (read-only, old DB) rows: COALESCE(meta_changed_at, updated_at, created_at).
+        changed = (row["meta_changed_at"] if "meta_changed_at" in keys else None) or (
+            row["updated_at"] if "updated_at" in keys else None) or row["created_at"]
+        known_at = max(row["created_at"], changed, key=lambda v: _julian(conn, v))
+        if _julian(conn, as_of) < _julian(conn, known_at):
+            return False
+    return True
+
+
+def _julian(conn, value) -> float:
+    return conn.execute("SELECT julianday(?)", (value,)).fetchone()[0] or 0.0
+
+
 def confirmed_competition_meta(competition: str | None, tour: str | None = None, *, match_date: str | None = None) -> ConfirmedTournamentMeta | None:
     key = _metadata_key(competition)
     if not key:
@@ -345,6 +449,7 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
         for row in tournament_rows:
             name = row["tournament_name"]
             match_tour = row["match_tour"]
+            evidence_raw_id = raw_id
             # Hand-verified curated list wins; the tennis-data index fills the
             # long tail of tour events the curated list does not cover.
             meta = confirmed_competition_meta(name, match_tour, match_date=match_date)
@@ -365,14 +470,27 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     resolved_tour, level, surface, indoor = nh["tour"], nh["level"], None, None
                     source = NAME_HEURISTIC_METADATA_PROVIDER
                     source_url = "sportsbet competition name"
+                    if level == 'CHALLENGER':
+                        historical = historical_challenger_surface(conn, name, resolved_tour, match_date, now)
+                        # Record an empty version when evidence is absent or conflicting.
+                        # This invalidates an older inference without rewriting PIT history.
+                        conn.execute("""
+                            INSERT INTO historical_fixture_surfaces
+                              (tournament_id, tour, season, match_date, competition_name, surface, raw_response_id, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """, (int(row['tournament_id']), resolved_tour, match_date[:4], match_date, _metadata_key(name),
+                              historical['surface'] if historical else '',
+                              historical['raw_response_id'] if historical else raw_id, now))
             conn.execute(
                 """
                 INSERT INTO tournament_levels (
                     tournament_id, tour, level, surface, indoor_outdoor,
-                    source_provider, raw_response_id, created_at, updated_at
+                    source_provider, raw_response_id, created_at, updated_at, meta_changed_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tournament_id, tour, source_provider) DO UPDATE SET
+                    meta_changed_at = CASE WHEN level IS NOT excluded.level OR surface IS NOT excluded.surface
+                        THEN excluded.updated_at ELSE COALESCE(meta_changed_at, created_at) END,
                     level = excluded.level,
                     surface = excluded.surface,
                     indoor_outdoor = excluded.indoor_outdoor,
@@ -386,7 +504,8 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     surface,
                     indoor,
                     source,
-                    raw_id,
+                    evidence_raw_id,
+                    now,
                     now,
                     now,
                 ),

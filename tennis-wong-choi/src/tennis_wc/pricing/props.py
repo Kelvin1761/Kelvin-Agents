@@ -61,22 +61,51 @@ _PLAYER_NAME_IN_MARKET = {
 
 # --------------------------------------------------------------------------- match context
 
-def _match_meta(conn, match_id: int) -> dict | None:
+def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
     row = conn.execute("""
         SELECT m.id, m.player_a_id, m.player_b_id, m.match_date, m.tour,
                m.start_time_utc, m.round,
                pa.tour AS player_a_tour, pb.tour AS player_b_tour,
                pa.name AS a_name, pb.name AS b_name,
                (SELECT t.name FROM tournaments t WHERE t.id = m.tournament_id) AS tournament_name,
-               (SELECT tl.level FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id ORDER BY tl.id DESC LIMIT 1) AS tournament_level,
-               (SELECT tl.surface FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id AND tl.surface IS NOT NULL
-                 ORDER BY tl.id DESC LIMIT 1) AS surface
+               m.tournament_id
         FROM matches m JOIN players pa ON pa.id = m.player_a_id
                        JOIN players pb ON pb.id = m.player_b_id
         WHERE m.id = ?""", (match_id,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    meta = dict(row)
+    from tennis_wc.sources.confirmed_metadata import curated_row_applies, _metadata_key
+    rows = conn.execute("""
+        SELECT * FROM tournament_levels
+        WHERE tournament_id = ? AND source_provider != 'historical_challenger_surface'
+        ORDER BY (source_provider = 'competition_name_heuristic'), id DESC
+    """, (meta['tournament_id'],)).fetchall()
+    valid = [r for r in rows if r['source_provider'] != 'curated_tournament_metadata' or curated_row_applies(
+        conn, r, meta['tournament_name'], meta['tour'], meta['match_date'], as_of)]
+    meta['tournament_level'] = valid[0]['level'] if valid else None
+    meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
+    if meta['surface'] is None and meta['tour'] in ('ATP', 'WTA') and as_of and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_fixture_surfaces'"
+    ).fetchone() and 'match_date' in {r['name'] for r in conn.execute(
+        'PRAGMA table_info(historical_fixture_surfaces)'
+    )} and 'competition_name' in {r['name'] for r in conn.execute(
+        'PRAGMA table_info(historical_fixture_surfaces)'
+    )}:
+        # Edition boundaries are unavailable here: only the date explicitly
+        # recorded at backfill is provable; legacy undated rows are ignored.
+        fallback = conn.execute("""
+            SELECT surface FROM historical_fixture_surfaces
+            WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
+              AND tour = ? AND season = substr(?, 1, 4) AND match_date = ?
+              AND competition_name = ?
+              AND julianday(created_at) < julianday(?)
+            ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
+        """, (match_id, meta['tour'], meta['match_date'], meta['match_date'],
+              _metadata_key(meta['tournament_name']), as_of)).fetchone()
+        if fallback:
+            meta['surface'] = fallback['surface'] or None
+    return meta
 
 
 def tier_of(tournament_name: str | None, level: str | None = None) -> str:
@@ -298,7 +327,7 @@ def price_date(conn, match_date: str, now: str) -> list[dict]:
 
     out: list[dict] = []
     for match_id, match_rows in by_match.items():
-        meta = _match_meta(conn, match_id)
+        meta = _match_meta(conn, match_id, now)
         if (not meta or "/" in str(meta["a_name"] or "") or "/" in str(meta["b_name"] or "")
                 or match_id in conflicts or not _is_best_of_three(meta)):
             continue  # doubles, disputed results, or not a verified best-of-three

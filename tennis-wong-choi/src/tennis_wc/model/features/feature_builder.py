@@ -6,7 +6,7 @@ from typing import Any
 
 from tennis_wc.store.markets import current_market_clause, book_listing_clause
 from tennis_wc.sources.fixture_versions import active_fixture_clause
-from tennis_wc.sources.confirmed_metadata import outside_confirmed_metadata_dates
+from tennis_wc.sources.confirmed_metadata import curated_row_applies
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.history import active_clause
 from tennis_wc.store.ranking_reads import PUBLISHED_RANKING_SOURCES, RankingReader
@@ -302,15 +302,15 @@ def _rest_days(player_id: int, as_of_date: date, *, start_time: str | None = Non
     return max(0, (as_of_date - date.fromisoformat(row["last_match_date"])).days)
 
 
-def _match_context(match: dict, tournament: dict, tournament_level: dict) -> dict:
+def _match_context(match: dict, tournament: dict, tournament_level: dict, conn=None, as_of: str | None = None) -> dict:
     match_prov = _raw_meta(match["raw_response_id"])
     tournament_prov = _raw_meta(tournament_level["raw_response_id"])
     metadata_source = str(tournament_level.get("source_provider") or "")
     level = tournament_level["level"]
     surface = tournament_level["surface"]
     indoor_outdoor = tournament_level["indoor_outdoor"]
-    outside_dates = metadata_source == "curated_tournament_metadata" and outside_confirmed_metadata_dates(
-        tournament["name"], match["tour"], match["match_date"]
+    outside_dates = metadata_source == "curated_tournament_metadata" and not curated_row_applies(
+        conn, tournament_level, tournament["name"], match["tour"], match["match_date"], as_of
     )
     if outside_dates:
         tournament_prov = tournament_prov | {"warnings": sorted(set([
@@ -431,7 +431,8 @@ def _legacy_positional_market(match_id: int) -> dict:
     }
 
 
-def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = False) -> tuple[dict, dict]:
+def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = False,
+                                    as_of: str | None = None) -> tuple[dict, dict]:
     """
     Build the complete two-player feature snapshot WITHOUT persisting it.
 
@@ -439,6 +440,8 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
     reuse the same assembly. This is read-only and safe to call repeatedly
     (e.g. from backtests) because it never writes to feature_snapshots.
     """
+    # Same decision cut-off as props: metadata first known after it is not visible.
+    as_of = as_of or utc_now()
     with get_connection() as conn:
         match = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
         if not match:
@@ -449,7 +452,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
         tournament_level = conn.execute(
             """
             SELECT * FROM tournament_levels
-            WHERE tournament_id = ? AND tour = ?
+            WHERE tournament_id = ? AND tour = ? AND source_provider != 'historical_challenger_surface'
             ORDER BY
                 (source_provider = 'curated_tournament_metadata') DESC,
                 (level != 'UNKNOWN' AND level != '未確認') DESC,
@@ -463,7 +466,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
         raise ValueError(f"Tournament metadata missing for match {match_id}")
 
     match_dict = dict(match)
-    context = _match_context(match_dict, dict(tournament), dict(tournament_level))
+    context = _match_context(match_dict, dict(tournament), dict(tournament_level), conn, as_of)
     as_of_date = date.fromisoformat(match["match_date"])
     snapshot = {
         "match_id": datapoint(match_id, _raw_meta(match["raw_response_id"])),

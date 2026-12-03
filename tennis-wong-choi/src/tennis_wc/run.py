@@ -206,6 +206,9 @@ def price_props(match_date: str) -> int:
 
 def price_day(match_date: str, *, today: str) -> dict:
     """The whole analysis for one date. Returns the health payload."""
+    from tennis_wc.store.migrations import init_db
+
+    init_db()  # CLI and scheduled entry points must both upgrade older databases.
     from tennis_wc.model.features.feature_builder import odds_coverage_for_date
     from tennis_wc.publish.report import write_report
     from tennis_wc.sources.slate_audit import audit_current_slate
