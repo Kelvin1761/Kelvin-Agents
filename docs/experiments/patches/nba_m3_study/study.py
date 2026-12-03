@@ -8,7 +8,7 @@ Outputs only under .scratch/m3_study. This audit does not nominate any cells.
 import hashlib
 import json
 import subprocess
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +23,22 @@ URL = 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?even
 
 def in_dev(day):
     return date(2025, 10, 1) <= day <= date(2026, 2, 8)
+
+
+def choose_snapshot(day, rows):
+    """Latest complete injury capture within 12 hours before Sydney 21:00."""
+    cutoff = datetime.combine(day, time(21), tzinfo=ZoneInfo('Australia/Sydney'))
+    eligible = []
+    for row in rows:
+        try:
+            captured = datetime.fromisoformat(row['captured_sydney'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if captured.tzinfo is None or row.get('status') != 'complete' or not row.get('injuries_present'):
+            continue
+        if cutoff - timedelta(hours=12) <= captured <= cutoff:
+            eligible.append((captured, row))
+    return max(eligible, key=lambda item: item[0])[1] if eligible else None
 
 
 def audit_dev():
