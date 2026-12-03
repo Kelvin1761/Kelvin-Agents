@@ -158,6 +158,9 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     for t in (away, home):
         # 持續傷缺：上一場已缺陣（absent_prev）而 21:00 ESPN 列 Out 嘅常規球員分鐘總和
         roster = players.get(t, []) or []
+        verified_names = {player_name_key(n) for n in (((package.get("meta") or {}).get("availability") or {}).get("rosters") or {}).get(t, [])}
+        verified_names.update(player_name_key(n) for n in ((package.get("injuries") or {}).get(t) or {}))
+        roster = [p for p in roster if player_name_key(p.get("name", "")) in verified_names]
         out_ids = set()
         for p in roster:
             raw = _injury(package.get("injuries"), t, p.get("name", "")) or p.get("status")
@@ -207,9 +210,15 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                                         minutes_coef_m2, pool_persist) if minutes_coef_m2 else None
             f = (minutes_ctx.get(team) or {}).get(str(p.get("player_id"))) or {}
             pools = m3_by_team[team]
-            bench = float(f.get("start_share", 1.0) < 0.5)
+            bench = float(f.get("start_known", 5) >= 3 and f.get("m3_start_share", f.get("start_share", 1.0)) < 0.5)
             m3_features = {**pools, "first_x_bench": pools["first_game_out_pool"] * bench, "returning_x_bench": pools["returning_pool"] * bench}
-            ratio_m3 = minutes_ratio_m3(ratio_m2, f.get("m_hl", 0), m3_features)
+            ratio_m3 = None
+            if os.environ.get("WC_NBA_MINUTES_MODEL", "m3") not in ("m2", "v2"):
+                try:
+                    ratio_m3 = minutes_ratio_m3(ratio_m2, f.get("m_hl", 0), m3_features)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    import warnings
+                    warnings.warn(f"M3 coefficients invalid; using M2: {exc}")
             fit = model.season_fit(gamelog.get("season_log"), stat, opp_ctx, season, team)
             expect = None if fit is None else {
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),

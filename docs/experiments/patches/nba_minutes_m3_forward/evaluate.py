@@ -4,6 +4,7 @@ Compare first pre-tip M3 production observation with its M2 shadow, segmented by
 model ID; affected = first-out or returning pool > 0. Never changes the model.
 """
 import json
+import hashlib
 import math
 import random
 import sys
@@ -27,7 +28,13 @@ def _ll(p, y):
     return -math.log(p if y else 1 - p)
 
 
-def rows(ledger=None):
+def coefficient_version():
+    path = REPO / ".agents/skills/nba/nba_engine/minutes_m3_coef.json"
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:8]
+
+
+def rows(ledger=None, version=None):
+    version = version or coefficient_version()
     out = []
     for path in sorted(Path(ledger or LEDGER).glob('????-??-??.jsonl')):
         day = path.stem
@@ -44,7 +51,7 @@ def rows(ledger=None):
                 settle.setdefault(key, r)
             elif (r.get('row_type') == 'model_obs' and r.get('snapshot_role') == 'production' and r.get('post_tip') is False
                   and not r.get('late_write') and r.get('tip_unknown') is not True
-                  and str(r.get('probability_model_id') or '').startswith(PREFIX)):
+                  and str(r.get('probability_model_id') or '').startswith(PREFIX + version + ':')):
                 if key not in obs or str(r.get('recorded_at')) < str(obs[key].get('recorded_at')):
                     obs[key] = r
         for key, r in obs.items():
@@ -87,7 +94,9 @@ def _boot(data, seed=20261206):
 
 
 def status(ledger=None, analysis=None):
-    p = progress(rows(ledger))
+    version = coefficient_version()
+    p = progress(rows(ledger, version))
+    p['coefficient_version'] = version
     p.pop('used_days')
     return {TEST: p}
 
@@ -95,10 +104,11 @@ def status(ledger=None, analysis=None):
 def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None):
     if only and only != TEST:
         return {}
-    path = Path(out_dir or REPORTS) / f'{EXPERIMENT}-{TEST}-result.json'
+    version = coefficient_version()
+    path = Path(out_dir or REPORTS) / f'{EXPERIMENT}-{TEST}-{version}-result.json'
     if path.is_file() and not force:
         return {TEST: json.loads(path.read_text())}
-    data = rows(ledger)
+    data = rows(ledger, version)
     p = progress(data)
     if not p['ready']:
         p.pop('used_days')
@@ -109,7 +119,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
     verdict = 'recommend_rollback' if ci[0] is not None and ci[0] > 0 else 'keep'
     p.pop('used_days')
     result = {'experiment': EXPERIMENT, 'test': TEST, 'evaluated_at': datetime.now(timezone.utc).isoformat(),
-              'progress': p, 'n_legs': len(used), 'delta_new_minus_old': mean, 'ci95': ci,
+              'coefficient_version': version, 'progress': p, 'n_legs': len(used), 'delta_new_minus_old': mean, 'ci95': ci,
               'persist_subset': {'delta': smean, 'ci95': sci}, 'verdict': verdict}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')

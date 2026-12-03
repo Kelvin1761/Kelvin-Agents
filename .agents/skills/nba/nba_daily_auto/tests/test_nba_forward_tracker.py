@@ -225,3 +225,32 @@ def test_ladbrokes_verdict_and_numbers_render():
     result = {"test": "GAP", "verdict": "no_signal", "value": -0.01, "ci": [-0.05, 0.03], "ci_level": 0.9667, "n_rows": 900, "days": 30}
     assert tracker._verdict(result) == "價差唔係訊號"
     assert "900 腿" in tracker._numbers(test, result) and "96.7%" in tracker._numbers(test, result)
+
+
+def test_m3_summary_and_board_counts(monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'M3F')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', [test])
+    item = {'days': 4, 'persist_player_games': 30, 'checkpoint': {'days': 21, 'persist_player_games': 400}, 'coefficient_version': '12345678'}
+    assert '30/400' in tracker.summary_line({test.key: item})
+    class Board:
+        def row(self, *args, **kwargs):
+            return kwargs
+    row = tracker._board_row(Board(), test, item)
+    assert row['count'] == 30 and row['minimum'] == 400 and '12345678' in row['note']
+
+
+def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
+    path = REPO / 'docs/experiments/patches/nba_minutes_m3_forward/evaluate.py'
+    spec = importlib.util.spec_from_file_location('m3_eval_test', path)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    monkeypatch.setattr(ev, '_verified_settlement', lambda row: True)
+    day = '2026-12-03'
+    base = {'target_date': day, 'game_tag': 'A_B', 'player': 'Player', 'market': 'pts', 'line': 10}
+    obs = {**base, 'row_type': 'model_obs', 'snapshot_role': 'production', 'post_tip': False,
+           'recorded_at': '01', 'p_ms2_m2': .4, 'p_ms4': .5, 'first_game_out_pool': 30}
+    settlement = {**base, 'row_type': 'settlement', 'outcome': 'hit'}
+    rows = [{**obs, 'probability_model_id': f'nba_engine:ms2m3:{v}:abc'} for v in ('11111111', '22222222')]
+    (tmp_path / f'{day}.jsonl').write_text('\n'.join(json.dumps(r) for r in [*rows, settlement]))
+    assert len(ev.rows(tmp_path, '11111111')) == 1
+    assert len(ev.rows(tmp_path, '33333333')) == 0

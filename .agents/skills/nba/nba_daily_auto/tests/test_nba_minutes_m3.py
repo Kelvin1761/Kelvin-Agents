@@ -8,9 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from nba_minutes import minutes_ratio_m3  # noqa: E402
 
 
-def test_empty_or_missing_coefficients_leave_m2_unchanged(tmp_path):
+def test_empty_coefficients_leave_m2_unchanged_and_missing_fails_closed(tmp_path):
     path = tmp_path / "coef.json"
-    assert minutes_ratio_m3(1.23456789, 30, {}, coef_path=path) == 1.23456789
+    with pytest.raises(FileNotFoundError):
+        minutes_ratio_m3(1.23456789, 30, {}, coef_path=path)
     path.write_text(json.dumps({"features": [], "coef": []}))
     assert minutes_ratio_m3(1.23456789, 30, {}, coef_path=path) == 1.23456789
     assert minutes_ratio_m3(None, 30, {}, coef_path=path) is None

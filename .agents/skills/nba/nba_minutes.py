@@ -44,11 +44,20 @@ def _starters_path(event_id: str) -> Path:
     return nba_espn_league.cache_root() / "starters" / f"{event_id}.json"
 
 
+class StarterSet(set):
+    def __init__(self, started, known):
+        super().__init__(started)
+        self.known = set(known)
+
+
 def starters(event_id: str, day: date, *, get=None) -> set[str]:
     """ESPN athlete ids that started one final game; cached for good once read."""
     path = _starters_path(str(event_id))
     try:
-        return set(json.loads(path.read_text(encoding="utf-8")))
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(cached, dict):
+            return StarterSet(cached["started"], cached["known"])
+        return StarterSet(cached, cached)  # legacy cache did not preserve missing flags
     except (OSError, ValueError):
         pass
     import nba_espn_lineups
@@ -57,15 +66,19 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
                     for side in (summary.get("boxscore") or {}).get("players") or []
                     for a in ((side.get("statistics") or [{}])[0].get("athletes") or [])
                     if a.get("starter")} - {""})
+    known = sorted({str((a.get("athlete") or {}).get("id") or "")
+                    for side in (summary.get("boxscore") or {}).get("players") or []
+                    for a in ((side.get("statistics") or [{}])[0].get("athletes") or [])
+                    if isinstance(a.get("starter"), bool)} - {""})
     if found:                       # a summary with no starters is not a final box score: do not cache it
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps(found), encoding="utf-8")
+            tmp.write_text(json.dumps({"started": found, "known": known}), encoding="utf-8")
             os.replace(tmp, path)
         except OSError:
             pass
-    return set(found)
+    return StarterSet(found, known)
 
 
 def team_features(games: list[dict], team: str, game_day: date, starters_of, absent: dict | None = None, m3_history: dict | None = None) -> dict[str, dict]:
@@ -90,7 +103,7 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
                 continue
             if started is None:
                 started = starters_of(game)
-            history[p["espn_id"]].append((game["date"], p["team"], p["MIN"], p["espn_id"] in started))
+            history[p["espn_id"]].append((game["date"], p["team"], p["MIN"], (p["espn_id"] in started if not hasattr(started, "known") or p["espn_id"] in started.known else None)))
             if p["team"] == team:
                 played.add(p["espn_id"])
         if team in game["teams"]:
@@ -131,11 +144,14 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
         mins = [r[2] for r in rows][::-1]       # newest first
         weights = [0.5 ** (i / HALF_LIFE) for i in range(len(mins))]
         last_five = [r[3] for r in rows][-5:]
+        known_five = [v for v in last_five if v is not None]
         out[pid] = {
             "m_hl": sum(w * m for w, m in zip(weights, mins)) / sum(weights),
             "m_season": sum(mins) / len(mins), "m_l10": sum(mins[:10]) / len(mins[:10]), "m_last": mins[0],
             "games": len(mins), "started_prev": bool(rows[-1][3]),
-            "start_share": sum(last_five) / len(last_five),
+            "start_share": sum(bool(v) for v in last_five) / len(last_five),
+            "m3_start_share": sum(known_five) / len(known_five) if known_five else 1.0,
+            "start_known": len(known_five),
             "rest": (game_day - date.fromisoformat(previous[0])).days if previous else 9,
             "gap_last": (game_day - date.fromisoformat(rows[-1][0])).days,
             "missed_prev": previous is not None and pid not in previous[1],
@@ -187,17 +203,14 @@ def minutes_ratio_m2(f: dict | None, spread, favourite: bool, coefficients: list
 
 
 def minutes_ratio_m3(m2_ratio: float | None, base_minutes: float, features: dict, *, coef_path=None) -> float | None:
-    """Apply frozen M3 minute corrections to the M2 forecast; missing file/features mean zero.
+    """Apply frozen M3 minute corrections to the M2 forecast.
 
     Malformed coefficients are rejected instead of silently publishing a partial model.
     """
     if m2_ratio is None:
         return None
     path = Path(coef_path) if coef_path is not None else M3_COEF_PATH
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        data = {"features": [], "coef": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
     names, coefs = data["features"], data["coef"]
     if (not isinstance(names, list) or not isinstance(coefs, list) or len(names) != len(coefs)
             or len(set(names)) != len(names) or any(n not in M3_FEATURES for n in names)):

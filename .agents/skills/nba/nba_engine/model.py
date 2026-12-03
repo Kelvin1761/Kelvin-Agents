@@ -46,9 +46,18 @@ def probability_model_id(cfg: dict | None = None) -> str:
     m3 = m2 and os.environ.get("WC_NBA_MINUTES_MODEL", "m3") not in ("m2", "v2")
     if m3:
         from nba_minutes import M3_COEF_PATH
-        numbers["minutes_m3"] = json.loads(M3_COEF_PATH.read_text(encoding="utf-8"))
+        try:
+            from nba_minutes import minutes_ratio_m3
+            minutes_ratio_m3(1.0, 30.0, {})
+            coef_bytes = M3_COEF_PATH.read_bytes()
+            numbers["minutes_m3"] = json.loads(coef_bytes)
+        except (OSError, ValueError, KeyError, TypeError):
+            import warnings
+            warnings.warn("M3 coefficients invalid; using M2")
+            m3 = False
     raw = json.dumps(numbers, sort_keys=True, allow_nan=False).encode()
-    return f"nba_engine:{'ms2m3' if m3 else 'ms2m2' if m2 else 'ms2'}:{hashlib.sha256(raw).hexdigest()[:16]}"
+    version = f"{hashlib.sha256(coef_bytes).hexdigest()[:8]}:" if m3 else ""
+    return f"nba_engine:{'ms2m3' if m3 else 'ms2m2' if m2 else 'ms2'}:{version}{hashlib.sha256(raw).hexdigest()[:16]}"
 
 
 

@@ -433,9 +433,14 @@ def test_m2_rollback_env_publishes_v2(monkeypatch):
     assert model.probability_model_id().startswith("nba_engine:ms2m3:")
 
 
-def test_m3_pools_shadow_and_rollback(monkeypatch):
+def test_m3_pools_shadow_and_rollback(monkeypatch, tmp_path):
+    import nba_minutes
+    coef = tmp_path / "empty.json"
+    coef.write_text('{"features": [], "coef": []}')
+    monkeypatch.setattr(nba_minutes, "M3_COEF_PATH", coef)
     odds, package = _m2_game('Out')
     package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['meta']['availability'] = {'rosters': {'AAA': ['Return', 'Big Man']}}
     package['minutes_context']['m3_history'] = {'AAA': {
         'AAA9': {'average': 32, 'missed': 0},
         'AAA8': {'average': 30, 'missed': 3},
@@ -459,7 +464,54 @@ def test_m3_bench_interactions_use_recent_start_share(monkeypatch, tmp_path):
     monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
     odds, package = _m2_game('Out')
     package['players']['AAA'].append({'name': 'Return', 'player_id': 'AAA8', 'status': ''})
+    package['meta']['availability'] = {'rosters': {'AAA': ['Return', 'Big Man']}}
     package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}, 'AAA8': {'average': 30, 'missed': 3}}}
     legs, _ = build_legs(odds, package)
     away = [leg for leg in legs if leg.team == 'AAA']
     assert away and all(leg.minutes_ratio_m3 == round(leg.minutes_ratio_m2 + 0.2 / 24, 4) for leg in away)
+
+
+def test_m3_excludes_departed_and_rollback_ignores_bad_coefficients(monkeypatch, tmp_path):
+    import nba_minutes
+    import pytest
+    odds, package = _m2_game('Out')
+    package['players']['AAA'].append({'name': 'Departed', 'player_id': 'old', 'status': ''})
+    package['minutes_context']['m3_history'] = {'AAA': {'old': {'average': 35, 'missed': 4}}}
+    coef = tmp_path / 'bad.json'
+    coef.write_text('{bad')
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm2')
+    legs, _ = build_legs(odds, package)
+    assert all(l.returning_pool == 0 and l.p_final == l.p_ms2_m2 for l in legs)
+    assert model.probability_model_id().startswith('nba_engine:ms2m2:')
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    with pytest.warns(UserWarning):
+        legs, _ = build_legs(odds, package)
+        identity = model.probability_model_id()
+    assert identity.startswith('nba_engine:ms2m2:')
+    assert all(l.p_final == l.p_ms2_m2 for l in legs)
+
+
+def test_m3_real_coefficients_only_affect_nonzero_features(monkeypatch):
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    odds, package = _m2_game('Out')
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}}}
+    legs, _ = build_legs(odds, package)
+    affected = [l for l in legs if l.team == 'AAA' and l.minutes_ratio_m2 is not None]
+    unaffected = [l for l in legs if l.team == 'BBB' and l.minutes_ratio_m2 is not None]
+    assert affected and any(l.minutes_ratio_m3 != l.minutes_ratio_m2 for l in affected)
+    assert all(l.minutes_ratio_m3 == l.minutes_ratio_m2 for l in unaffected)
+
+
+def test_m3_unknown_starts_do_not_trigger_bench_interaction(monkeypatch, tmp_path):
+    import json
+    import nba_minutes
+    coef = tmp_path / 'coef.json'
+    coef.write_text(json.dumps({'features': ['first_x_bench'], 'coef': [1]}))
+    monkeypatch.setattr(nba_minutes, 'M3_COEF_PATH', coef)
+    odds, package = _m2_game('Out')
+    package['minutes_context']['m3_history'] = {'AAA': {'AAA9': {'average': 32, 'missed': 0}}}
+    for f in package['minutes_context']['teams']['AAA'].values():
+        f.update(start_known=2, m3_start_share=0)
+    legs, _ = build_legs(odds, package)
+    assert all(l.minutes_ratio_m3 == l.minutes_ratio_m2 for l in legs if l.team == 'AAA')
