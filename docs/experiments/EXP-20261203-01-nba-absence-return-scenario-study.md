@@ -73,3 +73,15 @@
 - Kelvin 12-03：「聽日 21:00 上」。屬 **user-accepted experimental live**（先例 M2 修訂 1）：唔改寫 3b 判決，dev 結果照錄。
 - **上線條件（凍結）**：3b dev 擬合完成、Sol 覆核接線 SHIP。若 dev 顯示 M3 顯著差過 M2（分鐘 MAE 差或 log-loss 差 CI 下限 > 0），Opus 唔上線，即刻報 Kelvin 再決定。
 - live：新 `probability_model_id`（`nba_engine:ms2m3:`）；M2 照計做 rollback shadow；`WC_NBA_MINUTES_MODEL` 加 `m2` 回退；forward 按 model id 分段，登記 `nba_forward_tracker`（同 M2 護欄結構）。holdout 照修訂 4 只喺 dev 兩項都過先開。
+
+## 3b 結果（Terra，診斷級；`patches/nba_m3_study/results/fit_m3.*`、`return_residual.*`）
+- **修訂 5 復出隊友**：板凳喺主力復出後被 M2 **高估**分鐘 —— 第 1 場 −1.88 [−2.77, −0.89]、第 2–3 場 −1.48、第 4+ 場 −1.28（各 50–87 段，3/3 fold）→ 過候選，加 `returning_pool`。前接手人／原正選分鐘唔過（原正選 4+ 場 PTS 每分鐘 −0.015 邊際）。
+- **(a) 分鐘 MAE（M3−M2，fold 2–3 前向；fold 0–1 冇前資料）**：受影響子集 −0.118 [−0.186, −0.042]（1,849 球員場次／53 日）；全體 −0.032 [−0.051, −0.013]。兩個都過。
+- **(b) MS2 log-loss：dev 做唔到** —— 上季冇市場 ledger 腿（ledger 今季先有）。
+- **限制**：歷史缺陣係箱面代理；`multi_out` 同 `multi_x_bench` 兩個 fold 係數**變號**（−0.37→+0.56、+1.19→−0.34）—— 唔穩定；`first_game_out_pool`（0.025／0.034）同 `returning_*`（−0.012／−0.013、−0.034／−0.042）穩定。
+
+## 修訂 7（Opus 2026-12-04 00:25；ablation 同 (b) 數字計算之前）
+- **(b) 改喺今季 ledger 量**（修訂 4 嘅 (b) 喺 dev 結構上做唔到，唔係救數）：今季 11-01 起、有 21:00 production Out 同市場價嘅腿，用凍結 M3 係數出 `p_s3` 對 live M2 `p_final` 嘅 log-loss 差，按日 bootstrap 2,000、seed 20261205。今季唔係 holdout。
+- **ablation（規矩：多過一個特徵要逐樣量）**：三組（first、multi、returning）逐組剷走，dev (a) 同今季 (b) 都報。**某組剷走後 (a) 受影響子集 MAE 唔變差（剷走嘅 CI 上限 ≤ 0 或跨零而點估計 ≤ 0）就剷**；變號唔穩定嘅組要剷走都唔變差先可以留。
+- **凍結係數** = 剩低特徵組用全部 dev（fold 1–3）擬合，寫 `coef_m3.json`（去 `diagnostic_only`）。
+- **上線條件（修訂 6 不變＋具體化）**：(a) 過、(b) 冇顯著變差（M3−M2 log-loss CI 下限 ≤ 0）、Sol 接線 SHIP → 12-04 21:00 試行上線。
