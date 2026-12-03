@@ -68,3 +68,8 @@
 - 但模型輸入（近 10 場、季度率）仲包住缺陣期間嘅膨脹分鐘／產出，模型可能**高估**復出後嘅隊友。3a 冇量呢格（只描述咗復出本人）。
 - **3b 加一步（先做，只量度）**：復出 × 前接手人／原正選／板凳 × 第 1／2–3／4+ 場，報「實際 − M2」分鐘殘差同 S 每分鐘 PTS／REB／AST／3PM 殘差，同一候選規則。
 - 如有格過候選規則，3b 加第四個特徵 `returning_pool`：今晚 21:00 冇 Out、上一場缺陣、缺陣段 ≥3 場嘅主力平時分鐘總和（同角色交互，角色沿用缺陣首場鎖定）。冇格過就唔加。判決同 holdout 規則照修訂 4。
+
+## 修訂 6：Kelvin 決定 12-04 21:00 試行上線（2026-12-03 19:50，任何 3b 擬合之前）
+- Kelvin 12-03：「聽日 21:00 上」。屬 **user-accepted experimental live**（先例 M2 修訂 1）：唔改寫 3b 判決，dev 結果照錄。
+- **上線條件（凍結）**：3b dev 擬合完成、Sol 覆核接線 SHIP。若 dev 顯示 M3 顯著差過 M2（分鐘 MAE 差或 log-loss 差 CI 下限 > 0），Opus 唔上線，即刻報 Kelvin 再決定。
+- live：新 `probability_model_id`（`nba_engine:ms2m3:`）；M2 照計做 rollback shadow；`WC_NBA_MINUTES_MODEL` 加 `m2` 回退；forward 按 model id 分段，登記 `nba_forward_tracker`（同 M2 護欄結構）。holdout 照修訂 4 只喺 dev 兩項都過先開。
