@@ -167,9 +167,10 @@ def load_game(eid):
                 else:
                     fg = _split(vals.get('fieldGoalsMade-fieldGoalsAttempted'))
                     tp = _split(vals.get('threePointFieldGoalsMade-threePointFieldGoalsAttempted'))
+                    ft = _split(vals.get('freeThrowsMade-freeThrowsAttempted'))
                     row.update(status='played', min=minutes, pts=_num(vals.get('points')) or 0.0,
                                reb=_num(vals.get('rebounds')) or 0.0, ast=_num(vals.get('assists')) or 0.0,
-                               fga=fg[1], fg3m=tp[0], fg3a=tp[1])
+                               fga=fg[1], fg3m=tp[0], fg3a=tp[1], fgm=fg[0], ftm=ft[0], fta=ft[1])
                 players[pid] = row
         teams[tid] = {'abbr': side['team']['abbreviation'], 'home': homeaway.get(tid) == 'home', 'players': players}
     if set(teams) != set(homeaway) or len(teams) != 2:
@@ -363,7 +364,7 @@ def _control_pool(tl, abbr, pid, mode):
 def make_row(abbr, pid, g, ctrls, keys, spell, extra):
     t = g['players'][pid]
     total_min = sum(c['row']['min'] for c in ctrls)
-    row = {'day': g['day'], 'pid': pid, 'abbr': abbr, 'spell': spell, 'keys': keys, 'pos': t['pos'],
+    row = {'day': g['day'], 'eid': g['eid'], 'k': g['k'], 'pid': pid, 'abbr': abbr, 'spell': spell, 'keys': keys, 'pos': t['pos'],
            'b2b': g['bucket'] == 0, 'min': t['min'], 'cmin': total_min / len(ctrls), 'n_ctrl': len(ctrls),
            'rate': {s: sum(c['row'][s] for c in ctrls) / total_min for s in STATS}}
     for stat in STATS:
