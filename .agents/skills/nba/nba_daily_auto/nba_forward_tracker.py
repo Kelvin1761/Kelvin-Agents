@@ -73,6 +73,33 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_return", "SGM 穩膽（C 公式）復出：絕對 ROI",
                 "EXP-20261202-01 SR", "docs/experiments/patches/nba_sgm_return/evaluate.py", "SR",
                 "CI 下限 > 0 = 建議復出（入 ROI 板＋恢復 SGM Telegram，Kelvin 決定）；上限 < 0 = 維持只追蹤；跨零 = 繼續追蹤"),
+    ForwardTest("disagree_ds", "大細盤精選避開：模型市場分歧 ≥15pp（被剔走注，150 注終判）",
+                "EXP-20261202-03 DS", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS",
+                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
+    ForwardTest("disagree_av_h1", "大細盤精選避開：分鐘突變（被剔走注，150 注終判）",
+                "EXP-20261202-03 AV_H1", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1",
+                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
+    ForwardTest("disagree_av_h3", "大細盤精選避開：前場主力缺陣籃板（被剔走注，150 注終判）",
+                "EXP-20261202-03 AV_H3", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3",
+                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
+    ForwardTest("disagree_av_h4", "大細盤精選避開：主力復出（被剔走注，150 注終判）",
+                "EXP-20261202-03 AV_H4", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4",
+                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
+    ForwardTest("disagree_ds_i", "大細盤精選避開 DS：中期（60 注，只報）",
+                "EXP-20261202-03 DS_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS_I",
+                "中期只報、唔判決；繼續到 150 注"),
+    ForwardTest("disagree_av_h1_i", "大細盤精選避開 AV_H1：中期（60 注，只報）",
+                "EXP-20261202-03 AV_H1_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1_I",
+                "中期只報、唔判決；繼續到 150 注"),
+    ForwardTest("disagree_av_h3_i", "大細盤精選避開 AV_H3：中期（60 注，只報）",
+                "EXP-20261202-03 AV_H3_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3_I",
+                "中期只報、唔判決；繼續到 150 注"),
+    ForwardTest("disagree_av_h4_i", "大細盤精選避開 AV_H4：中期（60 注，只報）",
+                "EXP-20261202-03 AV_H4_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4_I",
+                "中期只報、唔判決；繼續到 150 注"),
+    ForwardTest("sgm_av", "SGM 次要：含避開腿 對 乾淨 注單 ROI（同 SGM 復出一齊夠數）",
+                "EXP-20261202-03 SGM_AV", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "SGM_AV",
+                "只報；含避開腿組 CI 上限 < 0 而且差過乾淨組 = 建議 SGM 揀腿加避開規則（另開 RULE＋forward，Kelvin 決定）"),
     ForwardTest("ms2_profit", "MS2 上線後盈利：live MS2 對 shadow 舊 MS（大細盤 edge≥5pp ROI 差）",
                 "EXP-20261127-41 MP", "docs/experiments/patches/nba_ms2_profit/evaluate.py", "MP",
                 "CI 下限 > 0 = 盈利改善；CI 上限 < 0 = 建議退返舊 MS（Kelvin 決定）；跨零 = MS2 照留"),
@@ -96,6 +123,13 @@ def _verdict(result: dict) -> str:
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("F250", "V2_250"):
         return "⛔ STOP（明顯蝕緊）" if result.get("stop") else "➡️ 繼續（中期唔判 PASS）"
+    if result.get("test") in ("DS", "AV_H1", "AV_H3", "AV_H4"):   # EXP-20261202-03 精選避開 arm
+        return {"recommend": "✅ 建議上線剔走（Kelvin 決定）", "reject": "REJECT（剔走咗會賺嘅注）",
+                "undecided": "未有證據（照記）"}.get(result.get("verdict"), "未有判決")
+    if str(result.get("test", "")).endswith("_I") and result.get("interim"):
+        return "➡️ 中期只報（唔判決）"
+    if result.get("test") == "SGM_AV":
+        return {"recommend_avoid_rule": "建議 SGM 揀腿加避開規則（Kelvin 決定）", "no_rule_change": "SGM 揀腿唔改"}.get(result.get("verdict"), "未有判決")
     if result.get("test") == "SR":          # EXP-20261202-01 SGM 復出
         return {"bring_back": "✅ 建議復出（Kelvin 決定）", "stay_track_only": "維持只追蹤",
                 "undecided": "未有證據（繼續追蹤）"}.get(result.get("verdict"), "未有判決")
@@ -107,6 +141,17 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
+    if test.test == "SGM_AV":
+        pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
+        a, c = result.get("avoid") or {}, result.get("clean") or {}
+        return (f"含避開腿 {a.get('n_bets')} 注 ROI {pct(a.get('roi'))} [{pct((a.get('ci95') or [None])[0])}, {pct((a.get('ci95') or [None, None])[1])}]；"
+                f"乾淨 {c.get('n_bets')} 注 ROI {pct(c.get('roi'))}；未能標記 {result.get('unknown_slips')} 張")
+    if test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):
+        pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
+        holm = result.get("holm_p")
+        return (f"被剔走 {result.get('n_bets')} 注、{result.get('days')} 日；平注 ROI {pct(result.get('roi'))} "
+                f"[{pct(ci[0])}, {pct(ci[1])}]；保留注 ROI {pct(result.get('kept_roi'))}；未能標記 {result.get('unknown')} 注"
+                + ("" if holm is None else f"；Holm p {holm:.3f}"))
     if test.test == "SR":
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；命中 {fmt(result.get('hit_rate'))}")
@@ -200,6 +245,8 @@ def _board_verdict(text):
     upper = str(text).upper()
     if "STOP" in upper:
         return "STOP"
+    if "REJECT" in upper:
+        return "REJECT"
     if "未過" in str(text):           # 終判未過 = 預先登記嘅「停或者重新設計」
         return "REJECT"
     return str(text)
@@ -237,6 +284,11 @@ def summary_line(report: dict) -> str:
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (" ✅" if item.get("ready") else ""))
+        elif test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):
+            parts.append(f"{test.experiment} 剔走 {item.get('bets')}/{item['checkpoint']['bets']} 注（未能標記 {item.get('unknown')}）"
+                         + (" ✅" if item.get("ready") else ""))
+        elif test.test == "SGM_AV":
+            parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SR":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "M2F":
