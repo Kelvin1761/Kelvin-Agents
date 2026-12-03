@@ -2071,7 +2071,8 @@ def forward_tracker_remind(state: dict, state_path: Path) -> None:
     """賽後：forward 測試第一次夠數（或者冇累積）就即刻 Telegram 一次。失敗唔影響覆盤。"""
     try:
         forward_tracker.remind(state, root=HK_RACING,
-                               ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, notify=notify)
+                               ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, notify=notify,
+                               persist=lambda: save_state(state_path, state))
         save_state(state_path, state)
     except Exception as exc:  # noqa: BLE001
         log(f"forward tracker reminder failed (non-blocking): {exc}")
@@ -2086,6 +2087,7 @@ def forward_tracker_section(state: dict, state_path: Path) -> str:
             out_dir=HK_RACING / "Forward_Checks", stamp=stamp)
         if judged:
             text += "\n\n" + "\n".join(judged)
+        forward_tracker_remind(state, state_path)
         text += forward_tracker.section(state, root=HK_RACING,
                                         ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME)
     except Exception as exc:  # noqa: BLE001

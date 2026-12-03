@@ -22,6 +22,11 @@ official injury) are listed with their frozen verdict only.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
+import time
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -318,6 +323,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
 )
 
 STALLED_AFTER_ROWS = 20
+READER_WINDOW_SECONDS = 7 * 86400  # 舊證據版本保留期（手動讀者拎咗舊路徑）
 
 
 def _results_races(meeting_dir: Path) -> dict:
@@ -365,13 +371,17 @@ def _race_count(root: Path, since: str) -> int:
 
 def _group_race_count(root: Path, since: str) -> int:
     """Races with results whose racecard 班次 is a Group race (一級賽／二級賽／三級賽)."""
-    count = 0
+    return len(_group_race_keys(root, since))
+
+
+def _group_race_keys(root: Path, since: str) -> set:
+    keys = set()
     for meeting in _meetings(root, since):
         for race_no in _results_races(meeting):
             cards = list(meeting.glob(f"* Race {race_no} 排位表.md"))
             if cards and re.search(r"^班次:.*級賽", cards[0].read_text(encoding="utf-8", errors="replace"), re.M):
-                count += 1
-    return count
+                keys.add((meeting.name, int(race_no)))
+    return keys
 
 
 def _harness_count(test: "ForwardTest", root: Path) -> int:
@@ -478,7 +488,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged:
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
-                "note": judged.get("line", "")}
+                "note": judged.get("line", ""),
+                "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
@@ -509,8 +520,28 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
             return {"count": count, "minimum": test.minimum, "status": "decided",
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
     elif test.kind == "harness_ab":
-        count = _harness_count(test, root)
-        note = ROUGH_NOTE
+        paired = (tracker.get("paired") or {}).get(test.key)
+        if test.extra.get("count_filter") == "group":
+            folder = root / "Forward_Checks" / test.experiment / test.key
+            pointer = folder / ".current"
+            if pointer.exists():
+                paired = None
+                try:
+                    version = pointer.read_text(encoding="utf-8").strip()
+                    if (version.startswith(".evidence-") and Path(version).name == version
+                            and (folder / version / ".complete").is_file()):
+                        value = json.loads((folder / version / "meta.json").read_text(encoding="utf-8"))["paired"]
+                        if type(value) is int and value >= 0:
+                            paired = value
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # A broken version must never fall back to a stale state cache.
+        if not isinstance(paired, int):
+            return {"count": None, "minimum": test.minimum, "status": "collecting",
+                    "note": "未核實兩臂配對；等待評估"}
+        count = paired
+        note = "已核實兩臂配對（上次評估）"
+        if test.extra.get("count_filter") == "group":
+            note += "；夠數後需要 Claude 手動評估分級賽"
     elif test.kind == "awt_races":
         count = _awt_race_count(root, test.since)
         note = ""
@@ -542,8 +573,6 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         return {"count": None, "minimum": test.minimum, "status": "unknown", "note": f"未知 kind {test.kind}"}
     status = "ready" if count >= test.minimum else "collecting"
     out = {"count": count, "minimum": test.minimum, "status": status, "note": note}
-    if test.kind == "harness_ab":
-        out["rough"] = True
     return out
 
 
@@ -573,8 +602,11 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
 
 
 def remind(state: dict, *, root: Path, ledger_path: Path | None,
-           notify: Callable[[str], bool]) -> list[str]:
-    """Telegram once per test the first time it is ready or stalled."""
+           notify: Callable[[str], bool], persist: Callable[[], None] | None = None) -> list[str]:
+    """Telegram once per test the first time it is ready or stalled.
+
+    ``persist`` 存檔 state（原子寫）：「達標待發」要喺發送**之前**落盤，發成功後再落盤「已通知＋清待發」。
+    語意係 at-least-once —— 程序喺發送同存檔之間被終止，寧願下次重發一次都唔會漏發首次達標通知。"""
     ledger = _ledger_summary(ledger_path)
     tracker = state.setdefault(STATE_KEY, {})
     sent = tracker.setdefault("notified", {})
@@ -583,24 +615,58 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     for test in FORWARD_TESTS:
         item = progress(test, root=root, ledger=ledger, state=state)
         rows.append((test, item))
+        paired_sent = tracker.setdefault("paired_ready_notified", {})
+        pending = tracker.setdefault("paired_pending", {})
+        if test.kind == "harness_ab" and test.key in pending:
+            if paired_sent.get(test.key):
+                pending.pop(test.key, None)
+            else:   # 首次達標嘅通知未發成功：唔理而家配對數，照舊訊息重試
+                if notify(pending[test.key]["message"]):
+                    paired_sent[test.key] = True
+                    done = pending.pop(test.key)["message"]
+                    if persist:
+                        persist()
+                    messages.append(done)
+                continue
         first_decided = item["status"] == "decided" and item.get("first_enough_notify")
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        already = {marker, "ready"} if first_decided else {marker}      # 舊 state 因「夠數」標咗 ready = 已提過
-        if sent.get(test.key) in already:
-            continue      # 已經因為「夠數」提過就唔重複（舊 state 標 ready）
-        if first_decided:
+        paired_notification = test.kind == "harness_ab" and (first_decided or marker == "ready")
+        already = {marker, "ready"} if first_decided else {marker}
+        if paired_sent.get(test.key) if paired_notification else sent.get(test.key) in already:
+            continue
+        if first_decided and test.kind == "harness_ab":
+            message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
+                       f"{item['note']}\n要做：{test.action}")
+        elif first_decided:
             message = (f"⏰ Forward 測試夠數兼 rollback gate 有判決：{test.label}（{test.experiment}）"
                        f"{item['count']}/{item['minimum']}｜{item.get('verdict')}\n"
                        f"要做：Kelvin 決定留／退（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
         elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
-                       f"要做：{test.action}\n記錄：docs/experiments/{test.experiment}*.md")
+                       f"要做：{test.action}"
+                       f"{'；需要 Claude 手動評估分級賽' if test.extra.get('count_filter') == 'group' else ''}\n"
+                       f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
+        if paired_notification:   # 先持久記低「達標待發」，發成功先清
+            version = ""
+            try:
+                version = (root / "Forward_Checks" / test.experiment / test.key / ".current").read_text(encoding="utf-8").strip()
+            except OSError:
+                pass
+            pending[test.key] = {"count": item["count"], "version": version, "message": message}
+            if persist:
+                persist()   # 發送前先落盤
         if notify(message):
-            sent[test.key] = marker
+            if paired_notification:
+                paired_sent[test.key] = True
+                pending.pop(test.key, None)
+                if persist:
+                    persist()
+            else:
+                sent[test.key] = marker
             messages.append(message)
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
@@ -625,6 +691,34 @@ def _compare_deltas(report: dict) -> dict:
     }
 
 
+def _eligible_keys(path: Path) -> set:
+    # Match hkjc_eval_harness._read: last eligible row per meeting/race; error rows ignored.
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if "error" not in row:
+            rows[(row["meeting"], row["race"])] = row
+    # compare defaults to --exclude-dead speed_score.
+    return {key for key, row in rows.items() if "speed_score" not in (row.get("meeting_dead_fields") or [])}
+
+
+def _key_list(keys: set) -> list:
+    return [{"meeting": meeting, "race": race} for meeting, race in sorted(keys)]
+
+
+def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
+    """Read-only lookup for existing evidence, including the legacy shared directory."""
+    folder = out_dir / test.experiment / test.key
+    pointer = folder / ".current"
+    if pointer.is_file():
+        version = pointer.read_text(encoding="utf-8").strip()
+        if version.startswith(".evidence-") and Path(version).name == version and (folder / version / ".complete").is_file():
+            folder = folder / version
+    if not (folder / ".complete").is_file():
+        folder = out_dir / test.experiment
+    return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
+
+
 def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, python: str,
                 out_dir: Path, stamp: Callable[[], str]) -> list[str]:
     """Run each ready ``harness_ab`` test once (pre-registered commands), freeze the verdict."""
@@ -637,12 +731,60 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
         count = _harness_count(test, root)
-        if count < test.minimum:
+        if count < test.minimum and (test.extra.get("count_filter") != "group" or count == 0):
             continue
-        folder = out_dir / test.experiment
+        folder = out_dir / test.experiment / test.key
         folder.mkdir(parents=True, exist_ok=True)
+        if test.extra.get("count_filter") == "group":
+            paired_state = tracker.setdefault("paired", {})
+            version = Path(tempfile.mkdtemp(prefix=".evidence-", dir=folder))
+            pointer_tmp = None
+            published = False
+            try:
+                base, cand = version / "fwd_base.jsonl", version / "fwd_candidate.jsonl"
+                for cmd in (
+                    [python, str(harness), "run", "--since", test.since, "--out", str(base)],
+                    [python, str(harness), "run", "--since", test.since, "--arm", test.arm, "--out", str(cand)],
+                ):
+                    code, output = run_cmd(cmd, timeout=3600, env_overlay={"PYTHONDONTWRITEBYTECODE": "1"})
+                    if code != 0:
+                        raise RuntimeError(f"exit={code}｜{output[-200:]}")
+                paired = len(_eligible_keys(base) & _eligible_keys(cand) & _group_race_keys(root, test.since))
+                (version / "meta.json").write_text(json.dumps({"paired": paired}) + "\n", encoding="utf-8")
+                (version / ".complete").write_text("complete\n", encoding="utf-8")
+                previous = None
+                try:
+                    previous = (folder / ".current").read_text(encoding="utf-8").strip()
+                except OSError:
+                    pass
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".current-", delete=False) as pointer:
+                    pointer_tmp = Path(pointer.name)
+                    pointer.write(version.name + "\n")
+                os.replace(pointer_tmp, folder / ".current")
+                published = True
+                paired_state[test.key] = paired
+                try:   # 只留新版本同上一個版本；清理失敗只警告，唔影響判決
+                    keep = {version.name, previous}
+                    cutoff = time.time() - READER_WINDOW_SECONDS   # 手動讀者攞咗舊路徑，7 日內唔刪
+                    for stale in folder.glob(".evidence-*"):
+                        if stale.name not in keep and stale.is_dir() and stale.stat().st_mtime < cutoff:
+                            shutil.rmtree(stale)
+                except Exception as exc:  # noqa: BLE001
+                    lines.append(f"⚠️ {test.label} 舊證據版本清理失敗（唔影響判決）：{exc}")
+                if paired >= test.minimum:
+                    lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
+            except Exception as exc:  # A failed attempt must not invalidate verified evidence.
+                lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{exc}")
+            finally:
+                if pointer_tmp is not None:
+                    pointer_tmp.unlink(missing_ok=True)
+                if not published:
+                    shutil.rmtree(version, ignore_errors=True)
+            continue
         base, cand, cmp_path = folder / "fwd_base.jsonl", folder / "fwd_candidate.jsonl", folder / "compare.json"
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
+        (folder / ".complete").unlink(missing_ok=True)
+        tracker.setdefault("paired", {}).pop(test.key, None)
         steps = (
             [python, str(harness), "run", "--since", test.since, "--out", str(base)],
             [python, str(harness), "run", "--since", test.since, "--arm", test.arm, "--out", str(cand)],
@@ -650,18 +792,42 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
              "--leakage-audit-passed", "--out", str(cmp_path)],
         )
         failed = None
-        for cmd in steps:
+        for cmd in steps[:2]:
             code, output = run_cmd(cmd, timeout=3600, env_overlay=env)
             if code != 0:
                 failed = f"exit={code}｜{output[-200:]}"
                 break
+        if not failed:
+            try:
+                base_keys, cand_keys = _eligible_keys(base), _eligible_keys(cand)
+                paired_keys = base_keys & cand_keys
+                if test.extra.get("count_filter") == "group":
+                    paired_keys &= _group_race_keys(root, test.since)
+                paired = len(paired_keys)
+                tracker["paired"][test.key] = paired
+                if paired < test.minimum:
+                    continue
+                # The comparator cannot filter Group races; leave the decision to Claude.
+                if test.extra.get("count_filter") == "group":
+                    (folder / ".complete").write_text("complete\n", encoding="utf-8")
+                    lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
+                    continue
+                code, output = run_cmd(steps[2], timeout=3600, env_overlay=env)
+                if code != 0:
+                    failed = f"exit={code}｜{output[-200:]}"
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                failed = f"配對證據無效：{exc}"
         if failed:
             lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{failed}")
             continue
         deltas = _compare_deltas(json.loads(cmp_path.read_text(encoding="utf-8")))
+        if deltas["races"] != paired:
+            lines.append(f"⚠️ {test.label} 配對數同評估器不一致，唔判")
+            continue
         if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
             continue
+        (folder / ".complete").write_text("complete\n", encoding="utf-8")
         # 兩邊完全冇分別（低覆蓋訊號冇觸發）唔可以當「全部 ≥ 0」—— 否則一定判「建議退回」（Sol 覆核 2026-11-24）。
         # 唔凍結，下次夠數再判。
         if all(abs(deltas[k]) < 1e-12 for k in ("gold", "good", "ndcg")):
@@ -671,7 +837,12 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         verdict = test.extra.get("pass_verdict", "建議剷走（等你決定）") if passed else "維持現狀"
         line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
                 f"Good Δ {100 * deltas['good']:+.2f}pp、NDCG Δ {deltas['ndcg']:+.4f} → {verdict}")
-        judged[test.key] = {"line": line, "count": count, "decided_at": stamp(), "passed": passed}
+        judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
+                            "first_enough_notify": True,
+                            "missing_baseline": _key_list(cand_keys - base_keys),
+                            "missing_candidate": _key_list(base_keys - cand_keys),
+                            "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+                                         for p in (base, cand, cmp_path)}}
         lines.append("🧪 " + line)
     return lines
 

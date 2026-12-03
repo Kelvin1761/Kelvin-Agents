@@ -98,6 +98,9 @@ def _fake_run(deltas):
 
     def run(cmd, *, timeout=0, env_overlay=None):
         calls.append(cmd)
+        if "run" in cmd:
+            out = Path(cmd[cmd.index("--out") + 1])
+            out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(61)), encoding="utf-8")
         if "compare" in cmd:
             out = Path(cmd[cmd.index("--out") + 1])
             out.write_text(json.dumps({"races": 61, "verdict": {"detail": {
@@ -118,7 +121,10 @@ def test_harness_ab_is_judged_once_and_frozen(tmp_path):
     # 10-11 起只得 l400_standardised 未判（gear_removed、weight_rating_gap 已 decided）
     assert len(calls) == 3 and "--arm" in calls[1] and "fixed_rule" in calls[2]
     assert lines and "L400" in lines[0] and "建議上線" in lines[0]
-    assert state[tracker.STATE_KEY]["judged"]["l400_standardised"]["passed"] is True
+    frozen = state[tracker.STATE_KEY]["judged"]["l400_standardised"]
+    assert frozen["passed"] is True and frozen["count"] == 61
+    assert len(frozen["evidence"]) == 3 and all(len(value) == 64 for value in frozen["evidence"].values())
+    assert frozen["missing_baseline"] == frozen["missing_candidate"] == []
     again = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
     assert again == [] and len(calls) == 3
@@ -271,7 +277,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
-    assert item["count"] == 1 and item["status"] == "collecting"
+    assert item["count"] is None and item["status"] == "collecting"
 
 
 def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
@@ -329,3 +335,367 @@ def test_decided_state_judge_uses_frozen_count_and_undecided_is_rough(tmp_path):
     assert tracker.progress(test, root=tmp_path, ledger={}, state=legacy)["count"] == 13
     got = tracker.progress(test, root=tmp_path, ledger={}, state={"first_section_forward_final": {"line": "REVERT"}})
     assert got["count"] is None                                              # 冇樣本數就唔扮有
+
+
+def test_pair_threshold_and_board(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    board = tmp_path / "board"
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(board))
+    state = {}
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        path = Path(cmd[cmd.index("--out") + 1])
+        rows = [{"meeting": "m", "race": 1}]
+        if "--arm" not in cmd:
+            rows += [{"meeting": "m", "race": i} for i in range(2, 61)]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return 0, "ok"
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert len(calls) == 2 and not state[tracker.STATE_KEY]["judged"]
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 1
+    messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert messages == []
+    row = json.loads((board / "hkjc.json").read_text())["tests"][0]
+    assert (row["count"], row["status"]) == (1, "collecting")
+
+
+def test_legacy_evidence_lookup_and_keyed_paths(tmp_path):
+    test = _test("warmup_entry_shadow")
+    legacy = tmp_path / test.experiment
+    legacy.mkdir()
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / "fwd_base.jsonl"
+    (legacy / test.key).mkdir()
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / "fwd_base.jsonl"
+    (legacy / test.key / ".complete").write_text("complete")
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / test.key / "fwd_base.jsonl"
+
+
+def test_eligible_keys_match_dead_fields_and_last_row(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    rows = [{"meeting": "m", "race": 1}, {"meeting": "m", "race": 2},
+            {"meeting": "m", "race": 2, "meeting_dead_fields": ["speed_score"]},
+            {"meeting": "m", "race": 3, "error": "failed"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert tracker._eligible_keys(path) == {("m", 1)}
+
+
+def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=2)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    _meeting(tmp_path, "2026-11-22_ShaTin", 3, group={1})
+    state = {}
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        rows = [{"meeting": "2026-11-22_ShaTin", "race": i} for i in (1, 2, 3)]
+        Path(cmd[cmd.index("--out") + 1]).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return 0, "ok"
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 1
+    card = tmp_path / "2026-11-22_ShaTin" / "11-22 Race 2 排位表.md"
+    card.write_text("班次: 二級賽\n")
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
+    assert len(calls) == 4 and not state[tracker.STATE_KEY]["judged"]
+    base, candidate, _ = tracker.evidence_paths(tmp_path / "Forward_Checks", test)
+    assert base.parent.parent == tmp_path / "Forward_Checks" / test.experiment / test.key
+    assert base.is_file() and candidate.is_file()
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 2
+    messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert len(messages) == 1 and "Claude 手動評估" in messages[0]
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+
+
+def test_judged_ab_notifies_once_and_retries_failure(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    run, _ = _fake_run((0.01, 0.01, 0.01))
+    state = {}
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: False)
+    assert len(tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)) == 1
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+
+
+def test_incomplete_replay_uses_legacy_and_unready_board_collects(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    legacy = tmp_path / "out" / test.experiment
+    legacy.mkdir(parents=True)
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    tracker.judge_ready({}, root=tmp_path, run_cmd=lambda *a, **k: (1, "failed"), harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert tracker.evidence_paths(tmp_path / "out", test)[0] == legacy / "fwd_base.jsonl"
+    board = tmp_path / "board"
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(board))
+    tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    row = json.loads((board / "hkjc.json").read_text())["tests"][0]
+    assert row["status"] == "collecting" and row["count"] is None
+
+
+def test_old_rough_ready_still_notifies_once_when_paired(tmp_path, monkeypatch):
+    test = _test("group_model_shadow")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    state = {tracker.STATE_KEY: {"notified": {test.key: "ready"},
+                                 "paired": {test.key: test.minimum}}}
+    sent = []
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "Claude 手動評估" in sent[0]
+    assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+
+
+def test_group_rerun_preserves_verified_evidence_until_atomic_publish(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=1)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    out = tmp_path / "out"
+    folder = out / test.experiment / test.key
+    folder.mkdir(parents=True)
+    for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete"):
+        (folder / name).write_text("old " + name)
+    state = {tracker.STATE_KEY: {"paired": {test.key: 1}}}
+    old_paths = tracker.evidence_paths(out, test)
+    old_contents = [(folder / name).read_bytes() for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete")]
+    def failed(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text("partial")
+        raise TimeoutError("timeout")
+    kwargs = dict(root=tmp_path, harness=Path("h"), python="py", out_dir=out, stamp=lambda: "now")
+    tracker.judge_ready(state, run_cmd=failed, **kwargs)
+    assert tracker.evidence_paths(out, test) == old_paths
+    assert [(folder / name).read_bytes() for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete")] == old_contents
+    assert state[tracker.STATE_KEY]["paired"][test.key] == 1
+    def success(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"meeting": "m", "race": 1, "new": True}) + "\n")
+        return 0, "ok"
+    tracker.judge_ready(state, run_cmd=success, **kwargs)
+    new_paths = tracker.evidence_paths(out, test)
+    assert new_paths != old_paths
+    assert all(json.loads(p.read_text())["new"] for p in new_paths[:2])
+    assert (new_paths[0].parent / ".complete").read_text() == "complete\n"
+
+
+def test_group_restart_reads_published_count_before_state_save(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=1)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    def run(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"meeting": "m", "race": 1}) + "\n")
+        return 0, "ok"
+    # The persisted state remains old if the process dies after pointer replacement.
+    old_state = {tracker.STATE_KEY: {"paired": {test.key: 0}}}
+    import pytest
+    class InterruptedCache(dict):
+        def __setitem__(self, key, value):
+            raise SystemExit("interrupted before state save")
+    interrupted_state = {tracker.STATE_KEY: {"paired": InterruptedCache({test.key: 0})}}
+    with pytest.raises(SystemExit):
+        tracker.judge_ready(interrupted_state, root=tmp_path, run_cmd=run, harness=Path("h"),
+                            python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
+    base, candidate, _ = tracker.evidence_paths(tmp_path / "Forward_Checks", test)
+    assert len(tracker._eligible_keys(base) & tracker._eligible_keys(candidate)) == 1
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=old_state)["count"] == 1
+    sent = []
+    tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "1/1" in sent[0]
+
+
+def _group_rig(tmp_path, monkeypatch, minimum, keys):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=minimum)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: len(keys))
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: set(keys))
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    out = tmp_path / "Forward_Checks"
+
+    def run_n(n):
+        def run(cmd, **kwargs):
+            rows = [{"meeting": "m", "race": i} for i in range(1, n + 1)]
+            Path(cmd[cmd.index("--out") + 1]).write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return 0, "ok"
+        return run
+
+    def judge(state, run):
+        tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py",
+                            out_dir=out, stamp=lambda: "now")
+
+    def count(state):
+        return tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"]
+    return test, out, run_n, judge, count
+
+
+def test_group_rerun_advances_below_minimum_progress(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 21)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    judge(state, run_n(20))
+    assert count(state) == 1
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: keys)
+    judge(state, run_n(20))
+    assert count(state) == 20
+    assert state[tracker.STATE_KEY]["paired"][test.key] == 20
+
+
+def test_group_legacy_pointer_without_meta_replaced_by_success(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 6)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    folder = out / test.experiment / test.key
+    old = folder / ".evidence-old"
+    old.mkdir(parents=True)
+    (old / ".complete").write_text("complete\n")
+    (folder / ".current").write_text(".evidence-old\n")
+    state = {}
+    assert count(state) is None
+    judge(state, run_n(5))
+    assert (folder / ".current").read_text().strip() != ".evidence-old"
+    assert count(state) == 5
+
+
+def test_group_failed_rerun_keeps_old_version_and_count(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    judge(state, run_n(3))
+    folder = out / test.experiment / test.key
+    pointer = (folder / ".current").read_text()
+    def timeout(cmd, **kwargs):
+        raise TimeoutError("timeout")
+    judge(state, timeout)
+    assert (folder / ".current").read_text() == pointer
+    assert count(state) == 3
+    assert sorted(p.name for p in folder.glob(".evidence-*")) == [pointer.strip()]
+
+
+def test_group_ready_notification_once_across_reruns(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
+    state, sent = {}, []
+    judge(state, run_n(3))
+    for _ in range(2):
+        judge(state, run_n(3))
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "3/3" in sent[0]
+
+
+def _age(folder, days):
+    import os, time
+    for v in folder.glob(".evidence-*"):
+        os.utime(v, (time.time() - days * 86400,) * 2)
+
+
+def test_group_prunes_only_old_versions_keeps_current_and_previous(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    folder = out / test.experiment / test.key
+    state, seen = {}, []
+    for _ in range(3):
+        judge(state, run_n(3))
+        seen.append((folder / ".current").read_text().strip())
+        _age(folder, 8)
+    assert len(set(seen)) == 3
+    # 第 3 次發佈時第 1 個已超過 7 日：剩第 2（上一個）同第 3（current）。
+    assert sorted(p.name for p in folder.glob(".evidence-*")) == sorted(seen[1:])
+    assert (folder / ".current").read_text().strip() == seen[2]
+    assert count(state) == 3
+
+
+def test_group_recent_versions_not_pruned(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    folder = out / test.experiment / test.key
+    state = {}
+    for _ in range(3):
+        judge(state, run_n(3))
+    assert len(list(folder.glob(".evidence-*"))) == 3
+    assert count(state) == 3
+
+
+def test_group_ready_notification_retried_after_send_failure(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
+    state, sent = {}, []
+    judge(state, run_n(3))
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: False)
+    pend = state[tracker.STATE_KEY]["paired_pending"][test.key]
+    assert pend["count"] == 3 and pend["version"].startswith(".evidence-")
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1), ("m", 2)})
+    judge(state, run_n(3))
+    assert count(state) == 2
+    for _ in range(2):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "3/3" in sent[0]
+    assert not state[tracker.STATE_KEY]["paired_pending"]
+    assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+
+
+def test_group_prune_failure_is_only_a_warning(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    judge(state, run_n(3)); judge(state, run_n(3))
+    monkeypatch.setattr(tracker.shutil, "rmtree", lambda p, *a, **k: (_ for _ in ()).throw(OSError("busy"))
+                        if ".evidence-" in str(p) and (Path(p) / ".complete").exists() else None)
+    judge(state, run_n(3))
+    assert count(state) == 3
+
+
+def test_group_pending_persisted_before_send_survives_kill(tmp_path, monkeypatch):
+    import copy
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
+    state = {}
+    judge(state, run_n(3))
+    disk = {}
+    persist = lambda: disk.update(copy.deepcopy(state))   # 模擬原子存檔
+    class Killed(BaseException):
+        pass
+    def die(_):
+        assert test.key in disk[tracker.STATE_KEY]["paired_pending"]   # 發送前已落盤
+        raise Killed()
+    import pytest
+    with pytest.raises(Killed):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=die, persist=persist)
+    # 重啟：只有落盤嘅 state；配對數跌穿門檻都照重試
+    restarted = copy.deepcopy(disk)
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    judge(restarted, run_n(3))
+    sent = []
+    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True,
+                    persist=lambda: disk.update(copy.deepcopy(restarted)))
+    assert len(sent) == 1 and "3/3" in sent[0]
+    assert disk[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+    assert not disk[tracker.STATE_KEY]["paired_pending"]
+
+
+def test_group_sent_but_not_saved_resends_at_least_once(tmp_path, monkeypatch):
+    import copy
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
+    state = {}
+    judge(state, run_n(3))
+    disk, sent, calls = {}, [], []
+    def persist():
+        calls.append(1)
+        if len(calls) == 2:      # 發送後嗰次存檔前被終止
+            raise SystemExit("killed after send")
+        disk.update(copy.deepcopy(state))
+    import pytest
+    with pytest.raises(SystemExit):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=persist)
+    assert len(sent) == 1
+    restarted = copy.deepcopy(disk)
+    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=lambda: None)
+    assert len(sent) == 2   # 寧可重發一次，唔會漏
+    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=lambda: None)
+    assert len(sent) == 2

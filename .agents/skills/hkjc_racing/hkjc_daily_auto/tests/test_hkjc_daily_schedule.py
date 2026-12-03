@@ -518,3 +518,26 @@ def test_pit_sections_update_never_spawns_under_pytest(monkeypatch):
     monkeypatch.setattr(schedule.subprocess, "Popen", lambda *a, **k: calls.append(a))
     schedule.update_pit_sections_async()
     assert calls == []
+
+
+def test_weekly_tracker_notifies_and_publishes_once_after_pairing(tmp_path, monkeypatch):
+    from dataclasses import replace
+    tracker = schedule.forward_tracker
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == "group_model_shadow"), minimum=1)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    sent = []
+    monkeypatch.setattr(schedule, "notify", lambda message: sent.append(message) or True)
+    def judge(state, **kwargs):
+        state.setdefault(tracker.STATE_KEY, {}).setdefault("paired", {})[test.key] = 1
+        return []
+    monkeypatch.setattr(tracker, "judge_ready", judge)
+    state = {}
+    state_path = tmp_path / "state.json"
+    schedule.forward_tracker_section(state, state_path)
+    schedule.forward_tracker_remind(state, state_path)
+    assert len(sent) == 1 and "Claude 手動評估" in sent[0]
+    assert json.loads(state_path.read_text())[tracker.STATE_KEY]["paired_ready_notified"][test.key]
+    row = json.loads((tmp_path / "board" / "hkjc.json").read_text())["tests"][0]
+    assert (row["count"], row["status"]) == (1, "ready")
