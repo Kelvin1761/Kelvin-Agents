@@ -1,0 +1,68 @@
+{
+  "command": "PATH=\"/usr/bin:$PATH\" PYTHONDONTWRITEBYTECODE=1 python3 docs/experiments/patches/nba_m3_study/study.py",
+  "commit": "f23d1050b7567580c23c8c70c23df301f9a04a1a",
+  "data_paths": {
+    "box_scoreboards": "/Users/imac/.cache/wongchoi/espn_box/scoreboard",
+    "espn_summary_cache": "/Users/imac/.cache/wongchoi/espn_http/responses",
+    "market_ledger": "/Users/imac/WongChoiData/NBA_Market_Eval/ledger"
+  },
+  "seed": 20261203,
+  "boot_reps": 2000,
+  "fold_edges": [
+    "2025-11-17",
+    "2025-12-15",
+    "2026-01-12"
+  ],
+  "dev": {
+    "games": 789,
+    "games_with_spread": 537,
+    "treated_player_game_rows": 3321,
+    "excluded": {
+      "no_control": 5798,
+      "ret_other_absent_or_ambiguous": 880,
+      "no_spread": 2209,
+      "abs_game_ambiguous": 79
+    },
+    "avg_mains_per_team_game": 3.76,
+    "team_games": 1578,
+    "ambiguous_team_games": 183,
+    "spells_inj": 303,
+    "spells_rest": 11
+  },
+  "explore": {
+    "games": 311,
+    "games_with_spread": 311,
+    "treated_player_game_rows": 1135,
+    "excluded": {
+      "ret_other_absent_or_ambiguous": 165,
+      "no_control": 1149,
+      "abs_game_ambiguous": 20
+    },
+    "avg_mains_per_team_game": 2.74,
+    "team_games": 622,
+    "ambiguous_team_games": 79,
+    "spells_inj": 88,
+    "spells_rest": 2
+  },
+  "proxy_check": {
+    "team_games_not_covered": 138,
+    "team_games_covered": 484,
+    "main_player_games": 1576,
+    "inj_tn": 1347,
+    "inj_rest_tn": 1345,
+    "inj_fp": 85,
+    "inj_fp_unlisted": 68,
+    "inj_rest_fp": 87,
+    "inj_fp_listed_dnp": 17,
+    "inj_fn": 18,
+    "inj_fn_status_played": 18,
+    "inj_rest_fn": 18,
+    "inj_tp": 40,
+    "inj_rest_tp": 40,
+    "main_unlisted_skipped": 86,
+    "inj_false_positive_rate_of_proxy_absent": 0.68,
+    "inj_false_negative_rate_of_ledger_out": 0.3103448275862069,
+    "inj_rest_false_positive_rate_of_proxy_absent": 0.6850393700787402,
+    "inj_rest_false_negative_rate_of_ledger_out": 0.3103448275862069
+  }
+}
