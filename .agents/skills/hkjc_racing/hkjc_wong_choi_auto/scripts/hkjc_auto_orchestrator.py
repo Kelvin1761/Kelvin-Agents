@@ -201,7 +201,7 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             for key in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
                 data.pop(key, None)
         tw = h_obj.get("trackwork")
-        hid = tw.get("horseid") if isinstance(tw, dict) else None
+        hid = h_obj.get("hkjc_horse_id") or (tw.get("horseid") if isinstance(tw, dict) else None)
         if not hid:
             continue
         try:

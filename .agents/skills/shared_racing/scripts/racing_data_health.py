@@ -485,6 +485,24 @@ def scan_meeting(platform: str, meeting_dir: Path) -> dict:
                 "message": f"Racecard={sorted(source_numbers, key=_horse_number_key)} Logic={sorted(numbers, key=_horse_number_key)}",
             })
 
+        if platform == "hkjc" and source_numbers:
+            trackwork_paths = [p for p in meeting_dir.glob("*晨操.json")
+                               if _race_number(p) == race_number and is_materialized_file(p)]
+            present = set()
+            if len(trackwork_paths) == 1:
+                try:
+                    tw = json.loads(trackwork_paths[0].read_text(encoding="utf-8"))
+                    rows = tw.get("horses", {})
+                    if isinstance(rows, dict):
+                        present = {str(n) for n, row in rows.items()
+                                   if isinstance(row, dict) and row.get("status") not in ("failed", "missing")}
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+            missing = source_numbers - present
+            if missing:
+                race_issues.append({"severity": "warning", "code": "MISSING_TRACKWORK_RUNNERS",
+                                    "message": f"晨操缺少馬號: {sorted(missing, key=_horse_number_key)}"})
+
         ranks: list[int] = []
         names: list[str] = []
         horse_coverages: list[float] = []

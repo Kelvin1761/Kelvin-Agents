@@ -150,6 +150,7 @@ def test_hkjc_health_accepts_chinese_racecard_and_derives_coverage(tmp_path: Pat
         writer.writeheader()
         writer.writerow({"horse_number": "1"})
 
+    (meeting / "Test Race 1 晨操.json").write_text(json.dumps({"horses": {"1": {"status": "ok"}}}), encoding="utf-8")
     report = scan_meeting("hkjc", meeting)
     assert report["status"] == "ok"
     assert report["summary"]["average_coverage_pct"] == 100.0
@@ -272,6 +273,7 @@ def test_hkjc_health_excludes_withdrawn_racecard_row_from_alignment(tmp_path: Pa
         writer.writeheader()
         writer.writerow({"horse_number": "1"})
 
+    (meeting / "Test Race 1 晨操.json").write_text(json.dumps({"horses": {"1": {"status": "ok"}}}), encoding="utf-8")
     report = scan_meeting("hkjc", meeting)
 
     assert report["status"] == "ok"
@@ -594,3 +596,14 @@ def test_a_real_name_change_is_still_caught(tmp_path: Path) -> None:
     report = scan_meeting("au", meeting)
     codes = {issue["code"] for issue in report["issues"]}
     assert "FACTS_NAME_MISMATCH" in codes, "Alpha→Gamma 應該報 mismatch"
+
+
+def test_hkjc_health_warns_for_missing_and_failed_trackwork(tmp_path):
+    meeting = _meeting(tmp_path)
+    (meeting / 'Test Race 1 晨操.json').write_text(json.dumps({'horses': {
+        '1': {'status': 'failed'},
+    }}), encoding='utf-8')
+    report = scan_meeting('hkjc', meeting)
+    issue = next(i for i in report['issues'] if i['code'] == 'MISSING_TRACKWORK_RUNNERS')
+    assert issue['severity'] == 'warning'
+    assert "'1'" in issue['message'] and "'2'" in issue['message']
