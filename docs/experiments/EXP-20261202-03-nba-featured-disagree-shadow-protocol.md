@@ -25,3 +25,9 @@
 ## 修訂 3（Opus 2026-12-02，Kelvin「this apply to sgm as well」；SGM 復出 forward 0 日數據時 commit）
 - **SGM_AV（次要，同 EXP-20261202-01 一齊判）**：用 EXP-20261202-01 同一批 C 正式注單（`nba_sgm_c` 凍結載入），每張注單標記「含任何一條 DS／AV_H1／AV_H3／AV_H4 腿」對「乾淨」。兩組各自報命中率同 $1 平注 ROI＋按日 bootstrap CI；夠數 = EXP-20261202-01 判決嗰陣（≥30 日＋≥100 注）。
 - 判讀：如果「含避開腿」組 ROI CI 上限 < 0 而且差過乾淨組，就建議 SGM 揀腿加避開規則（要另開 RULE 版本＋forward；Kelvin 決定）。唔郁 SGM 現行揀腿。
+
+## 修訂 4（Opus 2026-12-03 19:25，實作覆核時；forward 只有 3 注、未有任何判決）
+- **Holm 凍結規則（次序無關）**：每個 arm 被剔走注第一次滿 150 注時，凍結佢自己嘅原始單邊 p 同 ROI CI（呢刻只報「原始 p、Holm 待定」）。Holm 只計一次：四個 arm 全部凍結，或者 2027-06-30（今季完），以較早者為準；未凍結嘅 arm 當 p = 1。建議上線 = 該 arm Holm 後顯著而且 ROI CI 上限 < 0。
+- **中期**：每個 arm 第一次滿 60 注嗰刻凍結（唔係之後幾時跑就報幾多注），只報，另外照報逐 stat。
+- **資料閘**：只用開波時間已知（唔係 `tip_unknown`）而且早過開波嘅 production `model_obs`／availability；開波時間未知 = 該注該 arm 標 unknown。
+- **H4** 照 EXP-20261202-02 H4 原定義，唔加額外場數門檻。
