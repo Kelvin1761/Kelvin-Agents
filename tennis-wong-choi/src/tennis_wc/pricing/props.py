@@ -69,11 +69,11 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
                pa.name AS a_name, pb.name AS b_name,
                (SELECT t.name FROM tournaments t WHERE t.id = m.tournament_id) AS tournament_name,
                (SELECT tl.level FROM tournament_levels tl
-                 WHERE tl.tournament_id = m.tournament_id AND tl.source_provider != 'historical_challenger_surface' ORDER BY tl.id DESC LIMIT 1) AS tournament_level,
+                 WHERE tl.tournament_id = m.tournament_id AND tl.source_provider != 'historical_challenger_surface' ORDER BY (tl.source_provider = 'competition_name_heuristic'), tl.id DESC LIMIT 1) AS tournament_level,
                (SELECT tl.surface FROM tournament_levels tl
                  WHERE tl.tournament_id = m.tournament_id AND tl.surface IS NOT NULL
                    AND tl.source_provider != 'historical_challenger_surface'
-                 ORDER BY tl.id DESC LIMIT 1) AS surface
+                 ORDER BY (tl.source_provider = 'competition_name_heuristic'), tl.id DESC LIMIT 1) AS surface
         FROM matches m JOIN players pa ON pa.id = m.player_a_id
                        JOIN players pb ON pb.id = m.player_b_id
         WHERE m.id = ?""", (match_id,)).fetchone()
@@ -86,7 +86,7 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
             SELECT level, surface FROM tournament_levels
             WHERE tournament_id = (SELECT tournament_id FROM matches WHERE id = ?)
               AND source_provider NOT IN ('historical_challenger_surface', 'curated_tournament_metadata')
-            ORDER BY id DESC
+            ORDER BY (source_provider = 'competition_name_heuristic'), id DESC
         """, (match_id,)).fetchall()
         meta['tournament_level'] = valid[0]['level'] if valid else None
         meta['surface'] = next((r['surface'] for r in valid if r['surface'] is not None), None)
@@ -101,7 +101,7 @@ def _match_meta(conn, match_id: int, as_of: str | None = None) -> dict | None:
             ORDER BY julianday(created_at) DESC, id DESC LIMIT 1
         """, (match_id, meta['tour'], meta['match_date'], as_of)).fetchone()
         if fallback:
-            meta['surface'] = fallback['surface']
+            meta['surface'] = fallback['surface'] or None
     return meta
 
 

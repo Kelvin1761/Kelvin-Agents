@@ -439,31 +439,15 @@ def backfill_confirmed_metadata_for_date(match_date: str) -> dict:
                     source_url = "sportsbet competition name"
                     if level == 'CHALLENGER':
                         historical = historical_challenger_surface(conn, name, resolved_tour, match_date, now)
-                        if historical:
-                            conn.execute("""
-                                INSERT INTO tournament_levels
-                                  (tournament_id, tour, level, surface, indoor_outdoor, source_provider,
-                                   raw_response_id, created_at, updated_at)
-                                VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?)
-                                ON CONFLICT(tournament_id, tour, source_provider) DO UPDATE SET
-                                  level=excluded.level, updated_at=excluded.updated_at
-                            """, (int(row['tournament_id']), resolved_tour, level,
-                                  NAME_HEURISTIC_METADATA_PROVIDER, raw_id, now, now))
-                            conn.execute("""
-                                INSERT INTO historical_fixture_surfaces
-                                  (tournament_id, tour, season, surface, raw_response_id, created_at)
-                                VALUES (?, ?, ?, ?, ?, ?)
-                            """, (int(row['tournament_id']), resolved_tour, match_date[:4],
-                                  historical['surface'], historical['raw_response_id'], now))
-                            applied.append({"tournament": name, "tour": resolved_tour,
-                                            "level": level, "surface": historical['surface'],
-                                            "source": HISTORICAL_SURFACE_PROVIDER,
-                                            "source_url": historical['source_url']})
-                            continue
-                            surface = historical['surface']
-                            source = HISTORICAL_SURFACE_PROVIDER
-                            source_url = historical['source_url']
-                            evidence_raw_id = historical['raw_response_id']
+                        # Record an empty version when evidence is absent or conflicting.
+                        # This invalidates an older inference without rewriting PIT history.
+                        conn.execute("""
+                            INSERT INTO historical_fixture_surfaces
+                              (tournament_id, tour, season, surface, raw_response_id, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                        """, (int(row['tournament_id']), resolved_tour, match_date[:4],
+                              historical['surface'] if historical else '',
+                              historical['raw_response_id'] if historical else raw_id, now))
             conn.execute(
                 """
                 INSERT INTO tournament_levels (

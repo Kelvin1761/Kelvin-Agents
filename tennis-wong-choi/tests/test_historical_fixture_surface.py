@@ -95,3 +95,35 @@ def test_latest_season_must_contain_same_numbered_event(tmp_path, monkeypatch):
             conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,?,'ATP','jeff_sackmann',?,'2024','2024')", (tid, name, year + '-id'))
             conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP','CHALLENGER',?,'jeff_sackmann',0,'2025-01-01','2025-01-01')", (tid, surface))
         assert historical_challenger_surface(conn, 'ATP City 2 Challenger', 'ATP', '2026-01-01', '2026-01-01T10:00:00Z') is None
+
+
+def test_backfill_preserves_confirmed_level_updates_tour_and_invalidates_conflict(tmp_path, monkeypatch):
+    configure_test_db(tmp_path, monkeypatch)
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.sources import confirmed_metadata as metadata
+    from tennis_wc.pricing.props import _match_meta
+
+    init_db()
+    now = ['2026-12-01T09:00:00Z']
+    monkeypatch.setattr(metadata, 'utc_now', lambda: now[0])
+    with get_connection() as conn:
+        for pid in (1, 2):
+            conn.execute("INSERT INTO players (id,name,tour,source_provider,created_at,updated_at) VALUES (?,?,'ATP','test','2025','2025')", (pid, str(pid)))
+        for tid, name, provider, ext in ((1, 'ATP Soma Bay Challenger', 'sportsbet', 'fixture'), (2, 'Soma Bay', 'jeff_sackmann', '2025-1')):
+            conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (?,?,'ATP',?,?,'2025','2025')", (tid, name, provider, ext))
+        for tid, level, surface, provider in ((1, 'ATP_250', None, 'verified'), (2, 'CHALLENGER', 'clay', 'jeff_sackmann')):
+            conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (?,'ATP',?,?,?,0,'2025-01-01','2025-01-01')", (tid, level, surface, provider))
+        conn.execute("INSERT INTO matches (id,provider_match_id,tour,match_date,tournament_id,player_a_id,player_b_id,round,source_provider,created_at,updated_at) VALUES (1,'1','UNKNOWN','2026-12-01',1,1,2,'R32','sportsbet','2025','2025')")
+    metadata.backfill_confirmed_metadata_for_date('2026-12-01')
+    with get_connection() as conn:
+        meta = _match_meta(conn, 1, '2026-12-01T10:00:00Z')
+        assert (meta['tour'], meta['tournament_level'], meta['surface']) == ('ATP', 'ATP_250', 'clay')
+        conn.execute("INSERT INTO tournaments (id,name,tour,source_provider,external_id,created_at,updated_at) VALUES (3,'Soma Bay','ATP','jeff_sackmann','2025-2','2025','2025')")
+        conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,surface,source_provider,raw_response_id,created_at,updated_at) VALUES (3,'ATP','CHALLENGER','hard','jeff_sackmann',0,'2026-12-01T10:30:00Z','2026-12-01T10:30:00Z')")
+    now[0] = '2026-12-01T11:00:00Z'
+    metadata.backfill_confirmed_metadata_for_date('2026-12-01')
+    with get_connection() as conn:
+        assert _match_meta(conn, 1, '2026-12-01T10:00:00Z')['surface'] == 'clay'
+        assert _match_meta(conn, 1, '2026-12-01T12:00:00Z')['surface'] is None
+        assert _match_meta(conn, 1, '2026-12-01T12:00:00Z')['tournament_level'] == 'ATP_250'
