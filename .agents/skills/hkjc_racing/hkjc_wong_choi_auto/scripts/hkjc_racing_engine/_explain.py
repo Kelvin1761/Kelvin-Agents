@@ -377,8 +377,9 @@ class Explanations:
     def _jockey_combo_detail(self):
         """Concrete 騎練 reason: combo record + whether jockey changed this run."""
         rows = self._jockey_combo_rows()
-        cur = next((r for r in rows if r.get("jockey") and self._current_declared_jockey()
-                    and r["jockey"] in self._current_declared_jockey()), None)
+        from .jockey_history import clean_jockey_name
+        jockey = clean_jockey_name(self.horse_data.get("jockey"))
+        cur = next((r for r in rows if jockey and clean_jockey_name(r.get("jockey")) == jockey), None)
         # 今仗騎師唔喺人馬紀錄 = 未策騎過此駒；唔可以借第一行（以前會將黃寶妮嘅 4 仗寫成紀仁安嘅，2026-12-01）
         # 「換騎」以近6場表逐仗判斷（上仗騎師 vs 今仗）——唔靠 digest 有冇
         # 「今場沿用」四隻字（舊 heuristic 令續配都被寫成「今仗換上」）。

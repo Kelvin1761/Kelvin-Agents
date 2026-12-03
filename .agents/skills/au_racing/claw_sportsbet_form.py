@@ -791,13 +791,18 @@ def run_date(run):
     return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else d
 
 
+def clean_run_track(track):
+    """Apply the renderer’s trial and first-start venue cleanup."""
+    track = RE_TRIAL.sub("", track or "").strip()
+    return re.sub(r"^First\s*Start\s+", "", track, flags=re.I)
+
+
 def run_line(run):
     """砌一條下游兼容嘅 Sportsbet 往績行。"""
     h = run.get("header") or {}
     # `Barrier Trial Apiam Bendigo` —— header regex 個 track group 會連前面
     # 嗰句 "Barrier Trial" 一齊食咗，落到賽事名度就變咗個唔存在嘅馬場。
-    track = RE_TRIAL.sub("", (h.get("track") or "")).strip()
-    track = re.sub(r"^First\s*Start\s+", "", track, flags=re.I)
+    track = clean_run_track(h.get("track"))
     dist = h.get("dist")
     cond = (h.get("going") or "").strip()
     # ⚠️ 下游 `inject_fact_anchors.race_simple` 要

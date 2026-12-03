@@ -286,7 +286,9 @@ def test_ms2_published_with_legacy_and_fallback():
                                   "teams": {t: {f"{t}{i}": dict(feats) for i in range(3)} for t in ("AAA", "BBB")}}
     shadow, _ = build_legs(odds, package)
     assert [l.p_legacy for l in shadow] == [l.p_final for l in base]
-    assert all(l.p_final == model.ms2_prob(l.stat, l.price, l.p_s2) for l in shadow)
+    # Kelvin 2026-12-02：M2 先上線 —— 發佈 = MS2 公式用 p_s3；p_ms2（用 p_s2）留做 rollback shadow
+    assert all(l.p_final == model.ms2_prob(l.stat, l.price, l.p_s3) for l in shadow)
+    assert all(l.p_ms2 == model.ms2_prob(l.stat, l.price, l.p_s2) for l in shadow)
     assert all(l.p_final == l.p_legacy for l in base)
     assert all(l.p_legacy == (l.p_ms if l.p_ms is not None else l.p_c) for l in shadow)
     assert all(l.p_s2 is not None and l.minutes_ratio is not None for l in shadow)
@@ -390,3 +392,42 @@ def test_missing_outcome_id_writes_report_and_sidecar(tmp_path):
     path = tmp_path / 'report.md'
     report.write(str(path), rendered, report.sidecar(rendered, odds, package, legs, combo, quote, diag))
     assert path.exists() and Path(str(path) + '.market_legs.json').exists()
+
+
+def _m2_game(out_status, monkeypatch=None):
+    odds, package = game()
+    odds["game_lines"] = {"spread_away": "+4.5"}
+    for team, plist in package["players"].items():
+        for i, p in enumerate(plist):
+            p["player_id"] = f"{team}{i}"
+    feats = {"m_hl": 24.0, "m_season": 20.0, "m_l10": 21.0, "m_last": 30.0, "games": 10, "started_prev": True,
+             "start_share": 0.4, "rest": 2, "gap_last": 2, "missed_prev": False, "pool_prev": 26.0}
+    package["minutes_context"] = {"status": "available",
+                                  "teams": {t: {f"{t}{i}": dict(feats) for i in range(3)} for t in ("AAA", "BBB")},
+                                  "absent_prev": {"AAA": {"AAA9": 26.0}, "BBB": {}}}
+    package["players"]["AAA"].append({"name": "Big Man", "player_id": "AAA9", "status": ""})
+    package["injuries"] = {"AAA": {"Big Man": out_status}, "BBB": {}}
+    return odds, package
+
+
+def test_m2_continuing_absence_feeds_pool_persist_and_return_does_not():
+    """EXP-20261202-05/-06：上一場缺陣＋今日 Out = 持續傷缺；上一場缺陣但今日唔 Out = 復出（pool_persist 0）。"""
+    odds, package = _m2_game("Out")
+    legs, _ = build_legs(odds, package)
+    away = [l for l in legs if l.team == "AAA"]
+    assert away and all(l.pool_persist == 26.0 for l in away)
+    assert all(l.p_s3 is not None and l.minutes_ratio_m2 is not None for l in away)
+    assert all(l.minutes_ratio_m2 > l.minutes_ratio for l in away)      # 接手球員：M2 估多啲分鐘
+    odds, package = _m2_game("")
+    back, _ = build_legs(odds, package)
+    assert all(l.pool_persist == 0.0 for l in back if l.team == "AAA")
+
+
+def test_m2_rollback_env_publishes_v2(monkeypatch):
+    odds, package = _m2_game("Out")
+    legs, _ = build_legs(odds, package)
+    monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "v2")
+    assert all(l.p_final == l.p_ms2 for l in legs if l.p_ms2 is not None)
+    assert model.probability_model_id().startswith("nba_engine:ms2:")
+    monkeypatch.delenv("WC_NBA_MINUTES_MODEL")
+    assert model.probability_model_id().startswith("nba_engine:ms2m2:")

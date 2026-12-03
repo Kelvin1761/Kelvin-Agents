@@ -164,6 +164,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
                   "price": l.price, "p_final": _round(l.p_final), "p_market": _round(l.market),
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
                   "p_s2": _round(l.p_s2), "p_ms2": _round(l.p_ms2), "p_legacy": _round(l.p_legacy), "minutes_ratio": l.minutes_ratio,
+                  "p_s3": _round(l.p_s3), "p_ms3": _round(l.p_ms3), "minutes_ratio_m2": l.minutes_ratio_m2, "pool_persist": l.pool_persist,
                   "p_l10_base_rate": l.hit_l10, "hit_l5": l.hit_l5, "cov": l.cov, "availability": l.availability,
                   "flags": l.flags, "engine": ENGINE_ID, "probability_model_id": model_id, "legacy_probability_model_id": model.legacy_probability_model_id(),
                   # Display only (dashboard「點解揀」): what the leg was priced from.

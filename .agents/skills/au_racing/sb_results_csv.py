@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "au_wong_choi_auto" / "
 from au_result_times import derive_time, format_time, identity, load_official_times
 
 FIELDS = ("Date", "Track", "Race", "Distance", "Condition", "Pos", "Horse",
-          "Barrier", "Weight", "Jockey", "Trainer", "Margin", "SP", "Time")
+          "Barrier", "Weight", "Jockey", "Trainer", "Margin", "SP", "Time", "Time_Source")
 
 
 def track_key(value):
@@ -208,6 +208,7 @@ def rows_for_meeting(meta, fetcher, warn=_warn_stderr):
                             "Trainer": "",  # Dated run has no trainer; never use current overview.
                             "Margin": "0" if pos == 1 else (run.get("margin") or ""),
                             "Time": format_time(elapsed) if elapsed is not None else "",  # WT plus estimated margin time.
+                            "Time_Source": "sportsbet_derived" if elapsed is not None else "",
                             "SP": run.get("sp") or "", "Condition": cond})
                 break
     return out
@@ -270,9 +271,11 @@ def main():
         official = {}
     replaced = 0
     for row in rows:
+        row["Time_Source"] = "sportsbet_derived" if row.get("Time") else ""
         value = official.get(identity(row["Date"], row["Track"], row["Race"], row["Horse"]))
         if value is not None:
             row["Time"] = _fmt(value)
+            row["Time_Source"] = "official"
             replaced += 1
     print(f"官方時間覆蓋：{replaced} 個跑手")
     args.out.parent.mkdir(parents=True, exist_ok=True)

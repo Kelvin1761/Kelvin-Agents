@@ -38,6 +38,21 @@ def query(root, sql):
         return db.execute(sql).fetchall()
 
 
+def test_old_database_adds_captured_provenance(paths):
+    tmp, root = paths
+    root.mkdir()
+    with sqlite3.connect(root / store.DB_NAME) as db:
+        db.execute("""CREATE TABLE formguide_versions (
+            id INTEGER PRIMARY KEY, meeting_date TEXT NOT NULL, venue TEXT NOT NULL,
+            race_number TEXT NOT NULL, source_file TEXT NOT NULL,
+            sha256 TEXT NOT NULL, history_sha256 TEXT NOT NULL,
+            observed_at_utc TEXT NOT NULL, content BLOB NOT NULL,
+            UNIQUE(meeting_date, venue, race_number, sha256, history_sha256))""")
+        db.execute("INSERT INTO formguide_versions VALUES (1, '2026-01-01', 'Test', '1', 'old', 'sha', 'history', '2026-01-01T00:00:00+00:00', X'01')")
+    store.record_formguide(tmp / 'new.md', b'new', '2026-01-01', 'Test', 2, [])
+    assert query(root, 'SELECT provenance FROM formguide_versions ORDER BY id') == [('captured',), ('captured',)]
+
+
 def test_same_day_retry_deduplicates_and_changed_value_appends(paths):
     tmp, root = paths
     write(tmp)

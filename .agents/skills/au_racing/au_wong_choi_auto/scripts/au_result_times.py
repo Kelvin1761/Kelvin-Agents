@@ -180,6 +180,8 @@ def _fill_locked(results_csv, official, winning, runners, apply, report_path):
         value, source = resolve_time(key, row['Pos'], row['Margin'], row['Distance'], official, winning, runners)
         if source:
             row['Time'] = value
+            if 'Time_Source' in fields:   # Sol 12-03：夜間補時間都要記來源
+                row['Time_Source'] = source
             stats[source] += 1
             count += 1
         else:

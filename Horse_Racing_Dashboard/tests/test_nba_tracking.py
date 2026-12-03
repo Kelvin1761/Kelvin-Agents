@@ -97,8 +97,8 @@ def test_projection_merge_keeps_cold_history_but_obeys_locally_covered_dates():
     cached={'sports':{'nba':{'validation_status':'blocked','tracking':old}}}
     fresh={'sports':{'nba':{'validation_status':'blocked','tracking':{'status':'valid','covered_dates':['2026-10-26'],'records':[]}}}}
     result=_merge_sports_feed(cached,fresh)['sports']['nba']['tracking']
-    assert result['records']==[{'id':'cold','day':'2026-10-25'}]
-    assert result['retained_dates']==['2026-10-25']
+    assert result['records']==[{'id':'cold','day':'2026-10-25'}, {'id':'covered','day':'2026-10-26'}]
+    assert result['retained_dates']==['2026-10-25', '2026-10-26']
 
 
 
@@ -348,6 +348,37 @@ def test_morning_refresh_without_a_slip_cancels_it_as_void(tmp_path):
     assert row['morning_update']['cancelled'] is True and row['morning_update']['from']['odds']==2.5
 
 
+# ── Kelvin 2026-12-01：由 2026-12-02 賽日起，21:00 注單朝早唔換、唔作廢 ──────────
+
+def _no_morning_change(monkeypatch):
+    import services.nba_tracking as nt
+    assert nt.NO_MORNING_CHANGE_FROM=='2026-12-02'
+    monkeypatch.setattr(nt,'NO_MORNING_CHANGE_FROM',DAY)   # 測試日當生效日
+
+
+def test_from_new_day_a_changed_morning_slip_does_not_replace_the_2100_slip(tmp_path,monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path,'z-2100')
+    _swap_leg(publication(tmp_path,'a-0830',role='final_refresh',created='2026-10-24T21:30:00+00:00'))
+    (row,)=build(tmp_path)['records']
+    assert row['snapshot_id']=='z-2100' and row['odds']==2.5 and 'morning_update' not in row
+    assert [l['player'] for l in row['legs']]==['First Player','Second Player']
+
+
+def test_from_new_day_a_morning_no_bet_does_not_void_the_2100_slip(tmp_path,monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path,'z-2100')
+    publication(tmp_path,'a-0830',probability=.2,role='final_refresh',created='2026-10-24T21:30:00+00:00')
+    (row,)=build(tmp_path)['records']
+    assert row['state']!='void' and 'morning_update' not in row
+
+
+def test_sgm_record_carries_sportsbet_event_id_for_the_link(tmp_path):
+    publication(tmp_path,'z-2100')
+    row=build(tmp_path)['records'][0]
+    assert 'sportsbet_event_id' in row
+
+
 def test_each_leg_carries_what_it_was_priced_from(tmp_path):
     folder=publication(tmp_path,'why')
     explain={'opponent':'DEN','l10':[8,7,5],'avg':6.7,'median':7,'minutes_l10':32.1,
@@ -479,3 +510,55 @@ def test_upgrade_only_on_switch_day_and_c_no_bet_keeps_b2(tmp_path, monkeypatch)
     assert row['rule'] == 'banker-b2-v1' and row['state'] != 'void' and 'morning_update' not in row
     assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', '2026-12-01', 'final_refresh') is False
     assert nba_tracking._upgrade('banker-b2-v1', 'banker-c-ms2-v1', nba_tracking.SGM_SWITCH_DAY, 'production') is False
+
+
+def test_new_policy_never_creates_morning_bet_even_without_production_bet(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'production', probability=.2)
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T21:30:00+00:00')
+    assert build(tmp_path)['records'] == []
+
+
+def test_new_policy_never_creates_morning_bet_without_production_snapshot(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'morning', role='final_refresh')
+    assert build(tmp_path)['records'] == []
+
+
+def test_role_precedes_timestamp_when_selecting_sgm(tmp_path, monkeypatch):
+    _no_morning_change(monkeypatch)
+    publication(tmp_path, 'production', created='2026-10-24T10:00:00+00:00')
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T09:00:00+00:00')
+    assert build(tmp_path)['records'][0]['snapshot_id'] == 'production'
+
+
+def test_before_effective_day_keeps_original_chronological_order(tmp_path):
+    """Sol 2026-12-02：生效日前唔好將 production 排先 —— 較早冇單嘅 refresh、較後有單嘅 production，原單維持（唔變 void）。"""
+    publication(tmp_path, 'morning', role='final_refresh', created='2026-10-24T09:00:00+00:00', probability=.2)
+    publication(tmp_path, 'production', created='2026-10-24T10:00:00+00:00')
+    row = build(tmp_path)['records'][0]
+    assert row['snapshot_id'] == 'production' and row['state'] != 'void' and 'morning_update' not in row
+
+
+def test_merge_empty_local_records_preserves_both_cached_kinds():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+    old={'status':'valid','records':[{'id':'sgm','day':DAY}], 'featured_records':[{'id':'featured','day':DAY}]}
+    fresh={'status':'valid','covered_dates':[DAY],'records':[], 'featured_records':[]}
+    result=_merge_sports_feed({'sports':{'nba':{'tracking':old}}}, {'sports':{'nba':{'tracking':fresh}}})['sports']['nba']['tracking']
+    assert result['records'] == old['records']
+    assert result['featured_records'] == old['featured_records']
+
+
+def test_featured_pick_carries_milestone_leg_analysis(tmp_path):
+    """Kelvin 2026-12-02：精選都要有「點解揀」—— 借同一球員同一 stat 嘅 milestone 腿 explain。"""
+    import services.nba_tracking as nt
+    report = tmp_path / 'Game_A_B_Full_Analysis.md'
+    sidecar = {'legs': [{'player': 'P', 'market': 'reb', 'line': 4.0, 'price': 1.3, 'p_final': .7, 'p_s': .68,
+                         'explain': {'l10': [5, 3, 4], 'avg': 4.0, 'expect': {'mu': 4.2}}},
+                        {'player': 'P', 'market': 'reb', 'line': 5.0, 'price': 2.0, 'p_final': .4}]}
+    Path(str(report) + '.market_legs.json').write_text(json.dumps(sidecar))
+    why = nt._featured_why(report, {'player': 'P', 'market': 'reb', 'milestone_line': 4.0})
+    assert why['l10'] == [5, 3, 4] and why['p_s'] == .68 and why['expect']['mu'] == 4.2
+    assert nt._featured_why(report, {'player': 'Q', 'market': 'reb', 'milestone_line': 4.0}) is None
+    assert nt._featured_why(tmp_path / 'missing.md', {'player': 'P', 'market': 'reb', 'milestone_line': 4.0}) is None

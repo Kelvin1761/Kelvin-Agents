@@ -75,3 +75,20 @@ class AdjustmentCoverageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_disabled_neutral_excluded_from_weak_rate(tmp_path):
+    import json
+    horses = {}
+    for i in range(100):
+        horses[str(i)] = {'python_auto': {'feature_scores': {'trial_score': 60},
+            'feature_evidence_state': {'trial_score': 'missing' if i < 71 else 'full'},
+            'score_provenance': {'trial_score': 'disabled_neutral' if i < 63 else 'observed'}}}
+    path = tmp_path / 'Race_1_Logic.json'
+    path.write_text(json.dumps({'horses': horses}))
+    weak, _, _ = fh._evidence_and_provenance([path])
+    assert weak['trial_score']['n'] == 37 and weak['trial_score']['weak'] == 8
+    assert weak['trial_score']['disabled'] == 63
+    rows = fh.measure_logic_week('2026-W48', [path], 'au')
+    evidence = next(r for r in rows if r['source'] == 'evidence' and r['field'] == 'trial_score')
+    assert evidence['weak_rate'] == 0.2162 and evidence['disabled_rate'] == 0.63
