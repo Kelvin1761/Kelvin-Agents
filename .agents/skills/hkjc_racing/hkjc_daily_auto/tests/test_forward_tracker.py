@@ -394,14 +394,14 @@ def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
         rows = [{"meeting": "2026-11-22_ShaTin", "race": i} for i in (1, 2, 3)]
         Path(cmd[cmd.index("--out") + 1]).write_text("".join(json.dumps(r) + "\n" for r in rows))
         return 0, "ok"
-    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
     assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 1
     card = tmp_path / "2026-11-22_ShaTin" / "11-22 Race 2 排位表.md"
     card.write_text("班次: 二級賽\n")
-    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
     assert len(calls) == 4 and not state[tracker.STATE_KEY]["judged"]
-    base, candidate, _ = tracker.evidence_paths(tmp_path / "out", test)
-    assert base.parent.parent == tmp_path / "out" / test.experiment / test.key
+    base, candidate, _ = tracker.evidence_paths(tmp_path / "Forward_Checks", test)
+    assert base.parent.parent == tmp_path / "Forward_Checks" / test.experiment / test.key
     assert base.is_file() and candidate.is_file()
     assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 2
     messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
@@ -478,3 +478,32 @@ def test_group_rerun_preserves_verified_evidence_until_atomic_publish(tmp_path, 
     assert new_paths != old_paths
     assert all(json.loads(p.read_text())["new"] for p in new_paths[:2])
     assert (new_paths[0].parent / ".complete").read_text() == "complete\n"
+
+
+def test_group_restart_reads_published_count_before_state_save(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=1)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    def run(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"meeting": "m", "race": 1}) + "\n")
+        return 0, "ok"
+    # The persisted state remains old if the process dies after pointer replacement.
+    old_state = {tracker.STATE_KEY: {"paired": {test.key: 0}}}
+    import pytest
+    class InterruptedCache(dict):
+        def __setitem__(self, key, value):
+            raise SystemExit("interrupted before state save")
+    interrupted_state = {tracker.STATE_KEY: {"paired": InterruptedCache({test.key: 0})}}
+    with pytest.raises(SystemExit):
+        tracker.judge_ready(interrupted_state, root=tmp_path, run_cmd=run, harness=Path("h"),
+                            python="py", out_dir=tmp_path / "Forward_Checks", stamp=lambda: "now")
+    base, candidate, _ = tracker.evidence_paths(tmp_path / "Forward_Checks", test)
+    assert len(tracker._eligible_keys(base) & tracker._eligible_keys(candidate)) == 1
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=old_state)["count"] == 1
+    sent = []
+    tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "1/1" in sent[0]

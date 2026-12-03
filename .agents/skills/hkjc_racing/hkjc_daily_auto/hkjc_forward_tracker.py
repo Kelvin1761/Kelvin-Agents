@@ -519,6 +519,20 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
+        if test.extra.get("count_filter") == "group":
+            folder = root / "Forward_Checks" / test.experiment / test.key
+            pointer = folder / ".current"
+            if pointer.exists():
+                paired = None
+                try:
+                    version = pointer.read_text(encoding="utf-8").strip()
+                    if (version.startswith(".evidence-") and Path(version).name == version
+                            and (folder / version / ".complete").is_file()):
+                        value = json.loads((folder / version / "meta.json").read_text(encoding="utf-8"))["paired"]
+                        if type(value) is int and value >= 0:
+                            paired = value
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass  # A broken version must never fall back to a stale state cache.
         if not isinstance(paired, int):
             return {"count": None, "minimum": test.minimum, "status": "collecting",
                     "note": "未核實兩臂配對；等待評估"}
@@ -707,11 +721,10 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                     if code != 0:
                         raise RuntimeError(f"exit={code}｜{output[-200:]}")
                 paired = len(_eligible_keys(base) & _eligible_keys(cand) & _group_race_keys(root, test.since))
-                if paired < test.minimum:
-                    # Preserve verified progress if a later attempt is incomplete.
-                    if not (folder / ".complete").is_file() and not (folder / ".current").is_file():
-                        paired_state[test.key] = paired
+                if paired < test.minimum and ((folder / ".complete").is_file() or (folder / ".current").is_file()):
+                    # Preserve the previously published evidence and its count.
                     continue
+                (version / "meta.json").write_text(json.dumps({"paired": paired}) + "\n", encoding="utf-8")
                 (version / ".complete").write_text("complete\n", encoding="utf-8")
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".current-", delete=False) as pointer:
                     pointer_tmp = Path(pointer.name)
@@ -719,7 +732,8 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                 os.replace(pointer_tmp, folder / ".current")
                 published = True
                 paired_state[test.key] = paired
-                lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
+                if paired >= test.minimum:
+                    lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
             except Exception as exc:  # A failed attempt must not invalidate verified evidence.
                 lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{exc}")
             finally:
