@@ -3,6 +3,7 @@
 Historical absence is a box-score proxy, not 21:00 Out. Results are diagnostic
 and cannot establish the preregistered production-feature verdict.
 """
+import argparse
 import json
 import pickle
 from collections import defaultdict
@@ -94,8 +95,10 @@ def metrics(rows, rng):
             'ci': [float(x) for x in np.percentile(b, [2.5,97.5])] if len(b) else None}
 
 
-def features(tl, abbr, g, pid, returning):
+def features(tl, abbr, g, pid, returning, bench_definition="legacy"):
     """Box-score proxy only; role frozen at the beginning of each active spell."""
+    if bench_definition not in ("legacy", "starter_minority_last5"):
+        raise ValueError("unknown bench definition")
     k = g['k']; gs = tl.teams[abbr]
     active = [sp for sp in tl.spells[abbr] if sp['s'] <= k <= sp['e']]
     first = [sp for sp in active if sp['s'] == k and k > 0 and gs[k-1]['players'].get(sp['m'], {}).get('status') == 'played']
@@ -107,6 +110,12 @@ def features(tl, abbr, g, pid, returning):
     # For multi-out, the study gives precedence to takeover, then starter.
     roles = [tl.role_of(tl.lock_roles(abbr, sp['m'], sp['s']), pid) for sp in active]
     bench = bool(roles) and all(role == S.ROLE_BENCH for role in roles)
+    def minority(event_k):
+        prior = tl.prior(abbr, pid, event_k)[-5:]
+        # Fewer than three appearances cannot establish a role.
+        return len(prior) >= 3 and not S.started_majority([a[2] for a in prior])
+    if bench_definition == "starter_minority_last5":
+        bench = bool(first) and all(minority(sp["s"]) for sp in first)
     x = [pool, multi, pool * bench, multi * bench]
     if returning:
         ret = [sp for sp in tl.spells[abbr] if sp['e'] == k-1 and sp['e']-sp['s']+1 >= 3
@@ -114,11 +123,16 @@ def features(tl, abbr, g, pid, returning):
         # Conservative interaction coding: baseline + bench only; role-specific coding is ambiguous.
         rp = sum(avg(sp) for sp in ret)
         rbench = bool(ret) and all(tl.role_of(tl.lock_roles(abbr, sp['m'], sp['s']), pid) == S.ROLE_BENCH for sp in ret)
+        if bench_definition == "starter_minority_last5":
+            rbench = bool(ret) and all(minority(sp["e"] + 1) for sp in ret)
         x += [rp, rp * rbench]
     return x
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bench-definition', choices=('legacy', 'starter_minority_last5'), default='legacy')
+    args = parser.parse_args()
     games, tl = S.build_timeline(S.in_dev)
     rows, exclusions = S.build_rows(tl)
     edges = S.make_folds([d for d, _ in games])
@@ -169,7 +183,7 @@ def main():
         if key not in games_by_key:
             continue
         abbr, g = games_by_key[key]
-        fitrows.append({'day': g['day'], 'y': c['y'], 'm2': R.predict(c)[0], 'x': features(tl, abbr, g, c['pid'], returning)})
+        fitrows.append({'day': g['day'], 'y': c['y'], 'm2': R.predict(c)[0], 'x': features(tl, abbr, g, c['pid'], returning, args.bench_definition)})
     predicted, coefs = forward_fit(fitrows, edges)
     rng = np.random.default_rng(SEED)
     res = {'returning_candidate': returning, 'fold_edges': [str(x) for x in edges], 'folds': coefs,

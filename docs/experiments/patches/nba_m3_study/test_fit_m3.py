@@ -33,3 +33,31 @@ def test_first_fold_no_prior_training_and_bootstrap_is_reproducible():
     assert coefs[0]['coef'] is None and len(out) == 1
     assert M.metrics(out, np.random.default_rng(1))['ci'] is None
     assert M.metrics([], np.random.default_rng(1))['n'] == 0
+
+
+def test_bench_uses_only_appearances_before_each_event_including_takeover():
+    class Timeline:
+        def __init__(self):
+            self.teams = {'T': [{'players': {'m': {'status': 'played'}}} for _ in range(10)]}
+            self.spells = {'T': [{'m': 'm', 's': 5, 'e': 7}]}
+            self.apps = {'p': [(i, 20, i >= 5, 'G') for i in range(10)],
+                         'm': [(i, 30, True, 'G') for i in range(5)]}
+        def prior(self, abbr, pid, k):
+            return [a for a in self.apps[pid] if a[0] < k]
+        def lock_roles(self, abbr, m, s):
+            return {'takeover': 'p', 'starters': set()}
+        def role_of(self, lock, pid):
+            return 'takeover'
+    tl = Timeline()
+    first = {'k': 5, 'absent': {'m'}, 'players': {}}
+    returning = {'k': 8, 'absent': set(), 'players': {'m': {'status': 'played'}}}
+    new = lambda g: M.features(tl, 'T', g, 'p', True, 'starter_minority_last5')
+    assert new(first)[2] == 30
+    assert new(returning)[5] == 0  # starts in games 5–7, before return
+    assert M.features(tl, 'T', first, 'p', True, 'legacy')[2] == 0
+    before = new(first), new(returning)
+    tl.apps['p'] = [(i, minutes, (not starter) if i >= 8 else starter, pos)
+                    for i, minutes, starter, pos in tl.apps['p']]
+    assert (new(first), new(returning)) == before
+    tl.apps['p'] = tl.apps['p'][:2]
+    assert new(first)[2] == 0  # insufficient history

@@ -2,6 +2,7 @@
 
 Only dev caches are opened. This script never reads holdout or writes production data.
 """
+import argparse
 import json
 import pickle
 from datetime import date
@@ -51,7 +52,39 @@ def evaluate(rows, edges):
     return result
 
 
+def refit_r8(rows, edges):
+    names = [NAMES[i] for i in (0, 2, 4, 5)]
+    rows = [{**r, 'x': [r['x'][i] for i in (0, 2, 4, 5)]} for r in rows]
+    predicted, folds = F.forward_fit(rows, edges)
+    train = [r for r in rows if 1 <= S.fold_of(r['day'], edges) <= 3]
+    x = np.array([r['x'] for r in train], dtype=float)
+    coef = np.linalg.lstsq(x, np.array([r['y'] - r['m2'] for r in train]), rcond=None)[0]
+    freeze = {'features': names, 'coef': coef.tolist(),
+              'fit_window': {'folds': [1, 2, 3], 'start': str(min(r['day'] for r in train)),
+                             'end': str(max(r['day'] for r in train)), 'n': len(train)},
+              'bench_definition': 'starter_minority_last5', 'rule': 'EXP-20261203-01 r8'}
+    result = {'seed': 20261204, 'bootstrap_reps': 2000, 'fold_edges': list(map(str, edges)),
+              'folds': folds, 'all': compare(predicted, 'm3', 'm2'),
+              'affected': compare([r for r in predicted if any(r['x'])], 'm3', 'm2'),
+              'affected_definition': 'any of the four features nonzero', 'refit': freeze,
+              'limitations': ['Historical absence is a box-score proxy, not 21:00 Out; unlisted may use future return.',
+                              'M2 fitted on all dev; fold 0 has no rows and fold 1 has no prior training.',
+                              'Bench requires at least three prior appearances; otherwise interaction is zero.',
+                              'Bench is evaluated strictly before each absence or return event; with multiple events all must qualify.',
+                              'OLS without intercept; no ablation repeated.']}
+    (HERE / 'coef_m3.json').write_text(json.dumps(freeze, indent=2) + '\n')
+    out = HERE / 'results'
+    (out / 'refit_m3.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
+    (out / 'refit_m3.md').write_text('# EXP-20261203-01 修訂 8：dev 重擬合\n\n'
+        'MAE 差為 M3 − M2；負數代表 M3 較低。歷史缺陣屬箱面代理，不能代替上線判決。\n\n```json\n'
+        + json.dumps(result, indent=2, ensure_ascii=False) + '\n```\n')
+    return result
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--revision', choices=('r7', 'r8'), default='r7')
+    args = parser.parse_args()
     games, tl = S.build_timeline(S.in_dev)
     edges = S.make_folds([d for d, _ in games])
     with (R.ROOT / '.scratch/m3_study/m2_corpus.pkl').open('rb') as f:
@@ -65,7 +98,11 @@ def main():
         if key in by_key:
             abbr, g = by_key[key]
             rows.append({'day': g['day'], 'y': c['y'], 'm2': R.predict(c)[0],
-                         'x': F.features(tl, abbr, g, c['pid'], True)})
+                         'x': F.features(tl, abbr, g, c['pid'], True,
+                                         'starter_minority_last5' if args.revision == 'r8' else 'legacy')})
+    if args.revision == "r8":
+        print(json.dumps(refit_r8(rows, edges), ensure_ascii=False))
+        return
     result = evaluate(rows, edges)
     result.update({'seed': 20261204, 'bootstrap_reps': 2000, 'fold_edges': list(map(str, edges)),
                    'affected_definition': 'any full-model feature nonzero, same population for every comparison',
