@@ -22,6 +22,7 @@ official injury) are listed with their frozen verdict only.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -509,8 +510,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
             return {"count": count, "minimum": test.minimum, "status": "decided",
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
     elif test.kind == "harness_ab":
-        count = _harness_count(test, root)
-        note = ROUGH_NOTE
+        paired = (tracker.get("paired") or {}).get(test.key)
+        if not isinstance(paired, int):
+            return {"count": None, "minimum": test.minimum, "status": "unknown",
+                    "note": "未核實兩臂配對；等待評估"}
+        count = paired
+        note = "已核實兩臂配對（上次評估）"
     elif test.kind == "awt_races":
         count = _awt_race_count(root, test.since)
         note = ""
@@ -542,8 +547,6 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         return {"count": None, "minimum": test.minimum, "status": "unknown", "note": f"未知 kind {test.kind}"}
     status = "ready" if count >= test.minimum else "collecting"
     out = {"count": count, "minimum": test.minimum, "status": status, "note": note}
-    if test.kind == "harness_ab":
-        out["rough"] = True
     return out
 
 
@@ -625,6 +628,29 @@ def _compare_deltas(report: dict) -> dict:
     }
 
 
+def _eligible_keys(path: Path) -> set:
+    # Match hkjc_eval_harness._read: last eligible row per meeting/race; error rows ignored.
+    rows = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if "error" not in row:
+            rows[(row["meeting"], row["race"])] = row
+    # compare defaults to --exclude-dead speed_score.
+    return {key for key, row in rows.items() if "speed_score" not in (row.get("meeting_dead_fields") or [])}
+
+
+def _key_list(keys: set) -> list:
+    return [{"meeting": meeting, "race": race} for meeting, race in sorted(keys)]
+
+
+def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
+    """Read-only lookup for existing evidence, including the legacy shared directory."""
+    folder = out_dir / test.experiment / test.key
+    if not folder.exists():
+        folder = out_dir / test.experiment
+    return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
+
+
 def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, python: str,
                 out_dir: Path, stamp: Callable[[], str]) -> list[str]:
     """Run each ready ``harness_ab`` test once (pre-registered commands), freeze the verdict."""
@@ -636,13 +662,17 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         # 再跑一次 arm，發出誤導嘅「建議上線／維持現狀」（2026-11-11，weight_rating_gap）。
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
+        # Harness compares all classes; group-only pre-registration cannot safely be judged.
+        if test.extra.get("count_filter") == "group":
+            continue
         count = _harness_count(test, root)
         if count < test.minimum:
             continue
-        folder = out_dir / test.experiment
+        folder = out_dir / test.experiment / test.key
         folder.mkdir(parents=True, exist_ok=True)
         base, cand, cmp_path = folder / "fwd_base.jsonl", folder / "fwd_candidate.jsonl", folder / "compare.json"
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
+        tracker.setdefault("paired", {}).pop(test.key, None)
         steps = (
             [python, str(harness), "run", "--since", test.since, "--out", str(base)],
             [python, str(harness), "run", "--since", test.since, "--arm", test.arm, "--out", str(cand)],
@@ -650,15 +680,30 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
              "--leakage-audit-passed", "--out", str(cmp_path)],
         )
         failed = None
-        for cmd in steps:
+        for cmd in steps[:2]:
             code, output = run_cmd(cmd, timeout=3600, env_overlay=env)
             if code != 0:
                 failed = f"exit={code}｜{output[-200:]}"
                 break
+        if not failed:
+            try:
+                base_keys, cand_keys = _eligible_keys(base), _eligible_keys(cand)
+                paired = len(base_keys & cand_keys)
+                tracker["paired"][test.key] = paired
+                if paired < test.minimum:
+                    continue
+                code, output = run_cmd(steps[2], timeout=3600, env_overlay=env)
+                if code != 0:
+                    failed = f"exit={code}｜{output[-200:]}"
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                failed = f"配對證據無效：{exc}"
         if failed:
             lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{failed}")
             continue
         deltas = _compare_deltas(json.loads(cmp_path.read_text(encoding="utf-8")))
+        if deltas["races"] != paired:
+            lines.append(f"⚠️ {test.label} 配對數同評估器不一致，唔判")
+            continue
         if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
             continue
@@ -671,7 +716,11 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         verdict = test.extra.get("pass_verdict", "建議剷走（等你決定）") if passed else "維持現狀"
         line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
                 f"Good Δ {100 * deltas['good']:+.2f}pp、NDCG Δ {deltas['ndcg']:+.4f} → {verdict}")
-        judged[test.key] = {"line": line, "count": count, "decided_at": stamp(), "passed": passed}
+        judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
+                            "missing_baseline": _key_list(cand_keys - base_keys),
+                            "missing_candidate": _key_list(base_keys - cand_keys),
+                            "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+                                         for p in (base, cand, cmp_path)}}
         lines.append("🧪 " + line)
     return lines
 

@@ -98,6 +98,9 @@ def _fake_run(deltas):
 
     def run(cmd, *, timeout=0, env_overlay=None):
         calls.append(cmd)
+        if "run" in cmd:
+            out = Path(cmd[cmd.index("--out") + 1])
+            out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(61)), encoding="utf-8")
         if "compare" in cmd:
             out = Path(cmd[cmd.index("--out") + 1])
             out.write_text(json.dumps({"races": 61, "verdict": {"detail": {
@@ -118,7 +121,10 @@ def test_harness_ab_is_judged_once_and_frozen(tmp_path):
     # 10-11 起只得 l400_standardised 未判（gear_removed、weight_rating_gap 已 decided）
     assert len(calls) == 3 and "--arm" in calls[1] and "fixed_rule" in calls[2]
     assert lines and "L400" in lines[0] and "建議上線" in lines[0]
-    assert state[tracker.STATE_KEY]["judged"]["l400_standardised"]["passed"] is True
+    frozen = state[tracker.STATE_KEY]["judged"]["l400_standardised"]
+    assert frozen["passed"] is True and frozen["count"] == 61
+    assert len(frozen["evidence"]) == 3 and all(len(value) == 64 for value in frozen["evidence"].values())
+    assert frozen["missing_baseline"] == frozen["missing_candidate"] == []
     again = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
     assert again == [] and len(calls) == 3
@@ -271,7 +277,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
-    assert item["count"] == 1 and item["status"] == "collecting"
+    assert item["count"] is None and item["status"] == "unknown"
 
 
 def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
@@ -329,3 +335,46 @@ def test_decided_state_judge_uses_frozen_count_and_undecided_is_rough(tmp_path):
     assert tracker.progress(test, root=tmp_path, ledger={}, state=legacy)["count"] == 13
     got = tracker.progress(test, root=tmp_path, ledger={}, state={"first_section_forward_final": {"line": "REVERT"}})
     assert got["count"] is None                                              # 冇樣本數就唔扮有
+
+
+def test_pair_threshold_and_board(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
+    board = tmp_path / "board"
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(board))
+    state = {}
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        path = Path(cmd[cmd.index("--out") + 1])
+        rows = [{"meeting": "m", "race": 1}]
+        if "--arm" not in cmd:
+            rows += [{"meeting": "m", "race": i} for i in range(2, 61)]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return 0, "ok"
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert len(calls) == 2 and not state[tracker.STATE_KEY]["judged"]
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 1
+    messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert messages == []
+    row = json.loads((board / "hkjc.json").read_text())["tests"][0]
+    assert (row["count"], row["status"]) == (1, "collecting")
+
+
+def test_legacy_evidence_lookup_and_keyed_paths(tmp_path):
+    test = _test("warmup_entry_shadow")
+    legacy = tmp_path / test.experiment
+    legacy.mkdir()
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / "fwd_base.jsonl"
+    (legacy / test.key).mkdir()
+    assert tracker.evidence_paths(tmp_path, test)[0] == legacy / test.key / "fwd_base.jsonl"
+
+
+def test_eligible_keys_match_dead_fields_and_last_row(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    rows = [{"meeting": "m", "race": 1}, {"meeting": "m", "race": 2},
+            {"meeting": "m", "race": 2, "meeting_dead_fields": ["speed_score"]},
+            {"meeting": "m", "race": 3, "error": "failed"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert tracker._eligible_keys(path) == {("m", 1)}
