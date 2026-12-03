@@ -1,0 +1,2274 @@
+{
+  "command": "PATH=\"/usr/bin:$PATH\" PYTHONDONTWRITEBYTECODE=1 python3 docs/experiments/patches/nba_m3_study/residual.py",
+  "commit": "75cf8f60e8e14b91f62f95f361136bd24fb36530",
+  "seed": 20261203,
+  "boot_reps": 2000,
+  "fold_edges": [
+    "2025-11-17",
+    "2025-12-15",
+    "2026-01-12"
+  ],
+  "coef_files": [
+    "docs/experiments/patches/nba_minutes_m2/coef_p1.json",
+    "docs/experiments/patches/nba_minutes_v2/min_coef2.json"
+  ],
+  "dev_rows": 3321,
+  "dev_rows_joined_to_m2_population": 3027,
+  "excluded": {
+    "no_control": 5798,
+    "ret_other_absent_or_ambiguous": 880,
+    "no_spread": 2209,
+    "abs_game_ambiguous": 79
+  },
+  "cells": [
+    {
+      "family": "abs_inj",
+      "role": "板凳",
+      "phase": "1",
+      "rows_total": 186,
+      "rows_joined": 124,
+      "res_m2": {
+        "player_games": 124,
+        "spells": 42,
+        "days": 29,
+        "mean": 2.182702148644237,
+        "sd": 4.596977134217032,
+        "p10": -3.129959764941941,
+        "p90": 8.47270628863565,
+        "ci": [
+          1.5270024840400023,
+          2.848691385839403
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          2.273,
+          2.739,
+          1.353
+        ],
+        "candidate": true
+      },
+      "res_v2": {
+        "player_games": 124,
+        "spells": 42,
+        "days": 29,
+        "mean": 2.1903499654285086,
+        "sd": 4.637575699602523,
+        "p10": -3.082027866950844,
+        "p90": 8.32665059145493,
+        "ci": [
+          1.524238446134875,
+          2.836934264729418
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          2.308,
+          2.798,
+          1.265
+        ],
+        "candidate": true
+      },
+      "res_naive": {
+        "player_games": 124,
+        "spells": 42,
+        "days": 29,
+        "mean": 2.0632098294625876,
+        "sd": 4.948138568559474,
+        "p10": -3.6310423274849213,
+        "p90": 8.413149962281574,
+        "ci": [
+          1.3311013799730733,
+          2.8251282502850326
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.946,
+          2.847,
+          1.146
+        ],
+        "candidate": true
+      },
+      "res_ctrl": {
+        "player_games": 124,
+        "spells": 42,
+        "days": 29,
+        "mean": 3.703494623655914,
+        "sd": 6.21353473356723,
+        "p10": -3.5700000000000007,
+        "p90": 13.0,
+        "ci": [
+          2.8346202239789196,
+          4.583371848739496
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          3.78,
+          4.755,
+          2.232
+        ],
+        "candidate": true
+      },
+      "mae_m2": 3.996949016803932,
+      "mae_v2": 4.063765314164078,
+      "m3_candidate": true
+    },
+    {
+      "family": "abs_inj",
+      "role": "板凳",
+      "phase": "2",
+      "rows_total": 85,
+      "rows_joined": 53,
+      "res_m2": {
+        "player_games": 53,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.6372679360853457,
+        "sd": 5.3715142093937915,
+        "p10": -3.1017413863903696,
+        "p90": 5.690357490544887,
+        "ci": [
+          -0.3038176344375053,
+          1.5084937248288484
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.877,
+          -0.57,
+          1.153
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 53,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.6073238548772838,
+        "sd": 5.436608573604254,
+        "p10": -3.4691713063942444,
+        "p90": 5.502308858918617,
+        "ci": [
+          -0.3929884862825028,
+          1.6078887818030578
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.69,
+          -0.632,
+          1.384
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 53,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.7221447292959166,
+        "sd": 5.457559982885286,
+        "p10": -4.107027364933759,
+        "p90": 5.949963343805104,
+        "ci": [
+          -0.3056499756211836,
+          1.7354769146861022
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.409,
+          -0.045,
+          1.181
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 53,
+        "spells": 16,
+        "days": 15,
+        "mean": 2.6050314465408806,
+        "sd": 7.174636731702734,
+        "p10": -3.8799999999999994,
+        "p90": 12.200000000000017,
+        "ci": [
+          1.283541390362511,
+          4.13786111111111
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          3.732,
+          1.439,
+          3.194
+        ],
+        "candidate": true
+      },
+      "mae_m2": 3.8995097141380657,
+      "mae_v2": 3.9740195289925757,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "板凳",
+      "phase": "3+",
+      "rows_total": 265,
+      "rows_joined": 195,
+      "res_m2": {
+        "player_games": 195,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.007790355002440026,
+        "sd": 5.397209560256442,
+        "p10": -6.688762536439569,
+        "p90": 6.8262333791182455,
+        "ci": [
+          -0.7661617334658111,
+          0.7513530349991342
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.175,
+          0.492,
+          -0.528
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 195,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.08760114042770432,
+        "sd": 5.443946988255149,
+        "p10": -6.712485669061904,
+        "p90": 6.8455675300412775,
+        "ci": [
+          -0.8848761387956929,
+          0.6589989898618661
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.285,
+          0.434,
+          -0.602
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 195,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.062361401593889844,
+        "sd": 5.4338729061747095,
+        "p10": -6.164105833263267,
+        "p90": 6.899739647784238,
+        "ci": [
+          -0.7828396621991903,
+          0.6508336740820142
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.375,
+          0.445,
+          -0.416
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 195,
+        "spells": 21,
+        "days": 42,
+        "mean": 1.9154700854700855,
+        "sd": 8.055363893065406,
+        "p10": -8.599999999999998,
+        "p90": 12.799999999999997,
+        "ci": [
+          0.8069239147866996,
+          2.93189409200791
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.669,
+          1.375,
+          3.003
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.117308669849669,
+      "mae_v2": 4.153371483474855,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "接手人",
+      "phase": "1",
+      "rows_total": 36,
+      "rows_joined": 27,
+      "res_m2": {
+        "player_games": 27,
+        "spells": 27,
+        "days": 24,
+        "mean": 2.1087284607106325,
+        "sd": 6.068230953442114,
+        "p10": -2.5452616899655203,
+        "p90": 10.576994980072476,
+        "ci": [
+          -0.1385752182746999,
+          4.321995003455668
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.442,
+          4.413,
+          2.461
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 27,
+        "spells": 27,
+        "days": 24,
+        "mean": 2.11399551374578,
+        "sd": 6.018554925572446,
+        "p10": -2.6073872664667563,
+        "p90": 10.503408989066028,
+        "ci": [
+          -0.12111904582536022,
+          4.256161491544993
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.468,
+          4.497,
+          2.398
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 27,
+        "spells": 27,
+        "days": 24,
+        "mean": 1.9141492688146504,
+        "sd": 5.992695651223661,
+        "p10": -2.499250811809416,
+        "p90": 10.705229550841697,
+        "ci": [
+          -0.22375470031867395,
+          4.242164034996089
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.954,
+          4.471,
+          2.359
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 27,
+        "spells": 27,
+        "days": 24,
+        "mean": 3.371604938271605,
+        "sd": 8.037682106794794,
+        "p10": -4.4,
+        "p90": 13.400000000000002,
+        "ci": [
+          0.5306730769230769,
+          6.280976190476186
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.26,
+          5.163,
+          5.257
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.212278337541191,
+      "mae_v2": 4.144334711146639,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "接手人",
+      "phase": "2",
+      "rows_total": 13,
+      "rows_joined": 9,
+      "res_m2": {
+        "player_games": 9,
+        "spells": 9,
+        "days": 9,
+        "mean": 1.2125892267391665,
+        "sd": 8.6781551864751,
+        "p10": -6.3116284084365475,
+        "p90": 14.158529014833087,
+        "ci": [
+          -3.86270111265023,
+          6.945216953976303
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 2,
+        "fold_means": [
+          null,
+          -5.108,
+          null,
+          4.2
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 9,
+        "spells": 9,
+        "days": 9,
+        "mean": 1.2309123062248473,
+        "sd": 8.533340874630264,
+        "p10": -6.322118708420087,
+        "p90": 13.886790888152603,
+        "ci": [
+          -3.9721959246785037,
+          6.776215985126231
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 2,
+        "fold_means": [
+          null,
+          -5.148,
+          null,
+          4.167
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 9,
+        "spells": 9,
+        "days": 9,
+        "mean": 1.3349223601165496,
+        "sd": 8.881199970596684,
+        "p10": -7.1420279395404425,
+        "p90": 15.154137795796471,
+        "ci": [
+          -3.819467682009338,
+          6.888906227269951
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 2,
+        "fold_means": [
+          null,
+          -5.38,
+          null,
+          4.19
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 9,
+        "spells": 9,
+        "days": 9,
+        "mean": 3.4000000000000004,
+        "sd": 9.459386872308373,
+        "p10": -6.199999999999999,
+        "p90": 17.16,
+        "ci": [
+          -2.1333333333333333,
+          9.422777777777775
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 2,
+        "fold_means": [
+          null,
+          -1.067,
+          null,
+          6.95
+        ],
+        "candidate": false
+      },
+      "mae_m2": 6.326623743463277,
+      "mae_v2": 6.222260777085783,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "接手人",
+      "phase": "3+",
+      "rows_total": 43,
+      "rows_joined": 40,
+      "res_m2": {
+        "player_games": 40,
+        "spells": 15,
+        "days": 35,
+        "mean": 0.8505859277674389,
+        "sd": 4.63953999445605,
+        "p10": -4.995761923922301,
+        "p90": 6.015159741639124,
+        "ci": [
+          -0.5644737115387405,
+          2.1390188853137926
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.4,
+          1.61,
+          0.49
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 40,
+        "spells": 15,
+        "days": 35,
+        "mean": 0.7929040201752814,
+        "sd": 4.464879783105617,
+        "p10": -5.1563910678150995,
+        "p90": 5.89785542133556,
+        "ci": [
+          -0.5490053689155431,
+          2.00280550401581
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.313,
+          1.504,
+          0.523
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 40,
+        "spells": 15,
+        "days": 35,
+        "mean": 0.3335066665678858,
+        "sd": 4.6768673377324665,
+        "p10": -6.245367135547938,
+        "p90": 5.587944838975351,
+        "ci": [
+          -1.0366891936083136,
+          1.6812302647427781
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.53,
+          1.252,
+          0.269
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 40,
+        "spells": 15,
+        "days": 35,
+        "mean": 2.2270833333333337,
+        "sd": 8.298173422996152,
+        "p10": -7.199999999999999,
+        "p90": 10.400000000000006,
+        "ci": [
+          0.06665598290598303,
+          4.456446158008657
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.31,
+          4.089,
+          2.292
+        ],
+        "candidate": true
+      },
+      "mae_m2": 3.496505500885836,
+      "mae_v2": 3.4150063139023237,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "原正選",
+      "phase": "1",
+      "rows_total": 161,
+      "rows_joined": 160,
+      "res_m2": {
+        "player_games": 160,
+        "spells": 43,
+        "days": 30,
+        "mean": 0.23588526969378415,
+        "sd": 5.534176973041535,
+        "p10": -5.971557452130444,
+        "p90": 5.747130120340612,
+        "ci": [
+          -0.923309079358048,
+          1.2641633017065745
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.648,
+          0.6,
+          0.686
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 160,
+        "spells": 43,
+        "days": 30,
+        "mean": 0.2330697187008016,
+        "sd": 5.5522328020271505,
+        "p10": -6.003621793796064,
+        "p90": 5.633434278607187,
+        "ci": [
+          -1.017197617509411,
+          1.2937775171577504
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.677,
+          0.65,
+          0.643
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 160,
+        "spells": 43,
+        "days": 30,
+        "mean": 0.15179143758480867,
+        "sd": 5.679820640075477,
+        "p10": -5.821531209907044,
+        "p90": 5.897153746133453,
+        "ci": [
+          -1.1333889511673523,
+          1.2369498552221596
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.836,
+          0.553,
+          0.663
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 160,
+        "spells": 43,
+        "days": 30,
+        "mean": 0.8001041666666666,
+        "sd": 6.620840531170185,
+        "p10": -7.0,
+        "p90": 8.0,
+        "ci": [
+          -0.7630012531328322,
+          2.2414833987213014
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.051,
+          0.584,
+          1.859
+        ],
+        "candidate": false
+      },
+      "mae_m2": 3.95372786053965,
+      "mae_v2": 3.963570354333515,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "原正選",
+      "phase": "2",
+      "rows_total": 57,
+      "rows_joined": 56,
+      "res_m2": {
+        "player_games": 56,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.557906441910052,
+        "sd": 5.304120163780792,
+        "p10": -5.381429669073711,
+        "p90": 5.836795301623406,
+        "ci": [
+          -0.27661139968287385,
+          1.4298969111920203
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.226,
+          1.497,
+          0.448
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 56,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.5792990134941506,
+        "sd": 5.382920344183752,
+        "p10": -5.425914224660318,
+        "p90": 6.590940478513128,
+        "ci": [
+          -0.33311956931826076,
+          1.5914845219576288
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.346,
+          1.58,
+          0.604
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 56,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.5003961469775767,
+        "sd": 5.371231374337744,
+        "p10": -5.499996148857091,
+        "p90": 5.940769849903694,
+        "ci": [
+          -0.5009473413572695,
+          1.5385807336340722
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.381,
+          1.261,
+          0.798
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 56,
+        "spells": 16,
+        "days": 15,
+        "mean": 0.6708333333333333,
+        "sd": 6.745952958117282,
+        "p10": -8.4,
+        "p90": 7.5,
+        "ci": [
+          -1.0107671957671955,
+          2.281081871345027
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.159,
+          1.76,
+          0.419
+        ],
+        "candidate": false
+      },
+      "mae_m2": 4.010883443139769,
+      "mae_v2": 4.107903698927304,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj",
+      "role": "原正選",
+      "phase": "3+",
+      "rows_total": 175,
+      "rows_joined": 175,
+      "res_m2": {
+        "player_games": 175,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.2087927598987693,
+        "sd": 4.290453961248478,
+        "p10": -5.322603514408108,
+        "p90": 5.131217414260806,
+        "ci": [
+          -0.9086838944730087,
+          0.5084857637643295
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.266,
+          -0.521,
+          0.212
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 175,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.26678463285976073,
+        "sd": 4.290360277903867,
+        "p10": -5.387584104149433,
+        "p90": 5.044573858566537,
+        "ci": [
+          -0.9849424452360974,
+          0.4550443313003387
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.336,
+          -0.593,
+          0.184
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 175,
+        "spells": 21,
+        "days": 42,
+        "mean": -0.20347831261130583,
+        "sd": 4.3202434711433915,
+        "p10": -5.137038595976216,
+        "p90": 5.0930941877061,
+        "ci": [
+          -0.9420317378326585,
+          0.5234499106822214
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.294,
+          -0.561,
+          0.306
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 175,
+        "spells": 21,
+        "days": 42,
+        "mean": 1.0598095238095233,
+        "sd": 6.313251634138277,
+        "p10": -7.0,
+        "p90": 8.799999999999997,
+        "ci": [
+          -0.12945618977160625,
+          2.2410925089403344
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.517,
+          1.537,
+          1.105
+        ],
+        "candidate": false
+      },
+      "mae_m2": 3.264299863593119,
+      "mae_v2": 3.2630702739197375,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj_single_pooled",
+      "role": "板凳",
+      "phase": "all",
+      "rows_total": 536,
+      "rows_joined": 372,
+      "res_m2": {
+        "player_games": 372,
+        "spells": 57,
+        "days": 55,
+        "mean": 0.8142772790831526,
+        "sd": 5.221885682943274,
+        "p10": -4.831529315056538,
+        "p90": 6.903907825970118,
+        "ci": [
+          0.333091104312041,
+          1.2876235335047144
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.891,
+          1.067,
+          0.36
+        ],
+        "candidate": true
+      },
+      "res_v2": {
+        "player_games": 372,
+        "spells": 57,
+        "days": 55,
+        "mean": 0.7707240259092166,
+        "sd": 5.275890742259587,
+        "p10": -5.125569584598648,
+        "p90": 7.143178868501783,
+        "ci": [
+          0.3014704616769258,
+          1.2428353107735073
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.816,
+          1.047,
+          0.319
+        ],
+        "candidate": true
+      },
+      "res_naive": {
+        "player_games": 372,
+        "spells": 57,
+        "days": 55,
+        "mean": 0.7579333768689138,
+        "sd": 5.353069776137464,
+        "p10": -5.633294309860386,
+        "p90": 7.314213020606665,
+        "ci": [
+          0.2760200382481026,
+          1.2513718182314586
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.612,
+          1.16,
+          0.346
+        ],
+        "candidate": true
+      },
+      "res_ctrl": {
+        "player_games": 372,
+        "spells": 57,
+        "days": 55,
+        "mean": 2.6097222222222216,
+        "sd": 7.389123950294797,
+        "p10": -6.0,
+        "p90": 13.0,
+        "ci": [
+          1.9062308114035087,
+          3.319248130776018
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          2.63,
+          2.496,
+          2.75
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.046158289122822,
+      "mae_v2": 4.09794992814664,
+      "m3_candidate": true
+    },
+    {
+      "family": "abs_inj_single_pooled",
+      "role": "接手人",
+      "phase": "all",
+      "rows_total": 92,
+      "rows_joined": 76,
+      "res_m2": {
+        "player_games": 76,
+        "spells": 40,
+        "days": 52,
+        "mean": 1.3404264288228571,
+        "sd": 5.686314152680633,
+        "p10": -4.599629597699822,
+        "p90": 8.602332799521365,
+        "ci": [
+          -0.11874501772604702,
+          2.7723611698262265
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.524,
+          2.927,
+          1.735
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 76,
+        "spells": 40,
+        "days": 52,
+        "mean": 1.3141085583443541,
+        "sd": 5.57376691998311,
+        "p10": -4.661536785820395,
+        "p90": 8.428381646022729,
+        "ci": [
+          -0.20024706169586376,
+          2.7115122346003377
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.583,
+          2.919,
+          1.727
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 76,
+        "spells": 40,
+        "days": 52,
+        "mean": 1.0136394494968413,
+        "sd": 5.726087183084272,
+        "p10": -5.888689957960333,
+        "p90": 8.1627311710509,
+        "ci": [
+          -0.5825624411056216,
+          2.377513107876528
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -1.226,
+          2.832,
+          1.587
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 76,
+        "spells": 40,
+        "days": 52,
+        "mean": 2.772587719298246,
+        "sd": 8.251233669353741,
+        "p10": -7.0,
+        "p90": 14.0,
+        "ci": [
+          1.0163732511658894,
+          4.528295591787439
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.138,
+          4.419,
+          4.004
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.085938800529145,
+      "mae_v2": 4.00654785198453,
+      "m3_candidate": false
+    },
+    {
+      "family": "abs_inj_single_pooled",
+      "role": "原正選",
+      "phase": "all",
+      "rows_total": 393,
+      "rows_joined": 391,
+      "res_m2": {
+        "player_games": 391,
+        "spells": 58,
+        "days": 55,
+        "mean": 0.08298125553883305,
+        "sd": 4.974634447760024,
+        "p10": -5.851823665120762,
+        "p90": 5.495653770732961,
+        "ci": [
+          -0.49601582243726017,
+          0.6828487153866468
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.405,
+          0.242,
+          0.437
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 391,
+        "spells": 58,
+        "days": 55,
+        "mean": 0.058937567768139444,
+        "sd": 4.996573846113915,
+        "p10": -5.8355080508764985,
+        "p90": 5.464989689390784,
+        "ci": [
+          -0.5332100562164256,
+          0.677209341484434
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.468,
+          0.244,
+          0.424
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 391,
+        "spells": 58,
+        "days": 55,
+        "mean": 0.042711277589092524,
+        "sd": 5.0606625797548235,
+        "p10": -5.400969650221803,
+        "p90": 5.62513907699169,
+        "ci": [
+          -0.5985255609967134,
+          0.6806737900224077
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -0.516,
+          0.172,
+          0.513
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 391,
+        "spells": 58,
+        "days": 55,
+        "mean": 0.8978260869565212,
+        "sd": 6.488042494037362,
+        "p10": -7.0,
+        "p90": 8.0,
+        "ci": [
+          0.02075782609049076,
+          1.8150873383704615
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.225,
+          1.158,
+          1.334
+        ],
+        "candidate": true
+      },
+      "mae_m2": 3.6533463085191,
+      "mae_v2": 3.6707190838088115,
+      "m3_candidate": false
+    },
+    {
+      "family": "multi_abs",
+      "role": "板凳",
+      "phase": "all",
+      "rows_total": 99,
+      "rows_joined": 58,
+      "res_m2": {
+        "player_games": 58,
+        "spells": 17,
+        "days": 21,
+        "mean": 1.7790857281878731,
+        "sd": 6.365852024116529,
+        "p10": -5.5983688484459675,
+        "p90": 8.584275644635008,
+        "ci": [
+          0.3793596534460136,
+          3.31950054614917
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.781,
+          1.659,
+          2.047
+        ],
+        "candidate": true
+      },
+      "res_v2": {
+        "player_games": 58,
+        "spells": 17,
+        "days": 21,
+        "mean": 1.6176805135010741,
+        "sd": 6.410939229574504,
+        "p10": -5.80665392031797,
+        "p90": 8.446096718030207,
+        "ci": [
+          0.27449374526437403,
+          3.1330886973773273
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.565,
+          1.44,
+          2.365
+        ],
+        "candidate": true
+      },
+      "res_naive": {
+        "player_games": 58,
+        "spells": 17,
+        "days": 21,
+        "mean": 1.6858811967300387,
+        "sd": 6.446927193050579,
+        "p10": -5.576314057637412,
+        "p90": 9.248608873280867,
+        "ci": [
+          0.20800698817495775,
+          3.2170744095097157
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.426,
+          1.803,
+          3.061
+        ],
+        "candidate": true
+      },
+      "res_ctrl": {
+        "player_games": 58,
+        "spells": 17,
+        "days": 21,
+        "mean": 3.685344827586207,
+        "sd": 7.103033888756045,
+        "p10": -4.3,
+        "p90": 13.0,
+        "ci": [
+          2.126625,
+          5.567399691358024
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          3.546,
+          3.429,
+          5.167
+        ],
+        "candidate": true
+      },
+      "mae_m2": 5.086250346921362,
+      "mae_v2": 5.071251353512773,
+      "m3_candidate": true
+    },
+    {
+      "family": "multi_abs",
+      "role": "接手人",
+      "phase": "all",
+      "rows_total": 40,
+      "rows_joined": 36,
+      "res_m2": {
+        "player_games": 36,
+        "spells": 15,
+        "days": 20,
+        "mean": 1.3614724442046358,
+        "sd": 5.547705056576291,
+        "p10": -5.535363011054768,
+        "p90": 8.024420474773509,
+        "ci": [
+          -0.5013200408159002,
+          3.020722688299651
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.557,
+          0.632,
+          5.323
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 36,
+        "spells": 15,
+        "days": 20,
+        "mean": 1.2745031605000006,
+        "sd": 5.610092206055222,
+        "p10": -5.689205388243709,
+        "p90": 7.775405256310334,
+        "ci": [
+          -0.6004195224233922,
+          2.9624758579785424
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.398,
+          0.428,
+          5.632
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 36,
+        "spells": 15,
+        "days": 20,
+        "mean": 1.089531414360695,
+        "sd": 5.7627223773884735,
+        "p10": -6.15596203785014,
+        "p90": 8.249531722586008,
+        "ci": [
+          -0.7230917079818685,
+          2.715927152484025
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.053,
+          0.846,
+          5.613
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 36,
+        "spells": 15,
+        "days": 20,
+        "mean": 5.168055555555554,
+        "sd": 7.126298684205422,
+        "p10": -2.25,
+        "p90": 15.1,
+        "ci": [
+          2.7577642463235295,
+          7.200406504065039
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          5.395,
+          3.633,
+          5.5
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.40105733631228,
+      "mae_v2": 4.459918492174053,
+      "m3_candidate": false
+    },
+    {
+      "family": "multi_abs",
+      "role": "原正選",
+      "phase": "all",
+      "rows_total": 64,
+      "rows_joined": 62,
+      "res_m2": {
+        "player_games": 62,
+        "spells": 17,
+        "days": 22,
+        "mean": 2.312403953747023,
+        "sd": 5.799958714731988,
+        "p10": -3.2751769394352057,
+        "p90": 8.56786241212193,
+        "ci": [
+          0.8982199197547699,
+          3.909065609645087
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.261,
+          4.24,
+          2.069
+        ],
+        "candidate": true
+      },
+      "res_v2": {
+        "player_games": 62,
+        "spells": 17,
+        "days": 22,
+        "mean": 2.2245204639926723,
+        "sd": 5.820817084924796,
+        "p10": -3.455331761130168,
+        "p90": 8.260163608758475,
+        "ci": [
+          0.8803771870576469,
+          3.7795186385300923
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.103,
+          4.106,
+          2.13
+        ],
+        "candidate": true
+      },
+      "res_naive": {
+        "player_games": 62,
+        "spells": 17,
+        "days": 22,
+        "mean": 2.143643927430056,
+        "sd": 5.947093166814656,
+        "p10": -4.1274968909140615,
+        "p90": 9.153097414101273,
+        "ci": [
+          0.7156461369751278,
+          3.7284907916033174
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.901,
+          4.272,
+          1.998
+        ],
+        "candidate": true
+      },
+      "res_ctrl": {
+        "player_games": 62,
+        "spells": 17,
+        "days": 22,
+        "mean": 3.3661290322580646,
+        "sd": 7.040360465228005,
+        "p10": -3.2249999999999996,
+        "p90": 11.899999999999999,
+        "ci": [
+          1.4097893518518516,
+          5.5013771186440685
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          1.316,
+          4.995,
+          4.903
+        ],
+        "candidate": true
+      },
+      "mae_m2": 4.783716092380465,
+      "mae_v2": 4.764763344568227,
+      "m3_candidate": true
+    },
+    {
+      "family": "ret",
+      "role": "本人",
+      "phase": "1",
+      "rows_total": 50,
+      "rows_joined": 50,
+      "res_m2": {
+        "player_games": 50,
+        "spells": 50,
+        "days": 35,
+        "mean": 1.0572910063297356,
+        "sd": 5.323063760383402,
+        "p10": -4.814900272238143,
+        "p90": 7.806673063259984,
+        "ci": [
+          -0.23718257763914993,
+          2.2478054799756895
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.943,
+          1.678,
+          0.586
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 50,
+        "spells": 50,
+        "days": 35,
+        "mean": 1.0495912551941395,
+        "sd": 5.33626451397718,
+        "p10": -4.643139657449217,
+        "p90": 7.66609050088855,
+        "ci": [
+          -0.24363975953248326,
+          2.326532974053826
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.932,
+          1.755,
+          0.505
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 50,
+        "spells": 50,
+        "days": 35,
+        "mean": -1.111971499565586,
+        "sd": 5.4672665095942605,
+        "p10": -6.937094064257698,
+        "p90": 4.603556588987091,
+        "ci": [
+          -2.490596321951905,
+          0.2748685725079643
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          -1.201,
+          -0.524,
+          -1.572
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 50,
+        "spells": 50,
+        "days": 35,
+        "mean": -1.0790000000000004,
+        "sd": 6.489512566904318,
+        "p10": -9.05,
+        "p90": 8.05,
+        "ci": [
+          -3.0034126984126983,
+          0.5892196327683611
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.869,
+          -1.237,
+          -2.373
+        ],
+        "candidate": false
+      },
+      "mae_m2": 4.27095128118357,
+      "mae_v2": 4.26060480256669,
+      "m3_candidate": false
+    },
+    {
+      "family": "ret",
+      "role": "本人",
+      "phase": "2-3",
+      "rows_total": 87,
+      "rows_joined": 87,
+      "res_m2": {
+        "player_games": 87,
+        "spells": 64,
+        "days": 48,
+        "mean": -0.739142332229027,
+        "sd": 5.802483697071538,
+        "p10": -7.915256318581759,
+        "p90": 4.952085566249937,
+        "ci": [
+          -1.9874813474476967,
+          0.5152669590002524
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.635,
+          -2.282,
+          0.234
+        ],
+        "candidate": false
+      },
+      "res_v2": {
+        "player_games": 87,
+        "spells": 64,
+        "days": 48,
+        "mean": -0.7637706643257806,
+        "sd": 5.7853938104877285,
+        "p10": -7.742786072953841,
+        "p90": 4.905535867886505,
+        "ci": [
+          -2.0355001922890334,
+          0.5211014342388297
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.58,
+          -2.31,
+          0.237
+        ],
+        "candidate": false
+      },
+      "res_naive": {
+        "player_games": 87,
+        "spells": 64,
+        "days": 48,
+        "mean": -1.2928682393432065,
+        "sd": 5.960361253588624,
+        "p10": -9.1993315044483,
+        "p90": 4.631990642272197,
+        "ci": [
+          -2.601077923706957,
+          0.022160106199558115
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.273,
+          -2.915,
+          -0.357
+        ],
+        "candidate": false
+      },
+      "res_ctrl": {
+        "player_games": 87,
+        "spells": 64,
+        "days": 48,
+        "mean": -1.7019157088122614,
+        "sd": 5.827145901925009,
+        "p10": -8.0,
+        "p90": 4.0,
+        "ci": [
+          -2.7952818967110127,
+          -0.5283027777777781
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "fold_means": [
+          null,
+          0.04,
+          -3.786,
+          -0.305
+        ],
+        "candidate": false
+      },
+      "mae_m2": 3.9435744603415155,
+      "mae_v2": 3.909370299152739,
+      "m3_candidate": false
+    }
+  ],
+  "s_formula": [
+    {
+      "role": "接手人",
+      "phase": "1",
+      "player_games": 36,
+      "spells": 36,
+      "pts": {
+        "resid_per_min": 0.016426323132117636,
+        "ci": [
+          -0.05609831006709531,
+          0.09097645571272946
+        ],
+        "mean_S_rate": 0.45642435560091393,
+        "vs_control_excess_per_min": 0.08828823371120627,
+        "fold_means": [
+          null,
+          0.0638,
+          -0.0274,
+          0.0326
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.006810661203524321,
+        "ci": [
+          -0.010805495313189209,
+          0.025059054489465188
+        ],
+        "mean_S_rate": 0.06332508540281052,
+        "vs_control_excess_per_min": 0.017511440829043202,
+        "fold_means": [
+          null,
+          0.0256,
+          -0.0099,
+          0.0121
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "接手人",
+      "phase": "2",
+      "player_games": 13,
+      "spells": 13,
+      "pts": {
+        "resid_per_min": 0.09661073000229607,
+        "ci": [
+          -0.03416255071434932,
+          0.2325849739190647
+        ],
+        "mean_S_rate": 0.4544096781609693,
+        "vs_control_excess_per_min": 0.192988924978628,
+        "fold_means": [
+          null,
+          -0.047,
+          0.2473,
+          0.08
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.027334063578352694,
+        "ci": [
+          -0.014928450030558186,
+          0.0715730815964407
+        ],
+        "mean_S_rate": 0.05089722893865412,
+        "vs_control_excess_per_min": 0.04969949267876645,
+        "fold_means": [
+          null,
+          0.032,
+          0.0706,
+          -0.0104
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "接手人",
+      "phase": "3+",
+      "player_games": 43,
+      "spells": 17,
+      "pts": {
+        "resid_per_min": 0.03164786848608096,
+        "ci": [
+          -0.021039071665909556,
+          0.08360759861830427
+        ],
+        "mean_S_rate": 0.522198285360073,
+        "vs_control_excess_per_min": 0.0807787714639441,
+        "fold_means": [
+          null,
+          0.0051,
+          0.0654,
+          0.0121
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.021152214804548344,
+        "ci": [
+          0.007680309904678372,
+          0.03486037453716192
+        ],
+        "mean_S_rate": 0.06260846895613541,
+        "vs_control_excess_per_min": 0.03733640711080915,
+        "fold_means": [
+          null,
+          0.0066,
+          0.0355,
+          0.0165
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": true
+      }
+    },
+    {
+      "role": "接手人",
+      "phase": "all",
+      "player_games": 92,
+      "spells": 50,
+      "pts": {
+        "resid_per_min": 0.0340512906295493,
+        "ci": [
+          -0.006416792066152459,
+          0.07532219761872973
+        ],
+        "mean_S_rate": 0.4889470057929377,
+        "vs_control_excess_per_min": 0.0976561776649223,
+        "fold_means": [
+          null,
+          0.021,
+          0.0462,
+          0.031
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.016526801753523324,
+        "ci": [
+          0.007609179472493483,
+          0.025999350692058068
+        ],
+        "mean_S_rate": 0.06141186945601671,
+        "vs_control_excess_per_min": 0.03142051143955631,
+        "fold_means": [
+          null,
+          0.0166,
+          0.0208,
+          0.0103
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": true
+      }
+    },
+    {
+      "role": "板凳",
+      "phase": "1",
+      "player_games": 186,
+      "spells": 43,
+      "pts": {
+        "resid_per_min": 0.006501698653055761,
+        "ci": [
+          -0.01426671937041469,
+          0.02768404870563878
+        ],
+        "mean_S_rate": 0.4066068137211621,
+        "vs_control_excess_per_min": 0.043007672705188425,
+        "fold_means": [
+          null,
+          0.027,
+          0.0046,
+          -0.0137
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": -0.0022412419373770277,
+        "ci": [
+          -0.009485676944870331,
+          0.005277757555465122
+        ],
+        "mean_S_rate": 0.05663340946525303,
+        "vs_control_excess_per_min": 0.002792600608490022,
+        "fold_means": [
+          null,
+          0.0096,
+          -0.0054,
+          -0.0112
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "板凳",
+      "phase": "2",
+      "player_games": 85,
+      "spells": 16,
+      "pts": {
+        "resid_per_min": 0.0018554249222185308,
+        "ci": [
+          -0.044005003851757776,
+          0.053905646619028524
+        ],
+        "mean_S_rate": 0.41803407784021246,
+        "vs_control_excess_per_min": 0.04917232846124038,
+        "fold_means": [
+          null,
+          0.0545,
+          -0.0561,
+          0.0161
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.0017027383611294123,
+        "ci": [
+          -0.008962404223116567,
+          0.011780613406763866
+        ],
+        "mean_S_rate": 0.054159753965451286,
+        "vs_control_excess_per_min": 0.010196397362118742,
+        "fold_means": [
+          null,
+          0.0097,
+          0.0024,
+          -0.0161
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "板凳",
+      "phase": "3+",
+      "player_games": 265,
+      "spells": 21,
+      "pts": {
+        "resid_per_min": -0.027671798663649914,
+        "ci": [
+          -0.049028480771901646,
+          -0.005517265396295234
+        ],
+        "mean_S_rate": 0.44373985159370655,
+        "vs_control_excess_per_min": 0.011630076376386,
+        "fold_means": [
+          null,
+          -0.0395,
+          -0.0196,
+          -0.0255
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": true
+      },
+      "fg3m": {
+        "resid_per_min": -0.0015786430892272025,
+        "ci": [
+          -0.007393155964306442,
+          0.004125217293826053
+        ],
+        "mean_S_rate": 0.05450869980000225,
+        "vs_control_excess_per_min": 0.0002714889834105945,
+        "fold_means": [
+          null,
+          -0.0111,
+          0.0003,
+          0.0078
+        ],
+        "folds_same_dir": 1,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "板凳",
+      "phase": "all",
+      "player_games": 536,
+      "spells": 58,
+      "pts": {
+        "resid_per_min": -0.011273554339857305,
+        "ci": [
+          -0.027176802694608884,
+          0.006174854524472737
+        ],
+        "mean_S_rate": 0.42690209341120466,
+        "vs_control_excess_per_min": 0.02829030196597022,
+        "fold_means": [
+          null,
+          -0.0005,
+          -0.0172,
+          -0.0161
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": -0.0013041060546873742,
+        "ci": [
+          -0.005394192859044424,
+          0.0029370086127376125
+        ],
+        "mean_S_rate": 0.05519236577533668,
+        "vs_control_excess_per_min": 0.002672187661622433,
+        "fold_means": [
+          null,
+          -0.0005,
+          -0.0013,
+          -0.0024
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "原正選",
+      "phase": "1",
+      "player_games": 161,
+      "spells": 43,
+      "pts": {
+        "resid_per_min": 0.013795230552466564,
+        "ci": [
+          -0.011370974075942791,
+          0.04368288842728113
+        ],
+        "mean_S_rate": 0.5283886533103569,
+        "vs_control_excess_per_min": 0.014234383127868384,
+        "fold_means": [
+          null,
+          -0.0196,
+          0.0424,
+          0.0106
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": -0.0030658221191761084,
+        "ci": [
+          -0.009014268533450541,
+          0.0020970025463655454
+        ],
+        "mean_S_rate": 0.058399295714799945,
+        "vs_control_excess_per_min": -0.0017243709941149419,
+        "fold_means": [
+          null,
+          -0.0124,
+          0.0037,
+          -0.0023
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "原正選",
+      "phase": "2",
+      "player_games": 57,
+      "spells": 16,
+      "pts": {
+        "resid_per_min": 0.009109318215676041,
+        "ci": [
+          -0.03313212095165583,
+          0.042933232281003667
+        ],
+        "mean_S_rate": 0.5229901612522244,
+        "vs_control_excess_per_min": 0.03292007935559772,
+        "fold_means": [
+          null,
+          -0.0454,
+          0.0424,
+          0.0423
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": -0.006150823290796291,
+        "ci": [
+          -0.01602097587354276,
+          0.004511983184658932
+        ],
+        "mean_S_rate": 0.05589055724105655,
+        "vs_control_excess_per_min": -0.011098795424429219,
+        "fold_means": [
+          null,
+          -0.0132,
+          -0.003,
+          0.0001
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "原正選",
+      "phase": "3+",
+      "player_games": 175,
+      "spells": 21,
+      "pts": {
+        "resid_per_min": 0.016934601547788475,
+        "ci": [
+          -0.011366391437170565,
+          0.041575191653167885
+        ],
+        "mean_S_rate": 0.5235516351409799,
+        "vs_control_excess_per_min": 0.0357379340973313,
+        "fold_means": [
+          null,
+          0.0336,
+          0.0064,
+          0.0119
+        ],
+        "folds_same_dir": 3,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": 0.0005377918631985096,
+        "ci": [
+          -0.005362189869420946,
+          0.006170398280342512
+        ],
+        "mean_S_rate": 0.057730241088378716,
+        "vs_control_excess_per_min": 0.0012518911097689628,
+        "fold_means": [
+          null,
+          0.0021,
+          -0.0041,
+          0.0043
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    },
+    {
+      "role": "原正選",
+      "phase": "all",
+      "player_games": 393,
+      "spells": 58,
+      "pts": {
+        "resid_per_min": 0.014451719514278788,
+        "ci": [
+          -0.0035997140818027715,
+          0.033401430647012856
+        ],
+        "mean_S_rate": 0.5254732303068227,
+        "vs_control_excess_per_min": 0.0263934495344275,
+        "fold_means": [
+          null,
+          -0.0011,
+          0.0273,
+          0.0151
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      },
+      "fg3m": {
+        "resid_per_min": -0.0019661432846750882,
+        "ci": [
+          -0.005681301677666374,
+          0.0017573836637737848
+        ],
+        "mean_S_rate": 0.057730171559393625,
+        "vs_control_excess_per_min": -0.0018461550371364293,
+        "fold_means": [
+          null,
+          -0.0063,
+          -0.0006,
+          0.001
+        ],
+        "folds_same_dir": 2,
+        "folds_with_data": 3,
+        "candidate": false
+      }
+    }
+  ],
+  "live_consistency": {
+    "pairs": 137,
+    "m2_ratio": {
+      "n": 137,
+      "median_abs_diff": 0.0003514489086517969,
+      "p90_abs_diff": 0.005480739395499645,
+      "max_abs_diff": 0.01998320487146321,
+      "share_within_0.005": 0.8540145985401459
+    },
+    "v2_ratio": {
+      "n": 137,
+      "median_abs_diff": 0.0004158490931320813,
+      "p90_abs_diff": 0.005615336593514542,
+      "max_abs_diff": 0.01853027226358006,
+      "share_within_0.005": 0.8613138686131386
+    },
+    "pool_persist_agree": 137,
+    "pool_persist_nonzero_ledger": 0,
+    "pool_persist_nonzero_hist": 0,
+    "worst5": [
+      {
+        "day": "2026-12-02",
+        "pid": "4431823",
+        "player": "Miles McBride",
+        "ledger_m2": 1.0676,
+        "hist_m2": 1.047616795128537,
+        "ledger_v2": 1.0756,
+        "hist_v2": 1.0570697277364198,
+        "ledger_pool_persist": 0.0,
+        "hist_pool_persist": 0
+      },
+      {
+        "day": "2026-12-02",
+        "pid": "3914044",
+        "player": "Landry Shamet",
+        "ledger_m2": 0.9698,
+        "hist_m2": 0.9822370207422616,
+        "ledger_v2": 0.9724,
+        "hist_v2": 0.9847638115521068,
+        "ledger_pool_persist": 0.0,
+        "hist_pool_persist": 0
+      },
+      {
+        "day": "2026-12-02",
+        "pid": "3147657",
+        "player": "Mikal Bridges",
+        "ledger_m2": 0.9646,
+        "hist_m2": 0.9763559045990794,
+        "ledger_v2": 0.9705,
+        "hist_v2": 0.9821706842229396,
+        "ledger_pool_persist": 0.0,
+        "hist_pool_persist": 0
+      },
+      {
+        "day": "2026-12-02",
+        "pid": "3062679",
+        "player": "Josh Hart",
+        "ledger_m2": 0.9689,
+        "hist_m2": 0.9803549098674965,
+        "ledger_v2": 0.9698,
+        "hist_v2": 0.9812615166881382,
+        "ledger_pool_persist": 0.0,
+        "hist_pool_persist": 0
+      },
+      {
+        "day": "2026-12-02",
+        "pid": "3934719",
+        "player": "OG Anunoby",
+        "ledger_m2": 0.9695,
+        "hist_m2": 0.9802885758656502,
+        "ledger_v2": 0.9725,
+        "hist_v2": 0.9832345069464721,
+        "ledger_pool_persist": 0.0,
+        "hist_pool_persist": 0
+      }
+    ]
+  }
+}
