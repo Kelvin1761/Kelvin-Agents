@@ -22,6 +22,10 @@ import importlib.util
 import json
 import math
 import multiprocessing
+import queue
+import threading
+import time
+import warnings
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -104,7 +108,7 @@ def load_ledger(ledger=None):
                 if r.get('outcome') in ('hit', 'miss', 'void') and verified(r):
                     mins = _minutes(r.get('minutes'))
                     if mins is not None and r.get('player'):
-                        minutes[r['player']][day] = mins
+                        minutes[r['player']].setdefault(day, []).append((r.get('settled_at'), mins))
                     m = STAT.get(str(r.get('market')).lower())
                     if m == 'reb' and isinstance(r.get('actual'), (int, float)) and not isinstance(r.get('actual'), bool):
                         rebs[r['player']][day] = float(r['actual'])
@@ -156,8 +160,29 @@ def _history(series, day, n=None):
 
 # --------------------------------------------------------------------------------------- tags
 
-def _h1(data, player, day):
-    played = data['minutes'].get(player, {})
+def _timestamp(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        return parsed if parsed.tzinfo is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _known_minutes(data, player, cutoff):
+    cutoff = _timestamp(cutoff)
+    if cutoff is None:
+        return {}
+    known = {}
+    for day, records in data['minutes'].get(player, {}).items():
+        candidates = [(_timestamp(ts), value) for ts, value in records]
+        candidates = [(ts, value) for ts, value in candidates if ts is not None and ts <= cutoff]
+        if candidates:
+            known[day] = max(candidates, key=lambda item: item[0])[1]
+    return known
+
+
+def _h1(data, player, day, cutoff):
+    played = _known_minutes(data, player, cutoff)
     l10, l3 = _history(played, day, 10), _history(played, day, 3)
     if len(l10) < 6 or len(l3) < 3:
         return None
@@ -178,9 +203,10 @@ def _h3(data, day, tag, team, player, market):
     return False
 
 
-def _returning_core(data, player, team, day, out_today):
+def _returning_core(data, player, team, day, out_today, cutoff):
     """復出主力 → True／False；history 唔夠（< 6 場有上場）→ None。"""
-    played = [m for m in _history(data['minutes'].get(player, {}), day) if m > 0][-10:]
+    known = _known_minutes(data, player, cutoff)
+    played = [m for m in _history(known, day) if m > 0][-10:]
     if not played:
         return None
     if sum(played) / len(played) < 28:
@@ -191,7 +217,7 @@ def _returning_core(data, player, team, day, out_today):
     if not prev_days:
         return None
     prev = max(prev_days)
-    mins_prev = data['minutes'].get(player, {}).get(prev)
+    mins_prev = known.get(prev)
     sat_out = mins_prev is not None and mins_prev <= 0
     if not sat_out:
         for (d, tg) in [k for k in data['avail'] if k[0] == prev]:
@@ -201,13 +227,13 @@ def _returning_core(data, player, team, day, out_today):
     return sat_out
 
 
-def _h4(data, day, tag, team, player):
+def _h4(data, day, tag, team, player, cutoff):
     out_today = _out_by_team(data, day, tag, team)
-    if out_today is None or not team:
+    if out_today is None or not team or _timestamp(cutoff) is None:
         return None
     mates = {p for (d, p), t in data['player_team'].items() if d == day and t == team}
     for who in sorted({player} | mates):
-        if _returning_core(data, who, team, day, out_today) is True:
+        if _returning_core(data, who, team, day, out_today, cutoff) is True:
             return True   # history 唔夠嘅球員唔係「復出主力」，唔算 unknown
     if (day, tag) in data.get('unsafe_model_games', set()):
         return None
@@ -228,9 +254,10 @@ def tag_leg(data, day, tag, player, team, market, milestone_line, price=None, si
                 out['DS'] = abs(p_s2 - 1 / q) >= DS_GAP
         except (TypeError, ValueError):
             pass
-    out['AV_H1'] = _h1(data, player, day)
+    cutoff = obs.get('recorded_at') if obs else None
+    out['AV_H1'] = _h1(data, player, day, cutoff)
     out['AV_H3'] = _h3(data, day, tag, team, player, market)
-    out['AV_H4'] = _h4(data, day, tag, team, player)
+    out['AV_H4'] = _h4(data, day, tag, team, player, cutoff)
     return out
 
 
@@ -261,18 +288,38 @@ def _export_with_timeout(repo, timeout=300):
     process = ctx.Process(target=_export_worker, args=(repo, child), daemon=True)
     process.start()
     child.close()
+    deadline = time.monotonic() + timeout
+    messages = queue.Queue(maxsize=1)
+
+    def receive():
+        try:
+            messages.put((True, parent.recv()))
+        except Exception as exc:
+            messages.put((False, exc))
+
     try:
         if not parent.poll(timeout):
             raise TimeoutError('export_tracking timeout')
-        ok, result = parent.recv()
+        threading.Thread(target=receive, daemon=True).start()
+        try:
+            received, payload = messages.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            raise TimeoutError('export_tracking receive timeout') from None
+        if not received:
+            raise payload
+        ok, result = payload
         if not ok:
             raise RuntimeError(result)
+        process.join(max(0, deadline - time.monotonic()))
+        if process.is_alive():
+            raise TimeoutError('export_tracking join timeout')
         return result
     finally:
-        parent.close()
         if process.is_alive():
+            warnings.warn('export_tracking worker terminated after timeout or error', RuntimeWarning)
             process.terminate()
-        process.join()
+            process.join(timeout)
+        parent.close()
 
 
 def featured_records(repo: Path = REPO):
@@ -446,7 +493,9 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
 
     results, todo = {}, []
     for name in wanted:
-        cached = None if force else frozen(name)
+        cached = frozen(name)
+        if force and cached is not None:
+            raise ValueError(f'{name} is frozen; delete its frozen result file manually to recalculate')
         if cached is not None:
             results[name] = cached
         else:
@@ -478,7 +527,17 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now,
                              'holm_p': None, 'verdict': 'holm_pending', **res}
         _write(out_dir / f'{EXPERIMENT}-{name}-result.json', results[name])
-    # Freeze the family once only, at all-ready or the season deadline.
+    # Single-arm tracker calls freeze raw results only; family judging requires a full batch.
+    if only:
+        return results
+    return _judge_family(out_dir, results, now)
+
+
+def _judge_family(out_dir, results, now):
+    def frozen(name):
+        path = out_dir / f'{EXPERIMENT}-{name}-result.json'
+        return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
+
     family_path = out_dir / f'{EXPERIMENT}-holm-result.json'
     family = json.loads(family_path.read_text(encoding='utf-8')) if family_path.is_file() else None
     raw = {a: frozen(a) for a in ARMS}
