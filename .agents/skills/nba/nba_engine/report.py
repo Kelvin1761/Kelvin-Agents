@@ -13,6 +13,7 @@ import math
 import os
 
 from . import featured, model
+from .books import MIN_SGM_PRICE
 from .legs import MARKET, Leg
 
 SCHEMA = "nba-market-eval-legs/v1"
@@ -110,8 +111,8 @@ def research_record(proposal, quote, verified, paused=None) -> dict:
     reasons = ["穩膽研究記錄：保留揀選組合同報價；停損暫停期間照記錄。正式注以組合 1 為準。"]
     if not verified:
         reasons.append("未取得有效 Sportsbet 組合報價。")
-    elif price < 2.0:
-        reasons.append("真實組合價低於穩膽最低2.0倍。")
+    elif price < MIN_SGM_PRICE:
+        reasons.append(f"真實組合價低於穩膽最低{MIN_SGM_PRICE}倍。")
     if paused:
         reasons.append(f"正式穩膽停損暫停中（{paused}）。")
     ev = round(p * price - 1, 6) if price else None

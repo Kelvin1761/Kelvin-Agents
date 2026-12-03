@@ -25,8 +25,7 @@ from . import report  # noqa: E402
 from .banker import C_RULE, pool_sizes, select_b2, select_c  # noqa: E402
 from .legs import MARKET, build_legs  # noqa: E402
 from . import featured  # noqa: E402
-
-MIN_SGM_PRICE = 2.0
+from .books import MIN_SGM_PRICE, bettable  # noqa: E402,F401  （同 Ladbrokes 共用門檻）
 
 
 def quote_payload(legs):
@@ -79,7 +78,7 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
     if paused:
         diagnostics["no_bet_reason"] = f"steady_paused:{paused}"
         return legs, [], q, diagnostics
-    if not verified or (q.get("decimal_odds") or 0) < MIN_SGM_PRICE:
+    if not verified or not bettable(q.get("decimal_odds")):
         diagnostics["no_bet_reason"] = f"quote_rejected:{q.get('status')}:{q.get('decimal_odds')}"
         return legs, [], q, diagnostics
     return legs, proposal, q, diagnostics

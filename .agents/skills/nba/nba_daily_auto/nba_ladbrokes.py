@@ -221,17 +221,16 @@ def quote_sgm(event_id, combos, *, get=_get):
 
 def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, select=None):
     """Create write-once paper records from a production snapshot."""
-    from dataclasses import replace
     from nba_identity import cross_book_key
     from nba_engine.legs import MARKET, build_legs
     from nba_engine.banker import select_c
+    from nba_engine.books import ODDS_KEY, bettable, reprice   # 同 Sportsbet 穩膽同一套（Kelvin 2026-12-03）
 
     folder, snapshot = Path(folder), Path(snapshot)
     manifest = json.loads((snapshot / 'manifest.json').read_text())
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('Ladbrokes paper arm requires production snapshot')
     build, select = build or build_legs, select or select_c
-    stat_names = {'PTS': 'points', 'REB': 'rebounds', 'AST': 'assists', 'FG3M': 'threes_made'}
     reverse_market = {v: k for k, v in MARKET.items()}
     results = {'written': [], 'existing': [], 'skipped': {}}
     for source in sorted(snapshot.glob('Sportsbet_Odds_*.json')):
@@ -261,10 +260,9 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
                         else:
                             lookup[key] = value
             def key(player, stat, line):
-                return cross_book_key(player), stat_names[stat], int(line)
+                return cross_book_key(player), ODDS_KEY[stat], int(line)
             matching = {key(l.player, l.stat, l.line): lookup.get(key(l.player, l.stat, l.line)) for l in legs}
-            lb_legs = [replace(l, price=matching[key(l.player, l.stat, l.line)]['price']) for l in legs
-                       if matching[key(l.player, l.stat, l.line)]]
+            lb_legs = reprice(legs, lambda l: (matching[key(l.player, l.stat, l.line)] or {}).get('price'))
             selected, _ = select(lb_legs, (package.get('meta') or {}).get('season_phase'))
             sb_combo = next((c for c in side.get('combos', []) if str(c.get('combo_id')) == '1'), None)
             sb_legs = (sb_combo or {}).get('legs') or []
@@ -288,7 +286,7 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
                 # 暫時報價失敗唔寫檔：唔好永久鎖成 NO_BET；同一晚再行 production 會再試
                 results['skipped'][tag] = 'quote_failed_retry_later'
                 continue
-            reason = 'no_c_combo' if not selected else 'quote_under_2' if price < 2 else None
+            reason = 'no_c_combo' if not selected else None if bettable(price) else 'quote_under_2'
             sb_prices = {key(l.player, l.stat, l.line): l.price for l in legs}
             rows = [{'player': l.player, 'team': l.team, 'market': MARKET[l.stat], 'line': l.line,
                      'side': 'over', 'lb_price': l.price, 'sb_price': sb_prices[key(l.player, l.stat, l.line)],

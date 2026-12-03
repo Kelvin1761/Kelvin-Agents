@@ -3141,14 +3141,15 @@ test('featured CLV displays close, line movement, pending and notice',()=>{
 test('NBA Ladbrokes paper section reuses the SGM card with a Ladbrokes link', () => {
   const eid='bf6c9e52-e4d1-418a-8951-7d92f4df3d24';
   const base={day:'2026-12-04',event_name:'WAS @ MIA',ladbrokes_event_name:'Miami Heat vs Washington Wizards',stake:1,book:'ladbrokes',tracking_kind:'formal',ladbrokes_event_id:eid};
-  const won={...base,id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',game_tag:'WAS_MIA',odds:2.5,state:'won',profit:1.5,start_time_utc:'2026-12-04T00:40:00Z',legs:[{player:'Bam Adebayo',team:'MIA',market:'pts',stat:'PTS',line:20,lb_price:1.6,sb_price:1.5,state:'won',actual:25}]};
+  const won={...base,id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',game_tag:'WAS_MIA',odds:2.5,state:'won',profit:1.5,start_time_utc:'2026-12-04T00:40:00Z',legs:[{player:'Bam Adebayo',team:'MIA',market:'pts',stat:'PTS',line:20,lb_price:1.6,sb_price:1.5,p_final:0.65,state:'won',actual:25}]};
   const open={...base,id:'nba:2026-12-04:CHI_CLE:ladbrokes_sgm',game_tag:'CHI_CLE',odds:2.2,state:'pending',profit:null,start_time_utc:'2999-01-01T00:00:00Z',sb_combo_sb_odds:2.1,legs:[{player:'Darius Garland',team:'CLE',market:'ast',stat:'AST',line:6,lb_price:1.4,sb_price:1.45,state:'pending',actual:null}]};
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won,open]}}}}});
   const html=api.renderSportsWorkspace('nba');
   assert.match(html,/Ladbrokes SGM（紙上追蹤）/);
   assert.match(html,/穩膽 SGM · Ladbrokes/);              // 同 Sportsbet SGM 同一張卡
   assert.match(html,/class="bet-record bet-record--won"/);
-  assert.match(html,/LB 1\.60 \/ SB 1\.50/);
+  // 兩間莊家各自 edge：0.65 − 1/1.6 = +2.5pp；0.65 − 1/1.5 = −1.7pp
+  assert.match(html,/LB 1\.60 <b class="edge-tag pos">edge \+2\.5pp<\/b> · SB 1\.50 <b class="edge-tag neg">edge −1\.7pp<\/b>/);
   assert.match(html,/累計 1 注 · 中 1/);
   assert.match(html,new RegExp('ladbrokes\\.com\\.au/sports/basketball/usa/nba/miami-heat-vs-washington-wizards/'+eid+'#same-game-multi'));
   assert.match(html,/Sportsbet 組合 <b>2\.10 倍/);

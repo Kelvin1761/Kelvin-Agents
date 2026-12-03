@@ -594,3 +594,12 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     out = build(tmp_path)
     assert out['ladbrokes_records'][0]['state'] == 'void'
     assert out['ladbrokes_summary']['bets'] == 0
+
+
+def test_min_sgm_price_matches_engine():
+    """Dashboard 同引擎嘅 ≥2.0 門檻只准一個數（兩間莊家共用 nba_engine.books）。"""
+    from backend.services import nba_tracking
+    path = Path(__file__).resolve().parents[2] / '.agents/skills/nba/nba_engine/books.py'
+    import re
+    found = re.findall(r'^MIN_SGM_PRICE = ([0-9.]+)\s*$', path.read_text(), re.M)
+    assert found == [repr(nba_tracking.MIN_SGM_PRICE)]

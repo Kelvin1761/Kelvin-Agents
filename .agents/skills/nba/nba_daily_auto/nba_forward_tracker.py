@@ -89,6 +89,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ladbrokes_edge", "模型喺 Ladbrokes 有冇 edge（模型 EV ≥5% 嘅 milestone 腿，平注）",
                 "EXP-20261203-41 LBE", "docs/experiments/patches/nba_ladbrokes/evaluate.py", "LBE",
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
+    ForwardTest("sportsbet_edge", "模型喺 Sportsbet 有冇 edge（同 LBE 一樣規則，用 Sportsbet 價；Kelvin 12-04 加）",
+                "EXP-20261203-41 SBE", "docs/experiments/patches/nba_ladbrokes/evaluate.py", "SBE",
+                "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
 )
 
 
@@ -112,7 +115,7 @@ def _verdict(result: dict) -> str:
     if result.get("test") == "SR":          # EXP-20261202-01 SGM 復出
         return {"bring_back": "✅ 建議復出（Kelvin 決定）", "stay_track_only": "維持只追蹤",
                 "undecided": "未有證據（繼續追蹤）"}.get(result.get("verdict"), "未有判決")
-    if result.get("test") in ("LS", "BP", "GAP", "LBE"):   # EXP-20261203-41 Ladbrokes
+    if result.get("test") in ("LS", "BP", "GAP", "LBE", "SBE"):   # EXP-20261203-41 Ladbrokes
         return {"profitable": "✅ 有利潤（Kelvin 決定）", "losing": "蝕緊", "undecided": "未有證據（繼續追蹤）",
                 "worth": "✅ 值得兩邊比價", "not_worth": "唔值得", "signal": "✅ 價差係訊號（研究）", "no_signal": "價差唔係訊號",
                 "supported": "✅ 有 edge（紙上）", "rejected": "❌ 冇 edge"}.get(result.get("verdict"), "未有判決")
@@ -127,10 +130,10 @@ def _numbers(test: ForwardTest, result: dict) -> str:
     if test.test == "SR":
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；命中 {fmt(result.get('hit_rate'))}")
-    if test.test in ("LS", "BP", "GAP", "LBE"):
+    if test.test in ("LS", "BP", "GAP", "LBE", "SBE"):
         ci = result.get("ci") or [None, None]
-        unit = {"LS": "注", "BP": "注", "GAP": "腿", "LBE": "腿"}[test.test]
-        what = {"LS": "ROI", "BP": "ROI 提升", "GAP": "實際−模型（G+ 減 G−）", "LBE": "ROI"}[test.test]
+        unit = {"LS": "注", "BP": "注", "GAP": "腿", "LBE": "腿", "SBE": "腿"}[test.test]
+        what = {"LS": "ROI", "BP": "ROI 提升", "GAP": "實際−模型（G+ 減 G−）", "LBE": "ROI", "SBE": "ROI"}[test.test]
         level = f"{(result.get('ci_level') or 0.95) * 100:.1f}%"
         return (f"{result.get('n_rows')} {unit}、{result.get('days')} 日；{what} {fmt(result.get('value'))} "
                 f"{level} CI [{fmt(ci[0])}, {fmt(ci[1])}]")
@@ -242,7 +245,7 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
                       unit="日", status="ready" if item.get("ready") else "collecting",
                       note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
                       verdict=_board_verdict(item.get("verdict")))
-    fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "場"), ("days", "日")) if test.test == "GAP" else (("bets", "注"), ("days", "日"), ("events", "宗"))
+    fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "場"), ("days", "日")) if test.test == "GAP" else (("bets", "腿"), ("days", "日")) if test.test in ("LBE", "SBE") else (("bets", "注"), ("days", "日"), ("events", "宗"))
     for field, unit in fields:
         if field in cp:
             return fb.row(test.key, test.label, test.experiment, count=item.get(field), minimum=cp[field],
@@ -261,8 +264,9 @@ def summary_line(report: dict) -> str:
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("SR", "LS", "BP", "GAP", "LBE"):
-            parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
+        elif test.test in ("SR", "LS", "BP", "GAP", "LBE", "SBE"):
+            parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} "
+                         + {"GAP": "場", "LBE": "腿", "SBE": "腿"}.get(test.test, "注") + (" ✅" if item.get("ready") else ""))
         elif test.test == "M2F":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"持續傷缺 {item.get('persist_player_games')}/{item['checkpoint']['persist_player_games']} 場次"

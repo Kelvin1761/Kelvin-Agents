@@ -8,16 +8,19 @@
     `Ladbrokes_SGM_<TAG>.json`（規則 banker-c-ms2-ladbrokes-v1）。
   * 結果：NBA_Market_Eval ledger 已核實 settlement（同 tracking 一樣嘅驗證）。開波後嘅價一律唔用。
 
-四個測試（START = 2026-12-04；按日 bootstrap 2,000 次，GAP 按場 bootstrap；seed 20261203）：
+五個測試（START = 2026-12-04；按日 bootstrap 2,000 次，GAP 按場 bootstrap；seed 20261203）：
   LS   Ladbrokes SGM 絕對 ROI。夠數 ≥30 個有注日＋≥100 注。95% CI 下限 >0 = profitable；上限 <0 = losing；跨零 = undecided。
        （只追蹤；入唔入 ROI 板、落唔落真錢係 Kelvin 決定。）
-  以下三個係研究測試，Bonferroni：用 98.33% CI（0.05／3）。
+  以下係研究測試，Bonferroni：用 98.75% CI（0.05／4，12-04 加 SBE 時由 98.33% 收緊）。
   BP   精選大細盤「揀兩邊較高價」嘅 ROI 提升：同一球員、項目、線、方向 Ladbrokes 有價嘅精選，
        uplift = mean(max(SB,LB)×贏 −1) − mean(SB×贏 −1)。夠數 ≥30 日＋≥150 注。CI 下限 > +1pp = worth（值得兩邊比價）；否則 not_worth。
   GAP  價差係咪訊號（milestone 腿，兩邊同一級都有價，SB 價 1.20–5.00）：G+ = LB ≥ SB×1.10，G− = LB ≤ SB/1.10；
        D = mean(y − p_final | G+) − mean(y − p_final | G−)。夠數 ≥30 日＋≥150 場。CI 唔包 0 = signal（D<0 即 Ladbrokes 較準）；包 0 = no_signal。
   LBE  模型喺 Ladbrokes 有冇 edge：milestone 腿 p_final×LB −1 ≥ 0.05、LB 價 1.20–5.00，每腿平注 1u 用 LB 價。
-       夠數 ≥30 日＋≥600 腿。CI 下限 >0 = supported；上限 <0 = rejected；跨零 = undecided。同時報同一規則用 SB 價（只描述）。
+       夠數 ≥30 日＋≥600 腿。CI 下限 >0 = supported；上限 <0 = rejected；跨零 = undecided。
+  SBE  （2026-12-04 加，Kelvin「兩邊都要睇有冇 value bet」；首日未結算、未見任何結果）同 LBE 一樣規則，用 Sportsbet 價：
+       milestone 腿 p_final×SB −1 ≥ 0.05、SB 價 1.20–5.00、Ladbrokes 有同一級價（同 LBE 同一候選池，各自按本莊價篩，入選腿可以唔同），每腿平注 1u 用 SB 價。
+       夠數／判決同 LBE。
 """
 import argparse
 import importlib.util
@@ -45,12 +48,12 @@ DRAWS = 2000
 LB_RULE = 'banker-c-ms2-ladbrokes-v1'
 STAT = {'pts': 'points', 'reb': 'rebounds', 'ast': 'assists', 'fg3m': 'threes_made'}
 CHECKPOINTS = {'LS': {'days': 30, 'n': 100}, 'BP': {'days': 30, 'n': 150},
-               'GAP': {'days': 30, 'n': 150}, 'LBE': {'days': 30, 'n': 600}}
-RESEARCH_Q = (0.05 / 3) / 2          # 98.33% two-sided
+               'GAP': {'days': 30, 'n': 150}, 'LBE': {'days': 30, 'n': 600}, 'SBE': {'days': 30, 'n': 600}}
+RESEARCH_Q = (0.05 / 4) / 2          # 98.75% two-sided（BP／GAP／LBE／SBE；12-04 由 /3 收緊，未見任何結果）
 GAP_RATIO, PRICE_LO, PRICE_HI, EDGE_MIN = 1.10, 1.20, 5.00, 0.05
 MAX_CAPTURE_LAG = timedelta(hours=2)
 GAP_MIN_SIDE = 300
-TESTS = ('LS', 'BP', 'GAP', 'LBE')
+TESTS = ('LS', 'BP', 'GAP', 'LBE', 'SBE')
 
 
 def _ts(value):
@@ -116,7 +119,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
             if row.get('outcome') != 'void' and row.get('actual') is not None:
                 actual.setdefault((tag, player, market), row['actual'])
         late = helpers.grace_state(None, day) == 'late'
-        rec = {'day': day, 'LS': [], 'BP': [], 'GAP': [], 'LBE': [], 'LBE_sb': [], 'pending': 0}
+        rec = {'day': day, 'LS': [], 'BP': [], 'GAP': [], 'LBE': [], 'SBE': [], 'pending': 0}
         day_picks = []          # BP：同精選紀錄一樣，先收齊全日再套每日上限（daily_top）同撤盤作廢
         for tag, report, odds_path, published in games:
             sidecar = _read(str(report) + '.market_legs.json') or {}
@@ -173,7 +176,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 if PRICE_LO <= lbp <= PRICE_HI and p * lbp - 1 >= EDGE_MIN:
                     rec['LBE'].append({'tag': tag, 'pnl': lbp * y - 1})
                 if PRICE_LO <= sb <= PRICE_HI and p * sb - 1 >= EDGE_MIN:
-                    rec['LBE_sb'].append({'tag': tag, 'pnl': sb * y - 1})
+                    rec['SBE'].append({'tag': tag, 'pnl': sb * y - 1})
         # BP：全日精選套 daily_top（同卡／dashboard 同一個上限），撤盤作廢唔計
         availability, pulled = helpers.availability_for(analysis, day)
         ranked = helpers.featured.daily_top([p for p, _ in day_picks])
@@ -287,8 +290,9 @@ def judge(days, test):
         out['hit_rate'] = sum(r['win'] for r in rows) / len(rows) if rows else None
         out['profit_units'] = sum(r['pnl'] for r in rows)
     if test == 'LBE':
-        sb_rows = [r for d in used for r in d['LBE_sb']]
-        out['same_rule_at_sportsbet'] = {'n': len(sb_rows), 'roi': _stat('LBE', sb_rows)}
+        sb_rows = [r for d in used for r in d['SBE']]
+        # 描述：同一段日子入面 SBE 嘅腿（唔一定同 LBE 同一批腿；正式判決睇 SBE 自己）
+        out['sportsbet_same_days'] = {'n': len(sb_rows), 'roi': _stat('SBE', sb_rows)}
     if test == 'GAP':
         out['n_plus'] = sum(r['grp'] == '+' for r in rows)
         out['n_minus'] = sum(r['grp'] == '-' for r in rows)

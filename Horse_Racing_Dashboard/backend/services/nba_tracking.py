@@ -174,6 +174,7 @@ def _featured_why(report, pick):
     return _why(row, sidecar)
 
 
+MIN_SGM_PRICE = 2.0   # 同 nba_engine.books.MIN_SGM_PRICE（兩間莊家共用；test 核對兩邊一致）
 LADBROKES_STAT = {'pts': 'PTS', 'reb': 'REB', 'ast': 'AST', 'fg3m': '3PM'}   # 同 SGM 卡嘅 stat 標籤
 
 
@@ -312,7 +313,7 @@ def build_tracking(roots, ledger_root, firewall):
                         identity = f'nba:{day}:{tag}:ladbrokes_sgm'
                         if (not tag or tag in excluded or data.get('target_date') != day
                                 or identity in ladbrokes_seen or data.get('decision') != 'BET'
-                                or not _number(odds) or odds < 2 or not data.get('legs')):
+                                or not _number(odds) or odds < MIN_SGM_PRICE or not data.get('legs')):
                             continue
                         try:   # 報價一定要喺開波前（EXP-20261203-41；Sol 2026-12-03）
                             quoted_at = datetime.fromisoformat(str(data.get('captured_at')).replace('Z', '+00:00'))
@@ -401,7 +402,7 @@ def build_tracking(roots, ledger_root, firewall):
                 steady = sidecar.get('strategy_profile') in STEADY_POLICIES
                 card = next((c for c in cards if c['id'].endswith(':combo:1')
                              and c.get('decision') == 'BET' and c.get('odds_status') == 'sportsbet_sgm_quoted'
-                             and _number(c.get('odds')) and c['odds'] >= 2
+                             and _number(c.get('odds')) and c['odds'] >= MIN_SGM_PRICE
                              and _number(c.get('metrics',{}).get('expected_value'))
                              and (steady or c['metrics']['expected_value'] > 0)), None)
                 if card:
