@@ -306,6 +306,13 @@ def build_tracking(roots, ledger_root, firewall):
                                 or identity in ladbrokes_seen or data.get('decision') != 'BET'
                                 or not _number(odds) or odds < 2 or not data.get('legs')):
                             continue
+                        try:   # 報價一定要喺開波前（EXP-20261203-41；Sol 2026-12-03）
+                            quoted_at = datetime.fromisoformat(str(data.get('captured_at')).replace('Z', '+00:00'))
+                            tip_at = datetime.fromisoformat(str(data.get('event_start_time')).replace('Z', '+00:00'))
+                            if quoted_at.tzinfo is None or tip_at.tzinfo is None or quoted_at >= tip_at:
+                                continue
+                        except (TypeError, ValueError):
+                            continue
                         legs = []
                         for leg in data['legs']:
                             result = settlements.get(_key(tag, leg), {})

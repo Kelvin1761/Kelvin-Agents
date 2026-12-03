@@ -70,9 +70,10 @@ def test_paper_arm_selection_and_write_once(tmp_path):
     def select(legs, phase):
         assert phase == 'REGULAR' and [l.price for l in legs] == [1.7, 1.6]
         return legs, 'c'
-    def quote(event, combos):
-        assert event == 'event' and len(combos) == 2
-        return [2.4, 2.3]
+    prices = iter([2.4, 2.3])
+    def quote(event, combos):   # 一個組合一次報價（唔靠回傳次序）
+        assert event == 'event' and len(combos) == 1
+        return [next(prices)]
     run = lambda: paper_arm(tmp_path, '2026-12-04', snapshot, build=lambda *_: (rows, {}), select=select, quote=quote)
     assert run()['written'] == ['WAS_MIA']
     record = json.loads((tmp_path / 'Ladbrokes_SGM_WAS_MIA.json').read_text())
@@ -95,3 +96,52 @@ def test_scheduler_ladbrokes_failure_is_isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule.subprocess, 'Popen', fail)
     schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, log)
     assert log.calls[0][0] == ('ladbrokes', 'failed')
+
+
+def test_paper_arm_quote_failure_writes_nothing(tmp_path):
+    from dataclasses import dataclass
+    from nba_ladbrokes import paper_arm
+
+    @dataclass
+    class Leg:
+        player: str
+        team: str
+        stat: str
+        line: float
+        price: float
+        p_final: float
+
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    write = lambda path, value: path.write_text(json.dumps(value))
+    write(snapshot / 'manifest.json', {'snapshot_role': 'production'})
+    write(snapshot / 'Sportsbet_Odds_WAS_MIA.json', {'event_start_time': '2026-12-04T01:00:00Z'})
+    write(snapshot / 'nba_game_data_WAS_MIA.json', {'meta': {}})
+    rows = [Leg('A', 'WAS', 'PTS', 20, 1.5, .8)]
+    side = [{'player': 'A', 'market': 'pts', 'line': 20, 'p_final': .8}]
+    write(snapshot / 'Game_WAS_MIA_Full_Analysis.md.market_legs.json', {'legs': side, 'combos': []})
+    write(tmp_path / 'Ladbrokes_Odds_WAS_MIA.json', {'ladbrokes_event_id': 'e', 'milestones': {'points': {'A': {'20': {'price': 1.7, 'market_id': 'm', 'entrant_id': 'x'}}}}})
+    def quote(event, combos):
+        raise OSError('temporary')
+    result = paper_arm(tmp_path, '2026-12-04', snapshot, build=lambda *_: (rows, {}), select=lambda legs, phase: (legs, 'c'), quote=quote)
+    assert result['skipped'] == {'WAS_MIA': 'quote_failed_retry_later'}
+    assert not (tmp_path / 'Ladbrokes_SGM_WAS_MIA.json').exists()
+
+
+def test_scheduler_ladbrokes_runs_detached(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    calls = []
+    class Log:
+        def step(self, *args, **kwargs):
+            calls.append((args, kwargs))
+    class Proc:
+        pid = 4242
+    seen = {}
+    def popen(cmd, **kwargs):
+        seen.update(kwargs)
+        return Proc()
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', popen)
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, Log())
+    assert calls[0][0] == ('ladbrokes', 'started') and seen['start_new_session'] is True
+    assert (tmp_path / 'Ladbrokes_Capture.log').exists()

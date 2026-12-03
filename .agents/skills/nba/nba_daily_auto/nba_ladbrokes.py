@@ -25,6 +25,7 @@ BASE = 'https://api.ladbrokes.com.au/v2/sport/'
 HEADERS = {'User-Agent': 'WongChoi-research/1.0 (personal, read-only)',
            'Accept': 'application/json', 'Content-Type': 'application/json'}
 PAGE = 'https://www.ladbrokes.com.au/sports/basketball/usa/nba'
+MAX_RUNTIME_S = 300
 STATS = {'Points': 'points', 'Rebounds': 'rebounds', 'Assists': 'assists',
          'Three Point FG': 'threes_made', 'Threes': 'threes_made'}
 
@@ -275,12 +276,19 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
                 combos.append(selections([matching[key(l.player, l.stat, l.line)] for l in selected])); labels.append('lb')
             if sb_legs and all(sb_values):
                 combos.append(selections(sb_values)); labels.append('sb')
-            try:
-                quoted = dict(zip(labels, quote(lb['ladbrokes_event_id'], combos))) if combos else {}
-            except Exception:
-                quoted = {}
+            # 一個組合一次 GET：唔靠回傳次序配價（Sol 2026-12-03）
+            quoted = {}
+            for label, combo in zip(labels, combos):
+                try:
+                    quoted[label] = (quote(lb['ladbrokes_event_id'], [combo]) or [None])[0]
+                except Exception:
+                    quoted[label] = None
             price = quoted.get('lb')
-            reason = 'no_c_combo' if not selected else 'quote_failed' if price is None else 'quote_under_2' if price < 2 else None
+            if selected and price is None:
+                # 暫時報價失敗唔寫檔：唔好永久鎖成 NO_BET；同一晚再行 production 會再試
+                results['skipped'][tag] = 'quote_failed_retry_later'
+                continue
+            reason = 'no_c_combo' if not selected else 'quote_under_2' if price < 2 else None
             sb_prices = {key(l.player, l.stat, l.line): l.price for l in legs}
             rows = [{'player': l.player, 'team': l.team, 'market': MARKET[l.stat], 'line': l.line,
                      'side': 'over', 'lb_price': l.price, 'sb_price': sb_prices[key(l.player, l.stat, l.line)],
@@ -307,6 +315,12 @@ def main(argv=None):
     parser.add_argument('--snapshot', required=True)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    import signal
+
+    def _timeout(_signum, _frame):
+        raise TimeoutError(f'nba_ladbrokes exceeded {MAX_RUNTIME_S}s')
+    signal.signal(signal.SIGALRM, _timeout)   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器
+    signal.alarm(MAX_RUNTIME_S)
     snapshot = Path(args.snapshot)
     if json.loads((snapshot / 'manifest.json').read_text()).get('snapshot_role') != 'production':
         raise ValueError('production snapshot required')

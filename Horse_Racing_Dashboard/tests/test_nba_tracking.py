@@ -570,8 +570,11 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     folder.mkdir()
     legs = [{'player': 'First Player', 'team': 'BOS', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4},
             {'player': 'Second Player', 'team': 'NYK', 'market': 'reb', 'line': 6, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4}]
-    payload = {'target_date': day, 'tag': TAG, 'decision': 'BET', 'odds': 2.5, 'legs': legs, 'sb_combo': {}}
+    payload = {'target_date': day, 'tag': TAG, 'decision': 'BET', 'odds': 2.5, 'legs': legs, 'sb_combo': {},
+               'captured_at': '2026-12-03T10:10:00+00:00', 'event_start_time': '2026-12-04T00:40:00+00:00'}
     (folder / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(payload))
+    # 開波後先報價嘅紀錄唔計（EXP-20261203-41）
+    (folder / 'Ladbrokes_SGM_LATE_TAG.json').write_text(json.dumps({**payload, 'tag': 'LATE_TAG', 'captured_at': '2026-12-04T01:00:00+00:00'}))
     (folder / 'Ladbrokes_SGM_NO_BET.json').write_text(json.dumps({**payload, 'tag': 'NO_BET', 'decision': 'NO_BET'}))
     ledger = tmp_path / 'ledger'
     ledger.mkdir()

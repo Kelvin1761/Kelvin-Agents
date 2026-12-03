@@ -22,6 +22,7 @@
 import argparse
 import importlib.util
 import json
+import os
 import random
 import sys
 from collections import defaultdict
@@ -48,6 +49,7 @@ CHECKPOINTS = {'LS': {'days': 30, 'n': 100}, 'BP': {'days': 30, 'n': 150},
 RESEARCH_Q = (0.05 / 3) / 2          # 98.33% two-sided
 GAP_RATIO, PRICE_LO, PRICE_HI, EDGE_MIN = 1.10, 1.20, 5.00, 0.05
 MAX_CAPTURE_LAG = timedelta(hours=2)
+GAP_MIN_SIDE = 300
 TESTS = ('LS', 'BP', 'GAP', 'LBE')
 
 
@@ -68,7 +70,13 @@ def _read(path):
 
 def _lb_index(lb):
     """(stat, player_key) -> {'ladder': {int: price}, 'ou': (line, over, under)}."""
-    out = defaultdict(dict)
+    out, seen = defaultdict(dict), defaultdict(int)
+    for stat, players in (lb.get('milestones') or {}).items():
+        for player in players:
+            seen[(stat, cross_book_key(player))] += 1
+    for stat, players in (lb.get('two_way') or {}).items():
+        for player in players:
+            seen[(stat, cross_book_key(player), 'ou')] += 1
     for stat, players in (lb.get('milestones') or {}).items():
         for player, rungs in players.items():
             ladder = {}
@@ -77,9 +85,12 @@ def _lb_index(lb):
                     ladder[int(float(th))] = float(v['price'])
                 except (KeyError, TypeError, ValueError):
                     continue
-            out[(stat, cross_book_key(player))]['ladder'] = ladder
+            if seen[(stat, cross_book_key(player))] == 1:      # 兩個 Ladbrokes 名撞同一個 key = 唔配
+                out[(stat, cross_book_key(player))]['ladder'] = ladder
     for stat, players in (lb.get('two_way') or {}).items():
         for player, v in players.items():
+            if seen[(stat, cross_book_key(player), 'ou')] != 1:
+                continue
             try:
                 out[(stat, cross_book_key(player))]['ou'] = (float(v['line']), float(v['over']['price']), float(v['under']['price']))
             except (KeyError, TypeError, ValueError):
@@ -106,6 +117,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 actual.setdefault((tag, player, market), row['actual'])
         late = helpers.grace_state(None, day) == 'late'
         rec = {'day': day, 'LS': [], 'BP': [], 'GAP': [], 'LBE': [], 'LBE_sb': [], 'pending': 0}
+        day_picks = []          # BP：同精選紀錄一樣，先收齊全日再套每日上限（daily_top）同撤盤作廢
         for tag, report, odds_path, published in games:
             sidecar = _read(str(report) + '.market_legs.json') or {}
             published_at = _ts(published)
@@ -119,7 +131,10 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 lb_idx = _lb_index(lb)
             # LS — Ladbrokes SGM slip
             slip = next((x for x in (_read(d / f'Ladbrokes_SGM_{tag}.json') for d in dirs) if x), None)
-            if slip and slip.get('rule') == LB_RULE and slip.get('decision') == 'BET' and (slip.get('odds') or 0) >= 2.0:
+            slip_cap = _ts((slip or {}).get('captured_at'))
+            slip_ok = bool(slip and slip_cap and tip and published_at and slip_cap < tip
+                           and abs(slip_cap - published_at) <= MAX_CAPTURE_LAG)   # 報價要喺開波前、21:00 發佈附近
+            if slip_ok and slip.get('rule') == LB_RULE and slip.get('decision') == 'BET' and (slip.get('odds') or 0) >= 2.0:
                 states = []
                 for leg in slip.get('legs') or []:
                     row = settled.get((tag, leg.get('player'), leg.get('market'), float(leg.get('line', -1))))
@@ -133,21 +148,8 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 continue
             # BP — featured picks at the best of two prices
             for pick in sidecar.get('featured') or []:
-                stat = STAT.get(pick.get('market'))
-                got = lb_idx.get((stat, cross_book_key(pick.get('player', ''))), {}).get('ou')
-                a = actual.get((tag, pick.get('player'), pick.get('market')))
-                try:
-                    line, side, sb = float(pick['ou_line']), pick['side'], float(pick['price'])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if not got or got[0] != line or line.is_integer():
-                    continue
-                if a is None:
-                    rec['pending'] += 0 if late else 1
-                    continue
-                lbp = got[1] if side == 'over' else got[2]
-                win = (a > line) if side == 'over' else (a < line)
-                rec['BP'].append({'tag': tag, 'sb': sb * win - 1, 'best': max(sb, lbp) * win - 1})
+                if isinstance(pick, dict) and 'edge' in pick and 'player' in pick:
+                    day_picks.append((dict(pick, game_tag=tag), lb_idx))
             # GAP / LBE — milestone legs priced at both books
             for leg in sidecar.get('legs') or []:
                 stat = STAT.get(leg.get('market'))
@@ -171,6 +173,32 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                     rec['LBE'].append({'tag': tag, 'pnl': lbp * y - 1})
                 if PRICE_LO <= sb <= PRICE_HI and p * sb - 1 >= EDGE_MIN:
                     rec['LBE_sb'].append({'tag': tag, 'pnl': sb * y - 1})
+        # BP：全日精選套 daily_top（同卡／dashboard 同一個上限），撤盤作廢唔計
+        availability, pulled = helpers.availability_for(analysis, day)
+        ranked = helpers.featured.daily_top([p for p, _ in day_picks])
+        index = {id(p): idx for p, idx in day_picks}
+        for pick in ranked:
+            tag, idx = pick['game_tag'], index[id(pick)]
+            if availability.matches(pulled.get(tag), pick):
+                continue
+            stat = STAT.get(pick.get('market'))
+            got = idx.get((stat, cross_book_key(pick.get('player', ''))), {}).get('ou')
+            try:
+                line, side, sb = float(pick['ou_line']), pick['side'], float(pick['price'])
+                mline = float(pick['milestone_line'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not got or got[0] != line or line.is_integer():
+                continue
+            row = settled.get((tag, pick.get('player'), pick.get('market'), mline))
+            if row is None:
+                rec['pending'] += 0 if late else 1
+                continue
+            if row.get('outcome') == 'void' or row.get('y') not in (0, 1):
+                continue
+            win = row['y'] == (1 if side == 'over' else 0)
+            lbp = got[1] if side == 'over' else got[2]
+            rec['BP'].append({'tag': tag, 'sb': sb * win - 1, 'best': max(sb, lbp) * win - 1})
         if rec['pending']:
             diagnostics['pending'].append({'day': day, 'rows': rec['pending']})
             break          # 整日截：未結算完嘅日同之後嘅日都未計
@@ -191,8 +219,12 @@ def progress(days, test):
         n += _units(test, d[test])
         if len(used) >= cp['days'] and n >= cp['n']:
             break
+    sides_ok = True
+    if test == 'GAP':          # 兩組都要有 ≥ GAP_MIN_SIDE 腿先算夠數
+        rows = [r for d in used for r in d['GAP']]
+        sides_ok = min(sum(r['grp'] == '+' for r in rows), sum(r['grp'] == '-' for r in rows)) >= GAP_MIN_SIDE
     checkpoint = {'days': cp['days'], 'bets': cp['n']}      # 'bets' = 注／腿；GAP = 場（tracker 嘅欄位名）
-    return {'days': len(used), 'bets': n, 'checkpoint': checkpoint, 'ready': len(used) >= cp['days'] and n >= cp['n'],
+    return {'days': len(used), 'bets': n, 'checkpoint': checkpoint, 'ready': len(used) >= cp['days'] and n >= cp['n'] and sides_ok,
             'last_day': used[-1]['day'] if used else None}
 
 
@@ -283,7 +315,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             continue
         result = {'experiment': EXPERIMENT, 'evaluated_at': datetime.now(timezone.utc).isoformat(), 'start': START, **judge(days, test)}
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
+        tmp = path.with_suffix(f'.{os.getpid()}.tmp')
         tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1))
         tmp.replace(path)
         out[test] = result

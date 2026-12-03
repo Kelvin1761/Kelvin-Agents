@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import subprocess
-import signal
 import sys
 import time as _time
 from datetime import date, datetime, time, timedelta
@@ -1230,27 +1229,22 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
 
 
 def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
-    """Isolate the optional capture and terminate its whole process group after 180s."""
+    """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
+
+    子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S），輸出寫入當日資料夾 Ladbrokes_Capture.log。
+    """
     try:
         if snapshot_manifest(snapshot).get("snapshot_role") != "production":
             return
-        proc = subprocess.Popen(
-            [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
-             "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
-        )
-        try:
-            output, errors = proc.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            log.step("ladbrokes", "unavailable", reason="timeout")
-            return
-        if proc.returncode:
-            log.step("ladbrokes", "unavailable" if "LadbrokesUnavailable" in errors else "failed",
-                     error=errors[-1000:])
-        else:
-            log.step("ladbrokes", "ok", result=output[-4000:])
+        with (folder / "Ladbrokes_Capture.log").open("a", encoding="utf-8") as stream:
+            stream.write(f"--- {datetime.now(SYDNEY).isoformat()} snapshot={snapshot.name}\n")
+            stream.flush()
+            proc = subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
+                 "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)],
+                stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+        log.step("ladbrokes", "started", pid=proc.pid, snapshot=snapshot.name)
     except Exception as exc:
         log.step("ladbrokes", "failed", error=f"{type(exc).__name__}: {exc}")
 

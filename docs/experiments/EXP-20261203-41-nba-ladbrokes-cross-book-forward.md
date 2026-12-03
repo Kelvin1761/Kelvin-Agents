@@ -34,6 +34,12 @@
 
 BP／GAP／LBE 三個研究測試用 Bonferroni（0.05／3）。
 
+補充（2026-12-03，Sol 覆核後、未有任何數據之前加，屬於母體定義）：
+- LS：Ladbrokes 報價 `captured_at` 要早過開波、同 21:00 發佈時間相差 ≤2 個鐘，否則嗰注唔計（dashboard 照顯示但標明）。
+- BP：精選母體同精選紀錄一樣 —— 全日先套 `featured.daily_top`（每日上限），Sportsbet 撤盤作廢（`Featured_Availability`）唔計；結算用 ledger milestone 行嘅 y。
+- GAP：除咗 ≥150 場，G+ 同 G− 每組都要 ≥300 腿先算夠數。
+- 對名：同一個 Ladbrokes 檔有兩個名撞同一個 `cross_book_key` 就成個球員唔配（唔估）。
+
 ## 功效預估（寫低先開始；NBA 冇 `power_precheck.py`，用正態近似）
 - **LS**：SGM 平均價 ~2.5，每注 SD ≈1.2；100 注 SE ≈0.12 → 只捉到 ROI ≥ ~±24pp。好粗；同 EXP-20261202-01 一樣，係追蹤唔係證明。
 - **BP**：每注 uplift 只喺「贏而且 LB 較高」先非零；估計平均 ~1–2pp、SD ~0.10 → 150 注 SE ≈0.008（未計日內相關）。+1pp 門檻勉強量到。
