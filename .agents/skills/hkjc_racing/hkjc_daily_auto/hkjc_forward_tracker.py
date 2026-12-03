@@ -721,17 +721,26 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                     if code != 0:
                         raise RuntimeError(f"exit={code}｜{output[-200:]}")
                 paired = len(_eligible_keys(base) & _eligible_keys(cand) & _group_race_keys(root, test.since))
-                if paired < test.minimum and ((folder / ".complete").is_file() or (folder / ".current").is_file()):
-                    # Preserve the previously published evidence and its count.
-                    continue
                 (version / "meta.json").write_text(json.dumps({"paired": paired}) + "\n", encoding="utf-8")
                 (version / ".complete").write_text("complete\n", encoding="utf-8")
+                previous = None
+                try:
+                    previous = (folder / ".current").read_text(encoding="utf-8").strip()
+                except OSError:
+                    pass
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".current-", delete=False) as pointer:
                     pointer_tmp = Path(pointer.name)
                     pointer.write(version.name + "\n")
                 os.replace(pointer_tmp, folder / ".current")
                 published = True
                 paired_state[test.key] = paired
+                try:   # 只留新版本同上一個版本；清理失敗只警告，唔影響判決
+                    keep = {version.name, previous}
+                    for stale in folder.glob(".evidence-*"):
+                        if stale.name not in keep and stale.is_dir():
+                            shutil.rmtree(stale)
+                except Exception as exc:  # noqa: BLE001
+                    lines.append(f"⚠️ {test.label} 舊證據版本清理失敗（唔影響判決）：{exc}")
                 if paired >= test.minimum:
                     lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
             except Exception as exc:  # A failed attempt must not invalidate verified evidence.

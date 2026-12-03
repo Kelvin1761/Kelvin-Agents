@@ -507,3 +507,107 @@ def test_group_restart_reads_published_count_before_state_save(tmp_path, monkeyp
     tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
     tracker.remind(old_state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
     assert len(sent) == 1 and "1/1" in sent[0]
+
+
+def _group_rig(tmp_path, monkeypatch, minimum, keys):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=minimum)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: len(keys))
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: set(keys))
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    out = tmp_path / "out"
+
+    def run_n(n):
+        def run(cmd, **kwargs):
+            rows = [{"meeting": "m", "race": i} for i in range(1, n + 1)]
+            Path(cmd[cmd.index("--out") + 1]).write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return 0, "ok"
+        return run
+
+    def judge(state, run):
+        tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py",
+                            out_dir=out, stamp=lambda: "now")
+
+    def count(state):
+        return tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"]
+    return test, out, run_n, judge, count
+
+
+def test_group_rerun_advances_below_minimum_progress(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 21)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    judge(state, run_n(20))
+    assert count(state) == 1
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: keys)
+    judge(state, run_n(20))
+    assert count(state) == 20
+    assert state[tracker.STATE_KEY]["paired"][test.key] == 20
+
+
+def test_group_legacy_pointer_without_meta_replaced_by_success(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 6)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    folder = out / test.experiment / test.key
+    old = folder / ".evidence-old"
+    old.mkdir(parents=True)
+    (old / ".complete").write_text("complete\n")
+    (folder / ".current").write_text(".evidence-old\n")
+    state = {}
+    assert count(state) is None
+    judge(state, run_n(5))
+    assert (folder / ".current").read_text().strip() != ".evidence-old"
+    assert count(state) == 5
+
+
+def test_group_failed_rerun_keeps_old_version_and_count(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    judge(state, run_n(3))
+    folder = out / test.experiment / test.key
+    pointer = (folder / ".current").read_text()
+    def timeout(cmd, **kwargs):
+        raise TimeoutError("timeout")
+    judge(state, timeout)
+    assert (folder / ".current").read_text() == pointer
+    assert count(state) == 3
+    assert sorted(p.name for p in folder.glob(".evidence-*")) == [pointer.strip()]
+
+
+def test_group_ready_notification_once_across_reruns(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
+    state, sent = {}, []
+    judge(state, run_n(3))
+    for _ in range(2):
+        judge(state, run_n(3))
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1 and "3/3" in sent[0]
+
+
+def test_group_prunes_old_versions_keeps_current_and_previous(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    folder = out / test.experiment / test.key
+    state, seen = {}, []
+    for _ in range(3):
+        judge(state, run_n(3))
+        seen.append((folder / ".current").read_text().strip())
+    assert len(set(seen)) == 3
+    assert sorted(p.name for p in folder.glob(".evidence-*")) == sorted(seen[1:])
+    assert (folder / ".current").read_text().strip() == seen[2]
+    assert count(state) == 3
+
+
+def test_group_prune_failure_is_only_a_warning(tmp_path, monkeypatch):
+    keys = {("m", i) for i in range(1, 4)}
+    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 30, keys)
+    state = {}
+    judge(state, run_n(3)); judge(state, run_n(3))
+    monkeypatch.setattr(tracker.shutil, "rmtree", lambda p, *a, **k: (_ for _ in ()).throw(OSError("busy"))
+                        if ".evidence-" in str(p) and (Path(p) / ".complete").exists() else None)
+    judge(state, run_n(3))
+    assert count(state) == 3
