@@ -181,3 +181,12 @@
 - 11-30 Kelvin：NBA 總分線／隱含隊總分、Pace、按位置防守 → 收集＋試入分（過 model gate）。
 - 11-30 Kelvin：停網球 Sportsbet 對 Betfair forward（EXP-20261116-23）；Opus 提議 Betfair 數據改做精選 CLV。
 - 規矩：假設只可以用出世之後數據驗證；唔可以由覆盤直接上 live；上線由 Kelvin 決定。
+
+### E7. 12-03 傍晚（新 Claude 帳戶接手；04:30 記憶體不足後 18:11 重開機）
+- 重開機令舊 scratchpad（brief、隊列腳本、r-*.md）全部冇咗；已由 `~/.codex/sessions` 抽返已完成 Codex 嘅 brief 同結果（Astra AU／HKJC／網球審計、M3 設計、換騎 brief）。NBA Astra 審計未完成（撞上限），之後要拆細重派。
+- **新工作區喺外置碟**（重開機唔會冇）：`/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/overhaul-20261203/`（`queue.sh`、`jobs.tsv`、`briefs/`、`results/`、`queue-progress.txt`）。一條隊列、同時 ≤2 單、失敗即停唔重試。
+- 異地備份 ✅ last_success 12-03 04:08（交接講未更新係誤讀）。
+- AU evening 11-21 起十幾晚 partial 根因：每晚 Sportsbet 全場賽果由 07-01 起重建（650 場次），memo 指紋一變就全部重 parse、由最舊做起，忙時 1,800 秒只做 ~200 個 → 最新賽果反而入唔到全場欄。修：45 日滾動窗（分支 `claude-au-sched-fix-20261203`）＋ Terra r1 未開盤豁免（Sol r1 FIX 已修：只豁免全場零價）。
+- 網球 TML 覆蓋 ⚠️ = 身份閘攔住衝突行（KE64 等），即「TML 身份歷史修復」待辦，唔係匯入壞。
+- 自動維修 Luna 後備診斷唔識用工具（只列工具清單）→ 跟進：後備改 Terra low。
+- HKJC 晨操 ID（Astra #1#2）、forward 門檻（#5#8）：Terra r1 → Sol FIX → r2 隊列中。
