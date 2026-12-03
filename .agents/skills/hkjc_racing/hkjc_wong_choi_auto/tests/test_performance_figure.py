@@ -22,8 +22,7 @@ class FigureTest(unittest.TestCase):
         self.assertIsNone(pf._official_distance({"sectional_times": [["1200米", "1400米"]]}))
 
     def test_load_results_uses_official_and_warns_on_fallback(self):
-        (Path.cwd() / ".scratch").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=Path.cwd() / ".scratch") as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = root / "_research_old_season_results"
             directory.mkdir()
