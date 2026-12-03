@@ -42,8 +42,8 @@ def test_ledger_rewrites_one_meeting_and_queue_counts(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "_registry", lambda: REG)
     ledger = tmp_path / a.LEDGER_NAME
     row = {"race": 1, "horse_no": 4, "kind": "missed", "main": ["race_shape"], "gap": {}}
-    a.write_ledger(ledger, "2026-10-07_HappyValley", [row, row])
-    a.write_ledger(ledger, "2026-10-07_HappyValley", [row, row])
+    a.write_ledger(ledger, "2026-10-08_HappyValley", [row, row])
+    a.write_ledger(ledger, "2026-10-08_HappyValley", [row, row])
     a.write_ledger(ledger, "2026-10-04_ShaTin", [row])
     assert len(ledger.read_text(encoding="utf-8").splitlines()) == 3
     queue = a.queue_summary(ledger, threshold=3)

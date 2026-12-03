@@ -30,7 +30,7 @@ STD_PACE_RUNS = 6
 
 _RUN_HEAD = re.compile(r"^\s*\[(\d+)\]\s+(\d{2}/\d{2}/\d{4})\s*\|[^|\n]*\|\s*(\S+)\s+\"([^\"]*)\"\s+(\d{3,4})\b")
 _RUN_WEIGHT = re.compile(r"負磅:\s*(\d+)")
-_RUN_POS = re.compile(r"名次:\s*(\S+)\s*/\s*(\d+)")
+_RUN_POS = re.compile(r"名次:\s*([^\s/]+)")
 _RUN_SPLITS = re.compile(r"分段時間:\s*([\d\., ]+)")
 _CLASS_CODES = {"第一班": "C1", "第二班": "C2", "第三班": "C3", "第四班": "C4", "第五班": "C5",
                 "一級賽": "G", "二級賽": "G", "三級賽": "G", "分級賽": "G", "新馬賽": "GR"}
@@ -56,7 +56,7 @@ def parse_formguide(text: str) -> dict[int, dict]:
                     continue
                 cur = {"date": run_date, "venue": head.group(3), "course": head.group(4),
                        "awt": "AWT" in head.group(4).upper(), "distance": int(head.group(5)),
-                       "weight": None, "pos": None, "splits": []}
+                       "weight": None, "pos": None, "placing_raw": "", "splits": []}
                 runs.append(cur)
                 continue
             if cur is None:
@@ -64,8 +64,10 @@ def parse_formguide(text: str) -> dict[int, dict]:
             if cur["weight"] is None and "負磅:" in line:
                 w = _RUN_WEIGHT.search(line)
                 cur["weight"] = int(w.group(1)) if w else None
-                p = _RUN_POS.search(line)
-                if p and p.group(1).isdigit():
+            p = _RUN_POS.search(line)
+            if p:
+                cur["placing_raw"] = p.group(1)
+                if p.group(1).isdigit():
                     cur["pos"] = int(p.group(1))
             if not cur["splits"] and "分段時間:" in line:
                 s = _RUN_SPLITS.search(line)
@@ -141,7 +143,7 @@ def attach(formguide_text: str, horses: dict, race_context: dict, race_date: dat
         if not entry:
             continue
         data = horse.setdefault("_data", {})
-        runs = [r for r in entry["runs"] if r["date"] < race_date]
+        runs = [r for r in entry["runs"] if r["date"] < race_date and is_actual_start(r)]
         runs.sort(key=lambda r: r["date"], reverse=True)
         if entry["today_weight"] is not None:
             data["formguide_today_weight"] = entry["today_weight"]
@@ -183,3 +185,12 @@ def _sectional_ft(runs: list[dict], race_date: date, today_class: str | None, ru
     if first_v is None and total_v is None:
         return None
     return {"first_v": first_v, "total_v": total_v, "points": round(pit_sections.ft_points(first_v, total_v, table), 4)}
+
+
+def is_actual_start(entry: dict) -> bool:
+    """Exclude HKJC withdrawals (WV/WX and suffix variants, W, 退出).
+
+    Non-finishers such as PU and UR did start and must remain.
+    """
+    raw = str(entry.get("placing_raw") or entry.get("placing") or "").strip().upper()
+    return not (raw.startswith(("WV", "WX")) or raw in {"W", "退出"})

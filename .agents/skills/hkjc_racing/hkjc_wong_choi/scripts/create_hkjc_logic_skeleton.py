@@ -758,6 +758,11 @@ def normalize_trackwork_category(trackwork, data, is_debut):
         digest = {}
         tw["stability_digest"] = digest
 
+    # 舊晨操檔可能對非初出馬錯加此旗；身份由已核實嘅賽績決定。
+    flags = digest.get("stability_positive_flags", [])
+    if not is_debut and isinstance(flags, list):
+        digest["stability_positive_flags"] = [f for f in flags if f != "初出備戰完備"]
+
     finishes = _parse_finish_numbers(data.get("last_6", ""))
     recent_poor = bool(finishes[:3]) and all(x >= 6 for x in finishes[:3])
     wins = int(data.get("wins", 0) or 0)

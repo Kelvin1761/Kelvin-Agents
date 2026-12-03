@@ -24,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
 import field_health as fh  # noqa: E402
 
 MISS_LEDGERS = {"au": "AU_Miss_Autopsy.jsonl", "hkjc": "HKJC_Miss_Autopsy.jsonl"}
@@ -96,7 +97,8 @@ def build(platform: str, root: Path, week: str | None = None, today: dt.date | N
         if known:
             lines.append("  " + fh.known_line(known))
 
-    miss_rows = _read_jsonl(Path(root) / MISS_LEDGERS[platform])
+    from live_record_exclusions import keep
+    miss_rows = keep(platform, _read_jsonl(Path(root) / MISS_LEDGERS[platform]))
     if target and miss_rows:
         s = miss_summary(miss_rows, target)
         if s["misses"]:

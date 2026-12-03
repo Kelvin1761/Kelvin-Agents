@@ -199,7 +199,7 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             continue
         data = h_obj.get("_data")
         if isinstance(data, dict):
-            for key in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
+            for key in ("prev_jockey", "jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
                 data.pop(key, None)
         tw = h_obj.get("trackwork")
         tw_id = tw.get("horseid") if isinstance(tw, dict) else None
@@ -226,6 +226,10 @@ def _enrich_profile_history(horses, *, as_of_date=None):
         data = h_obj.setdefault("_data", {})
         if prof.get("age"):
             data["age"] = prof["age"]
+        # WV/WX 前綴及 W、退出為退出；其他未完成賽事仍屬實際出賽。
+        ents = [e for e in ents if past_runs.is_actual_start(e)]
+        if not ents:
+            continue
         # 香港往績（新 → 舊；EXP-20261117-06）：轉場組件、初落班／升班、騎師揀馬標籤共用；海外賽唔計
         from hkjc_racing_engine.surface_move import surface_of
         hist = []
@@ -276,7 +280,7 @@ def _enrich_profile_history(horses, *, as_of_date=None):
                    and isinstance(e.get("rating"), int) and e["rating"] > 0]
             if cur:
                 data["rating_season_start"] = cur[-1]  # earliest race of current season
-        # Jockey change vs LAST start (authoritative: entries[0] = most recent race).
+        # Jockey change vs LAST start (authoritative: entries[0] = most recent actual start).
         # Only flag a real change, and if the new rider has ridden THIS horse before,
         # report the horse's running style under that rider.
         from hkjc_racing_engine.jockey_history import clean_jockey_name

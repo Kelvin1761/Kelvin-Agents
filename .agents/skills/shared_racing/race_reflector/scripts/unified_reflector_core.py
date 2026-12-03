@@ -20,6 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[5]
 import sys as _sys; _sys.path.insert(0, str(PROJECT_ROOT))
 from wongchoi_paths import AU_RACING, HK_RACING, prediction_snapshot_dir
 SHARED_ROOT = Path(__file__).resolve().parent
+_sys.path.insert(0, str(SHARED_ROOT.parent.parent))
 AU_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "au_reflector" / "scripts"
 HKJC_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_reflector" / "scripts"
 HKJC_EXTRACTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_race_extractor" / "scripts"
@@ -169,19 +170,21 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
     return day.replace(hour=AU_PRERACE_CUTOFF[0], minute=AU_PRERACE_CUTOFF[1], tzinfo=ZoneInfo("Australia/Sydney"))
 
 
-def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc") -> tuple[Path | None, datetime | None, datetime | None]:
+def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
     """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies."""
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
+    if post is None:
+        return (None, None, None)
     best = None
-    for name in SNAPSHOT_DIRS:
+    for name in names:
         for manifest in prediction_snapshot_dir(meeting_dir, name).glob("*/manifest.json"):
             try:
                 created = datetime.fromisoformat(json.loads(manifest.read_text(encoding="utf-8"))["created_at"])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if post is not None and created >= post:
+            if created.tzinfo is None or created >= post:
                 continue
-            if not list(manifest.parent.glob("Race_*_Auto_Scoring.csv")):
+            if not list(manifest.parent.glob(required_glob)):
                 continue
             if best is None or created > best[1]:
                 best = (manifest.parent, created)
@@ -1510,6 +1513,9 @@ def _hkjc_dimension_attribution(meeting_dir: Path, analysis_dir: Path,
     """逐維度歸因 + 寫入跨賽日假設佇列。失敗只會少咗一節，唔會令覆盤失敗。"""
     try:
         sys.path.insert(0, str(SHARED_ROOT))
+        from live_record_exclusions import is_excluded
+        if is_excluded("hkjc", meeting_dir):
+            return ["", "## 逐維度歸因", "- 此賽日 live 紀錄已排除，未作歸因。"]
         import dimension_attribution as attribution
 
         placings = {race: {row["horse_no"]: row["placing"] for row in data.get("results") or []}
@@ -1600,6 +1606,8 @@ def run_unified_reflector(
     evaluated_version = None
     if platform in {"hkjc", "au"}:
         snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
+        if platform == "hkjc" and post is None:
+            raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
         if snapshot is not None:
             analysis_dir = snapshot
             if platform == "au":

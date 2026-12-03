@@ -469,7 +469,7 @@ def test_weekly_learning_lines_report_queue_and_rail_progress(tmp_path):
     import json as _json
 
     (tmp_path / "HKJC_Attribution_Ledger.jsonl").write_text(
-        _json.dumps({"meeting": "2026-10-07_HappyValley", "kind": "missed", "main": ["race_shape"]}) + "\n",
+        _json.dumps({"meeting": "2026-10-08_HappyValley", "kind": "missed", "main": ["race_shape"]}) + "\n",
         encoding="utf-8")
     (tmp_path / "HKJC_Rail_Bias_Ledger.jsonl").write_text(
         _json.dumps({"meeting": "2026-10-07_HappyValley", "venue": "跑馬地", "rail": "C+3",

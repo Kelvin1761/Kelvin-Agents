@@ -67,6 +67,7 @@ def _fixture(tmp_path: Path) -> Path:
         }
     }
     (meeting / "2026-10-01_HV_全日賽果.json").write_text(json.dumps(results), encoding="utf-8")
+    (meeting / "10-01 Race 1 排位表.md").write_text("時間: 18:40\n", encoding="utf-8")
     return meeting
 
 
@@ -166,7 +167,9 @@ def test_monitor_refuses_when_every_snapshot_is_after_first_post(tmp_path: Path)
         monitor._prerace_snapshot(meeting)
 
 
-def test_monitor_without_racecard_time_keeps_latest_like_the_reflector(tmp_path: Path) -> None:
+def test_monitor_without_racecard_time_is_unverifiable(tmp_path: Path) -> None:
     meeting = _fixture(tmp_path)
-    late = _add_snapshot(meeting, "20261001T234800+1000", "2026-10-01T23:48:00+10:00")
-    assert monitor._prerace_snapshot(meeting)[0] == late
+    (meeting / "10-01 Race 1 排位表.md").unlink()
+    _add_snapshot(meeting, "20261001T234800+1000", "2026-10-01T23:48:00+10:00")
+    with pytest.raises(RuntimeError, match="無法核實"):
+        monitor._prerace_snapshot(meeting)
