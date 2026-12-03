@@ -107,6 +107,7 @@ class ProgressivePublisher:
                       "started_at": runlog.data["started_at"],
                       "archived": list(archived), "jobs": []}
         self.seen = set()
+        self.folders = {}
         self.copy_seconds = 0.0
         self.queue_seconds = 0.0
         self.evidence_seconds = 0.0
@@ -169,9 +170,11 @@ class ProgressivePublisher:
         self.queue["jobs"].append({"id": job_id, "meeting": folder.name,
                                    "folder": str(target), "digest": digest,
                                    "bytes": copied, "queued_at": time.time(),
+                                   "source_folder": str(folder),
                                    "evidence_snapshot": str(snapshot)})
         atomic_json(self.root / "queue.json", self.queue)
         self.seen.add(folder.name)
+        self.folders[folder.name] = folder
         self._start()
         self.runlog.step("progressive-publication", "queued", meeting=folder.name,
                          input_bytes=copied, foreground_copy_seconds=round(self.copy_seconds, 4))
@@ -232,12 +235,42 @@ class ProgressivePublisher:
                 self.runlog.data[key] = result[key]
         for name, reason in result.get("rejected", {}).items():
             self.schedule.reject_publication(self.runlog, Path(name), reason)
+        # 成功還原兼發佈嘅場次先刪備份；被拒／未發佈保留俾下次 run 做原版。
+        self.schedule.release_race_freeze_backups(
+            self.runlog, [self.folders[name] for name in result.get("published", {})
+                          if name in self.folders], published=True)
         if result.get("worker_error"):
             self.runlog.error("progressive-publication", result["worker_error"])
         self.runlog.step("progressive-publication", "complete" if result.get("complete") else "partial",
                          published=len(result.get("published", {})),
                          queued=len(self.queue["jobs"]), batches=result.get("batch_count", 0))
         return result
+
+
+def late_started_changes(schedule, job, now=None) -> list[int]:
+    """上載前一刻再查：入隊之後先開跑嘅場次，如果 frozen 副本同開跑前備份唔一樣，
+    即係會公開一個開跑後先重算嘅排名 —— 回傳呢啲場號（空 = 安全）。
+    用當刻時間對 live 場次資料夾嘅開跑時間；冇備份（首次分析）、時間缺失就照舊。"""
+    source = Path(job.get("source_folder") or "")
+    backup = source / ".race_freeze_backup"
+    if not source.is_dir() or not (backup / "pending.json").is_file():
+        return []
+    starts = read_json(source / schedule.RACE_START_TIMES_FILE, {}).get("races")
+    if not isinstance(starts, dict):
+        return []
+    now = time.time() if now is None else now
+    copy = Path(job["folder"])
+    changed = []
+    for key, stamp in starts.items():
+        if (not str(key).isdigit() or isinstance(stamp, bool)
+                or not isinstance(stamp, (int, float)) or stamp > now + 120):
+            continue
+        for suffix in ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv"):
+            old, new = backup / f"Race_{key}_{suffix}", copy / f"Race_{key}_{suffix}"
+            if old.is_file() and new.is_file() and old.read_bytes() != new.read_bytes():
+                changed.append(int(key))
+                break
+    return sorted(changed)
 
 
 def publish_batch(schedule, root, jobs, archived, number, review_day):
@@ -253,7 +286,12 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
         valid = []
         for job in jobs:
             folder = Path(job["folder"])
-            if meeting_digest(folder) != job["digest"]:
+            late = late_started_changes(schedule, job)
+            if late:
+                schedule.reject_publication(
+                    log, folder, f"races {late} started after queueing; rebuilt output "
+                                 "differs from pre-start backup")
+            elif meeting_digest(folder) != job["digest"]:
                 schedule.reject_publication(log, folder, "frozen input digest changed")
             else:
                 valid.append(folder)

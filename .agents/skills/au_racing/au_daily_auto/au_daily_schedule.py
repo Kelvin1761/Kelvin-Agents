@@ -2767,18 +2767,19 @@ def backup_race_outputs(runlog, folder: Path) -> None:
     backups[folder] = dest
 
 
-def restore_started_races(runlog, folder: Path) -> None:
+def restore_started_races(runlog, folder: Path) -> list[int]:
+    """還原已開跑場次；回傳呢個場次而家處於 frozen 嘅場號（同一 run 內累積）。"""
     backups = getattr(runlog, "_race_freeze_backups", {})
     backup = backups.get(folder)
     if backup is None:
-        return
+        return []
     try:
         starts = json.loads((folder / RACE_START_TIMES_FILE).read_text())["races"]
         if not isinstance(starts, dict):
             raise ValueError("invalid races")
     except (OSError, ValueError, KeyError, TypeError):
         runlog.warn(f"{folder.name}: 開跑時間缺失或無效，保留新版")
-        return
+        return []
     races = set(race_numbers(folder)) | {int(m.group(1)) for p in backup.glob("Race_*_Logic.json")
                                         if (m := re.match(r"Race_(\d+)_", p.name))}
     frozen = []
@@ -2816,6 +2817,64 @@ def restore_started_races(runlog, folder: Path) -> None:
             writer.writerows(merged)
     if frozen:
         runlog.step("race-freeze", "restored", meeting=folder.name, races=frozen)
+    return frozen
+
+
+def _race_key(value) -> str | None:
+    try:
+        return str(int(float(str(value))))
+    except (TypeError, ValueError):
+        return None
+
+
+def latest_sealed_snapshot(folder: Path) -> Path | None:
+    """上一份已封存嘅場次 snapshot（只讀，唔會郁入面任何檔）。"""
+    manifests = sorted((folder / "_prediction_snapshots").glob("*/manifest.json"), reverse=True)
+    return manifests[0].parent if manifests else None
+
+
+def frozen_evidence_plan(runlog, folder: Path, frozen: list[int], recommendations: list[dict]):
+    """已還原場次唔寫新 evidence：新 snapshot 嘅輸入證據（Racecard／Formguide／Facts）
+    係重建後嘅新版，同還原咗嘅舊 Logic 錯配。所以 frozen 場次嘅推薦由上一次開跑前
+    已封存嘅 snapshot 負責，今次只為未凍結場次寫；全場凍結就直接沿用舊 snapshot。
+
+    回傳 (recommendations_to_record, reuse_snapshot)；`reuse_snapshot` 非 None = 唔寫任何新嘢。
+    凍結場次冇舊 snapshot、或舊 snapshot 同還原版對唔上 → 拋 ValueError（隔離該場次）。"""
+    if not frozen:
+        return recommendations, None
+    previous = latest_sealed_snapshot(folder)
+    if previous is None:
+        raise ValueError(f"{folder.name}: frozen races {frozen} have no earlier sealed snapshot")
+    frozen_keys = {str(r) for r in frozen}
+    remaining = [r for r in recommendations if _race_key(r.get("race")) not in frozen_keys]
+    runlog.data.setdefault("race_freeze", {})[folder.name] = {
+        "frozen": list(frozen), "reused_snapshot": str(previous), "new_evidence_races": sorted(
+            {k for k in (_race_key(r.get("race")) for r in remaining) if k}, key=int)}
+    if remaining:
+        return remaining, None
+    for race in frozen:
+        old, now = previous / f"Race_{race}_Logic.json", folder / f"Race_{race}_Logic.json"
+        if not old.is_file() or not now.is_file() or old.read_bytes() != now.read_bytes():
+            raise ValueError(f"{folder.name}: R{race} 還原版同上一份封存 snapshot 唔一致")
+    return [], previous
+
+
+def release_race_freeze_backups(runlog, folders, *, published: bool) -> list[str]:
+    """成功還原兼發佈之後先刪備份；失敗（隔離、被拒、未發佈）一律保留，下次 run 用佢做原版。"""
+    if not published:
+        return []
+    backups = getattr(runlog, "_race_freeze_backups", {})
+    blocked = set(runlog.data.get("freeze_failed", {})) | set(runlog.data.get("publication_rejected", {}))
+    released = []
+    for folder in folders:
+        backup = backups.get(folder)
+        if backup is None or folder.name in blocked:
+            continue
+        shutil.rmtree(backup, ignore_errors=True)
+        backups.pop(folder, None)
+        released.append(folder.name)
+        runlog.step("race-freeze", "backup_released", meeting=folder.name)
+    return released
 
 
 def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
@@ -2994,7 +3053,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     written = []
     for folder in meeting_dirs:
         try:
-            restore_started_races(runlog, folder)
+            frozen = restore_started_races(runlog, folder)
         except Exception as exc:  # noqa: BLE001 - quarantine this meeting only
             reason = f"freeze_failed: {type(exc).__name__}: {exc}"
             runlog.data.setdefault("freeze_failed", {})[folder.name] = reason
@@ -3002,6 +3061,19 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
             continue
         try:
             recommendations = scoring_recommendations(folder)
+            try:
+                recommendations, reuse = frozen_evidence_plan(runlog, folder, frozen, recommendations)
+            except ValueError as exc:
+                reason = f"freeze_failed: {exc}"
+                runlog.data.setdefault("freeze_failed", {})[folder.name] = reason
+                runlog.step("race-freeze", "freeze_failed", meeting=folder.name, detail=reason)
+                continue
+            if reuse is not None:
+                runlog.step("race-freeze", "evidence_reused", meeting=folder.name,
+                            races=frozen, snapshot=str(reuse))
+                written.append({"meeting": folder.name, "snapshot": str(reuse),
+                                "status": "frozen_reused", "prediction_id": None})
+                continue
             captured_at = (
                 datetime.now(ZoneInfo(TIMEZONE))
                 if ZoneInfo is not None
@@ -5042,9 +5114,11 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             evidence_ok = step_prediction_evidence(runlog, analysed)
             if not evidence_ok:
                 temporary = True
+            skip_deploy = args.skip_deploy or not evidence_ok
             ok = step_dashboard(runlog, analysed, archived,
-                                skip_deploy=args.skip_deploy or not evidence_ok,
+                                skip_deploy=skip_deploy,
                                 isolate_failures=True)
+            release_race_freeze_backups(runlog, analysed, published=ok and not skip_deploy)
         step_mirror_reports(runlog, analysed)
         push_run_summary(runlog, "evening")
         # Never send a new betting list for quarantined or unverified meetings.
@@ -5136,13 +5210,15 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     evidence_ok = step_prediction_evidence(runlog, updated)
     if not evidence_ok or runlog.data.get("freeze_failed"):
         temporary = True
+    skip_deploy = args.skip_deploy or not evidence_ok
     ok = step_dashboard(
         runlog,
         updated,
         [],
-        skip_deploy=args.skip_deploy or not evidence_ok,
+        skip_deploy=skip_deploy,
         isolate_failures=True,
     )
+    release_race_freeze_backups(runlog, updated, published=ok and not skip_deploy)
     step_mirror_reports(runlog, updated)
     push_run_summary(runlog, "morning")
     if updated:
