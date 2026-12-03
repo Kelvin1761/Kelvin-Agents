@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
+import tempfile
 import fcntl
 import hashlib
 import json
@@ -2734,6 +2736,78 @@ def meeting_is_complete(have: list, scored: list, expected: int) -> bool:
     return expected > 0 and len(have) >= expected and len(scored) >= expected
 
 
+def backup_race_outputs(runlog, folder: Path) -> None:
+    """Keep the first pre-rebuild version throughout this run."""
+    backups = getattr(runlog, "_race_freeze_backups", None)
+    if backups is None:
+        backups = runlog._race_freeze_backups = {}
+    if folder in backups or not folder.is_dir():
+        return
+    scratch = PROJECT_ROOT / ".scratch"
+    scratch.mkdir(exist_ok=True)
+    temporary = tempfile.TemporaryDirectory(prefix="au-race-freeze-", dir=scratch)
+    if not hasattr(runlog, "_race_freeze_tempdirs"):
+        runlog._race_freeze_tempdirs = []
+    runlog._race_freeze_tempdirs.append(temporary)
+    dest = Path(temporary.name)
+    for pattern in ("Race_*_Logic.json", "Race_*_Auto_Analysis.md",
+                    "Race_*_Auto_Scoring.csv", "Meeting_Auto_Scoring.csv"):
+        for source in folder.glob(pattern):
+            shutil.copy2(source, dest / source.name)
+    backups[folder] = dest
+
+
+def restore_started_races(runlog, folder: Path) -> None:
+    backups = getattr(runlog, "_race_freeze_backups", {})
+    backup = backups.get(folder)
+    if backup is None:
+        return
+    try:
+        starts = json.loads((folder / RACE_START_TIMES_FILE).read_text())["races"]
+        if not isinstance(starts, dict):
+            raise ValueError("invalid races")
+    except (OSError, ValueError, KeyError, TypeError):
+        runlog.warn(f"{folder.name}: 開跑時間缺失或無效，保留新版")
+        return
+    races = set(race_numbers(folder)) | {int(m.group(1)) for p in backup.glob("Race_*_Logic.json")
+                                        if (m := re.match(r"Race_(\d+)_", p.name))}
+    frozen = []
+    for race in sorted(races):
+        stamp = starts.get(str(race))
+        if not isinstance(stamp, (int, float)) or isinstance(stamp, bool):
+            runlog.warn(f"{folder.name}: R{race} 冇開跑時間，保留新版")
+            continue
+        if stamp > time.time() + 120:
+            continue
+        names = [f"Race_{race}_{suffix}" for suffix in
+                 ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")]
+        copied = False
+        for name in names:
+            if (backup / name).is_file():
+                shutil.copy2(backup / name, folder / name)
+                copied = True
+        if copied:
+            frozen.append(race)
+    old_csv, new_csv = backup / "Meeting_Auto_Scoring.csv", folder / "Meeting_Auto_Scoring.csv"
+    if frozen and old_csv.exists() and new_csv.exists():
+        with old_csv.open(newline="", encoding="utf-8-sig") as f:
+            old = list(csv.DictReader(f))
+        with new_csv.open(newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            fields, new = reader.fieldnames, list(reader)
+        if not fields or "race_number" not in fields or any(set(row) != set(fields) for row in old):
+            raise ValueError(f"{folder.name}: incompatible meeting scoring CSV")
+        old_races = {row["race_number"] for row in old} & {str(r) for r in frozen}
+        merged = [row for row in new if row["race_number"] not in old_races]
+        merged.extend(row for row in old if row["race_number"] in old_races)
+        with new_csv.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(merged)
+    if frozen:
+        runlog.step("race-freeze", "restored", meeting=folder.name, races=frozen)
+
+
 def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
     """抽取 + 評分一個場次。**可以續**：半份抽取下一次會補齊。
 
@@ -2761,6 +2835,9 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
     if complete:
         runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored))
         return existing, True, False
+
+    if existing is not None:
+        backup_race_outputs(runlog, existing)
 
     if runlog.site_refusing and len(have) >= expected:
         # 頁都齊，只係未評分 —— 評分係純本機，唔使出網，照做。
@@ -2907,6 +2984,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     written = []
     for folder in meeting_dirs:
         try:
+            restore_started_races(runlog, folder)
             recommendations = scoring_recommendations(folder)
             captured_at = (
                 datetime.now(ZoneInfo(TIMEZONE))
@@ -3735,6 +3813,7 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     #   只係場地狀況變 → `au_auto_orchestrator` 純重評分就夠，快好多。
     # 重評分之前影低而家published緊嘅頭三揀，之後再影一次 —— 兩者一比就答到
     # 「排名有冇郁」。冇呢個，run log 講得出退出馬同場地變化，但講唔出最重要嗰句。
+    backup_race_outputs(runlog, folder)
     picks_before = top_picks_snapshot(folder)
 
     field_changed = sorted({field for delta in changes.values()
