@@ -22,6 +22,9 @@ official injury) are listed with their frozen verdict only.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -663,6 +666,11 @@ def _key_list(keys: set) -> list:
 def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     """Read-only lookup for existing evidence, including the legacy shared directory."""
     folder = out_dir / test.experiment / test.key
+    pointer = folder / ".current"
+    if pointer.is_file():
+        version = pointer.read_text(encoding="utf-8").strip()
+        if version.startswith(".evidence-") and Path(version).name == version and (folder / version / ".complete").is_file():
+            folder = folder / version
     if not (folder / ".complete").is_file():
         folder = out_dir / test.experiment
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
@@ -684,6 +692,42 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
             continue
         folder = out_dir / test.experiment / test.key
         folder.mkdir(parents=True, exist_ok=True)
+        if test.extra.get("count_filter") == "group":
+            paired_state = tracker.setdefault("paired", {})
+            version = Path(tempfile.mkdtemp(prefix=".evidence-", dir=folder))
+            pointer_tmp = None
+            published = False
+            try:
+                base, cand = version / "fwd_base.jsonl", version / "fwd_candidate.jsonl"
+                for cmd in (
+                    [python, str(harness), "run", "--since", test.since, "--out", str(base)],
+                    [python, str(harness), "run", "--since", test.since, "--arm", test.arm, "--out", str(cand)],
+                ):
+                    code, output = run_cmd(cmd, timeout=3600, env_overlay={"PYTHONDONTWRITEBYTECODE": "1"})
+                    if code != 0:
+                        raise RuntimeError(f"exit={code}｜{output[-200:]}")
+                paired = len(_eligible_keys(base) & _eligible_keys(cand) & _group_race_keys(root, test.since))
+                if paired < test.minimum:
+                    # Preserve verified progress if a later attempt is incomplete.
+                    if not (folder / ".complete").is_file() and not (folder / ".current").is_file():
+                        paired_state[test.key] = paired
+                    continue
+                (version / ".complete").write_text("complete\n", encoding="utf-8")
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".current-", delete=False) as pointer:
+                    pointer_tmp = Path(pointer.name)
+                    pointer.write(version.name + "\n")
+                os.replace(pointer_tmp, folder / ".current")
+                published = True
+                paired_state[test.key] = paired
+                lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
+            except Exception as exc:  # A failed attempt must not invalidate verified evidence.
+                lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{exc}")
+            finally:
+                if pointer_tmp is not None:
+                    pointer_tmp.unlink(missing_ok=True)
+                if not published:
+                    shutil.rmtree(version, ignore_errors=True)
+            continue
         base, cand, cmp_path = folder / "fwd_base.jsonl", folder / "fwd_candidate.jsonl", folder / "compare.json"
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
         (folder / ".complete").unlink(missing_ok=True)

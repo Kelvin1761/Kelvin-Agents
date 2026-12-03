@@ -401,7 +401,7 @@ def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
     tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
     assert len(calls) == 4 and not state[tracker.STATE_KEY]["judged"]
     base, candidate, _ = tracker.evidence_paths(tmp_path / "out", test)
-    assert base.parent == tmp_path / "out" / test.experiment / test.key
+    assert base.parent.parent == tmp_path / "out" / test.experiment / test.key
     assert base.is_file() and candidate.is_file()
     assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["count"] == 2
     messages = tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
@@ -446,3 +446,35 @@ def test_old_rough_ready_still_notifies_once_when_paired(tmp_path, monkeypatch):
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
     assert len(sent) == 1 and "Claude 手動評估" in sent[0]
     assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+
+
+def test_group_rerun_preserves_verified_evidence_until_atomic_publish(tmp_path, monkeypatch):
+    from dataclasses import replace
+    test = replace(_test("group_model_shadow"), minimum=1)
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
+    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
+    out = tmp_path / "out"
+    folder = out / test.experiment / test.key
+    folder.mkdir(parents=True)
+    for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete"):
+        (folder / name).write_text("old " + name)
+    state = {tracker.STATE_KEY: {"paired": {test.key: 1}}}
+    old_paths = tracker.evidence_paths(out, test)
+    old_contents = [(folder / name).read_bytes() for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete")]
+    def failed(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text("partial")
+        raise TimeoutError("timeout")
+    kwargs = dict(root=tmp_path, harness=Path("h"), python="py", out_dir=out, stamp=lambda: "now")
+    tracker.judge_ready(state, run_cmd=failed, **kwargs)
+    assert tracker.evidence_paths(out, test) == old_paths
+    assert [(folder / name).read_bytes() for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", ".complete")] == old_contents
+    assert state[tracker.STATE_KEY]["paired"][test.key] == 1
+    def success(cmd, **kwargs):
+        Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"meeting": "m", "race": 1, "new": True}) + "\n")
+        return 0, "ok"
+    tracker.judge_ready(state, run_cmd=success, **kwargs)
+    new_paths = tracker.evidence_paths(out, test)
+    assert new_paths != old_paths
+    assert all(json.loads(p.read_text())["new"] for p in new_paths[:2])
+    assert (new_paths[0].parent / ".complete").read_text() == "complete\n"
