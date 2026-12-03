@@ -20,6 +20,7 @@ only for matches whose start has passed.
 from __future__ import annotations
 
 import math
+import json
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -196,7 +197,46 @@ def summary(conn, since: str = "2000-01-01") -> dict:
         "SELECT * FROM betfair_clv WHERE match_date >= ? ORDER BY match_date, featured_id", (since,)).fetchall()]
     moves = [r["move_subject"] for r in rows if r["move_subject"] is not None]
     gaps = [r["model_minus_close_subject"] for r in rows if r["model_minus_close_subject"] is not None]
-    both = [r for r in rows if r["winner_a"] is not None and r["model_p_a"] is not None]
+    # Re-evaluate result status even for previously recorded winners: a retirement
+    # may arrive after the CLV row was written. Unknown status is not assumed normal.
+    result_columns = {r[1] for r in conn.execute("PRAGMA table_info(match_results)")}
+    def result_kind(match_id):
+        if "score_json" not in result_columns:
+            return "unknown"
+        scores = conn.execute("SELECT score_json FROM match_results WHERE match_id = ?", (match_id,)).fetchall()
+        if not scores:
+            return "unknown"
+        try:
+            parsed = [json.loads(r[0]) for r in scores]
+            if any(not isinstance(x, dict) for x in parsed):
+                return "unknown"
+            if any(x.get("retired") or x.get("walkover") or x.get("incomplete_scoreline") for x in parsed):
+                return "incomplete"
+            return "complete"
+        except (TypeError, ValueError):
+            return "unknown"
+    kinds = {r["match_id"]: result_kind(r["match_id"]) for r in rows}
+    both = [r for r in rows if r["winner_a"] is not None and r["model_p_a"] is not None
+            and kinds[r["match_id"]] == "complete"]
+    prediction_columns = {r[1] for r in conn.execute("PRAGMA table_info(predictions)")}
+    raw_gaps = []
+    raw_scored = []
+    if "pricing_json" in prediction_columns:
+        for r in rows:
+            pred = conn.execute("SELECT pricing_json FROM predictions WHERE match_id = ? AND created_at <= ? "
+                                "AND model_probability IS NOT NULL ORDER BY id DESC LIMIT 1",
+                                (r["match_id"], r["featured_at"])).fetchone()
+            try:
+                raw = float(json.loads(pred[0])["pricing"]["model"]["player_a_probability"])
+                if not 0 <= raw <= 1:
+                    continue
+            except (TypeError, ValueError, KeyError):
+                continue
+            if r["subject_side"] in ("a", "b") and r["bf_close_p_subject"] is not None:
+                raw_gaps.append((raw if r["subject_side"] == "a" else 1 - raw) - r["bf_close_p_subject"])
+            if r in both:
+                raw_scored.append(_logloss(raw, r["winner_a"]))
+    delayed = [conn.execute("SELECT delayed FROM betfair_price_snapshots WHERE id = ?", (r["close_snapshot_id"],)).fetchone() for r in rows]
     ll_model = [_logloss(r["model_p_a"], r["winner_a"]) for r in both]
     ll_bf = [_logloss(r["bf_close_p_a"], r["winner_a"]) for r in both]
     weeks: dict[str, list[float]] = defaultdict(list)
@@ -207,7 +247,11 @@ def summary(conn, since: str = "2000-01-01") -> dict:
     return {
         "since": since, "n": len(rows), "n_move": len(moves),
         "mean_move": _mean(moves), "pct_positive": (sum(m > 0 for m in moves) / len(moves)) if moves else None,
-        "mean_model_minus_close": _mean(gaps), "n_scored": len(both),
+        "mean_model_minus_close": _mean(gaps), "mean_raw_model_minus_close": _mean(raw_gaps), "n_raw_model": len(raw_gaps), "logloss_raw_model": _mean(raw_scored), "n_raw_scored": len(raw_scored), "n_scored": len(both),
+        "n_incomplete": sum(kinds[r["match_id"]] == "incomplete" for r in rows),
+        "n_result_unknown": sum(r["winner_a"] is not None and kinds[r["match_id"]] == "unknown" for r in rows),
+        "n_close_delayed": sum(x is not None and x[0] == 1 for x in delayed),
+        "n_close_delay_known": sum(x is not None and x[0] is not None for x in delayed),
         "logloss_model": _mean(ll_model), "logloss_betfair_close": _mean(ll_bf),
         "by_week": {w: {"n": len(v), "mean_move": _mean(v), "pct_positive": sum(x > 0 for x in v) / len(v)}
                     for w, v in sorted(weeks.items())},
@@ -223,8 +267,11 @@ def format_summary(s: dict) -> str:
     lines = [f"精選 vs Betfair 收市價診斷（只診斷，唔用嚟調模型）｜自 {s['since']}",
              f"配到 Betfair 收市價嘅精選：{s['n']}（有所押球員方向：{s['n_move']}）",
              f"Betfair 由落注到收市向我哋所押球員移動：平均 {pct(s['mean_move'])}｜正數 {pct(s['pct_positive'], False)}",
-             f"模型減 Betfair 收市（所押球員）：平均 {pct(s['mean_model_minus_close'])}",
-             f"已結算同場比較 log loss（{s['n_scored']} 場）：模型 {f4(s['logloss_model'])} 對 Betfair 收市 {f4(s['logloss_betfair_close'])}",
+             f"原始模型減 Betfair 收市（所押球員）：平均 {pct(s['mean_raw_model_minus_close'])}（{s['n_raw_model']} 場）",
+             f"定價用機率減 Betfair 收市（所押球員）：平均 {pct(s['mean_model_minus_close'])}",
+             f"原始模型 log loss：{f4(s['logloss_raw_model'])}（{s['n_raw_scored']} 場）",
+             f"收市價延遲：{s['n_close_delayed']}／{s['n_close_delay_known']}（已知狀態）；退賽／未完成 {s['n_incomplete']}，結果狀態未知 {s['n_result_unknown']}",
+             f"已結算同場比較 log loss（{s['n_scored']} 場）：定價用機率 {f4(s['logloss_model'])} 對 Betfair 收市 {f4(s['logloss_betfair_close'])}",
              "每週："]
     for w, v in s["by_week"].items():
         lines.append(f"  {w}  n={v['n']}  平均移動 {pct(v['mean_move'])}  正數 {pct(v['pct_positive'], False)}")

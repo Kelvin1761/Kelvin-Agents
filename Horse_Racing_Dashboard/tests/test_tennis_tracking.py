@@ -399,3 +399,16 @@ def test_legacy_featured_pick_exports_subject_identity_from_prop(tmp_path):
     c.close()
     (pick,) = [r for r in export_tennis_tracking(path)["records"] if r["kind"] == "featured"]
     assert pick["subject_player_id"] == 2 and pick["subject_player_name"] == "Player B"
+
+
+def test_prop_exports_three_distinct_probabilities(tmp_path):
+    path = tmp_path / "db"
+    c = database(path)
+    prop(c)
+    for col in ("model_prob_raw", "market_prob_fair", "blended_prob"):
+        c.execute(f"ALTER TABLE prop_tracker ADD COLUMN {col} REAL")
+    c.execute("UPDATE prop_tracker SET model_prob_raw=.6162, market_prob_fair=.4634, blended_prob=.47")
+    c.commit()
+    c.close()
+    row = export_tennis_tracking(path)["records"][0]
+    assert (row["model_probability"], row["no_vig_market_probability"], row["pricing_probability"]) == (.6162, .4634, .47)

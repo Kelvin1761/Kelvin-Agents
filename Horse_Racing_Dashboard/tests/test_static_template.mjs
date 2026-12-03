@@ -3155,3 +3155,11 @@ test('NBA Ladbrokes paper section reuses the SGM card with a Ladbrokes link', ()
   assert.match(html,/Sportsbet 組合 <b>2\.10 倍/);
   assert.doesNotMatch(html,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/chi-at-cle/);   // Ladbrokes 卡唔出 Sportsbet 掣
 });
+
+test('tennis prop labels raw, no-vig and pricing probabilities separately', () => {
+  const api=loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
+  const html=api.tennisRenderBets([{kind:'prop',state:'pending',event_name:'A vs B',selection:'A',odds:2,model_probability:.6162,no_vig_market_probability:.4634,pricing_probability:.47,legs:[]}]);
+  assert.match(html,/原始模型 61/);
+  assert.match(html,/去水市場 46/);
+  assert.match(html,/定價用機率 47/);
+});

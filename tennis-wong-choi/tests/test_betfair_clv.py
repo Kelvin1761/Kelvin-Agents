@@ -19,7 +19,7 @@ def conn():
         CREATE TABLE players (id INTEGER PRIMARY KEY, name TEXT);
         CREATE TABLE matches (id INTEGER PRIMARY KEY, match_date TEXT, start_time_utc TEXT,
             player_a_id INTEGER, player_b_id INTEGER, fixture_status TEXT DEFAULT 'ACTIVE');
-        CREATE TABLE match_results (match_id INTEGER, winner_player_id INTEGER, source_provider TEXT);
+        CREATE TABLE match_results (match_id INTEGER, winner_player_id INTEGER, source_provider TEXT, score_json TEXT);
         CREATE TABLE predictions (id INTEGER PRIMARY KEY, match_id INTEGER, selection_player_id INTEGER,
             model_probability REAL, created_at TEXT);
         CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, subject_player_id INTEGER, side TEXT);
@@ -88,7 +88,7 @@ def test_record_stores_clv_row_is_idempotent_and_fills_winner(conn):
     p_close = (1 / 1.41) / (1 / 1.41 + 1 / 3.325)
     assert row["bf_close_p_a"] == pytest.approx(p_close)
     assert row["move_subject"] == pytest.approx(p_close - row["bf_pick_p_subject"])
-    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn')")
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn', '{}')")
     out = C.record(conn, START + timedelta(hours=4))
     assert out["new"] == 0 and out["winners"] == 1
     s = C.summary(conn)
@@ -153,10 +153,30 @@ def test_total_games_has_no_direction_but_retains_match_probabilities(conn, choi
     conn.execute("UPDATE prop_tracker SET side = ?", (choice,))
     snap(conn, PICK_AT - timedelta(minutes=5), 2.0, 2.02, 1.98, 2.0)
     snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
-    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn')")
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn', '{}')")
     C.record(conn, START + timedelta(hours=1))
     row = conn.execute("SELECT * FROM betfair_clv").fetchone()
     for field in ("subject_side", "bf_pick_p_subject", "bf_close_p_subject", "move_subject", "model_minus_close_subject"):
         assert row[field] is None
     assert row["model_p_a"] is not None and row["bf_close_p_a"] is not None
     assert C.summary(conn)["n_scored"] == 1
+
+
+def test_summary_excludes_retirement_and_reports_delayed_close(conn):
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    C.record(conn, START + timedelta(hours=1))
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn', ?)", ('{"retired": true}',))
+    C.record(conn, START + timedelta(hours=2))
+    s = C.summary(conn)
+    assert s["n_incomplete"] == 1 and s["n_scored"] == 0
+    assert s["n_close_delayed"] == s["n_close_delay_known"] == 1
+
+
+def test_raw_and_pricing_probabilities_are_distinct(conn):
+    conn.execute('ALTER TABLE predictions ADD COLUMN pricing_json TEXT')
+    conn.execute('UPDATE predictions SET pricing_json = ?', ('{"pricing":{"model":{"player_a_probability":0.8}}}',))
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    C.record(conn, START + timedelta(hours=1))
+    s = C.summary(conn)
+    assert s['n_raw_model'] == 1
+    assert s['mean_raw_model_minus_close'] - s['mean_model_minus_close'] == pytest.approx(0.1)
