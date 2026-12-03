@@ -1,3 +1,5 @@
+import os
+
 from hkjc_racing_engine import scoring
 from hkjc_racing_engine.scoring import BaseScorer
 from hkjc_racing_engine.features.tier_loader import score_tier
@@ -53,6 +55,18 @@ def continuous_rating(group, raw_name, *, as_of_date=None):
 
 class JockeyScorer(BaseScorer):
     def compute(self):
+        if os.environ.get("WC_HKJC_JC_ARM") == "D":
+            from hkjc_racing_engine.live_priors import get_jt_ratings
+            ratings = get_jt_ratings(as_of_date=(self.race_context or {}).get("race_date"))
+            if hasattr(ratings, "jc_d"):
+                name = str(self.horse_data.get("jockey", "") or "").strip()
+                names = set(ratings.jockey) | set(ratings.jc_d)
+                matches = ([name] if name in names else
+                           [key for key in names if name and key and (key in name or name in key)])
+                if len(matches) == 1 and matches[0] in ratings.jc_d:
+                    return ratings.jc_d[matches[0]], "實驗 D：歷史香港騎師評分"
+                if name and not matches:
+                    return 60.0, "實驗 D：香港騎師資料不足"
         rated = continuous_rating(
             "jockey",
             self.horse_data.get("jockey", ""),

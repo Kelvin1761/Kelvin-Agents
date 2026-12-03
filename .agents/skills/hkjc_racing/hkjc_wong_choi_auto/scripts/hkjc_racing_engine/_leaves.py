@@ -841,6 +841,8 @@ class LeafScores:
 
         if self._is_jockey_changed() is True and not self._is_top_jockey_upgrade_exempt():
             change_adj = self._jockey_change_adjustment(prior_stack.jockey_change)
+            if change_adj and os.environ.get("WC_HKJC_JC_ARM") in {"A", "B"}:
+                change_adj = self._experimental_jockey_change(change_adj)
             jockey_adj += change_adj
             if change_adj:
                 triggers.append("換騎")
@@ -1080,6 +1082,26 @@ class LeafScores:
         if win_rate <= 5.0 and place_rate <= 20.0:
             return scoring.TRAINER_SIGNAL_CONTEXT_WEIGHTS["trainer_distance_negative"]
         return 0.0
+
+    def _experimental_jockey_change(self, baseline):
+        from hkjc_racing_engine.live_priors import get_jt_ratings
+        ratings = get_jt_ratings(as_of_date=(self.race_context or {}).get("race_date"))
+        # Exact identity only; missing or ambiguous names retain the baseline.
+        current = self._clean(self.horse_data.get("jockey", "") or self._current_declared_jockey())
+        rows = self._recent_jockey_history_rows()
+        previous = rows[0].get("jockey", "") if rows else ""
+        if not current or not previous or not hasattr(ratings, "jc_pairs"):
+            return baseline
+        if os.environ.get("WC_HKJC_JC_ARM") == "A":
+            new, old = ratings.jockey.get(current), ratings.jockey.get(previous)
+            if new is None or old is None:
+                return baseline
+            return baseline if new["score"] < old["score"] - 3 else 0.0
+        horse = self._clean(self.horse_data.get("horse_name"))
+        pair = ratings.jc_pairs.get((horse, current))
+        if pair and pair["starts"] >= 2 and pair["places"] >= 1:
+            return 0.0
+        return baseline
 
     def _jockey_change_adjustment(self, jockey_change_rows):
         # EXP-20261201-21: isolated, opt-in removal of the existing penalty.

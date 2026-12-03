@@ -224,6 +224,13 @@ def inject_as_of(all_rows: pd.DataFrame, meeting_date: str):
         build_ratings(sub, "trainer", _season_tag(meeting_date)),
         meeting_date,
     )
+    arm = os.environ.get("WC_HKJC_JC_ARM")
+    if arm in {"A", "B", "D"}:
+        # Experimental inputs are derived exclusively from the already-cut PIT rows.
+        ratings = live_priors._JT_RATINGS
+        ratings.jc_pairs = _jockey_horse_pairs(sub) if arm == "B" else {}
+        if arm == "D":
+            ratings.jc_d = _jockey_decay_ratings(sub, meeting_date, ratings.jockey)
     engine_core._TRAINER_SIGNAL_PRIORS = _Priors(
         _grouped_priors(sub, ["Jockey", "Trainer"]),
         _grouped_priors(sub, ["Jockey", "Distance"]),
@@ -232,6 +239,41 @@ def inject_as_of(all_rows: pd.DataFrame, meeting_date: str):
         meeting_date,
     )
     return len(sub)
+
+
+def _jockey_horse_pairs(sub):
+    """Match archived name+brand to card name; reject reused/ambiguous names."""
+    d = sub.dropna(subset=["Horse", "Jockey"]).copy()
+    names = d["Horse"].astype(str).str.strip()
+    d["_name"] = names.str.replace(r"\s*\([A-Z]\d{3}\)\s*$", "", regex=True).str.strip()
+    d["_brand"] = names.str.extract(r"\(([A-Z]\d{3})\)\s*$", expand=False)
+    if "HorseID" in d:
+        d["_brand"] = d["_brand"].fillna(d["HorseID"])
+    brands = d.dropna(subset=["_brand"]).groupby("_name")["_brand"].nunique()
+    ambiguous = set(brands[brands > 1].index)
+    d = d[d["_name"].ne("") & d["_brand"].notna() & ~d["_name"].isin(ambiguous)]
+    return _grouped_priors(d, ["_name", "Jockey"])
+
+
+def _jockey_decay_ratings(sub, meeting_date, baseline):
+    """D: replace only jockeys with fewer than 30 current/previous season rides."""
+    d = sub.dropna(subset=["Jockey", "Date", "Win", "Place"]).copy()
+    d = d[d["Jockey"].astype(str).str.strip().ne("")]
+    if d.empty:
+        return {}
+    d["w"] = 2.0 ** (-(pd.Timestamp(meeting_date) - pd.to_datetime(d["Date"])).dt.days / 730.0)
+    d["wins_w"] = d["Win"] * d["w"]
+    d["places_w"] = d["Place"] * d["w"]
+    totals = d.groupby("Jockey").agg(n=("w", "size"), weight=("w", "sum"), wins=("wins_w", "sum"), places=("places_w", "sum"))
+    gw = d["wins_w"].sum() / d["w"].sum()
+    gp = d["places_w"].sum() / d["w"].sum()
+    result = {}
+    for name, row in totals.iterrows():
+        name = str(name).strip()
+        if float(baseline.get(name, {}).get("starts", 0)) >= 30:
+            continue
+        result[name] = 60.0 if row.n < 30 else _eb_score(row.wins, row.weight, row.places, gw, gp, JT_RATING_PARAMS["jockey_neg_scale"], 0)
+    return result
 
 
 def meeting_date_from_dir(md: Path) -> str:
