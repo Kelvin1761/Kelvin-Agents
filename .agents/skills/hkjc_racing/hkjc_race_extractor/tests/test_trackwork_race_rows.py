@@ -91,3 +91,56 @@ def test_page_trainer_reads_the_name_cell_not_the_details_link():
     html = ('<table><tr><td>1</td><td><a href="/zh-hk/local/information/horse?horseid=HK_2024_K205">大輝煌</a> 羅富全 9/11</td>'
             '<td></td><td></td><td><a href="#">詳情</a></td></tr></table>')
     assert [(h["horse_name"], h["trainer"]) for h in xt.parse_horse_list(html)] == [("大輝煌", "羅富全")]
+
+
+def test_racecard_official_ids_and_future_brand_fallback(tmp_path):
+    (tmp_path / '2026 Race 1 排位表.md').write_text(
+        '馬號: 1\n馬名: 新馬\n烙號: M123\nHKJC馬匹ID: HK_2027_M123\n'
+        '馬號: 2\n馬名: 後備\n烙號: N234\n'
+        '馬號: 3\n馬名: 無號\n', encoding='utf-8')
+    horses = xt.parse_racecard_horse_list(tmp_path, 1)
+    assert [h['horseid'] for h in horses] == ['HK_2027_M123', 'HK_2027_N234', '']
+    assert xt.brand_to_horseid('Z123')
+
+
+def test_missing_id_is_not_reported_ok(tmp_path, monkeypatch):
+    import argparse
+    import json
+    (tmp_path / '2026 Race 1 排位表.md').write_text('馬號: 1\n馬名: 無號\n', encoding='utf-8')
+    monkeypatch.setattr(xt, 'fetch_url', lambda url: '')
+    args = argparse.Namespace(base_url=None, racedate='2026-12-02', output_dir=str(tmp_path),
+                              racecourse='HV', races='1', window_days=21)
+    xt.run(args)
+    result = json.loads(next(tmp_path.glob('*晨操.json')).read_text())
+    assert result['status'] == 'partial'
+    assert result['horses']['1']['status'] == 'failed'
+
+
+def test_reserve_row_does_not_supply_previous_runner_id(tmp_path):
+    (tmp_path / '2026 Race 1 排位表.md').write_text(
+        '馬號: 1\n馬名: 正選\n馬號: S1\n馬名: 後備\nHKJC馬匹ID: HK_2024_K205\n'
+        '馬號: 2\n馬名: 正選二\n', encoding='utf-8')
+    horses = xt.parse_racecard_horse_list(tmp_path, 1)
+    assert [(h['horse_no'], h['horseid']) for h in horses] == [(1, ''), (2, '')]
+
+
+def test_legacy_brand_fallback_is_confined_to_runner(tmp_path):
+    (tmp_path / '2026 Race 1 排位表.md').write_text(
+        '馬號: 1\n馬名: 甲\n烙號: K205\n'
+        '馬號: S1\n馬名: 後備\n烙號: L123\n'
+        '馬號: 2\n馬名: 乙\n烙號: M123\n'
+        '馬號: 3\n馬名: 丙\n', encoding='utf-8')
+    horses = xt.parse_racecard_horse_list(tmp_path, 1)
+    assert [h['horseid'] for h in horses] == ['HK_2024_K205', 'HK_2026_M123', '']
+
+
+def test_empty_trackwork_requires_recognizable_table(monkeypatch):
+    horse = {'horse_no': 1, 'horseid': 'HK_2024_K205'}
+    for page, verified in [
+        ('<html><title>Error</title><p>暫時未能提供資料</p></html>', False),
+        ('<table><tr><th>日期</th><th>操練項目</th><th>地點</th></tr></table>', True),
+    ]:
+        monkeypatch.setattr(xt, 'fetch_url', lambda url: page)
+        result = xt.extract_one_horse(horse, None, 21)
+        assert result['status'] == 'missing'
+        assert result['page_verified'] is verified

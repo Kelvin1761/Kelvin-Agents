@@ -41,3 +41,22 @@ def test_empty_class_line_does_not_swallow_next_line():
 def test_class_line_value():
     race_class, _info = orch._parse_racecard_meta("班次: 第三班\n馬號: 1\n馬名: 甲\n")
     assert race_class == "第三班"
+
+
+def test_reserve_id_does_not_leak_to_previous_runner():
+    _, info = orch._parse_racecard_meta(
+        '馬號: 1\n馬名: 正選\n馬號: S1\n馬名: 後備\nHKJC馬匹ID: HK_2024_K205\n')
+    assert info['1']['hkjc_horse_id'] is None
+    assert info['後備']['hkjc_horse_id'] == 'HK_2024_K205'
+
+
+def test_profile_prefers_trackwork_id_and_warns_on_conflict(monkeypatch, caplog):
+    seen = []
+    monkeypatch.setattr(orch, '_get_profile_scraper', lambda: lambda hid: seen.append(hid) or {})
+    orch._enrich_profile_history({
+        '1': {'hkjc_horse_id': 'HK_2024_K205', 'trackwork': {'horseid': 'HK_2023_J123'}},
+        '2': {'hkjc_horse_id': 'HK_2024_K206', 'trackwork': {}},
+        '3': {'trackwork': {'horseid': 'HK_2023_J124'}},
+    })
+    assert seen == ['HK_2023_J123', 'HK_2024_K206', 'HK_2023_J124']
+    assert '不一致' in caplog.text

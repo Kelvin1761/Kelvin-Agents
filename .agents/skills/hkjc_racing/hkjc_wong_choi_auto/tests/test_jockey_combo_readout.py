@@ -105,3 +105,16 @@ def test_rescore_clears_old_change_when_rider_returns(monkeypatch):
     auto._enrich_profile_history({"1": horse})
     assert all(k not in horse["_data"] for k in ("jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"))
     assert _first_ride_tag(horse) == []
+
+
+def test_profile_history_uses_racecard_id_without_trackwork(monkeypatch):
+    import hkjc_auto_orchestrator as auto
+    seen = []
+    def scrape(hid):
+        seen.append(hid)
+        return {'entries': [{'date': '14/11/2026', 'venue_track': '沙田草地'}]}
+    monkeypatch.setattr(auto, '_get_profile_scraper', lambda: scrape)
+    horse = {'hkjc_horse_id': 'HK_2026_M123'}
+    auto._enrich_profile_history({'1': horse})
+    assert seen == ['HK_2026_M123']
+    assert horse['_data']['hk_history'][0]['surface'] == '田草'

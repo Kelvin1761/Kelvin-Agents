@@ -165,13 +165,15 @@ def trackworkresult_url(horseid: str) -> str:
 
 def brand_to_horseid(brand: str) -> str:
     brand = clean_text(brand).upper()
-    m = re.match(r"([A-Z])(\d{3})", brand)
+    m = re.fullmatch(r"([A-Z])(\d{3})", brand)
     if not m:
         return ""
     letter, num = m.groups()
     year_map = {
         "A": 2016, "B": 2017, "C": 2018, "D": 2019, "E": 2020,
         "G": 2021, "H": 2022, "J": 2023, "K": 2024, "L": 2025,
+        # Provisional fallback only; official racecard IDs always take priority.
+        **{letter: 2026 + i for i, letter in enumerate("MNPQRSTUVWXYZ")},
     }
     year = year_map.get(letter)
     return f"HK_{year}_{letter}{num}" if year else ""
@@ -183,19 +185,18 @@ def parse_racecard_horse_list(output_dir: Path, race_no: int) -> list[dict[str, 
     if not candidates:
         return []
     text = candidates[0].read_text(encoding="utf-8")
-    blocks = re.split(r"\n(?=馬號:\s*\d+)", text)
+    blocks = re.split(r"(?=^馬號:[ \t]*(?:S\d+|\d+)\b)", text, flags=re.M | re.I)
     horses: list[dict[str, Any]] = []
     for block in blocks:
-        no_m = re.search(r"馬號:\s*(\d+)", block)
+        no_m = re.search(r"^馬號:[ \t]*(\d+)\b", block, re.M)
         name_m = re.search(r"馬名:\s*(.+)", block)
-        brand_m = re.search(r"烙號:\s*([A-Z]\d{3})", block)
         trainer_m = re.search(r"練馬師:\s*(.+)", block)
         jockey_m = re.search(r"騎師:\s*(.+)", block)
-        if not (no_m and name_m and brand_m):
+        if not (no_m and name_m):
             continue
-        horseid = brand_to_horseid(brand_m.group(1))
-        if not horseid:
-            continue
+        id_m = re.search(r"HKJC馬匹ID:\s*(HK_\d{4}_[A-Z]\d{3})", block, re.I)
+        brand_m = re.search(r"^烙號:[ \t]*([A-Z]\d{3})[ \t]*$", block, re.M | re.I)
+        horseid = id_m.group(1).upper() if id_m else brand_to_horseid(brand_m.group(1)) if brand_m else ""
         horses.append({
             "horse_no": int(no_m.group(1)),
             "horseid": horseid,
@@ -203,6 +204,7 @@ def parse_racecard_horse_list(output_dir: Path, race_no: int) -> list[dict[str, 
             "trainer": clean_text(trainer_m.group(1)) if trainer_m else "",
             "jockey": clean_text(jockey_m.group(1)) if jockey_m else "",
             "source": "racecard",
+            "official_id": bool(id_m),
         })
     return sorted(horses, key=lambda h: h["horse_no"])
 
@@ -732,6 +734,19 @@ def summarize_trackwork(horse: dict[str, Any], entries: list[dict[str, Any]],
     }
 
 
+def valid_trackwork_page(page_html: str) -> bool:
+    """Require recognizable table headers; an HTTP 200 alone proves nothing."""
+    parser = TableParser()
+    parser.feed(page_html)
+    for row in parser.rows:
+        cells = row["cells"]
+        if len(cells) >= 3 and "日期" in cells[0] and any(
+            word in cells[1] for word in ("操練", "類別", "項目")
+        ) and any(word in cells[2] for word in ("地點", "場地")):
+            return True
+    return False
+
+
 def extract_one_horse(horse: dict[str, Any], meeting_date: dt.date | None,
                       window_days: int) -> dict[str, Any]:
     detail_html = fetch_url(trackworkresult_url(horse["horseid"]))
@@ -745,6 +760,7 @@ def extract_one_horse(horse: dict[str, Any], meeting_date: dt.date | None,
         "trainer": horse.get("trainer", ""),
         "jockey": horse.get("jockey", ""),
         "status": "ok" if entries else "missing",
+        "page_verified": valid_trackwork_page(detail_html),
         "mode": digest.get("career_category", "status_continuity"),
         "confidence": "中" if entries else "低",
         "entries": entries,
@@ -831,26 +847,21 @@ def run(args: argparse.Namespace) -> int:
         web_horses = parse_horse_list(page_html)
         racecard_horses = parse_racecard_horse_list(output_dir, race_no)
         if racecard_horses and web_horses:
-            # Cross-reference: override racecard horseid with authoritative
-            # HKJC horseid from localtrackwork page (brand_to_horseid is
-            # ambiguous for some letter prefixes like H → 2021 vs 2022)
-            web_id_by_no = {h["horse_no"]: h["horseid"] for h in web_horses}
+            # Only a matching name can safely repair a missing official ID: web
+            # numbers can drift when reserves are present.
             web_id_by_name = {h.get("horse_name", ""): h["horseid"] for h in web_horses if h.get("horse_name")}
             for h in racecard_horses:
-                # 馬名優先：localtrackwork 頁嘅馬號同排位表可以錯位（有後備馬時
-                # 頭一兩個 slot 成日移咗位），用馬號 join 會令馬匹掛住第二隻馬
-                # 嘅晨操紀錄（實測 ~9% 馬受影響）。馬名先至係權威 key。
-                real_id = web_id_by_name.get(h["horse_name"]) or web_id_by_no.get(h["horse_no"])
-                if real_id and real_id != h["horseid"]:
-                    print(f"   🔄 Horse #{h['horse_no']} {h['horse_name']}: "
-                          f"corrected horseid {h['horseid']} → {real_id}",
-                          file=sys.stderr)
-                    h["horseid"] = real_id
+                if not h["official_id"]:
+                    h["horseid"] = web_id_by_name.get(h["horse_name"]) or h["horseid"]
         horse_list = racecard_horses or web_horses
         horses_payload: dict[str, Any] = {}
         errors: list[str] = []
+        if not racecard_horses:
+            errors.append("racecard unavailable: completeness cannot be verified")
         for horse in horse_list:
             try:
+                if not horse["horseid"]:
+                    raise ValueError("missing horse ID")
                 h_payload = extract_one_horse(horse, meeting_date, args.window_days)
             except Exception as exc:  # noqa: BLE001 - per-horse fail-soft
                 h_payload = {
@@ -882,6 +893,8 @@ def run(args: argparse.Namespace) -> int:
                     "error": str(exc),
                 }
                 errors.append(f"horse {horse['horse_no']}: {exc}")
+            if h_payload.get("status") == "missing":
+                errors.append(f"horse {horse['horse_no']}: no trackwork entries")
             horses_payload[str(h_payload["horse_no"])] = h_payload
 
         payload = {
