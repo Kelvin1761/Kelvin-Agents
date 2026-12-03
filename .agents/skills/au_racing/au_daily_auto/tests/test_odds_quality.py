@@ -59,6 +59,48 @@ def test_missing_odds_change_success_exit_and_later_recovery_clears_it():
         assert S.finish_run(runlog, True, False) == S.EXIT_OK
 
 
+def test_unopened_venue_is_exempt_only_for_exact_day_and_venue(tmp_path):
+    sandown = "2026-12-02 Sandown Race 1-8"
+    runlog = MagicMock()
+    runlog.data = {"meetings_processed": [], "steps": [
+        {"step": "odds-snapshot", "meeting": sandown, "status": "missing"}],
+        "dashboard_validation": {"odds_not_open": ["2026-12-02|Sandown"]}}
+    with patch.object(S, "close_browser"):
+        assert S.finish_run(runlog, True, False) == S.EXIT_OK
+        runlog.data["dashboard_validation"]["odds_not_open"] = ["2026-12-01|Sandown"]
+        assert S.finish_run(runlog, True, False) == S.EXIT_TEMPORARY
+    folder = tmp_path / sandown
+    folder.mkdir()
+    (folder / "12-02 Race 1 Racecard.md").write_text("card")
+    runlog.data["dashboard_validation"]["odds_not_open"] = ["2026-12-02|Sandown"]
+    with patch.object(S, "api_next_events") as api:
+        assert S.refresh_fill_today_odds(runlog, [folder], date(2026, 12, 2))
+        api.assert_not_called()
+
+
+def test_unopened_exemption_does_not_swallow_partial_capture():
+    """Sol 12-03：今次影到部分場次價 = 已開盤；dashboard 舊卡零價都唔准豁免。"""
+    gosford = "2026-12-03 Gosford Race 1-8"
+    runlog = MagicMock()
+    runlog.data = {"meetings_processed": [], "steps": [
+        {"step": "odds-snapshot", "meeting": gosford, "status": "partial"}],
+        "dashboard_validation": {"odds_not_open": ["2026-12-03|Gosford"]}}
+    with patch.object(S, "close_browser"):
+        assert S.finish_run(runlog, True, False) == S.EXIT_TEMPORARY
+
+
+def test_unopened_exemption_ignores_later_missing_after_partial():
+    """Sol 12-03 r2：早更 partial、之後補價覆核寫 missing —— 曾經有價就唔准豁免。"""
+    gosford = "2026-12-03 Gosford Race 1-8"
+    runlog = MagicMock()
+    runlog.data = {"meetings_processed": [], "steps": [
+        {"step": "odds-snapshot", "meeting": gosford, "status": "partial"},
+        {"step": "odds-snapshot", "meeting": gosford, "status": "missing"}],
+        "dashboard_validation": {"odds_not_open": ["2026-12-03|Gosford"]}}
+    with patch.object(S, "close_browser"):
+        assert S.finish_run(runlog, True, False) == S.EXIT_TEMPORARY
+
+
 def test_dashboard_checks_prices_per_race_and_runner():
     payload = {"meetings": [{"date": "2026-10-16", "venue": "Gatton", "region": "au"}],
                "races": {"2026-10-16|Gatton": {"races_by_analyst": {"Kelvin": [
@@ -211,3 +253,14 @@ def test_win_only_large_field_is_not_unopened():
     real, unopened = split_unopened_markets(p)
     assert unopened == []
     assert any("MissingPlace" in issue for issue in real)
+
+
+def test_ingest_from_date_rolling_window_and_override():
+    from types import SimpleNamespace
+    from datetime import date as _date
+    import au_daily_schedule as sched
+
+    day = _date(2026, 12, 2)
+    assert sched.ingest_from_date(SimpleNamespace(ingest_from_date=None), day) == "2026-10-18"
+    assert sched.ingest_from_date(SimpleNamespace(ingest_from_date="2026-07-01"), day) == "2026-07-01"
+    assert sched.ingest_from_date(SimpleNamespace(), day) == "2026-10-18"

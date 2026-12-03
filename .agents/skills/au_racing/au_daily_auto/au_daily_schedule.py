@@ -1102,6 +1102,18 @@ def corpus_contains_meeting(keys: set[tuple[str, str]], day: str, venue: str) ->
 # 補漏覆盤只回溯幾多日。收得緊係刻意：`AU_Racing` 根目錄同時係 backtest 語料庫
 # （93 個場次），一個「掃晒舊場次」嘅規則會靜靜咁把成個語料庫搬入 Archive/。
 REVIEW_BACKFILL_DAYS = 3
+# 每晚 Sportsbet 全場賽果只重建最近 N 日（2026-12-03）。以前固定由 2026-07-01 起，
+# 場次越嚟越多（12 月 650 個），memo 指紋一變（爬蟲／解析 code 改咗）就要全部重 parse；
+# 部 Mac 一忙，1,800 秒只做到 ~200 個，而且由最舊做起 —— 最新幾日嘅賽果反而永遠做唔到，
+# 11-21 起十幾晚 partial。語料合併係 add-only，舊場次早已入咗；要重建更早就用 --ingest-from-date。
+RESULTS_INGEST_WINDOW_DAYS = 45
+
+
+def ingest_from_date(args, review_day: date) -> str:
+    """明寫 `--ingest-from-date` 就用佢，否則 = 覆盤日前 RESULTS_INGEST_WINDOW_DAYS 日。"""
+    if getattr(args, "ingest_from_date", None):
+        return args.ingest_from_date
+    return (review_day - timedelta(days=RESULTS_INGEST_WINDOW_DAYS)).isoformat()
 
 
 def unreviewed_local_meetings(review_day: date) -> list[dict]:
@@ -3542,6 +3554,17 @@ def missing_race_day_odds(folder: Path, day: str) -> list[int]:
                                 field_size=starter_count(folder, race))]
 
 
+def odds_not_open_for_meeting(runlog: RunLog, meeting: str) -> bool:
+    """Only exempt an exact dated venue already classified by dashboard validation."""
+    key = archive_dashboard_key(meeting)
+    day, _, venue = key.partition("|")
+    for item in (runlog.data.get("dashboard_validation") or {}).get("odds_not_open") or []:
+        other_day, sep, other_venue = str(item).partition("|")
+        if sep and day == other_day and normalise(venue) == normalise(other_venue):
+            return True
+    return False
+
+
 def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) -> bool:
     """Refresh completed overnight meetings skipped by the fill-today analyser.
 
@@ -3550,9 +3573,11 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
     yet published is therefore skipped as complete during discovery without
     receiving a race-day odds snapshot. Refresh only those stale folders.
     """
+    runlog.data["fill_today_odds_non_odds_failure"] = False
     day = today.isoformat()
     stale = [(folder, missing_race_day_odds(folder, day)) for folder in folders]
-    stale = [(folder, races) for folder, races in stale if races]
+    stale = [(folder, races) for folder, races in stale
+             if races and not odds_not_open_for_meeting(runlog, folder.name)]
     if not stale:
         return True
     runlog.step(
@@ -3563,25 +3588,32 @@ def refresh_fill_today_odds(runlog: RunLog, folders: list[Path], today: date) ->
     )
     api = events_by_day(api_next_events(runlog))
     if not api.get(day):
+        runlog.data["fill_today_odds_non_odds_failure"] = True
         runlog.step("fill-today-odds", "failed", detail="NextEvents API 冇今日資料")
         return False
     ok = True
+    non_odds_failure = False
     for folder, _races in stale:
         try:
             refresh_one_meeting(runlog, folder, api)
             remaining = missing_race_day_odds(folder, day)
             if remaining:
                 ok = False
-                runlog.step("odds-snapshot", "missing", meeting=folder.name,
-                            label="fill-today", missing_races=remaining)
+                # 「missing」= 全場都冇當日價；有部分場次影到 = partial（未開盤豁免只認 missing；Sol 12-03）
+                whole = len(remaining) >= len(race_numbers(folder))
+                runlog.step("odds-snapshot", "missing" if whole else "partial",
+                            meeting=folder.name, label="fill-today", missing_races=remaining)
                 runlog.warn(f"{folder.name}: 覆核後仍冇有效當日 win/place odds R{remaining}")
         except TemporaryFailure as exc:
             ok = False
+            non_odds_failure = True
             runlog.meeting(folder.name, "refresh_deferred", detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             ok = False
+            non_odds_failure = True
             runlog.error("fill-today-odds", f"{folder.name}: {type(exc).__name__}: {exc}")
     runlog.step("fill-today-odds", "ok" if ok else "partial")
+    runlog.data["fill_today_odds_non_odds_failure"] = non_odds_failure
     return ok
 
 
@@ -4675,11 +4707,18 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
         runlog.finish("failed")
         return EXIT_FAILED
     latest_odds = {}
+    ever_priced = set()   # 今次 run 任何一步影到過價（partial／ok）嘅場地
     for step in runlog.data.get("steps", []):
         if step.get("step") == "odds-snapshot":
             latest_odds[step.get("meeting")] = step.get("status")
+            if step.get("status") in {"partial", "ok"}:
+                ever_priced.add(step.get("meeting"))
     missing_odds = sorted(str(name) for name, status in latest_odds.items()
-                          if status in {"missing", "partial"})
+                          if status in {"missing", "partial"}
+                          # 未開盤豁免只限今次 run 由頭到尾一場價都影唔到；曾經有部分價 = 已開盤，
+                          # 照報（Sol 12-03 r1／r2：後一步嘅 missing 唔可以蓋過前一步嘅 partial）
+                          and not (status == "missing" and name not in ever_priced
+                                   and odds_not_open_for_meeting(runlog, str(name))))
     display_issues = (runlog.data.get("dashboard_validation") or {}).get("quality_issues") or []
     if missing_odds or display_issues:
         runlog.step("outcome", "odds-degraded", meetings=missing_odds,
@@ -4846,7 +4885,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             temporary = True
     # After the reflectors exist, before anything that reads the corpus.
     if not args.skip_results_ingest:
-        if not step_ingest_results(runlog, from_date=args.ingest_from_date):
+        if not step_ingest_results(runlog, from_date=ingest_from_date(args, review_day)):
             # Reflector fallback keeps winner/top-three settlement usable, but
             # the full-field corpus is incomplete.  Mark the run retryable so
             # launchd, /diag and the independent healthcheck all see it.
@@ -4979,7 +5018,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             for folder in filled:
                 if folder not in updated:
                     updated.append(folder)
-            if not refresh_fill_today_odds(runlog, filled, today):
+            if (not refresh_fill_today_odds(runlog, filled, today)
+                    and runlog.data.get("fill_today_odds_non_odds_failure", True)):
                 temporary = True
         except TemporaryFailure as exc:
             # 今日冇賽事、索引頁攞唔到 —— 都唔應該令早更失敗。
@@ -5192,9 +5232,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="evening：唔將新賽果摺返 AU_Historical_Raw_Race_Results.csv")
     parser.add_argument("--skip-speed-shadow", action="store_true",
                         help="evening：唔更新 EXP-20260927-02 盲測狀態（唔影響 live 評分）")
-    parser.add_argument("--ingest-from-date", default="2026-07-01",
+    parser.add_argument("--ingest-from-date", default=None,
                         help="賽果摺返時由邊日開始重建 Sportsbet 全場賽果"
-                             "（早過呢個日子嘅場次靠 reflector 補；預設 2026-07-01）")
+                             "（預設 = 覆盤日前 RESULTS_INGEST_WINDOW_DAYS 日；更早嘅場次已喺語料）")
     parser.add_argument("--no-archive", action="store_true",
                         help="evening：覆盤但唔搬 folder")
     parser.add_argument("--skip-deploy", action="store_true",
