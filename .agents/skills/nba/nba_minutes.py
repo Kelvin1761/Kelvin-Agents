@@ -10,7 +10,8 @@ own games. v2 keeps that as its base and corrects it with what is known before t
 
 Every feature uses games strictly before the game's US date. The coefficients were fitted on
 the first 60% of the 2025-26 regular season and are frozen in nba_engine/config.json
-(`minutes_v2`). This is a SHADOW input: it feeds `p_s2`, never `p_final`.
+(`minutes_v2`). It feeds `p_s2`. M2 (`minutes_m2`, EXP-20261202-05/-06) adds continuing
+absences and feeds `p_s3`, which is published (Kelvin 2026-12-02); `WC_NBA_MINUTES_MODEL=v2` reverts.
 """
 from __future__ import annotations
 
@@ -64,8 +65,12 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
     return set(found)
 
 
-def team_features(games: list[dict], team: str, game_day: date, starters_of) -> dict[str, dict]:
+def team_features(games: list[dict], team: str, game_day: date, starters_of, absent: dict | None = None) -> dict[str, dict]:
     """{espn_id: features} for every player of `team` with enough history before `game_day`.
+
+    If `absent` is a dict, it is filled with {espn_id: team average minutes} of the regulars who
+    missed the team's previous game (the `pool_prev` members) —— M2 (EXP-20261202-05) crosses
+    these with the 21:00 injury list to tell a continuing absence from a return.
 
     `games` are `nba_espn_league.season_games` rows of the current season; `starters_of(game)`
     returns the set of ids that started that game.
@@ -101,6 +106,8 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of) -> 
                     and (prev_day - date.fromisoformat(rows[-1][0])).days <= REGULAR_DAYS
                     and pid not in previous[1]):
                 pool_prev += team_average(pid)
+                if absent is not None:
+                    absent[pid] = team_average(pid)
 
     out = {}
     for pid, rows in history.items():
@@ -138,6 +145,32 @@ def feature_vector(f: dict, spread: float, favourite: bool) -> list[float]:
     ]
 
 
+def feature_vector_m2(f: dict, spread: float, favourite: bool, pool_persist: float) -> list[float]:
+    """M2 (EXP-20261202-05 P1): v2 features plus continuing absences.
+
+    `pool_persist` = minutes of regulars who missed the previous game AND are listed Out at 21:00.
+    A return (missed last game, not Out today) only moves `pool_prev`, so the two are told apart.
+    """
+    started = 1.0 if f["started_prev"] else 0.0
+    pp = float(pool_persist or 0.0)
+    return feature_vector(f, spread, favourite) + [pp, pp * started, (1.0 if pp > 0 else 0.0) * (f["m_last"] - f["m_hl"])]
+
+
+def minutes_ratio_m2(f: dict | None, spread, favourite: bool, coefficients: list[float],
+                     pool_persist: float) -> float | None:
+    """M2 minutes / base minutes (same population and clip as v2)."""
+    if not f or spread is None or f.get("games", 0) < MIN_GAMES or f.get("m_hl", 0.0) < MIN_BASE:
+        return None
+    try:
+        vector = feature_vector_m2(f, float(spread), favourite, pool_persist)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(vector) != len(coefficients):
+        return None
+    predicted = sum(c * v for c, v in zip(coefficients, vector))
+    return min(max(predicted / f["m_hl"], RATIO_CLIP[0]), RATIO_CLIP[1])
+
+
 def minutes_ratio(f: dict | None, spread, favourite: bool, coefficients: list[float]) -> float | None:
     """v2 minutes / base minutes, or None when the player is outside the fitted population."""
     if not f or spread is None or f.get("games", 0) < MIN_GAMES or f.get("m_hl", 0.0) < MIN_BASE:
@@ -168,9 +201,11 @@ def game_context(season: str, date_to: str, game_day: date, teams, *, get=None) 
     relevant = [g for g in games if wanted & set(g["teams"])]
     # A player's history may include games for another team (a trade); those games are in
     # `games` too, but only games of these two teams need starter flags fetched eagerly.
+    absent = {team: {} for team in teams}
+    features = {team: team_features(_with_history(games, relevant, team), team, game_day, starters_of, absent[team])
+                for team in teams}
     return {"status": "available", "contract": 1, "season": season, "history_date_to": date_to,
-            "teams": {team: team_features(_with_history(games, relevant, team), team, game_day, starters_of)
-                      for team in teams}}
+            "teams": features, "absent_prev": absent}
 
 
 def _with_history(games, relevant, team):

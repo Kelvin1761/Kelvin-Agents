@@ -15,7 +15,8 @@
 - Kelvin 12-02：「主力傷退同回歸肯定有 signal…有 signal 要上咗先，跟手 forward 再 monitor」。
 - 屬 **user-accepted experimental live**（先例：HKJC EXP-20261008-03 winsor10）：唔改寫 EXP-20261202-05 判決（NEEDS MORE TESTING 照錄），亦唔聲稱過咗 gate。
 - **live**：時間預測改用 P1（minutes_m2）→ `p_s3`；發佈 `p_final` = MS2 公式用 `p_s3`（凍結 MS2 係數不變）；新 `probability_model_id`；精選新 RULE 版本（F250／F1000 由新版本重新計）。
-- **rollback shadow**：舊 MS2（用 `p_s2`）照計，寫 `p_ms2_v2`；`WC_NBA_MINUTES_MODEL=v2` 即時回退。
+- **rollback shadow**：舊 MS2（用 `p_s2`）照計，寫 `p_ms2_v2`；`WC_NBA_MINUTES_MODEL=v2` 回退 —— **由下一份新生成嘅報告起生效**；已生成、符合快取條件嘅報告保留原版（模型 ID 照記，唔會混）。
+- **解讀口徑（Sol 12-03）**：SC／MP 等 forward 由 M2 上線日起**按 `probability_model_id` 分段**（`nba_engine:ms2:` vs `nba_engine:ms2m2:`），唔可以混埋一齊判。持續傷缺刻意計入 Out／Doubtful／停賽／Inactive／IR（都係「21:00 已知唔落場」），只排除 `Not On Verified Roster`（離隊）。M2F 評估只收 `tip_unknown` 唔係 True 嘅腿（確認係賽前）。Dashboard「點解揀」只喺 M2 報告顯示 M2 分鐘／p_s3。
 - **forward 監察（凍結）**：同上面主指標，但方向調轉做護欄：夠數（持續傷缺 ≥400 球員場次＋≥21 日）時，若舊 MS2（`p_s2`）對新 `p_final` 嘅 log-loss 差 CI 上限 < 0（舊版顯著較好）→ `recommend_rollback`（Kelvin 決定）；否則維持。分鐘 MAE 子集照報。
 
 ## 修訂 2（Opus 2026-12-02，實作前定）

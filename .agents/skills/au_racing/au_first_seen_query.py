@@ -49,7 +49,7 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, 
         raise ValueError("cutoff must be timezone-aware")
     cutoff = cutoff_utc.astimezone(timezone.utc).isoformat(timespec="microseconds")
     sql = ("SELECT h.*, v.observed_at_utc, v.meeting_date, v.venue, "
-           "v.race_number AS source_race_number, v.sha256, v.content "
+           "v.race_number AS source_race_number, v.sha256 "
            "FROM formguide_history h JOIN formguide_versions v ON v.id=h.version_id "
            "WHERE utc_timestamp(v.observed_at_utc) <= ?")
     params = [cutoff]
@@ -72,6 +72,7 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, 
         db.create_function("utc_timestamp", 1, utc_timestamp, deterministic=True)
         db.row_factory = sqlite3.Row
         result = []
+        contents = {}
         for record in db.execute(sql, params):
             row = dict(record)
             normalized = normalize_race_date(row["race_date"])
@@ -81,6 +82,12 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, 
                 continue
             if normalized >= target_date or (key is not None and normalized != normalize_race_date(key[1])):
                 continue
+            version_id = row["version_id"]
+            if version_id not in contents:
+                contents[version_id] = db.execute(
+                    "SELECT content FROM formguide_versions WHERE id = ?", (version_id,)
+                ).fetchone()[0]
+            row["content"] = contents[version_id]
             result.append(row)
         return result
 

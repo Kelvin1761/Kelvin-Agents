@@ -19,6 +19,8 @@ REAL_CHECK_VERSIONS = cd.check_model_versions
 cd.check_model_versions = lambda *a, **k: []
 REAL_NUDGE = cd.nudge_codex_surplus
 cd.nudge_codex_surplus = lambda *a, **k: False  # 唔好讀真 Codex 額度（11-26 真窗觸發令 probe 測試紅）
+REAL_REFRESH = cd.refresh_if_stale
+cd.refresh_if_stale = lambda limits, state, **k: limits  # 測試唔好真係行 codex 探測
 
 MODELS = [
     {"slug": "gpt-6.2-sol", "visibility": "list"},
@@ -1019,3 +1021,32 @@ class HealthTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleRefreshTest(unittest.TestCase):
+    """2026-12-03：額度提早重置時，舊 session 檔令 status／run 永遠 stop。"""
+
+    def test_probes_once_when_stop_and_stale_then_cools_down(self):
+        now = 1_800_000_000.0
+        stale = cd.Limits(cd.Window(99, 300, now + 3600), None, now - 3600)
+        fresh = cd.Limits(cd.Window(1, 300, now + 18000), None, now)
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \
+                mock.patch.object(cd, "latest_model", return_value="gpt-6-luna"), \
+                mock.patch.object(cd, "read_limits", return_value=fresh):
+            got = REAL_REFRESH(stale, "stop", now=now, runner=lambda cmd, **k: calls.append(cmd))
+            self.assertIs(got, fresh)
+            self.assertEqual(calls[0][:4], ["codex", "exec", "-m", "gpt-6-luna"])
+            self.assertIn("read-only", calls[0])
+            # 冷卻期內唔再探測
+            self.assertIs(REAL_REFRESH(stale, "stop", now=now + 60, runner=lambda cmd, **k: calls.append(cmd)), stale)
+            self.assertEqual(len(calls), 1)
+
+    def test_no_probe_when_fresh_or_not_stop(self):
+        now = 1_800_000_000.0
+        recent = cd.Limits(cd.Window(99, 300, now + 3600), None, now - 60)
+        boom = lambda *a, **k: self.fail("唔應該探測")  # noqa: E731
+        self.assertIs(REAL_REFRESH(recent, "stop", now=now, runner=boom), recent)
+        old = cd.Limits(cd.Window(10, 300, now + 3600), None, now - 9999)
+        self.assertIs(REAL_REFRESH(old, "normal", now=now, runner=boom), old)

@@ -367,6 +367,49 @@ def budget_state(limits: Limits | None, now: float | None = None) -> tuple[str, 
     return "normal", "只有 5 小時窗資料"
 
 
+STALE_REFRESH_AFTER = 20 * 60      # 讀數舊過 20 分鐘先考慮刷新
+STALE_PROBE_COOLDOWN = 30 * 60     # 每 30 分鐘最多探測一次
+
+
+def refresh_if_stale(limits: Limits | None, state: str, *, now: float | None = None,
+                     runner=None) -> Limits | None:
+    """停派中而讀數係舊 session 檔 → 行一次最平探測刷新再讀（Codex 會提早重置額度）。
+
+    原因：2026-12-02 額度提早重置，status 照讀舊 session 檔報 stop，連 run／探測都攔住，
+    要人手 `codex exec` 一句先解鎖。探測用 Luna read-only、喺空臨時目錄、冷卻 30 分鐘。
+    """
+    now = time.time() if now is None else now
+    if state != "stop" or limits is None or now - limits.observed_at < STALE_REFRESH_AFTER:
+        return limits
+    stamp = control_root() / "codex_stale_probe.json"
+    try:
+        last = json.loads(stamp.read_text(encoding="utf-8")).get("at", 0)
+    except (OSError, ValueError, AttributeError):
+        last = 0
+    if now - float(last or 0) < STALE_PROBE_COOLDOWN:
+        return limits
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps({"at": now}), encoding="utf-8")
+    except OSError:
+        pass
+    import tempfile
+    try:
+        model = latest_model(ROLES["quick"][0])
+    except Exception:
+        model = None
+    cmd = ["codex", "exec", *(["-m", model] if model else []), "-s", "read-only",
+           "--skip-git-repo-check", "reply ok"]
+    print("↻ Codex 讀數係舊 session 檔（停派中）—— 行一次最平探測刷新額度", file=sys.stderr)
+    try:
+        with tempfile.TemporaryDirectory(prefix="codex_refresh_") as tmp:
+            (runner or subprocess.run)(cmd, cwd=tmp, capture_output=True, text=True, timeout=180)
+    except Exception as exc:  # 探測失敗唔可以令 status／run 死
+        print(f"  探測失敗：{exc}", file=sys.stderr)
+        return limits
+    return read_limits() or limits
+
+
 def role_allowed(role: str, state: str) -> bool:
     if state == "stop":
         return False
@@ -697,6 +740,8 @@ def _fmt_reset(ts: float) -> str:
 
 def cmd_status(args) -> int:
     limits = read_limits()
+    state, why = budget_state(limits)
+    limits = refresh_if_stale(limits, state)
     state, why = budget_state(limits)
     print(f"Codex 狀態：{state} —— {why}")
     if limits:
@@ -1362,6 +1407,8 @@ def cmd_run(args) -> int:
         if (args.model or "").startswith("gemini-"):
             args.model = None  # Gemini 模型名唔可以帶去 Codex
     before = read_limits()
+    state, why = budget_state(before)
+    before = refresh_if_stale(before, state)
     before_at = time.time()
     state, why = budget_state(before)
     if state == "stop":

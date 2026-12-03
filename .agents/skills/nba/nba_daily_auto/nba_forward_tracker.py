@@ -67,6 +67,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_c", "SGM C 對 B2：真報價 ROI 差",
                 "EXP-20261129-10 SC", "docs/experiments/patches/nba_sgm_c/evaluate.py", "SC",
                 "CI 下限 > 0 = C 較好；上限 < 0 = 建議退返 B2（Kelvin 決定）；跨零 = C 照留"),
+    ForwardTest("minutes_m2", "M2 上場時間（持續傷缺）上線後 rollback 監察：新 p_final 對舊 MS2",
+                "EXP-20261202-06 M2F", "docs/experiments/patches/nba_minutes_m2_forward/evaluate.py", "M2F",
+                "舊 MS2 log-loss 顯著較好（Δ CI 下限 > 0）= 建議退回（WC_NBA_MINUTES_MODEL=v2，Kelvin 決定）；否則維持 M2"),
     ForwardTest("sgm_return", "SGM 穩膽（C 公式）復出：絕對 ROI",
                 "EXP-20261202-01 SR", "docs/experiments/patches/nba_sgm_return/evaluate.py", "SR",
                 "CI 下限 > 0 = 建議復出（入 ROI 板＋恢復 SGM Telegram，Kelvin 決定）；上限 < 0 = 維持只追蹤；跨零 = 繼續追蹤"),
@@ -93,12 +96,26 @@ def _verdict(result: dict) -> str:
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("F250", "V2_250"):
         return "⛔ STOP（明顯蝕緊）" if result.get("stop") else "➡️ 繼續（中期唔判 PASS）"
+    if result.get("test") == "SR":          # EXP-20261202-01 SGM 復出
+        return {"bring_back": "✅ 建議復出（Kelvin 決定）", "stay_track_only": "維持只追蹤",
+                "undecided": "未有證據（繼續追蹤）"}.get(result.get("verdict"), "未有判決")
+    if result.get("test") == "M2F":         # EXP-20261202-06 M2 rollback 監察
+        return {"recommend_rollback": "⚠️ 建議退回舊 MS2（Kelvin 決定）", "keep": "維持 M2"}.get(result.get("verdict"), "未有判決")
     return "✅ PASS（訊號成立）" if result.get("pass") else "❌ 未過（冇證據）"
 
 
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
+    if test.test == "SR":
+        return (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
+                f"[{fmt(ci[0])}, {fmt(ci[1])}]；命中 {fmt(result.get('hit_rate'))}")
+    if test.test == "M2F":
+        ll = lambda v: "N/A" if v is None else f"{v:+.4f}"  # noqa: E731
+        sub = result.get("persist_subset") or {}
+        sci = sub.get("ci95") or [None, None]
+        return (f"{result.get('n_legs')} 腿；log-loss 新−舊 {ll(result.get('delta_new_minus_old'))} [{ll(ci[0])}, {ll(ci[1])}]；"
+                f"持續傷缺子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
         return (f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} "
@@ -219,6 +236,12 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment} ⚠️")
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
+                         + (" ✅" if item.get("ready") else ""))
+        elif test.test == "SR":
+            parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
+        elif test.test == "M2F":
+            parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
+                         f"持續傷缺 {item.get('persist_player_games')}/{item['checkpoint']['persist_player_games']} 場次"
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("MP", "SC"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))

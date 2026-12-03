@@ -2621,3 +2621,17 @@ class TestBetfairDisplayPrices(unittest.TestCase):
         self.assertEqual(runlog.data.get("warnings") or [], [])
         self.assertTrue(any(s.get("step") == "betfair-prices" and s.get("status") == "skipped"
                             for s in runlog.data.get("steps", [])))
+
+
+def test_sunshine_coast_poly_never_matches_turf():
+    venues = ['Sunshine Coast', 'Sunshine Coast Poly Track']
+    assert S.match_venue('sunshine_coast', venues) == 'Sunshine Coast'
+    assert S.match_venue('sunshine_coast_poly', venues) == 'Sunshine Coast Poly Track'
+    assert S.match_venue('sunshine_coast_poly', ['Sunshine Coast']) is None
+
+
+def test_index_slug_for_prefers_exact_poly_over_turf():
+    """Sol 2026-12-03：Poly 資料夾反查唔可以揀中排先嘅草地 slug。"""
+    index = {"sunshine-coast": {}, "sunshine-coast-polytrack": {}}
+    assert S.index_slug_for(index, "2026-12-03 Sunshine Coast Poly") == "sunshine-coast-polytrack"
+    assert S.index_slug_for(index, "2026-12-03 Sunshine Coast") == "sunshine-coast"

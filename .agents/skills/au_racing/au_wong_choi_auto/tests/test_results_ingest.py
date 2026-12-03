@@ -169,3 +169,45 @@ class TestSportsbetRowsGetPreRaceTrainer:
         rows = [dict(self._sb_row("Attractiveness"), Track="Randwick")]
         assert fill_people(rows, pre_race_people(meeting)) == 0
         assert rows[0]["Trainer"] == ""
+
+
+def test_merge_times_only_unique_identity_and_preserves_sources():
+    from au_results_ingest import merge_times
+    base = {'Date': '2026-11-28', 'Track': 'Sunshine Coast', 'Race': '1',
+            'Horse': 'Example', 'Pos': '2', 'Time': '', 'Time_Source': ''}
+    rows = [dict(base)]
+    source = dict(base, Time='72.31', Time_Source='estimated')
+    fills, conflicts = merge_times(rows, [source])
+    assert len(fills) == 1 and not conflicts
+    assert rows[0]['Time'] == '72.31' and rows[0]['Time_Source'] == 'estimated'
+    rows = [dict(base, Time='71', Time_Source='official')]
+    fills, conflicts = merge_times(rows, [source])
+    assert not fills and len(conflicts) == 1 and rows[0]['Time'] == '71'
+    rows = [dict(base)]
+    assert not merge_times(rows, [source, source])[0]
+    assert rows[0]['Time'] == ''
+    assert not merge_times(rows, [dict(source, Pos='3')])[0]
+
+
+def test_fill_time_cli_dry_run_and_apply(tmp_path, monkeypatch, capsys):
+    import csv
+    import sys
+    import au_results_ingest as ingest
+    fields = ['Date', 'Track', 'Race', 'Horse', 'Pos', 'Time', 'Time_Source']
+    target, source = tmp_path / 'results.csv', tmp_path / 'source.csv'
+    row = dict(Date='2026-11-28', Track='Track', Race='1', Horse='Example', Pos='1', Time='')
+    for path, data in [(target, row), (source, dict(row, Time='70.0', Time_Source='official'))]:
+        with path.open('w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerow(data)
+    original = target.read_bytes()
+    monkeypatch.setattr(sys, 'argv', ['ingest', '--fill-time', '--sb-csv', str(source), '--results-csv', str(target)])
+    assert ingest.main() == 0 and target.read_bytes() == original
+    assert 'time fills: 1' in capsys.readouterr().out
+    monkeypatch.setattr(sys, 'argv', [*sys.argv, '--apply'])
+    assert ingest.main() == 0
+    with target.open(encoding='utf-8-sig', newline='') as f:
+        saved = next(csv.DictReader(f))
+        assert saved['Time'] == '70.0' and saved['Time_Source'] == 'official'
+    assert len(list(tmp_path.glob('*.bak_*'))) == 1

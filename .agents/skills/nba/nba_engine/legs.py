@@ -7,11 +7,12 @@ computed here, once.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import asdict, dataclass, field
 
 from nba_availability import classify_injury_status
 from nba_identity import player_name_key
-from nba_minutes import minutes_ratio
+from nba_minutes import minutes_ratio, minutes_ratio_m2
 from nba_schedule import canonical_team_abbr
 
 from . import model
@@ -52,9 +53,16 @@ class Leg:
     p_ms2: float | None = None
     minutes_ratio: float | None = None
     expect: dict | None = None   # display only: S's mean and its factors (model.season_fit), rounded
+    p_s3: float | None = None    # S with the M2 minutes forecast (EXP-20261202-05/-06)
+    p_ms3: float | None = None   # MS2 formula on p_s3 —— published (Kelvin 2026-12-02)
+    minutes_ratio_m2: float | None = None
+    pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
 
     @property
     def p_final(self) -> float | None:
+        # Kelvin 2026-12-02: M2 先上線＋forward 監察；WC_NBA_MINUTES_MODEL=v2 即時回退到 MS2(p_s2)。
+        if os.environ.get("WC_NBA_MINUTES_MODEL", "m2") != "v2" and self.p_ms3 is not None:
+            return self.p_ms3
         return self.p_ms2 if self.p_ms2 is not None else self.p_legacy
 
     @property
@@ -132,7 +140,20 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     legs = []
     minutes_ctx = ((package.get("minutes_context") or {}).get("teams") or {})
     minutes_coef = (model.config().get("minutes_v2") or {}).get("coefficients") or []
+    minutes_coef_m2 = (model.config().get("minutes_m2") or {}).get("coefficients") or []
+    absent_prev = ((package.get("minutes_context") or {}).get("absent_prev") or {})
     away_spread = _spread(odds)
+    persist_by_team = {}
+    for t in (away, home):
+        # 持續傷缺：上一場已缺陣（absent_prev）而 21:00 ESPN 列 Out 嘅常規球員分鐘總和
+        roster = players.get(t, []) or []
+        out_ids = set()
+        for p in roster:
+            raw = _injury(package.get("injuries"), t, p.get("name", "")) or p.get("status")
+            # 同訓練一致（當場 DNP）：Out／Doubtful／停賽計；離隊（not on verified roster）唔計 —— Sol 12-03
+            if classify_injury_status(raw) == "out" and "roster" not in str(raw or "").lower():
+                out_ids.add(str(p.get("player_id")))
+        persist_by_team[t] = round(sum(float(m) for pid, m in (absent_prev.get(t) or {}).items() if str(pid) in out_ids), 3)
     for category, by_player in (odds.get("player_props") or {}).items():
         stat = CATEGORY.get(category)
         if stat is None:
@@ -164,6 +185,10 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
             team_spread = None if away_spread is None else (away_spread if team == away else -away_spread)
             ratio = minutes_ratio((minutes_ctx.get(team) or {}).get(str(p.get("player_id"))),
                                   team_spread, team_spread is not None and team_spread < 0, minutes_coef)
+            pool_persist = persist_by_team.get(team, 0.0)
+            ratio_m2 = minutes_ratio_m2((minutes_ctx.get(team) or {}).get(str(p.get("player_id"))),
+                                        team_spread, team_spread is not None and team_spread < 0,
+                                        minutes_coef_m2, pool_persist) if minutes_coef_m2 else None
             fit = model.season_fit(gamelog.get("season_log"), stat, opp_ctx, season, team)
             expect = None if fit is None else {
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
@@ -177,6 +202,8 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 p_s = model.s_prob(gamelog.get("season_log"), stat, line, opp_ctx, season, team)
                 p_s2 = None if ratio is None else model.s2_prob(
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio)
+                p_s3 = None if ratio_m2 is None else model.s2_prob(
+                    gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m2)
                 legs.append(Leg(
                     player=name, team=team, opponent=opponent, stat=stat, line=line, price=price,
                     l10=l10, minutes_l10=round(minutes, 1), hit_l10=hit10, hit_l5=_rate(l10[:5], line),
@@ -186,5 +213,8 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     p_s=p_s, p_ms=model.ms_prob(stat, price, p_s),
                     availability=level, flags=list(flags),
                     p_s2=p_s2, p_ms2=model.ms2_prob(stat, price, p_s2),
-                    minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect))
+                    minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
+                    p_s3=p_s3, p_ms3=model.ms2_prob(stat, price, p_s3),
+                    minutes_ratio_m2=None if ratio_m2 is None else round(ratio_m2, 4),
+                    pool_persist=pool_persist))
     return legs, skipped

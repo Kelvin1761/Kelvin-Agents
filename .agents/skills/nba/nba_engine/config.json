@@ -164,5 +164,58 @@
       0.02,
       0.98
     ]
+  },
+  "minutes_m2": {
+    "_source": "EXP-20261202-05/-06 P1（2025-26 dev 擬合至 2026-02-08；holdout 持續傷缺子集分鐘 MAE −0.29 [−0.41,−0.18]、全體 −0.030）。Kelvin 2026-12-02 決定先上線＋forward 監察；WC_NBA_MINUTES_MODEL=v2 即時回退。",
+    "features": [
+      "const",
+      "m_hl",
+      "season_minus_hl",
+      "last_minus_hl",
+      "l10_minus_hl",
+      "over_32",
+      "b2b",
+      "b2b_starter",
+      "gap_over_7",
+      "missed_prev",
+      "spread_starter",
+      "spread_bench",
+      "spread",
+      "spread_over_8_starter",
+      "favourite_spread_starter",
+      "started_prev",
+      "start_share",
+      "role_change",
+      "pool_prev",
+      "pool_prev_bench",
+      "pool_persist",
+      "pool_persist_started",
+      "persist_last_minus_hl"
+    ],
+    "coefficients": [
+      -1.043824,
+      1.019465,
+      0.22067,
+      0.025843,
+      -0.269789,
+      -0.303033,
+      1.08727,
+      -1.411042,
+      -2.588159,
+      -0.742666,
+      -0.039255,
+      0.100125,
+      -0.022144,
+      -0.07582,
+      -0.022559,
+      0.910485,
+      0.202608,
+      0.707876,
+      -0.000534,
+      0.001842,
+      0.048446,
+      -0.024098,
+      0.153089
+    ]
   }
 }
