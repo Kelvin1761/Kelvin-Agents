@@ -699,3 +699,4 @@
 - [EXP-20261202-04](EXP-20261202-04-nba-ms2-disagreement-blend.md) — MS2 分歧保險掣（|S2−市場|≥15pp 另一個 S2 權重）walk-forward：進行中。
 - [EXP-20261202-05](EXP-20261202-05-nba-minutes-role-change.md) — NBA 上場時間模型 M2：持續傷缺釋放分鐘＋接手正選＋減弱回歸：進行中。
 - [EXP-20261202-06](EXP-20261202-06-nba-minutes-m2-shadow-forward.md) — M2 上場時間 P1 shadow forward（p_s3；持續傷缺 400 場次＋21 日判）：進行中。
+- [EXP-20261203-02](EXP-20261203-02-hkjc-performance-figure-official-distance.md) HKJC 表現數字改用官方路程（Astra #4；預先登記，待 dev 判決）

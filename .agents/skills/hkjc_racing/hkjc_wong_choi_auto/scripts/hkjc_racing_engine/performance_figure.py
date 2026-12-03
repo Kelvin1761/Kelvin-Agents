@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import re
 from pathlib import Path
 
@@ -33,11 +34,23 @@ _ROWS = None
 _CACHE: dict = {}
 _SEG_CACHE: dict = {}
 _DIST_CACHE: dict = {}
+_LOG = logging.getLogger(__name__)
 
 
 def _secs(t):
     m = re.fullmatch(r"(?:(\d+):)?(\d+(?:\.\d+)?)", str(t or "").strip())
     return (int(m.group(1) or 0) * 60 + float(m.group(2))) if m else None
+
+
+def _official_distance(race):
+    """讀官方賽果分段時間表頭；含糊或不存在時交由舊方法後備。"""
+    matches = set()
+    for row in race.get("sectional_times") or []:
+        if not isinstance(row, list):
+            continue
+        for cell in row:
+            matches.update(int(x) for x in re.findall(r"(?<!\d)(\d{3,4})\s*米", str(cell)))
+    return matches.pop() if len(matches) == 1 else None
 
 
 def _root() -> Path:
@@ -68,13 +81,16 @@ def load_results(root: Path | None = None):
             if rid in seen:
                 continue
             seen.add(rid)
+            distance = _official_distance(race)
+            if distance is None:
+                _LOG.warning("賽果缺少或有歧義的官方路程，使用頭馬時間估算：%s", "|".join(rid))
             for r in race["results"]:
                 t, w = _secs(r.get("finish_time")), r.get("actual_wt")
                 code = re.search(r"\((\w+)\)", str(r.get("horse_name")))
                 if t is None or not str(w).isdigit() or not str(r.get("pos")).strip().isdigit() or not code:
                     continue
                 rows.append({"race": "|".join(rid), "date": rid[0], "code": code.group(1), "w": int(w), "time": t,
-                             "pos": int(r["pos"]), "surface": "泥地" if "全天候" in str(race.get("course") or "") else ("谷草" if venue == "HV" else "田草")})
+                             "pos": int(r["pos"]), "official_dist": distance, "surface": "泥地" if "全天候" in str(race.get("course") or "") else ("谷草" if venue == "HV" else "田草")})
     R = pd.DataFrame(rows)
     if R.empty:
         _ROWS = R
@@ -82,7 +98,8 @@ def load_results(root: Path | None = None):
     R["season"] = R.date.map(lambda d: int(d[:4]) - (int(d[5:7]) < 8))
     R["t_win"] = R.groupby("race").time.transform("min")
     R["beaten"] = R.time - R.t_win
-    R["dist"] = R.t_win.map(lambda t: next((d for d, lo, hi in BUCKETS if lo <= t < hi), float("nan")))
+    estimated = R.t_win.map(lambda t: next((d for d, lo, hi in BUCKETS if lo <= t < hi), float("nan")))
+    R["dist"] = R.official_dist.fillna(estimated)
     R = R[R.groupby("race").dist.transform(lambda s: s.notna().all())].copy()
     R["km"] = R.dist / 1000.0
     R["straight"] = (R.surface == "田草") & (R.dist == 1000)

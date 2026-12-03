@@ -1,6 +1,8 @@
 """表現數字取代段速（EXP-20261123-10）：figW 換算、取代段速、場內置中、冇數用場均、日期嚴格早過今仗、退回開關。"""
 import sys
 import unittest
+import json
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -15,6 +17,32 @@ def horse(code, weight, sec, raw=70.0):
 
 
 class FigureTest(unittest.TestCase):
+    def test_official_distance_and_fallback(self):
+        self.assertEqual(pf._official_distance({"sectional_times": [["第二班 - 1650米 - (100-75)"]]}), 1650)
+        self.assertIsNone(pf._official_distance({"sectional_times": [["1200米", "1400米"]]}))
+
+    def test_load_results_uses_official_and_warns_on_fallback(self):
+        (Path.cwd() / ".scratch").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=Path.cwd() / ".scratch") as tmp:
+            root = Path(tmp)
+            directory = root / "_research_old_season_results"
+            directory.mkdir()
+            def race(no, time, header):
+                return {"racedate": "2026-09-06", "venue": "沙田", "race_no": no,
+                        "sectional_times": [[header]], "results": [
+                            {"horse_name": f"馬 (A{no:03})", "pos": "1", "actual_wt": "123", "finish_time": time}]}
+            (directory / "results.json").write_text(json.dumps({
+                "1": race(1, "1:37.90", "第三班 - 1650米"),
+                "2": race(2, "1:06.11", "第四班 - 1200米"),
+                "3": race(3, "1:10.00", "沒有路程"),
+                "4": race(4, "1:06.11", "沒有路程"),
+            }), encoding="utf-8")
+            with self.assertLogs(pf.__name__, level="WARNING") as logs:
+                rows = pf.load_results(root)
+            self.assertEqual(dict(zip(rows.code, rows.dist)), {"A001": 1650, "A002": 1200, "A003": 1200})
+            self.assertEqual(len(logs.output), 2)
+            pf._ROWS = None
+
     def test_figure_w_converts_to_today_weight(self):
         runs = [(1.5, 135, 1.2, "2026-10-25"), (1.0, 135, 1.2, "2026-10-01")]
         base = pf.figure_w(runs, 135)
