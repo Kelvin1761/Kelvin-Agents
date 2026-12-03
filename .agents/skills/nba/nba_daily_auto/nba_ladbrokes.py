@@ -1,0 +1,333 @@
+"""Read-only Ladbrokes NBA event-card capture.
+
+Paper tracking only; never places bets. Manual dry run:
+python3 .agents/skills/nba/nba_daily_auto/nba_ladbrokes.py --folder "<day folder>" --date 2026-12-04 --snapshot "<snapshot dir>" --dry-run
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import ast
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nba_schedule import canonical_team_abbr
+
+BASE = 'https://api.ladbrokes.com.au/v2/sport/'
+HEADERS = {'User-Agent': 'WongChoi-research/1.0 (personal, read-only)',
+           'Accept': 'application/json', 'Content-Type': 'application/json'}
+PAGE = 'https://www.ladbrokes.com.au/sports/basketball/usa/nba'
+STATS = {'Points': 'points', 'Rebounds': 'rebounds', 'Assists': 'assists',
+         'Three Point FG': 'threes_made', 'Threes': 'threes_made'}
+
+
+@lru_cache(maxsize=1)
+def _team_names():
+    # The extractor owns the full-name mapping; read its literal without importing
+    # its optional curl dependency or executing its module-level side effects.
+    source = Path(__file__).resolve().parents[1] / 'nba_data_extractor/scripts/claw_sportsbet_odds.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    names = next(ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'TEAM_NAMES' for t in node.targets))
+    return names
+
+
+def _team_abbr(value):
+    return canonical_team_abbr(_team_names().get(str(value), value))
+
+
+class LadbrokesUnavailable(RuntimeError):
+    pass
+
+
+def _get(url, timeout=20):
+    with urlopen(Request(url, headers=HEADERS), timeout=timeout) as response:
+        return json.load(response)
+
+
+def discover_events(browser=None):
+    """One ordinary mobile Chromium page load; browser may be injected for tests."""
+    captured = []
+    def response_seen(response):
+        if 'operationName=SportingCompetitionScreen' not in response.url:
+            return
+        try:
+            body = response.json()
+            if 'upcomingEvents' in (body.get('data') or {}):
+                captured.append(body)
+        except Exception:
+            pass
+    def run(chromium):
+        instance = chromium.launch(headless=True)
+        try:
+            page = instance.new_page(viewport={'width': 414, 'height': 900}, is_mobile=True)
+            page.on('response', response_seen)
+            page.goto(PAGE, wait_until='load', timeout=60000)
+            page.wait_for_timeout(10000)
+        finally:
+            instance.close()
+    try:
+        if browser is None:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as playwright:
+                run(playwright.chromium)
+        else:
+            run(browser)
+        nodes = captured[0]['data']['upcomingEvents']['events']['nodes']
+        events = []
+        for node in nodes:
+            teams = {t['locale']: _team_abbr(t['name']) for t in node['teams']}
+            if teams.get('HOME') and teams.get('AWAY'):
+                events.append({'event_id': node['id'].removeprefix('SportingEvent:'),
+                               'name': node['name'], 'advertised_start': node['advertisedStart'],
+                               'home_team': teams['HOME'], 'away_team': teams['AWAY']})
+        return events
+    except Exception as exc:
+        raise LadbrokesUnavailable(f'Ladbrokes event discovery unavailable: {exc}') from exc
+
+
+def fetch_event_card(event_id, get=_get):
+    return get(BASE + 'event-card?' + urlencode({'id': event_id}), timeout=20)
+
+
+def _decimal(value):
+    try:
+        odds = value['odds']
+        price = round(1 + odds['numerator'] / odds['denominator'], 3)
+        return price if price > 1 else None
+    except (KeyError, TypeError, ZeroDivisionError):
+        return None
+
+
+def parse_event_card(card):
+    milestones, two_way = {}, {}
+    prices = {}
+    for key, value in card.get('prices', {}).items():
+        price = _decimal(value)
+        if price is not None:
+            prices.setdefault(key.split(':')[0], price)
+    entrants = {}
+    for entrant in card.get('entrants', {}).values():
+        entrants.setdefault(entrant.get('market_id'), []).append(entrant)
+    for market in card.get('markets', {}).values():
+        name = market.get('name', '')
+        match = re.fullmatch(r'(To Score|To Have|To Make) (\d+)\+ (Points|Rebounds|Assists|Three Point FG)', name)
+        ou = re.fullmatch(r'Player (Points|Rebounds|Assists|Threes) O/U - (.+)', name)
+        if not (match or ou):
+            continue
+        for entrant in entrants.get(market['id'], []):
+            price = prices.get(str(entrant['id']))
+            if price is None:
+                continue
+            value = {'price': price, 'market_id': market['id'], 'entrant_id': entrant['id']}
+            if match:
+                player = re.sub(r' \([^()]*\)$', '', entrant['name'])
+                milestones.setdefault(STATS[match[3]], {}).setdefault(player, {})[match[2]] = value
+            elif entrant['name'].lower() in ('over', 'under'):
+                player = two_way.setdefault(STATS[ou[1]], {}).setdefault(ou[2], {'line': market.get('handicap')})
+                player[entrant['name'].lower()] = value
+    return {'milestones': milestones, 'two_way': two_way}
+
+
+def _instant(value):
+    parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    if parsed.tzinfo is None:
+        raise ValueError('event time has no timezone')
+    return parsed
+
+
+def match_event(odds, events):
+    """Reject ambiguous matches instead of guessing."""
+    try:
+        start = _instant(odds['event_start_time'])
+        matches = [event for event in events
+                   if event['away_team'] == _team_abbr(odds['away_team'])
+                   and event['home_team'] == _team_abbr(odds['home_team'])
+                   and abs((_instant(event['advertised_start']) - start).total_seconds()) <= 10800]
+        return matches[0] if len(matches) == 1 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _write_once(path, data):
+    """Publish complete JSON atomically without overwriting an existing record."""
+    path = Path(path)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.ladbrokes-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write('\n')
+        try:
+            os.link(temp, path)
+            return True
+        except FileExistsError:
+            return False
+    finally:
+        os.unlink(temp)
+
+
+def capture(folder, target_date, tags, *, odds_folder=None, get=_get, browser=None, sleep=time.sleep):
+    folder = Path(folder)
+    pending = [tag for tag in tags if not (folder / f'Ladbrokes_Odds_{tag}.json').exists()]
+    result = {'written': [], 'unmatched': [], 'existing': sorted(set(tags) - set(pending))}
+    if not pending:
+        return result
+    events = discover_events(browser)
+    calls = 0
+    for tag in pending:
+        try:
+            odds = json.loads((Path(odds_folder or folder) / f'Sportsbet_Odds_{tag}.json').read_text())
+            event = match_event(odds, events)
+        except (OSError, ValueError):
+            event = None
+        if event is None:
+            result['unmatched'].append(tag)
+            continue
+        if calls:
+            sleep(1)
+        card = fetch_event_card(event['event_id'], get=get)
+        calls += 1
+        payload = {'source': 'ladbrokes_event_card', 'schema_version': 1,
+                   'captured_at': datetime.now(timezone.utc).isoformat(), 'target_date': target_date,
+                   'tag': tag, 'ladbrokes_event_id': event['event_id'], 'event_name': event['name'],
+                   'advertised_start': event['advertised_start'], 'away_team': event['away_team'],
+                   'home_team': event['home_team'], **parse_event_card(card)}
+        if _write_once(folder / f'Ladbrokes_Odds_{tag}.json', payload):
+            result['written'].append(tag)
+        else:
+            result['existing'].append(tag)
+    return result
+
+
+def quote_sgm(event_id, combos, *, get=_get):
+    if not combos:
+        return []
+    selections = [{'event_id': event_id, 'selections': combo} for combo in combos]
+    query = urlencode({'event_selections': json.dumps(selections, separators=(',', ':'))})
+    data = get(BASE + 'sport-v2/BatchGetSGMPrices?' + query, timeout=20)
+    prices = data.get('prices') or []
+    return [_decimal(prices[i]) if i < len(prices) and prices[i].get('event_id') == event_id else None
+            for i in range(len(combos))]
+
+
+def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, select=None):
+    """Create write-once paper records from a production snapshot."""
+    from dataclasses import replace
+    from nba_identity import cross_book_key
+    from nba_engine.legs import MARKET, build_legs
+    from nba_engine.banker import select_c
+
+    folder, snapshot = Path(folder), Path(snapshot)
+    manifest = json.loads((snapshot / 'manifest.json').read_text())
+    if manifest.get('snapshot_role') != 'production':
+        raise ValueError('Ladbrokes paper arm requires production snapshot')
+    build, select = build or build_legs, select or select_c
+    stat_names = {'PTS': 'points', 'REB': 'rebounds', 'AST': 'assists', 'FG3M': 'threes_made'}
+    reverse_market = {v: k for k, v in MARKET.items()}
+    results = {'written': [], 'existing': [], 'skipped': {}}
+    for source in sorted(snapshot.glob('Sportsbet_Odds_*.json')):
+        tag = source.stem.removeprefix('Sportsbet_Odds_')
+        output = folder / f'Ladbrokes_SGM_{tag}.json'
+        if output.exists():
+            results['existing'].append(tag)
+            continue
+        try:
+            odds = json.loads(source.read_text())
+            package = json.loads((snapshot / f'nba_game_data_{tag}.json').read_text())
+            side = json.loads((snapshot / f'Game_{tag}_Full_Analysis.md.market_legs.json').read_text())
+            lb = json.loads((folder / f'Ladbrokes_Odds_{tag}.json').read_text())
+            legs, _ = build(odds, package)
+            expected = sorted((l.player, MARKET[l.stat], l.line, None if l.p_final is None else round(l.p_final, 4)) for l in legs)
+            actual = sorted((l['player'], l['market'], l['line'], l.get('p_final')) for l in side['legs'])
+            if expected != actual:
+                results['skipped'][tag] = 'snapshot_leg_mismatch'
+                continue
+            lookup = {}
+            for stat, players in lb.get('milestones', {}).items():
+                for player, lines in players.items():
+                    for line, value in lines.items():
+                        key = (cross_book_key(player), stat, int(line))
+                        if key in lookup:
+                            lookup[key] = None  # ambiguous names are not joined
+                        else:
+                            lookup[key] = value
+            def key(player, stat, line):
+                return cross_book_key(player), stat_names[stat], int(line)
+            matching = {key(l.player, l.stat, l.line): lookup.get(key(l.player, l.stat, l.line)) for l in legs}
+            lb_legs = [replace(l, price=matching[key(l.player, l.stat, l.line)]['price']) for l in legs
+                       if matching[key(l.player, l.stat, l.line)]]
+            selected, _ = select(lb_legs, (package.get('meta') or {}).get('season_phase'))
+            sb_combo = next((c for c in side.get('combos', []) if str(c.get('combo_id')) == '1'), None)
+            sb_legs = (sb_combo or {}).get('legs') or []
+            sb_values = [lookup.get(key(l['player'], reverse_market[l['market']], l['line'])) for l in sb_legs]
+            combos, labels = [], []
+            def selections(values):
+                return [{'market_id': x['market_id'], 'entrant_id': x['entrant_id']} for x in values]
+            if selected:
+                combos.append(selections([matching[key(l.player, l.stat, l.line)] for l in selected])); labels.append('lb')
+            if sb_legs and all(sb_values):
+                combos.append(selections(sb_values)); labels.append('sb')
+            try:
+                quoted = dict(zip(labels, quote(lb['ladbrokes_event_id'], combos))) if combos else {}
+            except Exception:
+                quoted = {}
+            price = quoted.get('lb')
+            reason = 'no_c_combo' if not selected else 'quote_failed' if price is None else 'quote_under_2' if price < 2 else None
+            sb_prices = {key(l.player, l.stat, l.line): l.price for l in legs}
+            rows = [{'player': l.player, 'team': l.team, 'market': MARKET[l.stat], 'line': l.line,
+                     'side': 'over', 'lb_price': l.price, 'sb_price': sb_prices[key(l.player, l.stat, l.line)],
+                     'p_final': l.p_final} for l in selected]
+            payload = {'rule': 'banker-c-ms2-ladbrokes-v1', 'schema_version': 1, 'target_date': target_date,
+                       'tag': tag, 'snapshot_id': snapshot.name, 'captured_at': datetime.now(timezone.utc).isoformat(),
+                       'ladbrokes_event_id': lb['ladbrokes_event_id'], 'event_start_time': odds.get('event_start_time'),
+                       'decision': 'NO_BET' if reason else 'BET', 'no_bet_reason': reason, 'odds': price, 'legs': rows,
+                       'sb_combo': {'legs': sb_legs, 'sb_sgm_odds': (sb_combo or {}).get('sportsbet_sgm_price'),
+                                    'lb_sgm_odds': quoted.get('sb')},
+                       'legs_considered': len(legs), 'lb_coverage': {'matched': len(lb_legs), 'total': len(legs)}}
+            (results['written'] if _write_once(output, payload) else results['existing']).append(tag)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            results['skipped'][tag] = f'{type(exc).__name__}: {exc}'
+    return results
+
+
+def main(argv=None):
+    import argparse
+    import shutil
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--folder', required=True)
+    parser.add_argument('--date', required=True)
+    parser.add_argument('--snapshot', required=True)
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args(argv)
+    snapshot = Path(args.snapshot)
+    if json.loads((snapshot / 'manifest.json').read_text()).get('snapshot_role') != 'production':
+        raise ValueError('production snapshot required')
+    tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
+    def run(folder):
+        capture_result = capture(folder, args.date, tags, odds_folder=snapshot)
+        arm_result = paper_arm(folder, args.date, snapshot)
+        print(json.dumps({'capture': capture_result, 'paper_arm': arm_result}, indent=2))
+        if args.dry_run:
+            for path in sorted(Path(folder).glob('Ladbrokes_*.json')):
+                if not (Path(args.folder) / path.name).exists():
+                    print(f'would write {Path(args.folder) / path.name}: {path.read_text()}')
+    if args.dry_run:
+        with tempfile.TemporaryDirectory() as tmp:
+            for p in Path(args.folder).glob('Ladbrokes_*.json'):
+                shutil.copy2(p, tmp)
+            run(Path(tmp))
+    else:
+        run(Path(args.folder))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

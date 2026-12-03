@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import signal
 import sys
 import time as _time
 from datetime import date, datetime, time, timedelta
@@ -1228,6 +1229,32 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
+def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
+    """Isolate the optional capture and terminate its whole process group after 180s."""
+    try:
+        if snapshot_manifest(snapshot).get("snapshot_role") != "production":
+            return
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
+             "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            output, errors = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            log.step("ladbrokes", "unavailable", reason="timeout")
+            return
+        if proc.returncode:
+            log.step("ladbrokes", "unavailable" if "LadbrokesUnavailable" in errors else "failed",
+                     error=errors[-1000:])
+        else:
+            log.step("ladbrokes", "ok", result=output[-4000:])
+    except Exception as exc:
+        log.step("ladbrokes", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def send_partial_betting_card(
     target_date: str, snapshot: Path, blocked_tags: list[str], log: Any
 ) -> None:
@@ -1391,6 +1418,7 @@ def run_pregame(
             )
             if (partial is not None and freshness_role is FreshnessRole.PRODUCTION
                     and season_context["automation_mode"] != "shadow"):
+                _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
@@ -1439,6 +1467,9 @@ def run_pregame(
                 freshness_role=freshness_role.value,
                 refreshable_games=sorted(refreshable_tags),
             )
+
+    if freshness_role is FreshnessRole.PRODUCTION:
+        _ladbrokes_step(target_date, folder, snapshot, log)
 
     recorded_snapshot = snapshot
     _market_ledger(

@@ -247,6 +247,14 @@ def _featured_forward_counts():
         return {}
 
 
+def ladbrokes_summary(records):
+    settled = [r for r in records if r.get('state') in ('won', 'lost')]
+    profit = round(sum(r.get('profit') or 0 for r in settled), 2)
+    return {'bets': len(settled), 'wins': sum(r['state'] == 'won' for r in settled),
+            'profit': profit, 'roi': profit / len(settled) * 100 if settled else None,
+            'pending': sum(r.get('state') == 'pending' for r in records)}
+
+
 def build_tracking(roots, ledger_root, firewall):
     from .multisport_exporter import nba_combos, nba_report_sidecar
     ledger_root = Path(ledger_root)
@@ -261,7 +269,8 @@ def build_tracking(roots, ledger_root, firewall):
                 continue
             if day >= TRACKING_START_DATE:
                 folders.setdefault(day, []).append(folder)
-    records, featured_records = [], []
+    records, featured_records, ladbrokes_records = [], [], []
+    ladbrokes_seen = set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -285,6 +294,41 @@ def build_tracking(roots, ledger_root, firewall):
             settlements, actuals = {}, {}
         if None in excluded:
             continue
+        if day >= '2026-12-04':
+            for folder in sources:
+                for file in sorted(folder.glob('Ladbrokes_SGM_*.json')):
+                    try:
+                        data = json.loads(file.read_text())
+                        tag = data.get('tag')
+                        odds = data.get('odds')
+                        identity = f'nba:{day}:{tag}:ladbrokes_sgm'
+                        if (not tag or tag in excluded or data.get('target_date') != day
+                                or identity in ladbrokes_seen or data.get('decision') != 'BET'
+                                or not _number(odds) or odds < 2 or not data.get('legs')):
+                            continue
+                        legs = []
+                        for leg in data['legs']:
+                            result = settlements.get(_key(tag, leg), {})
+                            legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'sb_price', 'p_final')},
+                                         'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
+                                         'actual': result.get('actual')})
+                        state, profit = settle_sgm(odds, [leg['state'] for leg in legs])
+                        event_name = tag
+                        odds_paths = [folder / f'Sportsbet_Odds_{tag}.json'] + sorted(folder.glob(f'_prediction_snapshots/*/Sportsbet_Odds_{tag}.json'))
+                        for odds_path in odds_paths:
+                            try:
+                                event_name = json.loads(odds_path.read_text()).get('event_name') or tag
+                                break
+                            except (OSError, ValueError, AttributeError):
+                                continue
+                        combo = data.get('sb_combo') or {}
+                        ladbrokes_records.append({'id': identity, 'day': day, 'game_tag': tag, 'event_name': event_name,
+                            'start_time_utc': data.get('event_start_time'), 'odds': odds, 'stake': 1, 'rule': data.get('rule'),
+                            'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
+                            'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
+                        ladbrokes_seen.add(identity)
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
         publications = []
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
@@ -426,6 +470,8 @@ def build_tracking(roots, ledger_root, firewall):
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
+            'ladbrokes_records': ladbrokes_records, 'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
+            'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),
             'recal_forward':_recal_forward(ledger_root),
             'warnings':sorted(set(warnings))}
