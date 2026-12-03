@@ -99,7 +99,7 @@ def test_racecard_official_ids_and_future_brand_fallback(tmp_path):
         '馬號: 2\n馬名: 後備\n烙號: N234\n'
         '馬號: 3\n馬名: 無號\n', encoding='utf-8')
     horses = xt.parse_racecard_horse_list(tmp_path, 1)
-    assert [h['horseid'] for h in horses] == ['HK_2027_M123', '', '']
+    assert [h['horseid'] for h in horses] == ['HK_2027_M123', 'HK_2027_N234', '']
     assert xt.brand_to_horseid('Z123')
 
 
@@ -122,3 +122,25 @@ def test_reserve_row_does_not_supply_previous_runner_id(tmp_path):
         '馬號: 2\n馬名: 正選二\n', encoding='utf-8')
     horses = xt.parse_racecard_horse_list(tmp_path, 1)
     assert [(h['horse_no'], h['horseid']) for h in horses] == [(1, ''), (2, '')]
+
+
+def test_legacy_brand_fallback_is_confined_to_runner(tmp_path):
+    (tmp_path / '2026 Race 1 排位表.md').write_text(
+        '馬號: 1\n馬名: 甲\n烙號: K205\n'
+        '馬號: S1\n馬名: 後備\n烙號: L123\n'
+        '馬號: 2\n馬名: 乙\n烙號: M123\n'
+        '馬號: 3\n馬名: 丙\n', encoding='utf-8')
+    horses = xt.parse_racecard_horse_list(tmp_path, 1)
+    assert [h['horseid'] for h in horses] == ['HK_2024_K205', 'HK_2026_M123', '']
+
+
+def test_empty_trackwork_requires_recognizable_table(monkeypatch):
+    horse = {'horse_no': 1, 'horseid': 'HK_2024_K205'}
+    for page, verified in [
+        ('<html><title>Error</title><p>暫時未能提供資料</p></html>', False),
+        ('<table><tr><th>日期</th><th>操練項目</th><th>地點</th></tr></table>', True),
+    ]:
+        monkeypatch.setattr(xt, 'fetch_url', lambda url: page)
+        result = xt.extract_one_horse(horse, None, 21)
+        assert result['status'] == 'missing'
+        assert result['page_verified'] is verified

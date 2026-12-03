@@ -165,7 +165,7 @@ def trackworkresult_url(horseid: str) -> str:
 
 def brand_to_horseid(brand: str) -> str:
     brand = clean_text(brand).upper()
-    m = re.match(r"([A-Z])(\d{3})", brand)
+    m = re.fullmatch(r"([A-Z])(\d{3})", brand)
     if not m:
         return ""
     letter, num = m.groups()
@@ -195,7 +195,8 @@ def parse_racecard_horse_list(output_dir: Path, race_no: int) -> list[dict[str, 
         if not (no_m and name_m):
             continue
         id_m = re.search(r"HKJC馬匹ID:\s*(HK_\d{4}_[A-Z]\d{3})", block, re.I)
-        horseid = id_m.group(1).upper() if id_m else ""
+        brand_m = re.search(r"^烙號:[ \t]*([A-Z]\d{3})[ \t]*$", block, re.M | re.I)
+        horseid = id_m.group(1).upper() if id_m else brand_to_horseid(brand_m.group(1)) if brand_m else ""
         horses.append({
             "horse_no": int(no_m.group(1)),
             "horseid": horseid,
@@ -733,6 +734,19 @@ def summarize_trackwork(horse: dict[str, Any], entries: list[dict[str, Any]],
     }
 
 
+def valid_trackwork_page(page_html: str) -> bool:
+    """Require recognizable table headers; an HTTP 200 alone proves nothing."""
+    parser = TableParser()
+    parser.feed(page_html)
+    for row in parser.rows:
+        cells = row["cells"]
+        if len(cells) >= 3 and "日期" in cells[0] and any(
+            word in cells[1] for word in ("操練", "類別", "項目")
+        ) and any(word in cells[2] for word in ("地點", "場地")):
+            return True
+    return False
+
+
 def extract_one_horse(horse: dict[str, Any], meeting_date: dt.date | None,
                       window_days: int) -> dict[str, Any]:
     detail_html = fetch_url(trackworkresult_url(horse["horseid"]))
@@ -746,6 +760,7 @@ def extract_one_horse(horse: dict[str, Any], meeting_date: dt.date | None,
         "trainer": horse.get("trainer", ""),
         "jockey": horse.get("jockey", ""),
         "status": "ok" if entries else "missing",
+        "page_verified": valid_trackwork_page(detail_html),
         "mode": digest.get("career_category", "status_continuity"),
         "confidence": "中" if entries else "低",
         "entries": entries,

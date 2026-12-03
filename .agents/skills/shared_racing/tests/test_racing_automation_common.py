@@ -612,10 +612,22 @@ def test_hkjc_health_warns_for_missing_and_failed_trackwork(tmp_path):
 def test_hkjc_trackwork_names_and_empty_recent_window(tmp_path):
     meeting = _meeting(tmp_path)
     (meeting / 'Test Race 1 晨操.json').write_text(json.dumps({'horses': {
-        '1': {'status': 'missing', 'horse_name': 'Alpha'},
+        '1': {'status': 'missing', 'horse_name': 'Alpha', 'page_verified': True},
         '2': {'status': 'ok', 'horse_name': 'Wrong'},
     }}), encoding='utf-8')
     issues = scan_meeting('hkjc', meeting)['issues']
     assert any(i['code'] == 'NO_RECENT_TRACKWORK' and "'1'" in i['message'] for i in issues)
     assert not any(i['code'] == 'MISSING_TRACKWORK_RUNNERS' for i in issues)
     assert any(i['code'] == 'TRACKWORK_NAME_MISMATCH' and i['horse'] == '2' and i['severity'] == 'error' for i in issues)
+
+
+def test_hkjc_unverified_missing_is_unconfirmed(tmp_path):
+    meeting = _meeting(tmp_path)
+    (meeting / 'Test Race 1 晨操.json').write_text(json.dumps({'horses': {
+        '1': {'status': 'missing', 'horse_name': 'Alpha'},
+        '2': {'status': 'missing', 'horse_name': 'Beta', 'page_verified': False},
+    }}), encoding='utf-8')
+    issues = scan_meeting('hkjc', meeting)['issues']
+    issue = next(i for i in issues if i['code'] == 'MISSING_TRACKWORK_RUNNERS')
+    assert '未能確認' in issue['message'] and "'1'" in issue['message'] and "'2'" in issue['message']
+    assert not any(i['code'] == 'NO_RECENT_TRACKWORK' for i in issues)
