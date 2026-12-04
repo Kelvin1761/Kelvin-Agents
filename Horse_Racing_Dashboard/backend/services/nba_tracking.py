@@ -328,17 +328,20 @@ def build_tracking(roots, ledger_root, firewall):
                                 continue
                         except (TypeError, ValueError):
                             continue
-                        if identity not in ladbrokes_activity_seen:
-                            ladbrokes_activity.append({
-                                'id': identity, 'day': day, 'game_tag': tag,
-                                'event_name': tag.replace('_', ' @ '),
-                                'decision': decision, 'no_bet_reason': data.get('no_bet_reason'),
-                                'odds': odds if _number(odds) else None,
-                                'captured_at': data.get('captured_at'),
-                                'lb_coverage': data.get('lb_coverage'),
-                            })
-                            ladbrokes_activity_seen.add(identity)
-                        if identity in ladbrokes_seen or not valid_bet:
+                        activity_row = {
+                            'id': identity, 'day': day, 'game_tag': tag,
+                            'event_name': tag.replace('_', ' @ '),
+                            'decision': decision, 'no_bet_reason': data.get('no_bet_reason'),
+                            'odds': odds if _number(odds) else None,
+                            'captured_at': data.get('captured_at'),
+                            'lb_coverage': data.get('lb_coverage'),
+                        }
+                        if not valid_bet:
+                            if identity not in ladbrokes_activity_seen:
+                                ladbrokes_activity.append(activity_row)
+                                ladbrokes_activity_seen.add(identity)
+                            continue
+                        if identity in ladbrokes_seen:
                             continue
                         sidecar, priced = {}, {}
                         report = reports.get((data.get('snapshot_id'), tag))
@@ -370,6 +373,9 @@ def build_tracking(roots, ledger_root, firewall):
                             'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
+                        if identity not in ladbrokes_activity_seen:
+                            ladbrokes_activity.append(activity_row)
+                            ladbrokes_activity_seen.add(identity)
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}

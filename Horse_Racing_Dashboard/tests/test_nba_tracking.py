@@ -609,10 +609,15 @@ def test_ladbrokes_activity_records_no_bet_and_rejects_late_capture(tmp_path):
     (folder / 'Ladbrokes_SGM_LATE_GAME.json').write_text(
         json.dumps({**base, 'tag': 'LATE_GAME', 'captured_at': '2026-12-05T12:00:00+00:00'})
     )
+    # 壞掉嘅 BET（legs: [null]）被結算拒收時，唔可以殘留喺 ladbrokes_activity（Sol 2026-12-04）
+    (folder / 'Ladbrokes_SGM_BAD_BET.json').write_text(
+        json.dumps({**base, 'tag': 'BAD_BET', 'decision': 'BET', 'no_bet_reason': None, 'odds': 2.2, 'legs': [None]})
+    )
     out = build(tmp_path)
     assert out['ladbrokes_records'] == []
     assert out['ladbrokes_summary']['bets'] == 0
     assert len(out['ladbrokes_activity']) == 1
+    assert 'ladbrokes_unavailable:2026-12-05:Ladbrokes_SGM_BAD_BET.json' in out['warnings']
     act = out['ladbrokes_activity'][0]
     assert act['day'] == day and act['game_tag'] == 'PHI_ATL' and act['event_name'] == 'PHI @ ATL'
     assert act['decision'] == 'NO_BET' and act['no_bet_reason'] == 'quote_under_2' and act['odds'] == 1.89

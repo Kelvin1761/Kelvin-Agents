@@ -3165,7 +3165,7 @@ test('NBA Ladbrokes section shows daily NO_BET analysis notice when newer day ha
   ];
   const api1=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won],ladbrokes_activity:actNewer}}}}});
   const html1=api1.renderSportsWorkspace('nba');
-  assert.match(html1,/最新分析（2026-12-05）：已抓價 2 場，全部 NO_BET（PHI @ ATL：組合報價 1\.89 倍 &lt;2\.0；SAS @ DAL：組合報價 1\.97 倍 &lt;2\.0）。以下顯示最近有落注日（2026-12-04）紀錄。/);
+  assert.match(html1,/最新分析（2026-12-05）：已分析 2 場（2 場取得組合報價），全部 NO_BET（PHI @ ATL：組合報價 1\.89 倍 &lt;2\.0；SAS @ DAL：組合報價 1\.97 倍 &lt;2\.0）。以下顯示最近有落注日（2026-12-04）紀錄。/);
   assert.match(html1,/WAS @ MIA/);
 
   const actMixed=[
@@ -3174,7 +3174,7 @@ test('NBA Ladbrokes section shows daily NO_BET analysis notice when newer day ha
   ];
   const api2=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won],ladbrokes_activity:actMixed}}}}});
   const html2=api2.renderSportsWorkspace('nba');
-  assert.match(html2,/2026-12-04 另有 1 場已抓價但 NO_BET（SAC @ MEM：未有合資格 C 組合）。/);
+  assert.match(html2,/2026-12-04 另有 1 場已分析（0 場取得組合報價）但 NO_BET（SAC @ MEM：未有合資格 C 組合）。/);
 });
 
 test('tennis prop labels raw, no-vig and pricing probabilities separately', () => {

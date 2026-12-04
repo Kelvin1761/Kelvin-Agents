@@ -3951,14 +3951,20 @@ function nbaLadbrokesSection(){
  const wins=done.filter(r=>r.state==='won').length, profit=done.reduce((n,r)=>n+(nbaPnl(r)||0),0), roi=done.length?profit/done.length*100:null;
  const act=Array.isArray(nbaTrackingFeed().ladbrokes_activity)?nbaTrackingFeed().ladbrokes_activity:[],latestActDay=nbaLatestDay(act);
  let notice='';
+ const lbFmtItem=a=>`${esc(a.event_name||String(a.game_tag||'').replace(/_/g,' @ '))}：${lbNoBetLabel(a)}`;
  if(latestActDay&&latestActDay>latestBetDay){
-  const dayAct=act.filter(a=>a.day===latestActDay),items=dayAct.map(a=>`${esc(a.event_name||String(a.game_tag||'').replace(/_/g,' @ '))}：${lbNoBetLabel(a)}`).join('；');
-  notice=`<div class="nba-notice">最新分析（${esc(latestActDay)}）：已抓價 ${dayAct.length} 場，全部 NO_BET（${items}）。${latestBetDay?`以下顯示最近有落注日（${esc(latestBetDay)}）紀錄。`:''}</div>`;
+  const dayAct=act.filter(a=>a.day===latestActDay),dayNoBets=dayAct.filter(a=>a.decision==='NO_BET');
+  if(dayNoBets.length&&dayNoBets.length===dayAct.length){
+   const nQuoted=dayNoBets.filter(a=>Number.isFinite(a.odds)).length;
+   const items=dayNoBets.map(lbFmtItem).join('；');
+   notice=`<div class="nba-notice">最新分析（${esc(latestActDay)}）：已分析 ${dayNoBets.length} 場（${nQuoted} 場取得組合報價），全部 NO_BET（${items}）。${latestBetDay?`以下顯示最近有落注日（${esc(latestBetDay)}）紀錄。`:''}</div>`;
+  }
  }else if(latestActDay&&latestActDay===latestBetDay){
   const dayNoBets=act.filter(a=>a.day===latestActDay&&a.decision==='NO_BET');
   if(dayNoBets.length){
-   const items=dayNoBets.map(a=>`${esc(a.event_name||String(a.game_tag||'').replace(/_/g,' @ '))}：${lbNoBetLabel(a)}`).join('；');
-   notice=`<div class="nba-notice">${esc(latestActDay)} 另有 ${dayNoBets.length} 場已抓價但 NO_BET（${items}）。</div>`;
+   const nQuoted=dayNoBets.filter(a=>Number.isFinite(a.odds)).length;
+   const items=dayNoBets.map(lbFmtItem).join('；');
+   notice=`<div class="nba-notice">${esc(latestActDay)} 另有 ${dayNoBets.length} 場已分析（${nQuoted} 場取得組合報價）但 NO_BET（${items}）。</div>`;
   }
  }
  return `<div class="section-label nba-sgm-head"><h2>🧾 Ladbrokes SGM（紙上追蹤）</h2><span title="同 Sportsbet 穩膽同一個模型（C 公式），腿價同組合報價用 Ladbrokes；21:00 唯一注單；只追蹤、唔入 ROI 板、唔發 Telegram（EXP-20261203-41）">同一個模型 · 腿價同組合價用 Ladbrokes</span><span>累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}</span></div>${notice}${rows.length?'<div class="bet-list">'+nbaRenderBets(rows,'today')+'</div>':'<div class="nba-missing">未有紀錄（2026-12-04 起）</div>'}`;
