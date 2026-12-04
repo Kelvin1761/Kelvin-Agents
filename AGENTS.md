@@ -55,7 +55,7 @@ NBA／網球 `field_health_sports`）同假設帳，回覆要列「查過咩＋�
 
 每個賽日／比賽日賽後自動覆盤（AU、HKJC、NBA、網球）：Python 出數（`shared_racing/scripts/post_review.py`、
 `shared_wong_choi/post_review_sports.py`，`<WongChoiControl>/reviews/<domain>/<日>`），AI 解讀（`shared_wong_choi/review_ai.py`：
-Gemini 寫 → Python 核數字 → Sol 審假設（Sonnet 後備） → 假設帳 `learning/hypotheses.jsonl`），每週一 Opus 總結。設計同門檻：
+寫手降級鏈 **Hydrogen →（可選官方 Gemini API）→ 唯讀 Terra (`analyze`) → 唯讀 Luna (`quick`) → Sonnet → Plan B-2 Colab T4 Qwen2.5-7B → Plan B-1 Python 確定性港式中文摘要＋額度恢復自動補跑** → Python 核數字 → Sol 審假設（Sonnet 後備） → 假設帳 `learning/hypotheses.jsonl`），每週一 Opus 總結（後備 Neon → Terra → Sonnet → Colab L4 Qwen2.5-14B → Python 確定性週報）。調查員（`review_investigator.py`）同自動維修診斷（`self_repair_triage.py`）／健康巡查（`health_sweep.py`）亦跟同一條唯讀降級鏈。設計同門檻：
 `docs/plans/2026-11-26-self-learning-loop.md`。**AI 同覆盤永遠唔改模型**：假設只可以用出世之後嘅新數據驗證、經預先登記 forward
 （AU：`au_hypothesis_forward.ARMS` 加一行）判，上唔上線係 Kelvin。新開 domain 要喺同一個改動接覆盤。
 
@@ -144,26 +144,33 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
 唔使 Kelvin 開口。入口係 `.agents/scripts/codex_delegate.py`（`status` 報 Codex／Gemini 狀態、系列預算同收貨率；`route` 揀人；`run <角色>` 派工；Claude 額度用 `mcp__ccd_session_mgmt__get_usage` 睇），
 做法同 brief 範本喺 `.claude/skills/codex-delegate/`。角色一律揀該系列最新模型（`codex debug models`／`agy models` 即時讀，出新版即刻跟）。
 
-**分工（Kelvin 2026-11-25；12-01 改）：Opus 做總指揮，Terra（＋Sonnet／Haiku subagent）做日常，Sol 把關，Astra 做設計同難題。**
-**Hydrogen 退出日常（Kelvin 2026-12-01）**：Gemini 額度只留畀自動化 —— 覆盤 AI 寫手（`review_ai`）同自動維修診斷（`self_repair`），佢哋直接叫 Hydrogen；`route` 唔再派日常工作畀 Hydrogen。下面講 Hydrogen 角色嘅段落只適用於呢兩個自動化用途。
-- **Opus（Claude）**：計劃、拆工、收貨、KEEP／REJECT、release、Telegram；Wong Choi 判斷；質素唔夠就親自落手。
-- **Hydrogen（Gemini，經 Antigravity CLI `agy`，Kelvin 嘅 Google 訂閱）**：`quick` 唯讀查詢、`chore` 簡單改動、`sprint` 快手 feature／測試／批量改
-  （寫入角色只可以改檔、行唔到 shell）；`scan` = 一次過讀大批資料；`third` = 快速獨立檢查（唔係 Sol 級）。**唔准用 Gemini Flash／Lite**（Kelvin 2026-11-25：就退役兼太弱；`--model` 指定都會被拒）。
-  Gemini 冇得讀額度，撞 429 自動停派 5 個鐘，期間 `scan`／`quick`／`chore` 退返 Luna、`sprint` 退返 Terra。
-- **Terra**（`grunt`）：大型實作、長時間腳本、重構、3D／Blender（bpy）。**Sol**（`review`）：B 級改動一定要經佢。
-- **Astra**（`design` = 開工前睇架構／實驗設計、Hydrogen／Terra 做兩次都唔掂嘅難題；`deep` = 分歧終審）＋每週一 08:00 深度審計
+**分工（Kelvin 2026-12-04 升級：四方 Balance Mode ＋ 雙總指揮）**：
+**Claude Opus 預設做總指揮，Gemini Pro（`agy`）重開入日常並按 Neon／Hydrogen 分級，Codex（Terra／Sol／Astra／Luna）做重活與獨立把關，Google Colab CLI（200 CU/月）做重計算／GPU／Plan B-2 雲端卸載。**
+Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指揮（`codex_delegate.py route --orchestrator gemini`）。
+- **Opus（Claude，預設總指揮）**：計劃、拆工、收貨、KEEP／REJECT、release、Telegram；Wong Choi 判斷；質素唔夠就親自落手。
+- **Gemini Pro（`agy`，Kelvin 嘅 Google AI Pro 訂閱）**：按顯式分級選型（**唔准用 Gemini Flash／Lite**）：
+  - **Hydrogen**：`quick`（唯讀查詢）、`scan`（大 context 掃描）、`chore`（簡單改檔）、`third`（快速 A 級檢查），以及自動覆盤／調查員／自動維修第一線。
+  - **Neon**：`sprint`（快手 feature／測試，僅改檔）、`b_review`（**B 級獨立覆核第二選**，只喺 Sol 用唔到或 Claude 自己寫嘢要跨家族覆核時用）、`b_write`（B 級實作，寫完必經獨立 Sol／Opus 覆核）。
+  - 撞 429 會按訊息 `Resets in …` 寫入 `gemini_quota.json` 停派到真正重置時間，期間自動退返 Codex／Sonnet。
+- **Gemini Orchestrator / Neon 做總指揮時（`--orchestrator gemini`）**：可主導規劃、A/B 級寫作與拆工；**但 B 級獨立覆核必經 Codex Sol（其次 Opus），絕不自我覆核（唔准 Neon 審 Gemini 自己寫嘅 B 級 code）**，KEEP／REJECT、holdout 同 `./保存.sh` 原則照守。
+- **Terra**（`grunt` 寫入；`analyze` 唯讀）：大型實作、要跑 shell 測試、重構、3D／Blender（bpy）、唯讀自學分析。**Sol**（`review`）：B 級改動首選獨立把關。
+- **Astra**（`design` = 開工前睇架構／實驗設計、難題；`deep` = 分歧終審）＋每週一 08:00 深度審計
   （`central_wong_choi/scripts/astra_weekly_audit.py`，唯讀掃過去 7 日入 main 嘅 code，搵靜靜失效／洩漏／時區／路徑 bug，Telegram primary，只診斷唔改）。
-- **升級路線**：Hydrogen → Terra → Astra → Opus；同一類工作失手兩次就升一級。
-- **按風險分級**：A（文件、測試、工具、審計腳本）= Hydrogen／Terra 做、Opus 收貨；B（入分、模型、leakage、release、排程）=
-  Terra 或 Opus 寫、**一定要 Sol 覆核**，Hydrogen 唔准單獨做；C（架構、3D、複雜系統）= Astra 先設計、Terra 做、Opus 收貨。
+- **Google Colab CLI（`colab` + `.agents/scripts/colab_llm.py`，Google AI Pro 200 CU/月）**：
+  - 8GB M1 Mac 卸載重計算（>1GB 暫存回測、walk-forward 消融、ML 訓練、Blender 無頭渲染），用一次性 `colab run` 跑完即停機。
+  - 月尾（最後 7 日剩 ≥60 CU 或下半月剩 ≥180 CU）觸發 `use-colab`：主動將重計算、語料掃描（Qwen2.5-14B/32B）同 Blender 算圖交畀 Colab 用盡配額，慳返 AI credits。
+  - 亦係自學系統三邊 AI 全爆時嘅 **Plan B-2**（`colab run --gpu T4` 跑 `Qwen2.5-7B-Instruct`）。
+- **升級路線**：Hydrogen → Terra／Neon → Astra → Opus；同一類工作失手兩次就升一級。
+- **按風險分級**：A（文件、測試、工具、審計腳本）= Hydrogen／Neon／Terra／Sonnet 做、總指揮收貨；B（入分、模型、leakage、release、排程）=
+  Terra、Opus 或 Neon(`b_write`) 寫、**一定要跨家族獨立覆核（Sol 首選；Opus 寫時次選 Neon `b_review`；Gemini 做總指揮時必經 Sol 其次 Opus）**，Hydrogen／Sonnet 唔准單獨做 B 級覆核；C（架構、3D、複雜系統）= Astra 先設計、Terra 做（重渲染去 Colab）、總指揮收貨。
 - **Codex 每週預算**：Terra 45pp、Sol 30pp、Astra 15pp（design＋deep 共用），預留 10pp；每次 run 記前後 7 日窗差（`weekly_pp`），超預算 = 唔准派（`--force` 可越過，喺 `--title` 寫原因）。
-- **派工前先 `route`**：`codex_delegate.py route <工作類型> --claude-weekly <%> --claude-resets <ISO>` 按 Claude／Codex（狀態＋系列預算）／Gemini 額度，
-  沿住每類工作嘅優先次序揀第一個有額度嘅人，**Opus 兜底**（Claude 本週 ≥95% 而其他人都用唔到 = 「全部都緊」，只做必要嘅、同 Kelvin 講）；B 級覆核冇 Sol 就 Opus 自己覆核，永遠唔會淨係落到 Hydrogen。
-- **用得慢就多用（Kelvin 2026-11-26）**：額度唔止「快用完要慳」，仲要「用得慢、就嚟重置 = 唔用就嘥」，目標係每個模型每週都用得盡。
+- **派工前先 `route`**：`codex_delegate.py route <工作類型> --claude-weekly <%> --claude-resets <ISO> [--orchestrator claude|gemini]` 按 Claude／Codex（狀態＋系列預算）／Gemini／Colab 額度，
+  沿住每類工作嘅優先次序揀第一個有額度嘅人，**Opus／總指揮兜底**（全部都緊就只做必要嘅、拆細、同 Kelvin 講）。
+- **用得慢就多用（Kelvin 2026-11-26）**：額度唔止「快用完要慳」，仲要「用得慢、就嚟重置 = 唔用就嘥」，目標係每個模型同 Colab CU 每週／每月都用得盡。
   一個池（Codex 7 日窗／Claude 每週）≤3 日重置、剩低 >8pp，而且落後時間 ≥15pp（或者 <2 日）= 有餘：`route` 將佢喺日常類排前
   （幾個池都有餘就每日要燒得最多嗰個先），Codex 有餘仲會**放寬系列預算**（停派線 95%／5 小時窗照守）；分工模式變 `use-codex`／`use-claude`，
-  `status` 列埋可以加做嘅嘢（Sol 補覆核、Astra 提早審計／預審、Terra 補測試）。覆核／設計／終審唔會因 Claude 有餘改由 Opus 做（要獨立意見）。
-  每朝 07:30 探測見到 Codex 有餘會 Telegram 提一次（每個窗一次）。Opus 照做總指揮：揀做咩、派邊個。Gemini 冇得讀額度，唔參與。
+  `status` 列埋可以加做嘅嘢（Sol 補覆核、Astra 提早審計／預審、Terra 補測試）同 `colab_surplus` 提示。覆核／設計／終審唔會因有餘改做自己覆核（要獨立意見）。
+  每朝 07:30 探測見到 Codex 有餘會 Telegram 提一次（每個窗一次）。總指揮揀做咩、派邊個。
 - **模型健康**：一律用每個系列最新型號（即時讀目錄）；轉咗新型號、讀唔到目錄（用緊後備型號）、同一模型連續 2 次失敗、Gemini 撞上限，
   都會 Telegram primary（同一件事報一次，恢復再報）。每朝 07:30 `codex_delegate.py health --probe`（launchd `central-wong-choi.model-probe`）
   每個模型最平設定試一句，唔正常先通知；`health` 睇狀態。

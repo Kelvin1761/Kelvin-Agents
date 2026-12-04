@@ -611,8 +611,80 @@ def _run_hydrogen_raw(packet_dir: Path | str, timeout: int = 300, task: str = PR
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _run_codex_packet(packet_dir: Path | str, role: str = "quick", label: str = "Luna",
+                      timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
+    """唯讀 Codex 調查（高頻先試 Luna `quick` 保 Terra 預算，其次唯讀 Terra `analyze`）。"""
+    packet = Path(packet_dir).resolve()
+    work = Path(tempfile.mkdtemp(prefix=f"review_inv_{label.lower()}_"))
+    try:
+        brief = work / "brief.md"
+        brief.write_text(task, encoding="utf-8")
+        out = work / "out.md"
+        cmd = [
+            sys.executable,
+            str(DELEGATE),
+            "run",
+            role,
+            "--provider",
+            "codex",
+            "--cd",
+            str(packet),
+            "--prompt-file",
+            str(brief),
+            "--out",
+            str(out),
+            "--title",
+            f"覆盤調查 {packet.name}（{label}）",
+            "--reply-limit",
+            "2000",
+            "--timeout",
+            str(timeout),
+        ]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout + 120,
+            env=review_ai._env(),
+        )
+        reply = out.read_text(encoding="utf-8") if out.exists() else ""
+        if proc.returncode != 0 or not reply:
+            msg = "\n".join(x for x in (proc.stderr, proc.stdout) if x).strip()[-400:]
+            return None, msg or f"rc={proc.returncode}"
+        data = review_ai._json_from(reply)
+        return (data, "") if data else (None, f"{label} 冇出合法 JSON")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_colab_packet(packet_dir: Path | str, timeout: int = 900, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
+    """Plan B-2：Colab T4 開源模型（Qwen2.5-7B）讀封包。"""
+    packet = Path(packet_dir).resolve()
+    manifest_path = packet / MANIFEST
+    files: dict[str, str] = {}
+    if manifest_path.is_file():
+        for fname in manifest_path.read_text(encoding="utf-8").split():
+            p = (packet / fname).resolve()
+            if p.parent == packet and p.is_file():
+                files[fname] = p.read_text(encoding="utf-8", errors="replace")
+    try:
+        sys.path.insert(0, str(DELEGATE.parent))
+        import colab_llm  # noqa: PLC0415
+        text, err = colab_llm.run_colab_llm(task, files=files, tier="fast", timeout=timeout)
+        if err or not text:
+            return None, err or "Colab LLM 冇回覆"
+        data = review_ai._json_from(text)
+        return (data, "") if data else (None, "Colab LLM 冇出合法 JSON")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def _run_sonnet_packet(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
-    """Hydrogen 用唔到時嘅後備：Sonnet 經 `review_ai._claude`（空臨時 cwd、只有 Read／Grep／Glob、唔載 MCP）
+    """Hydrogen／Codex 用唔到時嘅後備：Sonnet 經 `review_ai._claude`（空臨時 cwd、只有 Read／Grep／Glob、唔載 MCP）
     只讀封包目錄（`--add-dir`）。同一份 task、同一個 JSON 合約；引文核實（verify）照舊。"""
     packet = Path(packet_dir).resolve()
     prompt = f"（封包目錄：{packet} —— 所有檔案喺呢個目錄入面，用絕對路徑讀；唔好讀目錄以外嘅嘢）\n\n{task}"
@@ -624,17 +696,39 @@ def _run_sonnet_packet(packet_dir: Path | str, timeout: int = 300, task: str = P
 
 
 def run_hydrogen(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
-    """Hydrogen（Gemini）先；失敗就退 Sonnet（Kelvin 2026-11-30）。成功結果會帶 `_writer`。
-    兩個都失敗：錯誤文字包含 Hydrogen 嘅（額度停派字眼照舊令 `_is_quota_stop` 成立）。"""
+    """降級鏈（Kelvin 2026-12-04）：
+    Hydrogen → Luna (`quick`, 保 Terra 預算) → Terra (`analyze`, 唯讀) → Sonnet → Colab T4 Qwen2.5-7B。
+    全部失敗：錯誤文字保留 Hydrogen 嘅額度訊號，令 `_is_quota_stop` 照舊成立。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_hydrogen，必須注入 runner")
+    errs: list[str] = []
     data, err = _run_hydrogen_raw(packet_dir, timeout, task)
     if data is not None:
         return dict(data, _writer="hydrogen"), ""
+    errs.append(f"Hydrogen: {err}")
+
+    ldata, lerr = _run_codex_packet(packet_dir, role="quick", label="Luna", timeout=timeout, task=task)
+    if ldata is not None:
+        return dict(ldata, _writer="luna"), ""
+    errs.append(f"Luna: {lerr}")
+
+    tdata, terr = _run_codex_packet(packet_dir, role="analyze", label="Terra", timeout=timeout, task=task)
+    if tdata is not None:
+        return dict(tdata, _writer="terra"), ""
+    errs.append(f"Terra: {terr}")
+
     sdata, serr = _run_sonnet_packet(packet_dir, timeout, task)
     if sdata is not None:
         return dict(sdata, _writer="sonnet"), ""
-    return None, f"Hydrogen: {err}; Sonnet: {serr}"[-500:]
+    errs.append(f"Sonnet: {serr}")
+
+    cdata, cerr = _run_colab_packet(packet_dir, max(timeout, 600), task)
+    if cdata is not None:
+        return dict(cdata, _writer="colab_llm"), ""
+    if cerr:
+        errs.append(f"ColabLLM: {cerr}")
+
+    return None, "; ".join(errs)[-600:]
 
 
 # ---------------------------------------------------------------- 3. verify

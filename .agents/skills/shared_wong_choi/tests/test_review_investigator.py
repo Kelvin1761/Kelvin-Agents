@@ -377,6 +377,8 @@ def test_pytest_guard_and_run_hydrogen_subprocess(tmp_path, monkeypatch):
 def test_run_hydrogen_falls_back_to_sonnet_read_only(tmp_path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 gemini quota"))
+    monkeypatch.setattr(RI, "_run_codex_packet", lambda *a, **k: (None, "codex stop"))
+    monkeypatch.setattr(RI, "_run_colab_packet", lambda *a, **k: (None, "colab off"))
     seen = {}
     def fake_claude(prompt, model, timeout=600, read_dirs=()):
         seen.update(prompt=prompt, model=model, dirs=read_dirs)
@@ -400,9 +402,34 @@ def test_run_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
 def test_run_hydrogen_both_fail_keeps_quota_signal(tmp_path, monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 429"))
+    monkeypatch.setattr(RI, "_run_codex_packet", lambda *a, **k: (None, "codex stop"))
+    monkeypatch.setattr(RI, "_run_colab_packet", lambda *a, **k: (None, "colab off"))
     monkeypatch.setattr(RI.review_ai, "_claude", lambda *a, **k: ("", "claude down"))
     data, err = RI.run_hydrogen(tmp_path)
     assert data is None and RI._is_quota_stop(err)
+
+
+def test_run_hydrogen_full_fallback_chain_luna_terra_colab(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "429"))
+    order = []
+
+    def fake_codex(pkt, role="quick", label="Luna", **kw):
+        order.append(role)
+        if role == "quick":
+            return None, "luna fail"
+        return {"findings": []}, ""
+
+    monkeypatch.setattr(RI, "_run_codex_packet", fake_codex)
+    data, err = RI.run_hydrogen(tmp_path)
+    assert not err and data["_writer"] == "terra" and order == ["quick", "analyze"]
+
+    # 全部 AI 失敗 → Plan B-2 Colab LLM
+    monkeypatch.setattr(RI, "_run_codex_packet", lambda *a, **k: (None, "codex stop"))
+    monkeypatch.setattr(RI, "_run_sonnet_packet", lambda *a, **k: (None, "sonnet stop"))
+    monkeypatch.setattr(RI, "_run_colab_packet", lambda *a, **k: ({"findings": []}, ""))
+    data, err = RI.run_hydrogen(tmp_path)
+    assert not err and data["_writer"] == "colab_llm"
 
 
 def test_investigate_finds_archived_review(tmp_path):

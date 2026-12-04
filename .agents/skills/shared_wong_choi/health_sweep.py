@@ -199,8 +199,12 @@ def run_ai(packet: dict, timeout: int = 900) -> tuple[dict | None, str, str]:
         brief = work / "brief.md"
         brief.write_text(TASK.format(packet=work / "packet.json"), encoding="utf-8")
         err = ""
-        # Luna 後備一定要 `--provider codex`：`run quick` 預設行 Gemini Hydrogen low（另一個 session 2026-11-26 指出）
-        for role, who, extra in (("third", "Hydrogen", []), ("quick", "Luna", ["--provider", "codex"])):
+        # 降級鏈：Hydrogen → Terra (analyze, 唯讀) → Luna (quick, 唯讀) → Sonnet (唯讀)
+        for role, who, extra in (
+            ("third", "Hydrogen", []),
+            ("analyze", "Terra", ["--provider", "codex"]),
+            ("quick", "Luna", ["--provider", "codex"]),
+        ):
             out = work / f"out_{role}.md"
             proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(work), "--prompt-file", str(brief),
                                    "--out", str(out), "--title", f"每週健康巡查（{who}）", "--reply-limit", "3000",
@@ -211,6 +215,18 @@ def run_ai(packet: dict, timeout: int = 900) -> tuple[dict | None, str, str]:
             if proc.returncode == 0 and data:
                 return data, "", who
             err = (((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}")
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                import review_ai  # noqa: PLC0415
+                stext, serr = review_ai._claude(TASK.format(packet=work / "packet.json"), "sonnet",
+                                                timeout=min(timeout, 600), read_dirs=(work,))
+                sdata = _json_from(stext) if stext and not serr else None
+                if sdata:
+                    return sdata, "", "Sonnet"
+                if serr:
+                    err = f"{err}; Sonnet: {serr}"[-400:]
+            except Exception as exc:  # noqa: BLE001
+                err = f"{err}; Sonnet: {exc}"[-400:]
         return None, err, ""
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}", ""
