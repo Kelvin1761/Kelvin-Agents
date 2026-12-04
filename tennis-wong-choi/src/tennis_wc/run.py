@@ -79,6 +79,8 @@ def _degradations(label: str, result) -> list[dict]:
             if isinstance(err, dict):
                 warnings.append({"source": label, "warning": str(err.get("error") or "error"),
                                  **{k: v for k, v in err.items() if k != "error"}})
+            elif isinstance(err, str) and err.strip():
+                warnings.append({"source": label, "warning": err.strip()})
     return warnings
 
 

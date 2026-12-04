@@ -337,3 +337,11 @@ def test_partial_ranking_import_counts_survive_stage_exception():
     stages.run("rankings_atp", ingest)
     assert stages.imports["rankings_atp"] == {"imported_rows": 94, "held_rows": 6}
     assert stages.errors[0]["source"] == "rankings_atp"
+
+
+def test_string_errors_in_stage_result_become_warnings():
+    from tennis_wc.run import Stages
+
+    stages = Stages()
+    stages.run("event_markets", lambda: {"date": "2026-12-04", "errors": ["provider_missing_fetch_event_odds"]})
+    assert any(w["source"] == "event_markets" and w["warning"] == "provider_missing_fetch_event_odds" for w in stages.warnings)

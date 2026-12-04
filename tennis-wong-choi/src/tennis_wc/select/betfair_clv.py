@@ -212,6 +212,13 @@ def summary(conn, since: str = "2000-01-01") -> dict:
                 return "unknown"
             if any(x.get("retired") or x.get("walkover") or x.get("incomplete_scoreline") for x in parsed):
                 return "incomplete"
+            if any(
+                x.get("player_a_sets") is not None
+                and x.get("player_b_sets") is not None
+                and int(x["player_a_sets"]) == int(x["player_b_sets"])
+                for x in parsed
+            ):
+                return "incomplete"
             return "complete"
         except (TypeError, ValueError):
             return "unknown"

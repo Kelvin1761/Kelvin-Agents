@@ -180,3 +180,12 @@ def test_raw_and_pricing_probabilities_are_distinct(conn):
     s = C.summary(conn)
     assert s['n_raw_model'] == 1
     assert s['mean_raw_model_minus_close'] - s['mean_model_minus_close'] == pytest.approx(0.1)
+
+
+def test_summary_excludes_level_set_score_without_retired_flag(conn):
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    C.record(conn, START + timedelta(hours=1))
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'espn', ?)", ('{"player_a_sets": 1, "player_b_sets": 1}',))
+    C.record(conn, START + timedelta(hours=2))
+    s = C.summary(conn)
+    assert s["n_incomplete"] == 1 and s["n_scored"] == 0

@@ -1,5 +1,6 @@
 """Display-only Sportsbet quote from the latest recorded event capture."""
 from datetime import datetime
+import json
 
 
 def visible_price(conn, pick):
@@ -25,9 +26,18 @@ def visible_price(conn, pick):
         if len(rows) > 1:
             return unknown
         if not rows and cap["listed"]:
-            receipt = conn.execute("SELECT endpoint FROM raw_api_responses WHERE id=?",
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(raw_api_responses)")}
+            if "response_json" not in cols:
+                return unknown
+            receipt = conn.execute("SELECT endpoint, response_json FROM raw_api_responses WHERE id=?",
                                    (cap["raw_response_id"],)).fetchone()
             if not receipt or receipt[0] != "/event-odds":
+                return unknown
+            body = json.loads(receipt[1]) if receipt[1] else None
+            if not isinstance(body, dict):
+                return unknown
+            coverage = body.get("market_coverage")
+            if not isinstance(coverage, dict) or coverage.get("groups_failed"):
                 return unknown
         return {"status": "visible" if rows else "withdrawn", "odds": float(rows[0][0]) if rows else None,
                 "captured_at": cap['captured_at']}
