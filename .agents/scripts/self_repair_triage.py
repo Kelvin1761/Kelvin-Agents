@@ -3,7 +3,7 @@
 
 `self_repair.py --live --allow-llm-diagnosis` 見到唔識修嘅問題、寫咗診斷包之後，背景開呢個（每日最多一次，喺 origin/main 嘅
 detached worktree 入面跑，等 AI 讀到最新 code）：
-  1. **Hydrogen**（`codex_delegate.py run third`：唯讀；Gemini 停派就退 Luna `run quick`）讀診斷包、AGENTS.md、相關 code／log，
+  1. **Hydrogen**（`codex_delegate.py run third`：唯讀；Gemini 停派就退 Terra `run grunt --read-only`）讀診斷包、AGENTS.md、相關 code／log，
      出 JSON：成因、證據（檔案:行）、信心、修補大細、修補草稿（純文字 diff，**唔會套用**）、要唔要升 Opus。
   2. **Python 核實**：證據引用嘅檔案要喺 worktree 存在、行號喺範圍內；冇一條證據對得上 = 當低信心。
   3. **分流**（Telegram primary 一條）：
@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import glob
+import plistlib
+from datetime import datetime, timedelta
 import os
 import re
 import shutil
@@ -48,6 +51,179 @@ TASK = """你係 Wong Choi 排程維修員（第一線）。
   "escalate": true/false, "escalate_reason": "如果要升 Opus，點解"}}
 細修補 = 改一兩個檔、幾行、唔郁模型／入分。唔肯定就 confidence low、escalate true，唔好作。
 """
+
+
+def _has_publication_rejected(obj) -> bool:
+    if isinstance(obj, dict):
+        if obj.get("publication_rejected"):
+            return True
+        reasons = obj.get("reasons")
+        if isinstance(reasons, list) and any(r in {"publication_rejected", "hard_temporary"} for r in reasons):
+            return True
+        return any(_has_publication_rejected(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_publication_rejected(v) for v in obj)
+    return False
+
+
+def _has_retryable_defer_step(obj) -> bool:
+    allowed_reasons = {"odds_missing", "display_issues", "retryable"}
+    if isinstance(obj, dict):
+        if obj.get("detail") == "下一次排程會接住做":
+            reasons = obj.get("reasons")
+            if reasons is None or (isinstance(reasons, list) and all(r in allowed_reasons for r in reasons)):
+                return True
+        return any(_has_retryable_defer_step(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_retryable_defer_step(v) for v in obj)
+    return False
+
+
+def _manifest_mode(data: dict) -> str | None:
+    mode = data.get("mode") or data.get("operation")
+    if mode:
+        return str(mode)
+    ops = data.get("operations")
+    if isinstance(ops, list) and ops and isinstance(ops[0], dict):
+        op = ops[0].get("operation") or (ops[0].get("detail") or {}).get("mode")
+        if op:
+            return str(op)
+    return None
+
+
+def _manifest_day(data: dict, path: Path | None = None, root: Path | None = None) -> str | None:
+    for key in ("target_date", "date", "run_date"):
+        val = data.get(key)
+        if isinstance(val, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+            return val
+    for key in ("idempotency_key", "run_id"):
+        val = data.get(key)
+        if isinstance(val, str):
+            m = re.search(r":(\d{4}-\d{2}-\d{2})(?::|$)", val)
+            if m:
+                return m.group(1)
+    if path is not None and root is not None:
+        try:
+            first = path.relative_to(root).parts[0]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", first):
+                return first
+        except (ValueError, IndexError):
+            pass
+    for key in ("completed_at", "started_at"):
+        val = data.get(key)
+        if isinstance(val, str) and re.match(r"\d{4}-\d{2}-\d{2}", val):
+            return val[:10]
+    return None
+
+
+def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tuple[str, str] | None:
+    """Only classify evidence from the current run; ambiguous cases remain for review."""
+    text = stderr + "\n" + stdout + "\n" + json.dumps(manifest or {}, ensure_ascii=False)
+    if "storageQuotaExceeded" in text:
+        return "kelvin", "Google Drive 儲存空間已滿，需要 Kelvin 處理帳戶容量"
+    if re.search(r"\binvalid_grant\b|\bunauthorized_client\b|\bpayment_required\b", text, re.I):
+        return "kelvin", "外部帳戶登入或付款需要 Kelvin 處理"
+    match = re.search(r"(?:^|\n)(?:[^\n:]+:\s*)?(?:line \d+:\s*)?([^\s:]+):\s*command not found", text, re.I)
+    if match:
+        return "opus", f"環境缺工具：{match.group(1)}"
+    data = manifest or {}
+    if str(data.get("state") or data.get("status") or "").lower() == "partial":
+        if _has_publication_rejected(data):
+            return None
+        if _has_retryable_defer_step(data):
+            return "benign", "下一次排程會接住做"
+    return None
+
+
+def later_success(manifest: dict, runs_root: Path, manifest_path: Path | str | None = None) -> bool:
+    """A later successful run in the same domain, day, and mode supersedes a partial run."""
+    try:
+        if _has_publication_rejected(manifest):
+            return False
+        domain = manifest.get("domain")
+        if not isinstance(domain, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", domain):
+            return False
+        completed = manifest.get("completed_at")
+        if not isinstance(completed, str) or not completed:
+            return False
+        mode = _manifest_mode(manifest)
+        domain_root = runs_root / domain
+        src_path = Path(manifest_path) if manifest_path else (
+            Path(manifest["path"]) if isinstance(manifest.get("path"), str) else None
+        )
+        day = _manifest_day(manifest, src_path, domain_root)
+        before = datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
+        for path in domain_root.glob("*/*/*/attempt-*.json"):
+            try:
+                other = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(other, dict) or other.get("domain") != domain:
+                    continue
+                if day is not None and _manifest_day(other, path, domain_root) != day:
+                    continue
+                if mode is not None and _manifest_mode(other) != mode:
+                    continue
+                other_completed = other.get("completed_at")
+                if not isinstance(other_completed, str) or not other_completed:
+                    continue
+                at = datetime.fromisoformat(other_completed.replace("Z", "+00:00")).timestamp()
+                if (at > before and
+                        str(other.get("state") or other.get("status") or "").lower() in {"ok", "success", "succeeded"}):
+                    return True
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return False
+
+
+def termination_benign(manifest: dict, plist: Path, patterns: list[str], now: float, max_age: float) -> bool:
+    """Only defer a terminated run if a verifiable next calendar slot is near.
+
+    Unknown schedules and repeated terminated slots are escalated conservatively.
+    """
+    if not any(re.search(r"SchedulerTerminated|SIGTERM", str(e), re.I) for e in manifest.get("errors", [])):
+        return False
+    try:
+        spec = plistlib.loads(plist.read_bytes())
+        calendars = spec.get("StartCalendarInterval")
+        calendars = calendars if isinstance(calendars, list) else [calendars]
+        if not calendars or any(not isinstance(c, dict) or not c for c in calendars):
+            return False
+        if any(set(c) - {"Minute", "Hour", "Weekday", "Day", "Month"} for c in calendars):
+            return False
+        t = datetime.fromtimestamp(now).astimezone().replace(second=0, microsecond=0) + timedelta(minutes=1)
+        found = False
+        for _ in range(int(float(max_age) * 60)):
+            values = {"Minute": t.minute, "Hour": t.hour, "Weekday": (t.weekday() + 1) % 7,
+                      "Day": t.day, "Month": t.month}
+            if any(all((v == values[k] or (k == "Weekday" and v == 7 and values[k] == 0)) for k, v in c.items()) for c in calendars):
+                found = True
+                break
+            t = (t + timedelta(minutes=1)).astimezone()
+        if not found:
+            return False
+        start = datetime.fromisoformat(manifest["started_at"].replace("Z", "+00:00")).timestamp()
+        slot = (manifest.get("target_date"), manifest.get("scheduled_slot"))
+        if not all(slot):
+            return False
+        prior = []
+        for pattern in patterns:
+            for path in glob.iglob(pattern):
+                try:
+                    data = json.loads(Path(path).read_text(encoding="utf-8"))
+                    ts = datetime.fromisoformat(data["started_at"].replace("Z", "+00:00")).timestamp()
+                    key = (data.get("target_date"), data.get("scheduled_slot"))
+                    if ts < start and all(key) and key != slot:
+                        prior.append((ts, data))
+                except (OSError, ValueError, TypeError, KeyError):
+                    continue
+        if prior:
+            previous = max(prior, key=lambda row: row[0])[1]
+            if any(re.search(r"SchedulerTerminated|SIGTERM", str(e), re.I) for e in previous.get("errors", [])):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError, plistlib.InvalidFileException, OverflowError):
+        return False
 
 
 def _env() -> dict:
@@ -92,10 +268,10 @@ def ask_ai(label: str, bundle: Path, worktree: Path, timeout: int = 900) -> tupl
         prompt_text = TASK.format(label=label, bundle=text, worktree=worktree)
         brief.write_text(prompt_text, encoding="utf-8")
         err = ""
-        # 降級鏈：Hydrogen → Terra (analyze, 唯讀) → Luna (quick, 唯讀) → Sonnet (唯讀)
+        # 降級鏈：Hydrogen → Terra (analyze, 唯讀, effort=low) → Luna (quick, 唯讀) → Sonnet (唯讀)
         for role, who, extra in (
             ("third", "Hydrogen", []),
-            ("analyze", "Terra", ["--provider", "codex"]),
+            ("analyze", "Terra", ["--provider", "codex", "--effort", "low"]),
             ("quick", "Luna", ["--provider", "codex"]),
         ):
             out = work / f"out_{role}.md"
@@ -158,7 +334,7 @@ def _clean(text, n: int = 200) -> str:
 def message(label: str, data: dict | None, err: str, who: str, ok_ev: list[str], bad_ev: list[str],
             decision: str, out_md: Path) -> str:
     if not data:
-        return (f"🧠 排程 {label}：Hydrogen／Luna 診斷失敗（{_clean(err, 120)}），要 Opus 處理。\n診斷包同 log：{out_md.parent}")
+        return (f"🧠 排程 {label}：Hydrogen／Terra 診斷失敗（{_clean(err, 120)}），要 Opus 處理。\n診斷包同 log：{out_md.parent}")
     head = ("🔎 排程 {l}：{w} 搵到成因＋修補草稿，請開 Claude Code 叫 Opus 收貨（經 Sol 覆核、./保存.sh）"
             if decision == "opus_review" else "🧠 排程 {l}：要 Opus 處理（{w} 已初步診斷）").format(l=label, w=who)
     lines = [head, f"成因：{_clean(data.get('cause'))}",

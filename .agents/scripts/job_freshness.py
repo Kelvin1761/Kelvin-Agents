@@ -86,7 +86,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
     # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
     "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
-    "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
+    "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/runs/central/*/offsite-backup/attempt-*.json", f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
 UNREGISTERED_REASON = {
@@ -100,6 +100,7 @@ EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health", "central-wong
 
 FAILED_STATES = {"failed", "partial", "blocked", "error"}
 HEALTHY_STATES = {"succeeded", "dormant", "complete", "completed", "ok", "running"}
+COMPLETED_HEALTHY_STATES = HEALTHY_STATES - {"running"}
 SUPERSEDED_WINDOW_SECONDS = 6 * 3600
 LOCK_STARVATION_STREAK = 5   # 同一工作範圍連續撞鎖 ≥5 次 = 餓死，唔再當 benign
 AU_ODDS_ONLY_REASONS = {"odds_missing", "display_issues"}  # au_daily_schedule.finish_run 寫嘅 partial 原因
@@ -521,8 +522,8 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         return "ok", f"{label}（輸出 {age}）"
-    # 退出碼非 0：只有最新 run 自己寫住成功／休眠先算自癒。淨係 log 新鮮唔夠 —— 失敗嗰次都會寫 log（Sol 覆核）。
-    if c.get("current_run_evidence") and (c.get("state") or "").lower() in HEALTHY_STATES:
+    # 退出碼非 0：只有最新 run 自己寫住已完成並成功／休眠先算自癒；SIGKILL 殘留嘅 running 唔算自癒。
+    if c.get("current_run_evidence") and (c.get("state") or "").lower() in COMPLETED_HEALTHY_STATES:
         return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
     return "warn", f"{label} 上次退出碼 {exit_code}（輸出 {age}，但冇 run 狀態可以證明已自癒）"
 

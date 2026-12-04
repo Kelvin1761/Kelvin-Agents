@@ -1140,7 +1140,7 @@ class Round5Tests(Round3Tests):
         report = self.make(fake).run()
         bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
         self.assertEqual(bundle['cause']['error'], 'OSError')
-        self.assertIn('ValueError', bundle['stdout_tail'])
+        self.assertNotIn('ValueError', bundle['stdout_tail'])
 
     def test_nba_control_result_clears_incident_and_verifies_pending(self):
         import os

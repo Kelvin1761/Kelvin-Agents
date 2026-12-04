@@ -51,6 +51,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import job_freshness  # noqa: E402
+import self_repair_triage  # noqa: E402
 
 HOME = Path.home()
 CONTROL = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
@@ -226,17 +227,18 @@ class System:
         return proc.pid
 
 
-_LOG_TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\s?(Z|[+-]\d{2}:?\d{2})?")
+_LOG_TS_RE = re.compile(r"(\d{4}[-/]\d{2}[-/]\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\s?(Z|[+-]\d{2}:?\d{2})?")
 _ERR_CLASS_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout|Interrupt|Exit))\b")
 
 
 def _line_ts(line: str) -> float | None:
-    """行頭（前 48 個字）嘅時間戳 → epoch。支援 ISO／`YYYY-MM-DD HH:MM:SS,mmm`／`[..]`／有冇時區；
+    """行頭（前 48 個字）嘅時間戳 → epoch。支援 ISO／`YYYY-MM-DD`/`YYYY/MM/DD HH:MM:SS`／有冇時區；
     冇時區當本機時間。唔係行頭嘅日期（訊息內文）唔認。"""
     m = _LOG_TS_RE.search(line[:48])
     if not m:
         return None
     day, clock, frac, tz = m.groups()
+    day = day.replace("/", "-")
     text = f"{day}T{clock}" + (f".{frac[:6]}" if frac else "")
     if tz:
         tz = "+00:00" if tz == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
@@ -268,6 +270,36 @@ def run_window(manifest: dict | None) -> tuple[float, float | None] | None:
     if isinstance(approx, (int, float)):
         return approx - LOG_APPROX_WINDOW, float(approx)
     return None
+
+
+def _historical_cutoff(manifest: dict | None) -> tuple[str | None, float | None]:
+    """Return verifiable (iso_timestamp, epoch) lower bound for a historical run."""
+    end = (manifest or {}).get("completed_at")
+    end_ts = _parse_iso_ts(end)
+    if end_ts is not None:
+        return str(end), end_ts
+    approx = (manifest or {}).get("approx_end")
+    if isinstance(approx, (int, float)):
+        ts = float(approx)
+        return _iso(ts), ts
+    return None, None
+
+
+def last_log_section(text: str, manifest: dict | None = None) -> str:
+    """Use the last explicit run header; without a verifiable current header, omit old history."""
+    lines = text.splitlines()
+    end, end_ts = _historical_cutoff(manifest)
+    headers = [i for i, line in enumerate(lines) if re.match(r"^== .*offsite backup", line, re.I)]
+    if headers:
+        last_idx = headers[-1]
+        if manifest is None:
+            return "\n".join(lines[last_idx:])
+        if end_ts is not None:
+            m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", lines[last_idx])
+            hdr_ts = _parse_iso_ts(m.group(1)) if m else None
+            if hdr_ts is not None and hdr_ts >= end_ts:
+                return "\n".join(lines[last_idx:])
+    return recent_log(text, {"started_at": end} if end else None)
 
 
 def recent_log(text: str, manifest: dict | None, file_mtime: float | None = None) -> str:
@@ -310,8 +342,8 @@ def cause_fingerprint(cause: dict) -> str:
 
 
 def parse_launchctl_print(text: str) -> dict:
-    """頂層 state／pid／last exit code。子區段（endpoints…）入面都有 `state =`，所以攞第一個。"""
-    info: dict = {"loaded": True, "state": None, "pid": None, "last_exit": None}
+    """頂層 state／pid／last exit code／signal。子區段（endpoints…）入面都有 `state =`，所以攞第一個。"""
+    info: dict = {"loaded": True, "state": None, "pid": None, "last_exit": None, "last_signal": None}
     for line in text.splitlines():
         s = line.strip()
         if info["state"] is None and s.startswith("state = "):
@@ -322,6 +354,10 @@ def parse_launchctl_print(text: str) -> dict:
         elif info["last_exit"] is None and s.startswith("last exit code = "):
             m = re.match(r"-?\d+", s.split("=", 1)[1].strip())  # 「75: EX_TEMPFAIL」
             info["last_exit"] = int(m.group(0)) if m else None
+        elif info["last_signal"] is None and s.startswith("last terminating signal = "):
+            sig = s.split("=", 1)[1].strip()
+            if sig and sig.lower() not in {"(never exited)", "none", "0"}:
+                info["last_signal"] = sig
     info["running"] = info["state"] == "running" or info["pid"] is not None
     return info
 
@@ -513,6 +549,23 @@ class SelfRepair:
             benign = job_freshness.benign_failure(label, fresh["run_json"])
         return benign
 
+    def _fresh_known_benign(self, label: str, state: str, fresh: dict, plist: Path | None) -> str | None:
+        benign = self._fresh_benign(label, fresh)
+        if not benign and fresh.get("current_run_evidence", True) and fresh.get("manifest_path"):
+            manifest_data = self.sys.read_json(fresh["manifest_path"]) or {}
+            known = self_repair_triage.known_cause(manifest_data)
+            if known and known[0] == "benign":
+                return known[1]
+            if state == "partial" and self_repair_triage.later_success(
+                    manifest_data, self.control / "runs", manifest_path=fresh.get("manifest_path")):
+                return "已被後續 run 接住"
+            if state == "failed" and plist is not None:
+                patterns, reg_age = job_freshness.REGISTRY.get(label, ([], 0))
+                if self_repair_triage.termination_benign(
+                        manifest_data, plist, patterns, self.now, fresh.get("max_age_hours") or reg_age):
+                    return "被終止（可能重開機），等下一格"
+        return benign
+
     def summary_counts(self) -> dict[str, int]:
         day_stats = (self.state.get("daily_stats") or {}).get(self.today) or {}
         actions_today = (self.state.get("actions") or {}).get(self.today) or {}
@@ -524,13 +577,14 @@ class SelfRepair:
             "pending": len(self.state.get("pending_verification") or {}),
             "verified": len(day_stats.get("verified") or []),
             "opus": len(day_stats.get("opus") or []),
+            "kelvin": len(day_stats.get("kelvin") or []),
             "auto": auto_n,
         }
 
     def summary_line(self) -> str:
         c = self.summary_counts()
         return (f"今日：benign {c['benign']}｜等驗證 {c['pending']}｜已驗證 {c['verified']}"
-                f"｜要 Opus {c['opus']}｜自動動作 {c['auto']}")
+                f"｜要 Opus {c['opus']}｜自動動作 {c['auto']}｜要 Kelvin {c['kelvin']}")
 
     # ── 1 + 2：launchd job ──
     def check_jobs(self) -> None:
@@ -581,9 +635,12 @@ class SelfRepair:
             if fresh.get("pending_first_run"):
                 self.report.skipped.append({"label": label, "reason": "新裝、未到第一次排程"})
                 continue
-            benign = self._fresh_benign(label, fresh)
+            benign = self._fresh_known_benign(label, state, fresh, plist)
             exit_code = info.get("last_exit")
-            exit_bad = exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            last_signal = info.get("last_signal")
+            exit_bad = bool(last_signal) or (
+                exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            )
             lock_blocked = bool(fresh.get("fresh") and state == "blocked" and
                                 (fresh.get("lock_blocked") or fresh.get("skipped_locked")))
             if fresh.get("fresh") and not lock_blocked:
@@ -593,11 +650,18 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
                 continue
-            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES)
-                                      and not fresh.get("current_run_evidence", True))
+            running_leftover = bool(not info.get("running")
+                                    and state in (job_freshness.HEALTHY_STATES - job_freshness.COMPLETED_HEALTHY_STATES))
+            uncertain = not state or running_leftover or (
+                (benign or state in job_freshness.HEALTHY_STATES)
+                and not fresh.get("current_run_evidence", True)
+            )
             if fresh.get("fresh") and uncertain:
-                if exit_bad:
-                    self._unknown(label, plist, info, fresh, f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
+                if exit_bad or running_leftover:
+                    exit_desc = last_signal or f"退出碼 {exit_code}"
+                    reason = (f"程序已停（{exit_desc}），但狀態仲寫住 {state}（可能被強殺）"
+                              if running_leftover else f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
+                    self._unknown(label, plist, info, fresh, reason)
                 continue
             if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
                 self.state["incident_first_seen"].pop(label, None)
@@ -746,6 +810,7 @@ class SelfRepair:
         except (OSError, plistlib.InvalidFileException, ValueError):
             pass
         manifest = None
+        data = {}
         chosen = (fresh or {}).get("manifest_path")
         hit = None
         if chosen:                                           # 沿用健康檢查揀中嘅 manifest（唔好再按 mtime 重揀）
@@ -762,14 +827,14 @@ class SelfRepair:
         historical = bool(fresh and fresh.get("current_run_evidence") is False)
         if historical and manifest:
             manifest["historical"] = True
-        err_log = ((self.sys.tail(Path(err_path)) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
+        err_log = ((last_log_section(self.sys.tail(Path(err_path)), manifest or {}) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
                    if err_path else None)
-        out_log = ((self.sys.tail(Path(out_path), 40) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
+        out_log = ((last_log_section(self.sys.tail(Path(out_path), 40), manifest or {}) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
         fingerprint_err, fingerprint_out = err_log, out_log
         if historical:
-            # 舊 manifest 完成之後有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
-            end = manifest.get("completed_at") if manifest else None
+            # 舊 manifest 完成之後（或純 log job 嘅 approx_end 之後）有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
+            end, _ = _historical_cutoff(manifest)
             window = {"started_at": end} if end else None
             fingerprint_err = recent_log(err_log or "", window)
             fingerprint_out = recent_log(out_log or "", window)
@@ -783,11 +848,17 @@ class SelfRepair:
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        self.report.unknown.append({"label": label, "reason": reason, "bundle": str(bundle), "cause": cause})
+        known = self_repair_triage.known_cause(
+            data if hit and not historical else None,
+            fingerprint_err or "",
+            fingerprint_out or "",
+        )
+        bucket, detail = known if known else ("opus", reason)
+        self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket})
 
     # ── 通知 + 可選 LLM（唯讀） ──
     def diagnosis_command(self, label: str, bundle: str, worktree: Path | None = None) -> list[str]:
-        """第二層（Kelvin 2026-11-26）：Hydrogen 先診斷（唯讀，Gemini 停派退 Luna），Python 核證據，
+        """第二層（Kelvin 2026-11-26）：Hydrogen 先診斷（唯讀，Gemini 停派退 Terra），Python 核證據，
         細修補＋高信心 → Opus 收貨；其他 → 升 Opus 處理。AI 唔改檔（`self_repair_triage.py`）。"""
         return [sys.executable, str(REPO / ".agents" / "scripts" / "self_repair_triage.py"), "--bundle", str(bundle),
                 "--label", f"{PREFIX}{label}", "--worktree", str(worktree or self.worktree_for(label))]
@@ -1045,7 +1116,7 @@ class SelfRepair:
     def notify(self) -> None:
         if self.state_ok:
             for u in self.report.unknown:
-                self._record_daily("opus", u["label"])
+                self._record_daily(u.get("bucket", "opus"), u["label"])
         summary_line = self.summary_line()
         self.report.summary = self.summary_counts()
         self.report.summary_line = summary_line
@@ -1057,18 +1128,18 @@ class SelfRepair:
         if not fresh:
             if self.allow_llm and self.state_ok and not self.dry_run:
                 for item in self.report.unknown:
-                    if item.get("bundle"):
+                    if item.get("bundle") and item.get("bucket") != "kelvin":
                         self._launch_llm(item)
             self._maybe_daily_summary(summary_line, carried)
             return
         lines = [f"🛠️ 排程自動維修：{len(fresh)} 個問題唔識自己修"]
-        lines.extend(f"• {u['label']}：{u['reason']}" for u in fresh)
+        lines.extend(f"• {u['label']}（{'要 Kelvin' if u.get('bucket') == 'kelvin' else '要 Opus'}）：{u['reason']}" for u in fresh)
         if self.report.actions:
             lines.append("已自動處理：" + "、".join(f"{a['kind']} {a['label']}（{a['result']}）" for a in self.report.actions))
         first = next((u for u in fresh if u.get("bundle")), None)
         if first:
             lines.append(f"診斷包：{Path(first['bundle']).parent}")
-            if self.allow_llm:
+            if self.allow_llm and any(u.get("bucket") != "kelvin" for u in fresh):
                 lines.append("Hydrogen 會先診斷（唯讀），結果另一條 Telegram；搞唔掂會講明要 Opus 處理。")
             else:
                 lines.append("手動診斷：開 Claude Code，叫佢讀上面嘅診斷包。")
@@ -1089,7 +1160,7 @@ class SelfRepair:
         self._save_state()
         if self.allow_llm and self.state_ok:
             for item in self.report.unknown:
-                if item.get("bundle"):
+                if item.get("bundle") and item.get("bucket") != "kelvin":
                     self._launch_llm(item)
 
     def _launch_llm(self, item: dict) -> None:

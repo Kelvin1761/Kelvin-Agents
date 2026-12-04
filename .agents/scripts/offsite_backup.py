@@ -530,13 +530,50 @@ def _lock(wait: bool = False):
 
 
 def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dict:
-    cfg = cfg or load_config()
-    be = backend_for(cfg["backend"])
-    lock = _lock()
+    started = datetime.now().astimezone().replace(microsecond=0)
+    attempt = None
+    record = {"started_at": started.isoformat(), "state": "running", "status": "running", "pid": os.getpid()}
+    if not dry_run:
+        root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
+        directory = root / "runs" / "central" / started.strftime("%Y-%m-%d") / "offsite-backup"
+        directory.mkdir(parents=True, exist_ok=True)
+        number = 1
+        while True:
+            attempt = directory / f"attempt-{number}.json"
+            try:
+                with attempt.open("x", encoding="utf-8") as f:
+                    json.dump(record, f)
+                break
+            except FileExistsError:
+                number += 1
+        print(f"== {started.strftime('%Y-%m-%d %H:%M:%S')} offsite backup", file=sys.stderr, flush=True)
     try:
-        return _run_locked(dry_run, cfg, be, sources)
+        cfg = cfg or load_config()
+        be = backend_for(cfg["backend"])
+        lock = _lock()
+        try:
+            result = _run_locked(dry_run, cfg, be, sources)
+        finally:
+            lock.close()
+        failures = result.get("failed_groups") or []
+        record.update(state="failed" if failures else "ok", error=failures if failures else None)
+        if failures:
+            print(f"❌ 異地備份部分失敗：{failures}", file=sys.stderr, flush=True)
+        return result
+    except BaseException as exc:
+        record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
+        print(f"❌ {exc}", file=sys.stderr, flush=True)
+        raise
     finally:
-        lock.close()
+        if attempt is not None:
+            record["completed_at"] = datetime.now().astimezone().isoformat()
+            record["status"] = record["state"]
+            error_text = json.dumps(record.get("error"), ensure_ascii=False)
+            record["error_class"] = ("storageQuotaExceeded" if "storageQuotaExceeded" in error_text
+                                     else "backup_failed" if record["state"] == "failed" else None)
+            tmp = attempt.with_suffix(".tmp")
+            tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(attempt)
 
 
 def _key_fingerprint(key_file: str | Path) -> str:
@@ -880,8 +917,6 @@ def main(argv=None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=1))
             if res.get("failed_groups"):
                 names = ", ".join(f["name"] for f in res["failed_groups"][:5])
-                print(f"❌ {len(res['failed_groups'])} 組上傳失敗（其餘已入新一代，失敗組帶舊版／下次重試）：{names}",
-                      file=sys.stderr)
                 if a.notify:
                     _notify(f"⚠️ 異地備份部分失敗：{len(res['failed_groups'])} 組（{names}）")
                 return 2
@@ -900,7 +935,8 @@ def main(argv=None) -> int:
         else:
             print(json.dumps(status(), ensure_ascii=False, indent=1))
     except BackupError as exc:
-        print(f"❌ {exc}", file=sys.stderr)
+        if a.cmd != "run":
+            print(f"❌ {exc}", file=sys.stderr)
         if getattr(a, "notify", False):
             _notify(f"⚠️ 異地備份 {a.cmd} 失敗：{exc}")
         return 2

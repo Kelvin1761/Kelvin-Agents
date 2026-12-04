@@ -67,3 +67,468 @@ def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
     b.write_text("{}")
     T.ask_ai("x", b, tmp_path)
     assert calls[1][calls[1].index("--provider") + 1] == "codex" and "--provider" not in calls[0]
+
+
+def test_known_cases_and_latest_section():
+    import self_repair as sr
+    au = {"state": "partial", "operations": [{"detail": {"steps": [{"detail": "下一次排程會接住做"}]}}]}
+    assert T.known_cause(au)[0] == "benign"
+    log = "== 2026-11-29 04:00:00 offsite backup\nzstd: command not found\n== 2026-12-04 04:00:00 offsite backup\ngoogleapi: Error 403 storageQuotaExceeded"
+    current = sr.last_log_section(log)
+    assert "zstd" not in current
+    assert T.known_cause(None, current)[0] == "kelvin"
+    assert "zstd" in T.known_cause(None, "zstd: command not found")[1]
+
+
+def test_terminated_calendar_and_repeated_slots(tmp_path):
+    import plistlib
+    from datetime import datetime
+    plist = tmp_path / "job.plist"
+    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": 18, "Minute": 0}}))
+    current = {"started_at": "2026-12-03T18:00:00+11:00", "target_date": "2026-12-03", "scheduled_slot": "18:00", "errors": ["SchedulerTerminated: scheduler received SIGTERM"]}
+    now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
+    # Match the host timezone regardless of the test runner's timezone.
+    local_hour = datetime.fromtimestamp(datetime.fromisoformat("2026-12-04T18:00:00+11:00").timestamp()).hour
+    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": local_hour, "Minute": 0}}))
+    assert T.termination_benign(current, plist, [str(tmp_path / "*.json")], now, 28)
+    old = dict(current, started_at="2026-12-02T18:00:00+11:00", target_date="2026-12-02")
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    assert not T.termination_benign(current, plist, [str(tmp_path / "*.json")], now, 28)
+
+
+def test_terra_fallback_is_read_only(monkeypatch, tmp_path):
+    import codex_delegate
+    calls = []
+    class P:
+        returncode, stdout, stderr = 1, "", "unavailable"
+    monkeypatch.setattr(T.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd) or P())
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text("{}")
+    T.ask_ai("test", bundle, tmp_path)
+    assert "analyze" in calls[1]
+    assert codex_delegate.ROLES["analyze"][2] == "read-only"
+    assert calls[1][calls[1].index("--provider") + 1] == "codex"
+    assert calls[1][calls[1].index("--effort") + 1] == "low"
+    assert "quick" in calls[2] and calls[2][calls[2].index("--provider") + 1] == "codex"
+
+
+def test_later_success_any_mode(tmp_path):
+    partial = {"domain": "au", "completed_at": "2026-12-03T01:17:04+00:00"}
+    path = tmp_path / "au/2026-12-03/evening/18%3A00/attempt-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"domain": "au", "state": "succeeded", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    assert T.later_success(partial, tmp_path)
+    path.write_text(json.dumps({"domain": "au", "state": "failed", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    assert not T.later_success(partial, tmp_path)
+
+
+def test_codex_grunt_sandbox_is_read_only(tmp_path):
+    import codex_delegate
+    command = codex_delegate.build_command("grunt", tmp_path, tmp_path / "out", model="terra", read_only=True)
+    assert command[command.index("-s") + 1] == "read-only"
+    assert "--add-dir" not in command
+
+
+def test_offsite_records_success_and_failure(tmp_path, monkeypatch):
+    import offsite_backup as ob
+    import pytest
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(ob, "backend_for", lambda _: object())
+    class Lock:
+        def close(self):
+            pass
+    monkeypatch.setattr(ob, "_lock", lambda: Lock())
+    monkeypatch.setattr(ob, "_run_locked", lambda *args: {"failed_groups": []})
+    ob.cmd_run(cfg={"backend": "local"})
+    def fail(*args):
+        raise ob.BackupError("storageQuotaExceeded")
+    monkeypatch.setattr(ob, "_run_locked", fail)
+    with pytest.raises(ob.BackupError):
+        ob.cmd_run(cfg={"backend": "local"})
+    records = sorted(tmp_path.glob("runs/central/*/offsite-backup/attempt-*.json"))
+    assert len(records) == 2
+    success, failure = [json.loads(path.read_text()) for path in records]
+    assert success["status"] == "ok" and success["completed_at"] and isinstance(success["pid"], int)
+    assert failure["status"] == "failed" and failure["error_class"] == "storageQuotaExceeded"
+
+
+def test_verify_pending_does_not_treat_terminated_run_as_benign_verified(tmp_path):
+    from datetime import datetime
+    import self_repair as sr
+
+    label = "tennis-wong-choi.daily"
+    manifest = tmp_path / "attempt-1.json"
+    manifest.write_text(json.dumps({
+        "started_at": "2026-12-03T18:00:00+11:00",
+        "completed_at": "2026-12-03T18:05:00+11:00",
+        "target_date": "2026-12-03",
+        "scheduled_slot": "18:00",
+        "errors": ["SchedulerTerminated: scheduler received SIGTERM"],
+    }), encoding="utf-8")
+    now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
+
+    class StubSys:
+        def installed_plists(self):
+            return {}
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def commit_deployed(self, _commit):
+            return True
+
+        def _run(self, *_args, **_kwargs):
+            return (0, "")
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=now, control=tmp_path)
+    repair.state["pending_verification"][label] = {
+        "commit": "abcdef1234567",
+        "since": "2026-12-03T10:00:00+11:00",
+        "deployed_at": "2026-12-03T17:00:00+11:00",
+    }
+    repair._pending_probe[label] = (
+        "running",
+        {"running": False, "last_exit": 1},
+        {
+            "state": "failed",
+            "fresh": True,
+            "fresh_manifest": True,
+            "current_run_evidence": True,
+            "manifest_path": str(manifest),
+            "started_at": "2026-12-03T18:00:00+11:00",
+            "completed_at": "2026-12-03T18:05:00+11:00",
+            "max_age_hours": 28,
+        },
+    )
+    repair.check_verifications()
+    assert any(ev.get("kind") == "fail" for ev in repair.state.get("verification_outbox") or [])
+
+
+def test_publication_rejected_not_benign_and_mode_isolated(tmp_path):
+    au_rejected = {
+        "state": "partial",
+        "domain": "au",
+        "mode": "morning",
+        "completed_at": "2026-12-03T01:17:04+00:00",
+        "operations": [{"detail": {"steps": [{"reasons": ["publication_rejected"], "detail": "下一次排程會接住做"}]}}],
+    }
+    assert T.known_cause(au_rejected) is None
+    path = tmp_path / "au/2026-12-03/evening/22%3A00/attempt-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"domain": "au", "mode": "evening", "state": "succeeded", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    au_morning_partial = {"domain": "au", "mode": "morning", "completed_at": "2026-12-03T01:17:04+00:00"}
+    assert not T.later_success(au_morning_partial, tmp_path)
+    assert not T.later_success(au_rejected, tmp_path)
+
+
+def test_running_state_with_nonzero_exit_not_healed(monkeypatch):
+    import job_freshness as jf
+    monkeypatch.setattr(jf, "check", lambda *_args: {
+        "label": "central-wong-choi.offsite-backup",
+        "registered": True,
+        "fresh": True,
+        "age_hours": 0.5,
+        "max_age_hours": 30,
+        "state": "running",
+        "current_run_evidence": True,
+        "benign": None,
+        "skipped_locked": False,
+        "pending_first_run": False,
+    })
+    level, msg = jf.classify("central-wong-choi.offsite-backup", 2)
+    assert level == "warn" and "冇 run 狀態可以證明已自癒" in msg
+
+
+def test_last_log_section_ignores_old_header_before_completed_at():
+    import self_repair as sr
+    log = "== 2026-11-29 04:00:00 offsite backup\ngoogleapi: Error 403 storageQuotaExceeded\n"
+    manifest = {"completed_at": "2026-12-04T04:00:00+11:00"}
+    section = sr.last_log_section(log, manifest)
+    assert "storageQuotaExceeded" not in section
+    # Historical manifest missing completed_at also must not replay an old section.
+    assert "storageQuotaExceeded" not in sr.last_log_section(log, {"started_at": "2026-11-29T04:00:00+11:00"})
+
+
+def test_later_success_handles_running_null_and_blocks_cross_day(tmp_path):
+    running = tmp_path / "au/2026-12-03/morning/10%3A00/attempt-1.json"
+    running.parent.mkdir(parents=True)
+    running.write_text(json.dumps({"domain": "au", "mode": "morning", "state": "running", "completed_at": None}))
+    next_day = tmp_path / "au/2026-12-04/morning/10%3A00/attempt-1.json"
+    next_day.parent.mkdir(parents=True)
+    next_day.write_text(json.dumps({
+        "domain": "au",
+        "mode": "morning",
+        "state": "succeeded",
+        "completed_at": "2026-12-04T00:00:00+00:00",
+    }))
+    partial = {
+        "domain": "au",
+        "mode": "morning",
+        "idempotency_key": "wc:au:run:2026-12-03:morning:10%3A00",
+        "completed_at": "2026-12-03T01:17:04+00:00",
+    }
+    assert not T.later_success(partial, tmp_path)
+
+
+def test_self_repair_does_not_resolve_sigkill_running_leftover(tmp_path, monkeypatch):
+    import job_freshness as jf
+    import self_repair as sr
+
+    label = "central-wong-choi.offsite-backup"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    plist.write_bytes(b"bplist")
+    manifest = tmp_path / "backup.json"
+    manifest.write_text(json.dumps({"started_at": "2026-12-04T04:00:00+11:00", "completed_at": None}), encoding="utf-8")
+
+    class StubSys:
+        def installed_plists(self):
+            return {label: plist}
+
+        def disabled_labels(self):
+            return set()
+
+        def paused_labels(self):
+            return set()
+
+        def ignore_labels(self):
+            return set()
+
+        def file_in_use(self, _p):
+            return False
+
+        def launchctl_print(self, _lbl):
+            return ("loaded", {"loaded": True, "running": False, "last_exit": 137})
+
+        def newest_output(self, _globs):
+            return (0.0, str(manifest))
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def tail(self, *_args):
+            return ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair.state["incident_first_seen"][label] = "2026-12-04T04:05:00+11:00"
+    monkeypatch.setattr(repair, "freshness", lambda *_a: {
+        "state": "running",
+        "fresh": True,
+        "current_run_evidence": True,
+        "manifest_path": str(manifest),
+        "started_at": "2026-12-04T04:00:00+11:00",
+        "completed_at": None,
+    })
+    repair.check_jobs()
+    assert label in repair.state["incident_first_seen"]
+    assert any(u["label"] == label for u in repair.report.unknown)
+
+
+def test_historical_unknown_ignores_old_quota_when_manifest_missing_completed_at(tmp_path):
+    import self_repair as sr
+
+    label = "central-wong-choi.offsite-backup"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    err = tmp_path / "offsite.err.log"
+    err.write_text("== 2026-11-29 04:00:00 offsite backup\ngoogleapi: Error 403 storageQuotaExceeded\n", encoding="utf-8")
+    manifest = tmp_path / "backup.json"
+    manifest.write_text(json.dumps({"started_at": "2026-11-29T04:00:00+11:00", "completed_at": None}), encoding="utf-8")
+    import plistlib
+    plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
+
+    class StubSys:
+        def newest_output(self, _globs):
+            return (0.0, str(manifest))
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def tail(self, p, *_args):
+            return Path(p).read_text(encoding="utf-8") if Path(p).exists() else ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair._unknown(
+        label, plist, {"running": False, "last_exit": 1},
+        {"state": "stale", "fresh": False, "current_run_evidence": False, "manifest_path": str(manifest)},
+        "輸出過期",
+    )
+    assert repair.report.unknown[-1]["bucket"] == "opus"
+
+
+def test_sigkill_without_last_exit_does_not_resolve_running_leftover(tmp_path, monkeypatch):
+    import self_repair as sr
+
+    parsed = sr.parse_launchctl_print("state = waiting\nlast terminating signal = Killed: 9\n")
+    assert parsed["last_exit"] is None and parsed["last_signal"] == "Killed: 9" and not parsed["running"]
+
+    label = "central-wong-choi.offsite-backup"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    plist.write_bytes(b"bplist")
+    manifest = tmp_path / "backup.json"
+    manifest.write_text(json.dumps({"started_at": "2026-12-04T04:00:00+11:00", "completed_at": None}), encoding="utf-8")
+
+    class StubSys:
+        def installed_plists(self):
+            return {label: plist}
+
+        def disabled_labels(self):
+            return set()
+
+        def paused_labels(self):
+            return set()
+
+        def ignore_labels(self):
+            return set()
+
+        def file_in_use(self, _p):
+            return False
+
+        def launchctl_print(self, _lbl):
+            return ("loaded", parsed)
+
+        def newest_output(self, _globs):
+            return (0.0, str(manifest))
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def tail(self, *_args):
+            return ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair.state["incident_first_seen"][label] = "2026-12-04T04:05:00+11:00"
+    monkeypatch.setattr(repair, "freshness", lambda *_a: {
+        "state": "running",
+        "fresh": True,
+        "current_run_evidence": True,
+        "manifest_path": str(manifest),
+        "started_at": "2026-12-04T04:00:00+11:00",
+        "completed_at": None,
+    })
+    repair.check_jobs()
+    assert label in repair.state["incident_first_seen"]
+    assert any(u["label"] == label for u in repair.report.unknown)
+
+
+def test_later_success_uses_manifest_path_day_for_midnight_crossing(tmp_path):
+    partial_path = tmp_path / "au/2026-12-03/evening/23%3A55/attempt-1.json"
+    partial_path.parent.mkdir(parents=True)
+    partial = {
+        "domain": "au",
+        "mode": "evening",
+        "state": "partial",
+        "completed_at": "2026-12-04T00:05:00+00:00",
+    }
+    partial_path.write_text(json.dumps(partial))
+    next_day = tmp_path / "au/2026-12-04/evening/22%3A00/attempt-1.json"
+    next_day.parent.mkdir(parents=True)
+    next_day.write_text(json.dumps({
+        "domain": "au",
+        "mode": "evening",
+        "state": "succeeded",
+        "completed_at": "2026-12-04T12:00:00+00:00",
+    }))
+    assert not T.later_success(partial, tmp_path, manifest_path=partial_path)
+    same_day = tmp_path / "au/2026-12-03/evening/catchup/attempt-1.json"
+    same_day.parent.mkdir(parents=True)
+    same_day.write_text(json.dumps({
+        "domain": "au",
+        "mode": "evening",
+        "state": "succeeded",
+        "completed_at": "2026-12-04T01:00:00+00:00",
+    }))
+    assert T.later_success(partial, tmp_path, manifest_path=partial_path)
+
+
+def test_historical_unknown_preserves_rclone_slash_timestamp_for_quota(tmp_path):
+    import plistlib
+    import self_repair as sr
+
+    label = "central-wong-choi.offsite-backup"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    err = tmp_path / "offsite.err.log"
+    err_body = (
+        "2026/12/04 02:50:00 ERROR : stale earlier error\n"
+        "2026/12/04 04:01:02 ERROR : archive.tar.zst: Failed to copy: googleapi: Error 403: storageQuotaExceeded\n"
+        "2026/12/04 04:01:05 ERROR : Attempt 3/3 failed with 1 errors\n"
+    )
+    err.write_text(err_body, encoding="utf-8")
+    start_iso = sr.datetime(2026, 12, 4, 2, 0, 0).astimezone().isoformat()
+    completed_iso = sr.datetime(2026, 12, 4, 3, 0, 0).astimezone().isoformat()
+    manifest = tmp_path / "backup.json"
+    manifest.write_text(json.dumps({"started_at": start_iso, "completed_at": completed_iso}), encoding="utf-8")
+    plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
+
+    section = sr.last_log_section(
+        err_body, {"completed_at": completed_iso}
+    )
+    assert "storageQuotaExceeded" in section
+    assert "Attempt 3/3 failed" in section
+    assert "stale earlier error" not in section
+
+    class StubSys:
+        def newest_output(self, _globs):
+            return (0.0, str(manifest))
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def tail(self, p, *_args):
+            return Path(p).read_text(encoding="utf-8") if Path(p).exists() else ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair._unknown(
+        label, plist, {"running": False, "last_exit": 1},
+        {"state": "stale", "fresh": False, "current_run_evidence": False, "manifest_path": str(manifest)},
+        "輸出過期",
+    )
+    assert repair.report.unknown[-1]["bucket"] == "kelvin"
+
+
+def test_historical_pure_log_job_uses_approx_end_cutoff_for_quota(tmp_path):
+    import plistlib
+    import self_repair as sr
+
+    label = "central-wong-choi.pure-log-job"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    err = tmp_path / "pure.err.log"
+    log_out = tmp_path / "pure.log"
+    approx_dt = sr.datetime(2026, 12, 4, 3, 0, 0).astimezone()
+    approx_ts = approx_dt.timestamp()
+    log_out.write_text("ok\n", encoding="utf-8")
+    err.write_text(
+        "2026/12/04 02:50:00 ERROR : old stale line\n"
+        "2026/12/04 04:01:02 ERROR : upload failed: googleapi: Error 403: storageQuotaExceeded\n"
+        "2026/12/04 04:01:05 ERROR : Attempt 3/3 failed with 1 errors\n",
+        encoding="utf-8",
+    )
+    plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
+
+    class StubSys:
+        def newest_output(self, _globs):
+            return (approx_ts, str(log_out))
+
+        def tail(self, p, *_args):
+            return Path(p).read_text(encoding="utf-8") if Path(p).exists() else ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair._unknown(
+        label, plist, {"running": False, "last_exit": 1},
+        {"state": "stale", "fresh": False, "current_run_evidence": False},
+        "輸出過期",
+    )
+    assert repair.report.unknown[-1]["bucket"] == "kelvin"
