@@ -623,6 +623,48 @@ def test_ladbrokes_activity_records_no_bet_and_rejects_late_capture(tmp_path):
     assert act['decision'] == 'NO_BET' and act['no_bet_reason'] == 'quote_under_2' and act['odds'] == 1.89
 
 
+def test_ladbrokes_multi_root_bet_overrides_no_bet_and_merge_drops_bad_cached_bet(tmp_path):
+    """Sol r2（2026-12-04）：多目錄後讀到有效 BET 要覆蓋 NO_BET；merge 遇失效 BAD_BET warning 要清走舊快取。"""
+    import services.nba_tracking as nt
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+
+    day = '2026-12-05'
+    root_a, root_b = tmp_path / 'a', tmp_path / 'b'
+    (root_a / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_b / f'{day} NBA Analysis').mkdir(parents=True)
+    legs = [{'player': 'P1', 'team': 'PHI', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4}]
+    no_bet = {'target_date': day, 'tag': TAG, 'decision': 'NO_BET', 'no_bet_reason': 'quote_under_2', 'odds': 1.9,
+              'legs': [], 'captured_at': '2026-12-04T10:00:00+00:00', 'event_start_time': '2026-12-05T11:10:00+00:00'}
+    bet = {**no_bet, 'decision': 'BET', 'no_bet_reason': None, 'odds': 2.2, 'legs': legs, 'sb_combo': {}}
+    (root_a / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(no_bet))
+    (root_b / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(bet))
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    out = nt.build_tracking([root_a, root_b], ledger, lambda *a, **kw: [])
+    assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['odds'] == 2.2
+    assert len(out['ladbrokes_activity']) == 1 and out['ladbrokes_activity'][0]['decision'] == 'BET'
+
+    bad_id = f'nba:{day}:BAD_BET:ladbrokes_sgm'
+    keep_id = f'nba:{day}:PHI_ATL:ladbrokes_sgm'
+    old = {
+        'status': 'valid', 'records': [], 'featured_records': [],
+        'ladbrokes_records': [{'id': bad_id, 'day': day, 'state': 'pending'}],
+        'ladbrokes_activity': [
+            {'id': bad_id, 'day': day, 'decision': 'BET'},
+            {'id': keep_id, 'day': day, 'decision': 'NO_BET'},
+        ],
+    }
+    fresh = {
+        'status': 'valid', 'covered_dates': [day], 'records': [], 'featured_records': [],
+        'ladbrokes_records': [], 'ladbrokes_activity': [],
+        'warnings': [f'ladbrokes_unavailable:{day}:Ladbrokes_SGM_BAD_BET.json'],
+    }
+    merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert merged['ladbrokes_records'] == []
+    assert [r['id'] for r in merged['ladbrokes_activity']] == [keep_id]
+
+
 def test_min_sgm_price_matches_engine():
     """Dashboard 同引擎嘅 ≥2.0 門檻只准一個數（兩間莊家共用 nba_engine.books）。"""
     from backend.services import nba_tracking

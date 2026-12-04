@@ -926,13 +926,29 @@ def _merge_sports_feed(cached, fresh, today=None):
                     if r.get('day') not in featured_days}
         featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
+        lb_bad_ids = set()
+        for warn in fresh_tracking.get('warnings', []):
+            if isinstance(warn, str) and warn.startswith('ladbrokes_unavailable:'):
+                parts = warn.split(':', 2)
+                if len(parts) == 3 and parts[2].startswith('Ladbrokes_SGM_') and parts[2].endswith('.json'):
+                    tag = parts[2][len('Ladbrokes_SGM_'):-len('.json')]
+                    lb_bad_ids.add(f'nba:{parts[1]}:{tag}:ladbrokes_sgm')
         lb_days = {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
-        lb = {r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', []) if r.get('day') not in lb_days}
+        lb = {
+            r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', [])
+            if r.get('day') not in lb_days and r.get('id') not in lb_bad_ids
+        }
         lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', [])})
         nba['tracking']['ladbrokes_records'] = sorted(lb.values(), key=lambda r: (r.get('day', ''), r['id']))
         nba['tracking']['ladbrokes_summary'] = ladbrokes_summary(nba['tracking']['ladbrokes_records'])
+        lb_record_ids = {r['id'] for r in nba['tracking']['ladbrokes_records']}
         lb_act_days = {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', [])}
-        lb_act = {r['id']: r for r in (old_tracking or {}).get('ladbrokes_activity', []) if r.get('day') not in lb_act_days}
+        lb_act = {
+            r['id']: r for r in (old_tracking or {}).get('ladbrokes_activity', [])
+            if r.get('day') not in lb_act_days
+            and r.get('id') not in lb_bad_ids
+            and (r.get('decision') != 'BET' or r.get('id') in lb_record_ids)
+        }
         lb_act.update({r['id']: r for r in fresh_tracking.get('ladbrokes_activity', [])})
         nba['tracking']['ladbrokes_activity'] = sorted(lb_act.values(), key=lambda r: (r.get('day', ''), r['id']))
     elif old_tracking:

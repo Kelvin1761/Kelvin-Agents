@@ -276,8 +276,8 @@ def build_tracking(roots, ledger_root, firewall):
                 continue
             if day >= TRACKING_START_DATE:
                 folders.setdefault(day, []).append(folder)
-    records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], []
-    ladbrokes_seen, ladbrokes_activity_seen = set(), set()
+    records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
+    ladbrokes_seen = set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -337,9 +337,7 @@ def build_tracking(roots, ledger_root, firewall):
                             'lb_coverage': data.get('lb_coverage'),
                         }
                         if not valid_bet:
-                            if identity not in ladbrokes_activity_seen:
-                                ladbrokes_activity.append(activity_row)
-                                ladbrokes_activity_seen.add(identity)
+                            ladbrokes_activity.setdefault(identity, activity_row)
                             continue
                         if identity in ladbrokes_seen:
                             continue
@@ -373,9 +371,7 @@ def build_tracking(roots, ledger_root, firewall):
                             'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
-                        if identity not in ladbrokes_activity_seen:
-                            ladbrokes_activity.append(activity_row)
-                            ladbrokes_activity_seen.add(identity)
+                        ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
@@ -516,7 +512,7 @@ def build_tracking(roots, ledger_root, firewall):
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
-            'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': ladbrokes_activity,
+            'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),
