@@ -124,3 +124,30 @@ def test_model_probability_skips_unverified_cutoff(tmp_path):
     races, src = mp.collect_meeting('hkjc', meeting, core=DummyCore())
     assert races == []
     assert src == 'unverified_cutoff'
+
+
+def test_extract_timestamp_not_treated_as_first_post(tmp_path):
+    meeting = tmp_path / '2026-12-03_HappyValley'
+    meeting.mkdir()
+    (meeting / '12-03 Race 1 排位表.md').write_text('提取時間: 20:15\n班次: 第四班\n', encoding='utf-8')
+    (meeting / '12-03 Race 2 排位表.md').write_text('時間: 19:15\n', encoding='utf-8')
+    assert core.first_post_time(meeting) is None
+
+
+def test_model_probability_skips_when_only_postrace_snapshot_exists(tmp_path):
+    from datetime import datetime, timezone
+    import model_probability as mp
+    meeting = tmp_path / '2026-12-03_HappyValley'
+    meeting.mkdir()
+    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+
+    class DummyCore:
+        def select_prerace_snapshot(self, *_args, **_kwargs):
+            return (None, None, datetime(2026, 12, 3, 18, 35, tzinfo=timezone.utc))
+
+        def load_structured_results(self, *_args, **_kwargs):
+            raise AssertionError('should not read meeting_dir when no prerace snapshot qualifies')
+
+    races, src = mp.collect_meeting('hkjc', meeting, core=DummyCore())
+    assert races == []
+    assert src == 'no_prerace_snapshot'

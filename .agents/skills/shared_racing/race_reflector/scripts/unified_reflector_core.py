@@ -153,7 +153,7 @@ def first_post_time(meeting_dir: Path) -> datetime | None:
         except OSError:
             parsed = None
         else:
-            match = re.search(r"時間[:：]\s*(\d{1,2}):(\d{2})", text)
+            match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", text, re.M)
             try:
                 parsed = (
                     datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT)
