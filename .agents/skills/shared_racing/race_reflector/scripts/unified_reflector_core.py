@@ -20,6 +20,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[5]
 import sys as _sys; _sys.path.insert(0, str(PROJECT_ROOT))
 from wongchoi_paths import AU_RACING, HK_RACING, prediction_snapshot_dir
 SHARED_ROOT = Path(__file__).resolve().parent
+_sys.path.insert(0, str(SHARED_ROOT.parent.parent))
 AU_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "au_reflector" / "scripts"
 HKJC_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_reflector" / "scripts"
 HKJC_EXTRACTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_race_extractor" / "scripts"
@@ -141,16 +142,35 @@ SNAPSHOT_DIRS = ("Prediction_Snapshots", "_prediction_snapshots")
 
 def first_post_time(meeting_dir: Path) -> datetime | None:
     day = meeting_dir.name[:10]
-    times = []
-    for card in meeting_dir.glob("*排位表.md"):
+    cards = sorted(meeting_dir.glob("*排位表.md"))
+    if not cards:
+        return None
+    times: list[datetime] = []
+    numbered: dict[int, datetime | None] = {}
+    for card in cards:
         try:
             text = card.read_text(encoding="utf-8")
         except OSError:
-            continue
-        match = re.search(r"時間[:：]\s*(\d{1,2}):(\d{2})", text)
-        if match:
-            times.append(datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT))
-    return min(times) if times else None
+            parsed = None
+        else:
+            match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", text, re.M)
+            try:
+                parsed = (
+                    datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT)
+                    if match else None
+                )
+            except ValueError:
+                parsed = None
+        race_match = re.search(r"Race\s*(\d+)", card.name, re.I)
+        if race_match:
+            numbered[int(race_match.group(1))] = parsed
+        if parsed is not None:
+            times.append(parsed)
+    if numbered:
+        if numbered.get(1) is None:
+            return None
+        return min(times) if times else None
+    return min(times) if len(times) == len(cards) and times else None
 
 
 # AU 排位卡冇開跑時間。悉尼時間 11:30 早過幾乎所有 AU 第一場（東岸約 12:00 起，西澳更遲），
@@ -169,19 +189,21 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
     return day.replace(hour=AU_PRERACE_CUTOFF[0], minute=AU_PRERACE_CUTOFF[1], tzinfo=ZoneInfo("Australia/Sydney"))
 
 
-def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc") -> tuple[Path | None, datetime | None, datetime | None]:
+def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
     """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies."""
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
+    if post is None:
+        return (None, None, None)
     best = None
-    for name in SNAPSHOT_DIRS:
+    for name in names:
         for manifest in prediction_snapshot_dir(meeting_dir, name).glob("*/manifest.json"):
             try:
                 created = datetime.fromisoformat(json.loads(manifest.read_text(encoding="utf-8"))["created_at"])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if post is not None and created >= post:
+            if created.tzinfo is None or created >= post:
                 continue
-            if not list(manifest.parent.glob("Race_*_Auto_Scoring.csv")):
+            if not list(manifest.parent.glob(required_glob)):
                 continue
             if best is None or created > best[1]:
                 best = (manifest.parent, created)
@@ -1506,18 +1528,30 @@ def build_json_summary(
 
 def _hkjc_dimension_attribution(meeting_dir: Path, analysis_dir: Path,
                                 structured_results: dict[int, dict[str, Any]],
-                                race_filter: set[int] | None) -> list[str]:
+                                race_filter: set[int] | None,
+                                record_ledger: bool = True) -> list[str]:
     """逐維度歸因 + 寫入跨賽日假設佇列。失敗只會少咗一節，唔會令覆盤失敗。"""
     try:
         sys.path.insert(0, str(SHARED_ROOT))
+        from live_record_exclusions import is_excluded
+        if is_excluded("hkjc", meeting_dir):
+            return ["", "## 逐維度歸因", "- 此賽日 live 紀錄已排除，未作歸因。"]
         import dimension_attribution as attribution
 
         placings = {race: {row["horse_no"]: row["placing"] for row in data.get("results") or []}
                     for race, data in structured_results.items() if not race_filter or race in race_filter}
         rows = attribution.attribute_meeting(analysis_dir, placings)
         ledger = meeting_dir.parent / attribution.LEDGER_NAME
-        attribution.write_ledger(ledger, meeting_dir.name, rows)
-        return attribution.render_markdown(rows, attribution.queue_summary(ledger))
+        if record_ledger:
+            attribution.write_ledger(ledger, meeting_dir.name, rows)
+        lines = attribution.render_markdown(rows, attribution.queue_summary(ledger))
+        if not record_ledger:
+            note = "- ⚠️ 未找到開跑前快照，本次歸因只顯示喺當日報告，唔會寫入跨賽日假設佇列。"
+            if len(lines) >= 2:
+                lines.insert(2, note)
+            else:
+                lines.append(note)
+        return lines
     except Exception as exc:  # noqa: BLE001 — report must still be written
         return ["", "## 逐維度歸因（邊個維度令模型錯）", f"- ⚠️ 歸因失敗：{type(exc).__name__}: {exc}"]
 
@@ -1598,9 +1632,13 @@ def run_unified_reflector(
 
     analysis_dir = resolved_meeting_dir
     evaluated_version = None
+    has_prerace_snapshot = False
     if platform in {"hkjc", "au"}:
         snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
+        if platform == "hkjc" and post is None:
+            raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
         if snapshot is not None:
+            has_prerace_snapshot = True
             analysis_dir = snapshot
             if platform == "au":
                 evaluated_version = (f"賽前快照 `{snapshot.parent.name}/{snapshot.name}`（建立 "
@@ -1636,8 +1674,10 @@ def run_unified_reflector(
     ]
     attribution_lines = None
     if platform == "hkjc":
-        attribution_lines = _hkjc_dimension_attribution(resolved_meeting_dir, analysis_dir, structured_results,
-                                                        race_filter)
+        attribution_lines = _hkjc_dimension_attribution(
+            resolved_meeting_dir, analysis_dir, structured_results, race_filter,
+            record_ledger=has_prerace_snapshot,
+        )
         _hkjc_record_rail_bias(resolved_meeting_dir)
     backtests = [] if skip_backtest else (run_au_backtests(resolved_meeting_dir) if platform == "au" else run_hkjc_backtests(resolved_meeting_dir))
 

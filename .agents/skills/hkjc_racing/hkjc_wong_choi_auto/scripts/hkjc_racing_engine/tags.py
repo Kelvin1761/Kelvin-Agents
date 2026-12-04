@@ -26,6 +26,7 @@ from pathlib import Path
 
 PURTON = "潘頓"
 from .jockey_history import prior_rides_with_horse
+from .past_runs import is_actual_start
 from .distance_move import BIG_MOVE  # 大幅增減程門檻（400 米）只有一份：引擎組件
 # 首本路程（EXP-20261118-05，Kelvin 2026-11-18）：同程 ≥2 仗而且上名率 > 2/3。舊門檻（≥3 仗、上名率 ≥40% 或勝率 ≥25%）
 # 冇量過；回放只有上名率 >2/3 嗰組實際入頭三多過模型（dev／holdout 都 +3.5pp），34–66%、有贏過都 ≈0。
@@ -194,6 +195,8 @@ def past_runs(profile: dict, race_date: str) -> list[dict]:
     """HK runs strictly before race_date, newest first."""
     runs = []
     for entry in profile.get("entries") or []:
+        if not is_actual_start(entry):
+            continue
         d = _entry_date(entry)
         vt = str(entry.get("venue_track") or "")
         venue = entry.get("racecourse") or ("HV" if vt.startswith("跑馬地") else "ST" if vt.startswith("沙田") else None)

@@ -77,28 +77,20 @@ def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
     has run).  Grading those as "pre-race" mixed post-start runs into the
     shadow ledger for 12 of 15 meetings (2026-09-06 → 11-11) while the
     reflector graded the same meetings on a pre-race snapshot.  Both now use
-    the reflector's cutoff.  No racecard post time → no cutoff, as in the
-    reflector.
+    the reflector's cutoff. Missing post time makes the snapshot unverifiable.
     """
-    manifests = sorted(prediction_snapshot_dir(meeting_dir, "Prediction_Snapshots").glob("*/manifest.json"))
-    if not manifests:
-        raise RuntimeError("immutable prediction snapshot missing")
-    post = _first_post_time(meeting_dir)
-    manifest_path = manifest = None
-    for candidate in reversed(manifests):
-        payload = json.loads(candidate.read_text(encoding="utf-8"))
-        if post is None:
-            manifest_path, manifest = candidate, payload
-            break
-        try:
-            created = datetime.fromisoformat(str(payload.get("created_at")))
-        except ValueError:
-            continue
-        if created < post:
-            manifest_path, manifest = candidate, payload
-            break
-    if manifest_path is None:
+    core_dir = SHARED_RACING / "race_reflector" / "scripts"
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    import unified_reflector_core as core
+    snapshot, _created, post = core.select_prerace_snapshot(
+        meeting_dir, "hkjc", names=("Prediction_Snapshots",), required_glob="Race_*_Logic.json")
+    if post is None:
+        raise RuntimeError("無法核實賽前快照：缺少首場開跑時間")
+    if snapshot is None:
         raise RuntimeError(f"no prediction snapshot before first post {post}")
+    manifest_path = snapshot / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("immutable_prediction_snapshot") is not True:
         raise RuntimeError("prediction snapshot is not marked immutable")
     expected = {

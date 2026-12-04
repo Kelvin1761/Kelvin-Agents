@@ -18,8 +18,9 @@ def _meeting(root: Path, name: str, ranks: dict, board: list) -> Path:
     path.write_text(json.dumps(logic), encoding="utf-8")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     (snap / "manifest.json").write_text(json.dumps({
-        "immutable_prediction_snapshot": True,
+        "immutable_prediction_snapshot": True, "created_at": f"{name[:10]}T10:00:00+08:00",
         "files": [{"name": "Race_1_Logic.json", "sha256": digest}]}), encoding="utf-8")
+    (meeting / "Race 1 排位表.md").write_text("時間: 18:30\n", encoding="utf-8")
     results = {"1": {"results": [{"horse_no": str(n), "pos": str(p), "win_odds": str(o)} for n, p, o in board]}}
     (meeting / f"{name}_全日賽果.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return meeting

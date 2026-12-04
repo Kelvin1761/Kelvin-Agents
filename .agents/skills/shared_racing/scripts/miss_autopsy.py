@@ -317,6 +317,9 @@ def _evaluated_label(snapshot: Path | None, meeting_dir: Path) -> str:
 
 def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
     meeting_dir = Path(meeting_dir)
+    from live_record_exclusions import is_excluded
+    if is_excluded(platform, meeting_dir):
+        return {"platform": platform, "meeting": meeting_dir.name, "status": "excluded", "races": [], "summary": {}}
     results_file = core.find_existing_results_file(platform, meeting_dir)
     base = {"platform": platform, "meeting": meeting_dir.name,
             "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
@@ -325,6 +328,8 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
     # 同 reflector 一樣評「開跑之前」嗰個版本。meeting 目錄嘅 CSV／Logic 可能係
     # 開跑後重評（2026-10-07 跑馬地 21:05 HKT 重評，第一場 18:35）。
     snapshot, _created, _post = core.select_prerace_snapshot(meeting_dir, platform)
+    if platform == "hkjc" and _post is None:
+        return {**base, "status": "unverifiable", "reason": "缺少首場開跑時間", "races": [], "summary": {}}
     analysis_dir = snapshot or meeting_dir
     base["evaluated"] = _evaluated_label(snapshot, meeting_dir)
     results = core.load_structured_results(platform, Path(results_file))
@@ -451,7 +456,7 @@ def run(platform: str, meeting_dir: Path, *, write: bool = False, append: bool =
         target = ledger or ledger_path(platform)
         if target:
             write_ledger(target, result)
-    if append:
+    if append and result.get("status") == "ok":
         append_report(core.default_report_path(platform, Path(meeting_dir)), render_markdown(result))
     return result
 

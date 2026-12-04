@@ -135,6 +135,7 @@ class HkjcOffloadTest(unittest.TestCase):
         digest = __import__("hashlib").sha256(logic.read_bytes()).hexdigest()
         (self.snap / "manifest.json").write_text(json.dumps({
             "immutable_prediction_snapshot": True,
+            "created_at": "2026-09-05T21:49:45+10:00",
             "files": [{"name": logic.name, "sha256": digest}]}))
         rb = self.meeting / "Prediction_Snapshots" / "Reverse_Bias"
         rb.mkdir()
@@ -160,6 +161,7 @@ class HkjcOffloadTest(unittest.TestCase):
         self.assertEqual(ops.verify(self.hk, self.archive, True, ops.HKJC), [])
 
         sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+        (self.meeting / "09-06 Race 1 排位表.md").write_text("時間: 13:00\n", encoding="utf-8")
         import hkjc_shadow_monitor
         folder, manifest = hkjc_shadow_monitor._prerace_snapshot(self.meeting)
         self.assertEqual(folder, dest / self.snap.name)

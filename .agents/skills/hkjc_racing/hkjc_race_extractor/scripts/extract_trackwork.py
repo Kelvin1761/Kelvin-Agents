@@ -598,7 +598,8 @@ def make_digest(horse: dict[str, Any], entries: list[dict[str, Any]],
         positive_flags.append("操練加壓超近績")
     if race_jockey_involved:
         positive_flags.append("賽日騎師有參與操練")
-    if counts["trials"] >= 2 or (counts["gallops"] >= 2 and trend == "improving"):
+    # 排位來源未必提供初出身份；未知時保守不標示。
+    if horse.get("is_debut") is True and (counts["trials"] >= 2 or (counts["gallops"] >= 2 and trend == "improving")):
         positive_flags.append("初出備戰完備")
     if blank_days >= 10:
         risk_flags.append("操練中斷")

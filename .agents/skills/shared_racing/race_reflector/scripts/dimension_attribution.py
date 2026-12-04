@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
+sys.path.insert(0, str(PROJECT_ROOT / ".agents" / "skills" / "shared_racing"))
 ENGINE_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_wong_choi_auto" / "scripts"
 if str(ENGINE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(ENGINE_SCRIPTS))
@@ -122,6 +123,9 @@ def attribute_meeting(analysis_dir: Path, placings_by_race: dict[int, dict[int, 
 
 
 def write_ledger(ledger: Path, meeting: str, rows: list[dict[str, Any]]) -> None:
+    from live_record_exclusions import is_excluded
+    if is_excluded("hkjc", meeting):
+        return
     kept = []
     if ledger.exists():
         kept = [line for line in ledger.read_text(encoding="utf-8").splitlines()
@@ -134,12 +138,15 @@ def queue_summary(ledger: Path, threshold: int = QUEUE_THRESHOLD) -> list[dict[s
     """Accumulate main causes across meetings → hypothesis queue, largest first."""
     if not ledger.exists():
         return []
+    from live_record_exclusions import is_excluded
     counts: Counter = Counter()
     meetings: dict[tuple[str, str], set] = defaultdict(set)
     for line in ledger.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         r = json.loads(line)
+        if is_excluded("hkjc", r.get("meeting") or ""):
+            continue
         if r.get("main"):
             key = (r["kind"], r["main"][0])
             counts[key] += 1
