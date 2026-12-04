@@ -587,6 +587,7 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     assert out['records'] == [] and out['featured_records'] == []
     assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['profit'] == 1.5
     assert out['ladbrokes_summary']['bets'] == 1 and out['ladbrokes_summary']['wins'] == 1
+    assert [(a['game_tag'], a['decision']) for a in out['ladbrokes_activity']] == [(TAG, 'BET'), ('NO_BET', 'NO_BET')]
     rec = out['ladbrokes_records'][0]   # 同 Sportsbet SGM 卡同一個形狀（Kelvin 2026-12-03）
     assert rec['book'] == 'ladbrokes' and rec['tracking_kind'] == 'formal'
     assert [leg['stat'] for leg in rec['legs']] == ['PTS', 'REB']
@@ -594,6 +595,27 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     out = build(tmp_path)
     assert out['ladbrokes_records'][0]['state'] == 'void'
     assert out['ladbrokes_summary']['bets'] == 0
+
+
+def test_ladbrokes_activity_records_no_bet_and_rejects_late_capture(tmp_path):
+    day = '2026-12-05'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    base = {'target_date': day, 'decision': 'NO_BET', 'no_bet_reason': 'quote_under_2', 'odds': 1.89, 'legs': [],
+            'captured_at': '2026-12-04T10:04:00+00:00', 'event_start_time': '2026-12-05T11:10:00+00:00',
+            'lb_coverage': {'matched': 199, 'total': 237}}
+    (folder / 'Ladbrokes_SGM_PHI_ATL.json').write_text(json.dumps({**base, 'tag': 'PHI_ATL'}))
+    # 開波後先報價嘅 NO_BET 一樣要被擋走
+    (folder / 'Ladbrokes_SGM_LATE_GAME.json').write_text(
+        json.dumps({**base, 'tag': 'LATE_GAME', 'captured_at': '2026-12-05T12:00:00+00:00'})
+    )
+    out = build(tmp_path)
+    assert out['ladbrokes_records'] == []
+    assert out['ladbrokes_summary']['bets'] == 0
+    assert len(out['ladbrokes_activity']) == 1
+    act = out['ladbrokes_activity'][0]
+    assert act['day'] == day and act['game_tag'] == 'PHI_ATL' and act['event_name'] == 'PHI @ ATL'
+    assert act['decision'] == 'NO_BET' and act['no_bet_reason'] == 'quote_under_2' and act['odds'] == 1.89
 
 
 def test_min_sgm_price_matches_engine():

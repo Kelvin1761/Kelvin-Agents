@@ -3156,6 +3156,27 @@ test('NBA Ladbrokes paper section reuses the SGM card with a Ladbrokes link', ()
   assert.doesNotMatch(html,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/chi-at-cle/);   // Ladbrokes 卡唔出 Sportsbet 掣
 });
 
+test('NBA Ladbrokes section shows daily NO_BET analysis notice when newer day has 0 BETs or mixed BET/NO_BET', () => {
+  const eid='bf6c9e52-e4d1-418a-8951-7d92f4df3d24';
+  const won={day:'2026-12-04',event_name:'WAS @ MIA',ladbrokes_event_name:'Miami Heat vs Washington Wizards',stake:1,book:'ladbrokes',tracking_kind:'formal',ladbrokes_event_id:eid,id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',game_tag:'WAS_MIA',odds:2.5,state:'won',profit:1.5,start_time_utc:'2026-12-04T00:40:00Z',legs:[{player:'Bam Adebayo',team:'MIA',market:'pts',stat:'PTS',line:20,lb_price:1.6,sb_price:1.5,p_final:0.65,state:'won',actual:25}]};
+  const actNewer=[
+    {id:'nba:2026-12-05:PHI_ATL:ladbrokes_sgm',day:'2026-12-05',game_tag:'PHI_ATL',event_name:'PHI @ ATL',decision:'NO_BET',no_bet_reason:'quote_under_2',odds:1.89},
+    {id:'nba:2026-12-05:SAS_DAL:ladbrokes_sgm',day:'2026-12-05',game_tag:'SAS_DAL',event_name:'SAS @ DAL',decision:'NO_BET',no_bet_reason:'quote_under_2',odds:1.97},
+  ];
+  const api1=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won],ladbrokes_activity:actNewer}}}}});
+  const html1=api1.renderSportsWorkspace('nba');
+  assert.match(html1,/最新分析（2026-12-05）：已抓價 2 場，全部 NO_BET（PHI @ ATL：組合報價 1\.89 倍 &lt;2\.0；SAS @ DAL：組合報價 1\.97 倍 &lt;2\.0）。以下顯示最近有落注日（2026-12-04）紀錄。/);
+  assert.match(html1,/WAS @ MIA/);
+
+  const actMixed=[
+    {id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',day:'2026-12-04',game_tag:'WAS_MIA',event_name:'WAS @ MIA',decision:'BET',no_bet_reason:null,odds:2.5},
+    {id:'nba:2026-12-04:SAC_MEM:ladbrokes_sgm',day:'2026-12-04',game_tag:'SAC_MEM',event_name:'SAC @ MEM',decision:'NO_BET',no_bet_reason:'no_c_combo',odds:null},
+  ];
+  const api2=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won],ladbrokes_activity:actMixed}}}}});
+  const html2=api2.renderSportsWorkspace('nba');
+  assert.match(html2,/2026-12-04 另有 1 場已抓價但 NO_BET（SAC @ MEM：未有合資格 C 組合）。/);
+});
+
 test('tennis prop labels raw, no-vig and pricing probabilities separately', () => {
   const api=loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
   const html=api.tennisRenderBets([{kind:'prop',state:'pending',event_name:'A vs B',selection:'A',odds:2,model_probability:.6162,no_vig_market_probability:.4634,pricing_probability:.47,legs:[]}]);

@@ -931,6 +931,10 @@ def _merge_sports_feed(cached, fresh, today=None):
         lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', [])})
         nba['tracking']['ladbrokes_records'] = sorted(lb.values(), key=lambda r: (r.get('day', ''), r['id']))
         nba['tracking']['ladbrokes_summary'] = ladbrokes_summary(nba['tracking']['ladbrokes_records'])
+        lb_act_days = {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', [])}
+        lb_act = {r['id']: r for r in (old_tracking or {}).get('ladbrokes_activity', []) if r.get('day') not in lb_act_days}
+        lb_act.update({r['id']: r for r in fresh_tracking.get('ladbrokes_activity', [])})
+        nba['tracking']['ladbrokes_activity'] = sorted(lb_act.values(), key=lambda r: (r.get('day', ''), r['id']))
     elif old_tracking:
         nba['tracking'] = copy.deepcopy(old_tracking)
         nba['tracking']['status'] = 'stale'
