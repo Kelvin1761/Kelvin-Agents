@@ -461,12 +461,14 @@ def test_historical_unknown_preserves_rclone_slash_timestamp_for_quota(tmp_path)
         "2026/12/04 04:01:05 ERROR : Attempt 3/3 failed with 1 errors\n"
     )
     err.write_text(err_body, encoding="utf-8")
+    start_iso = sr.datetime(2026, 12, 4, 2, 0, 0).astimezone().isoformat()
+    completed_iso = sr.datetime(2026, 12, 4, 3, 0, 0).astimezone().isoformat()
     manifest = tmp_path / "backup.json"
-    manifest.write_text(json.dumps({"started_at": "2026-12-04T02:00:00+11:00", "completed_at": "2026-12-04T03:00:00+11:00"}), encoding="utf-8")
+    manifest.write_text(json.dumps({"started_at": start_iso, "completed_at": completed_iso}), encoding="utf-8")
     plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
 
     section = sr.last_log_section(
-        err_body, {"completed_at": "2026-12-04T03:00:00+11:00"}
+        err_body, {"completed_at": completed_iso}
     )
     assert "storageQuotaExceeded" in section
     assert "Attempt 3/3 failed" in section
@@ -502,7 +504,7 @@ def test_historical_pure_log_job_uses_approx_end_cutoff_for_quota(tmp_path):
     plist = tmp_path / f"{sr.PREFIX}{label}.plist"
     err = tmp_path / "pure.err.log"
     log_out = tmp_path / "pure.log"
-    approx_dt = sr.datetime.fromisoformat("2026-12-04T03:00:00+11:00")
+    approx_dt = sr.datetime(2026, 12, 4, 3, 0, 0).astimezone()
     approx_ts = approx_dt.timestamp()
     log_out.write_text("ok\n", encoding="utf-8")
     err.write_text(
