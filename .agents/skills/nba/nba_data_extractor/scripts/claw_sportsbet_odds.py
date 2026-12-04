@@ -18,8 +18,9 @@ Architecture:
 Runs automatically. No manual user steps.
 """
 import json
-import urllib.request
 import re
+import tempfile
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -270,7 +271,7 @@ class SportsbetNBAExtractor:
                 state = json.loads(state_str)
                 sportsbook = state.get("entities", {}).get("sportsbook", {})
                 
-                extracted = self._parse_normalized_markets(sportsbook)
+                extracted = self._parse_normalized_markets(sportsbook, event_id=match.get("event_id"))
                 # Ledger-only: Sportsbet external ids, so a published SGM can be
                 # re-priced with Sportsbet's public multi-pricer (no login).
                 self._sgm_context = self._sgm_pricing_context(sportsbook, match.get("event_id"))
@@ -351,7 +352,7 @@ class SportsbetNBAExtractor:
         except Exception:  # noqa: BLE001 - ledger metadata must never break extraction
             return {"event": {}, "outcomes": {}}
 
-    def _parse_normalized_markets(self, sportsbook):
+    def _parse_normalized_markets(self, sportsbook, event_id=None):
         """
         Parse normalized Redux sportsbook entities into structured market data.
 
@@ -377,6 +378,8 @@ class SportsbetNBAExtractor:
 
         for m_id, m_data in markets.items():
             if self._unavailable(m_data):
+                continue
+            if event_id is not None and m_data.get("eventId") not in (None, event_id) and str(m_data.get("eventId")) != str(event_id):
                 continue
             name = m_data.get("name", "")
             if not any(x in name for x in ['Point', 'Rebound', 'Assist', 'Match Betting',
@@ -534,6 +537,7 @@ class SportsbetNBAExtractor:
         formatted = {
             "source": "Sportsbet_Extractor",
             "extraction_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
             "target_analysis_date": self.target_date,
             "sportsbet_event_id": match_meta.get("event_id") if match_meta else None,
             "event_local_date": match_meta.get("event_local_date") if match_meta else None,
@@ -682,6 +686,10 @@ class SportsbetNBAExtractor:
                     print(f"❌ Sportsbet 未返回任何屬於 {self.target_date} 嘅 NBA 賽事。")
                 return 75
 
+        expected_tags = {
+            m["tag"] for m in matches
+            if m.get("tag") and (not allowed_tags or m["tag"] in allowed_tags)
+        }
         print(f"\n--- 開始逐場萃取 Player Props ---")
         odds_data = self.traverse_and_extract(matches)
         if allowed_tags:
@@ -695,15 +703,28 @@ class SportsbetNBAExtractor:
         if not odds_data:
             print("❌ 沒有成功萃取任何 NBA 賠率，保留重試。")
             return 75
-        
+        missing_tags = sorted(expected_tags - set(odds_data))
+        if missing_tags:
+            print(f"❌ 部份場次萃取失敗（缺 {len(missing_tags)} 場：{', '.join(missing_tags)}），唔覆寫舊檔、保留重試。")
+            return 75
+
         try:
-            # Write individual files
+            # Write individual files atomically so interrupted writes never corrupt disk cache
             os.makedirs(self.outdir, exist_ok=True)
             count = 0
             for match_key, data in odds_data.items():
                 out_path = os.path.join(self.outdir, f"Sportsbet_Odds_{match_key}.json")
-                with open(out_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                fd, tmp_path = tempfile.mkstemp(prefix=f".{match_key}.", suffix=".tmp", dir=self.outdir)
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                        json.dump(data, f, ensure_ascii=False, indent=2)
+                    os.replace(tmp_path, out_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
                 count += 1
             print(f"\n🎉 完美！所有賠率已成功導出至 {self.outdir}/Sportsbet_Odds_*.json")
             print(f"   總共捕獲: {count} 場賽事數據")

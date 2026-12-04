@@ -122,6 +122,49 @@ with patch('urllib.request.urlopen', side_effect=lambda *a, **k: io.BytesIO(b'{"
         ), mock.patch.object(claw.os, "makedirs", side_effect=OSError("disk unavailable")):
             self.assertEqual(extractor.run(), 75)
 
+    def test_parse_filters_other_event_id_on_same_page(self) -> None:
+        book = {
+            "markets": {
+                "1": {"name": "Match Betting", "eventId": 123, "active": True, "displayed": True, "outcomeIds": [11]},
+                "2": {"name": "Match Betting", "eventId": 999, "active": True, "displayed": True, "outcomeIds": [12]},
+            },
+            "outcomes": {
+                "11": {"name": "Boston Celtics", "active": True, "displayed": True, "winPrice": {"num": 500, "den": 1000}},
+                "12": {"name": "Chicago Bulls", "active": True, "displayed": True, "winPrice": {"num": 900, "den": 1000}},
+            },
+        }
+        extractor = claw.SportsbetNBAExtractor()
+        parsed = extractor._parse_normalized_markets(book, event_id=123)
+        self.assertEqual(parsed["Match Betting"], {"Boston Celtics": "1.5"})
+
+    def test_partial_game_extraction_returns_75_without_writing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08")
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=[
+                {"tag": "BOS_LAL", "event_local_date": "2026-10-08"},
+                {"tag": "GSW_NOP", "event_local_date": "2026-10-08"},
+            ]), mock.patch.object(extractor, "_allowed_tags_from_espn", return_value={"BOS_LAL", "GSW_NOP"}), mock.patch.object(
+                extractor, "traverse_and_extract", return_value={"BOS_LAL": {"target_analysis_date": "2026-10-08"}}
+            ):
+                self.assertEqual(extractor.run(), 75)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_espn_schedule_requires_both_us_date_pages_before_reporting_reachable(self) -> None:
+        import io
+        import nba_schedule as sched
+        calls = {"n": 0}
+
+        def fake_urlopen(*_a, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("day-1 timeout")
+            return io.BytesIO(b'{"events":[]}')
+
+        with mock.patch.object(sched.request, "urlopen", side_effect=fake_urlopen):
+            events, reachable = sched.load_espn_events("2026-10-08")
+        self.assertEqual(events, {})
+        self.assertFalse(reachable)
+
 
 if __name__ == "__main__":
     unittest.main()

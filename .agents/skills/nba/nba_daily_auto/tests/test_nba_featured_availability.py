@@ -50,3 +50,44 @@ def test_started_games_and_open_markets_are_not_voided(tmp_path):
 def test_message_names_the_bet_and_says_not_counted():
     text = fa.message("2026-11-17", [PICK])
     assert "GSW@NOP｜Herbert Jones - Assists｜Under 1.5" in text and "作廢不計" in text
+
+
+def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, monkeypatch):
+    import nba_daily_schedule as sched
+    import services.nba_tracking as tracking
+
+    odds_file = tmp_path / "Sportsbet_Odds_GSW_NOP.json"
+    record = {"day": "2026-11-17", "game_tag": "GSW_NOP", "state": "pending", "legs": [PICK]}
+    monkeypatch.setattr(tracking, "export_tracking", lambda _root: {"featured_records": [record]})
+    deploys = []
+    monkeypatch.setattr(sched, "_deploy", lambda *a: deploys.append(a) or "ok")
+    monkeypatch.setattr(sched, "notify_once", lambda *a, **kw: {"ok": True, "status": "sent"})
+
+    # 1) Market captured after tipoff -> skipped, never voided.
+    odds_file.write_text(json.dumps({
+        "captured_at_utc": T2.isoformat(),
+        "player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}},
+    }))
+    sched._check_featured_availability(
+        "2026-11-17", tmp_path, {"GSW_NOP"}, type("L", (), {"step": lambda *a, **k: None})(),
+        event_starts={"GSW_NOP": T2}, now=T1,
+    )
+    assert fa.withdrawn([tmp_path]) == {} and not deploys
+
+    # 2) Check clock already at/past tipoff -> skipped, never voided.
+    odds_file.write_text(json.dumps({
+        "captured_at_utc": T1.isoformat(),
+        "player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}},
+    }))
+    sched._check_featured_availability(
+        "2026-11-17", tmp_path, {"GSW_NOP"}, type("L", (), {"step": lambda *a, **k: None})(),
+        event_starts={"GSW_NOP": T2}, now=T2,
+    )
+    assert fa.withdrawn([tmp_path]) == {} and not deploys
+
+    # 3) Before tipoff AND captured before tipoff -> voided normally.
+    sched._check_featured_availability(
+        "2026-11-17", tmp_path, {"GSW_NOP"}, type("L", (), {"step": lambda *a, **k: None})(),
+        event_starts={"GSW_NOP": T2}, now=T1,
+    )
+    assert "GSW_NOP" in fa.withdrawn([tmp_path]) and len(deploys) == 1
