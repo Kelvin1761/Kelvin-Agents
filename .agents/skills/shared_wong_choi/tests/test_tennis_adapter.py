@@ -70,3 +70,15 @@ def test_tennis_blocked_envelope_maps_to_blocked(tmp_path: Path) -> None:
 
     result = TennisAdapter(REPO_ROOT, tmp_path, runner=runner).execute(_request())
     assert result.state is RunState.BLOCKED
+
+
+def test_tennis_success_manifest_keeps_source_warnings(tmp_path):
+    payload = {"status": "succeeded", "source_analyses": [{"date": "2026-08-26", "error_count": 1,
+               "warning_count": 2, "imports": {"history_lowtier": {"matches": 5, "held_identity_conflicts": 3}},
+               "warnings": [{"source": "history_lowtier", "warning": "identity_conflicts_summary"}]}]}
+    def runner(command):
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
+    result = TennisAdapter(REPO_ROOT, tmp_path, runner=runner).execute(_request())
+    manifest = json.loads(Path(result.artifacts[0]).read_text())
+    assert result.state is RunState.SUCCEEDED
+    assert manifest["warnings"] and manifest["operations"][0]["detail"]["source_payload"] == payload

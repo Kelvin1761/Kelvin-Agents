@@ -575,8 +575,15 @@ def _pick_lines(picks: list[dict]) -> list[str]:
             "",
             f"{_sydney_time(p['start_time_utc'])}  {p.get('match_label') or ''}",
             f"• Sportsbet：{market} → {choice}",
-            f"• 賠率 {float(p['odds']):.2f}｜1 注",
+            f"• 凍結價 {float(p['odds']):.2f}｜1 注",
         ]
+        quote = p.get("visible_price") or {}
+        if quote.get("status") == "visible":
+            lines.append(f"• 最新可見價 {quote['odds']:.2f}（{quote['captured_at']}）")
+        elif quote.get("status") == "withdrawn":
+            lines.append(f"• 已撤盤（{quote['captured_at']}）")
+        else:
+            lines.append("• 最新價未能確認")
     return lines
 
 
