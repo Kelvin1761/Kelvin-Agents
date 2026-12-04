@@ -151,3 +151,62 @@ def test_model_probability_skips_when_only_postrace_snapshot_exists(tmp_path):
     races, src = mp.collect_meeting('hkjc', meeting, core=DummyCore())
     assert races == []
     assert src == 'no_prerace_snapshot'
+
+
+def test_hkjc_dimension_attribution_skips_ledger_without_prerace_snapshot(tmp_path):
+    from datetime import datetime, timezone
+    import dimension_attribution as da
+
+    meeting = tmp_path / '2026-12-03_HappyValley'
+    meeting.mkdir()
+    ledger = tmp_path / da.LEDGER_NAME
+    existing = '{"meeting": "2026-11-30_ShaTin", "kind": "missed", "main": ["draw"]}\n'
+    ledger.write_text(existing, encoding='utf-8')
+    csv = (
+        '馬號,馬名,綜合戰力分,檔位與走位得分,近績得分,班次評分得分\n'
+        '1,A,70,20,25,25\n2,B,65,18,24,23\n3,C,60,15,23,22\n4,D,55,10,22,23\n'
+    )
+    (meeting / 'Race1_馬匹分析矩陣.csv').write_text(csv, encoding='utf-8')
+    structured = {1: {'results': [{'horse_no': 1, 'placing': 1}, {'horse_no': 2, 'placing': 2}, {'horse_no': 4, 'placing': 3}]}}
+
+    lines = core._hkjc_dimension_attribution(meeting, meeting, structured, None, record_ledger=False)
+    assert any('唔會寫入跨賽日假設佇列' in line for line in lines)
+    assert ledger.read_text(encoding='utf-8') == existing
+
+    (meeting / '12-03 Race 1 排位表.md').write_text('時間: 18:35\n', encoding='utf-8')
+    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+    seen = {}
+    orig_select = core.select_prerace_snapshot
+    orig_stats = core._import_reflector_auto_stats
+    orig_struct = core.load_structured_results
+    orig_pred = core.load_prediction_rows
+    orig_build = core.build_race_performances
+    orig_attr = core._hkjc_dimension_attribution
+    orig_rail = core._hkjc_record_rail_bias
+    orig_bt = core.run_hkjc_backtests
+    orig_sum = core.write_reflected_evaluation_summary
+    try:
+        core.select_prerace_snapshot = lambda *_a, **_kw: (None, None, datetime(2026, 12, 3, 18, 35, tzinfo=timezone.utc))
+        core._import_reflector_auto_stats = lambda: (lambda *_a, **_kw: {'races': [{'race_num': 1}]})
+        core.load_structured_results = lambda *_a, **_kw: structured
+        core.load_prediction_rows = lambda *_a, **_kw: {}
+        core.build_race_performances = lambda *_a, **_kw: []
+        core._hkjc_dimension_attribution = lambda *_a, **kw: seen.setdefault('record_ledger', kw.get('record_ledger')) or []
+        core._hkjc_record_rail_bias = lambda *_a, **_kw: None
+        core.run_hkjc_backtests = lambda *_a, **_kw: []
+        core.write_reflected_evaluation_summary = lambda *_a, **_kw: meeting / 'evaluation_summary.json'
+        core.run_unified_reflector(
+            'hkjc', meeting, results_file=meeting / '2026-12-03_全日賽果.json',
+            report_path=meeting / 'report.md', skip_backtest=True,
+        )
+        assert seen['record_ledger'] is False
+    finally:
+        core.select_prerace_snapshot = orig_select
+        core._import_reflector_auto_stats = orig_stats
+        core.load_structured_results = orig_struct
+        core.load_prediction_rows = orig_pred
+        core.build_race_performances = orig_build
+        core._hkjc_dimension_attribution = orig_attr
+        core._hkjc_record_rail_bias = orig_rail
+        core.run_hkjc_backtests = orig_bt
+        core.write_reflected_evaluation_summary = orig_sum

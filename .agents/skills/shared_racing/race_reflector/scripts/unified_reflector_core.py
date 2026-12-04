@@ -1528,7 +1528,8 @@ def build_json_summary(
 
 def _hkjc_dimension_attribution(meeting_dir: Path, analysis_dir: Path,
                                 structured_results: dict[int, dict[str, Any]],
-                                race_filter: set[int] | None) -> list[str]:
+                                race_filter: set[int] | None,
+                                record_ledger: bool = True) -> list[str]:
     """逐維度歸因 + 寫入跨賽日假設佇列。失敗只會少咗一節，唔會令覆盤失敗。"""
     try:
         sys.path.insert(0, str(SHARED_ROOT))
@@ -1541,8 +1542,16 @@ def _hkjc_dimension_attribution(meeting_dir: Path, analysis_dir: Path,
                     for race, data in structured_results.items() if not race_filter or race in race_filter}
         rows = attribution.attribute_meeting(analysis_dir, placings)
         ledger = meeting_dir.parent / attribution.LEDGER_NAME
-        attribution.write_ledger(ledger, meeting_dir.name, rows)
-        return attribution.render_markdown(rows, attribution.queue_summary(ledger))
+        if record_ledger:
+            attribution.write_ledger(ledger, meeting_dir.name, rows)
+        lines = attribution.render_markdown(rows, attribution.queue_summary(ledger))
+        if not record_ledger:
+            note = "- ⚠️ 未找到開跑前快照，本次歸因只顯示喺當日報告，唔會寫入跨賽日假設佇列。"
+            if len(lines) >= 2:
+                lines.insert(2, note)
+            else:
+                lines.append(note)
+        return lines
     except Exception as exc:  # noqa: BLE001 — report must still be written
         return ["", "## 逐維度歸因（邊個維度令模型錯）", f"- ⚠️ 歸因失敗：{type(exc).__name__}: {exc}"]
 
@@ -1623,11 +1632,13 @@ def run_unified_reflector(
 
     analysis_dir = resolved_meeting_dir
     evaluated_version = None
+    has_prerace_snapshot = False
     if platform in {"hkjc", "au"}:
         snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
         if platform == "hkjc" and post is None:
             raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
         if snapshot is not None:
+            has_prerace_snapshot = True
             analysis_dir = snapshot
             if platform == "au":
                 evaluated_version = (f"賽前快照 `{snapshot.parent.name}/{snapshot.name}`（建立 "
@@ -1663,8 +1674,10 @@ def run_unified_reflector(
     ]
     attribution_lines = None
     if platform == "hkjc":
-        attribution_lines = _hkjc_dimension_attribution(resolved_meeting_dir, analysis_dir, structured_results,
-                                                        race_filter)
+        attribution_lines = _hkjc_dimension_attribution(
+            resolved_meeting_dir, analysis_dir, structured_results, race_filter,
+            record_ledger=has_prerace_snapshot,
+        )
         _hkjc_record_rail_bias(resolved_meeting_dir)
     backtests = [] if skip_backtest else (run_au_backtests(resolved_meeting_dir) if platform == "au" else run_hkjc_backtests(resolved_meeting_dir))
 
