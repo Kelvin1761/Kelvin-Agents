@@ -41,8 +41,8 @@ def visible_price(conn, pick):
             coverage = body.get("market_coverage")
             if not isinstance(coverage, dict) or coverage.get("groups_failed"):
                 return unknown
-            skipped = coverage.get("groups_skipped")
-            if skipped is not None:
+            if "groups_skipped" in coverage:
+                skipped = coverage["groups_skipped"]
                 if not isinstance(skipped, list) or any(
                     not _SKIP_GROUP.search(str(g).lower()) for g in skipped
                 ):

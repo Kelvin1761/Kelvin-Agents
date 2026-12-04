@@ -58,3 +58,6 @@ def test_missing_http_link_skipped_group_returns_unknown_instead_of_withdrawn():
     assert visible_price(c, p)['status'] == 'unknown'
     c.execute("INSERT INTO market_captures VALUES (2,1,11,'2026-12-04T12:30:00+00:00','sportsbet','Sportsbet','market_odds_snapshots',1)")
     assert visible_price(c, p)['status'] == 'withdrawn'
+    c.execute("INSERT INTO raw_api_responses VALUES (12, '/event-odds', '{\"market_coverage\":{\"groups_failed\":[],\"groups_skipped\":null}}')")
+    c.execute("INSERT INTO market_captures VALUES (3,1,12,'2026-12-04T12:45:00+00:00','sportsbet','Sportsbet','market_odds_snapshots',1)")
+    assert visible_price(c, p)['status'] == 'unknown'
