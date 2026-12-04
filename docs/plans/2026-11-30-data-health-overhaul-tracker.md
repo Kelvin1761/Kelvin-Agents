@@ -198,8 +198,15 @@
 - 3bda9144 NBA 避開 arm 紙上評估＋tracker；**事故**：用 `git checkout 分支 -- 檔` 砌 release 覆蓋咗 Ladbrokes／SBE 5 個 forward 登記 → 35ab3093 三方合併補返（記憶：release-checkout-overwrite-drops-main-changes）。之後一律 `merge --squash`／`apply --3way`。
 - f0ff9844 HKJC forward tracker 版本化證據、7 日讀者窗、首次達標 at-least-once。
 - **b57ddace NBA M3 上場時間上線**（12-04 21:00 起；EXP-20261203-01 修訂 7／8）：dev (a) 受影響 MAE −0.150 [−0.243,−0.059]；今季 (b) log-loss +0.00001 [−0.00008,+0.00009] 冇顯著變差；returning 特徵今季未驗到（21:00 仍 Out）；M3F forward 監察；`WC_NBA_MINUTES_MODEL=m2` 退回。生產 id `nba_engine:ms2m3:208dc2de:7fd7e774f78377ba` 已核。
+
+### E9. 12-04 下午至晚間（Gemini Orchestrator / Balance Mode + Colab CLI）
+已上 `main`（全經 Sol **`SHIP`** + 乾淨 `merge --squash` + `./保存.sh` 16 套完整測試通過 + Telegram primary 已報）：
+- **`07d9b9dc3de7`**：網球審計 #2/#3/#6/#7/#9（Sportsbet `visible_price` 檢查 `market_coverage` 嘅 `groups_failed`／`groups_skipped`（連 `null`）／`listed`，Betfair CLV 排除 1–1 等平局，寫入 `event_markets` `source_warnings`；Cloudflare Dashboard 已部署）。
+- **`365f923e4ca3`**：HKJC 審計 #3/#6/#7/#9（形式標籤排除退出馬、`first_post_time` 嚴認開跑時間兼必有 R1、`hkjc_shadow_monitor`／`model_probability`／`unified_reflector_core` 無賽前快照嚴格拒評或隔離跨賽日佇列；補 `test_offload_prediction_snapshots.py` 夾具）。
+- **`2360ad48dde7`**：自動維修規則＋異地備份狀態加固（`known_cause`／`later_success` 同 domain／同日／同 mode 及拒發隔離、`Killed: 9`／`running` 殘留唔當自癒、`_historical_cutoff` 支援 `approx_end` 同 `YYYY/MM/DD` rclone 時間戳、`TZ=UTC` 可攜回歸測試）。
+- **`EXP-20261201-21`（`jchange3`）Colab CLI 完成並停機**：8-core CPU strict dev `<= 2024-07-31`（花 `~0.14 CU`，結餘 `254.72 CU`）；Calibration ＋ 5-seed `power_precheck`：B `0/5`、C `0/5`（`stop_low_power`）、D 正負皆負；Arm A `5/5 PASS (open)` → Full Dev（3,323 場）`REJECT`（`gold` dev `-0.11pp`、terminal `-0.20pp`）；holdout 0% 未觸碰，已寫入實驗記錄存檔（分支唔併入 `main`）。
+- 清走重開機中斷嘅 `self-repair-tennis-wong-choi-daily-20261203`（5,243 個半檢出刪除檔，無用戶獨有工作）。
+- 進行中（Wave 2）：NBA Astra 三分區只讀審計（`astra-nba-ingest`、`astra-nba-model`、`astra-nba-settle`）已於 `queue2.sh` 啟動，兼待 21:00 AEDT 後核實首轉 live NBA M3；下一批做 AU 逐場封存（`task_39ea780f`）、AU #2/#10、網球 TML 身份歷史修復＋Elo `INSERT OR IGNORE`、自動維修 Luna→Terra 後備。
 未完成（交接）：
-- 網球審計 #2/#6/#7/#9（`wt-tncard`）、HKJC 審計 #3/#6/#7/#9（`wt-hkjcfix`）：Terra 排 12-04 09:52 自動開跑（Codex 5 小時窗 81%）。結果喺 `results/r-tn-card.md`、`r-hkjc-fix.md`，要 Opus 收貨＋Sol 覆核＋發佈。
 - AU 逐場發佈版本索引（開跑後封存）：session 卡 task_39ea780f 等 Kelvin 開；`claude-au-freeze-20261203` 只作參考。
-- 隊列後續：jchange3（EXP-20261201-21）、NBA Astra 審計拆細重派、AU #2/#10、TML 身份修復＋Elo INSERT OR IGNORE、自動維修 Luna→Terra 後備；網球 tennisdata／heuristic 級別行未收緊。
-- 額度：Claude 本週 94%（12-06 14:00 重置）→ 只做必要；Gemini 用晒（12-10 20:10）→ review_ai／self_repair 嘅 Hydrogen 會失敗。
+- 隊列後續：AU #2/#10、TML 身份修復＋Elo INSERT OR IGNORE、自動維修 Luna→Terra 後備；網球 tennisdata／heuristic 級別行未收緊；21:00 後核 live M3。
