@@ -227,17 +227,18 @@ class System:
         return proc.pid
 
 
-_LOG_TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\s?(Z|[+-]\d{2}:?\d{2})?")
+_LOG_TS_RE = re.compile(r"(\d{4}[-/]\d{2}[-/]\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?\s?(Z|[+-]\d{2}:?\d{2})?")
 _ERR_CLASS_RE = re.compile(r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout|Interrupt|Exit))\b")
 
 
 def _line_ts(line: str) -> float | None:
-    """行頭（前 48 個字）嘅時間戳 → epoch。支援 ISO／`YYYY-MM-DD HH:MM:SS,mmm`／`[..]`／有冇時區；
+    """行頭（前 48 個字）嘅時間戳 → epoch。支援 ISO／`YYYY-MM-DD`/`YYYY/MM/DD HH:MM:SS`／有冇時區；
     冇時區當本機時間。唔係行頭嘅日期（訊息內文）唔認。"""
     m = _LOG_TS_RE.search(line[:48])
     if not m:
         return None
     day, clock, frac, tz = m.groups()
+    day = day.replace("/", "-")
     text = f"{day}T{clock}" + (f".{frac[:6]}" if frac else "")
     if tz:
         tz = "+00:00" if tz == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
@@ -340,8 +341,8 @@ def cause_fingerprint(cause: dict) -> str:
 
 
 def parse_launchctl_print(text: str) -> dict:
-    """頂層 state／pid／last exit code。子區段（endpoints…）入面都有 `state =`，所以攞第一個。"""
-    info: dict = {"loaded": True, "state": None, "pid": None, "last_exit": None}
+    """頂層 state／pid／last exit code／signal。子區段（endpoints…）入面都有 `state =`，所以攞第一個。"""
+    info: dict = {"loaded": True, "state": None, "pid": None, "last_exit": None, "last_signal": None}
     for line in text.splitlines():
         s = line.strip()
         if info["state"] is None and s.startswith("state = "):
@@ -352,6 +353,10 @@ def parse_launchctl_print(text: str) -> dict:
         elif info["last_exit"] is None and s.startswith("last exit code = "):
             m = re.match(r"-?\d+", s.split("=", 1)[1].strip())  # 「75: EX_TEMPFAIL」
             info["last_exit"] = int(m.group(0)) if m else None
+        elif info["last_signal"] is None and s.startswith("last terminating signal = "):
+            sig = s.split("=", 1)[1].strip()
+            if sig and sig.lower() not in {"(never exited)", "none", "0"}:
+                info["last_signal"] = sig
     info["running"] = info["state"] == "running" or info["pid"] is not None
     return info
 
@@ -550,7 +555,8 @@ class SelfRepair:
             known = self_repair_triage.known_cause(manifest_data)
             if known and known[0] == "benign":
                 return known[1]
-            if state == "partial" and self_repair_triage.later_success(manifest_data, self.control / "runs"):
+            if state == "partial" and self_repair_triage.later_success(
+                    manifest_data, self.control / "runs", manifest_path=fresh.get("manifest_path")):
                 return "已被後續 run 接住"
             if state == "failed" and plist is not None:
                 patterns, reg_age = job_freshness.REGISTRY.get(label, ([], 0))
@@ -630,7 +636,10 @@ class SelfRepair:
                 continue
             benign = self._fresh_known_benign(label, state, fresh, plist)
             exit_code = info.get("last_exit")
-            exit_bad = exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            last_signal = info.get("last_signal")
+            exit_bad = bool(last_signal) or (
+                exit_code not in (None, 0) and not (exit_code == 1 and label in job_freshness.EXIT_1_BY_DESIGN)
+            )
             lock_blocked = bool(fresh.get("fresh") and state == "blocked" and
                                 (fresh.get("lock_blocked") or fresh.get("skipped_locked")))
             if fresh.get("fresh") and not lock_blocked:
@@ -640,15 +649,16 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
                 continue
-            running_leftover = bool(exit_bad and not info.get("running")
+            running_leftover = bool(not info.get("running")
                                     and state in (job_freshness.HEALTHY_STATES - job_freshness.COMPLETED_HEALTHY_STATES))
             uncertain = not state or running_leftover or (
                 (benign or state in job_freshness.HEALTHY_STATES)
                 and not fresh.get("current_run_evidence", True)
             )
             if fresh.get("fresh") and uncertain:
-                if exit_bad:
-                    reason = (f"退出碼 {exit_code} 兼已停跑，但狀態仲寫住 {state}（可能被強殺）"
+                if exit_bad or running_leftover:
+                    exit_desc = last_signal or f"退出碼 {exit_code}"
+                    reason = (f"程序已停（{exit_desc}），但狀態仲寫住 {state}（可能被強殺）"
                               if running_leftover else f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
                     self._unknown(label, plist, info, fresh, reason)
                 continue

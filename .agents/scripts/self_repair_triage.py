@@ -135,7 +135,7 @@ def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tu
     return None
 
 
-def later_success(manifest: dict, runs_root: Path) -> bool:
+def later_success(manifest: dict, runs_root: Path, manifest_path: Path | str | None = None) -> bool:
     """A later successful run in the same domain, day, and mode supersedes a partial run."""
     try:
         if _has_publication_rejected(manifest):
@@ -147,9 +147,12 @@ def later_success(manifest: dict, runs_root: Path) -> bool:
         if not isinstance(completed, str) or not completed:
             return False
         mode = _manifest_mode(manifest)
-        day = _manifest_day(manifest)
-        before = datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
         domain_root = runs_root / domain
+        src_path = Path(manifest_path) if manifest_path else (
+            Path(manifest["path"]) if isinstance(manifest.get("path"), str) else None
+        )
+        day = _manifest_day(manifest, src_path, domain_root)
+        before = datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
         for path in domain_root.glob("*/*/*/attempt-*.json"):
             try:
                 other = json.loads(path.read_text(encoding="utf-8"))
