@@ -205,8 +205,16 @@
 - **`365f923e4ca3`**：HKJC 審計 #3/#6/#7/#9（形式標籤排除退出馬、`first_post_time` 嚴認開跑時間兼必有 R1、`hkjc_shadow_monitor`／`model_probability`／`unified_reflector_core` 無賽前快照嚴格拒評或隔離跨賽日佇列；補 `test_offload_prediction_snapshots.py` 夾具）。
 - **`2360ad48dde7`**：自動維修規則＋異地備份狀態加固（`known_cause`／`later_success` 同 domain／同日／同 mode 及拒發隔離、`Killed: 9`／`running` 殘留唔當自癒、`_historical_cutoff` 支援 `approx_end` 同 `YYYY/MM/DD` rclone 時間戳、`TZ=UTC` 可攜回歸測試）。
 - **`EXP-20261201-21`（`jchange3`）Colab CLI 完成並停機**：8-core CPU strict dev `<= 2024-07-31`（花 `~0.14 CU`，結餘 `254.72 CU`）；Calibration ＋ 5-seed `power_precheck`：B `0/5`、C `0/5`（`stop_low_power`）、D 正負皆負；Arm A `5/5 PASS (open)` → Full Dev（3,323 場）`REJECT`（`gold` dev `-0.11pp`、terminal `-0.20pp`）；holdout 0% 未觸碰，已寫入實驗記錄存檔（分支唔併入 `main`）。
+- **`8eb5e3caea2f`**：`EXP-20261201-21`（`jchange3`）實驗記錄併入 `main`（`./保存.sh` docs-only quick gate `12.1s`；分支唔會併入 `main`）。
 - 清走重開機中斷嘅 `self-repair-tennis-wong-choi-daily-20261203`（5,243 個半檢出刪除檔，無用戶獨有工作）。
-- 進行中（Wave 2）：NBA Astra 三分區只讀審計（`astra-nba-ingest`、`astra-nba-model`、`astra-nba-settle`）已於 `queue2.sh` 啟動，兼待 21:00 AEDT 後核實首轉 live NBA M3；下一批做 AU 逐場封存（`task_39ea780f`）、AU #2/#10、網球 TML 身份歷史修復＋Elo `INSERT OR IGNORE`、自動維修 Luna→Terra 後備。
+- **Wave 2 完成項目（21:00–23:55）**：
+  - **NBA Astra／research 三分區審計完成**（`wt-nba-audit`，detached `2360ad48d`）：`r-astra-nba-ingest.md`（0 P0 / 4 P1 / 1 P2）、`r-astra-nba-model.md`（0 P0 / 2 P1 / 2 P2）、`r-astra-nba-settle.md`（0 P0 / 4 P1 / 2 P2）。
+  - **NBA ingest P1 修正已寫好待審**（`wt-nbafix`，分支 `claude-nba-ingest-p1-20261204`，`0de2421e`，`.agents/skills/nba/` 686 測試＋`--quick` 全綠）：已寫 `briefs/sol-nba-ingest-p1.md`，待 Sol 覆核。
+  - **NBA settle 工作樹就緒**（`wt-nba-settle-fix`，分支 `claude-nba-settle-p1-20261204` off `8eb5e3ca`，待下輪實作 `r-astra-nba-settle.md` P1 #1–#4＋P2 #6）。
+  - **今晚 `2026-12-05 21:00` Live NBA M3 首次核實通過**：run manifest `succeeded`（9m50s、0 error/warning）；454 腿＋1,122 條帳本全帶 `nba_engine:ms2m3:208dc2de:7fd7e774f78377ba`、`p_ms4`、`p_ms2_m2`；4 隊 `m3_history` 正常（PHI:5, ATL:4, SAS:6, DAL:2）；今晚 `fg_out=[]`/`returning=[]`（無回退），`M3F` 正常列喺 `forward_tests/nba.json`。尚待 Opus 確認 `EXP-20261203-01` M3F 門檻字眼。
+  - **Ladbrokes 每日「停止分析」誤會查清＋Dashboard 修正過 Sol `SHIP`**：`nba_ladbrokes.py` 其實喺 `2026-12-05` 21:04 正常跑完兩場（`PHI_ATL` 199/237 腿→`1.89x`、`SAS_DAL` 189/217 腿→`1.97x`）並於 21:12 部署 Cloudflare，純因兩場 `< 2.0` 全判 `NO_BET quote_under_2`，舊 dashboard 唔匯出／唔顯示 `NO_BET` 活動而淨係展示 `2026-12-04`。已於 `wt-lb-ui`（`claude-nba-ladbrokes-ui-20261204`，`20eee2bd`）修正（`ladbrokes_activity`＋`ladbrokes_scanned_days` 統一日期邊界＋主頁清楚寫明當日已分析場數、取得組合報價場數同各場 `NO_BET` 原因，不改模型／ROI），`test_nba_tracking.py` 50 passed、`test_static_template.mjs` 170 passed、`./檢查.sh --quick` 全綠，並獲 Codex Sol 第五輪 **`SHIP`**（`r-sol-nba-ladbrokes-ui-r5.md`）。因今晚部機高負載（LoL／OBS）令 `./保存.sh` 跑去 `Shared Wong Choi` 53% 撞出無關 `F`，已潔淨中止 `task-1474` 並還原 `wt-lb-ui` 至 `20eee2bd`，待部機閒置後直接執行 `./保存.sh`＋Cloudflare 部署。
+- **最新交接檔**：`~/WongChoiData/WongChoiControl/handover/2026-12-04-23h-handover.md`（接替 `2026-12-04-claude-handover.md`）。
 未完成（交接）：
-- AU 逐場發佈版本索引（開跑後封存）：session 卡 task_39ea780f 等 Kelvin 開；`claude-au-freeze-20261203` 只作參考。
-- 隊列後續：AU #2/#10、TML 身份修復＋Elo INSERT OR IGNORE、自動維修 Luna→Terra 後備；網球 tennisdata／heuristic 級別行未收緊；21:00 後核 live M3。
+- **第一優先（無需寫 code）**：部機閒置時喺 `wt-lb-ui` 跑 `./保存.sh` 上線 `claude-nba-ladbrokes-ui-20261204`（`20eee2bd`）＋觸發 `wongchoi-scheduler` Cloudflare Dashboard deploy，然後刪走 `wt-lb-ui`。
+- **第二優先（NBA）**：Sol 覆核並發佈 `wt-nbafix`（`sol-nba-ingest-p1.md`）；實作 `wt-nba-settle-fix`（延期／取消波處理、postgame 先計 ROI／校準後 deploy、`updated="nba_featured"`、`clv["pp"]`、forward 狀態修復）同 `r-astra-nba-model.md` P1（`Questionable` 復出政策＋`min_corpus_m2.py:22` 收市讓分時間戳）；Opus 確認 M3F 門檻字眼。
+- **其他**：AU 逐場發佈版本索引（`task_39ea780f` 等 Kelvin 決定生效日同 D1 依賴）；AU 審計 #2/#10；網球 TML 身份歷史修復（`wt-repair` `0f50840a4`）＋Elo `INSERT OR IGNORE`/`v2`（`elo_history.py`，可卸載去 Colab CLI）＋tennisdata／heuristic 級別行；覆核自動維修 `self_repair_triage.py` Luna→Terra low 後備係咪仍需補寫。
