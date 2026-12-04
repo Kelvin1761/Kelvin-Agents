@@ -56,6 +56,7 @@ LEDGER_NAME = "codex_delegations.jsonl"
 # role -> (model family, reasoning effort, sandbox)
 ROLES: dict[str, tuple[str, str, str]] = {
     "grunt": ("terra", "medium", "workspace-write"),
+    "analyze": ("terra", "medium", "read-only"),  # 唯讀 Terra：安全分析不可信覆盤／診斷封包
     "review": ("sol", "high", "read-only"),
     "quick": ("luna", "low", "read-only"),
     "chore": ("luna", "medium", "workspace-write"),
@@ -68,17 +69,36 @@ FAMILY_BUDGET_PP = {"terra": 45.0, "sol": 30.0, "astra": 15.0}
 FALLBACK_MODELS = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol",
                    "luna": "gpt-6-luna", "astra": "gpt-6.2-astra"}
 
-# Gemini（Antigravity CLI）：role -> (effort, write?)。一律用最新非 flash／lite 系列（而家 Hydrogen）；
-# Kelvin 2026-11-25：唔准用 Gemini Flash。quick／chore 同 Codex 嘅 Luna 角色同名 —— Gemini 用唔到就退返 Luna。
+# Gemini（Antigravity CLI）：role -> (effort, write?)。
+# Kelvin 2026-12-04：訂咗 Gemini Pro 後按分級用 Neon（旗艦／B級覆核／sprint）同 Hydrogen（日常／自動化）；唔用 Flash/Lite。
+GEMINI_TIER_ORDER = ("neon", "hydrogen", "carbon")
 GEMINI_ROLES: dict[str, tuple[str, bool]] = {
     "scan": ("medium", False),
     "third": ("high", False),
     "quick": ("low", False),
     "chore": ("medium", True),
     "sprint": ("high", True),
+    "b_review": ("xhigh", False),  # Neon 獨立 B 級覆核（Sol 之後第二選，唔准用 Hydrogen）
+    "b_write": ("high", True),     # Neon B 級實作（寫完必經獨立 Sol／Opus 覆核）
+}
+GEMINI_ROLE_TIER: dict[str, str] = {
+    "scan": "hydrogen",
+    "third": "hydrogen",
+    "quick": "hydrogen",
+    "chore": "hydrogen",
+    "sprint": "neon",
+    "b_review": "neon",
+    "b_write": "neon",
 }
 # Gemini 用唔到嗰陣退返邊個 Codex 角色
-GEMINI_FALLBACK_ROLE = {"scan": "quick", "quick": "quick", "chore": "chore", "sprint": "grunt"}
+GEMINI_FALLBACK_ROLE = {
+    "scan": "quick",
+    "quick": "quick",
+    "chore": "chore",
+    "sprint": "grunt",
+    "b_review": "review",
+    "b_write": "grunt",
+}
 GEMINI_WRITE_RULES = """- 改檔只可以用改檔工具；測試同 git commit 由 Claude 做。
 """
 # Hydrogen 唯一准行嘅命令：純 Python 唯讀搜尋 wrapper（Kelvin 2026-11-26：冇得 grep 就搵唔到 code）。
@@ -136,13 +156,13 @@ TIGHT_PER_DAY = 4.0
 TIGHT_ROLES = frozenset({"review", "quick", "chore"})
 
 BRIEF_PREAMBLE = """\
-你係被 Claude Code 委派嘅子任務（Claude 主導、Codex 分擔，見 AGENTS.md）。
+你係被 {orchestrator} 委派嘅子任務（主導／分擔分工，見 AGENTS.md）。
 硬性規則：
 - 唔准 git commit／push／merge，唔准行 ./保存.sh、deploy、Telegram、launchd 或者任何排程。
 - 唔准再委派畀其他 agent。
 - 唔准郁 holdout、唔准改 docs/model-evaluation-contract.md。
 - 唔肯定就照講唔肯定，唔好砌結論；冇跑過嘅嘢唔好講「通過」。
-- 最後答覆用中文，最多 {limit} 字：做咗咩／發現咩、改咗邊啲檔（如有）、未確定或者要 Claude 判斷嘅嘢。
+- 最後答覆用中文，最多 {limit} 字：做咗咩／發現咩、改咗邊啲檔（如有）、未確定或者要總指揮判斷嘅嘢。
 
 任務：
 """
@@ -227,8 +247,18 @@ def eligible_gemini(slugs: list[str]) -> list[str]:
     return out
 
 
-def latest_gemini(effort: str, slugs: list[str] | None = None) -> str:
-    """最新非 flash／lite 系列（Kelvin 2026-11-25：唔用 Flash）。effort 冇就揀最近嘅。"""
+def _gemini_tier_rank(name: str) -> int:
+    """分級排位：未知新非 flash/lite 系列排最高（自動追新），其餘跟 GEMINI_TIER_ORDER。"""
+    if name in GEMINI_TIER_ORDER:
+        return len(GEMINI_TIER_ORDER) - GEMINI_TIER_ORDER.index(name)
+    return len(GEMINI_TIER_ORDER) + 1
+
+
+def latest_gemini(effort: str, slugs: list[str] | None = None, tier: str | None = None) -> str:
+    """最新非 flash／lite 系列（Kelvin 2026-11-25：唔用 Flash）。
+
+    tier 指定時（如 "hydrogen"／"neon"）優先揀嗰個系列最高版本；冇就跟 (版本, 分級) 排最高。
+    effort 冇就揀最近嘅。"""
     slugs = gemini_catalog() if slugs is None else slugs
     by_base: dict[tuple, dict[str, str]] = {}
     for slug in slugs:
@@ -238,10 +268,15 @@ def latest_gemini(effort: str, slugs: list[str] | None = None) -> str:
         name = m.group(2)
         if name in GEMINI_EXCLUDED:
             continue
-        by_base.setdefault((_version(m.group(1)), name), {})[m.group(3)] = slug
+        by_base.setdefault((_version(m.group(1)), _gemini_tier_rank(name), name), {})[m.group(3)] = slug
     if not by_base:
-        return f"{GEMINI_FALLBACK}-{effort}"
-    efforts = by_base[max(by_base)]
+        base = f"gemini-4-{tier}" if tier else GEMINI_FALLBACK
+        return f"{base}-{effort}"
+    if tier:
+        tier_keys = [k for k in by_base if k[2] == tier]
+        efforts = by_base[max(tier_keys)] if tier_keys else by_base[max(by_base)]
+    else:
+        efforts = by_base[max(by_base)]
     if effort in efforts:
         return efforts[effort]
     want = GEMINI_EFFORTS.index(effort) if effort in GEMINI_EFFORTS else 1
@@ -432,14 +467,60 @@ CODEX_AMPLE_PER_DAY = 8.0
 CLAUDE_SLACK_PP = 15.0
 
 MODES = {
-    "offload-max": "Claude 額度緊，或者 Codex 有大把：實作同重活派 Terra、覆核派 Sol（唔開 Opus subagent）、讀檔／摘要派 Hydrogen；Gemini／Codex 用唔到先用 Sonnet／Haiku subagent；Opus 只做計劃、判決、保存",
-    "offload-light": "Claude 緊但 Codex 都緊：只派 review／quick／chore；Claude 本週 ≥85% 先可以 --force 派 grunt",
-    "balanced": "兩邊都正常：照常規分工（機械式先試 Hydrogen，重活 Terra，結論要第二意見就 Sol）",
-    "keep-claude": "Codex 緊而 Claude 有大把：日常交 Sonnet／Haiku subagent，Opus 做判斷同難嘢，Codex 留畀 review",
-    "claude-only": "Codex 停派：全部 Claude 做，查詢用 Haiku、讀檔／實作用 Sonnet subagent，Opus 只做判斷同覆核",
-    "use-codex": "Codex 用得慢、就嚟重置（唔用就嘥）：日常類 Codex 行先（排喺 Hydrogen 前）、系列預算放寬；可以加開 Sol 覆核／Astra 預審；Opus 照做總指揮",
+    "offload-max": "Claude 額度緊，或者 Codex 有大把：查詢／掃描／A 級改檔先派 Gemini Pro（Hydrogen／Neon）；重活／shell 派 Terra、覆核派 Sol（唔開 Opus subagent）；Gemini／Codex 用唔到先用 Sonnet／Haiku subagent；重算圖／回測派 Colab CLI",
+    "offload-light": "Claude 緊但 Codex 都緊：日常盡量派 Gemini Pro（quick／chore／scan）或 Colab CLI；Codex 只派 review／quick／chore；Claude 本週 ≥85% 先可以 --force 派 grunt",
+    "balanced": "四方均衡（Claude ＋ Codex ＋ Gemini Pro ＋ Colab CLI）：日常查詢／掃描／A 級改檔先派 Gemini Pro；重活／shell 測試派 Terra；B 級覆核派 Sol（次選 Neon）；重計算／GPU 派 Colab CLI；Opus 做總指揮同判決",
+    "keep-claude": "Codex 緊而 Claude 有大把：查詢／掃描先派 Gemini Pro、日常交 Sonnet／Haiku subagent，Opus 做判斷同難嘢，Codex 留畀 Sol review",
+    "claude-only": "Codex 停派：查詢／掃描／A 級改檔先派 Gemini Pro（用唔到先交 Haiku／Sonnet），B 級覆核派 Gemini Neon 或 Opus 自己覆核",
+    "use-codex": "Codex 用得慢、就嚟重置（唔用就嘥）：日常類 Codex 行先（排喺 Gemini 前）、系列預算放寬；可以加開 Sol 覆核／Astra 預審；Opus 照做總指揮",
     "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：日常（查詢、改動、feature）交 Sonnet／Haiku subagent 或 Opus 自己做，覆核／設計照派 Sol／Astra 攞獨立意見",
 }
+
+COLAB_MONTHLY_SURPLUS_BALANCE = 60.0
+COLAB_MIDMONTH_SURPLUS_BALANCE = 180.0
+
+
+def read_colab_usage(runner=None) -> dict | None:
+    """讀 `colab usage` 剩餘 Compute Units（200 CU/月 Pro 配額）；pytest 下預設唔跑真實 CLI。"""
+    if runner is None and "PYTEST_CURRENT_TEST" in os.environ:
+        return None
+    if runner is None and shutil_which("colab") is None:
+        return None
+    try:
+        proc = (runner or subprocess.run)(["colab", "usage"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    bal = re.search(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units", out, re.I)
+    rate = re.search(r"Usage rate:\s*([0-9]+(?:\.[0-9]+)?)\s*/hr", out, re.I)
+    active = re.search(r"Active assignments:\s*(\d+)", out, re.I)
+    if not bal:
+        return None
+    return {
+        "balance": float(bal.group(1)),
+        "rate_per_hr": float(rate.group(1)) if rate else 0.0,
+        "active": int(active.group(1)) if active else 0,
+    }
+
+
+def colab_surplus(usage: dict | None, today=None) -> str | None:
+    """月底前仲剩大量 Colab CU → 主動建議 `use-colab` 卸載重計算／消融／Blender／Qwen LLM。"""
+    if not usage:
+        return None
+    bal = float(usage.get("balance") or 0.0)
+    import calendar
+    from datetime import date as Date
+    d = today or Date.today()
+    days_in_month = calendar.monthrange(d.year, d.month)[1]
+    days_left = days_in_month - d.day
+    if (days_left <= 7 and bal >= COLAB_MONTHLY_SURPLUS_BALANCE) or (
+        d.day >= 15 and bal >= COLAB_MIDMONTH_SURPLUS_BALANCE
+    ):
+        return (f"Colab 仲剩 {bal:.1f} CU（距離月底尚餘 {days_left} 日，唔用會過期）—— "
+                "主動將重型回測／walk-forward 消融／Blender 算圖／Colab Qwen2.5-14B/32B 掃描卸載去 `colab run`")
+    return None
 
 # ── 用得慢就多用（Kelvin 2026-11-26）：額度唔止「快用完要慳」，仲有「用得慢、就嚟重置 = 唔用就嘥」──
 # 每個池（Codex 7 日窗、Claude 每週）：就嚟重置（≤ SURPLUS_WITHIN_DAYS 日）而剩低嘅夠多，
@@ -755,12 +836,22 @@ def cmd_status(args) -> int:
         mark = "✓" if role_allowed(role, state) else "✗"
         print(f"  {mark} {role:<6} {latest_model(family):<16} effort={effort:<6} {sandbox}")
     paused = gemini_paused_until()
-    print("Gemini（agy）：" + (f"⛔ 額度用完，{_fmt_reset(paused)} 之後再試" if paused else "✓ 可派（冇得讀額度，撞 429 先自動停 5 個鐘）"))
+    print("Gemini（agy）：" + (f"⛔ 額度用完，{_fmt_reset(paused)} 之後再試" if paused else "✓ 可派（撞 429 先按重置時間停派）"))
     for role, (effort, write) in GEMINI_ROLES.items():
         mark = "✗" if paused else "✓"
+        tier = GEMINI_ROLE_TIER.get(role)
         fb_role = GEMINI_FALLBACK_ROLE.get(role)
         fb = f"（停派時退返 Codex {fb_role}＝{ROLES[fb_role][0].title()}）" if fb_role else ""
-        print(f"  {mark} {role:<6} {latest_gemini(effort):<26} {'寫入' if write else '唯讀'}{fb}")
+        print(f"  {mark} {role:<8} {latest_gemini(effort, tier=tier):<26} {'寫入' if write else '唯讀'}{fb}")
+    colab = read_colab_usage()
+    if colab is not None:
+        print(f"Colab CLI：✓ 剩餘 {colab['balance']:.1f} CU（rate {colab['rate_per_hr']:.2f}/hr，active={colab['active']}）")
+        if cs := colab_surplus(colab):
+            print(f"  💡 {cs}")
+    elif shutil_which("colab"):
+        print("Colab CLI：✓ 已安裝（`colab usage` 暫讀唔到）")
+    else:
+        print("Colab CLI：✗ 未安裝")
     spent = family_spent(limits)
     if spent is not None:
         print("Codex 每週預算（pp，重疊時間分攤估算；舊紀錄沿用舊算法）：" + "，".join(
@@ -778,7 +869,7 @@ def cmd_status(args) -> int:
         for role, row in sorted(summary.items()):
             print(f"  {role:<6} {row['runs']} 次（成功 {row['ok']}），"
                   f"input {row['input']:,} / output {row['output']:,} tokens")
-    out = {"state": state, "reason": why}
+    out = {"state": state, "reason": why, "colab": colab, "colab_surplus": colab_surplus(colab)}
     if args.claude_weekly is not None and args.claude_resets:
         mode, pace = offload_mode(state, limits, args.claude_weekly, _parse_ts(args.claude_resets))
         print(f"分工模式：{mode} —— {pace}")
@@ -792,6 +883,9 @@ def cmd_status(args) -> int:
         print("分工模式：未計（加 --claude-weekly <%> --claude-resets <ISO> ，數字由 get_usage 嚟）")
         if state in ("normal", "unknown") and (x := codex_surplus(limits)):
             print(f"  💡 {x.describe()} —— 可以加做：{SURPLUS_IDEAS['codex']}")
+    if getattr(args, "orchestrator", "claude") == "gemini":
+        print("總指揮模式：Gemini Orchestrator / Neon（B 級獨立覆核必經 Codex Sol，其次 Opus）")
+        out["orchestrator"] = "gemini"
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
     return 0
@@ -1065,22 +1159,32 @@ def _probe_once() -> list[dict]:
     return results
 
 
-# ── 派工路由（Kelvin 2026-11-25）：按三邊額度揀邊個做，Opus 永遠兜底 ──────────────
-# 每類工作嘅優先次序：(角色, provider)；"opus" = Claude 自己做。B 級覆核永遠唔會落到淨係 Hydrogen。
+# ── 派工路由（Kelvin 2026-12-04）：四方均衡 ＋ 雙總指揮（Claude 預設 / Gemini 後備）──────────────
+# 每類工作嘅優先次序：(角色, provider)；"opus" = Claude 自己做；"gemini_orch" = Gemini 自己做。
+# B 級覆核必經跨家族獨立模型（Sol → Neon/Opus），絕不落到 Hydrogen／Sonnet 或自我覆核。
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
-    # Kelvin 2026-11-30：多用 Claude Sonnet／Haiku subagent（Agent tool 嘅 model: "sonnet"／"haiku"）慳 Opus。
-    # 佢哋同 Opus 共用 Claude 每週額度但平好多：排喺 Gemini／Codex 之後、Opus 之前；查詢用 Haiku、其餘用 Sonnet。
-    # Kelvin 2026-12-01：Hydrogen（Gemini）退出日常分工，額度留畀自動化 —— 覆盤寫手（review_ai）同自動維修診斷
-    # （self_repair）直接叫 Hydrogen，唔經 route。日常改由 Codex／Claude subagent 做。
-    "lookup": ("A", [("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
-    "big-read": ("A", [("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
-    "edit": ("A", [("chore", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
-    "feature": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改"),
-    "heavy": ("A", [("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "大型實作、長時間腳本、重構（太大就拆細畀 sprint）"),
-    "3d": ("C", [("grunt", "codex"), ("opus", "")], "3D／Blender（bpy）、遊戲素材；難題先 route design"),
-    "review": ("B", [("review", "codex"), ("opus", "")], "B 級覆核：模型、leakage、release、排程（Opus 頂上時可加 third 輔助）"),
-    "design": ("C", [("design", "codex"), ("review", "codex"), ("opus", "")], "架構／實驗設計／Hydrogen、Terra 做兩次都唔掂嘅難題"),
-    "arbitrate": ("C", [("deep", "codex"), ("opus", "")], "Sol 同 Opus 真分歧嘅終審"),
+    "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
+    "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
+    "edit": ("A", [("chore", "gemini"), ("chore", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
+    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改（Neon sprint 優先）"),
+    "heavy": ("A", [("grunt", "codex"), ("sprint", "gemini"), ("sonnet", "claude"), ("opus", "")], "大型實作、要跑 shell 測試、重構"),
+    "3d": ("C", [("grunt", "codex"), ("sprint", "gemini"), ("opus", "")], "3D／Blender（bpy）、Three.js（重算圖 offload 去 Colab）"),
+    "review": ("B", [("review", "codex"), ("b_review", "gemini"), ("opus", "")], "B 級獨立覆核：Sol 優先、次選 Gemini 4 Neon，唔落 Hydrogen／Sonnet"),
+    "design": ("C", [("design", "codex"), ("review", "codex"), ("b_review", "gemini"), ("opus", "")], "架構／實驗設計／難題"),
+    "arbitrate": ("C", [("deep", "codex"), ("b_review", "gemini"), ("opus", "")], "分歧終審"),
+    "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("opus", "")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
+}
+GEMINI_ORCH_ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
+    "lookup": ("A", [("gemini_orch", "gemini"), ("quick", "codex"), ("haiku", "claude")], "查詢、搵 code、讀 log"),
+    "big-read": ("A", [("gemini_orch", "gemini"), ("quick", "codex"), ("sonnet", "claude")], "一次過讀大批資料／語料／實驗記錄"),
+    "edit": ("A", [("gemini_orch", "gemini"), ("chore", "codex"), ("sonnet", "claude")], "簡單機械式改動"),
+    "feature": ("A", [("gemini_orch", "gemini"), ("grunt", "codex"), ("sonnet", "claude")], "A 級細 feature、測試、批量改"),
+    "heavy": ("A", [("grunt", "codex"), ("gemini_orch", "gemini"), ("sonnet", "claude")], "大型實作、要跑 shell 測試（Codex Terra 優先）"),
+    "3d": ("C", [("grunt", "codex"), ("gemini_orch", "gemini")], "3D／Blender（bpy）、Three.js（重算圖 offload Colab）"),
+    "review": ("B", [("review", "codex"), ("opus", "")], "B 級獨立覆核（Gemini 做總指揮時必經 Codex Sol，其次 Opus；絕不自我覆核）"),
+    "design": ("C", [("design", "codex"), ("review", "codex"), ("opus", ""), ("gemini_orch", "gemini")], "架構／實驗設計／難題"),
+    "arbitrate": ("C", [("deep", "codex"), ("opus", "")], "分歧終審（獨立於 Gemini）"),
+    "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("gemini_orch", "gemini")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
 }
 # 日常類：有餘嘅池可以排前；覆核／設計／終審要獨立意見，次序唔郁
 CLAUDE_SUBAGENTS = {"sonnet": 'Sonnet subagent（Agent tool，model: "sonnet"）',
@@ -1090,14 +1194,21 @@ CLAUDE_EXHAUSTED = 95.0
 
 
 def candidate_problem(role: str, provider: str, codex: Limits | None, codex_state: str,
-                      gemini_problem: str | None, claude_used: float | None) -> str | None:
+                      gemini_problem: str | None, claude_used: float | None,
+                      colab_available: bool | None = None) -> str | None:
     """呢個人選而家用唔用得？用得 = None；用唔得 = 原因。"""
+    if role == "gemini_orch":
+        return gemini_problem
+    if provider == "colab":
+        avail = (shutil_which("colab") is not None) if colab_available is None else colab_available
+        return None if avail else "colab CLI 唔喺 PATH"
     if role in CLAUDE_SUBAGENTS or role == "opus":
         if claude_used is not None and claude_used >= CLAUDE_EXHAUSTED:
             return f"Claude 本週 {claude_used:.0f}% ≥ {CLAUDE_EXHAUSTED:.0f}%"
         return None
     if provider == "gemini":
-        return gemini_problem or model_is_bad(latest_gemini(GEMINI_ROLES[role][0]))
+        tier = GEMINI_ROLE_TIER.get(role)
+        return gemini_problem or model_is_bad(latest_gemini(GEMINI_ROLES[role][0], tier=tier))
     if codex_state == "stop":
         return "Codex 停派"
     if not role_allowed(role, codex_state):
@@ -1110,8 +1221,10 @@ def _pool(role: str, provider: str) -> str:
 
 
 def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str | None,
-          claude_used: float | None = None, claude_resets_at: float | None = None, now: float | None = None) -> dict:
-    risk, chain, desc = ROUTES[task]
+          claude_used: float | None = None, claude_resets_at: float | None = None, now: float | None = None,
+          orchestrator: str = "claude", colab_available: bool | None = None) -> dict:
+    table = GEMINI_ORCH_ROUTES if orchestrator == "gemini" else ROUTES
+    risk, chain, desc = table[task]
     extra = {}
     if codex_state in ("normal", "unknown") and (c := codex_surplus(codex, now)):
         extra["codex"] = c
@@ -1123,15 +1236,16 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         chain = sorted(chain, key=lambda c: -urgency.get(_pool(*c), 0.0))
     skipped = []
     for role, provider in chain:
-        problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used)
+        problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
+                                    colab_available=colab_available)
         if problem is None:
             pool = _pool(role, provider)
             return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
-                    "skipped": skipped,
+                    "orchestrator": orchestrator, "skipped": skipped,
                     "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
         skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
-    return {"task": task, "risk": risk, "role": None, "provider": None, "skipped": skipped,
-            "surplus": None}
+    return {"task": task, "risk": risk, "role": None, "provider": None, "orchestrator": orchestrator,
+            "skipped": skipped, "surplus": None}
 
 
 def _route_label(r: dict) -> str:
@@ -1144,10 +1258,15 @@ def _route_who(r: dict) -> str:
         return "⛔ 全部都緊：只做必要嘅嘢、拆細，或者等重置；同 Kelvin 講"
     if r["role"] == "opus":
         return "Opus 自己做"
+    if r["role"] == "gemini_orch":
+        return "Gemini Orchestrator（自己做）"
+    if r["provider"] == "colab":
+        return "Colab CLI（colab run 雲端卸載）"
     if r["role"] in CLAUDE_SUBAGENTS:
         return f"Claude {CLAUDE_SUBAGENTS[r['role']]}"
     if r["provider"] == "gemini":
-        return f"Gemini {r['role']}（{latest_gemini(GEMINI_ROLES[r['role']][0])}）"
+        tier = GEMINI_ROLE_TIER.get(r["role"])
+        return f"Gemini {r['role']}（{latest_gemini(GEMINI_ROLES[r['role']][0], tier=tier)}）"
     return f"Codex {r['role']}（{latest_model(ROLES[r['role']][0])}）"
 
 
@@ -1155,13 +1274,16 @@ def cmd_route(args) -> int:
     limits = read_limits()
     state, _ = budget_state(limits)
     gem = gemini_unavailable()
-    tasks = [args.task] if args.task else list(ROUTES)
+    orch = getattr(args, "orchestrator", "claude")
+    table = GEMINI_ORCH_ROUTES if orch == "gemini" else ROUTES
+    tasks = [args.task] if args.task else list(table)
     out = []
     for task in tasks:
         r = route(task, limits, state, gem, args.claude_weekly,
-                  _parse_ts(args.claude_resets) if args.claude_resets else None)
+                  _parse_ts(args.claude_resets) if args.claude_resets else None,
+                  orchestrator=orch)
         out.append(r)
-        risk, _, desc = ROUTES[task]
+        risk, _, desc = table[task]
         print(f"{task:<10}[{risk}] → {_route_label(r)}    ｜{desc}")
         for why in r["skipped"]:
             print(f"{'':<14}跳過 {why}")
@@ -1256,7 +1378,7 @@ def cmd_run_gemini(args) -> int:
             print(f"⛔ {problem}", file=sys.stderr)
             return 2
     effort = "xhigh" if args.effort == "max" else (args.effort if args.effort in GEMINI_EFFORTS else default_effort)
-    model = args.model or latest_gemini(effort)
+    model = args.model or latest_gemini(effort, tier=GEMINI_ROLE_TIER.get(role))
     if not eligible_gemini([model]):
         print(f"⛔ 唔准用 {model}（Kelvin 2026-11-25：唔用 Gemini Flash／Lite；型號要似 gemini-4-hydrogen-high）",
               file=sys.stderr)
@@ -1292,8 +1414,9 @@ def cmd_run_gemini(args) -> int:
     error = None
     raw_error = ""
     denied: list = []
+    orch_label = "Gemini Orchestrator" if getattr(args, "orchestrator", "claude") == "gemini" else "Claude Code"
     try:
-        preamble = BRIEF_PREAMBLE.format(limit=args.reply_limit)
+        preamble = BRIEF_PREAMBLE.format(orchestrator=orch_label, limit=args.reply_limit)
         rules = GEMINI_COMMAND_RULES.format(tool=tool)
         if write:
             rules += GEMINI_WRITE_RULES
@@ -1450,7 +1573,8 @@ def cmd_run(args) -> int:
     if not task.strip():
         print("⛔ 冇任務內容。", file=sys.stderr)
         return 2
-    prompt = BRIEF_PREAMBLE.format(limit=args.reply_limit) + task.strip() + "\n"
+    orch_label = "Gemini Orchestrator" if getattr(args, "orchestrator", "claude") == "gemini" else "Claude Code"
+    prompt = BRIEF_PREAMBLE.format(orchestrator=orch_label, limit=args.reply_limit) + task.strip() + "\n"
 
     out_file = Path(args.out) if args.out else Path(
         os.environ.get("TMPDIR", "/tmp")) / f"codex_{role}_{int(time.time())}.md"
@@ -1539,11 +1663,15 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--json", action="store_true")
     st.add_argument("--claude-weekly", type=float, help="Claude 每週已用 %%（get_usage 嘅 Weekly · all models）")
     st.add_argument("--claude-resets", help="Claude 每週重置時間（ISO，例如 2026-11-30T07:59:59Z）")
+    st.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
+                    help="總指揮模型（預設 claude；Claude 爆額時可用 gemini）")
     st.set_defaults(func=cmd_status)
     rn = sub.add_parser("run")
     rn.add_argument("role", choices=sorted(set(ROLES) | set(GEMINI_ROLES)))
     rn.add_argument("--provider", choices=["auto", "gemini", "codex"], default="auto",
-                    help="scan／quick／chore／sprint 預設 Gemini Hydrogen（用唔到退返 Luna／Terra）；codex = 指定用 Codex 版")
+                    help="scan／quick／chore／sprint／b_review 預設 Gemini（用唔到退返 Codex）；codex = 指定用 Codex 版")
+    rn.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
+                    help="總指揮（寫入任務前言，預設 claude）")
     rn.add_argument("--prompt-file")
     rn.add_argument("--add-dir", action="append", help="Gemini 唯讀角色：額外可讀嘅資料夾（可重覆）；寫入角色唔准用")
     rn.add_argument("--cd")
@@ -1559,10 +1687,12 @@ def main(argv: list[str] | None = None) -> int:
     he = sub.add_parser("health", help="模型健康：睇狀態；--probe 每個模型試一句（排程每日跑）")
     he.add_argument("--probe", action="store_true")
     he.set_defaults(func=cmd_health)
-    ro = sub.add_parser("route", help="按 Claude／Codex／Gemini 額度揀邊個做（Opus 兜底）")
+    ro = sub.add_parser("route", help="按 Claude／Codex／Gemini／Colab 額度揀邊個做")
     ro.add_argument("task", nargs="?", choices=sorted(ROUTES), help="唔填 = 列晒所有工作類型")
     ro.add_argument("--claude-weekly", type=float, help="Claude 每週已用 %%（get_usage）")
     ro.add_argument("--claude-resets", help="Claude 每週重置時間（ISO）；有先計到 Claude 用得慢")
+    ro.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
+                    help="總指揮（claude 預設 / gemini 後備）")
     ro.add_argument("--json", action="store_true")
     ro.set_defaults(func=cmd_route)
     gr = sub.add_parser("grade", help="收貨評分：accepted（收貨）／rework（要改）／redo（重做）")

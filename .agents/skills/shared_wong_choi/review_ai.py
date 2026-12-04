@@ -144,16 +144,151 @@ def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600) -> 
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180) -> tuple[dict | None, str]:
+    """官方 Gemini API（$10/月 Google AI Pro Cloud Credit）；未設 key 即跳過。"""
+    try:
+        sys.path.insert(0, str(DELEGATE.parent))
+        import colab_llm  # noqa: PLC0415
+        if colab_llm._read_gemini_api_key() is None:
+            return None, ""
+        raw = review_path.read_text(encoding="utf-8", errors="replace")
+        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
+        text, err = colab_llm.run_gemini_api(prompt, files={"review.json": raw}, timeout=min(timeout, 180))
+        if err or not text:
+            return None, err or "Gemini API 冇回覆"
+        data = _json_from(text)
+        return (data, "") if data else (None, "Gemini API 冇出合法 JSON")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _run_codex_writer(domain: str, review_path: Path, role: str = "analyze", label: str = "Terra",
+                      timeout: int = 600) -> tuple[dict | None, str]:
+    """唯讀 Codex 寫手（Terra `analyze` 或 Luna `quick`）；沙盒唯讀，唔改檔。"""
+    work = Path(tempfile.mkdtemp(prefix=f"review_ai_{label.lower()}_"))
+    try:
+        shutil.copy(review_path, work / "review.json")
+        brief = work / "brief.md"
+        brief.write_text(GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
+                                            max_hyp=MAX_HYP), encoding="utf-8")
+        out = work / "out.md"
+        proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, "--provider", "codex",
+                               "--cd", str(work), "--prompt-file", str(brief), "--out", str(out),
+                               "--title", f"覆盤 AI 解讀 {domain} {review_path.stem}（{label}）",
+                               "--reply-limit", "1500", "--timeout", str(timeout)],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout + 120, env=_env())
+        reply = out.read_text(encoding="utf-8") if out.exists() else ""
+        if proc.returncode != 0 or not reply:
+            return None, ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
+        data = _json_from(reply)
+        return (data, "") if data else (None, f"{label} 冇出合法 JSON")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900) -> tuple[dict | None, str]:
+    """Plan B-2：Colab T4 開源模型（Qwen2.5-7B-Instruct）寫覆盤解讀。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None, "pytest skip colab_llm"
+    try:
+        sys.path.insert(0, str(DELEGATE.parent))
+        import colab_llm  # noqa: PLC0415
+        raw = review_path.read_text(encoding="utf-8", errors="replace")[:55000]
+        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
+        text, err = colab_llm.run_colab_llm(prompt, files={"review.json": raw}, tier="fast", timeout=timeout)
+        if err or not text:
+            return None, err or "Colab LLM 冇回覆"
+        data = _json_from(text)
+        return (data, "") if data else (None, "Colab LLM 冇出合法 JSON")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
-    """Hydrogen（Gemini）寫；失敗（額度停派／出錯／冇合法 JSON）就退返 Sonnet（Kelvin 2026-11-30：唔好用 Opus）。
-    同一份 brief、同一個 JSON 合約；結果入面 `_writer` = "hydrogen"|"sonnet"。之後 Python 核數字完全一樣。"""
+    """降級鏈（Kelvin 2026-12-04）：
+    Hydrogen → (官方 Gemini API 若有設) → Terra (唯讀) → Luna (唯讀) → Sonnet → Colab T4 Qwen2.5-7B。
+    全部失敗會由 _daily 啟用 Plan B-1 Python 確定性港式中文摘要＋排隊自動補跑。"""
+    errs: list[str] = []
     data, err = _run_hydrogen_writer(domain, review_path, timeout)
     if data:
         return dict(data, _writer="hydrogen"), ""
+    errs.append(f"Hydrogen: {err}")
+
+    gdata, gerr = _run_gemini_api_writer(domain, review_path, timeout)
+    if gdata:
+        return dict(gdata, _writer="gemini_api"), ""
+    if gerr:
+        errs.append(f"GeminiAPI: {gerr}")
+
+    tdata, terr = _run_codex_writer(domain, review_path, role="analyze", label="Terra", timeout=timeout)
+    if tdata:
+        return dict(tdata, _writer="terra"), ""
+    errs.append(f"Terra: {terr}")
+
+    ldata, lerr = _run_codex_writer(domain, review_path, role="quick", label="Luna", timeout=timeout)
+    if ldata:
+        return dict(ldata, _writer="luna"), ""
+    errs.append(f"Luna: {lerr}")
+
     sdata, serr = _run_sonnet_writer(domain, review_path, timeout)
     if sdata:
         return dict(sdata, _writer="sonnet"), ""
-    return None, f"Hydrogen: {err}; Sonnet: {serr}"[-400:]
+    errs.append(f"Sonnet: {serr}")
+
+    cdata, cerr = _run_colab_writer(domain, review_path, timeout)
+    if cdata:
+        return dict(cdata, _writer="colab_llm"), ""
+    if cerr:
+        errs.append(f"ColabLLM: {cerr}")
+
+    return None, "; ".join(errs)[-500:]
+
+
+def _python_fallback_review(domain: str, review: dict) -> dict:
+    """Plan B-1：三邊 AI＋Colab 全部唔可用時，直接由覆盤 JSON 砌港式中文確定性摘要（100% 唔會斷）。"""
+    parts: list[str] = ["⚠️ 所有 AI 額度暫滿，以下係 Python 確定性摘要（額度恢復後會自動補跑 AI 深度解讀）："]
+    s = review.get("summary") or {}
+    fs = review.get("featured_summary") or {}
+    if domain in ("au", "hkjc"):
+        races = s.get("races")
+        slots = s.get("slots")
+        m_hits = s.get("model_top3_hits")
+        mkt_hits = s.get("market_top3_hits")
+        w1 = s.get("model_top1_wins")
+        fav = s.get("fav_wins")
+        if races is not None and slots is not None and m_hits is not None:
+            parts.append(f"今日共 {races} 場（{slots} 個位置），模型頭三入前三 {m_hits}/{slots}，市場 {mkt_hits}/{slots}；"
+                         f"頭馬命中 {w1}/{races}（大熱 {fav}/{races}）。")
+        ma = review.get("miss_autopsy") or {}
+        counts = ma.get("counts") or ma.get("by_category") or {}
+        if isinstance(counts, dict) and counts:
+            top_ma = "、".join(f"{k} {v} 場" for k, v in list(counts.items())[:4])
+            parts.append(f"失手體檢：{top_ma}。")
+    elif fs:
+        won = fs.get("won")
+        settled = fs.get("settled")
+        roi = fs.get("roi_pct")
+        profit = fs.get("profit_u")
+        roi_str = f"，ROI {roi:+.1f}%" if isinstance(roi, (int, float)) else ""
+        prof_str = f"（{profit:+.2f}u）" if isinstance(profit, (int, float)) else ""
+        parts.append(f"精選已結算 {won}/{settled}{prof_str}{roi_str}。")
+    elif s:
+        summary_bits = [f"{k}={v}" for k, v in list(s.items())[:5] if isinstance(v, (int, float, str))]
+        if summary_bits:
+            parts.append("摘要數據：" + "、".join(summary_bits) + "。")
+
+    cohorts = [c for c in (review.get("cohorts") or []) if isinstance(c, dict) and (c.get("today_n") or 0) > 0]
+    if cohorts:
+        cohorts_sorted = sorted(cohorts, key=lambda c: abs(float(c.get("today_resid_pp") or 0.0)), reverse=True)
+        top_c = cohorts_sorted[0]
+        resid = top_c.get("today_resid_pp")
+        resid_s = f"，偏差 {resid:+.1f}pp" if isinstance(resid, (int, float)) else ""
+        parts.append(f"最顯著組別：「{top_c.get('cohort')}」{top_c.get('today_hits')}/{top_c.get('today_n')}{resid_s}。")
+
+    return {"narrative": "".join(parts)[:350], "hypotheses": []}
 
 
 def _run_sonnet_writer(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
@@ -624,9 +759,9 @@ def reviewers_unavailable() -> bool:
 def retry_pending(days: int = 14, today: str | None = None, root: Path | None = None,
                   max_files: int = 5) -> dict:
     if os.environ.get("PYTEST_CURRENT_TEST") and root is None:
-        return {"retried": 0, "healed": 0, "errors": [], "too_old": []}
+        return {"retried": 0, "healed": 0, "writer_healed": 0, "errors": [], "too_old": []}
     cutoff = Date.fromisoformat(today) if today else Date.today()
-    counts = {"retried": 0, "healed": 0, "errors": [], "too_old": []}
+    counts = {"retried": 0, "healed": 0, "writer_healed": 0, "errors": [], "too_old": []}
     roots = [Path(root)] if root is not None else [PR.output_dir(d) for d in DOMAIN_ZH]
     stop = reviewers_unavailable() if not os.environ.get("PYTEST_CURRENT_TEST") else False
     if stop:
@@ -637,12 +772,16 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                 day = path.name.removesuffix(".ai.json")
                 age = (cutoff - Date.fromisoformat(day)).days
                 data = json.loads(path.read_text(encoding="utf-8"))
-                if not data.get("hypotheses") or not (data.get("review_pending") or data.get("status") == "partial"):
+                needs_writer = bool(data.get("writer_pending") or data.get("status") in ("fallback", "gemini_failed"))
+                needs_review = bool(data.get("hypotheses") and (data.get("review_pending") or data.get("status") == "partial"))
+                if not needs_writer and not needs_review:
                     continue
                 if age >= days:
                     counts["too_old"].append(f"{path}: too old, not retried")
                     continue
-                if age < 0 or stop or counts["retried"] >= max_files:
+                if age < 0 or counts["retried"] >= max_files:
+                    continue
+                if not needs_writer and stop:
                     continue
                 domain = data.get("domain") or (directory.name if directory.name in DOMAIN_ZH else None)
                 if domain not in DOMAIN_ZH:
@@ -661,6 +800,40 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                 os.close(fd)
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
+                    if data.get("writer_pending") or data.get("status") in ("fallback", "gemini_failed"):
+                        rpath = review_file(directory, f"{day}.json")
+                        if not rpath.is_file():
+                            continue
+                        counts["retried"] += 1
+                        wdata, werr = run_gemini(domain, rpath)
+                        if not wdata:
+                            data.update(writer_error=werr)
+                            PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
+                            continue
+                        review_obj = json.loads(rpath.read_text(encoding="utf-8"))
+                        writer = str(wdata.get("_writer") or "hydrogen")
+                        narrative, dropped = fact_check(str(wdata.get("narrative") or ""), review_obj)
+                        ok_h, bad_h = check_hypotheses(wdata.get("hypotheses") or [], review_obj, domain)
+                        reviewed, reviewer, serr = review_hypotheses(domain, day, ok_h)
+                        registered = register(domain, day, reviewed, reviewer=reviewer,
+                                              writer="gemini" if writer == "hydrogen" else writer) if reviewed else 0
+                        data.update(
+                            version=VERSION, domain=domain, date=day,
+                            status="partial" if (ok_h and serr) else "ok",
+                            writer=writer, writer_pending=False, writer_error=None, error=None,
+                            narrative=narrative, dropped_sentences=dropped,
+                            hypotheses=reviewed or ok_h, rejected_hypotheses=bad_h,
+                            reviewer=reviewer, review_error=serr or None,
+                            review_pending=bool(ok_h and serr), registered=registered,
+                        )
+                        PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
+                        md = directory / f"{day}.md"
+                        if md.exists():
+                            text = md.read_text(encoding="utf-8").split("\n## 🤖 AI 解讀")[0].rstrip("\n")
+                            PR._atomic(md, text + "\n\n" + render_md(data))
+                        counts["writer_healed"] += 1
+                        counts["healed"] += 1
+                        continue
                     hyps = data.get("hypotheses") or []
                     if not hyps or not (data.get("review_pending") or data.get("status") == "partial"):
                         continue
@@ -680,8 +853,9 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                         data.update(status="partial", review_pending=True, review_error=error)
                         stop = True
                     else:
+                        w = data.get("writer") or "gemini"
                         registered = register(domain, day, reviewed, reviewer=reviewer,
-                                  writer="sonnet" if data.get("writer") == "sonnet" else "gemini") if reviewed else 0
+                                              writer="gemini" if w == "hydrogen" else w) if reviewed else 0
                         data.update(status="ok", hypotheses=reviewed, reviewer=reviewer, review_pending=False,
                                     review_error=None, sonnet_error=None, registered=registered)
                         counts["healed"] += 1
@@ -736,7 +910,6 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     data, err = run_gemini(domain, review_path)
     if not data:
-        result.update(status="gemini_failed", error=err)
         existing = out / f"{day}.ai.json"
         if existing.exists():
             try:
@@ -745,17 +918,32 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
                     return previous
             except ValueError:
                 pass
+        fb = _python_fallback_review(domain, review)
+        result.update(status="fallback", writer="python_fallback", writer_pending=True,
+                      narrative=fb["narrative"], dropped_sentences=[], hypotheses=[],
+                      rejected_hypotheses=[], registered=0, error=err)
         PR._atomic(existing, json.dumps(result, ensure_ascii=False, indent=1))
+        md = out / f"{day}.md"
+        if md.exists():
+            text = md.read_text(encoding="utf-8").split("\n## 🤖 AI 解讀")[0].rstrip("\n")
+            PR._atomic(md, text + "\n\n" + render_md(result))
+        marker = out / f".{day}.ai-telegram-sent"
+        if telegram and result["narrative"] and not marker.exists():
+            import racing_telegram as T
+            res = T.send_message(telegram_text(result), audience="content")
+            if isinstance(res, dict) and res.get("ok"):
+                PR._atomic(marker, result["generated_at"])
         return result
-    writer = "sonnet" if data.get("_writer") == "sonnet" else "hydrogen"
+    writer = str(data.get("_writer") or "hydrogen")
     narrative, dropped = fact_check(str(data.get("narrative") or ""), review)
     ok_h, bad_h = check_hypotheses(data.get("hypotheses") or [], review, domain)
-    result.update(status="partial", writer=writer, narrative=narrative, dropped_sentences=dropped, hypotheses=ok_h,
+    result.update(status="partial", writer=writer, writer_pending=False, narrative=narrative,
+                  dropped_sentences=dropped, hypotheses=ok_h,
                   rejected_hypotheses=bad_h, review_pending=True, registered=0)
     PR._atomic(out / f"{day}.ai.json", json.dumps(result, ensure_ascii=False, indent=1))
     reviewed, reviewer, serr = review_hypotheses(domain, day, ok_h)
     registered = register(domain, day, reviewed, reviewer=reviewer,
-                          writer="sonnet" if writer == "sonnet" else "gemini") if reviewed else 0
+                          writer="gemini" if writer == "hydrogen" else writer) if reviewed else 0
     result.update(status="partial" if (ok_h and serr) else "ok",
                   narrative=narrative, dropped_sentences=dropped, hypotheses=reviewed or ok_h,
                   rejected_hypotheses=bad_h, reviewer=reviewer, review_error=serr or None,
@@ -775,7 +963,8 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
 
 
 def render_md(r: dict) -> str:
-    L = ["## 🤖 AI 解讀（Gemini 寫、Python 核數字、AI 審假設（Sol／Sonnet）；只係參考，唔改模型）", "", r.get("narrative") or "—", ""]
+    writer = r.get("writer") or "Gemini"
+    L = [f"## 🤖 AI 解讀（{writer} 寫、Python 核數字、AI 審假設（Sol／Sonnet）；只係參考，唔改模型）", "", r.get("narrative") or "—", ""]
     if r.get("dropped_sentences"):
         L += [f"> 核實刪咗 {len(r['dropped_sentences'])} 句（數字或者名喺覆盤數據搵唔到）", ""]
     hs = r.get("hypotheses") or []
@@ -799,6 +988,53 @@ def telegram_text(r: dict) -> str:
     return "\n".join(x for x in lines if x)
 
 
+def _run_weekly_delegate(role: str, provider: str | None, prompt: str, work_dirs: tuple[Path, ...],
+                         timeout: int = 1200) -> tuple[str, str]:
+    """用 Neon (`b_review`) 或唯讀 Terra (`analyze`) 跑每週總結。pytest 下跳過真實 subprocess。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return "", f"pytest skip {role}"
+    work = Path(tempfile.mkdtemp(prefix=f"review_weekly_{role}_"))
+    try:
+        brief = work / "brief.md"
+        brief.write_text(prompt, encoding="utf-8")
+        out = work / "out.md"
+        cmd = [sys.executable, str(DELEGATE), "run", role]
+        if provider:
+            cmd += ["--provider", provider]
+        cmd += ["--cd", str(REPO), "--prompt-file", str(brief), "--out", str(out),
+                "--title", f"每週 AI 總結（{role}）", "--reply-limit", "1500", "--timeout", str(timeout)]
+        for d in work_dirs:
+            if Path(d).exists() and provider != "codex":
+                cmd += ["--add-dir", str(d)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout + 120, env=_env())
+        reply = out.read_text(encoding="utf-8").strip() if out.exists() else ""
+        if proc.returncode == 0 and reply:
+            return reply, ""
+        return "", (((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "", f"{type(exc).__name__}: {exc}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _python_fallback_weekly(reviews_dir: Path, since: str, until: str, ledger: Path) -> str:
+    """Plan B-1：每週所有 AI 都失敗時嘅確定性港式中文週報。"""
+    lines = [f"⚠️ 本週所有 AI 額度暫滿，以下係 Python 確定性週報（{since} → {until}）："]
+    for dom, zh in DOMAIN_ZH.items():
+        ddir = reviews_dir / dom
+        files = sorted(p for p in ddir.glob("*.json") if not p.name.endswith((".ai.json", ".investigate.json"))
+                       and since <= p.stem <= until) if ddir.is_dir() else []
+        lines.append(f"• {zh}：過去 7 日共有 {len(files)} 份覆盤記錄。")
+    watching = 0
+    if ledger.is_file():
+        for row_txt in ledger.read_text(encoding="utf-8").splitlines():
+            if '"watching"' in row_txt:
+                watching += 1
+    lines.append(f"• 假設帳觀察中（watching）：{watching} 項。")
+    return "\n".join(lines)
+
+
 def weekly(telegram: bool = False, today: str | None = None) -> dict:
     until = today or Date.today().isoformat()
     since = (Date.fromisoformat(until) - timedelta(days=7)).isoformat()
@@ -815,17 +1051,57 @@ def weekly(telegram: bool = False, today: str | None = None) -> dict:
     except Exception as exc:  # noqa: BLE001 —— 清單失敗：明講，唔好叫 Opus 讀舊檔（Sol）
         gap_path = f"（今週改善空間清單產生失敗：{type(exc).__name__}；唔好讀舊檔，改為由覆盤／假設帳自己揀 3 項並註明清單失敗）"
         print(f"gap_report 失敗：{exc}", file=sys.stderr)
-    text, err = _claude(OPUS_WEEKLY.format(reviews_dir=reviews_dir, since=since, until=until, ledger=ledger_path(),
-                                           sweep_dir=sweep_dir, gap_report=gap_path),
-                        "opus", timeout=1200, read_dirs=(reviews_dir, ledger_path().parent, sweep_dir))
-    result = {"version": VERSION, "kind": "weekly", "since": since, "until": until, "text": text, "error": err or None,
+    prompt = OPUS_WEEKLY.format(reviews_dir=reviews_dir, since=since, until=until, ledger=ledger_path(),
+                                sweep_dir=sweep_dir, gap_report=gap_path)
+    dirs = (reviews_dir, ledger_path().parent, sweep_dir)
+    writer = "opus"
+    errs: list[str] = []
+    text, err = _claude(prompt, "opus", timeout=1200, read_dirs=dirs)
+    if err or not text:
+        errs.append(f"Opus: {err or 'empty'}")
+        text, nerr = _run_weekly_delegate("b_review", "gemini", prompt, dirs, timeout=900)
+        if text:
+            writer = "neon"
+        else:
+            errs.append(f"Neon: {nerr}")
+            text, terr = _run_weekly_delegate("analyze", "codex", prompt, dirs, timeout=900)
+            if text:
+                writer = "terra"
+            else:
+                errs.append(f"Terra: {terr}")
+                text, serr = _claude(prompt, "sonnet", timeout=900, read_dirs=dirs)
+                if text and not serr:
+                    writer = "sonnet"
+                else:
+                    errs.append(f"Sonnet: {serr or 'empty'}")
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        try:
+                            sys.path.insert(0, str(DELEGATE.parent))
+                            import colab_llm  # noqa: PLC0415
+                            text, cerr = colab_llm.run_colab_llm(prompt, tier="balanced", timeout=900)
+                            if text:
+                                writer = "colab_llm"
+                            elif cerr:
+                                errs.append(f"ColabLLM: {cerr}")
+                        except Exception as exc:  # noqa: BLE001
+                            errs.append(f"ColabLLM: {exc}")
+                    else:
+                        text = ""
+    final_err = "" if text else "; ".join(errs)[-500:]
+    result = {"version": VERSION, "kind": "weekly", "since": since, "until": until,
+              "writer": writer if text else "python_fallback",
+              "text": text, "error": final_err or None,
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    # 失敗唔寫 .json（job_freshness 睇 weekly/*.json；失敗都寫就會當咗新鮮）
-    name = f"{until}.json" if text and not err else f"{until}.failed.log"
+    # 失敗唔寫 .json（job_freshness 睇 weekly/*.json；失敗都寫就會當咗新鮮），但另寫 .fallback.md 畀人睇
+    name = f"{until}.json" if text and not final_err else f"{until}.failed.log"
     PR._atomic(reviews_dir / "weekly" / name, json.dumps(result, ensure_ascii=False, indent=1))
-    if telegram and text:
+    fb_text = "" if text else _python_fallback_weekly(reviews_dir, since, until, ledger_path())
+    if fb_text:
+        PR._atomic(reviews_dir / "weekly" / f"{until}.fallback.md", fb_text + "\n")
+    out_msg = text or fb_text
+    if telegram and out_msg:
         import racing_telegram as T
-        T.send_message(f"🧠 Wong Choi 每週 AI 總結（{since} → {until}）\n{text}", audience="primary")
+        T.send_message(f"🧠 Wong Choi 每週{'AI ' if text else '確定性'}總結（{since} → {until}）\n{out_msg}", audience="primary")
     return result
 
 

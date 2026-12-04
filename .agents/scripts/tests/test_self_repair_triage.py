@@ -97,6 +97,7 @@ def test_terminated_calendar_and_repeated_slots(tmp_path):
 
 
 def test_terra_fallback_is_read_only(monkeypatch, tmp_path):
+    import codex_delegate
     calls = []
     class P:
         returncode, stdout, stderr = 1, "", "unavailable"
@@ -104,8 +105,11 @@ def test_terra_fallback_is_read_only(monkeypatch, tmp_path):
     bundle = tmp_path / "bundle.json"
     bundle.write_text("{}")
     T.ask_ai("test", bundle, tmp_path)
-    assert "grunt" in calls[1] and "--read-only" in calls[1]
+    assert "analyze" in calls[1]
+    assert codex_delegate.ROLES["analyze"][2] == "read-only"
+    assert calls[1][calls[1].index("--provider") + 1] == "codex"
     assert calls[1][calls[1].index("--effort") + 1] == "low"
+    assert "quick" in calls[2] and calls[2][calls[2].index("--provider") + 1] == "codex"
 
 
 def test_later_success_any_mode(tmp_path):

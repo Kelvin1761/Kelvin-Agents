@@ -665,49 +665,82 @@ class RouteTest(unittest.TestCase):
         now = time.time()
         return cd.Limits(None, cd.Window(30.0, 10080, now + 5 * 86400), now)  # 5 日：唔觸發「用得慢」
 
-    def r(self, task, state="normal", gem=None, claude=40.0, budget=None, bad=None):
+    def r(self, task, state="normal", gem=None, claude=40.0, budget=None, bad=None, orchestrator="claude", colab=True):
         with mock.patch.object(cd, "over_budget", side_effect=lambda fam, lim, entries=None: (budget or {}).get(fam)), \
              mock.patch.object(cd, "model_is_bad", side_effect=lambda m: (bad or {}).get(m)), \
              mock.patch.object(cd, "latest_model", side_effect=lambda f: cd.FALLBACK_MODELS[f]), \
-             mock.patch.object(cd, "latest_gemini", return_value="gemini-4-hydrogen-high"):
-            return cd.route(task, self.lim(), state, gem, claude)
+             mock.patch.object(cd, "latest_gemini", side_effect=lambda eff, slugs=None, tier=None: f"gemini-4-{tier or 'hydrogen'}-{eff}"):
+            return cd.route(task, self.lim(), state, gem, claude, orchestrator=orchestrator, colab_available=colab)
 
     def test_default_chain_first_choice(self):
-        # Kelvin 2026-12-01：Hydrogen 退出日常，額度留畀自動化
-        self.assertEqual((self.r("lookup")["role"], self.r("lookup")["provider"]), ("haiku", "claude"))
-        self.assertEqual(self.r("feature")["role"], "grunt")
+        # Kelvin 2026-12-04：四方均衡，Gemini Pro 重開入日常（Hydrogen quick/scan/chore, Neon sprint）
+        self.assertEqual((self.r("lookup")["role"], self.r("lookup")["provider"]), ("quick", "gemini"))
+        self.assertEqual((self.r("feature")["role"], self.r("feature")["provider"]), ("sprint", "gemini"))
+        self.assertEqual((self.r("heavy")["role"], self.r("heavy")["provider"]), ("grunt", "codex"))
         self.assertEqual(self.r("review")["role"], "review")
         self.assertEqual(self.r("design")["role"], "design")
+        self.assertEqual((self.r("compute")["role"], self.r("compute")["provider"]), ("colab", "colab"))
 
-    def test_gemini_down_falls_to_codex(self):
+    def test_gemini_down_falls_to_haiku_or_codex(self):
         r = self.r("feature", gem="Gemini 額度用完")
         self.assertEqual((r["role"], r["provider"]), ("grunt", "codex"))
-        self.assertEqual(len(r["skipped"]), 0)          # 日常本身已唔派 Gemini
+        self.assertEqual(len(r["skipped"]), 1)
+        rl = self.r("lookup", gem="Gemini 額度用完")
+        self.assertEqual((rl["role"], rl["provider"]), ("haiku", "claude"))
 
-    def test_sol_over_budget_opus_reviews(self):
+    def test_sol_over_budget_falls_to_neon_b_review_then_opus(self):
         r = self.r("review", budget={"sol": "Sol 超預算"})
-        self.assertEqual(r["role"], "opus")
+        self.assertEqual((r["role"], r["provider"]), ("b_review", "gemini"))
+        r2 = self.r("review", budget={"sol": "Sol 超預算"}, gem="429")
+        self.assertEqual(r2["role"], "opus")
 
     def test_review_never_falls_to_hydrogen(self):
+        # B 級覆核用 Neon (`b_review`) 唔用 Hydrogen，Gemini 同 Codex 都停派就交 Opus
         for args in ({"state": "stop"}, {"budget": {"sol": "x"}}):
             r = self.r("review", gem=None, **args)
-            self.assertNotEqual(r["provider"], "gemini")
+            if r["provider"] == "gemini":
+                self.assertEqual(r["role"], "b_review")
+                self.assertEqual(cd.GEMINI_ROLE_TIER[r["role"]], "neon")
+        self.assertEqual(self.r("review", state="stop", gem="429")["role"], "opus")
 
     def test_codex_tight_blocks_grunt(self):
         r = self.r("heavy", state="tight")
-        self.assertEqual(r["role"], "sonnet")          # 2026-11-30：Codex 用唔到 → Sonnet subagent 先，Opus 兜底
+        self.assertEqual((r["role"], r["provider"]), ("sprint", "gemini"))
+        r2 = self.r("heavy", state="tight", gem="429")
+        self.assertEqual(r2["role"], "sonnet")
 
     def test_everything_exhausted(self):
         r = self.r("feature", state="stop", gem="x", claude=97.0)
         self.assertIsNone(r["role"])
-        self.assertEqual(len(r["skipped"]), 3)         # grunt、sonnet、opus
+        self.assertEqual(len(r["skipped"]), 4)         # sprint、grunt、sonnet、opus
 
     def test_reviews_and_design_never_go_to_sonnet_or_haiku(self):
-        # 覆核／設計要獨立意見：Codex 停派都係 Opus，唔落平價 subagent（2026-11-30）
+        # 覆核／設計要獨立意見：即使 Codex 同 Gemini 都停派，最後兜底都係 Opus，唔落平價 subagent
         for task in ("review", "design", "arbitrate"):
-            self.assertEqual(self.r(task, state="stop")["role"], "opus", task)
+            self.assertEqual(self.r(task, state="stop", gem="429")["role"], "opus", task)
         self.assertEqual(self.r("lookup", state="stop", gem="x")["role"], "haiku")
         self.assertEqual(self.r("big-read", state="stop", gem="x")["role"], "sonnet")
+
+    def test_gemini_orchestrator_b_review_must_be_independent(self):
+        # Gemini Orchestrator / Neon 做總指揮時，B 級覆核必經 Codex Sol，其次 Opus，絕不自我覆核
+        r = self.r("review", orchestrator="gemini")
+        self.assertEqual((r["role"], r["provider"]), ("review", "codex"))
+        r2 = self.r("review", state="stop", orchestrator="gemini")
+        self.assertEqual((r2["role"], r2["provider"]), ("opus", "claude"))
+        for task in ("review", "arbitrate"):
+            self.assertNotIn("gemini", [p for _, p in cd.GEMINI_ORCH_ROUTES[task][1]])
+
+    def test_gemini_tier_selection_prefers_neon_and_respects_role_tier(self):
+        slugs = [
+            "gemini-4-hydrogen-low", "gemini-4-hydrogen-high",
+            "gemini-4-carbon-high",
+            "gemini-4-neon-high", "gemini-4-neon-xhigh",
+            "gemini-4-flash-high",
+        ]
+        self.assertEqual(cd.latest_gemini("high", slugs), "gemini-4-neon-high")
+        self.assertEqual(cd.latest_gemini("high", slugs, tier="hydrogen"), "gemini-4-hydrogen-high")
+        self.assertEqual(cd.latest_gemini("xhigh", slugs, tier="neon"), "gemini-4-neon-xhigh")
+        self.assertEqual(cd.ROLES["analyze"], ("terra", "medium", "read-only"))
 
     def test_gemini_reset_seconds_parses_agy_message(self):
         msg = '"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 68h55m35s."'
@@ -717,13 +750,16 @@ class RouteTest(unittest.TestCase):
 
     def test_bad_model_is_skipped(self):
         r = self.r("review", bad={"gpt-6.2-sol": "Sol 標咗唔正常"})
-        self.assertEqual(r["role"], "opus")
-        r = self.r("feature", bad={"gemini-4-hydrogen-high": "Hydrogen 唔正常"})
-        self.assertEqual(r["role"], "grunt")
+        self.assertEqual(r["role"], "b_review")
+        r2 = self.r("review", bad={"gpt-6.2-sol": "bad", "gemini-4-neon-xhigh": "bad"})
+        self.assertEqual(r2["role"], "opus")
+        r3 = self.r("feature", bad={"gemini-4-neon-high": "Neon 唔正常"})
+        self.assertEqual(r3["role"], "grunt")
 
-    def test_design_falls_back_to_sol_then_opus(self):
+    def test_design_falls_back_to_sol_then_neon_then_opus(self):
         self.assertEqual(self.r("design", budget={"astra": "x"})["role"], "review")
-        self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"})["role"], "opus")
+        self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"})["role"], "b_review")
+        self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"}, gem="429")["role"], "opus")
 
 
 class SurplusTest(unittest.TestCase):
@@ -762,6 +798,16 @@ class SurplusTest(unittest.TestCase):
         self.assertIsNone(cd.claude_surplus(80, self.NOW + 2 * self.DAY, self.NOW))
         self.assertIsNone(cd.claude_surplus(None, None, self.NOW))
 
+    def test_colab_usage_and_surplus(self):
+        fake_proc = mock.Mock(returncode=0, stdout="Current balance: 195.50 compute units\nUsage rate: 1.32/hr\nActive assignments: 0\n", stderr="")
+        u = cd.read_colab_usage(runner=lambda *a, **k: fake_proc)
+        self.assertEqual(u, {"balance": 195.5, "rate_per_hr": 1.32, "active": 0})
+        from datetime import date as Date
+        self.assertIsNone(cd.colab_surplus({"balance": 195.5}, today=Date(2026, 12, 4)))
+        self.assertIsNotNone(cd.colab_surplus({"balance": 195.5}, today=Date(2026, 12, 20)))
+        self.assertIsNotNone(cd.colab_surplus({"balance": 80.0}, today=Date(2026, 12, 26)))
+        self.assertIsNone(cd.colab_surplus({"balance": 40.0}, today=Date(2026, 12, 29)))
+
     def test_surplus_lifts_family_budget(self):
         entries = [{"ts": self.NOW - 3600, "model": "gpt-6.1-terra", "weekly_pp": 50.0}]
         with mock.patch.object(cd.time, "time", return_value=self.NOW):
@@ -771,24 +817,19 @@ class SurplusTest(unittest.TestCase):
     def r(self, task, codex, claude=None, claude_days=None, gem=None):
         with mock.patch.object(cd, "model_is_bad", return_value=None), \
              mock.patch.object(cd, "latest_model", side_effect=lambda f: cd.FALLBACK_MODELS[f]), \
-             mock.patch.object(cd, "latest_gemini", return_value="gemini-4-hydrogen-high"), \
+             mock.patch.object(cd, "latest_gemini", side_effect=lambda eff, slugs=None, tier=None: f"gemini-4-{tier or 'hydrogen'}-{eff}"), \
              mock.patch.object(cd.time, "time", return_value=self.NOW):
             resets = self.NOW + claude_days * self.DAY if claude_days else None
             return cd.route(task, codex, "normal", gem, claude, resets, now=self.NOW)
 
-    def test_codex_surplus_goes_before_hydrogen_for_daily_work(self):
+    def test_codex_surplus_goes_before_gemini_for_daily_work(self):
         r = self.r("feature", self.lim(30, 1))
         self.assertEqual((r["role"], r["provider"]), ("grunt", "codex"))
         self.assertIn("唔用就嘥", r["surplus"])
         self.assertEqual(self.r("lookup", self.lim(30, 1))["provider"], "codex")
-        self.assertEqual(self.r("feature", self.lim(30, 5))["provider"], "codex")  # 冇餘照舊（日常唔再派 Gemini）
+        self.assertEqual(self.r("feature", self.lim(30, 5))["provider"], "gemini")  # 冇餘：日常派 Gemini Pro
 
-    def test_daily_routes_never_use_hydrogen(self):
-        """Kelvin 2026-12-01：Gemini 額度只留畀覆盤寫手同自動維修診斷。"""
-        for task, (_, chain, _) in cd.ROUTES.items():
-            self.assertNotIn("gemini", [prov for _, prov in chain], task)
-
-    def test_claude_surplus_opus_does_daily_but_not_reviews(self):
+    def test_claude_surplus_sonnet_does_daily_but_not_reviews(self):
         self.assertEqual(self.r("edit", self.lim(50, 5), claude=40, claude_days=2)["role"], "sonnet")
         self.assertEqual(self.r("review", self.lim(50, 5), claude=40, claude_days=2)["role"], "review")
 

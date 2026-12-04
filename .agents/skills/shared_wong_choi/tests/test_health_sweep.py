@@ -69,15 +69,17 @@ def test_telegram_strips_urls():
 
 
 def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
-    """Gemini 失敗退 Luna 一定要 `--provider codex`（`run quick` 預設係 Hydrogen low）。"""
+    """Gemini 失敗退 Terra／Luna 一定要 `--provider codex`（`run quick` 預設係 Hydrogen low）。"""
     calls = []
 
     class P:
         returncode, stdout, stderr = 1, "", "fail"
     monkeypatch.setattr(H.subprocess, "run", lambda cmd, **k: calls.append(cmd) or P())
     H.run_ai({"spot_checks": [], "field_health": {}})
-    assert [c[c.index("run") + 1] for c in calls] == ["third", "quick"]
-    assert "--provider" not in calls[0] and calls[1][calls[1].index("--provider") + 1] == "codex"
+    assert [c[c.index("run") + 1] for c in calls] == ["third", "analyze", "quick"]
+    assert "--provider" not in calls[0]
+    assert calls[1][calls[1].index("--provider") + 1] == "codex"
+    assert calls[2][calls[2].index("--provider") + 1] == "codex"
 
 
 def test_build_excludes_known_retired_fields(monkeypatch):

@@ -158,15 +158,37 @@ def _json_from(text: str) -> dict | None:
         return None
 
 
+def _sonnet_fallback(prompt: str, worktree: Path, timeout: int = 600) -> tuple[dict | None, str]:
+    """Hydrogen／Terra／Luna 全部用唔到時，退返鎖定唯讀 Sonnet。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None, "pytest skip sonnet"
+    try:
+        sys.path.insert(0, str(REPO / ".agents" / "skills" / "shared_wong_choi"))
+        import review_ai  # noqa: PLC0415
+        text, err = review_ai._claude(prompt, "sonnet", timeout=min(timeout, 600), read_dirs=(worktree,))
+        if err or not text:
+            return None, err or "Sonnet 冇回覆"
+        data = _json_from(text)
+        return (data, "") if data else (None, "Sonnet 冇出合法 JSON")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def ask_ai(label: str, bundle: Path, worktree: Path, timeout: int = 900) -> tuple[dict | None, str, str]:
     work = Path(tempfile.mkdtemp(prefix="sr_triage_"))
     try:
         # 診斷包直接貼入 brief：Gemini 喺 worktree 跑，讀唔到 worktree 以外嘅檔（2026-11-26 試跑撞到）
         text = Path(bundle).read_text(encoding="utf-8", errors="replace")[:60000]
         brief = work / "brief.md"
-        brief.write_text(TASK.format(label=label, bundle=text, worktree=worktree), encoding="utf-8")
+        prompt_text = TASK.format(label=label, bundle=text, worktree=worktree)
+        brief.write_text(prompt_text, encoding="utf-8")
         err = ""
-        for role, who, extra in (("third", "Hydrogen", []), ("grunt", "Terra", ["--provider", "codex", "--effort", "low", "--read-only"])):
+        # 降級鏈：Hydrogen → Terra (analyze, 唯讀, effort=low) → Luna (quick, 唯讀) → Sonnet (唯讀)
+        for role, who, extra in (
+            ("third", "Hydrogen", []),
+            ("analyze", "Terra", ["--provider", "codex", "--effort", "low"]),
+            ("quick", "Luna", ["--provider", "codex"]),
+        ):
             out = work / f"out_{role}.md"
             proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(worktree),
                                    "--prompt-file", str(brief), "--out", str(out),
@@ -178,7 +200,10 @@ def ask_ai(label: str, bundle: Path, worktree: Path, timeout: int = 900) -> tupl
             if proc.returncode == 0 and data:
                 return data, "", who
             err = (((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}")
-        return None, err, ""
+        sdata, serr = _sonnet_fallback(prompt_text, worktree, timeout)
+        if sdata:
+            return sdata, "", "Sonnet"
+        return None, (f"{err}; Sonnet: {serr}" if serr else err)[-400:], ""
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}", ""
     finally:

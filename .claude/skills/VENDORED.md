@@ -15,16 +15,10 @@
 
 | Skill | 用嚟做咩 |
 |---|---|
-| `acquire-codebase-knowledge` | 掃 repo 出架構／慣例／測試文檔（有一個 read-only `scripts/scan.py`） |
 | `pytest-coverage` | 跑 pytest + coverage，補未覆蓋嘅行 |
-| `review-and-refactor` | code review + refactor |
 | `security-review` | 追數據流嘅安全掃描 |
-| `github-actions-hardening` | `.github/workflows/` 嘅 Actions threat model 審查 |
-| `quality-playbook` | 規格審計 / 三輪 code review / TDD 修補（**Apache 2.0**，作者 Andrew Stellman，唔係 MIT） |
 
-⚠️ **`quality-playbook` 好大**：31 個檔、836 KB，其中 `SKILL.md` 自己 **294 KB
-（≈75k tokens）**。一觸發就會佔大量 context。如果唔常用，剷走成個目錄就得。
-`quality_gate.py`（131 KB）2026-08-21 審過：冇 subprocess、冇 eval、冇網絡、冇刪除。
+（2026-12-04 清理：已移除與 `obra/superpowers` 或官方 plugin 重疊／用唔着嘅 `quality-playbook`（294 KB）、`review-and-refactor`、`acquire-codebase-knowledge`、`github-actions-hardening`。）
 
 ## 要更新嗰陣
 

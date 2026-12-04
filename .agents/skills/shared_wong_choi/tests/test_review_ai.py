@@ -76,11 +76,13 @@ def test_render_and_telegram():
     assert "香港賽馬 AI 覆盤解讀" in tg and "值得之後驗證：騎師此程弱被低估" in tg
 
 
-def test_daily_gemini_failure_does_not_raise(tmp_path, monkeypatch):
+def test_daily_gemini_failure_falls_back_to_python_summary(tmp_path, monkeypatch):
     (tmp_path / "2026-11-25.json").write_text(json.dumps(REVIEW, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setattr(R, "run_gemini", lambda d, p, timeout=600: (None, "429"))
     r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
-    assert r["status"] == "gemini_failed" and (tmp_path / "2026-11-25.ai.json").exists()
+    assert r["status"] == "fallback" and r["writer"] == "python_fallback" and r["writer_pending"] is True
+    assert "Python 確定性摘要" in r["narrative"] and "12/27" in r["narrative"]
+    assert (tmp_path / "2026-11-25.ai.json").exists()
 
 
 def test_spawn_is_off_under_pytest(monkeypatch):
@@ -471,9 +473,12 @@ def _write_review(tmp_path, day="2026-11-25"):
     return p
 
 
-def test_writer_falls_back_to_sonnet_when_hydrogen_fails(tmp_path, monkeypatch):
+def test_writer_falls_back_to_sonnet_when_hydrogen_and_codex_fail(tmp_path, monkeypatch):
     p = _write_review(tmp_path)
     monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429 quota"))
+    monkeypatch.setattr(R, "_run_gemini_api_writer", lambda *a, **k: (None, ""))
+    monkeypatch.setattr(R, "_run_codex_writer", lambda *a, **k: (None, "codex stop"))
+    monkeypatch.setattr(R, "_run_colab_writer", lambda *a, **k: (None, ""))
     seen = {}
     def fake_claude(prompt, model, timeout=600, read_dirs=()):
         seen.update(prompt=prompt, model=model, dirs=read_dirs)
@@ -481,7 +486,7 @@ def test_writer_falls_back_to_sonnet_when_hydrogen_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "_claude", fake_claude)
     data, err = R.run_gemini("hkjc", p)
     assert not err and data["_writer"] == "sonnet" and seen["model"] == "sonnet"
-    assert "review.json" in seen["prompt"] and "不可信" in seen["prompt"] or "review.json" in seen["prompt"]
+    assert "review.json" in seen["prompt"]
 
 
 def test_writer_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
@@ -494,18 +499,62 @@ def test_writer_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
     assert not err and data["_writer"] == "hydrogen"
 
 
-def test_writer_both_fail_reports_both(tmp_path, monkeypatch):
+def test_writer_all_fail_reports_combined_errors(tmp_path, monkeypatch):
     p = _write_review(tmp_path)
     monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "429"))
+    monkeypatch.setattr(R, "_run_gemini_api_writer", lambda *a, **k: (None, ""))
+    monkeypatch.setattr(R, "_run_codex_writer", lambda *a, **k: (None, "codex down"))
     monkeypatch.setattr(R, "_claude", lambda *a, **k: ("", "claude down"))
+    monkeypatch.setattr(R, "_run_colab_writer", lambda *a, **k: (None, "colab down"))
     data, err = R.run_gemini("hkjc", p)
-    assert data is None and "429" in err and "claude down" in err
+    assert data is None and "429" in err and "codex down" in err and "claude down" in err and "colab down" in err
+
+
+def test_writer_chain_terra_luna_colab_and_backfill(tmp_path, monkeypatch):
+    p = _write_review(tmp_path)
+    monkeypatch.setattr(R, "_run_hydrogen_writer", lambda *a, **k: (None, "429"))
+    monkeypatch.setattr(R, "_run_gemini_api_writer", lambda *a, **k: (None, ""))
+    seen_roles = []
+
+    def fake_codex(domain, review_path, role="analyze", label="Terra", timeout=600):
+        seen_roles.append(role)
+        if role == "analyze":
+            return None, "terra over budget"
+        return {"narrative": "Luna 覆盤。", "hypotheses": []}, ""
+
+    monkeypatch.setattr(R, "_run_codex_writer", fake_codex)
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "luna" and seen_roles == ["analyze", "quick"]
+
+    # 三邊失敗 → Plan B-2 Colab LLM
+    monkeypatch.setattr(R, "_run_codex_writer", lambda *a, **k: (None, "stop"))
+    monkeypatch.setattr(R, "_run_sonnet_writer", lambda *a, **k: (None, "claude stop"))
+    monkeypatch.setattr(R, "_run_colab_writer", lambda *a, **k: ({"narrative": "Colab 覆盤。", "hypotheses": []}, ""))
+    data, err = R.run_gemini("hkjc", p)
+    assert not err and data["_writer"] == "colab_llm"
+
+    # retry_pending 自動補寫 fallback 日期
+    (tmp_path / "2026-11-25.md").write_text("# 覆盤\n", encoding="utf-8")
+    monkeypatch.setattr(R, "run_gemini", lambda *a, **k: (None, "all down"))
+    r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
+    assert r["status"] == "fallback" and r["writer_pending"] is True
+
+    monkeypatch.setattr(R, "run_gemini", lambda *a, **k: ({"narrative": "補跑模型頭三入前三 12/27。", "hypotheses": [], "_writer": "hydrogen"}, ""))
+    monkeypatch.setattr(R, "reviewers_unavailable", lambda: False)
+    healed = R.retry_pending(today="2026-11-27", root=tmp_path)
+    assert healed["writer_healed"] == 1 and healed["healed"] == 1
+    saved = json.loads((tmp_path / "2026-11-25.ai.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "ok" and saved["writer"] == "hydrogen" and saved["writer_pending"] is False
+    assert "補跑模型頭三入前三 12/27" in (tmp_path / "2026-11-25.md").read_text(encoding="utf-8")
 
 
 def test_daily_records_sonnet_writer_in_ai_json_and_ledger(tmp_path, monkeypatch):
     _write_review(tmp_path)
     hyp = {"title": "t", "cohort": ["tag:騎師此程弱"], "direction": "model_under", "why": "w"}
     monkeypatch.setattr(R, "_run_hydrogen_writer", lambda d, rp, timeout=600: (None, "quota"))
+    monkeypatch.setattr(R, "_run_gemini_api_writer", lambda *a, **k: (None, ""))
+    monkeypatch.setattr(R, "_run_codex_writer", lambda *a, **k: (None, "codex stop"))
+    monkeypatch.setattr(R, "_run_colab_writer", lambda *a, **k: (None, ""))
     monkeypatch.setattr(R, "_claude", lambda *a, **k: (json.dumps({"narrative": "覆盤。", "hypotheses": [hyp]}), ""))
     monkeypatch.setattr(R, "review_hypotheses",
                         lambda d, day, hs: ([dict(h, review={"leak": False, "worth": True}) for h in hs], "sol", ""))
