@@ -277,7 +277,7 @@ def build_tracking(roots, ledger_root, firewall):
             if day >= TRACKING_START_DATE:
                 folders.setdefault(day, []).append(folder)
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
-    ladbrokes_seen = set()
+    ladbrokes_seen, ladbrokes_scanned_days = set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -308,7 +308,10 @@ def build_tracking(roots, ledger_root, firewall):
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
             reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
             for folder in sources:
-                for file in sorted(folder.glob('Ladbrokes_SGM_*.json')):
+                sgm_files = sorted(folder.glob('Ladbrokes_SGM_*.json'))
+                if sgm_files:
+                    ladbrokes_scanned_days.add(day)
+                for file in sgm_files:
                     try:
                         data = json.loads(file.read_text())
                         tag = data.get('tag')
@@ -513,6 +516,7 @@ def build_tracking(roots, ledger_root, firewall):
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
+            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),

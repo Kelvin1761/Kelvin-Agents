@@ -624,7 +624,7 @@ def test_ladbrokes_activity_records_no_bet_and_rejects_late_capture(tmp_path):
 
 
 def test_ladbrokes_multi_root_bet_overrides_no_bet_and_merge_drops_bad_cached_bet(tmp_path):
-    """Sol r2（2026-12-04）：多目錄後讀到有效 BET 要覆蓋 NO_BET；merge 遇失效 BAD_BET warning 要清走舊快取。"""
+    """Sol r2/r3（2026-12-04）：多目錄 BET 覆蓋 NO_BET；ladbrokes_scanned_days 統一清走失效或轉為 NO_BET 嘅舊快取。"""
     import services.nba_tracking as nt
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from generate_static import _merge_sports_feed
@@ -642,27 +642,51 @@ def test_ladbrokes_multi_root_bet_overrides_no_bet_and_merge_drops_bad_cached_be
     ledger = tmp_path / 'ledger'
     ledger.mkdir()
     out = nt.build_tracking([root_a, root_b], ledger, lambda *a, **kw: [])
+    assert out['ladbrokes_scanned_days'] == [day]
     assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['odds'] == 2.2
     assert len(out['ladbrokes_activity']) == 1 and out['ladbrokes_activity'][0]['decision'] == 'BET'
 
+    # 就算當日全部檔案都被拒收（例如低於 2.0 嘅 BAD_BET），ladbrokes_scanned_days 仍要包含嗰日
+    root_bad = tmp_path / 'bad'
+    (root_bad / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_bad / f'{day} NBA Analysis' / 'Ladbrokes_SGM_UNDER2.json').write_text(
+        json.dumps({**no_bet, 'tag': 'UNDER2', 'decision': 'BET', 'odds': 1.85, 'legs': legs})
+    )
+    out_bad = nt.build_tracking([root_bad], ledger, lambda *a, **kw: [])
+    assert out_bad['ladbrokes_records'] == [] and out_bad['ladbrokes_activity'] == []
+    assert out_bad['ladbrokes_scanned_days'] == [day]
+
+    # Case 1: ladbrokes_scanned_days 清走當日舊 BET，保留未被重掃嘅前一日紀錄
+    prev_id = 'nba:2026-12-04:WAS_MIA:ladbrokes_sgm'
     bad_id = f'nba:{day}:BAD_BET:ladbrokes_sgm'
-    keep_id = f'nba:{day}:PHI_ATL:ladbrokes_sgm'
-    old = {
+    old1 = {
         'status': 'valid', 'records': [], 'featured_records': [],
-        'ladbrokes_records': [{'id': bad_id, 'day': day, 'state': 'pending'}],
-        'ladbrokes_activity': [
-            {'id': bad_id, 'day': day, 'decision': 'BET'},
-            {'id': keep_id, 'day': day, 'decision': 'NO_BET'},
-        ],
+        'ladbrokes_records': [{'id': prev_id, 'day': '2026-12-04', 'state': 'won'}, {'id': bad_id, 'day': day, 'state': 'pending'}],
+        'ladbrokes_activity': [{'id': prev_id, 'day': '2026-12-04', 'decision': 'BET'}, {'id': bad_id, 'day': day, 'decision': 'BET'}],
     }
-    fresh = {
+    fresh1 = {
         'status': 'valid', 'covered_dates': [day], 'records': [], 'featured_records': [],
-        'ladbrokes_records': [], 'ladbrokes_activity': [],
-        'warnings': [f'ladbrokes_unavailable:{day}:Ladbrokes_SGM_BAD_BET.json'],
+        'ladbrokes_records': [], 'ladbrokes_activity': [], 'ladbrokes_scanned_days': [day],
     }
-    merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
-    assert merged['ladbrokes_records'] == []
-    assert [r['id'] for r in merged['ladbrokes_activity']] == [keep_id]
+    m1 = _merge_sports_feed({'sports': {'nba': {'tracking': old1}}}, {'sports': {'nba': {'tracking': fresh1}}})['sports']['nba']['tracking']
+    assert [r['id'] for r in m1['ladbrokes_records']] == [prev_id]
+    assert [r['id'] for r in m1['ladbrokes_activity']] == [prev_id]
+
+    # Case 2: 同一 ID 由 cached BET 轉做 fresh NO_BET，兩張表同時替換，唔會同一 ID 既係 BET 又係 NO_BET
+    flip_id = f'nba:{day}:PHI_ATL:ladbrokes_sgm'
+    old2 = {
+        'status': 'valid', 'records': [], 'featured_records': [],
+        'ladbrokes_records': [{'id': flip_id, 'day': day, 'state': 'pending'}],
+        'ladbrokes_activity': [{'id': flip_id, 'day': day, 'decision': 'BET'}],
+    }
+    fresh2 = {
+        'status': 'valid', 'covered_dates': [day], 'records': [], 'featured_records': [],
+        'ladbrokes_records': [],
+        'ladbrokes_activity': [{'id': flip_id, 'day': day, 'decision': 'NO_BET'}],
+    }
+    m2 = _merge_sports_feed({'sports': {'nba': {'tracking': old2}}}, {'sports': {'nba': {'tracking': fresh2}}})['sports']['nba']['tracking']
+    assert m2['ladbrokes_records'] == []
+    assert [(r['id'], r['decision']) for r in m2['ladbrokes_activity']] == [(flip_id, 'NO_BET')]
 
 
 def test_min_sgm_price_matches_engine():
