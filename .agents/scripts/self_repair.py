@@ -276,15 +276,18 @@ def last_log_section(text: str, manifest: dict | None = None) -> str:
     lines = text.splitlines()
     end = (manifest or {}).get("completed_at")
     end_ts = _parse_iso_ts(end)
+    if end_ts is None and manifest and isinstance(manifest.get("approx_end"), (int, float)):
+        end_ts = float(manifest["approx_end"])
     headers = [i for i, line in enumerate(lines) if re.match(r"^== .*offsite backup", line, re.I)]
     if headers:
         last_idx = headers[-1]
-        if end_ts is None:
+        if manifest is None:
             return "\n".join(lines[last_idx:])
-        m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", lines[last_idx])
-        hdr_ts = _parse_iso_ts(m.group(1)) if m else None
-        if hdr_ts is not None and hdr_ts >= end_ts:
-            return "\n".join(lines[last_idx:])
+        if end_ts is not None:
+            m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", lines[last_idx])
+            hdr_ts = _parse_iso_ts(m.group(1)) if m else None
+            if hdr_ts is not None and hdr_ts >= end_ts:
+                return "\n".join(lines[last_idx:])
     # rclone timestamps have slashes and do not match ISO logs; the last stamped
     # line is safe evidence even for pre-header runs, but preceding lines are not.
     stamped = [i for i, line in enumerate(lines) if re.match(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ", line)]
@@ -637,11 +640,17 @@ class SelfRepair:
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
                 continue
-            uncertain = not state or ((benign or state in job_freshness.HEALTHY_STATES)
-                                      and not fresh.get("current_run_evidence", True))
+            running_leftover = bool(exit_bad and not info.get("running")
+                                    and state in (job_freshness.HEALTHY_STATES - job_freshness.COMPLETED_HEALTHY_STATES))
+            uncertain = not state or running_leftover or (
+                (benign or state in job_freshness.HEALTHY_STATES)
+                and not fresh.get("current_run_evidence", True)
+            )
             if fresh.get("fresh") and uncertain:
                 if exit_bad:
-                    self._unknown(label, plist, info, fresh, f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
+                    reason = (f"退出碼 {exit_code} 兼已停跑，但狀態仲寫住 {state}（可能被強殺）"
+                              if running_leftover else f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
+                    self._unknown(label, plist, info, fresh, reason)
                 continue
             if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
                 self.state["incident_first_seen"].pop(label, None)
@@ -807,9 +816,9 @@ class SelfRepair:
         historical = bool(fresh and fresh.get("current_run_evidence") is False)
         if historical and manifest:
             manifest["historical"] = True
-        err_log = ((last_log_section(self.sys.tail(Path(err_path)), manifest) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
+        err_log = ((last_log_section(self.sys.tail(Path(err_path)), manifest or {}) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
                    if err_path else None)
-        out_log = ((last_log_section(self.sys.tail(Path(out_path), 40), manifest) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
+        out_log = ((last_log_section(self.sys.tail(Path(out_path), 40), manifest or {}) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
         fingerprint_err, fingerprint_out = err_log, out_log
         if historical:
@@ -828,7 +837,11 @@ class SelfRepair:
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        known = self_repair_triage.known_cause(data if hit and not historical else None, err_log or "", out_log or "")
+        known = self_repair_triage.known_cause(
+            data if hit and not historical else None,
+            fingerprint_err or "",
+            fingerprint_out or "",
+        )
         bucket, detail = known if known else ("opus", reason)
         self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket})
 

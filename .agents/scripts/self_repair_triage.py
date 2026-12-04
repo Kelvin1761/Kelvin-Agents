@@ -91,6 +91,31 @@ def _manifest_mode(data: dict) -> str | None:
     return None
 
 
+def _manifest_day(data: dict, path: Path | None = None, root: Path | None = None) -> str | None:
+    for key in ("target_date", "date", "run_date"):
+        val = data.get(key)
+        if isinstance(val, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+            return val
+    for key in ("idempotency_key", "run_id"):
+        val = data.get(key)
+        if isinstance(val, str):
+            m = re.search(r":(\d{4}-\d{2}-\d{2})(?::|$)", val)
+            if m:
+                return m.group(1)
+    if path is not None and root is not None:
+        try:
+            first = path.relative_to(root).parts[0]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", first):
+                return first
+        except (ValueError, IndexError):
+            pass
+    for key in ("completed_at", "started_at"):
+        val = data.get(key)
+        if isinstance(val, str) and re.match(r"\d{4}-\d{2}-\d{2}", val):
+            return val[:10]
+    return None
+
+
 def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tuple[str, str] | None:
     """Only classify evidence from the current run; ambiguous cases remain for review."""
     text = stderr + "\n" + stdout + "\n" + json.dumps(manifest or {}, ensure_ascii=False)
@@ -111,29 +136,39 @@ def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tu
 
 
 def later_success(manifest: dict, runs_root: Path) -> bool:
-    """A later successful run in the same domain and mode supersedes a partial run."""
+    """A later successful run in the same domain, day, and mode supersedes a partial run."""
     try:
         if _has_publication_rejected(manifest):
             return False
-        domain = manifest["domain"]
+        domain = manifest.get("domain")
         if not isinstance(domain, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", domain):
             return False
+        completed = manifest.get("completed_at")
+        if not isinstance(completed, str) or not completed:
+            return False
         mode = _manifest_mode(manifest)
-        before = datetime.fromisoformat(manifest["completed_at"].replace("Z", "+00:00")).timestamp()
-        for path in (runs_root / domain).glob("*/*/*/attempt-*.json"):
+        day = _manifest_day(manifest)
+        before = datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
+        domain_root = runs_root / domain
+        for path in domain_root.glob("*/*/*/attempt-*.json"):
             try:
                 other = json.loads(path.read_text(encoding="utf-8"))
-                if other.get("domain") != domain:
+                if not isinstance(other, dict) or other.get("domain") != domain:
+                    continue
+                if day is not None and _manifest_day(other, path, domain_root) != day:
                     continue
                 if mode is not None and _manifest_mode(other) != mode:
                     continue
-                at = datetime.fromisoformat(other["completed_at"].replace("Z", "+00:00")).timestamp()
+                other_completed = other.get("completed_at")
+                if not isinstance(other_completed, str) or not other_completed:
+                    continue
+                at = datetime.fromisoformat(other_completed.replace("Z", "+00:00")).timestamp()
                 if (at > before and
                         str(other.get("state") or other.get("status") or "").lower() in {"ok", "success", "succeeded"}):
                     return True
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, AttributeError):
         pass
     return False
 
