@@ -148,12 +148,11 @@ def test_offsite_records_success_and_failure(tmp_path, monkeypatch):
     records = sorted(tmp_path.glob("runs/central/*/offsite-backup/attempt-*.json"))
     assert len(records) == 2
     success, failure = [json.loads(path.read_text()) for path in records]
-    assert success["status"] == "ok" and success["completed_at"]
+    assert success["status"] == "ok" and success["completed_at"] and isinstance(success["pid"], int)
     assert failure["status"] == "failed" and failure["error_class"] == "storageQuotaExceeded"
 
 
-def test_verify_pending_sigterm_uses_installed_plist_without_name_error(tmp_path):
-    import plistlib
+def test_verify_pending_does_not_treat_terminated_run_as_benign_verified(tmp_path):
     from datetime import datetime
     import self_repair as sr
 
@@ -167,19 +166,19 @@ def test_verify_pending_sigterm_uses_installed_plist_without_name_error(tmp_path
         "errors": ["SchedulerTerminated: scheduler received SIGTERM"],
     }), encoding="utf-8")
     now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
-    local_hour = datetime.fromtimestamp(datetime.fromisoformat("2026-12-04T18:00:00+11:00").timestamp()).hour
-    plist = tmp_path / "tennis.plist"
-    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": local_hour, "Minute": 0}}))
 
     class StubSys:
         def installed_plists(self):
-            return {label: plist}
+            return {}
 
         def read_json(self, path):
             return json.loads(Path(path).read_text(encoding="utf-8"))
 
         def commit_deployed(self, _commit):
             return True
+
+        def _run(self, *_args, **_kwargs):
+            return (0, "")
 
     repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=now, control=tmp_path)
     repair.state["pending_verification"][label] = {
@@ -202,5 +201,47 @@ def test_verify_pending_sigterm_uses_installed_plist_without_name_error(tmp_path
         },
     )
     repair.check_verifications()
-    assert any("run failed 但退出碼 1" in s["reason"] for s in repair.report.skipped)
-    assert not any(ev.get("kind") == "fail" for ev in repair.state.get("verification_outbox") or [])
+    assert any(ev.get("kind") == "fail" for ev in repair.state.get("verification_outbox") or [])
+
+
+def test_publication_rejected_not_benign_and_mode_isolated(tmp_path):
+    au_rejected = {
+        "state": "partial",
+        "domain": "au",
+        "mode": "morning",
+        "completed_at": "2026-12-03T01:17:04+00:00",
+        "operations": [{"detail": {"steps": [{"reasons": ["publication_rejected"], "detail": "下一次排程會接住做"}]}}],
+    }
+    assert T.known_cause(au_rejected) is None
+    path = tmp_path / "au/2026-12-03/evening/22%3A00/attempt-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"domain": "au", "mode": "evening", "state": "succeeded", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    au_morning_partial = {"domain": "au", "mode": "morning", "completed_at": "2026-12-03T01:17:04+00:00"}
+    assert not T.later_success(au_morning_partial, tmp_path)
+    assert not T.later_success(au_rejected, tmp_path)
+
+
+def test_running_state_with_nonzero_exit_not_healed(monkeypatch):
+    import job_freshness as jf
+    monkeypatch.setattr(jf, "check", lambda *_args: {
+        "label": "central-wong-choi.offsite-backup",
+        "registered": True,
+        "fresh": True,
+        "age_hours": 0.5,
+        "max_age_hours": 30,
+        "state": "running",
+        "current_run_evidence": True,
+        "benign": None,
+        "skipped_locked": False,
+        "pending_first_run": False,
+    })
+    level, msg = jf.classify("central-wong-choi.offsite-backup", 2)
+    assert level == "warn" and "冇 run 狀態可以證明已自癒" in msg
+
+
+def test_last_log_section_ignores_old_header_before_completed_at():
+    import self_repair as sr
+    log = "== 2026-11-29 04:00:00 offsite backup\ngoogleapi: Error 403 storageQuotaExceeded\n"
+    manifest = {"completed_at": "2026-12-04T04:00:00+11:00"}
+    section = sr.last_log_section(log, manifest)
+    assert "storageQuotaExceeded" not in section

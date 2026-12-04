@@ -272,18 +272,24 @@ def run_window(manifest: dict | None) -> tuple[float, float | None] | None:
 
 
 def last_log_section(text: str, manifest: dict | None = None) -> str:
-    """Use the last explicit run header; without one, omit unverifiable history."""
+    """Use the last explicit run header; without a verifiable current header, omit old history."""
     lines = text.splitlines()
+    end = (manifest or {}).get("completed_at")
+    end_ts = _parse_iso_ts(end)
     headers = [i for i, line in enumerate(lines) if re.match(r"^== .*offsite backup", line, re.I)]
     if headers:
-        return "\n".join(lines[headers[-1]:])
+        last_idx = headers[-1]
+        if end_ts is None:
+            return "\n".join(lines[last_idx:])
+        m = re.search(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", lines[last_idx])
+        hdr_ts = _parse_iso_ts(m.group(1)) if m else None
+        if hdr_ts is not None and hdr_ts >= end_ts:
+            return "\n".join(lines[last_idx:])
     # rclone timestamps have slashes and do not match ISO logs; the last stamped
     # line is safe evidence even for pre-header runs, but preceding lines are not.
     stamped = [i for i, line in enumerate(lines) if re.match(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ", line)]
-    end = (manifest or {}).get("completed_at")
     if stamped:
         stamp = lines[stamped[-1]][:19].replace("/", "-")
-        end_ts = _parse_iso_ts(end)
         line_ts = _parse_iso_ts(stamp)
         if end_ts is not None and line_ts is not None and line_ts >= end_ts:
             return "\n".join(lines[stamped[-1]:])
@@ -873,7 +879,6 @@ class SelfRepair:
         if not self.state_ok:
             return
         pending = self.state.setdefault("pending_verification", {})
-        plists = self.sys.installed_plists()
         first_seen = self.state.setdefault("incident_first_seen", {})
         notified_days = self.state.get("notified") or {}
         for label, pinfo in list(pending.items()):
@@ -942,7 +947,7 @@ class SelfRepair:
             if wait:
                 _wait(wait)
                 continue
-            benign = self._fresh_known_benign(label, state, fresh, plists.get(label))
+            benign = self._fresh_benign(label, fresh)
             # 先判斷有冇實跑：撞鎖跳過（無論連續第幾次）都未執行待驗證工作，只可以繼續等，唔可以驗證或者判無效。
             # 撞鎖嘅告警級別由 check_jobs 另外處理。
             if state == "blocked" and (fresh.get("lock_blocked") or fresh.get("skipped_locked")):

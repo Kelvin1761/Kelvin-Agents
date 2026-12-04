@@ -532,7 +532,7 @@ def _lock(wait: bool = False):
 def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dict:
     started = datetime.now().astimezone().replace(microsecond=0)
     attempt = None
-    record = {"started_at": started.isoformat(), "state": "running", "status": "running"}
+    record = {"started_at": started.isoformat(), "state": "running", "status": "running", "pid": os.getpid()}
     if not dry_run:
         root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
         directory = root / "runs" / "central" / started.strftime("%Y-%m-%d") / "offsite-backup"

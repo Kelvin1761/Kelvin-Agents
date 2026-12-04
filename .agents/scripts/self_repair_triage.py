@@ -53,6 +53,44 @@ TASK = """你係 Wong Choi 排程維修員（第一線）。
 """
 
 
+def _has_publication_rejected(obj) -> bool:
+    if isinstance(obj, dict):
+        if obj.get("publication_rejected"):
+            return True
+        reasons = obj.get("reasons")
+        if isinstance(reasons, list) and any(r in {"publication_rejected", "hard_temporary"} for r in reasons):
+            return True
+        return any(_has_publication_rejected(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_publication_rejected(v) for v in obj)
+    return False
+
+
+def _has_retryable_defer_step(obj) -> bool:
+    allowed_reasons = {"odds_missing", "display_issues", "retryable"}
+    if isinstance(obj, dict):
+        if obj.get("detail") == "下一次排程會接住做":
+            reasons = obj.get("reasons")
+            if reasons is None or (isinstance(reasons, list) and all(r in allowed_reasons for r in reasons)):
+                return True
+        return any(_has_retryable_defer_step(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_has_retryable_defer_step(v) for v in obj)
+    return False
+
+
+def _manifest_mode(data: dict) -> str | None:
+    mode = data.get("mode") or data.get("operation")
+    if mode:
+        return str(mode)
+    ops = data.get("operations")
+    if isinstance(ops, list) and ops and isinstance(ops[0], dict):
+        op = ops[0].get("operation") or (ops[0].get("detail") or {}).get("mode")
+        if op:
+            return str(op)
+    return None
+
+
 def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tuple[str, str] | None:
     """Only classify evidence from the current run; ambiguous cases remain for review."""
     text = stderr + "\n" + stdout + "\n" + json.dumps(manifest or {}, ensure_ascii=False)
@@ -65,23 +103,32 @@ def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tu
         return "opus", f"環境缺工具：{match.group(1)}"
     data = manifest or {}
     if str(data.get("state") or data.get("status") or "").lower() == "partial":
-        if "下一次排程會接住做" in json.dumps(data, ensure_ascii=False):
+        if _has_publication_rejected(data):
+            return None
+        if _has_retryable_defer_step(data):
             return "benign", "下一次排程會接住做"
     return None
 
 
 def later_success(manifest: dict, runs_root: Path) -> bool:
-    """A later successful run in the same domain supersedes a partial run."""
+    """A later successful run in the same domain and mode supersedes a partial run."""
     try:
+        if _has_publication_rejected(manifest):
+            return False
         domain = manifest["domain"]
         if not isinstance(domain, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", domain):
             return False
+        mode = _manifest_mode(manifest)
         before = datetime.fromisoformat(manifest["completed_at"].replace("Z", "+00:00")).timestamp()
         for path in (runs_root / domain).glob("*/*/*/attempt-*.json"):
             try:
                 other = json.loads(path.read_text(encoding="utf-8"))
+                if other.get("domain") != domain:
+                    continue
+                if mode is not None and _manifest_mode(other) != mode:
+                    continue
                 at = datetime.fromisoformat(other["completed_at"].replace("Z", "+00:00")).timestamp()
-                if (other.get("domain") == domain and at > before and
+                if (at > before and
                         str(other.get("state") or other.get("status") or "").lower() in {"ok", "success", "succeeded"}):
                     return True
             except (OSError, ValueError, TypeError, KeyError):
