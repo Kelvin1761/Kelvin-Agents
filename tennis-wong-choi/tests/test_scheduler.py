@@ -42,7 +42,8 @@ def test_card_success_prints_control_json_and_tops_up(monkeypatch, capsys):
     monkeypatch.setattr(scheduler, "publish", lambda d, label, main, payload=None: published.append((d, label, main)) or [])
     code = scheduler.main(["--refresh-today", "--today", "2026-11-07", "--control-json"])
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert code == 0 and out == {"status": "succeeded", "mode": "card", "target_date": "2026-11-07", "exit_code": 0}
+    assert code == 0 and {k: out[k] for k in ("status", "mode", "target_date", "exit_code")} == {"status": "succeeded", "mode": "card", "target_date": "2026-11-07", "exit_code": 0}
+    assert out["source_analyses"][0]["error_count"] == 0
     assert published == [("2026-11-07", "09:00", False)]
 
 
@@ -189,3 +190,20 @@ def test_a_failed_analysis_records_picks_but_does_not_deploy(monkeypatch):
     monkeypatch.setattr(run, "publish_day", lambda d, payload: order.append("deploy") or {})
     scheduler.main(["--night", "23:00", "--today", "2026-11-06"])
     assert order == ["picks"]
+
+
+def test_control_json_reports_partial_source_imports(monkeypatch, capsys):
+    payload = _payload()
+    payload.update(source_imports={"rankings_atp": {"imported_rows": 90, "held_rows": 6},
+                                   "history_lowtier": {"matches": 10, "held_identity_conflicts": 344}},
+                   source_errors=[{"source": "rankings_atp", "error": "identity holds"}],
+                   source_warnings=[{"source": "history_lowtier", "warning": "identity_conflicts_summary"}])
+    _stub_analysis(monkeypatch, payload)
+    monkeypatch.setattr(scheduler, "publish", lambda *a, **k: [])
+    assert scheduler.main(["--refresh-today", "--today", "2026-11-07", "--control-json"]) == 0
+    result = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    analysis = result["source_analyses"][0]
+    assert result["status"] == "succeeded"
+    assert analysis["imports"]["rankings_atp"]["held_rows"] == 6
+    assert analysis["imports"]["history_lowtier"]["held_identity_conflicts"] == 344
+    assert analysis["error_count"] == analysis["warning_count"] == 1

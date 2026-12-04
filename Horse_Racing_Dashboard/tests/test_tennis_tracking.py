@@ -147,6 +147,10 @@ def test_featured_picks_use_frozen_odds_and_stay_separate(tmp_path):
         "'Player A vs Player B','Set 1 Winner','Player A','2026-10-26T22:00:00Z',2.4,0.2,0.1,0.5,"
         "'2026-10-26T10:00:00Z')"
     )
+    c.executescript("""CREATE TABLE market_captures(id INTEGER, match_id INTEGER, raw_response_id INTEGER, captured_at TEXT, source_provider TEXT, bookmaker TEXT, target_table TEXT, listed INTEGER);
+        CREATE TABLE market_odds_snapshots(match_id INTEGER, raw_response_id INTEGER, source_provider TEXT, bookmaker TEXT, market_name TEXT, selection_name TEXT, odds REAL);
+        INSERT INTO market_captures VALUES (1,1,10,'2026-10-26T11:00:00Z','sportsbet','sportsbet','market_odds_snapshots',1);
+        INSERT INTO market_odds_snapshots VALUES (1,10,'sportsbet','sportsbet','Set 1 Winner','Player A',1.8);""")
     c.commit()
     c.close()
     out = export_tennis_tracking(path)
@@ -155,6 +159,7 @@ def test_featured_picks_use_frozen_odds_and_stay_separate(tmp_path):
     (pick,) = featured
     assert pick["id"] == "tennis:featured:1"
     assert pick["odds"] == 2.4 and pick["unit_profit"] == 1.4
+    assert pick["visible_price"]["odds"] == 1.8
     assert pick["point_in_time"] is True and pick["featured_rank"] == 1
     assert pick["sportsbet_market"] == "Set 1 Winner"
     assert len([r for r in out["records"] if r["kind"] == "prop"]) == 1

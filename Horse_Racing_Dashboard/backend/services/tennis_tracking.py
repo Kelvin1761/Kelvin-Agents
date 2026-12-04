@@ -293,6 +293,11 @@ def export_tennis_tracking(db_path, log_dir=None):
             # Read separately so a database without the table adds no warning.
             prop_by_id = {r["id"]: r for r in sources["prop_tracker"] or []}
             featured_rows = _rows(c, "featured_picks") or []
+            import sys
+            src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
+            if str(src) not in sys.path:
+                sys.path.append(str(src))
+            from tennis_wc.select.visible_price import visible_price
             predictions = _match_predictions(c, [f.get("match_id") for f in featured_rows])
             for f in featured_rows:
                 base = prop_by_id.get(f.get("prop_id"), {})
@@ -331,6 +336,7 @@ def export_tennis_tracking(db_path, log_dir=None):
                     day=f.get("match_date") or record["day"],
                     featured=True,
                     featured_rank=f.get("rank"),
+                    visible_price=visible_price(c, f),
                     sportsbet_market=f.get("feed_market_name") or None,
                 )
                 # The pick was chosen on the odds-blind model probability; the

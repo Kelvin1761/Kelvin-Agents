@@ -126,6 +126,9 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
         today = featured.picks_with_results(conn, since=match_date, until=match_date)
+        from tennis_wc.select.visible_price import visible_price
+        for pick in today:
+            pick["visible_price"] = visible_price(conn, pick)
         perf = featured.performance(featured_shadow.old_rule_series(conn))
         gated_perf = featured.performance(featured_shadow.gated_live_series(conn))
     _LOG.info("精選 %s @ %s: +%d (total %d)", match_date, run_label, len(added), len(today))

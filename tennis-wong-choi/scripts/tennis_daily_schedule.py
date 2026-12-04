@@ -117,6 +117,8 @@ def preflight() -> None:
 
 # --------------------------------------------------------------------------- analysis
 
+_CONTROL_ANALYSES: list[dict] = []
+
 def analyse(match_date: str, *, today: str) -> dict:
     """Price one date; raise when readiness says the board is broken or incomplete."""
     from tennis_wc import run
@@ -126,6 +128,9 @@ def analyse(match_date: str, *, today: str) -> dict:
     log(f"Running analysis for {match_date} (horizon={run.horizon(match_date, today)})")
     payload = run.price_day(match_date, today=today)
     errors, warnings = payload["source_errors"], payload["source_warnings"]
+    _CONTROL_ANALYSES.append({"date": match_date, "imports": payload.get("source_imports", {}),
+                              "errors": errors, "warnings": warnings, "stage_timings": payload.get("stage_timings", []),
+                              "error_count": len(errors), "warning_count": len(warnings)})
     log(f"Analysis complete. matches={payload['matches_analysed']} valid={payload['valid_feature_snapshots']} "
         f"props={payload['props_priced']} report={payload['report_path']}")
     if errors:
@@ -387,6 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--control-json", action="store_true", help="Print the control-plane outcome.")
     parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # passed by recovery
     args = parser.parse_args(argv)
+    _CONTROL_ANALYSES.clear()
 
     today = date.fromisoformat(args.today) if args.today else local_today()
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -411,6 +417,8 @@ def main(argv: list[str] | None = None) -> int:
             out = {"status": status, "mode": mode, "target_date": target, "exit_code": code}
             if reason:
                 out["reason"] = reason
+            if _CONTROL_ANALYSES:
+                out["source_analyses"] = _CONTROL_ANALYSES
             print(json.dumps(out, ensure_ascii=False, sort_keys=True))
         return code
 

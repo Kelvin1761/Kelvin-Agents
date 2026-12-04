@@ -218,6 +218,12 @@ class ManifestCommandAdapter(ABC):
                 "stderr_tail": completed.stderr[-2000:],
             }
             manifest.record_operation(request.operation, source_status, detail=detail)
+            if self.spec.domain.value == "tennis":
+                for analysis in payload.get("source_analyses", []):
+                    if analysis.get("error_count") or analysis.get("warning_count"):
+                        manifest.payload["warnings"].append(
+                            f"tennis {analysis.get('date')}: {analysis.get('error_count', 0)} source errors, "
+                            f"{analysis.get('warning_count', 0)} warnings")
             manifest.transition(
                 target,
                 warning=source_status if target is RunState.PARTIAL else None,

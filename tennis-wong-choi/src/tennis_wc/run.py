@@ -29,6 +29,7 @@ class Stages:
         self.timings: list[dict] = []
         self.errors: list[dict] = []
         self.warnings: list[dict] = []
+        self.imports: dict[str, dict] = {}
 
     def run(self, label: str, step, *, source: bool = True):
         started = time.perf_counter()
@@ -40,10 +41,20 @@ class Stages:
             if not source:
                 raise
             self.errors.append({"source": label, "error": f"{type(exc).__name__}: {exc}"})
+            report = getattr(exc, "report", None)
+            if label in ("rankings_atp", "rankings_wta") and isinstance(report, dict):
+                self.imports[label] = {"imported_rows": report.get("imported_rows"), "held_rows": len(report.get("held") or [])}
             return None
         finally:
             self.timings.append({"stage": label, "status": status,
                                  "seconds": round(time.perf_counter() - started, 3)})
+        if label in ("rankings_atp", "rankings_wta") and isinstance(result, int):
+            from tennis_wc.sources.ingest_rankings import rankings_cache_fallback
+            fallback = rankings_cache_fallback(label.split("_", 1)[1].upper())
+            self.imports[label] = {"imported_rows": None if fallback else result, "held_rows": 0,
+                                   "cached_rows": result if fallback else 0}
+        elif label == "history_lowtier" and isinstance(result, dict):
+            self.imports[label] = {key: result.get(key) for key in ("matches", "player_rows", "ranking_rows", "held_identity_conflicts")}
         self.warnings.extend(_degradations(label, result))
         return result
 
@@ -236,7 +247,7 @@ def price_day(match_date: str, *, today: str) -> dict:
         "props_priced": props,
         "odds_coverage": odds_coverage_for_date(match_date),
         "report_path": str(report),
-        "source_errors": stages.errors, "source_warnings": stages.warnings,
+        "source_errors": stages.errors, "source_warnings": stages.warnings, "source_imports": stages.imports,
         "slate_integrity": slate, "stage_timings": stages.timings,
     }
     payload["readiness"] = readiness(payload, horizon=horizon(match_date, today))

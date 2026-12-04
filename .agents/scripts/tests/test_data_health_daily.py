@@ -904,3 +904,15 @@ def test_au_betfair_dashboard_only_stale_due(tmp_path, monkeypatch):
     assert D.check_sources([source], now.timestamp(), {})[0]['status'] == 'dead'
     _touch(folder / 'betfair_odds_history.json', now.timestamp())
     assert D.check_sources([source], now.timestamp(), {})[0]['status'] == 'warn'
+
+
+def test_tennis_import_warning_reads_partial_success_manifest(tmp_path, monkeypatch):
+    db, _ = _db(tmp_path)
+    now = datetime(2026, 12, 1, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(D, '_tennis_db', lambda: db)
+    analysis = {'stage_timings': [{'stage': 'history_lowtier', 'status': 'ok'}],
+                'imports': {'history_lowtier': {'matches': 50, 'held_identity_conflicts': 3}},
+                'errors': [], 'warnings': [{'source': 'history_lowtier', 'warning': 'identity_conflicts_summary'}],
+                'error_count': 0, 'warning_count': 1}
+    _manifest(tmp_path, 'tennis', '2026-12-01', 'a', 'succeeded', now, 'daily', {'source_analyses': [analysis]})
+    assert D.tennis_import_warning(now.timestamp(), tmp_path)
