@@ -40,3 +40,21 @@ def test_tab_timeout_returns_unknown_instead_of_withdrawn():
     assert visible_price(c, p)['status'] == 'unknown'
     c.execute("INSERT INTO market_captures VALUES (2,1,11,'2026-12-04T12:30:00+00:00','sportsbet','Sportsbet','market_odds_snapshots',1)")
     assert visible_price(c, p)['status'] == 'withdrawn'
+
+
+def test_missing_http_link_skipped_group_returns_unknown_instead_of_withdrawn():
+    c = sqlite3.connect(':memory:')
+    c.row_factory = sqlite3.Row
+    c.executescript('''CREATE TABLE raw_api_responses (id INTEGER, endpoint TEXT, response_json TEXT);
+      CREATE TABLE market_captures (id INTEGER, match_id INTEGER, raw_response_id INTEGER,
+      captured_at TEXT, source_provider TEXT, bookmaker TEXT, target_table TEXT, listed INTEGER);
+      CREATE TABLE market_odds_snapshots (match_id INTEGER, raw_response_id INTEGER, source_provider TEXT,
+      bookmaker TEXT, market_name TEXT, selection_name TEXT, odds REAL);
+      INSERT INTO raw_api_responses VALUES (10, '/event-odds', '{"market_coverage":{"groups_failed":[],"groups_skipped":["Top Markets","Handicaps"]}}');
+      INSERT INTO raw_api_responses VALUES (11, '/event-odds', '{"market_coverage":{"groups_failed":[],"groups_skipped":["Top Markets","Match Betting","Set 1 Game Markets"]}}');
+      INSERT INTO market_captures VALUES (1,1,10,'2026-12-04T12:00:00+00:00','sportsbet','Sportsbet','market_odds_snapshots',1);''')
+    p = dict(match_id=1, featured_at='2026-12-04T11:00:00+00:00',
+             feed_market_name='Game Handicap', feed_selection_name='A -2.5')
+    assert visible_price(c, p)['status'] == 'unknown'
+    c.execute("INSERT INTO market_captures VALUES (2,1,11,'2026-12-04T12:30:00+00:00','sportsbet','Sportsbet','market_odds_snapshots',1)")
+    assert visible_price(c, p)['status'] == 'withdrawn'

@@ -2,6 +2,8 @@
 from datetime import datetime
 import json
 
+from tennis_wc.sources.providers.sportsbet_scrape_provider import _SKIP_GROUP
+
 
 def visible_price(conn, pick):
     unknown = {"status": "unknown", "odds": None, "captured_at": None}
@@ -39,6 +41,12 @@ def visible_price(conn, pick):
             coverage = body.get("market_coverage")
             if not isinstance(coverage, dict) or coverage.get("groups_failed"):
                 return unknown
+            skipped = coverage.get("groups_skipped")
+            if skipped is not None:
+                if not isinstance(skipped, list) or any(
+                    not _SKIP_GROUP.search(str(g).lower()) for g in skipped
+                ):
+                    return unknown
         return {"status": "visible" if rows else "withdrawn", "odds": float(rows[0][0]) if rows else None,
                 "captured_at": cap['captured_at']}
     except (KeyError, TypeError, ValueError, AttributeError):
