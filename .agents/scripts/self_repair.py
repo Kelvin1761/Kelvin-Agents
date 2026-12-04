@@ -272,13 +272,23 @@ def run_window(manifest: dict | None) -> tuple[float, float | None] | None:
     return None
 
 
+def _historical_cutoff(manifest: dict | None) -> tuple[str | None, float | None]:
+    """Return verifiable (iso_timestamp, epoch) lower bound for a historical run."""
+    end = (manifest or {}).get("completed_at")
+    end_ts = _parse_iso_ts(end)
+    if end_ts is not None:
+        return str(end), end_ts
+    approx = (manifest or {}).get("approx_end")
+    if isinstance(approx, (int, float)):
+        ts = float(approx)
+        return _iso(ts), ts
+    return None, None
+
+
 def last_log_section(text: str, manifest: dict | None = None) -> str:
     """Use the last explicit run header; without a verifiable current header, omit old history."""
     lines = text.splitlines()
-    end = (manifest or {}).get("completed_at")
-    end_ts = _parse_iso_ts(end)
-    if end_ts is None and manifest and isinstance(manifest.get("approx_end"), (int, float)):
-        end_ts = float(manifest["approx_end"])
+    end, end_ts = _historical_cutoff(manifest)
     headers = [i for i, line in enumerate(lines) if re.match(r"^== .*offsite backup", line, re.I)]
     if headers:
         last_idx = headers[-1]
@@ -289,9 +299,7 @@ def last_log_section(text: str, manifest: dict | None = None) -> str:
             hdr_ts = _parse_iso_ts(m.group(1)) if m else None
             if hdr_ts is not None and hdr_ts >= end_ts:
                 return "\n".join(lines[last_idx:])
-    window = ({"started_at": end} if end
-              else ({"started_at": _iso(end_ts)} if end_ts is not None else None))
-    return recent_log(text, window)
+    return recent_log(text, {"started_at": end} if end else None)
 
 
 def recent_log(text: str, manifest: dict | None, file_mtime: float | None = None) -> str:
@@ -825,8 +833,8 @@ class SelfRepair:
                    if out_path else None)
         fingerprint_err, fingerprint_out = err_log, out_log
         if historical:
-            # 舊 manifest 完成之後有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
-            end = manifest.get("completed_at") if manifest else None
+            # 舊 manifest 完成之後（或純 log job 嘅 approx_end 之後）有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
+            end, _ = _historical_cutoff(manifest)
             window = {"started_at": end} if end else None
             fingerprint_err = recent_log(err_log or "", window)
             fingerprint_out = recent_log(out_log or "", window)

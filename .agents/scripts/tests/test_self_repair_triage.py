@@ -465,12 +465,12 @@ def test_historical_unknown_preserves_rclone_slash_timestamp_for_quota(tmp_path)
     manifest.write_text(json.dumps({"started_at": "2026-12-04T02:00:00+11:00", "completed_at": "2026-12-04T03:00:00+11:00"}), encoding="utf-8")
     plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
 
-    assert "storageQuotaExceeded" in sr.last_log_section(
+    section = sr.last_log_section(
         err_body, {"completed_at": "2026-12-04T03:00:00+11:00"}
     )
-    assert "stale earlier error" not in sr.last_log_section(
-        err_body, {"completed_at": "2026-12-04T03:00:00+11:00"}
-    )
+    assert "storageQuotaExceeded" in section
+    assert "Attempt 3/3 failed" in section
+    assert "stale earlier error" not in section
 
     class StubSys:
         def newest_output(self, _globs):
@@ -489,6 +489,44 @@ def test_historical_unknown_preserves_rclone_slash_timestamp_for_quota(tmp_path)
     repair._unknown(
         label, plist, {"running": False, "last_exit": 1},
         {"state": "stale", "fresh": False, "current_run_evidence": False, "manifest_path": str(manifest)},
+        "輸出過期",
+    )
+    assert repair.report.unknown[-1]["bucket"] == "kelvin"
+
+
+def test_historical_pure_log_job_uses_approx_end_cutoff_for_quota(tmp_path):
+    import plistlib
+    import self_repair as sr
+
+    label = "central-wong-choi.pure-log-job"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    err = tmp_path / "pure.err.log"
+    log_out = tmp_path / "pure.log"
+    approx_dt = sr.datetime.fromisoformat("2026-12-04T03:00:00+11:00")
+    approx_ts = approx_dt.timestamp()
+    log_out.write_text("ok\n", encoding="utf-8")
+    err.write_text(
+        "2026/12/04 02:50:00 ERROR : old stale line\n"
+        "2026/12/04 04:01:02 ERROR : upload failed: googleapi: Error 403: storageQuotaExceeded\n"
+        "2026/12/04 04:01:05 ERROR : Attempt 3/3 failed with 1 errors\n",
+        encoding="utf-8",
+    )
+    plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
+
+    class StubSys:
+        def newest_output(self, _globs):
+            return (approx_ts, str(log_out))
+
+        def tail(self, p, *_args):
+            return Path(p).read_text(encoding="utf-8") if Path(p).exists() else ""
+
+        def mtime(self, *_args):
+            return None
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair._unknown(
+        label, plist, {"running": False, "last_exit": 1},
+        {"state": "stale", "fresh": False, "current_run_evidence": False},
         "輸出過期",
     )
     assert repair.report.unknown[-1]["bucket"] == "kelvin"
