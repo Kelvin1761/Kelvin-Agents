@@ -688,6 +688,22 @@ def test_ladbrokes_multi_root_bet_overrides_no_bet_and_merge_drops_bad_cached_be
     assert m2['ladbrokes_records'] == []
     assert [(r['id'], r['decision']) for r in m2['ladbrokes_activity']] == [(flip_id, 'NO_BET')]
 
+    # Case 3: 全日 no_prediction 核銷（Sol r4）都要記落 ladbrokes_scanned_days，令 merge 清走舊快取 BET
+    root_np = tmp_path / 'np'
+    (root_np / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_np / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(bet))
+    ledger_np = tmp_path / 'ledger_np'
+    (ledger_np / 'ledger').mkdir(parents=True)
+    (ledger_np / 'ledger' / f'{day}.jsonl').write_text(
+        json.dumps({'row_type': 'no_prediction', 'target_date': day, 'game_tag': None}) + '\n'
+    )
+    out_np = nt.build_tracking([root_np], ledger_np, lambda *a, **kw: [])
+    assert out_np['ladbrokes_records'] == [] and out_np['ladbrokes_activity'] == []
+    assert out_np['ladbrokes_scanned_days'] == [day]
+    m3 = _merge_sports_feed({'sports': {'nba': {'tracking': old1}}}, {'sports': {'nba': {'tracking': out_np}}})['sports']['nba']['tracking']
+    assert [r['id'] for r in m3['ladbrokes_records']] == [prev_id]
+    assert [r['id'] for r in m3['ladbrokes_activity']] == [prev_id]
+
 
 def test_min_sgm_price_matches_engine():
     """Dashboard 同引擎嘅 ≥2.0 門檻只准一個數（兩間莊家共用 nba_engine.books）。"""

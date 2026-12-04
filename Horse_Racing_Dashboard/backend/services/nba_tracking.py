@@ -300,6 +300,8 @@ def build_tracking(roots, ledger_root, firewall):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
         if None in excluded:
+            if day >= '2026-12-04':
+                ladbrokes_scanned_days.add(day)
             continue
         publications = []
         for folder in sources:
