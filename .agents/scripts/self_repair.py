@@ -289,16 +289,9 @@ def last_log_section(text: str, manifest: dict | None = None) -> str:
             hdr_ts = _parse_iso_ts(m.group(1)) if m else None
             if hdr_ts is not None and hdr_ts >= end_ts:
                 return "\n".join(lines[last_idx:])
-    # rclone timestamps have slashes and do not match ISO logs; the last stamped
-    # line is safe evidence even for pre-header runs, but preceding lines are not.
-    stamped = [i for i, line in enumerate(lines) if re.match(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ", line)]
-    if stamped:
-        stamp = lines[stamped[-1]][:19].replace("/", "-")
-        line_ts = _parse_iso_ts(stamp)
-        if end_ts is not None and line_ts is not None and line_ts >= end_ts:
-            return "\n".join(lines[stamped[-1]:])
-
-    return recent_log(text, {"started_at": end} if end else None)
+    window = ({"started_at": end} if end
+              else ({"started_at": _iso(end_ts)} if end_ts is not None else None))
+    return recent_log(text, window)
 
 
 def recent_log(text: str, manifest: dict | None, file_mtime: float | None = None) -> str:

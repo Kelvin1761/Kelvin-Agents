@@ -455,14 +455,22 @@ def test_historical_unknown_preserves_rclone_slash_timestamp_for_quota(tmp_path)
     label = "central-wong-choi.offsite-backup"
     plist = tmp_path / f"{sr.PREFIX}{label}.plist"
     err = tmp_path / "offsite.err.log"
-    err.write_text(
-        "== 2026-12-04 04:00:00 offsite backup\n"
-        "2026/12/04 04:01:02 ERROR : archive.tar.zst: Failed to copy: googleapi: Error 403: storageQuotaExceeded\n",
-        encoding="utf-8",
+    err_body = (
+        "2026/12/04 02:50:00 ERROR : stale earlier error\n"
+        "2026/12/04 04:01:02 ERROR : archive.tar.zst: Failed to copy: googleapi: Error 403: storageQuotaExceeded\n"
+        "2026/12/04 04:01:05 ERROR : Attempt 3/3 failed with 1 errors\n"
     )
+    err.write_text(err_body, encoding="utf-8")
     manifest = tmp_path / "backup.json"
     manifest.write_text(json.dumps({"started_at": "2026-12-04T02:00:00+11:00", "completed_at": "2026-12-04T03:00:00+11:00"}), encoding="utf-8")
     plist.write_bytes(plistlib.dumps({"StandardErrorPath": str(err)}))
+
+    assert "storageQuotaExceeded" in sr.last_log_section(
+        err_body, {"completed_at": "2026-12-04T03:00:00+11:00"}
+    )
+    assert "stale earlier error" not in sr.last_log_section(
+        err_body, {"completed_at": "2026-12-04T03:00:00+11:00"}
+    )
 
     class StubSys:
         def newest_output(self, _globs):
