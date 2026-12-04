@@ -5,10 +5,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tarfile
 import tempfile
 import time
 from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 FIXTURE = {"races": 4, "missing_sectionals": 2}
 # Minimum free VRAM in MiB, including headroom beyond Q4 weights.
@@ -18,29 +20,31 @@ GPU_MODELS = {
 }
 OLLAMA_URL = "https://ollama.com/download/ollama-linux-amd64.tar.zst"
 API_URL = "http://127.0.0.1:11435/api/"
+LOCAL_OPENER = build_opener(ProxyHandler({}))
 
 
 def ollama_api(endpoint, payload=None, timeout=10):
     body = None if payload is None else json.dumps(payload).encode()
     request = Request(API_URL + endpoint, data=body, headers={"Content-Type": "application/json"})
-    with urlopen(request, timeout=timeout) as response:
+    with LOCAL_OPENER.open(request, timeout=timeout) as response:
         return json.load(response)
 
 
 def wait_for_server(server, log):
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 45
     while server.poll() is None and time.monotonic() < deadline:
         try:
-            ollama_api("version", timeout=1)
+            ollama_api("version", timeout=2)
             return
-        except URLError:
+        except (URLError, TimeoutError):
             time.sleep(0.5)
     raise RuntimeError(f"Ollama failed to start: {log.read_text(errors='replace')[-2000:]}")
 
 
 def load_and_generate(model):
     options = {"num_ctx": 2048, "num_predict": 128, "temperature": 0}
-    ollama_api("generate", {"model": model, "options": options, "stream": False}, timeout=75)
+    print(f"Loading {model} into GPU memory", flush=True)
+    ollama_api("generate", {"model": model, "options": options, "stream": False}, timeout=180)
     loaded = next(
         (entry for entry in ollama_api("ps")["models"] if entry["name"] == model),
         None,
@@ -79,6 +83,21 @@ def load_and_generate(model):
     print(json.dumps({"status": "passed", "model": model, "result": result}, ensure_ascii=False))
 
 
+def install_ollama(scratch):
+    from zstandard import ZstdDecompressor
+
+    archive = scratch / "ollama.tar.zst"
+    subprocess.run(
+        ["curl", "-fsSL", "--max-time", "180", "-o", str(archive), OLLAMA_URL],
+        check=True,
+    )
+    with archive.open("rb") as compressed, ZstdDecompressor().stream_reader(compressed) as unpacked:
+        with tarfile.open(fileobj=unpacked, mode="r|") as bundle:
+            bundle.extractall(scratch, filter="data")
+    archive.unlink()
+    return str(scratch / "bin" / "ollama")
+
+
 def qwen_smoke(gpu):
     if not Path("/content").is_dir():
         raise RuntimeError("Run the GPU smoke test on Colab")
@@ -95,14 +114,7 @@ def qwen_smoke(gpu):
 
     with tempfile.TemporaryDirectory(prefix="wc-colab-", dir="/content") as folder:
         scratch = Path(folder)
-        archive = scratch / "ollama.tar.zst"
-        subprocess.run(
-            ["curl", "-fsSL", "--max-time", "180", "-o", str(archive), OLLAMA_URL],
-            check=True,
-        )
-        subprocess.run(["tar", "xf", str(archive), "-C", folder], check=True, timeout=60)
-        archive.unlink()
-        ollama = str(scratch / "bin" / "ollama")
+        ollama = install_ollama(scratch)
         env = dict(
             os.environ,
             OLLAMA_HOST="127.0.0.1:11435",
@@ -119,6 +131,9 @@ def qwen_smoke(gpu):
                 print(f"Downloading {model} inside Colab", flush=True)
                 subprocess.run([ollama, "pull", model], env=env, check=True, timeout=420)
                 load_and_generate(model)
+            except (URLError, TimeoutError, RuntimeError):
+                print(log.read_text(errors="replace")[-4000:], file=sys.stderr, flush=True)
+                raise
             finally:
                 if server.poll() is None:
                     server.terminate()
