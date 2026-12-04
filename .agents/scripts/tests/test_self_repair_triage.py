@@ -67,3 +67,136 @@ def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
     b.write_text("{}")
     T.ask_ai("x", b, tmp_path)
     assert calls[1][calls[1].index("--provider") + 1] == "codex" and "--provider" not in calls[0]
+
+
+def test_known_cases_and_latest_section():
+    import self_repair as sr
+    au = {"state": "partial", "operations": [{"detail": {"steps": [{"detail": "下一次排程會接住做"}]}}]}
+    assert T.known_cause(au)[0] == "benign"
+    log = "== 2026-11-29 04:00:00 offsite backup\nzstd: command not found\n== 2026-12-04 04:00:00 offsite backup\ngoogleapi: Error 403 storageQuotaExceeded"
+    current = sr.last_log_section(log)
+    assert "zstd" not in current
+    assert T.known_cause(None, current)[0] == "kelvin"
+    assert "zstd" in T.known_cause(None, "zstd: command not found")[1]
+
+
+def test_terminated_calendar_and_repeated_slots(tmp_path):
+    import plistlib
+    from datetime import datetime
+    plist = tmp_path / "job.plist"
+    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": 18, "Minute": 0}}))
+    current = {"started_at": "2026-12-03T18:00:00+11:00", "target_date": "2026-12-03", "scheduled_slot": "18:00", "errors": ["SchedulerTerminated: scheduler received SIGTERM"]}
+    now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
+    # Match the host timezone regardless of the test runner's timezone.
+    local_hour = datetime.fromtimestamp(datetime.fromisoformat("2026-12-04T18:00:00+11:00").timestamp()).hour
+    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": local_hour, "Minute": 0}}))
+    assert T.termination_benign(current, plist, [str(tmp_path / "*.json")], now, 28)
+    old = dict(current, started_at="2026-12-02T18:00:00+11:00", target_date="2026-12-02")
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    assert not T.termination_benign(current, plist, [str(tmp_path / "*.json")], now, 28)
+
+
+def test_terra_fallback_is_read_only(monkeypatch, tmp_path):
+    calls = []
+    class P:
+        returncode, stdout, stderr = 1, "", "unavailable"
+    monkeypatch.setattr(T.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd) or P())
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text("{}")
+    T.ask_ai("test", bundle, tmp_path)
+    assert "grunt" in calls[1] and "--read-only" in calls[1]
+    assert calls[1][calls[1].index("--effort") + 1] == "low"
+
+
+def test_later_success_any_mode(tmp_path):
+    partial = {"domain": "au", "completed_at": "2026-12-03T01:17:04+00:00"}
+    path = tmp_path / "au/2026-12-03/evening/18%3A00/attempt-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"domain": "au", "state": "succeeded", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    assert T.later_success(partial, tmp_path)
+    path.write_text(json.dumps({"domain": "au", "state": "failed", "completed_at": "2026-12-03T08:00:00+00:00"}))
+    assert not T.later_success(partial, tmp_path)
+
+
+def test_codex_grunt_sandbox_is_read_only(tmp_path):
+    import codex_delegate
+    command = codex_delegate.build_command("grunt", tmp_path, tmp_path / "out", model="terra", read_only=True)
+    assert command[command.index("-s") + 1] == "read-only"
+    assert "--add-dir" not in command
+
+
+def test_offsite_records_success_and_failure(tmp_path, monkeypatch):
+    import offsite_backup as ob
+    import pytest
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(ob, "backend_for", lambda _: object())
+    class Lock:
+        def close(self):
+            pass
+    monkeypatch.setattr(ob, "_lock", lambda: Lock())
+    monkeypatch.setattr(ob, "_run_locked", lambda *args: {"failed_groups": []})
+    ob.cmd_run(cfg={"backend": "local"})
+    def fail(*args):
+        raise ob.BackupError("storageQuotaExceeded")
+    monkeypatch.setattr(ob, "_run_locked", fail)
+    with pytest.raises(ob.BackupError):
+        ob.cmd_run(cfg={"backend": "local"})
+    records = sorted(tmp_path.glob("runs/central/*/offsite-backup/attempt-*.json"))
+    assert len(records) == 2
+    success, failure = [json.loads(path.read_text()) for path in records]
+    assert success["status"] == "ok" and success["completed_at"]
+    assert failure["status"] == "failed" and failure["error_class"] == "storageQuotaExceeded"
+
+
+def test_verify_pending_sigterm_uses_installed_plist_without_name_error(tmp_path):
+    import plistlib
+    from datetime import datetime
+    import self_repair as sr
+
+    label = "tennis-wong-choi.daily"
+    manifest = tmp_path / "attempt-1.json"
+    manifest.write_text(json.dumps({
+        "started_at": "2026-12-03T18:00:00+11:00",
+        "completed_at": "2026-12-03T18:05:00+11:00",
+        "target_date": "2026-12-03",
+        "scheduled_slot": "18:00",
+        "errors": ["SchedulerTerminated: scheduler received SIGTERM"],
+    }), encoding="utf-8")
+    now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
+    local_hour = datetime.fromtimestamp(datetime.fromisoformat("2026-12-04T18:00:00+11:00").timestamp()).hour
+    plist = tmp_path / "tennis.plist"
+    plist.write_bytes(plistlib.dumps({"StartCalendarInterval": {"Hour": local_hour, "Minute": 0}}))
+
+    class StubSys:
+        def installed_plists(self):
+            return {label: plist}
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def commit_deployed(self, _commit):
+            return True
+
+    repair = sr.SelfRepair(system=StubSys(), dry_run=True, now=now, control=tmp_path)
+    repair.state["pending_verification"][label] = {
+        "commit": "abcdef1234567",
+        "since": "2026-12-03T10:00:00+11:00",
+        "deployed_at": "2026-12-03T17:00:00+11:00",
+    }
+    repair._pending_probe[label] = (
+        "running",
+        {"running": False, "last_exit": 1},
+        {
+            "state": "failed",
+            "fresh": True,
+            "fresh_manifest": True,
+            "current_run_evidence": True,
+            "manifest_path": str(manifest),
+            "started_at": "2026-12-03T18:00:00+11:00",
+            "completed_at": "2026-12-03T18:05:00+11:00",
+            "max_age_hours": 28,
+        },
+    )
+    repair.check_verifications()
+    assert any("run failed 但退出碼 1" in s["reason"] for s in repair.report.skipped)
+    assert not any(ev.get("kind") == "fail" for ev in repair.state.get("verification_outbox") or [])

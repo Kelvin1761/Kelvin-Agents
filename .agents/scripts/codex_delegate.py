@@ -1171,9 +1171,11 @@ def cmd_route(args) -> int:
 
 
 def build_command(role: str, cwd: Path, out_file: Path,
-                  model: str | None = None, effort: str | None = None) -> list[str]:
+                  model: str | None = None, effort: str | None = None, read_only: bool = False) -> list[str]:
     """prompt 經 stdin 傳（`-`），長 brief 唔會撞 argv 上限。"""
     family, default_effort, sandbox = ROLES[role]
+    if read_only:
+        sandbox = "read-only"
     cmd = [
         "codex", "exec", "--json",
         "-m", model or latest_model(family),
@@ -1424,6 +1426,8 @@ def cmd_run(args) -> int:
         forced = True
 
     family, _, sandbox = ROLES[role]
+    if getattr(args, "read_only", False):
+        sandbox = "read-only"
     budget_problem = over_budget(_family_of(args.model) or family, before)
     if budget_problem:
         if not args.force:
@@ -1455,7 +1459,7 @@ def cmd_run(args) -> int:
     except FileNotFoundError:
         pass
     model = args.model or latest_model(family)
-    cmd = build_command(role, cwd, out_file, model=model, effort=args.effort)
+    cmd = build_command(role, cwd, out_file, model=model, effort=args.effort, read_only=getattr(args, "read_only", False))
 
     started = time.time()
     usage: dict = {}
@@ -1546,6 +1550,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--out")
     rn.add_argument("--title", help="一句講呢個委派做咩（記帳用）")
     rn.add_argument("--model", help="覆蓋自動揀嘅模型")
+    rn.add_argument("--read-only", action="store_true", help="強制 Codex 唯讀 sandbox")
     rn.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     rn.add_argument("--reply-limit", type=int, default=300)
     rn.add_argument("--timeout", type=int, default=1800)
