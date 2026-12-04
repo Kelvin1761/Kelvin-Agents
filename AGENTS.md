@@ -185,6 +185,14 @@ Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍
   Opus 只做計劃、判決、收貨、保存、Telegram。Gemini 撞 429 會按訊息「Resets in …」停派到真正重置時間（唔再淨係 5 個鐘）。
 - **數據來源只用免費（Kelvin 2026-11-30）**：唔考慮任何要付費嘅數據來源／API；盡量由免費來源攞多啲有用數據。
 
+### Colab 研究運算
+
+AU、HKJC、NBA、網球共用 repo 根目錄嘅 `./wongchoi-colab`。Claude Code、Codex 同 agy
+喺同一個 macOS 用戶下共用 Google Colab CLI 同一次授權。研究腳本直接叫 CLI，Python 任務毋須開
+AI agent。Colab 用於按需運算同開放權重模型試驗。日常評分、覆盤、發佈由本機排程負責。
+雲端試驗用合成／公開資料或已獲准上傳嘅指定研究檔。資料根、帳密同正式 holdout 留喺本機。
+快速驗證、傳檔同開放權重模型示例見 [SETUP.md](SETUP.md#colab-研究運算)。
+
 ### 大型暫存一律放外置碟
 
 Mac 內置碟淨 ~15GB。2026-10-12 一個 AU 消融實驗喺 `/private/tmp` 抄咗 7 份

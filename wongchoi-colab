@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ $# -eq 0 || "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    cat <<'HELP'
+Usage: ./wongchoi-colab COMMAND [ARGS...]
+
+  login        Authorize the shared Google account and show compute usage
+  smoke        Run a synthetic Python test on a temporary CPU runtime
+  qwen-smoke [T4|L4]
+               Run a quantized Qwen model on a temporary GPU (default T4)
+  COMMAND      Pass any other command through to the official Colab CLI
+
+See SETUP.md for research jobs and artifact transfer.
+HELP
+    exit 0
+fi
+
+colab="$(command -v colab || true)"
+if [[ -z "$colab" && -x "$HOME/.local/bin/colab" ]]; then
+    colab="$HOME/.local/bin/colab"
+fi
+if [[ -z "$colab" ]]; then
+    echo 'Colab CLI is missing. Install once with: uv tool install google-colab-cli' >&2
+    exit 127
+fi
+
+case "$1" in
+    login|smoke)
+        if [[ $# -ne 1 ]]; then
+            echo "Usage: ./wongchoi-colab $1" >&2
+            exit 2
+        fi
+        ;;
+esac
+
+case "$1" in
+    login) exec "$colab" usage ;;
+    smoke) exec "$colab" run --timeout 120 "$repo/.agents/scripts/colab_smoke.py" ;;
+    qwen-smoke)
+        gpu="${2:-T4}"
+        if [[ $# -gt 2 || ( "$gpu" != T4 && "$gpu" != L4 ) ]]; then
+            echo 'Usage: ./wongchoi-colab qwen-smoke [T4|L4]' >&2
+            exit 2
+        fi
+        exec "$colab" run --gpu "$gpu" --timeout 480 "$repo/.agents/scripts/colab_smoke.py" "$gpu"
+        ;;
+    *) exec "$colab" "$@" ;;
+esac

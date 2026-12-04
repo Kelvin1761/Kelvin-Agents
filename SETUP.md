@@ -709,3 +709,53 @@ $env:PYTHONUTF8="1"
 - **要成功安裝同跑起主流程**：睇 `SETUP.md`
 - **要理解現役架構**：睇 `AGENTS.md`
 - **要高層總覽**：睇 `README.md` 同 `ARCHITECTURE.md`
+
+## Colab 研究運算
+
+同一個 macOS 用戶下，Claude Code、Codex、agy 同手動 terminal 共用呢個入口。喺 repo 根目錄執行。
+首次安裝 Google 官方 CLI 同授權，之後同一用戶用返已登入嘅帳戶。
+
+```bash
+uv tool install google-colab-cli
+./wongchoi-colab login
+./wongchoi-colab smoke
+./wongchoi-colab qwen-smoke
+```
+
+`login` 會顯示運算額度。首次按 terminal 提示用瀏覽器授權，授權碼貼返入自己個 terminal。
+`smoke` 用合成數據驗證 CPU 路徑。普通 Python 運算用 CPU，慳 GPU 額度。
+
+`qwen-smoke` 用合成覆盤檢查 JSON 同兩個數字。預設 T4（16 GB）跑 Qwen3.5 9B Q4，
+權重約 6.6 GB。要比較較大模型先明確用 `./wongchoi-colab qwen-smoke L4`。
+L4（24 GB）跑 Qwen3.8 27B Q4，權重約 18 GB。兩個方案都會先驗實際 GPU 同可用顯存，
+載入後驗證模型完整放喺 GPU。權重、Ollama 同推理全部喺短期 Colab VM。
+
+GPU 供應同免費額度由 Google 決定。用 `./wongchoi-colab usage` 睇帳戶 compute units，
+免費配額未必顯示準確剩餘時數。試跑採用預先量化模型、短 prompt 同最多 128 個輸出 tokens，
+完成後釋放 VM。GPU 冇位就等有位先跑。正式研究有多份輸入時，喺同一個任務入面載入模型一次
+再批量處理，收齊結果就釋放 GPU。
+
+自包含研究腳本用 `./wongchoi-colab run --timeout 300 <本機腳本.py> [參數...]`。
+要明確上下載檔案，用同一個 session 名。例如以下係範本，將檔名換成今次試驗嘅檔案。
+
+```bash
+./wongchoi-colab new -s wc-study
+./wongchoi-colab upload -s wc-study study-input.json /content/study-input.json
+./wongchoi-colab exec -s wc-study -f study.py
+./wongchoi-colab download -s wc-study /content/study-result.json ./study-result.json
+./wongchoi-colab stop -s wc-study
+```
+
+呢個例子嘅 `study.py` 讀 `/content/study-input.json`，寫 `/content/study-result.json`。
+試驗成功或者失敗後都用 `stop` 釋放 runtime。保留本機 Git SHA、輸入 SHA-256 同輸出，返本機核數。
+只傳指定合成、公開或已獲准上傳嘅研究檔。匯出夠今次試驗用嘅欄位，資料根、Google Drive、
+帳密、正式 holdout 同 production 路徑留喺本機。
+
+開放權重模型先試草稿及異常分類。Python 核實內容，現有覆盤審核處理研究假設。
+Colab 免費 runtime 供應同時限會變，適合可重跑嘅按需研究。模型評分、日常 launchd、Dashboard
+及 Telegram 發布使用本機現有流程。
+
+參考 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli) 同
+[Qwen3.5 9B Q4](https://ollama.com/library/qwen3.5:9b-q4_K_M)、
+[Qwen3.8 27B Q4](https://ollama.com/library/qwen3.8:27b-q4_K_M) 同
+[Colab 資源限制](https://research.google.com/colaboratory/faq.html#resource-limits)。
