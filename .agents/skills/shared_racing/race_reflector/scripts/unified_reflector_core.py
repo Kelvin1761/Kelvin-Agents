@@ -142,16 +142,35 @@ SNAPSHOT_DIRS = ("Prediction_Snapshots", "_prediction_snapshots")
 
 def first_post_time(meeting_dir: Path) -> datetime | None:
     day = meeting_dir.name[:10]
-    times = []
-    for card in meeting_dir.glob("*排位表.md"):
+    cards = sorted(meeting_dir.glob("*排位表.md"))
+    if not cards:
+        return None
+    times: list[datetime] = []
+    numbered: dict[int, datetime | None] = {}
+    for card in cards:
         try:
             text = card.read_text(encoding="utf-8")
         except OSError:
-            continue
-        match = re.search(r"時間[:：]\s*(\d{1,2}):(\d{2})", text)
-        if match:
-            times.append(datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT))
-    return min(times) if times else None
+            parsed = None
+        else:
+            match = re.search(r"時間[:：]\s*(\d{1,2}):(\d{2})", text)
+            try:
+                parsed = (
+                    datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT)
+                    if match else None
+                )
+            except ValueError:
+                parsed = None
+        race_match = re.search(r"Race\s*(\d+)", card.name, re.I)
+        if race_match:
+            numbered[int(race_match.group(1))] = parsed
+        if parsed is not None:
+            times.append(parsed)
+    if numbered:
+        if numbered.get(1) is None:
+            return None
+        return min(times) if times else None
+    return min(times) if len(times) == len(cards) and times else None
 
 
 # AU 排位卡冇開跑時間。悉尼時間 11:30 早過幾乎所有 AU 第一場（東岸約 12:00 起，西澳更遲），

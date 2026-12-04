@@ -241,7 +241,7 @@ def _hkjc_logic_rows(analysis_dir: Path, race_num: int) -> dict[int, dict]:
 
 
 def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[dict], str]:
-    """→ (場次 list, 來源標籤)。來源：snapshot / meeting_dir / offline / no_results / excluded。"""
+    """→ (場次 list, 來源標籤)。來源：snapshot / meeting_dir / offline / no_results / excluded / unverified_cutoff。"""
     from live_record_exclusions import is_excluded
     from wongchoi_paths import SnapshotArchiveOffline
 
@@ -256,6 +256,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         snapshot, created, _post = core.select_prerace_snapshot(meeting_dir, platform)
     except SnapshotArchiveOffline:
         return [], "offline"
+    if _post is None:
+        return [], "unverified_cutoff"
     analysis_dir = snapshot or meeting_dir
     results = core.load_structured_results(platform, Path(results_file))
     preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None

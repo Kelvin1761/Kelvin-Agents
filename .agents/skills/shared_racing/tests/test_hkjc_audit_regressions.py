@@ -77,3 +77,50 @@ def test_formguide_preserves_withdrawal_code():
     run = parse_formguide(text)[1]['runs'][0]
     assert run['placing_raw'] == 'WV-A'
     assert not is_actual_start(run)
+
+
+def test_tags_past_runs_and_jockey_change_ignore_withdrawal():
+    from hkjc_racing_engine import tags
+    profile = {
+        'entries': [
+            {'date': '14/10/2026', 'placing': 'WV-A', 'venue_track': '跑馬地', 'distance': 1200, 'jockey': '何澤堯'},
+            {'date': '16/09/2026', 'placing': 3, 'venue_track': '跑馬地', 'distance': 1200, 'jockey': '周俊樂'},
+        ]
+    }
+    runs = tags.past_runs(profile, '2026-12-03')
+    assert len(runs) == 1
+    assert runs[0]['jockey'] == '周俊樂'
+    horse = {'jockey': '何澤堯', '_data': {'prev_jockey': '周俊樂'}}
+    auto = {'trainer_signal_detail': {'adjustments': [{'factor': '換騎', 'delta': -1.5, 'evidence': '換騎'}]}}
+    result = tags._jockey_change_tag(horse, auto, runs)
+    assert result and result[0]['label'] == '換騎（周俊樂→何澤堯）'
+
+
+def test_missing_race1_time_ignores_race2_time(tmp_path):
+    meeting = tmp_path / '2026-12-03_HappyValley'
+    snap = meeting / 'Prediction_Snapshots' / 'one'
+    snap.mkdir(parents=True)
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-03T18:50:00+08:00'}))
+    (snap / 'Race_1_Auto_Scoring.csv').write_text('x\n')
+    (meeting / '12-03 Race 1 排位表.md').write_text('班次: 第四班\n', encoding='utf-8')
+    (meeting / '12-03 Race 2 排位表.md').write_text('時間: 19:15\n', encoding='utf-8')
+    assert core.first_post_time(meeting) is None
+    assert core.select_prerace_snapshot(meeting) == (None, None, None)
+
+
+def test_model_probability_skips_unverified_cutoff(tmp_path):
+    import model_probability as mp
+    meeting = tmp_path / '2026-12-03_HappyValley'
+    meeting.mkdir()
+    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+
+    class DummyCore:
+        def select_prerace_snapshot(self, *_args, **_kwargs):
+            return (None, None, None)
+
+        def load_structured_results(self, *_args, **_kwargs):
+            raise AssertionError('should not read meeting_dir results when cutoff is unverified')
+
+    races, src = mp.collect_meeting('hkjc', meeting, core=DummyCore())
+    assert races == []
+    assert src == 'unverified_cutoff'
