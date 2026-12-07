@@ -122,6 +122,131 @@ with patch('urllib.request.urlopen', side_effect=lambda *a, **k: io.BytesIO(b'{"
         ), mock.patch.object(claw.os, "makedirs", side_effect=OSError("disk unavailable")):
             self.assertEqual(extractor.run(), 75)
 
+    def test_parse_filters_other_event_id_on_same_page(self) -> None:
+        book = {
+            "markets": {
+                "1": {"name": "Match Betting", "eventId": 123, "active": True, "displayed": True, "outcomeIds": [11]},
+                "2": {"name": "Match Betting", "eventId": 999, "active": True, "displayed": True, "outcomeIds": [12]},
+            },
+            "outcomes": {
+                "11": {"name": "Boston Celtics", "active": True, "displayed": True, "winPrice": {"num": 500, "den": 1000}},
+                "12": {"name": "Chicago Bulls", "active": True, "displayed": True, "winPrice": {"num": 900, "den": 1000}},
+            },
+        }
+        extractor = claw.SportsbetNBAExtractor()
+        parsed = extractor._parse_normalized_markets(book, event_id=123)
+        self.assertEqual(parsed["Match Betting"], {"Boston Celtics": "1.5"})
+
+    def test_partial_game_extraction_returns_75_without_writing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08")
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=[
+                {"tag": "BOS_LAL", "event_local_date": "2026-10-08"},
+                {"tag": "GSW_NOP", "event_local_date": "2026-10-08"},
+            ]), mock.patch.object(extractor, "_allowed_tags_from_espn", return_value={"BOS_LAL", "GSW_NOP"}), mock.patch.object(
+                extractor, "traverse_and_extract", return_value={"BOS_LAL": {"target_analysis_date": "2026-10-08"}}
+            ):
+                self.assertEqual(extractor.run(), 75)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_espn_schedule_requires_both_us_date_pages_before_reporting_reachable(self) -> None:
+        import io
+        import nba_schedule as sched
+        calls = {"n": 0}
+
+        def fake_urlopen(*_a, **_kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TimeoutError("day-1 timeout")
+            return io.BytesIO(b'{"events":[]}')
+
+        with mock.patch.object(sched.request, "urlopen", side_effect=fake_urlopen):
+            events, reachable = sched.load_espn_events("2026-10-08")
+        self.assertEqual(events, {})
+        self.assertFalse(reachable)
+
+    def test_espn_error_payload_is_not_an_empty_schedule(self) -> None:
+        import io
+        import nba_schedule as sched
+        for bad in (b'{"error":"upstream failure"}', b'{"events":null}', b'[]'):
+            with self.subTest(bad=bad), mock.patch.object(sched.request, "urlopen", side_effect=[
+                io.BytesIO(bad), io.BytesIO(b'{"events":[]}')
+            ]):
+                self.assertEqual(sched.load_espn_events("2026-10-08"), ({}, False))
+
+    def test_required_undated_match_survives_unrelated_dated_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08",
+                                                   required_tags={"BOS_LAL"})
+            matches = [{"tag": "NYK_MIA", "event_local_date": "2026-10-08"},
+                       {"tag": "BOS_LAL", "event_local_date": None}]
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=matches), \
+                 mock.patch.object(extractor, "traverse_and_extract", return_value={"BOS_LAL": {}}) as traverse:
+                self.assertEqual(extractor.run(), 0)
+            self.assertEqual(traverse.call_args.args[0], [matches[1]])
+            self.assertTrue((Path(tmp) / "Sportsbet_Odds_BOS_LAL.json").exists())
+
+    def test_required_matches_select_date_per_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08",
+                                                   required_tags={"BOS_LAL", "GSW_NOP"})
+            matches = [
+                {"tag": "BOS_LAL", "event_local_date": "2026-10-08"},
+                {"tag": "BOS_LAL", "event_local_date": None},
+                {"tag": "GSW_NOP", "event_local_date": "2026-10-09"},
+                {"tag": "GSW_NOP", "event_local_date": None},
+            ]
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=matches), \
+                 mock.patch.object(extractor, "traverse_and_extract", return_value={"BOS_LAL": {}, "GSW_NOP": {}}) as traverse:
+                self.assertEqual(extractor.run(), 0)
+            self.assertEqual(traverse.call_args.args[0], [matches[0], matches[3]])
+            self.assertEqual(len(list(Path(tmp).glob("Sportsbet_Odds_*.json"))), 2)
+
+    def test_required_duplicate_events_preserve_all_old_files(self) -> None:
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "Sportsbet_Odds_BOS_LAL.json"
+            old.write_bytes(b'old odds')
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08",
+                                                   required_tags={"BOS_LAL"})
+            matches = [{"tag": "BOS_LAL", "event_local_date": "2026-10-08", "event_id": event_id}
+                       for event_id in (123, 456)]
+            output = io.StringIO()
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=matches), \
+                 mock.patch.object(extractor, "traverse_and_extract") as traverse, \
+                 contextlib.redirect_stdout(output):
+                self.assertEqual(extractor.run(), 75)
+            traverse.assert_not_called()
+            self.assertEqual(old.read_bytes(), b'old odds')
+            self.assertEqual(list(Path(tmp).iterdir()), [old])
+            self.assertIn("123", output.getvalue())
+            self.assertIn("456", output.getvalue())
+
+    def test_legacy_duplicate_events_still_reach_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08")
+            matches = [{"tag": "BOS_LAL", "event_local_date": "2026-10-08", "event_id": event_id}
+                       for event_id in (123, 456)]
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=matches), \
+                 mock.patch.object(extractor, "_allowed_tags_from_espn", return_value={"BOS_LAL"}), \
+                 mock.patch.object(extractor, "traverse_and_extract", return_value={"BOS_LAL": {}}) as traverse:
+                self.assertEqual(extractor.run(), 0)
+            traverse.assert_called_once_with(matches)
+
+    def test_missing_from_sportsbet_index_preserves_existing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "Sportsbet_Odds_BOS_LAL.json"
+            old.write_bytes(b'old odds')
+            extractor = claw.SportsbetNBAExtractor(outdir=tmp, target_date="2026-10-08",
+                                                   required_tags={"BOS_LAL", "GSW_NOP"})
+            with mock.patch.object(extractor, "fetch_daily_matches", return_value=[
+                {"tag": "BOS_LAL", "event_local_date": "2026-10-08"}
+            ]), mock.patch.object(extractor, "traverse_and_extract", return_value={"BOS_LAL": {}}):
+                self.assertEqual(extractor.run(), 75)
+            self.assertEqual(old.read_bytes(), b'old odds')
+            self.assertEqual(list(Path(tmp).iterdir()), [old])
+
 
 if __name__ == "__main__":
     unittest.main()

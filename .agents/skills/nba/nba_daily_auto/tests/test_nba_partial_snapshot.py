@@ -49,6 +49,46 @@ def _aggregates(folder: Path) -> None:
     (folder / "NBA_Banker_Report.txt").write_text("BANKER\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("entry", ["startup", "pregame"])
+def test_official_entry_checks_with_time_after_scrape_crosses_tip(entry, tmp_path, monkeypatch):
+    import nba_espn_snapshots
+    before = datetime(2026, 10, 21, 8, 59, 50, tzinfo=SYDNEY)
+    tip = before + timedelta(seconds=10)
+    after = tip + timedelta(seconds=30)
+    folder = tmp_path / "live"
+    folder.mkdir()
+    odds = folder / "Sportsbet_Odds_BOS_LAL.json"
+    clock = [before]
+    monkeypatch.setattr(schedule, "now_sydney", lambda: clock[0])
+    monkeypatch.setattr(schedule, "live_dir", lambda *_: folder)
+    monkeypatch.setattr(schedule, "is_live", lambda *_: False)
+    monkeypatch.setattr(schedule, "load_espn_events", lambda *_: (
+        {"BOS_LAL": tip, "NYK_MIA": before - timedelta(minutes=1)}, True))
+    monkeypatch.setattr(schedule, "latest_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(schedule, "nba_pregame_role", lambda *_: schedule.FreshnessRole.PRODUCTION)
+    monkeypatch.setattr(schedule, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(schedule, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(nba_espn_snapshots, "take_daily", lambda: {"status": "ok"})
+    seen = []
+    def scrape(*args, **kwargs):
+        assert kwargs["required_tags"] == {"BOS_LAL"}
+        assert kwargs["protected_tags"] == {"NYK_MIA"}
+        odds.write_text(json.dumps({"captured_at_utc": before.isoformat()}))
+        clock[0] = after
+    def check(_day, _folder, tags, _log, *, event_starts, now):
+        seen.append((now, {t for t in tags if schedule._captured_before_tipoff(odds, event_starts[t], now)}))
+        raise KeyboardInterrupt  # stop before orchestration, publishing or notifications
+    monkeypatch.setattr(schedule, "refresh_sportsbet_odds", scrape)
+    monkeypatch.setattr(schedule, "_check_featured_availability", check)
+    with pytest.raises(KeyboardInterrupt):
+        if entry == "startup":
+            schedule.run_startup(_Log())
+        else:
+            monkeypatch.setattr(sys, "argv", ["scheduler", "--mode", "pregame", "--date", DATE])
+            schedule.main()
+    assert seen == [(after, set())]
+
+
 def _payload(**body) -> str:
     return "noise\nNBA_PIPELINE_RESULT: " + json.dumps(body) + "\n"
 

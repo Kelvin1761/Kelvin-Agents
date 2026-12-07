@@ -18,8 +18,9 @@ Architecture:
 Runs automatically. No manual user steps.
 """
 import json
-import urllib.request
 import re
+import tempfile
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -56,12 +57,13 @@ class SportsbetNBAExtractor:
         """Redux may retain prices after a market/selection is hidden or suspended."""
         return entity.get("active") is False or entity.get("displayed") is False
 
-    def __init__(self, outdir=".", target_date=None):
+    def __init__(self, outdir=".", target_date=None, required_tags=None):
         self.competition_api = "https://www.sportsbet.com.au/apigw/sportsbook-sports/Sportsbook/Sports/Competitions"
         self.base_event_url = "https://www.sportsbet.com.au/betting/basketball-us"
         self.competitions = SPORTSBET_COMPETITIONS
         self.outdir = outdir
         self.target_date = target_date
+        self.required_tags = None if required_tags is None else set(required_tags)
         self.session = requests.Session(impersonate="chrome120")
 
     def _parse_matchup_tag(self, raw_name):
@@ -270,7 +272,7 @@ class SportsbetNBAExtractor:
                 state = json.loads(state_str)
                 sportsbook = state.get("entities", {}).get("sportsbook", {})
                 
-                extracted = self._parse_normalized_markets(sportsbook)
+                extracted = self._parse_normalized_markets(sportsbook, event_id=match.get("event_id"))
                 # Ledger-only: Sportsbet external ids, so a published SGM can be
                 # re-priced with Sportsbet's public multi-pricer (no login).
                 self._sgm_context = self._sgm_pricing_context(sportsbook, match.get("event_id"))
@@ -351,7 +353,7 @@ class SportsbetNBAExtractor:
         except Exception:  # noqa: BLE001 - ledger metadata must never break extraction
             return {"event": {}, "outcomes": {}}
 
-    def _parse_normalized_markets(self, sportsbook):
+    def _parse_normalized_markets(self, sportsbook, event_id=None):
         """
         Parse normalized Redux sportsbook entities into structured market data.
 
@@ -377,6 +379,8 @@ class SportsbetNBAExtractor:
 
         for m_id, m_data in markets.items():
             if self._unavailable(m_data):
+                continue
+            if event_id is not None and m_data.get("eventId") not in (None, event_id) and str(m_data.get("eventId")) != str(event_id):
                 continue
             name = m_data.get("name", "")
             if not any(x in name for x in ['Point', 'Rebound', 'Assist', 'Match Betting',
@@ -534,6 +538,7 @@ class SportsbetNBAExtractor:
         formatted = {
             "source": "Sportsbet_Extractor",
             "extraction_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
             "target_analysis_date": self.target_date,
             "sportsbet_event_id": match_meta.get("event_id") if match_meta else None,
             "event_local_date": match_meta.get("event_local_date") if match_meta else None,
@@ -663,13 +668,21 @@ class SportsbetNBAExtractor:
             print("❌ 沒有發現任何 NBA 賽事，程式終止。")
             return 75
 
-        allowed_tags = self._allowed_tags_from_espn()
+        allowed_tags = (self._allowed_tags_from_espn() if self.required_tags is None
+                        else self.required_tags)
         if allowed_tags:
             print(f"📅 目標日期白名單: {len(allowed_tags)} 個 ESPN tags — {sorted(allowed_tags)}")
+        if self.required_tags is not None:
+            matches = [m for m in matches if m.get("tag") in self.required_tags]
         if self.target_date:
             strict_matches = [m for m in matches if m.get("event_local_date") == self.target_date]
             unresolved_matches = [m for m in matches if not m.get("event_local_date")]
-            if strict_matches:
+            if self.required_tags is not None:
+                dated_tags = {m.get("tag") for m in strict_matches}
+                matches = [m for m in matches if m.get("event_local_date") == self.target_date
+                           or (not m.get("event_local_date") and m.get("tag") not in dated_tags)]
+                print(f"📌 按必刷場次選擇目標日期或無日期賽事: 保留 {len(matches)} 場")
+            elif strict_matches:
                 matches = strict_matches
                 print(f"📌 以 Sportsbet 開賽日期嚴格過濾: 保留 {len(matches)} 場 {self.target_date} 賽事")
             elif allowed_tags:
@@ -682,6 +695,20 @@ class SportsbetNBAExtractor:
                     print(f"❌ Sportsbet 未返回任何屬於 {self.target_date} 嘅 NBA 賽事。")
                 return 75
 
+        if self.required_tags is not None:
+            events_by_tag = {}
+            for match in matches:
+                events_by_tag.setdefault(match.get("tag"), set()).add(str(match.get("event_id")))
+            conflicts = {tag: sorted(ids) for tag, ids in events_by_tag.items() if len(ids) > 1}
+            if conflicts:
+                for tag, event_ids in sorted(conflicts.items()):
+                    print(f"❌ 必刷場次 {tag} 有多個候選 event ID: {', '.join(event_ids)}；保留舊檔、重試。")
+                return 75
+
+        expected_tags = self.required_tags if self.required_tags is not None else {
+            m["tag"] for m in matches
+            if m.get("tag") and (not allowed_tags or m["tag"] in allowed_tags)
+        }
         print(f"\n--- 開始逐場萃取 Player Props ---")
         odds_data = self.traverse_and_extract(matches)
         if allowed_tags:
@@ -695,15 +722,28 @@ class SportsbetNBAExtractor:
         if not odds_data:
             print("❌ 沒有成功萃取任何 NBA 賠率，保留重試。")
             return 75
-        
+        missing_tags = sorted(expected_tags - set(odds_data))
+        if missing_tags:
+            print(f"❌ 部份場次萃取失敗（缺 {len(missing_tags)} 場：{', '.join(missing_tags)}），唔覆寫舊檔、保留重試。")
+            return 75
+
         try:
-            # Write individual files
+            # Write individual files atomically so interrupted writes never corrupt disk cache
             os.makedirs(self.outdir, exist_ok=True)
             count = 0
             for match_key, data in odds_data.items():
                 out_path = os.path.join(self.outdir, f"Sportsbet_Odds_{match_key}.json")
-                with open(out_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
+                fd, tmp_path = tempfile.mkstemp(prefix=f".{match_key}.", suffix=".tmp", dir=self.outdir)
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                        json.dump(data, f, ensure_ascii=False, indent=2)
+                    os.replace(tmp_path, out_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
                 count += 1
             print(f"\n🎉 完美！所有賠率已成功導出至 {self.outdir}/Sportsbet_Odds_*.json")
             print(f"   總共捕獲: {count} 場賽事數據")
@@ -718,7 +758,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('--outdir', default='.', help="Directory to save the Sportsbet_Odds_*.json files")
     parser.add_argument('--date', default=None, help="Target analysis date in YYYY-MM-DD")
+    parser.add_argument('--required-tag', action='append', default=None, help="Game tag that must be refreshed (repeatable)")
     args = parser.parse_args()
     
-    extractor = SportsbetNBAExtractor(outdir=args.outdir, target_date=args.date)
+    extractor = SportsbetNBAExtractor(outdir=args.outdir, target_date=args.date, required_tags=args.required_tag)
     raise SystemExit(extractor.run())

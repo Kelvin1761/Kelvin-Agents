@@ -897,6 +897,7 @@ def refresh_sportsbet_odds(
     protected_tags: set[str],
     log: RunLog,
     event_starts: dict[str, datetime] | None = None,
+    required_tags: set[str] | None = None,
 ) -> None:
     """Refresh odds while preserving every already-started game's exact bytes."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -905,17 +906,18 @@ def refresh_sportsbet_odds(
         for path in folder.glob("Sportsbet_Odds_*.json")
         if path.is_file()
     }
-    result = _run(
-        [
+    command = [
             sys.executable,
             str(CLAW_SPORTSBET),
             "--outdir",
             str(folder),
             "--date",
             target_date,
-        ],
-        timeout=1800,
-    )
+        ]
+    if required_tags is not None:
+        for tag in sorted(required_tags):
+            command.extend(["--required-tag", tag])
+    result = _run(command, timeout=1800)
     log.step(
         "odds_refresh",
         "ok" if result.returncode == 0 else "failed",
@@ -1174,7 +1176,30 @@ def _morning_update_text(target_date: str, log: Any) -> str | None:
         return None
 
 
-def _check_featured_availability(target_date: str, folder: Path, tags: set[str], log: Any) -> None:
+def _captured_before_tipoff(odds_path: Path, starts_at: datetime, check_now: datetime) -> bool:
+    if starts_at.tzinfo is None or starts_at <= check_now:
+        return False
+    try:
+        payload = json.loads(odds_path.read_text(encoding="utf-8"))
+        raw_cap = payload.get("captured_at_utc") or payload.get("event_start_checked_at")
+        if raw_cap:
+            cap_dt = datetime.fromisoformat(str(raw_cap).replace("Z", "+00:00"))
+            if cap_dt.tzinfo is not None and cap_dt >= starts_at:
+                return False
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+def _check_featured_availability(
+    target_date: str,
+    folder: Path,
+    tags: set[str],
+    log: Any,
+    *,
+    event_starts: dict[str, datetime] | None = None,
+    now: datetime | None = None,
+) -> None:
     """Kelvin 2026-11-17: a 精選 whose Sportsbet O/U market was pulled before tip-off is void.
 
     Runs after every pre-tip odds refresh (started games are excluded and their odds files are
@@ -1183,10 +1208,17 @@ def _check_featured_availability(target_date: str, folder: Path, tags: set[str],
     """
     try:
         from services.nba_tracking import export_tracking
+        check_now = now or now_sydney()
+        eligible_tags = set(tags)
+        if event_starts is not None:
+            eligible_tags = {
+                t for t in eligible_tags
+                if t in event_starts and _captured_before_tipoff(folder / f"Sportsbet_Odds_{t}.json", event_starts[t], check_now)
+            }
         rows = [r for r in export_tracking(PROJECT_ROOT).get("featured_records") or []
                 if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
         picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
-        newly = featured_availability.check(folder, picks, tags, now=now_sydney())
+        newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
         log.step("featured_availability", "ok", checked=len(picks),
                  withdrawn=sorted(str(p.get("game_tag")) for p in newly))
         try:
@@ -1204,7 +1236,7 @@ def _check_featured_availability(target_date: str, folder: Path, tags: set[str],
                     tag = side.name.split("_Full")[0].replace("Game_", "", 1)
                     data = json.loads(side.read_text(encoding="utf-8"))
                     shadow.extend(dict(p, game_tag=tag) for p in data.get("featured_legacy", []))
-                featured_availability.check(folder, daily_top(shadow), tags, now=now_sydney(),
+                featured_availability.check(folder, daily_top(shadow), eligible_tags, now=check_now,
                                             filename="Featured_Availability_Legacy.json")
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live notice
             log.step("featured_availability_legacy", "failed", error=f"{type(exc).__name__}: {exc}")
@@ -1383,12 +1415,20 @@ def run_pregame(
             folder,
             target_date,
             protected_tags=protected_tags,
+            required_tags=refreshable_tags,
             log=log,
             event_starts=event_starts if schedule_events is not None else None,
         )
         if (freshness_role is not FreshnessRole.WARMUP
                 and season_context["automation_mode"] != "shadow"):
-            _check_featured_availability(target_date, folder, refreshable_tags, log)
+            _check_featured_availability(
+                target_date,
+                folder,
+                refreshable_tags,
+                log,
+                event_starts=event_starts if schedule_events is not None else None,
+                now=now_sydney(),
+            )
         try:
             _run_orchestrator_refresh(
                 target_date,
