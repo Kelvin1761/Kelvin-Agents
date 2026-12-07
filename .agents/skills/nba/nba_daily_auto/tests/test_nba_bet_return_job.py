@@ -182,10 +182,10 @@ def test_other_game_failure_does_not_block_valid_pick(setup_job, monkeypatch, tm
     assert frozen[0]['picks'] and calls[0][0] == 'notify'
 
 
-def test_deploy_timeout_records_failure_and_retries(setup_job, monkeypatch, tmp_path):
+def test_deploy_failure_records_failure_and_retries(setup_job, monkeypatch, tmp_path):
     job.run_day('2026-12-08')
-    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: signal.raise_signal(signal.SIGALRM))
-    with pytest.raises(RuntimeError, match='timed out'):
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: 'failed')
+    with pytest.raises(RuntimeError, match='deployment failed'):
         job.deploy_frozen('2026-12-08')
     assert job.schedule._read_json(tmp_path / 'bet_return_deployments.json', {})['2026-12-08']['status'] == 'failed'
     monkeypatch.setattr(job.schedule, '_deploy', lambda *a: 'ok')
@@ -227,8 +227,22 @@ def test_standard_launchd_template_runs_after_production_retry():
     h2 = plistlib.loads((templates / 'com.antigravity.nba-wong-choi.bet-return.plist.template').read_bytes())
     prod = plistlib.loads((templates / 'com.antigravity.nba-wong-choi.production.plist.template').read_bytes())
     times = lambda item: [60 * t['Hour'] + t['Minute'] for t in item['StartCalendarInterval']]
-    assert times(h2) == [21 * 60 + 50, 22 * 60 + 20]
+    assert times(h2) == [21 * 60 + 50, 22 * 60 + 20, 22 * 60 + 50, 23 * 60 + 20, 23 * 60 + 50]
     assert min(times(h2)) >= max(times(prod)) + 5
     assert h2['ProgramArguments'] == ['__BET_RETURN_RUNNER__']
     assert '__BET_RETURN_RUNNER__' in (root / 'install_macos_launchd.sh').read_text()
     assert not (root / 'install_bet_return.sh').exists()
+
+
+def test_deploy_has_no_alarm_timeout():
+    """Sol r5：父層 SIGALRM 逾時會放鎖而 deploy.sh 子程序繼續上傳。"""
+    import inspect
+    assert 'alarm' not in inspect.getsource(job.deploy_frozen)
+
+
+def test_plist_has_late_retry_slots():
+    import plistlib
+    from pathlib import Path
+    p = Path(job.__file__).parent / 'launchd' / 'com.antigravity.nba-wong-choi.bet-return.plist.template'
+    slots = [(d['Hour'], d['Minute']) for d in plistlib.loads(p.read_bytes())['StartCalendarInterval']]
+    assert slots[0] == (21, 50) and (23, 50) in slots

@@ -107,14 +107,6 @@ def publish_frozen(day, row, folder):
     return 'complete'
 
 
-class DeployTimeout(Exception):
-    pass
-
-
-def _deploy_alarm(_signum, _frame):
-    raise DeployTimeout('deployment timed out after 180 seconds')
-
-
 def deploy_frozen(day):
     """Deploy outside the H2 lock; serialize retries with a separate lock."""
     with (schedule.STATE_DIR / 'nba_bet_return_deploy.lock').open('a') as lock:
@@ -128,8 +120,8 @@ def deploy_frozen(day):
             state = {}
         if state.get(day) == 'deployed':
             return
-        previous = signal.signal(signal.SIGALRM, _deploy_alarm)
-        signal.alarm(180)
+        # 唔好加 SIGALRM timeout：父層逾時退出會放咗共用發布鎖，但 deploy.sh 子程序
+        # 仍會上傳，可以蓋過原流程較新嘅 Dashboard（Sol r5）。H2 鎖已經喺部署前放咗。
         try:
             result = schedule._deploy('NBA Bet Return', schedule.live_dir(day))
             if result != 'ok':
@@ -139,9 +131,6 @@ def deploy_frozen(day):
             state[day] = {'status': 'failed', 'error': str(exc)}
             schedule._write_json(path, state)
             raise RuntimeError(f'deployment failed: {exc}') from exc
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
         schedule._write_json(path, state)
 
 
