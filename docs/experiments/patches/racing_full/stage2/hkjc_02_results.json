@@ -1,0 +1,229 @@
+{
+  "cutoff_exclusive": "2024-08-01",
+  "folds": {
+    "2020Q4": {
+      "train_races": 61,
+      "test_races": 233,
+      "beta_standardized": [
+        -0.07354885665263211,
+        -0.03344922530678294
+      ],
+      "temperature_inverse": 0.1449191614236631
+    },
+    "2021Q1": {
+      "train_races": 294,
+      "test_races": 242,
+      "beta_standardized": [
+        0.042054223152589186,
+        0.04047195934730791
+      ],
+      "temperature_inverse": 0.12876471636214334
+    },
+    "2021Q2": {
+      "train_races": 536,
+      "test_races": 226,
+      "beta_standardized": [
+        -0.004582238324774108,
+        -0.019042991863392335
+      ],
+      "temperature_inverse": 0.13218342011622292
+    },
+    "2021Q3": {
+      "train_races": 762,
+      "test_races": 111,
+      "beta_standardized": [
+        0.007109583609376697,
+        -0.016121521348975914
+      ],
+      "temperature_inverse": 0.12953296718783633
+    },
+    "2021Q4": {
+      "train_races": 873,
+      "test_races": 221,
+      "beta_standardized": [
+        0.009719925250311309,
+        -0.013164104652389675
+      ],
+      "temperature_inverse": 0.12798397410349724
+    },
+    "2022Q1": {
+      "train_races": 1094,
+      "test_races": 244,
+      "beta_standardized": [
+        -0.0088905275635357,
+        -0.019694873982961346
+      ],
+      "temperature_inverse": 0.12743932689995544
+    },
+    "2022Q2": {
+      "train_races": 1338,
+      "test_races": 230,
+      "beta_standardized": [
+        -0.011143754073474232,
+        -0.019157534454918648
+      ],
+      "temperature_inverse": 0.13144574945370469
+    },
+    "2022Q3": {
+      "train_races": 1568,
+      "test_races": 102,
+      "beta_standardized": [
+        0.017681616053353444,
+        -0.02449231235627325
+      ],
+      "temperature_inverse": 0.12944203344361663
+    },
+    "2022Q4": {
+      "train_races": 1670,
+      "test_races": 223,
+      "beta_standardized": [
+        0.024610013784788557,
+        -0.01910433653162989
+      ],
+      "temperature_inverse": 0.1268764237672942
+    },
+    "2023Q1": {
+      "train_races": 1893,
+      "test_races": 238,
+      "beta_standardized": [
+        0.017525283136325454,
+        -0.02062132200429756
+      ],
+      "temperature_inverse": 0.12952980524887966
+    },
+    "2023Q2": {
+      "train_races": 2131,
+      "test_races": 234,
+      "beta_standardized": [
+        0.01411351438103862,
+        -0.019928530138720594
+      ],
+      "temperature_inverse": 0.13054351542704853
+    },
+    "2023Q3": {
+      "train_races": 2365,
+      "test_races": 108,
+      "beta_standardized": [
+        0.02182714448613027,
+        -0.023962198323314487
+      ],
+      "temperature_inverse": 0.130117231544241
+    },
+    "2023Q4": {
+      "train_races": 2473,
+      "test_races": 235,
+      "beta_standardized": [
+        0.014786476159534004,
+        -0.024505501729999036
+      ],
+      "temperature_inverse": 0.13132274651179762
+    },
+    "2024Q1": {
+      "train_races": 2708,
+      "test_races": 243,
+      "beta_standardized": [
+        0.004249225676651113,
+        -0.026641468818887595
+      ],
+      "temperature_inverse": 0.13042214458887497
+    },
+    "2024Q2": {
+      "train_races": 2951,
+      "test_races": 224,
+      "beta_standardized": [
+        0.0038080689643567624,
+        -0.024460012227948733
+      ],
+      "temperature_inverse": 0.12998251445701609
+    },
+    "2024Q3": {
+      "train_races": 3175,
+      "test_races": 46,
+      "beta_standardized": [
+        0.014799185676920576,
+        -0.01746207226242107
+      ],
+      "temperature_inverse": 0.1286217923801152
+    }
+  },
+  "all": {
+    "race_days": 345,
+    "races": 3160,
+    "runners": 37982,
+    "feature_runners": 34883,
+    "E_logloss": 0.5005336537730506,
+    "candidate_logloss": 0.5021830588814202,
+    "delta": 0.0016494051083695126,
+    "delta_ci95": [
+      0.0009208877602098644,
+      0.002481230331712883
+    ]
+  },
+  "trigger_races": {
+    "race_days": 345,
+    "races": 3154,
+    "runners": 37912,
+    "feature_runners": 34883,
+    "E_logloss": 0.5005397787085986,
+    "candidate_logloss": 0.502192229247375,
+    "delta": 0.001652450538776399,
+    "delta_ci95": [
+      0.0009280324425130336,
+      0.002515151081504576
+    ]
+  },
+  "season": {
+    "2020": {
+      "race_days": 81,
+      "races": 749,
+      "runners": 9142,
+      "feature_runners": 6517,
+      "E_logloss": 0.49087071115544595,
+      "candidate_logloss": 0.4977406798606986,
+      "delta": 0.006869968705252585,
+      "delta_ci95": [
+        0.004067598545801737,
+        0.01007225976050435
+      ]
+    },
+    "2021": {
+      "race_days": 88,
+      "races": 806,
+      "runners": 9620,
+      "feature_runners": 9416,
+      "E_logloss": 0.5074228460298787,
+      "candidate_logloss": 0.5074276575649507,
+      "delta": 4.811535072039451e-06,
+      "delta_ci95": [
+        -0.0001283922118830741,
+        0.00015081118167987155
+      ]
+    },
+    "2022": {
+      "race_days": 88,
+      "races": 803,
+      "runners": 9685,
+      "feature_runners": 9576,
+      "E_logloss": 0.5020704666592538,
+      "candidate_logloss": 0.502032937401641,
+      "delta": -3.7529257612905033e-05,
+      "delta_ci95": [
+        -0.00019833326066400213,
+        0.00012022868624634992
+      ]
+    },
+    "2023": {
+      "race_days": 88,
+      "races": 802,
+      "runners": 9535,
+      "feature_runners": 9374,
+      "E_logloss": 0.5012867276164251,
+      "candidate_logloss": 0.5013034696001964,
+      "delta": 1.674198377133413e-05,
+      "delta_ci95": [
+        -0.00011039614847286637,
+        0.0001476867250623758
+      ]
+    }
+  }
+}
