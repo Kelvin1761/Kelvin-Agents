@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time as _time
@@ -1264,18 +1265,34 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
-def _send_bonus_sgm(target_date: str, folder: Path, snapshot: Path, log: Any, blocked_tags=()) -> None:
+def _send_bonus_sgm(target_date: str, folder: Path, snapshot: Path, log: Any, blocked_tags=(), event_starts=None) -> None:
     """Freeze once and publish independently of the legacy SGM switch."""
+    class H2Timeout(BaseException):
+        pass
+
+    def timeout(_signum, _frame):
+        raise H2Timeout()
+
+    previous = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(nba_ladbrokes.MAX_RUNTIME_S)
     try:
         existing = next((r for r in bonus_sgm.records() if r.get('target_date') == target_date
                          and r.get('rule') == bonus_sgm.RULE), None)
         if existing is None:
             tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
             try:
-                nba_ladbrokes.capture(folder, target_date, tags, odds_folder=snapshot)
+                capture = nba_ladbrokes.capture(folder, target_date, tags, odds_folder=snapshot)
+                if capture.get('errors'):
+                    notify_once(f'bet-return-capture-error:{target_date}',
+                                f"⚠️ NBA Bet Return 抓價失敗：{capture['errors']}", audience='primary')
             except Exception as exc:
                 log.step('bet_return_capture', 'failed', error=f'{type(exc).__name__}: {exc}')
-            result = bonus_sgm.select_day(target_date, snapshot, folder)
+                notify_once(f'bet-return-capture-error:{target_date}', f'⚠️ NBA Bet Return 抓價失敗：{type(exc).__name__}: {exc}', audience='primary')
+            result = bonus_sgm.select_day(target_date, snapshot, folder, event_starts=event_starts)
+            errors = {n: games for n, games in result.get('game_reasons', {}).items()
+                      if any(reason in ('quote_unavailable', 'ladbrokes_unavailable', 'invalid_snapshot', 'missing_official_start') for reason in games.values())}
+            if errors:
+                notify_once(f'bet-return-quote-error:{target_date}', f'⚠️ NBA Bet Return 報價或資料未能取得：{errors}', audience='primary')
             for n in ('4', '3'):
                 for tag in blocked_tags:
                     result.setdefault('game_reasons', {}).setdefault(n, {})[tag] = 'analysis_blocked'
@@ -1284,8 +1301,17 @@ def _send_bonus_sgm(target_date: str, folder: Path, snapshot: Path, log: Any, bl
                                  existing.get('reasons'), existing.get('game_reasons'))
         sent = notify_once(f'bet-return-card:{target_date}', message, audience='content')
         log.step('telegram_bet_return_card', str(sent.get('status') or 'unknown'), picks=len(existing.get('picks', [])))
+    except H2Timeout:
+        log.step('bet_return_capture', 'failed', error='timeout')
+        notify_once(f'bet-return-timeout:{target_date}', '⚠️ NBA Bet Return 抓價逾時', audience='primary')
+        sent = notify_once(f'bet-return-card:{target_date}', bonus_sgm.card(target_date, []), audience='content')
+        log.step('telegram_bet_return_card', str(sent.get('status') or 'unknown'), picks=0)
     except Exception as exc:
         log.step('telegram_bet_return_card', 'failed', error=f'{type(exc).__name__}: {exc}')
+        notify_once(f'bet-return-error:{target_date}', f'⚠️ NBA Bet Return 失敗：{type(exc).__name__}: {exc}', audience='primary')
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def _send_bonus_postgame(target_date: str, log: Any) -> None:
@@ -1490,9 +1516,9 @@ def run_pregame(
             )
             if (partial is not None and freshness_role is FreshnessRole.PRODUCTION
                     and season_context["automation_mode"] != "shadow"):
-                _send_bonus_sgm(target_date, folder, partial, log, blocked.blocked)
-                _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
+                _send_bonus_sgm(target_date, folder, partial, log, blocked.blocked, event_starts if schedule_events is not None else None)
+                _ladbrokes_step(target_date, folder, partial, log)
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
             raise TemporaryFailure(
@@ -1540,12 +1566,6 @@ def run_pregame(
                 freshness_role=freshness_role.value,
                 refreshable_games=sorted(refreshable_tags),
             )
-
-    if freshness_role is FreshnessRole.PRODUCTION and season_context["automation_mode"] != "shadow":
-        _send_bonus_sgm(target_date, folder, snapshot, log)
-
-    if freshness_role is FreshnessRole.PRODUCTION:
-        _ladbrokes_step(target_date, folder, snapshot, log)
 
     recorded_snapshot = snapshot
     _market_ledger(
@@ -1717,6 +1737,8 @@ def run_pregame(
             recommendations=len(exported.get("recommendations") or []),
         )
     _send_featured_card(target_date, snapshot, log)
+    _send_bonus_sgm(target_date, folder, snapshot, log, event_starts=event_starts if schedule_events is not None else None)
+    _ladbrokes_step(target_date, folder, snapshot, log)
     return "complete"
 
 
@@ -1979,6 +2001,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _record_settlement_evidence(archives[0], target_date, log)
                     _record_no_prediction_ledger(written_off, target_date, log)
                     _settle_market_ledger(archives[0], target_date, log)
+                    _send_bonus_postgame(target_date, log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")
             pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"

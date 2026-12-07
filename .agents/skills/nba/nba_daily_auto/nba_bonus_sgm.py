@@ -60,7 +60,7 @@ def _payload(combo, frozen, platform, price_for):
     return result
 
 
-def select_day(target_date, snapshot, ladbrokes_folder, *, sb_quote=quote_combo, lb_quote=nba_ladbrokes.quote_sgm):
+def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb_quote=quote_combo, lb_quote=nba_ladbrokes.quote_sgm):
     """Quote at the 21:00 step. Returns picks and per-arm diagnostic reasons; writes nothing."""
     snapshot, ladbrokes_folder = Path(snapshot), Path(ladbrokes_folder)
     manifest = json.loads((snapshot / 'manifest.json').read_text())
@@ -71,6 +71,11 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, sb_quote=quote_combo,
     details = {3: {}, 4: {}}
     for source in sorted(snapshot.glob('Sportsbet_Odds_*.json')):
         tag = source.stem.removeprefix('Sportsbet_Odds_')
+        start = (event_starts or {}).get(tag)
+        if not isinstance(start, datetime) or start.tzinfo is None:
+            diagnostics[3].add('missing_official_start'); diagnostics[4].add('missing_official_start')
+            details[3][tag] = details[4][tag] = 'missing_official_start'
+            continue
         try:
             odds = json.loads(source.read_text())
             package = json.loads((snapshot / f'nba_game_data_{tag}.json').read_text())
@@ -117,15 +122,18 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, sb_quote=quote_combo,
                 try:
                     if platform == 'Sportsbet':
                         quote = sb_quote(odds, payload).quote
-                        price, captured = quote.get('decimal_odds'), quote.get('captured_at')
+                        price = quote.get('decimal_odds')
                         if quote.get('status') != 'ok':
                             raise ValueError('quote failed')
                     else:
-                        if not lb or not lb.get('ladbrokes_event_id') or nba_ladbrokes._instant(odds['event_start_time']) <= datetime.now(timezone.utc):
+                        if not lb or not lb.get('ladbrokes_event_id'):
                             raise ValueError('event unmatched')
                         selections = [{'market_id': lb_value(l)['market_id'], 'entrant_id': lb_value(l)['entrant_id']} for l in combo]
-                        captured = datetime.now(timezone.utc).isoformat()
                         price = lb_quote(lb['ladbrokes_event_id'], [selections])[0]
+                    received = datetime.now(timezone.utc)
+                    captured = received.isoformat()
+                    if received >= start:
+                        raise ValueError('quote received after official tipoff')
                     if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price < MIN_SGM_PRICE:
                         details[n][tag] = 'quote_below_2'
                         raise ValueError('quote below minimum')
@@ -230,26 +238,16 @@ def card(target_date, picks, reasons=None, game_reasons=None):
         lines.append(f"{p['platform']} {p['leg_count']} 腿｜{p['game_tag']}｜報價 @{p['odds']:.2f}")
         lines.extend(f"  {l['player']} {l['market']} 大 {l['line']:g}+ " + (f"@{l['price']:g}" if l['price'] is not None else '未有腿價') for l in p['legs'])
         lines.append(f"模型全中 {p['p_win']:.1%}｜失一腳 {p['p_one_miss']:.1%}｜注單 edge {p['bet_edge']:+.1%}｜EV（c=0.70）{p['ev_bonus']:+.1%}｜EV（c=1.0）{p['ev_cash']:+.1%}")
-    labels = {'invalid_snapshot': '快照資料未通過驗證', 'no_eligible_game': '合資格腿不足或不相容',
-              'ladbrokes_unavailable': 'Ladbrokes 賽事／盤口未能取得', 'quote_below_2': '報價低於 2.0',
-              'quote_unavailable': '未能取得報價（可能盤口已關閉）',
-              'analysis_blocked': '賽事分析未完成或盤口未開', 'quote_failed': '未能取得報價'}
     for n in (4, 3):
-        if any(p['leg_count'] == n for p in picks):
-            continue
-        games = (game_reasons or {}).get(str(n), {})
-        if games:
-            for tag, reason in sorted(games.items()):
-                lines.append(f"{n} 腿 {tag}：{labels.get(reason, reason)}")
-        else:
-            lines.append(f"{n} 腿：未有合資格組合（" + ', '.join(labels.get(r, r) for r in (reasons or {}).get(str(n), ['未有可用場次'])) + '）')
+        if not any(p['leg_count'] == n for p in picks):
+            lines.append(f'{n} 腿：今日冇合資格組合')
     lines.append('機率按獨立假設計算；同場相關性可能令估算偏差。')
     return '\n'.join(lines)
 
 
 def postgame_text(target_date, path=RECORDS, ledger_root=None):
     rows = [r for r in settled_records(path, ledger_root) if r['target_date'] == target_date]
-    if not rows:
+    if not rows or any(r['state'] == 'pending' for r in rows):
         return None
     labels = {'won': '全中', 'one_miss': '失一腳退注碼', 'lost': '失兩腳或以上', 'void_refund': '作廢退款', 'pending': '待結算'}
     return '\n'.join([f'🏀 NBA Bet Return 紙上覆盤｜{target_date}'] + [f"{r['platform']} {r['leg_count']} 腿 {r['game_tag']}：{labels[r['state']]}" for r in rows])

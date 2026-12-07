@@ -16,7 +16,7 @@ EXPERIMENT = 'bet_return_sgm_v1'
 
 
 def _rows(ledger=None):
-    return bonus.settled_records(ledger_root=ledger)
+    return bonus.settled_records(ledger_root=Path(ledger).parent if ledger is not None else None)
 
 
 def _used(rows, test):

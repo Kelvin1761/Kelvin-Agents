@@ -168,3 +168,20 @@ def test_deploy_dashboard_respects_disable(monkeypatch, tmp_path):
     import nba_ladbrokes as mod
     monkeypatch.setenv('WC_DISABLE_POST_SUCCESS_DEPLOY', '1')
     assert mod._deploy_dashboard(tmp_path) == 'disabled'
+
+
+def test_capture_isolates_event_card_failures(tmp_path, monkeypatch):
+    import json
+    from nba_daily_auto import nba_ladbrokes as lb
+    for tag in ('A_B', 'C_D'):
+        (tmp_path / f'Sportsbet_Odds_{tag}.json').write_text(json.dumps({'tag': tag}))
+    monkeypatch.setattr(lb, 'discover_events', lambda browser: [])
+    monkeypatch.setattr(lb, 'match_event', lambda odds, events: {'event_id': odds['tag'], 'name': 'x', 'advertised_start': 'x', 'away_team': 'x', 'home_team': 'y'})
+    def fetch(event_id, get):
+        if event_id == 'A_B':
+            raise TimeoutError('failed')
+        return {}
+    monkeypatch.setattr(lb, 'fetch_event_card', fetch)
+    monkeypatch.setattr(lb, 'parse_event_card', lambda card: {})
+    result = lb.capture(tmp_path, '2026-12-07', ['A_B', 'C_D'], sleep=lambda _: None)
+    assert 'A_B' in result['errors'] and result['written'] == ['C_D']

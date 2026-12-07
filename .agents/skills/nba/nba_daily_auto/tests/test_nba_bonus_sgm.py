@@ -3,6 +3,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -55,7 +56,7 @@ def fixture_snapshot(tmp_path, monkeypatch, count=4):
 def test_platforms_and_prices(tmp_path, monkeypatch):
     snap, lb = fixture_snapshot(tmp_path, monkeypatch)
     sb = lambda odds, legs: SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.2, 'captured_at': 'now'})
-    result = bonus.select_day('2026-12-07', snap, lb, sb_quote=sb, lb_quote=lambda e, c: [3.])
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, sb_quote=sb, lb_quote=lambda e, c: [3.])
     assert [(p['leg_count'], p['platform']) for p in result['picks']] == [(4, 'Ladbrokes'), (3, 'Sportsbet')]
     lb_pick, sb_pick = result['picks']
     assert lb_pick['legs'][0]['leg_price'] == 1.5
@@ -70,10 +71,10 @@ def test_platforms_and_prices(tmp_path, monkeypatch):
     saved = bonus.freeze('2026-12-07', result, tmp_path / 'records')
     assert saved['picks'][0]['bet_edge'] == lb_pick['bet_edge']
     bad_sb = lambda odds, legs: SimpleNamespace(quote={'status': 'failed'})
-    result = bonus.select_day('2026-12-07', snap, lb, sb_quote=bad_sb, lb_quote=lambda e, c: [3.])
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, sb_quote=bad_sb, lb_quote=lambda e, c: [3.])
     assert [p['platform'] for p in result['picks']] == ['Ladbrokes']
     assert 'quote_failed' in result['reasons']['3']
-    result = bonus.select_day('2026-12-07', snap, lb, sb_quote=sb, lb_quote=lambda e, c: [1.9])
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, sb_quote=sb, lb_quote=lambda e, c: [1.9])
     assert [(p['leg_count'], p['platform']) for p in result['picks']] == [(3, 'Sportsbet')]
     assert 'quote_failed' in result['reasons']['4']
 
@@ -87,7 +88,7 @@ def test_unmatched_leg_never_uses_sportsbet_price():
 
 def test_three_when_four_impossible_and_missing_prices(tmp_path, monkeypatch):
     snap, lb = fixture_snapshot(tmp_path, monkeypatch, 3)
-    result = bonus.select_day('2026-12-07', snap, lb, sb_quote=lambda o, l: SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.5, 'captured_at': 'now'}), lb_quote=lambda e, c: [None])
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, sb_quote=lambda o, l: SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.5, 'captured_at': 'now'}), lb_quote=lambda e, c: [None])
     assert len(result['picks']) == 1 and result['picks'][0]['leg_count'] == 3
     assert 'no_eligible_game' in result['reasons']['4']
 
@@ -121,11 +122,11 @@ def test_forward_cohorts_and_day_bootstrap(tmp_path):
 
 def test_card_explains_missing_arms_per_game(tmp_path, monkeypatch):
     snap, lb = fixture_snapshot(tmp_path, monkeypatch)
-    result = bonus.select_day('2026-12-07', snap, lb,
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)},
         sb_quote=lambda *args: SimpleNamespace(quote={'status': 'failed'}), lb_quote=lambda *args: [1.9])
     text = bonus.card('2026-12-07', **{k: result[k] for k in ('picks', 'reasons', 'game_reasons')})
-    assert '4 腿 A_B：報價低於 2.0' in text
-    assert '3 腿 A_B：未能取得報價' in text
+    assert text.count('今日冇合資格組合') == 2
+    assert '未能取得報價' not in text
     assert '紙上盤' in text and '只係失一腳先退注碼（bonus bet）' in text
 
 
@@ -143,3 +144,43 @@ def test_postgame_ignores_unverified_ledger_rows(tmp_path):
     row.update(settled_at='2026-12-07T00:00:00+00:00', results_sha256='a' * 64)
     file.write_text(json.dumps(row) + '\n')
     assert bonus.settled_records(path, tmp_path)[0]['state'] == 'one_miss'
+
+
+def test_forward_reads_200_real_settlements(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_bet_return_sgm/evaluate.py'
+    spec = importlib.util.spec_from_file_location('bonus_eval_ledger', path)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    records = tmp_path / 'records.jsonl'
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    picks, settlements = [], []
+    for i in range(200):
+        legrow = {'player': f'P{i}', 'market': 'reb', 'line': 5, 'side': 'over'}
+        picks.append({'target_date': '2026-12-07', 'game_tag': 'A_B', 'platform': 'Ladbrokes',
+                      'leg_count': 4, 'odds': 2.5, 'legs': [legrow]})
+        settlements.append({**legrow, 'target_date': '2026-12-07', 'game_tag': 'A_B',
+                            'row_type': 'settlement', 'outcome': 'hit', 'actual': 6,
+                            'settled_at': '2020-01-01T00:00:00+00:00', 'results_sha256': 'a' * 64})
+    bonus.freeze('2026-12-07', {'picks': picks}, records)
+    (ledger / '2026-12-07.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in settlements))
+    actual = bonus.settled_records
+    monkeypatch.setattr(mod.bonus, 'settled_records', lambda ledger_root: actual(records, ledger_root))
+    assert mod.status(ledger=ledger)['BR4']['bets'] == 200
+    assert mod.status(ledger=ledger)['BR4']['ready']
+
+
+def test_official_start_excludes_quotes_received_at_tipoff(tmp_path, monkeypatch):
+    snap, lb = fixture_snapshot(tmp_path, monkeypatch)
+    start = datetime.now(timezone.utc)
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': start},
+                              sb_quote=lambda *a: SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.5}),
+                              lb_quote=lambda *a: [3.0])
+    assert result['picks'] == []
+    assert bonus.select_day('2026-12-07', snap, lb, event_starts={}, sb_quote=lambda *a: None)['picks'] == []
+
+
+def test_postgame_waits_for_all_settlements(monkeypatch):
+    rows = [{'target_date': '2026-12-07', 'state': 'pending', 'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': 'A_B'}]
+    monkeypatch.setattr(bonus, 'settled_records', lambda *args: rows)
+    assert bonus.postgame_text('2026-12-07') is None
+    rows[0]['state'] = 'won'
+    assert '全中' in bonus.postgame_text('2026-12-07')
