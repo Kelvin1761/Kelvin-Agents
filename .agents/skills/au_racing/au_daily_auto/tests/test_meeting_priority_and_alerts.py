@@ -43,11 +43,11 @@ def test_unknown_venue_and_missing_start_go_last_within_their_tier():
 def _run(monkeypatch, tmp_path, outcomes, *, rounds=2):
     """outcomes: venue -> list of results per call ('ok' | 'temp' | 'boom')."""
     venues = list(outcomes)
-    monkeypatch.setattr(S, "api_next_events", lambda runlog: [])
+    monkeypatch.setattr(S, "api_next_events", lambda runlog, maintenance=None: [])
     monkeypatch.setattr(S, "events_by_day", lambda events: {
         DAY: {v: {"going": "", "status_codes": [], "races_seen": []} for v in venues}})
     monkeypatch.setattr(S, "api_day_meetings",
-                        lambda runlog, day, starts=None, race_starts=None: venues)
+                        lambda runlog, day, starts=None, race_starts=None, maintenance=None: venues)
     monkeypatch.setattr(S, "fetch_date_index", lambda runlog, day: {
         v.lower().replace(" ", "_"): {"meetingId": v, "races": ["1", "2"]} for v in venues})
     monkeypatch.setattr(S, "find_meeting_dir", lambda day, venue: None)

@@ -79,7 +79,7 @@ def test_discovery_message_only_when_maintenance(monkeypatch, responses, mainten
         S.step_analyse_next_day(log, date(2026, 12, 8), target_day="2026-12-09")
     if maintenance:
         assert str(error.value) == (
-            f"Sportsbet {maintenance} 回 503，回報維護預計結束 "
+            f"Sportsbet 回 503，回報維護預計結束：{maintenance} "
             f"{end.astimezone(M.SYDNEY):%Y-%m-%d %H:%M}（悉尼時間；原文冇時區就假設悉尼）"
             f"—— 攞唔到 API 澳洲場次名單，今次唔分析")
     else:
@@ -87,6 +87,22 @@ def test_discovery_message_only_when_maintenance(monkeypatch, responses, mainten
                                     "今次唔分析（索引頁有 1 個場次）")
     assert get.call_count == 2
     assert not hasattr(log, "sportsbet_maintenance_until")
+
+
+def test_two_endpoints_report_their_own_deadlines(monkeypatch):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    a, b = now + timedelta(hours=1), now + timedelta(hours=3)
+    get = Mock(side_effect=[Response(503, {"releaseEndTime": a.isoformat()}),
+                            Response(503, {"releaseEndTime": b.isoformat()})])
+    monkeypatch.setattr(claw_sportsbet_form, "SportsbetFormFetcher",
+                        lambda **kw: SimpleNamespace(session=SimpleNamespace(get=get)))
+    monkeypatch.setattr(S, "fetch_date_index", lambda *args: {"test": {}})
+    log = SimpleNamespace(step=Mock(), warn=Mock())
+    with pytest.raises(S.TemporaryFailure) as error:
+        S.step_analyse_next_day(log, date(2026, 12, 8), target_day="2026-12-09")
+    msg = str(error.value)
+    assert f"NextEvents {a.astimezone(M.SYDNEY):%Y-%m-%d %H:%M}" in msg
+    assert f"AllRacing {b.astimezone(M.SYDNEY):%Y-%m-%d %H:%M}" in msg
 
 
 def test_healthy_source_still_proceeds(monkeypatch):

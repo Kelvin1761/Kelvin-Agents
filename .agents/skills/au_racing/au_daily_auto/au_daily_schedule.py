@@ -631,8 +631,7 @@ def _note_sportsbet_maintenance(response, endpoint: str, maintenance: dict) -> N
     except Exception:  # noqa: BLE001 — diagnostics must not alter API fallback
         return
     if until is not None:
-        maintenance.setdefault("until", until)
-        maintenance.setdefault("endpoints", []).append(endpoint)
+        maintenance[endpoint] = until
 
 
 def api_next_events(runlog: RunLog, maintenance: dict | None = None) -> list[dict]:
@@ -652,7 +651,7 @@ def api_next_events(runlog: RunLog, maintenance: dict | None = None) -> list[dic
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(NEXT_EVENTS_URL, timeout=30)
-        if response.status_code == 503 and maintenance is not None:
+        if maintenance is not None and response.status_code == 503:
             _note_sportsbet_maintenance(response, "NextEvents", maintenance)
         payload = response.json() if response.status_code == 200 else None
     except Exception as exc:  # noqa: BLE001
@@ -832,7 +831,7 @@ def api_day_meetings(runlog: RunLog, day: str,
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(ALL_RACING_URL.format(day=day), timeout=30)
-        if response.status_code == 503 and maintenance is not None:
+        if maintenance is not None and response.status_code == 503:
             _note_sportsbet_maintenance(response, "AllRacing", maintenance)
         payload = response.json() if response.status_code == 200 else None
     except Exception as exc:  # noqa: BLE001
@@ -2365,10 +2364,11 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # brighton、assiniboia_downs）。所以 API 配對係硬性要求，唔係警告：配唔到
     # 就唔分析，並且喺 log 列出被剔走嘅場次。
     if not api_venues:
-        if maintenance.get("until") is not None:
+        if maintenance:
+            ends = "、".join(f"{endpoint} {until:%Y-%m-%d %H:%M}"
+                            for endpoint, until in maintenance.items())
             raise TemporaryFailure(
-                f"Sportsbet {'／'.join(maintenance['endpoints'])} 回 503，回報維護預計結束 "
-                f"{maintenance['until']:%Y-%m-%d %H:%M}（悉尼時間；原文冇時區就假設悉尼）"
+                f"Sportsbet 回 503，回報維護預計結束：{ends}（悉尼時間；原文冇時區就假設悉尼）"
                 f"—— 攞唔到 API 澳洲場次名單，今次唔分析")
         raise TemporaryFailure(
             f"{target} 攞唔到 API 澳洲場次名單 —— 唔可以由索引頁分辨澳洲同海外，"
