@@ -196,6 +196,7 @@ def capture(folder, target_date, tags, *, odds_folder=None, get=_get, browser=No
             sleep(1)
         try:
             card = fetch_event_card(event['event_id'], get=get)
+            parsed = parse_event_card(card)
         except Exception as exc:
             result['errors'][tag] = f'{type(exc).__name__}: {exc}'
             calls += 1
@@ -205,7 +206,7 @@ def capture(folder, target_date, tags, *, odds_folder=None, get=_get, browser=No
                    'captured_at': datetime.now(timezone.utc).isoformat(), 'target_date': target_date,
                    'tag': tag, 'ladbrokes_event_id': event['event_id'], 'event_name': event['name'],
                    'advertised_start': event['advertised_start'], 'away_team': event['away_team'],
-                   'home_team': event['home_team'], **parse_event_card(card)}
+                   'home_team': event['home_team'], **parsed}
         if _write_once(folder / f'Ladbrokes_Odds_{tag}.json', payload):
             result['written'].append(tag)
         else:

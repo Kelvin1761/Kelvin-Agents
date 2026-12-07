@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Independent Bet Return capture and settlement job; never takes the NBA scheduler lock."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import signal
+from datetime import date
+
+import nba_daily_schedule as schedule
+from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
+
+
+class CaptureTimeout(BaseException):
+    pass
+
+
+def _alarm(_signum, _frame):
+    raise CaptureTimeout()
+
+
+def notify_once(key, message, *, audience):
+    """Keep H2 dedup state separate from concurrent NBA scheduler writes."""
+    path = schedule.STATE_DIR / 'bet_return_notifications.json'
+    state = schedule._read_json(path, {})
+    if not isinstance(state, dict):
+        state = {}
+    if key in state:
+        return {'ok': True, 'status': 'duplicate_skipped'}
+    result = schedule.send_message(message, audience=audience)
+    if isinstance(result, dict) and result.get('ok') and result.get('status') == 'sent':
+        state[key] = {'audience': audience, 'status': 'sent'}
+        schedule._write_json(path, state)
+    return result
+
+
+def settle_recent(today):
+    """Check the three latest frozen game days at or before today, including archives."""
+    days = sorted({r['target_date'] for r in bonus.records()
+                   if r.get('rule') == bonus.RULE and r.get('target_date', '') <= today}, reverse=True)[:3]
+    for day in days:
+        message = bonus.postgame_text(day)
+        if message:
+            notify_once(f'bet-return:{day}:settled', message, audience='content')
+
+
+def run_day(day):
+    if any(r.get('target_date') == day and r.get('rule') == bonus.RULE for r in bonus.records()):
+        return 'already_frozen'
+    folder = schedule.live_dir(day)
+    snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
+    if snapshot is None:
+        raise RuntimeError('production snapshot unavailable')
+    starts, reachable = schedule.load_espn_events(day)
+    if not reachable:
+        raise RuntimeError('official schedule unavailable')
+    tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
+    if not tags:
+        raise RuntimeError('snapshot has no odds')
+    previous = signal.signal(signal.SIGALRM, _alarm)
+    signal.alarm(ladbrokes.MAX_RUNTIME_S)
+    try:
+        capture = ladbrokes.capture(folder, day, tags, odds_folder=snapshot)
+        if capture.get('errors') or capture.get('unmatched'):
+            raise RuntimeError(f'Ladbrokes capture failed: {capture}')
+        result = bonus.select_day(day, snapshot, folder, event_starts=starts)
+        failures = {'quote_unavailable', 'ladbrokes_unavailable', 'invalid_snapshot', 'missing_official_start'}
+        errors = {n: {tag: reason for tag, reason in games.items() if reason in failures}
+                  for n, games in result.get('game_reasons', {}).items()}
+        if any(errors.values()):
+            raise RuntimeError(f'quote or input failure: {errors}')
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    row = bonus.freeze(day, result)
+    picks = row.get('picks', [])
+    key = 'card' if picks else 'empty'
+    sent = notify_once(f'bet-return:{day}:{key}', bonus.card(day, picks), audience='content')
+    if picks:
+        schedule._deploy('NBA Bet Return', folder)
+    if not isinstance(sent, dict) or not sent.get('ok'):
+        raise RuntimeError('content notification failed after freeze')
+    return 'complete'
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--date', help='Sydney game date (default: pregame target)')
+    parser.add_argument('--settle', action='store_true', help='only retry settlement summaries')
+    args = parser.parse_args()
+    now = schedule.now_sydney()
+    day = date.fromisoformat(args.date).isoformat() if args.date else schedule.pregame_target(now).isoformat()
+    schedule.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with (schedule.STATE_DIR / 'nba_bet_return.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        log = schedule.RunLog('bet-return', day)
+        try:
+            settle_recent(now.date().isoformat())
+            status = 'complete' if args.settle else run_day(day)
+            log.finish(status)
+            return 0
+        except CaptureTimeout:
+            error = '抓價逾時（300 秒）'
+        except Exception as exc:
+            error = f'{type(exc).__name__}: {exc}'
+        log.finish('failed', error=error)
+        notify_once(f'bet-return:{day}:error:{error}', f'⚠️ NBA Bet Return 失敗：{error}', audience='primary')
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

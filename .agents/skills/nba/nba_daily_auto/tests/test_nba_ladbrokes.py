@@ -185,3 +185,19 @@ def test_capture_isolates_event_card_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(lb, 'parse_event_card', lambda card: {})
     result = lb.capture(tmp_path, '2026-12-07', ['A_B', 'C_D'], sleep=lambda _: None)
     assert 'A_B' in result['errors'] and result['written'] == ['C_D']
+
+
+def test_capture_isolates_parse_failures(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_ladbrokes as lb
+    for tag in ('A_B', 'C_D'):
+        (tmp_path / f'Sportsbet_Odds_{tag}.json').write_text(json.dumps({'tag': tag}))
+    monkeypatch.setattr(lb, 'discover_events', lambda browser: [])
+    monkeypatch.setattr(lb, 'match_event', lambda odds, events: {'event_id': odds['tag'], 'name': 'x', 'advertised_start': 'x', 'away_team': 'x', 'home_team': 'y'})
+    monkeypatch.setattr(lb, 'fetch_event_card', lambda event_id, get: {'prices': None} if event_id == 'A_B' else {})
+    def parse(card):
+        if card.get('prices', {}) is None:
+            raise AttributeError('invalid prices')
+        return {}
+    monkeypatch.setattr(lb, 'parse_event_card', parse)
+    result = lb.capture(tmp_path, '2026-12-07', ['A_B', 'C_D'], sleep=lambda _: None)
+    assert 'A_B' in result['errors'] and result['written'] == ['C_D']
