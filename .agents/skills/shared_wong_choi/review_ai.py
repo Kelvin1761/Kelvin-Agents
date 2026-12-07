@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """自動覆盤 AI 解讀（自學循環 L2，Kelvin 2026-11-26：「覆盤 there should be ai involved」）。
 
-分工（Kelvin 揀：Gemini 寫、再核實）：
-  1. **Gemini 寫**（`codex_delegate.py run third`：唯讀、Kelvin 嘅 Google 訂閱、撞 429 自動停派、記帳）：
+分工（寫手按額度排序，再核實）：
+  1. **寫手**：Hydrogen、Gemini API、Terra、Luna、agy Sonnet、Sonnet、Colab 按額度排序；Python 確定性摘要最後：
      讀當日覆盤 JSON（`post_review`／`post_review_sports` 出嘅），寫港式中文解讀＋最多 3 個假設（結構化 JSON）。
   2. **Python 核事實**（免費、最可靠）：解讀入面每個帶小數／分數／百分比嘅數字、每個「」引住嘅名，都要喺當日覆盤
      JSON 搵到；搵唔到嘅句刪走並記數。假設嘅條件只可以用當日覆盤 `cohorts[].cohort` 入面嘅賽前組別（最多 2 個 AND）。
-  3. **Sol 審假設**（唯讀；失敗退 Sonnet，兩者失敗留待補審）：逐個問「有冇用賽後資訊」
+  3. **審假設**（Sol、Neon、agy Opus、Sonnet 按額度排序；失敗留待補審）：逐個問「有冇用賽後資訊」
      「`docs/experiments/` 有冇做過」「值唔值得驗證」。
   4. 過咗嘅假設寫入假設帳 `<WongChoiControl>/learning/hypotheses.jsonl`（state = watching，born = 當日）。
      **只係登記**：驗證由 Python 用 born 之後嘅新數據做（L3），上唔上線係 Kelvin。AI 永遠唔改模型。
-  5. 每週（`weekly`）Opus 讀過去 7 日四個 domain 嘅覆盤＋AI 解讀＋假設帳，揀最值得做嘅 1–2 個，Telegram primary。
+  5. 每週（`weekly`）agy Opus 優先，其他候選按額度排序，Python 確定性週報最後；讀過去 7 日四個 domain 嘅覆盤＋AI 解讀＋假設帳，揀最值得做嘅 1–2 個，Telegram primary。
 
 輸出：`reviews/<domain>/<日>.ai.json`；`.md` 尾加「AI 解讀」一節；content Telegram 一條（每日一次）。
 任何一步失敗 = 只寫 log，唔影響覆盤本身。
@@ -39,11 +39,12 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 RACING = REPO / ".agents" / "skills" / "shared_racing" / "scripts"
 DELEGATE = REPO / ".agents" / "scripts" / "codex_delegate.py"
-for _p in (str(RACING), str(HERE)):
+for _p in (str(RACING), str(HERE), str(DELEGATE.parent)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import post_review as PR  # noqa: E402
+import codex_delegate  # noqa: E402
 
 VERSION = "review-ai-v2"
 PRE_DECISION = {"au": {"tag", "prep", "days"}, "hkjc": {"tag", "prep", "days"},
@@ -120,7 +121,7 @@ def _json_from(text: str) -> dict | None:
 
 # ---------------------------------------------------------------- 1. Gemini
 
-def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600, role: str = "third") -> tuple[dict | None, str]:
     work = Path(tempfile.mkdtemp(prefix="review_ai_"))
     try:
         shutil.copy(review_path, work / "review.json")
@@ -128,7 +129,7 @@ def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600) -> 
         brief.write_text(GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
                                             max_hyp=MAX_HYP), encoding="utf-8")
         out = work / "out.md"
-        proc = subprocess.run([sys.executable, str(DELEGATE), "run", "third", "--cd", str(work), "--prompt-file", str(brief),
+        proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, "--effort", "medium", "--cd", str(work), "--prompt-file", str(brief),
                                "--out", str(out), "--title", f"覆盤 AI 解讀 {domain} {review_path.stem}",
                                "--reply-limit", "1500", "--timeout", str(timeout)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -207,44 +208,37 @@ def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900) -> tup
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _run_agy_writer(domain, review_path, timeout):
+    return _run_hydrogen_writer(domain, review_path, timeout, role="agy_sonnet")
+
+
+def _safe_automation_order(candidates):
+    try:
+        return codex_delegate.automation_order(candidates)
+    except Exception as exc:
+        print(f"⚠️ automation_order 失敗（改用預設次序）：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return list(candidates)
+
+
 def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
-    """降級鏈（Kelvin 2026-12-04）：
-    Hydrogen → (官方 Gemini API 若有設) → Terra (唯讀) → Luna (唯讀) → Sonnet → Colab T4 Qwen2.5-7B。
-    全部失敗會由 _daily 啟用 Plan B-1 Python 確定性港式中文摘要＋排隊自動補跑。"""
-    errs: list[str] = []
-    data, err = _run_hydrogen_writer(domain, review_path, timeout)
-    if data:
-        return dict(data, _writer="hydrogen"), ""
-    errs.append(f"Hydrogen: {err}")
-
-    gdata, gerr = _run_gemini_api_writer(domain, review_path, timeout)
-    if gdata:
-        return dict(gdata, _writer="gemini_api"), ""
-    if gerr:
-        errs.append(f"GeminiAPI: {gerr}")
-
-    tdata, terr = _run_codex_writer(domain, review_path, role="analyze", label="Terra", timeout=timeout)
-    if tdata:
-        return dict(tdata, _writer="terra"), ""
-    errs.append(f"Terra: {terr}")
-
-    ldata, lerr = _run_codex_writer(domain, review_path, role="quick", label="Luna", timeout=timeout)
-    if ldata:
-        return dict(ldata, _writer="luna"), ""
-    errs.append(f"Luna: {lerr}")
-
-    sdata, serr = _run_sonnet_writer(domain, review_path, timeout)
-    if sdata:
-        return dict(sdata, _writer="sonnet"), ""
-    errs.append(f"Sonnet: {serr}")
-
-    cdata, cerr = _run_colab_writer(domain, review_path, timeout)
-    if cdata:
-        return dict(cdata, _writer="colab_llm"), ""
-    if cerr:
-        errs.append(f"ColabLLM: {cerr}")
-
-    return None, "; ".join(errs)[-500:]
+    """按額度排序候選寫手；Python 確定性摘要由呼叫者最後啟用。"""
+    candidates = {
+        "hydrogen": lambda: _run_hydrogen_writer(domain, review_path, timeout),
+        "gemini_api": lambda: _run_gemini_api_writer(domain, review_path, timeout),
+        "terra": lambda: _run_codex_writer(domain, review_path, role="analyze", label="Terra", timeout=timeout),
+        "luna": lambda: _run_codex_writer(domain, review_path, role="quick", label="Luna", timeout=timeout),
+        "agy_sonnet": lambda: _run_agy_writer(domain, review_path, timeout),
+        "sonnet": lambda: _run_sonnet_writer(domain, review_path, timeout),
+        "colab": lambda: _run_colab_writer(domain, review_path, timeout),
+    }
+    errors = []
+    for label in _safe_automation_order(list(candidates)):
+        data, err = candidates[label]()
+        if data:
+            return dict(data, _writer="colab_llm" if label == "colab" else label), ""
+        if err:
+            errors.append(f"{label}: {err}")
+    return None, "; ".join(errors)[-500:]
 
 
 def _python_fallback_review(domain: str, review: dict) -> dict:
@@ -460,7 +454,7 @@ def _parse_reviews(text: str, hyps: list[dict], reviewer: str) -> tuple[list[dic
     return [dict(h, review=by_i[i]) for i, h in enumerate(hyps)], ""
 
 
-def sol_review(domain: str, day: str, hyps: list[dict]) -> tuple[list[dict], str]:
+def sol_review(domain: str, day: str, hyps: list[dict], role: str = "review") -> tuple[list[dict], str]:
     if not hyps:
         return [], ""
     work = None
@@ -475,7 +469,7 @@ def sol_review(domain: str, day: str, hyps: list[dict]) -> tuple[list[dict], str
         brief, out = work / "brief.md", work / "out.md"
         brief.write_text(SONNET_TASK.format(exp_dir=index.parent, date=day,
                          domain_zh=DOMAIN_ZH[domain], arms=registry_description(domain), hypotheses=json.dumps(sanitized, ensure_ascii=False, indent=1)), encoding="utf-8")
-        proc = subprocess.run([sys.executable, str(DELEGATE), "run", "review", "--cd", str(work),
+        proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *(["--provider", "gemini"] if role == "b_review" else []), "--cd", str(work),
                                "--prompt-file", str(brief), "--out", str(out), "--effort", "medium",
                                "--reply-limit", "1500", "--title", f"覆盤假設審核 {domain} {day}",
                                "--timeout", "600"], capture_output=True, text=True, encoding="utf-8",
@@ -483,12 +477,15 @@ def sol_review(domain: str, day: str, hyps: list[dict]) -> tuple[list[dict], str
         reply = out.read_text(encoding="utf-8") if out.exists() else ""
         if proc.returncode != 0 or not reply:
             return [], ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
-        return _parse_reviews(reply, hyps, "Sol")
+        return _parse_reviews(reply, hyps, {"review": "Sol", "b_review": "Neon", "agy_opus": "agy_opus"}.get(role, role))
     except (OSError, subprocess.SubprocessError) as exc:
         return [], f"{type(exc).__name__}: {exc}"
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
+
+
+_delegate_review = sol_review
 
 
 def sonnet_review(domain: str, day: str, hyps: list[dict]) -> tuple[list[dict], str]:
@@ -510,13 +507,18 @@ def review_hypotheses(domain: str, day: str, hyps: list[dict]) -> tuple[list[dic
                 for h in hyps if h not in safe]
     if not safe:
         return rejected, None, ""
-    reviewed, sol_error = sol_review(domain, day, safe)
-    if not sol_error:
-        return reviewed + rejected, "sol", ""
-    reviewed, sonnet_error = sonnet_review(domain, day, safe)
-    if not sonnet_error:
-        return reviewed + rejected, "sonnet", ""
-    return [], None, f"Sol: {sol_error}; Sonnet: {sonnet_error}"
+    candidates = {"sol": lambda: sol_review(domain, day, safe),
+                  "neon": lambda: _delegate_review(domain, day, safe, role="b_review"),
+                  "agy_opus": lambda: _delegate_review(domain, day, safe, role="agy_opus"),
+                  "sonnet": lambda: sonnet_review(domain, day, safe)}
+    errors = []
+    for label in _safe_automation_order(list(candidates)):
+        reviewed, err = candidates[label]()
+        if not err:
+            return reviewed + rejected, label, ""
+        errors.append(f"{label}: {err}")
+    return [], None, "; ".join(errors)
+
 
 
 # ---------------------------------------------------------------- 4. 假設帳
@@ -743,8 +745,8 @@ def _daily_locked(domain: str, day: str, telegram: bool, out: Path, force: bool)
 
 
 def reviewers_unavailable() -> bool:
-    """Skip only when Sol is known stopped/unhealthy and Claude CLI is absent."""
-    if shutil.which("claude", path=_env()["PATH"]):
+    """Skip only when Sol is stopped and both Claude and agy are absent."""
+    if shutil.which("claude", path=_env()["PATH"]) or shutil.which("agy", path=_env()["PATH"]):
         return False
     try:
         sys.path.insert(0, str(DELEGATE.parent))
@@ -1002,7 +1004,7 @@ def _run_weekly_delegate(role: str, provider: str | None, prompt: str, work_dirs
         if provider:
             cmd += ["--provider", provider]
         cmd += ["--cd", str(REPO), "--prompt-file", str(brief), "--out", str(out),
-                "--title", f"每週 AI 總結（{role}）", "--reply-limit", "1500", "--timeout", str(timeout)]
+                "--title", f"每週 AI 總結（{role}）", "--reply-limit", "4000", "--timeout", str(timeout)]
         for d in work_dirs:
             if Path(d).exists() and provider != "codex":
                 cmd += ["--add-dir", str(d)]
@@ -1054,39 +1056,35 @@ def weekly(telegram: bool = False, today: str | None = None) -> dict:
     prompt = OPUS_WEEKLY.format(reviews_dir=reviews_dir, since=since, until=until, ledger=ledger_path(),
                                 sweep_dir=sweep_dir, gap_report=gap_path)
     dirs = (reviews_dir, ledger_path().parent, sweep_dir)
-    writer = "opus"
-    errs: list[str] = []
-    text, err = _claude(prompt, "opus", timeout=1200, read_dirs=dirs)
-    if err or not text:
-        errs.append(f"Opus: {err or 'empty'}")
-        text, nerr = _run_weekly_delegate("b_review", "gemini", prompt, dirs, timeout=900)
-        if text:
-            writer = "neon"
-        else:
-            errs.append(f"Neon: {nerr}")
-            text, terr = _run_weekly_delegate("analyze", "codex", prompt, dirs, timeout=900)
-            if text:
-                writer = "terra"
-            else:
-                errs.append(f"Terra: {terr}")
-                text, serr = _claude(prompt, "sonnet", timeout=900, read_dirs=dirs)
-                if text and not serr:
-                    writer = "sonnet"
-                else:
-                    errs.append(f"Sonnet: {serr or 'empty'}")
-                    if not os.environ.get("PYTEST_CURRENT_TEST"):
-                        try:
-                            sys.path.insert(0, str(DELEGATE.parent))
-                            import colab_llm  # noqa: PLC0415
-                            text, cerr = colab_llm.run_colab_llm(prompt, tier="balanced", timeout=900)
-                            if text:
-                                writer = "colab_llm"
-                            elif cerr:
-                                errs.append(f"ColabLLM: {cerr}")
-                        except Exception as exc:  # noqa: BLE001
-                            errs.append(f"ColabLLM: {exc}")
-                    else:
-                        text = ""
+    def colab_weekly():
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return "", "pytest skip colab"
+        try:
+            import colab_llm
+            return colab_llm.run_colab_llm(prompt, tier="balanced", timeout=900)
+        except Exception as exc:
+            return "", str(exc)
+
+    candidates = {
+        "opus": lambda: _claude(prompt, "opus", timeout=1200, read_dirs=dirs),
+        "neon": lambda: _run_weekly_delegate("b_review", "gemini", prompt, dirs, timeout=900),
+        "terra": lambda: _run_weekly_delegate("analyze", "codex", prompt, dirs, timeout=900),
+        "sonnet": lambda: _claude(prompt, "sonnet", timeout=900, read_dirs=dirs),
+        "colab": colab_weekly,
+    }
+    errs = []
+    text = ""
+    writer = "agy_opus"
+    order = ["agy_opus"] + _safe_automation_order(list(candidates))
+    for writer in order:
+        text, err = (_run_weekly_delegate("agy_opus", None, prompt, dirs, timeout=1200)
+                     if writer == "agy_opus" else candidates[writer]())
+        if text and not err:
+            if writer == "colab":
+                writer = "colab_llm"
+            break
+        text = ""
+        errs.append(f"{writer}: {err or 'empty'}")
     final_err = "" if text else "; ".join(errs)[-500:]
     result = {"version": VERSION, "kind": "weekly", "since": since, "until": until,
               "writer": writer if text else "python_fallback",

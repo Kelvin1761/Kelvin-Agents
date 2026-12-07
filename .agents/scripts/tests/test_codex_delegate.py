@@ -667,6 +667,8 @@ class RouteTest(unittest.TestCase):
 
     def r(self, task, state="normal", gem=None, claude=40.0, budget=None, bad=None, orchestrator="claude", colab=True):
         with mock.patch.object(cd, "over_budget", side_effect=lambda fam, lim, entries=None: (budget or {}).get(fam)), \
+             mock.patch.object(cd, "shutil_which", return_value="/mock/agy"), \
+             mock.patch.object(cd, "gemini_paused_until", return_value=None), \
              mock.patch.object(cd, "model_is_bad", side_effect=lambda m: (bad or {}).get(m)), \
              mock.patch.object(cd, "latest_model", side_effect=lambda f: cd.FALLBACK_MODELS[f]), \
              mock.patch.object(cd, "latest_gemini", side_effect=lambda eff, slugs=None, tier=None: f"gemini-4-{tier or 'hydrogen'}-{eff}"):
@@ -686,13 +688,13 @@ class RouteTest(unittest.TestCase):
         self.assertEqual((r["role"], r["provider"]), ("grunt", "codex"))
         self.assertEqual(len(r["skipped"]), 1)
         rl = self.r("lookup", gem="Gemini 額度用完")
-        self.assertEqual((rl["role"], rl["provider"]), ("haiku", "claude"))
+        self.assertEqual((rl["role"], rl["provider"]), ("quick", "codex"))
 
     def test_sol_over_budget_falls_to_neon_b_review_then_opus(self):
         r = self.r("review", budget={"sol": "Sol 超預算"})
         self.assertEqual((r["role"], r["provider"]), ("b_review", "gemini"))
         r2 = self.r("review", budget={"sol": "Sol 超預算"}, gem="429")
-        self.assertEqual(r2["role"], "opus")
+        self.assertEqual(r2["role"], "agy_opus")
 
     def test_review_never_falls_to_hydrogen(self):
         # B 級覆核用 Neon (`b_review`) 唔用 Hydrogen，Gemini 同 Codex 都停派就交 Opus
@@ -701,7 +703,7 @@ class RouteTest(unittest.TestCase):
             if r["provider"] == "gemini":
                 self.assertEqual(r["role"], "b_review")
                 self.assertEqual(cd.GEMINI_ROLE_TIER[r["role"]], "neon")
-        self.assertEqual(self.r("review", state="stop", gem="429")["role"], "opus")
+        self.assertEqual(self.r("review", state="stop", gem="429")["role"], "agy_opus")
 
     def test_codex_tight_blocks_grunt(self):
         r = self.r("heavy", state="tight")
@@ -710,15 +712,16 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(r2["role"], "sonnet")
 
     def test_everything_exhausted(self):
-        r = self.r("feature", state="stop", gem="x", claude=97.0)
+        with mock.patch.object(cd, "agy_unavailable", return_value="額度用完"):
+            r = self.r("feature", state="stop", gem="x", claude=97.0)
         self.assertIsNone(r["role"])
-        self.assertEqual(len(r["skipped"]), 4)         # sprint、grunt、sonnet、opus
+        self.assertEqual(len(r["skipped"]), 4)
 
     def test_reviews_and_design_never_go_to_sonnet_or_haiku(self):
         # 覆核／設計要獨立意見：即使 Codex 同 Gemini 都停派，最後兜底都係 Opus，唔落平價 subagent
         for task in ("review", "design", "arbitrate"):
-            self.assertEqual(self.r(task, state="stop", gem="429")["role"], "opus", task)
-        self.assertEqual(self.r("lookup", state="stop", gem="x")["role"], "haiku")
+            self.assertEqual(self.r(task, state="stop", gem="429")["role"], "agy_opus", task)
+        self.assertEqual(self.r("lookup", state="stop", gem="x")["role"], "agy_opus")
         self.assertEqual(self.r("big-read", state="stop", gem="x")["role"], "sonnet")
 
     def test_gemini_orchestrator_b_review_must_be_independent(self):
@@ -726,7 +729,7 @@ class RouteTest(unittest.TestCase):
         r = self.r("review", orchestrator="gemini")
         self.assertEqual((r["role"], r["provider"]), ("review", "codex"))
         r2 = self.r("review", state="stop", orchestrator="gemini")
-        self.assertEqual((r2["role"], r2["provider"]), ("opus", "claude"))
+        self.assertEqual((r2["role"], r2["provider"]), ("agy_opus", "agy"))
         for task in ("review", "arbitrate"):
             self.assertNotIn("gemini", [p for _, p in cd.GEMINI_ORCH_ROUTES[task][1]])
 
@@ -752,14 +755,14 @@ class RouteTest(unittest.TestCase):
         r = self.r("review", bad={"gpt-6.2-sol": "Sol 標咗唔正常"})
         self.assertEqual(r["role"], "b_review")
         r2 = self.r("review", bad={"gpt-6.2-sol": "bad", "gemini-4-neon-xhigh": "bad"})
-        self.assertEqual(r2["role"], "opus")
+        self.assertEqual(r2["role"], "agy_opus")
         r3 = self.r("feature", bad={"gemini-4-neon-high": "Neon 唔正常"})
         self.assertEqual(r3["role"], "grunt")
 
     def test_design_falls_back_to_sol_then_neon_then_opus(self):
         self.assertEqual(self.r("design", budget={"astra": "x"})["role"], "review")
         self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"})["role"], "b_review")
-        self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"}, gem="429")["role"], "opus")
+        self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"}, gem="429")["role"], "agy_opus")
 
 
 class SurplusTest(unittest.TestCase):
@@ -803,10 +806,10 @@ class SurplusTest(unittest.TestCase):
         u = cd.read_colab_usage(runner=lambda *a, **k: fake_proc)
         self.assertEqual(u, {"balance": 195.5, "rate_per_hr": 1.32, "active": 0})
         from datetime import date as Date
-        self.assertIsNone(cd.colab_surplus({"balance": 195.5}, today=Date(2026, 12, 4)))
+        self.assertIsNotNone(cd.colab_surplus({"balance": 195.5}, today=Date(2026, 12, 4)))
         self.assertIsNotNone(cd.colab_surplus({"balance": 195.5}, today=Date(2026, 12, 20)))
         self.assertIsNotNone(cd.colab_surplus({"balance": 80.0}, today=Date(2026, 12, 26)))
-        self.assertIsNone(cd.colab_surplus({"balance": 40.0}, today=Date(2026, 12, 29)))
+        self.assertIsNotNone(cd.colab_surplus({"balance": 40.0}, today=Date(2026, 12, 29)))
 
     def test_surplus_lifts_family_budget(self):
         entries = [{"ts": self.NOW - 3600, "model": "gpt-6.1-terra", "weekly_pp": 50.0}]
@@ -1091,3 +1094,136 @@ class StaleRefreshTest(unittest.TestCase):
         self.assertIs(REAL_REFRESH(recent, "stop", now=now, runner=boom), recent)
         old = cd.Limits(cd.Window(10, 300, now + 3600), None, now - 9999)
         self.assertIs(REAL_REFRESH(old, "normal", now=now, runner=boom), old)
+
+
+def test_agy_usage_two_pools_and_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+    monkeypatch.setattr(cd, 'control_root', lambda: tmp_path)
+    raw = {'status': 'SUCCESS', 'command': {'data': {'groups': [{'buckets': [
+        {'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': .55, 'reset_time': '2030-01-01T00:00:00Z'},
+        {'id': '3p-5h', 'window': '5h', 'remaining_fraction': .4, 'reset_time': '1970-01-01T00:00:00Z'}]}]}}}
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(raw))
+    result = cd.read_agy_usage(fake)
+    assert round(result['gemini'].weekly.used) == 45
+    assert round(result['agy3p'].five_hour.used) == 60
+    assert cd.read_agy_usage(fake) and len(calls) == 1
+    assert calls[0][1]['timeout'] == 60
+
+
+def test_agy_claude_latest():
+    assert cd.latest_agy_claude('agy_opus', ['claude-opus-5-5-high', 'claude-opus-6-1-high']) == 'claude-opus-6-1-high'
+
+
+def test_automation_order_ahead_and_python(monkeypatch):
+    now = 2000000
+    limits = cd.Limits(None, cd.Window(45, 10080, now + 7 * 86400 * .82), now)
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: {'gemini': limits})
+    monkeypatch.setattr(cd, 'read_limits', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: None)
+    assert cd.automation_order(['hydrogen', 'luna', 'python'], now=now) == ['hydrogen', 'luna', 'python']
+
+
+def test_review_writer_family(monkeypatch):
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: None)
+    monkeypatch.setattr(cd, 'candidate_problem', lambda *a, **k: None)
+    assert cd.route('review', None, 'unknown', None, writer='codex')['role'] == 'b_review'
+    assert cd.route('review', None, 'unknown', None, writer='gemini')['role'] == 'review'
+    assert cd.route('review', None, 'unknown', None, writer='claude')['role'] == 'review'
+
+
+def test_lookup_avoids_claude_when_gemini_ahead(monkeypatch):
+    now = 2_000_000_000
+    week = 7 * 86400
+    gem = cd.Limits(five_hour=None, weekly=cd.Window(used=45, resets_at=now + week * .82, window_minutes=7 * 1440), observed_at=now)
+    codex = cd.Limits(five_hour=None, weekly=cd.Window(used=20, resets_at=now + week * .82, window_minutes=7 * 1440), observed_at=now)
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: {'gemini': gem})
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: None)
+    monkeypatch.setattr(cd, 'candidate_problem', lambda *a, **k: None)
+    result = cd.route('lookup', codex, 'normal', None, 2, now + week * .82, now=now)
+    assert (result['role'], result['provider']) == ('quick', 'gemini')
+
+
+def test_automation_order_claude_and_colab_tiers(monkeypatch):
+    now = 2_000_000_000
+    week = 7 * 86400
+    gem = cd.Limits(None, cd.Window(45, 10080, now + week * .82), now)
+    codex = cd.Limits(None, cd.Window(20, 10080, now + week * .82), now)
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: {'gemini': gem})
+    monkeypatch.setattr(cd, 'read_limits', lambda: codex)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 190})
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda **kw: None)
+    candidates = ['hydrogen', 'gemini_api', 'terra', 'luna', 'agy_sonnet', 'sonnet', 'colab', 'python']
+    assert cd.automation_order(candidates, claude_used=3, claude_resets_at=now + week * .82, now=now) == [
+        'hydrogen', 'gemini_api', 'terra', 'luna', 'agy_sonnet', 'sonnet', 'colab', 'python']
+    assert cd.automation_order(candidates, claude_used=3, claude_resets_at=now + 86400, now=now)[0] == 'sonnet'
+
+
+def test_batch_llm_policy_and_reserve(monkeypatch):
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda **kw: None)
+    monkeypatch.setattr(cd, 'candidate_problem', lambda role, provider, *a, **kw: 'unavailable' if provider == 'colab' and not kw['colab_available'] else None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 21})
+    assert cd.route('batch-llm', None, 'normal', None, colab_available=True)['provider'] == 'gemini'
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: {'balance': 19})
+    assert cd.route('batch-llm', None, 'normal', None, colab_available=True)['provider'] == 'gemini'
+    assert '每日燒' not in cd.colab_surplus({'balance': 190})
+
+
+def test_gemini_tight_goes_after_codex(monkeypatch):
+    now = 2_000_000_000
+    gem = cd.Limits(None, cd.Window(80, 10080, now + 6 * 86400), now)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda **kw: None)
+    assert cd._pace_sort(['gemini', 'codex'], lambda x: x, {'gemini': gem}, None, None, now, None) == ['codex', 'gemini']
+
+
+def test_agy3p_past_reset_keeps_used_until_new_usage(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(cd, 'control_root', lambda: tmp_path)
+    raw = {'status': 'SUCCESS', 'command': {'data': {'groups': [{'buckets': [
+        {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 0.05, 'reset_time': '2020-01-01T00:00:00Z'},
+        {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 0.02, 'reset_time': '1970-01-01T00:00:00Z'},
+    ]}]}}}
+    result = cd.read_agy_usage(lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(raw)))
+    lim = result['agy3p']
+    now = 2_000_000_000.0
+    assert round(lim.five_hour.effective_used(now)) == 95
+    assert round(lim.weekly.effective_used(now)) == 98
+    assert cd.budget_state(lim, now)[0] == 'stop'
+    # 新嘅 /usage 讀數先會清零
+    (tmp_path / 'agy_usage_cache.json').unlink()
+    fresh = {'status': 'SUCCESS', 'command': {'data': {'groups': [{'buckets': [
+        {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 1.0, 'reset_time': '2033-05-18T05:00:00Z'},
+        {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 1.0, 'reset_time': '2033-05-21T00:00:00Z'},
+    ]}]}}}
+    fresh_lim = cd.read_agy_usage(lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(fresh)))['agy3p']
+    assert fresh_lim.five_hour.effective_used(now) == 0.0
+    assert cd.budget_state(fresh_lim, now)[0] == 'normal'
+
+
+def test_agy3p_excluded_from_big_tasks_and_never_surplus(monkeypatch):
+    now = 2_000_000_000.0
+    for table in (cd.ROUTES, cd.GEMINI_ORCH_ROUTES):
+        for task in ('big-read', 'batch-llm'):
+            assert all(prov != 'agy' for _, prov in table[task][1])
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda **kw: None)
+    monkeypatch.setattr(cd, 'candidate_problem', lambda role, provider, *a, **kw: 'off' if provider in ('gemini', 'codex', 'colab') else None)
+    assert cd.route('big-read', None, 'stop', 'off')['provider'] != 'agy'
+    assert cd.route('batch-llm', None, 'stop', 'off')['provider'] != 'agy'
+    assert cd.pool_surplus('agy3p', 10.0, now + 86400, 7 * 86400, now) is None
+    agy_lim = cd.Limits(None, cd.Window(10.0, 10080, now + 86400, auto_reset=False), now)
+    assert cd._pace_sort(['gemini', 'codex', 'agy3p'], lambda x: x, {'agy3p': agy_lim}, None, None, now, None) == ['gemini', 'codex', 'agy3p']
+
+
+def test_automation_order_logs_exception_to_stderr(monkeypatch, capsys):
+    def boom():
+        raise RuntimeError('agy boom')
+    monkeypatch.setattr(cd, 'read_agy_usage', boom)
+    assert cd.automation_order(['hydrogen', 'luna']) == ['hydrogen', 'luna']
+    assert 'agy boom' in capsys.readouterr().err

@@ -2,7 +2,7 @@
 """每日覆盤 AI 調查員（自學循環 L1.5＋L2，Kelvin 2026-11-27）。
 
 Python 負責抽封包、跑前向快照對齊、核實每一條引文同禁止賽後洩漏；
-Hydrogen（`codex_delegate.py run third`，唯讀）只負責讀每個 case 封包搵線索
+唯讀候選 Hydrogen、Luna、Terra、agy Sonnet、Sonnet、Colab 按額度排序，只負責讀每個 case 封包搵線索
 （賽前伏筆、數據缺口、抽取錯誤、模型誤用、賽後解釋）。
 
 硬規矩：
@@ -625,8 +625,7 @@ def _run_codex_packet(packet_dir: Path | str, role: str = "quick", label: str = 
             str(DELEGATE),
             "run",
             role,
-            "--provider",
-            "codex",
+            *([] if role.startswith("agy_") else ["--provider", "codex"]),
             "--cd",
             str(packet),
             "--prompt-file",
@@ -696,38 +695,30 @@ def _run_sonnet_packet(packet_dir: Path | str, timeout: int = 300, task: str = P
 
 
 def run_hydrogen(packet_dir: Path | str, timeout: int = 300, task: str = PRE_TASK) -> tuple[dict[str, Any] | None, str]:
-    """降級鏈（Kelvin 2026-12-04）：
-    Hydrogen → Luna (`quick`, 保 Terra 預算) → Terra (`analyze`, 唯讀) → Sonnet → Colab T4 Qwen2.5-7B。
+    """按額度排序 Hydrogen、Luna、Terra、agy Sonnet、Sonnet、Colab。
     全部失敗：錯誤文字保留 Hydrogen 嘅額度訊號，令 `_is_quota_stop` 照舊成立。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_hydrogen，必須注入 runner")
-    errs: list[str] = []
-    data, err = _run_hydrogen_raw(packet_dir, timeout, task)
-    if data is not None:
-        return dict(data, _writer="hydrogen"), ""
-    errs.append(f"Hydrogen: {err}")
+    def agy():
+        packet = Path(packet_dir).resolve()
+        prompt = f"（封包目錄：{packet}）\n\n{task}"
+        return _run_codex_packet(packet, role="agy_sonnet", label="agy_sonnet", timeout=timeout, task=prompt)
 
-    ldata, lerr = _run_codex_packet(packet_dir, role="quick", label="Luna", timeout=timeout, task=task)
-    if ldata is not None:
-        return dict(ldata, _writer="luna"), ""
-    errs.append(f"Luna: {lerr}")
-
-    tdata, terr = _run_codex_packet(packet_dir, role="analyze", label="Terra", timeout=timeout, task=task)
-    if tdata is not None:
-        return dict(tdata, _writer="terra"), ""
-    errs.append(f"Terra: {terr}")
-
-    sdata, serr = _run_sonnet_packet(packet_dir, timeout, task)
-    if sdata is not None:
-        return dict(sdata, _writer="sonnet"), ""
-    errs.append(f"Sonnet: {serr}")
-
-    cdata, cerr = _run_colab_packet(packet_dir, max(timeout, 600), task)
-    if cdata is not None:
-        return dict(cdata, _writer="colab_llm"), ""
-    if cerr:
-        errs.append(f"ColabLLM: {cerr}")
-
+    candidates = {
+        "hydrogen": lambda: _run_hydrogen_raw(packet_dir, timeout, task),
+        "luna": lambda: _run_codex_packet(packet_dir, role="quick", label="Luna", timeout=timeout, task=task),
+        "terra": lambda: _run_codex_packet(packet_dir, role="analyze", label="Terra", timeout=timeout, task=task),
+        "agy_sonnet": agy,
+        "sonnet": lambda: _run_sonnet_packet(packet_dir, timeout, task),
+        "colab": lambda: _run_colab_packet(packet_dir, max(timeout, 600), task),
+    }
+    errs = []
+    for label in review_ai._safe_automation_order(list(candidates)):
+        data, err = candidates[label]()
+        if data is not None:
+            return dict(data, _writer="colab_llm" if label == "colab" else label), ""
+        if err:
+            errs.append(f"{label}: {err}")
     return None, "; ".join(errs)[-600:]
 
 

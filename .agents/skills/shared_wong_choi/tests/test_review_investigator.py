@@ -369,12 +369,16 @@ def test_pytest_guard_and_run_hydrogen_subprocess(tmp_path, monkeypatch):
     monkeypatch.setattr(RI.subprocess, "run", fake_run)
     with pytest.raises(RuntimeError):                                    # 直接叫都有 pytest guard
         RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
+    monkeypatch.setattr(RI.review_ai.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(RI.review_ai, "_run_weekly_delegate", lambda *a, **k: ("", "mock unavailable"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
     data, err = RI.run_hydrogen(tmp_path, timeout=5, task=RI.POST_TASK)
     assert data == {"findings": [], "_writer": "hydrogen"} and err == "" and captured["cmd"][3] == "third"
 
 
 def test_run_hydrogen_falls_back_to_sonnet_read_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(RI.review_ai.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(RI.review_ai, "_run_weekly_delegate", lambda *a, **k: ("", "mock unavailable"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 gemini quota"))
     monkeypatch.setattr(RI, "_run_codex_packet", lambda *a, **k: (None, "codex stop"))
@@ -390,6 +394,8 @@ def test_run_hydrogen_falls_back_to_sonnet_read_only(tmp_path, monkeypatch):
 
 
 def test_run_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
+    monkeypatch.setattr(RI.review_ai.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(RI.review_ai, "_run_weekly_delegate", lambda *a, **k: ("", "mock unavailable"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: ({"findings": []}, ""))
     def boom(*a, **k):
@@ -400,6 +406,8 @@ def test_run_hydrogen_success_never_calls_claude(tmp_path, monkeypatch):
 
 
 def test_run_hydrogen_both_fail_keeps_quota_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(RI.review_ai.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(RI.review_ai, "_run_weekly_delegate", lambda *a, **k: ("", "mock unavailable"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "rc=3 429"))
     monkeypatch.setattr(RI, "_run_codex_packet", lambda *a, **k: (None, "codex stop"))
@@ -410,6 +418,8 @@ def test_run_hydrogen_both_fail_keeps_quota_signal(tmp_path, monkeypatch):
 
 
 def test_run_hydrogen_full_fallback_chain_luna_terra_colab(tmp_path, monkeypatch):
+    monkeypatch.setattr(RI.review_ai.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(RI.review_ai, "_run_weekly_delegate", lambda *a, **k: ("", "mock unavailable"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(RI, "_run_hydrogen_raw", lambda *a, **k: (None, "429"))
     order = []
@@ -440,3 +450,13 @@ def test_investigate_finds_archived_review(tmp_path):
     (arch / "2026-11-05.json").write_text(json.dumps({"date": "2026-11-05", "pair_autopsy": {"cases": []}}))
     r = RI.investigate_day("au", "2026-11-05", out_dir=out, runner=lambda *a, **k: ("", ""))
     assert r.get("status") != "no_review"
+
+
+def test_investigator_order_stops_on_success(monkeypatch, tmp_path):
+    monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
+    monkeypatch.setattr(RI.review_ai.codex_delegate, 'automation_order', lambda xs: ['terra', 'hydrogen'] + [x for x in xs if x not in ('terra', 'hydrogen')])
+    calls = []
+    monkeypatch.setattr(RI, '_run_codex_packet', lambda *a, **kw: (calls.append(kw['role']) or {'findings': []}, ''))
+    monkeypatch.setattr(RI, '_run_hydrogen_raw', lambda *a: (_ for _ in ()).throw(AssertionError('must stop')))
+    result, err = RI.run_hydrogen(tmp_path)
+    assert result['_writer'] == 'terra' and not err and calls == ['analyze']

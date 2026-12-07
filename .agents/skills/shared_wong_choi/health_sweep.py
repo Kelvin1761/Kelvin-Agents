@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """每週健康巡查（Kelvin 2026-11-26：「每一個欄位每一個分數都做一次健康檢查 … 由 hydrogen／luna／terra 做」）。
 
-分工：Python 計晒所有欄位（`field_health.py`、`data_contract`、golden，照舊）；呢度加兩樣要「大量人手睇」嘅嘢交 Hydrogen：
+分工：Python 計晒所有欄位（`field_health.py`、`data_contract`、golden，照舊）；呢度加兩樣要「大量人手睇」嘅嘢交唯讀寫手：
   1. **原文抽查**：隨機抽上週 AU／HKJC 各 N 匹馬，將「抓返嚟嘅原文」（AU Racecard／Formguide、HKJC 排位表／賽績）同
-     「入分用嘅欄位」（賽前快照 Logic）擺埋一齊，叫 Hydrogen 逐項對：檔位、負磅、騎師、練馬師、出賽數、上仗名次、
+     「入分用嘅欄位」（賽前快照 Logic）擺埋一齊，叫寫手逐項對：檔位、負磅、騎師、練馬師、出賽數、上仗名次、
      相隔日數、評分（HKJC）。捉「欄位仲喺度、數值靜靜錯咗」（解析／建 Logic 嗰層）。
   2. **欄位健康趨勢**：最近 8 週 `<平台>_Field_Health.jsonl`（填充率、弱證據率、來源），叫佢搵慢慢變壞或者突然唔妥嘅欄位。
-Python 核實：Hydrogen 話「對唔上」嘅，要佢引嘅原文真係喺嗰份原文入面、我哋嘅值真係係我哋嘅值，先算「確認」；
+Python 核實：寫手話「對唔上」嘅，要佢引嘅原文真係喺嗰份原文入面、我哋嘅值真係係我哋嘅值，先算「確認」；
 趨勢異常要欄位名真係存在。確認咗先 Telegram primary（要 Opus／Kelvin 睇），冇就一句「全部正常」。
-Gemini 撞額度 → codex_delegate 自動停派；呢度退返 Luna（`run quick`）。唔改任何嘢。
+Hydrogen、Terra、Luna、agy Sonnet、Sonnet 按額度排序；唔改任何嘢。
 
 輸出：`<WongChoiControl>/health_sweep/<日>.json`＋`.md`。排程：每星期一 07:30（`central-wong-choi.health-sweep`）。
 
@@ -190,7 +190,7 @@ def field_health_table(platform: str, weeks: int = 8, today: str | Date | None =
 # ---------------------------------------------------------------- Hydrogen
 
 def run_ai(packet: dict, timeout: int = 900) -> tuple[dict | None, str, str]:
-    """→ (結果, 錯誤, 用咗邊個)。先 Hydrogen（run third）；Gemini 停派／失敗就退 Luna（run quick）。"""
+    """→ (結果, 錯誤, 用咗邊個)。按額度排序 Hydrogen、Terra、Luna、agy Sonnet、Sonnet。"""
     sys.path.insert(0, str(REPO / ".agents" / "scripts"))
     from self_repair_triage import _json_from      # 同一個抽 JSON 嘅 helper
     work = Path(tempfile.mkdtemp(prefix="health_sweep_"))
@@ -198,36 +198,42 @@ def run_ai(packet: dict, timeout: int = 900) -> tuple[dict | None, str, str]:
         (work / "packet.json").write_text(json.dumps(packet, ensure_ascii=False, indent=1), encoding="utf-8")
         brief = work / "brief.md"
         brief.write_text(TASK.format(packet=work / "packet.json"), encoding="utf-8")
-        err = ""
-        # 降級鏈：Hydrogen → Terra (analyze, 唯讀) → Luna (quick, 唯讀) → Sonnet (唯讀)
-        for role, who, extra in (
-            ("third", "Hydrogen", []),
-            ("analyze", "Terra", ["--provider", "codex"]),
-            ("quick", "Luna", ["--provider", "codex"]),
-        ):
+        import codex_delegate
+        roles = {"hydrogen": ("third", "Hydrogen", []),
+                 "terra": ("analyze", "Terra", ["--provider", "codex"]),
+                 "luna": ("quick", "Luna", ["--provider", "codex"]),
+                 "agy_sonnet": ("agy_sonnet", "agy_sonnet", [])}
+        errors = []
+        for label_key in codex_delegate.automation_order(["hydrogen", "terra", "luna", "agy_sonnet", "sonnet"]):
+            if label_key == "sonnet":
+                data, err = None, "pytest skip sonnet"
+                if not os.environ.get("PYTEST_CURRENT_TEST"):
+                    try:
+                        import review_ai
+                        text, err = review_ai._claude(TASK.format(packet=work / "packet.json"), "sonnet", timeout=min(timeout, 600), read_dirs=(work,))
+                        data = _json_from(text) if text and not err else None
+                    except Exception as exc:
+                        err = f"{type(exc).__name__}: {exc}"
+                if data:
+                    return data, "", "Sonnet"
+                errors.append(f"Sonnet: {err}")
+                continue
+            role, who, extra = roles[label_key]
             out = work / f"out_{role}.md"
-            proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(work), "--prompt-file", str(brief),
-                                   "--out", str(out), "--title", f"每週健康巡查（{who}）", "--reply-limit", "3000",
-                                   "--timeout", str(timeout)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout + 180, env=_env())
-            data = _json_from(out.read_text(encoding="utf-8")) if out.exists() else None
-            if proc.returncode == 0 and data:
-                return data, "", who
-            err = (((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}")
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
-                import review_ai  # noqa: PLC0415
-                stext, serr = review_ai._claude(TASK.format(packet=work / "packet.json"), "sonnet",
-                                                timeout=min(timeout, 600), read_dirs=(work,))
-                sdata = _json_from(stext) if stext and not serr else None
-                if sdata:
-                    return sdata, "", "Sonnet"
-                if serr:
-                    err = f"{err}; Sonnet: {serr}"[-400:]
-            except Exception as exc:  # noqa: BLE001
-                err = f"{err}; Sonnet: {exc}"[-400:]
-        return None, err, ""
+                proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(work),
+                                       "--prompt-file", str(brief), "--out", str(out), "--title", f"每週健康巡查（{who}）",
+                                       "--reply-limit", "3000", "--timeout", str(timeout)],
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      timeout=timeout + 180, env=_env())
+                data = _json_from(out.read_text(encoding="utf-8")) if out.exists() else None
+                if proc.returncode == 0 and data:
+                    return data, "", who
+                err = ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                err = f"{type(exc).__name__}: {exc}"
+            errors.append(f"{who}: {err}")
+        return None, "; ".join(errors)[-400:], ""
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}", ""
     finally:

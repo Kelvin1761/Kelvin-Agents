@@ -76,7 +76,7 @@ def test_luna_fallback_uses_codex_provider(monkeypatch, tmp_path):
         returncode, stdout, stderr = 1, "", "fail"
     monkeypatch.setattr(H.subprocess, "run", lambda cmd, **k: calls.append(cmd) or P())
     H.run_ai({"spot_checks": [], "field_health": {}})
-    assert [c[c.index("run") + 1] for c in calls] == ["third", "analyze", "quick"]
+    assert [c[c.index("run") + 1] for c in calls] == ["third", "analyze", "quick", "agy_sonnet"]
     assert "--provider" not in calls[0]
     assert calls[1][calls[1].index("--provider") + 1] == "codex"
     assert calls[2][calls[2].index("--provider") + 1] == "codex"
@@ -136,3 +136,17 @@ def test_build_passes_same_as_of_and_filters_before_eight_weeks(monkeypatch, tmp
     au_weeks = [r["week"] for r in seen["field_health"]["au"]]
     assert "2026-W49" not in au_weeks and len(au_weeks) == 8 and au_weeks[0] == "2026-W41" and au_weeks[-1] == "2026-W48"
     assert [r["week"] for r in seen["field_health"]["nba"]] == ["2026-W48"]
+
+
+def test_health_order_stops_on_success(monkeypatch):
+    import codex_delegate
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(codex_delegate, 'automation_order', lambda xs: ['luna', 'hydrogen'] + [x for x in xs if x not in ('luna', 'hydrogen')])
+    def run(cmd, **kwargs):
+        calls.append(cmd[3])
+        Path(cmd[cmd.index('--out') + 1]).write_text('{"spot_checks": []}')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(H.subprocess, 'run', run)
+    data, err, who = H.run_ai({})
+    assert data == {'spot_checks': []} and not err and who == 'Luna' and calls == ['quick']

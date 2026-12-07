@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""自動維修第二層：Hydrogen 先診斷未知問題，搞唔掂先升 Opus（Kelvin 2026-11-26：「應該俾咗 hydrogen 試吓去解決或者由佢話俾 opus 去處理」）。
+"""自動維修第二層：Hydrogen、Terra、Luna、agy Sonnet、Sonnet 按額度排序做唯讀診斷。
 
 `self_repair.py --live --allow-llm-diagnosis` 見到唔識修嘅問題、寫咗診斷包之後，背景開呢個（每日最多一次，喺 origin/main 嘅
 detached worktree 入面跑，等 AI 讀到最新 code）：
@@ -29,6 +29,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 REPO = HERE.parents[1]
 DELEGATE = HERE / "codex_delegate.py"
 EXTRA_PATH = ["/opt/homebrew/bin", str(Path.home() / ".local" / "bin"), "/usr/local/bin"]
@@ -244,7 +246,7 @@ def _json_from(text: str) -> dict | None:
 
 
 def _sonnet_fallback(prompt: str, worktree: Path, timeout: int = 600) -> tuple[dict | None, str]:
-    """Hydrogen／Terra／Luna 全部用唔到時，退返鎖定唯讀 Sonnet。"""
+    """用鎖定唯讀 Sonnet 做診斷。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None, "pytest skip sonnet"
     try:
@@ -267,28 +269,35 @@ def ask_ai(label: str, bundle: Path, worktree: Path, timeout: int = 900) -> tupl
         brief = work / "brief.md"
         prompt_text = TASK.format(label=label, bundle=text, worktree=worktree)
         brief.write_text(prompt_text, encoding="utf-8")
-        err = ""
-        # 降級鏈：Hydrogen → Terra (analyze, 唯讀, effort=low) → Luna (quick, 唯讀) → Sonnet (唯讀)
-        for role, who, extra in (
-            ("third", "Hydrogen", []),
-            ("analyze", "Terra", ["--provider", "codex", "--effort", "low"]),
-            ("quick", "Luna", ["--provider", "codex"]),
-        ):
+        import codex_delegate
+        roles = {"hydrogen": ("third", "Hydrogen", []),
+                 "terra": ("analyze", "Terra", ["--provider", "codex", "--effort", "low"]),
+                 "luna": ("quick", "Luna", ["--provider", "codex"]),
+                 "agy_sonnet": ("agy_sonnet", "agy_sonnet", [])}
+        errors = []
+        for label_key in codex_delegate.automation_order(["hydrogen", "terra", "luna", "agy_sonnet", "sonnet"]):
+            if label_key == "sonnet":
+                data, err = _sonnet_fallback(prompt_text, worktree, timeout)
+                if data:
+                    return data, "", "Sonnet"
+                errors.append(f"Sonnet: {err}")
+                continue
+            role, who, extra = roles[label_key]
             out = work / f"out_{role}.md"
-            proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(worktree),
-                                   "--prompt-file", str(brief), "--out", str(out),
-                                   "--title", f"排程維修診斷 {label}（{who}）", "--reply-limit", "2000",
-                                   "--timeout", str(timeout)],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout + 180, env=_env())
-            data = _json_from(out.read_text(encoding="utf-8")) if out.exists() else None
-            if proc.returncode == 0 and data:
-                return data, "", who
-            err = (((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}")
-        sdata, serr = _sonnet_fallback(prompt_text, worktree, timeout)
-        if sdata:
-            return sdata, "", "Sonnet"
-        return None, (f"{err}; Sonnet: {serr}" if serr else err)[-400:], ""
+            try:
+                proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, *extra, "--cd", str(worktree),
+                                       "--prompt-file", str(brief), "--out", str(out), "--title", f"排程維修診斷 {label}（{who}）",
+                                       "--reply-limit", "3000", "--timeout", str(timeout)],
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      timeout=timeout + 180, env=_env())
+                data = _json_from(out.read_text(encoding="utf-8")) if out.exists() else None
+                if proc.returncode == 0 and data:
+                    return data, "", who
+                err = ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
+            except (OSError, subprocess.SubprocessError) as exc:
+                err = f"{type(exc).__name__}: {exc}"
+            errors.append(f"{who}: {err}")
+        return None, "; ".join(errors)[-400:], ""
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}", ""
     finally:

@@ -1,0 +1,362 @@
+import argparse
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import colab_job as job
+
+
+def args(script, **kw):
+    values = dict(script=str(script), input=[], input_dir=[], repo_bundle=[], allow_dirty=False,
+                  workdir='/content/repo', holdout_after='2024-07-31', allow_post_holdout=False,
+                  output=[], gpu='T4', timeout=30, title='測試', pip=[], dry_run=False)
+    values.update(kw)
+    return argparse.Namespace(**values)
+
+
+def test_dry_run_and_gpu(tmp_path, capsys):
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    assert job.run_job(args(script, dry_run=True)) == 0
+    text = capsys.readouterr().out
+    assert '--gpu T4' in text and 'colab stop' in text and 'colab exec' in text
+
+
+def test_reject_sensitive_and_directories(tmp_path):
+    secret = tmp_path / 'HOLDOUT.csv'
+    secret.write_text('x')
+    assert job.run_job(args(secret)) == 2
+    assert job.run_job(args(tmp_path)) == 2
+
+
+def test_failure_always_stops_and_records(tmp_path, monkeypatch):
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: {'balance': 50})
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=int(cmd[1] == 'upload'), stderr='失敗', stdout='')
+    assert job.run_job(args(script), fake) == 1
+    assert calls[-1][1] == 'stop'
+    entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
+    assert not entry['ok'] and entry['script']['sha256']
+
+
+def test_dry_run_rejects_offsite_key_input(tmp_path, capsys):
+    script = tmp_path / 'study.py'; script.write_text('pass')
+    secret = tmp_path / '.wongchoi_offsite.key'; secret.write_text('synthetic')
+    assert job.main(['run', '--script', str(script), '--input', str(secret), '--dry-run']) == 2
+    assert '禁止上傳' in capsys.readouterr().err
+
+
+def test_dates_and_directory(tmp_path, capsys):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    data = tmp_path / 'data'
+    data.mkdir()
+    csv = data / 'data.csv'
+    csv.write_text('meeting_date,x\n2024-07-31,1\n2024-08-01,2\n')
+    assert job.run_job(args(script, input_dir=[str(data)], dry_run=True)) == 2
+    csv.write_text('meeting_date,x\n2024-07-31,1\n')
+    assert job.run_job(args(script, input_dir=[str(data)], dry_run=True)) == 0
+    assert 'wc-input-0.tar.gz' in capsys.readouterr().out
+    jsonl = data / 'data.jsonl'
+    jsonl.write_text('{"race_date":"2024-08-02"}\n')
+    assert job.run_job(args(script, input=[str(jsonl)], dry_run=True)) == 2
+    assert job.run_job(args(script, input=[str(jsonl)], allow_post_holdout=True, title='', dry_run=True)) == 2
+    assert job.run_job(args(script, input=[str(jsonl)], allow_post_holdout=True, title='原因：測試', dry_run=True)) == 0
+
+
+def test_bundle_clean_dirty_and_blocked(tmp_path):
+    import subprocess
+    import tarfile
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    def git(*argv):
+        subprocess.run(['git', '-C', str(repo), *argv], check=True, capture_output=True)
+    git('init')
+    git('config', 'user.email', 'test@example.invalid')
+    git('config', 'user.name', 'Test')
+    (repo / 'code').mkdir()
+    file = repo / 'code' / 'run.py'
+    file.write_text('version = 1')
+    git('add', 'code')
+    tree = subprocess.check_output(['git', '-C', str(repo), 'write-tree']).decode().strip()
+    raw = (f'tree {tree}\nauthor Test <test@example.invalid> 1700000000 +0000\n'
+           f'committer Test <test@example.invalid> 1700000000 +0000\n\nfixture\n')
+    sha = subprocess.check_output(['git', '-C', str(repo), 'hash-object', '-t', 'commit', '-w', '--stdin'], input=raw.encode()).decode().strip()
+    git('update-ref', 'HEAD', sha)
+    bundle = tmp_path / 'bundle.tar.gz'
+    sha, dirty = job.build_bundle(repo, ['code'], bundle, False)
+    assert len(sha) == 40 and not dirty
+    with tarfile.open(bundle) as archive:
+        assert archive.extractfile('code/run.py').read() == b'version = 1'
+    file.write_text('version = 2')
+    import pytest
+    with pytest.raises(ValueError, match='allow-dirty'):
+        job.build_bundle(repo, ['code'], bundle, False)
+    assert job.build_bundle(repo, ['code'], bundle, True)[1]
+    with tarfile.open(bundle) as archive:
+        assert archive.extractfile('code/run.py').read() == b'version = 2'
+    (repo / 'code' / 'secret.txt').write_text('x')
+    with pytest.raises(ValueError, match='禁止'):
+        job.build_bundle(repo, ['code'], bundle, True)
+
+
+def test_fake_runner_uploads_and_wrapper(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    data = tmp_path / 'data'
+    data.mkdir()
+    (data / 'input.csv').write_text('date\n2024-01-01\n')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'exec':
+            code = Path(cmd[cmd.index('-f') + 1]).read_text()
+            assert "os.chdir('/content/repo')" in code
+            assert "sys.path[:0] = ['/content/repo']" in code
+            assert "wc-input-0.tar.gz" in code
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    assert job.run_job(args(script, input_dir=[str(data)]), fake) == 0
+    assert [c[1] for c in calls] == ['new', 'upload', 'upload', 'exec', 'stop']
+
+
+def test_archive_rejects_sensitive_and_links(tmp_path):
+    import io
+    import tarfile
+    import pytest
+    path = tmp_path / 'bundle.tar.gz'
+    with tarfile.open(path, 'w:gz') as archive:
+        entry = tarfile.TarInfo('code/secret.txt')
+        entry.size = 1
+        archive.addfile(entry, io.BytesIO(b'x'))
+    with pytest.raises(ValueError, match='禁止'):
+        job.check_tar(path, job.BUNDLE_MAX)
+    with tarfile.open(path, 'w:gz') as archive:
+        entry = tarfile.TarInfo('code/link')
+        entry.type = tarfile.SYMTYPE
+        entry.linkname = '/etc/passwd'
+        archive.addfile(entry)
+    with pytest.raises(ValueError, match='連結'):
+        job.check_tar(path, job.BUNDLE_MAX)
+
+
+def test_recursive_json_date_and_unknown_format(tmp_path):
+    from datetime import date
+    import pytest
+    p = tmp_path / 'nested.json'
+    p.write_text('{"items":[{"RACE_DATE":"2025-01-01"}]}')
+    with pytest.raises(ValueError, match='超出日期'):
+        job.check_dates(p, date(2024, 7, 31))
+    p = tmp_path / 'input.parquet'
+    p.write_bytes(b'')
+    with pytest.raises(ValueError, match='未支援'):
+        job.check_dates(p, date(2024, 7, 31))
+    job.check_dates(p, date(2024, 7, 31), allow_unscanned=True)
+
+
+def test_gpu_503_retries_then_fallback(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        unavailable = cmd[1] == 'new' and cmd[-1] == 'A100'
+        return SimpleNamespace(returncode=int(unavailable), stderr='HTTP 503' if unavailable else '', stdout='')
+    assert job.run_job(args(script, gpu='A100', gpu_fallbacks=['T4']), fake) == 0
+    assert [c[0][-1] for c in calls if c[0][1] == 'new'] == ['A100', 'A100', 'A100', 'T4']
+    assert next(kw['timeout'] for cmd, kw in calls if cmd[1] == 'exec') == 90
+
+
+def test_tar_content_scanned(tmp_path):
+    import io
+    import tarfile
+    import pytest
+    from datetime import date
+    path = tmp_path / 'bundle.tar.gz'
+    data = b'{"nested":{"MEETING_DATE":"2025-01-01"}}'
+    with tarfile.open(path, 'w:gz') as archive:
+        entry = tarfile.TarInfo('data/file.json')
+        entry.size = len(data)
+        archive.addfile(entry, io.BytesIO(data))
+    with pytest.raises(ValueError, match='超出日期'):
+        job.check_tar(path, job.BUNDLE_MAX, date(2024, 7, 31))
+
+
+def test_check_dates_multi_format_and_unparsed(tmp_path):
+    from datetime import date
+    import pytest
+    cutoff = date(2024, 7, 31)
+    p = tmp_path / 'multi.csv'
+    p.write_text('meeting_date,x\n31/07/2024,1\n20240730,2\n2024/07/29,3\n2024-07-28T10:00:00Z,4\nN/A,5\n,6\nbad,7\n')
+    res = job.check_dates(p, cutoff)
+    assert res['parsed'] == 4 and res['unparsed'] == 3 and not res['unscanned']
+    for bad_day in ('01/08/2024', '20240801', '2024/08/01'):
+        p.write_text(f'date,x\n{bad_day},1\n')
+        with pytest.raises(ValueError, match='超出日期'):
+            job.check_dates(p, cutoff)
+
+
+def test_check_dates_jsonl_recursive_and_date_dict(tmp_path):
+    from datetime import date
+    import pytest
+    cutoff = date(2024, 7, 31)
+    p = tmp_path / 'meta.jsonl'
+    p.write_text('{"date":{}}\n{"date":[]}\n')
+    res = job.check_dates(p, cutoff)
+    assert res['parsed'] == 0 and res['unparsed'] == 0 and not res['has_date_field']
+    p.write_text('{"rows":[{"meta":{"date":"31/07/2024"}},{"meta":{"date":"N/A"}}]}\n')
+    res = job.check_dates(p, cutoff)
+    assert res['parsed'] == 1 and res['unparsed'] == 1
+    p.write_text('{"rows":[{"meta":{"race_date":"01/08/2024"}}]}\n')
+    with pytest.raises(ValueError, match='超出日期'):
+        job.check_dates(p, cutoff)
+
+
+def test_check_dates_unparsed_only_fail_closed_unless_post_holdout(tmp_path):
+    from datetime import date
+    import pytest
+    cutoff = date(2024, 7, 31)
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    p = tmp_path / 'empty_dates.csv'
+    p.write_text('meeting_date,x\nN/A,1\n,2\n')
+    with pytest.raises(ValueError, match='未掃描'):
+        job.check_dates(p, cutoff)
+    res = job.check_dates(p, cutoff, allow_post_holdout=True)
+    assert res['parsed'] == 0 and res['unparsed'] == 2 and res['unscanned']
+    assert job.run_job(args(script, input=[str(p)], dry_run=True)) == 2
+    assert job.run_job(args(script, input=[str(p)], allow_post_holdout=True, title='原因：允許', dry_run=True)) == 0
+    jl = tmp_path / 'bad.jsonl'
+    jl.write_text('{"date":"N/A"}\n')
+    with pytest.raises(ValueError, match='未掃描'):
+        job.check_dates(jl, cutoff)
+    assert job.check_dates(jl, cutoff, allow_post_holdout=True)['unparsed'] == 1
+
+
+def test_allowed_text_formats_warn_unscanned_in_dry_run_unknown_rejected(tmp_path, capsys):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    files = []
+    for name in ('notes.txt', 'cfg.yaml', 'cfg2.yml', 'pyproject.toml'):
+        f = tmp_path / name
+        f.write_text('key: value\n')
+        files.append(str(f))
+    assert job.run_job(args(script, input=files, dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert '未做日期掃描' in out
+    for name in ('notes.txt', 'cfg.yaml', 'cfg2.yml', 'pyproject.toml'):
+        assert name in out
+    unknown = tmp_path / 'raw.bin'
+    unknown.write_bytes(b'\x00\x01')
+    assert job.run_job(args(script, input=[str(unknown)], dry_run=True)) == 2
+
+
+def test_gpu_fallback_dedup_cap_and_new_timeout(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=1 if cmd[1] == 'new' else 0, stderr='HTTP 503', stdout='')
+    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['A100', 'L4', 'T4', 'L4', 'G4'], timeout=3600), fake)
+    assert rc == 1
+    new_calls = [(cmd, kw) for cmd, kw in calls if cmd[1] == 'new']
+    assert [cmd[-1] for cmd, _ in new_calls] == ['A100', 'A100', 'A100', 'L4', 'L4', 'L4']
+    assert all(kw['timeout'] <= 600 for _, kw in new_calls)
+
+
+def test_input_single_chunked_hash_and_tar_streaming(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+    from datetime import date
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    big = tmp_path / 'data.csv'
+    big.write_text('date,pad\n' + ('2024-07-01,' + 'a' * 1000 + '\n') * 1200)
+    real_sha256 = hashlib.sha256
+    hash_calls = []
+    class _CountingHash:
+        def __init__(self):
+            self._h = real_sha256()
+            self.chunk_sizes = []
+        def update(self, data):
+            self.chunk_sizes.append(len(data))
+            return self._h.update(data)
+        def hexdigest(self):
+            return self._h.hexdigest()
+    def counting_sha256():
+        h = _CountingHash()
+        hash_calls.append(h)
+        return h
+    monkeypatch.setattr(job.hashlib, 'sha256', counting_sha256)
+    assert job.run_job(args(script, input=[str(big)], dry_run=True)) == 0
+    # 1 for script + 1 for input (not 2 for input); input hashed in <=1MB chunks
+    assert len(hash_calls) == 2
+    assert len(hash_calls[1].chunk_sizes) >= 2 and max(hash_calls[1].chunk_sizes) <= 1024 * 1024
+
+    tar_path = tmp_path / 'stream.tar.gz'
+    payload = b'{"date":"2024-07-01"}\n' * 100
+    with tarfile.open(tar_path, 'w:gz') as archive:
+        entry = tarfile.TarInfo('data/rows.jsonl')
+        entry.size = len(payload)
+        archive.addfile(entry, io.BytesIO(payload))
+    seen_sizes = []
+    real_extractfile = tarfile.TarFile.extractfile
+    class _ChunkTracker:
+        def __init__(self, inner):
+            self._inner = inner
+        def readable(self):
+            return self._inner.readable()
+        def writable(self):
+            return self._inner.writable()
+        def seekable(self):
+            return self._inner.seekable()
+        def flush(self):
+            return self._inner.flush()
+        def read(self, size=-1):
+            seen_sizes.append(size)
+            return self._inner.read(size)
+        def read1(self, size=-1):
+            seen_sizes.append(size)
+            return self._inner.read1(size)
+        def close(self):
+            return self._inner.close()
+        @property
+        def closed(self):
+            return self._inner.closed
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+    monkeypatch.setattr(tarfile.TarFile, 'extractfile', lambda self, member: _ChunkTracker(real_extractfile(self, member)))
+    job.check_tar(tar_path, job.BUNDLE_MAX, date(2024, 7, 31))
+    assert seen_sizes and all(s > 0 for s in seen_sizes)
+
+
+def test_date_key_detection_by_token():
+    import colab_job as cj
+    for k in ('date', 'Date', 'meeting_date', 'Race Date', 'raceDate', 'RACE_DATE', '開賽日期', 'race_dt'):
+        assert cj.is_date_key(k), k
+    for k in ('updated', 'candidate', 'mandate_id', 'horse', 'odds'):
+        assert not cj.is_date_key(k), k
+
+
+def test_csv_with_spaced_date_column_blocks_post_holdout(tmp_path):
+    import colab_job as cj
+    import pytest
+    from datetime import date
+    f = tmp_path / 'x.csv'
+    f.write_text('Race Date,horse\n2024-01-01,a\n2025-02-01,b\n')
+    with pytest.raises(ValueError):
+        cj.check_dates(f, date(2024, 7, 31))
