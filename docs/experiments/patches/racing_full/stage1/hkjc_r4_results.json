@@ -1,0 +1,1259 @@
+{
+  "cutoff_exclusive": "2024-08-01",
+  "l2": 100.0,
+  "availability": {
+    "horse_id_rows": 38717,
+    "early_position_rows": 35888,
+    "odds_rows": 38717
+  },
+  "folds": {
+    "2020": {
+      "train_races": 0,
+      "test_races": 810
+    },
+    "2021": {
+      "train_races": 810,
+      "test_races": 806
+    },
+    "2022": {
+      "train_races": 1616,
+      "test_races": 803
+    },
+    "2023": {
+      "train_races": 2419,
+      "test_races": 802
+    }
+  },
+  "coefficients": {
+    "2021": {
+      "temperature_inverse": 0.13076365037826196,
+      "R1": {
+        "max_abs_standardized": 0.11058899738843181,
+        "l2_norm": 0.17393852654763448,
+        "coefficients": {
+          "raw__draw": 0.009104797336073915,
+          "raw__weight": -0.0632214178037482,
+          "jockey_rate": 0.08754796564356632,
+          "jockey_low_experience": -0.05591333406988704,
+          "trainer_rate": -0.03420457528187142,
+          "sire_rate": 0.041891336192561635,
+          "early_position": 0.015134577535802031,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11058899738843181
+        }
+      },
+      "R2": {
+        "max_abs_standardized": 0.11102458273570343,
+        "l2_norm": 0.16954093102681625,
+        "coefficients": {
+          "raw__draw": -0.0021391867018489934,
+          "raw__weight": -0.06334450397258812,
+          "jockey_rate": 0.07876521367876699,
+          "jockey_low_experience": -0.05598291177444713,
+          "trainer_rate": -0.03503745865772268,
+          "sire_rate": 0.02545062761622665,
+          "early_position": 0.015161389689621165,
+          "draw_distance": -0.020873235246394197,
+          "jockey_distance": 0.011247499959914602,
+          "sire_surface": 0.019877067800484295,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11102458273570343,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw": {
+        "max_abs_standardized": 0.11107058950955234,
+        "l2_norm": 0.16943318540853125,
+        "coefficients": {
+          "raw__weight": -0.06333776913900636,
+          "jockey_rate": 0.0787500425747439,
+          "jockey_low_experience": -0.05598422779468997,
+          "trainer_rate": -0.035062584188408755,
+          "sire_rate": 0.025478795922640178,
+          "early_position": 0.015229181365661022,
+          "draw_distance": -0.019830943373358726,
+          "jockey_distance": 0.011220188351317942,
+          "sire_surface": 0.019844690435052582,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11107058950955234,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-weight": {
+        "max_abs_standardized": 0.10820131287773474,
+        "l2_norm": 0.15169124303771933,
+        "coefficients": {
+          "raw__draw": -0.0017464561328705953,
+          "jockey_rate": 0.06886484035546395,
+          "jockey_low_experience": -0.05848478284394188,
+          "trainer_rate": -0.03787746063041055,
+          "sire_rate": 0.02453401179076662,
+          "early_position": 0.014151562586408054,
+          "draw_distance": -0.021517536028380965,
+          "jockey_distance": 0.009542103326528554,
+          "sire_surface": 0.01859785903621029,
+          "raw__draw__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.10820131287773474,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey": {
+        "max_abs_standardized": 0.11081865713586621,
+        "l2_norm": 0.15346453583429334,
+        "coefficients": {
+          "raw__draw": -0.0018674020536297632,
+          "raw__weight": -0.058350313796791196,
+          "trainer_rate": -0.029102046296732742,
+          "sire_rate": 0.02742412236768832,
+          "early_position": 0.014174609387193822,
+          "draw_distance": -0.02024261783882573,
+          "jockey_distance": 0.07249861611676288,
+          "sire_surface": 0.0199147840921109,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11081865713586621,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-trainer": {
+        "max_abs_standardized": 0.11121474460953837,
+        "l2_norm": 0.16391076565515947,
+        "coefficients": {
+          "raw__draw": -0.002629053622229124,
+          "raw__weight": -0.06497406323409771,
+          "jockey_rate": 0.07336323019257357,
+          "jockey_low_experience": -0.05578099725607295,
+          "sire_rate": 0.02689574629388114,
+          "early_position": 0.014874400444444462,
+          "draw_distance": -0.020737095009898766,
+          "jockey_distance": 0.009292875100320954,
+          "sire_surface": 0.017742098789655037,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11121474460953837,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire": {
+        "max_abs_standardized": 0.1106406441073146,
+        "l2_norm": 0.1712406940641607,
+        "coefficients": {
+          "raw__draw": -0.002331470426024273,
+          "raw__weight": -0.0631972233939033,
+          "jockey_rate": 0.07921766862507088,
+          "jockey_low_experience": -0.056031155102927874,
+          "trainer_rate": -0.03541667715686389,
+          "early_position": 0.014621547689816002,
+          "draw_distance": -0.020968982482478585,
+          "jockey_distance": 0.011209213647766853,
+          "sire_surface": 0.04042639777245712,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "early_position__missing": 0.1106406441073146,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-running_style": {
+        "max_abs_standardized": 0.07900185041145842,
+        "l2_norm": 0.124258434422278,
+        "coefficients": {
+          "raw__draw": -0.004883836536371334,
+          "raw__weight": -0.05954281848348476,
+          "jockey_rate": 0.07900185041145842,
+          "jockey_low_experience": -0.055632762972152514,
+          "trainer_rate": -0.0353360179053324,
+          "sire_rate": 0.02143393769265491,
+          "draw_distance": -0.021273281345091075,
+          "jockey_distance": 0.006391548835318332,
+          "sire_surface": 0.018254054517666776,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw_distance": {
+        "max_abs_standardized": 0.11099945276970029,
+        "l2_norm": 0.16844983685889653,
+        "coefficients": {
+          "raw__draw": 0.00883602221085968,
+          "raw__weight": -0.06353706619051436,
+          "jockey_rate": 0.07845386253729855,
+          "jockey_low_experience": -0.05601779668073303,
+          "trainer_rate": -0.034969462742739675,
+          "sire_rate": 0.025624570204935717,
+          "early_position": 0.015612620721627038,
+          "jockey_distance": 0.011370760156507995,
+          "sire_surface": 0.019846985337433464,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11099945276970029,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey_distance": {
+        "max_abs_standardized": 0.1107432922592558,
+        "l2_norm": 0.17313110630440331,
+        "coefficients": {
+          "raw__draw": -0.00205355962249634,
+          "raw__weight": -0.06319643545899564,
+          "jockey_rate": 0.0877031475376885,
+          "jockey_low_experience": -0.05575151876869004,
+          "trainer_rate": -0.03473778211902593,
+          "sire_rate": 0.025450872525990514,
+          "early_position": 0.014886284574888121,
+          "draw_distance": -0.020906935167041767,
+          "sire_surface": 0.01997650794012241,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.1107432922592558,
+          "draw_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire_surface": {
+        "max_abs_standardized": 0.11090872972850829,
+        "l2_norm": 0.17133430760026172,
+        "coefficients": {
+          "raw__draw": -0.001966731843945491,
+          "raw__weight": -0.06318111084657455,
+          "jockey_rate": 0.07867211060134024,
+          "jockey_low_experience": -0.056109987868843546,
+          "trainer_rate": -0.03457963143601089,
+          "sire_rate": 0.04166246047201978,
+          "early_position": 0.014972112352707356,
+          "draw_distance": -0.020856342168981058,
+          "jockey_distance": 0.011431685090165913,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.11090872972850829,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0
+        }
+      }
+    },
+    "2022": {
+      "temperature_inverse": 0.12710356347715965,
+      "R1": {
+        "max_abs_standardized": 0.08447040517930672,
+        "l2_norm": 0.1430397218408453,
+        "coefficients": {
+          "raw__draw": 0.024469888479673234,
+          "raw__weight": -0.06306573971574479,
+          "jockey_rate": 0.06703730474374779,
+          "jockey_low_experience": -0.046580156940542974,
+          "trainer_rate": -0.00041825425122994035,
+          "sire_rate": 0.045654366983850586,
+          "early_position": 0.0009177667579138622,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08447040517930672
+        }
+      },
+      "R2": {
+        "max_abs_standardized": 0.09298755352664537,
+        "l2_norm": 0.15752592507900928,
+        "coefficients": {
+          "raw__draw": 0.029076180097311773,
+          "raw__weight": -0.06306024117790517,
+          "jockey_rate": 0.09298755352664537,
+          "jockey_low_experience": -0.045759566662035206,
+          "trainer_rate": -0.00023131684030466108,
+          "sire_rate": 0.023373963470976936,
+          "early_position": 0.0010740155418865508,
+          "draw_distance": 0.0069177371683521345,
+          "jockey_distance": -0.02990137565077114,
+          "sire_surface": 0.02627761874950747,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08409379268336042,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw": {
+        "max_abs_standardized": 0.09321466060115378,
+        "l2_norm": 0.1549068238874478,
+        "coefficients": {
+          "raw__weight": -0.06314183535912617,
+          "jockey_rate": 0.09321466060115378,
+          "jockey_low_experience": -0.045683206944004684,
+          "trainer_rate": -0.0001099731023622056,
+          "sire_rate": 0.02346514156329819,
+          "early_position": 0.0005115434103817152,
+          "draw_distance": -0.010275108459057315,
+          "jockey_distance": -0.029755734362461747,
+          "sire_surface": 0.026234998579135606,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08368489108333195,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-weight": {
+        "max_abs_standardized": 0.08267300651358445,
+        "l2_norm": 0.13728890245475212,
+        "coefficients": {
+          "raw__draw": 0.029245870712563817,
+          "jockey_rate": 0.08267300651358445,
+          "jockey_low_experience": -0.04794329305665088,
+          "trainer_rate": -0.003703061182015235,
+          "sire_rate": 0.021811718697816878,
+          "early_position": 0.001694037781790564,
+          "draw_distance": 0.006445878736216517,
+          "jockey_distance": -0.03136677902963753,
+          "sire_surface": 0.024573724934222267,
+          "raw__draw__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08208477808453801,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey": {
+        "max_abs_standardized": 0.08375394466069926,
+        "l2_norm": 0.12294867547414856,
+        "coefficients": {
+          "raw__draw": 0.02927135401555267,
+          "raw__weight": -0.05834487812692177,
+          "trainer_rate": 0.004279121690215333,
+          "sire_rate": 0.02468600790831013,
+          "early_position": 0.0008072418641218901,
+          "draw_distance": 0.007592786490439396,
+          "jockey_distance": 0.04944393623354639,
+          "sire_surface": 0.026645859712128787,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08375394466069926,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-trainer": {
+        "max_abs_standardized": 0.0929450325011574,
+        "l2_norm": 0.15750007198771443,
+        "coefficients": {
+          "raw__draw": 0.029045754399826745,
+          "raw__weight": -0.06307015325236005,
+          "jockey_rate": 0.0929450325011574,
+          "jockey_low_experience": -0.045770268001256796,
+          "sire_rate": 0.023401548536348033,
+          "early_position": 0.0010731294364879282,
+          "draw_distance": 0.006895509681553014,
+          "jockey_distance": -0.029921953097123272,
+          "sire_surface": 0.026232310194282526,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08409094235959966,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire": {
+        "max_abs_standardized": 0.09320009528046888,
+        "l2_norm": 0.16030612545464257,
+        "coefficients": {
+          "raw__draw": 0.02904815892787177,
+          "raw__weight": -0.0628956990314691,
+          "jockey_rate": 0.09320009528046888,
+          "jockey_low_experience": -0.04586037481561844,
+          "trainer_rate": -0.00042833597629328847,
+          "early_position": 0.000803533699829415,
+          "draw_distance": 0.006864621720464868,
+          "jockey_distance": -0.02983936543258254,
+          "sire_surface": 0.04629351442378618,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "early_position__missing": 0.08383035398589911,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-running_style": {
+        "max_abs_standardized": 0.09352841460163497,
+        "l2_norm": 0.13221285062947802,
+        "coefficients": {
+          "raw__draw": 0.02786174493320109,
+          "raw__weight": -0.061183419733388596,
+          "jockey_rate": 0.09352841460163497,
+          "jockey_low_experience": -0.04490505256563745,
+          "trainer_rate": -0.00011303718979247153,
+          "sire_rate": 0.021057950498950526,
+          "draw_distance": 0.007071466845613371,
+          "jockey_distance": -0.03258268961482894,
+          "sire_surface": 0.025326562029863015,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw_distance": {
+        "max_abs_standardized": 0.09312442379342831,
+        "l2_norm": 0.15670201511079032,
+        "coefficients": {
+          "raw__draw": 0.024694837003027388,
+          "raw__weight": -0.06302037237402555,
+          "jockey_rate": 0.09312442379342831,
+          "jockey_low_experience": -0.045717718647322006,
+          "trainer_rate": -0.000281162855802849,
+          "sire_rate": 0.023392025150459902,
+          "early_position": 0.0010214324563081422,
+          "jockey_distance": -0.030040246583729925,
+          "sire_surface": 0.026207810635902776,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08410871628582275,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey_distance": {
+        "max_abs_standardized": 0.08456693770771745,
+        "l2_norm": 0.1411129714316233,
+        "coefficients": {
+          "raw__draw": 0.028976414315672015,
+          "raw__weight": -0.06331516009622092,
+          "jockey_rate": 0.06692857204629411,
+          "jockey_low_experience": -0.04645551745555914,
+          "trainer_rate": -0.0006584455504925757,
+          "sire_rate": 0.02323158447873042,
+          "early_position": 0.0012279112880129528,
+          "draw_distance": 0.007154442724148538,
+          "sire_surface": 0.026124297606216235,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08456693770771745,
+          "draw_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire_surface": {
+        "max_abs_standardized": 0.09295170646541749,
+        "l2_norm": 0.16013442205106546,
+        "coefficients": {
+          "raw__draw": 0.029027354797354868,
+          "raw__weight": -0.06285835031925979,
+          "jockey_rate": 0.09295170646541749,
+          "jockey_low_experience": -0.045945840155267835,
+          "trainer_rate": 4.882277017463053e-05,
+          "sire_rate": 0.04595337451629228,
+          "early_position": 0.0008172083044874845,
+          "draw_distance": 0.006833844710911049,
+          "jockey_distance": -0.02978239139784395,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08397713092511702,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0
+        }
+      }
+    },
+    "2023": {
+      "temperature_inverse": 0.13152901734420325,
+      "R1": {
+        "max_abs_standardized": 0.0894027212770758,
+        "l2_norm": 0.1413336837880921,
+        "coefficients": {
+          "raw__draw": 0.023990650504292416,
+          "raw__weight": -0.062452158802732825,
+          "jockey_rate": 0.07892313458737359,
+          "jockey_low_experience": -0.009452921073619034,
+          "trainer_rate": 0.007632716140303346,
+          "sire_rate": 0.02694688336374841,
+          "early_position": -0.020097969599100866,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.0894027212770758
+        }
+      },
+      "R2": {
+        "max_abs_standardized": 0.10245625860141348,
+        "l2_norm": 0.17626322243440534,
+        "coefficients": {
+          "raw__draw": 0.03477867376282228,
+          "raw__weight": -0.06264387371636997,
+          "jockey_rate": 0.10245625860141348,
+          "jockey_low_experience": -0.009398203803676479,
+          "trainer_rate": 0.007462066965042283,
+          "sire_rate": -0.033753745432148735,
+          "early_position": -0.019293877489033807,
+          "draw_distance": 0.015450495492006052,
+          "jockey_distance": -0.02702529958671145,
+          "sire_surface": 0.06942572216150783,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08940377145140113,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw": {
+        "max_abs_standardized": 0.10280359761896739,
+        "l2_norm": 0.17228251920657567,
+        "coefficients": {
+          "raw__weight": -0.06250095320298274,
+          "jockey_rate": 0.10280359761896739,
+          "jockey_low_experience": -0.009394129129321202,
+          "trainer_rate": 0.0075038798237442765,
+          "sire_rate": -0.033723458086080904,
+          "early_position": -0.01969027661141553,
+          "draw_distance": -0.007176476209259279,
+          "jockey_distance": -0.02691178871687982,
+          "sire_surface": 0.0694627478547093,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08908401413499441,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-weight": {
+        "max_abs_standardized": 0.0905020947521663,
+        "l2_norm": 0.15697490815346127,
+        "coefficients": {
+          "raw__draw": 0.03430570753005901,
+          "jockey_rate": 0.0905020947521663,
+          "jockey_low_experience": -0.00989592894424329,
+          "trainer_rate": 0.0039040675136163246,
+          "sire_rate": -0.03605436183768298,
+          "early_position": -0.01936953707503151,
+          "draw_distance": 0.01522793304509953,
+          "jockey_distance": -0.027693634619248057,
+          "sire_surface": 0.06866764948563721,
+          "raw__draw__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08815480990928859,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey": {
+        "max_abs_standardized": 0.08884180727177507,
+        "l2_norm": 0.15067667338946952,
+        "coefficients": {
+          "raw__draw": 0.035184512034139505,
+          "raw__weight": -0.056524789101920915,
+          "trainer_rate": 0.011979406789942228,
+          "sire_rate": -0.03309395645822002,
+          "early_position": -0.01888461855712307,
+          "draw_distance": 0.01592625767939621,
+          "jockey_distance": 0.060909427260150785,
+          "sire_surface": 0.06941644288155985,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08884180727177507,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-trainer": {
+        "max_abs_standardized": 0.10357814825861587,
+        "l2_norm": 0.1766533017021548,
+        "coefficients": {
+          "raw__draw": 0.03479174673886765,
+          "raw__weight": -0.06219830162606842,
+          "jockey_rate": 0.10357814825861587,
+          "jockey_low_experience": -0.00937127397137136,
+          "sire_rate": -0.033808193035431436,
+          "early_position": -0.019312968809314504,
+          "draw_distance": 0.015406496858725874,
+          "jockey_distance": -0.026982342712461704,
+          "sire_surface": 0.06955592559553705,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08939587593239529,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire": {
+        "max_abs_standardized": 0.10229682203572701,
+        "l2_norm": 0.1635411704481281,
+        "coefficients": {
+          "raw__draw": 0.034767255688543386,
+          "raw__weight": -0.06295018353089424,
+          "jockey_rate": 0.10229682203572701,
+          "jockey_low_experience": -0.009306498298206968,
+          "trainer_rate": 0.00750807364641772,
+          "early_position": -0.019060888859499216,
+          "draw_distance": 0.015354428380162296,
+          "jockey_distance": -0.026936464813322628,
+          "sire_surface": 0.03995266624054098,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "early_position__missing": 0.08969805040484968,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-running_style": {
+        "max_abs_standardized": 0.1019783823335615,
+        "l2_norm": 0.15021833460048453,
+        "coefficients": {
+          "raw__draw": 0.03419823332439303,
+          "raw__weight": -0.06129185059196499,
+          "jockey_rate": 0.1019783823335615,
+          "jockey_low_experience": -0.007643403647188523,
+          "trainer_rate": 0.0074470573688893245,
+          "sire_rate": -0.03537026193142576,
+          "draw_distance": 0.01589572425161028,
+          "jockey_distance": -0.0280727516787404,
+          "sire_surface": 0.06952739263850752,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-draw_distance": {
+        "max_abs_standardized": 0.102612494602019,
+        "l2_norm": 0.17384558991235932,
+        "coefficients": {
+          "raw__draw": 0.02400635952560267,
+          "raw__weight": -0.06260146079103365,
+          "jockey_rate": 0.102612494602019,
+          "jockey_low_experience": -0.009346549386652045,
+          "trainer_rate": 0.007404404599911838,
+          "sire_rate": -0.03364794428059089,
+          "early_position": -0.019334143093483084,
+          "jockey_distance": -0.027163806819058573,
+          "sire_surface": 0.06933948552537099,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.0894634215893367,
+          "jockey_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-jockey_distance": {
+        "max_abs_standardized": 0.08959523382267051,
+        "l2_norm": 0.16110401321978265,
+        "coefficients": {
+          "raw__draw": 0.0347315529905518,
+          "raw__weight": -0.06273831678243763,
+          "jockey_rate": 0.0782808513765696,
+          "jockey_low_experience": -0.009446596003753015,
+          "trainer_rate": 0.007414653672301295,
+          "sire_rate": -0.03367255141991013,
+          "early_position": -0.019077713502630118,
+          "draw_distance": 0.015585221771435806,
+          "sire_surface": 0.06907976562853459,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08959523382267051,
+          "draw_distance__missing": 0.0,
+          "sire_surface__missing": 0.0
+        }
+      },
+      "drop-sire_surface": {
+        "max_abs_standardized": 0.10242836428906679,
+        "l2_norm": 0.16052056438744017,
+        "coefficients": {
+          "raw__draw": 0.03478790459980594,
+          "raw__weight": -0.062395525279145825,
+          "jockey_rate": 0.10242836428906679,
+          "jockey_low_experience": -0.00946431112498402,
+          "trainer_rate": 0.007732351945196167,
+          "sire_rate": 0.027141636083326336,
+          "early_position": -0.02027878958364099,
+          "draw_distance": 0.015286378163312676,
+          "jockey_distance": -0.02630564355611602,
+          "raw__draw__missing": 0.0,
+          "raw__weight__missing": 0.0,
+          "jockey_rate__missing": 0.0,
+          "jockey_low_experience__missing": 0.0,
+          "trainer_rate__missing": 0.0,
+          "sire_rate__missing": 0.0,
+          "early_position__missing": 0.08915694864023449,
+          "draw_distance__missing": 0.0,
+          "jockey_distance__missing": 0.0
+        }
+      }
+    }
+  },
+  "metrics": {
+    "E": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5036397250855521,
+      "top3_logloss_delta_E": 0.0,
+      "top3_logloss_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "gold": 0.12857735379510576,
+      "gold_delta_E": 0.0,
+      "gold_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "good": 0.21941103276648694,
+      "good_delta_E": 0.0,
+      "good_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "pl_top2": 0.022397458951491818,
+      "pl_top2_delta_E": 0.0,
+      "pl_top2_delta_E_ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "R1": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.50497484351803,
+      "top3_logloss_delta_E": 0.0013351184324778159,
+      "top3_logloss_delta_E_ci95": [
+        0.0006948625120586912,
+        0.001985728350315244
+      ],
+      "gold": 0.1269182911654915,
+      "gold_delta_E": -0.0016590626296142678,
+      "gold_delta_E_ci95": [
+        -0.008722296863915102,
+        0.005376566801186627
+      ],
+      "good": 0.21899626710908338,
+      "good_delta_E": -0.00041476565740356696,
+      "good_delta_E_ci95": [
+        -0.0094888409295475,
+        0.008703311279021578
+      ],
+      "pl_top2": 0.02305492358275953,
+      "pl_top2_delta_E": 0.0006574646312677079,
+      "pl_top2_delta_E_ci95": [
+        0.000494814240306948,
+        0.0008247652504200142
+      ]
+    },
+    "R2": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5048924978914715,
+      "top3_logloss_delta_E": 0.0012527728059193817,
+      "top3_logloss_delta_E_ci95": [
+        0.0006152497645132932,
+        0.001899356792530278
+      ],
+      "gold": 0.12484446287847366,
+      "gold_delta_E": -0.0037328909166321027,
+      "gold_delta_E_ci95": [
+        -0.01082949953872734,
+        0.002902549051325282
+      ],
+      "good": 0.22024056408129408,
+      "good_delta_E": 0.0008295313148071339,
+      "good_delta_E_ci95": [
+        -0.008677955220767497,
+        0.009962743532351688
+      ],
+      "pl_top2": 0.023081898103934243,
+      "pl_top2_delta_E": 0.0006844391524424269,
+      "pl_top2_delta_E_ci95": [
+        0.0005124110005595771,
+        0.0008759216981039352
+      ]
+    },
+    "drop-draw": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5049301617857246,
+      "top3_logloss_delta_E": 0.0012904367001723759,
+      "top3_logloss_delta_E_ci95": [
+        0.000634555153970093,
+        0.0019449827793612678
+      ],
+      "gold": 0.1269182911654915,
+      "gold_delta_E": -0.0016590626296142678,
+      "gold_delta_E_ci95": [
+        -0.008775211858586967,
+        0.005442121804770463
+      ],
+      "good": 0.21941103276648694,
+      "good_delta_E": 0.0,
+      "good_delta_E_ci95": [
+        -0.009241468704427947,
+        0.009102853748602997
+      ],
+      "pl_top2": 0.023110761620245487,
+      "pl_top2_delta_E": 0.000713302668753668,
+      "pl_top2_delta_E_ci95": [
+        0.0005470639938329084,
+        0.0008994575447186612
+      ]
+    },
+    "drop-weight": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5052121470394006,
+      "top3_logloss_delta_E": 0.0015724219538484306,
+      "top3_logloss_delta_E_ci95": [
+        0.0009603354326622361,
+        0.0021942066300847233
+      ],
+      "gold": 0.12899211945250932,
+      "gold_delta_E": 0.00041476565740356696,
+      "gold_delta_E_ci95": [
+        -0.005823869938990572,
+        0.007122098472806082
+      ],
+      "good": 0.21899626710908338,
+      "good_delta_E": -0.00041476565740356696,
+      "good_delta_E_ci95": [
+        -0.008769186328961016,
+        0.007098790439008341
+      ],
+      "pl_top2": 0.023096121439381074,
+      "pl_top2_delta_E": 0.0006986624878892537,
+      "pl_top2_delta_E_ci95": [
+        0.0005429636913439459,
+        0.0008521492870347773
+      ]
+    },
+    "drop-jockey": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5047869981088168,
+      "top3_logloss_delta_E": 0.0011472730232646644,
+      "top3_logloss_delta_E_ci95": [
+        0.0005650769365960671,
+        0.001753945198290243
+      ],
+      "gold": 0.12650352550808794,
+      "gold_delta_E": -0.002073828287017835,
+      "gold_delta_E_ci95": [
+        -0.009106243293089584,
+        0.004581951557841136
+      ],
+      "good": 0.22065532973869764,
+      "good_delta_E": 0.001244296972210701,
+      "good_delta_E_ci95": [
+        -0.007967005639845646,
+        0.010365057492619888
+      ],
+      "pl_top2": 0.02298248794074496,
+      "pl_top2_delta_E": 0.0005850289892531404,
+      "pl_top2_delta_E_ci95": [
+        0.0004262508243291348,
+        0.0007535947115259019
+      ]
+    },
+    "drop-trainer": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5048539972181867,
+      "top3_logloss_delta_E": 0.0012142721326344895,
+      "top3_logloss_delta_E_ci95": [
+        0.0005971049718908318,
+        0.0018531380529854086
+      ],
+      "gold": 0.1269182911654915,
+      "gold_delta_E": -0.0016590626296142678,
+      "gold_delta_E_ci95": [
+        -0.008736078688210512,
+        0.005005010472623071
+      ],
+      "good": 0.22065532973869764,
+      "good_delta_E": 0.001244296972210701,
+      "good_delta_E_ci95": [
+        -0.008276470346921194,
+        0.010255681097401114
+      ],
+      "pl_top2": 0.023099482009591974,
+      "pl_top2_delta_E": 0.0007020230581001533,
+      "pl_top2_delta_E_ci95": [
+        0.0005331822291813747,
+        0.0008853784069474498
+      ]
+    },
+    "drop-sire": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.504820713258313,
+      "top3_logloss_delta_E": 0.0011809881727608805,
+      "top3_logloss_delta_E_ci95": [
+        0.0005427773884863354,
+        0.0018103759229330053
+      ],
+      "gold": 0.1256739941932808,
+      "gold_delta_E": -0.002903359601824969,
+      "gold_delta_E_ci95": [
+        -0.009959439445182764,
+        0.004147742660722553
+      ],
+      "good": 0.2185815014516798,
+      "good_delta_E": -0.0008295313148071339,
+      "good_delta_E_ci95": [
+        -0.010264422098277897,
+        0.00790382348863006
+      ],
+      "pl_top2": 0.023088291332125956,
+      "pl_top2_delta_E": 0.0006908323806341391,
+      "pl_top2_delta_E_ci95": [
+        0.0005245845334773785,
+        0.0008727203199657881
+      ]
+    },
+    "drop-running_style": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5044514074712191,
+      "top3_logloss_delta_E": 0.0008116823856669191,
+      "top3_logloss_delta_E_ci95": [
+        0.00023772279172353206,
+        0.0013879789746285324
+      ],
+      "gold": 0.12650352550808794,
+      "gold_delta_E": -0.002073828287017835,
+      "gold_delta_E_ci95": [
+        -0.008653462750017635,
+        0.004190692086732705
+      ],
+      "good": 0.21816673579427623,
+      "good_delta_E": -0.001244296972210701,
+      "good_delta_E_ci95": [
+        -0.009210036253315708,
+        0.0071015320965730905
+      ],
+      "pl_top2": 0.023248356507414143,
+      "pl_top2_delta_E": 0.000850897555922327,
+      "pl_top2_delta_E_ci95": [
+        0.0006921297858304143,
+        0.0010415021257121418
+      ]
+    },
+    "drop-draw_distance": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5048966745848863,
+      "top3_logloss_delta_E": 0.0012569494993342374,
+      "top3_logloss_delta_E_ci95": [
+        0.0006062373086823482,
+        0.0019124651717374803
+      ],
+      "gold": 0.1256739941932808,
+      "gold_delta_E": -0.002903359601824969,
+      "gold_delta_E_ci95": [
+        -0.009930282646407386,
+        0.004168664788765761
+      ],
+      "good": 0.21941103276648694,
+      "good_delta_E": 0.0,
+      "good_delta_E_ci95": [
+        -0.009924523528419632,
+        0.009085579285891553
+      ],
+      "pl_top2": 0.02307519169877427,
+      "pl_top2_delta_E": 0.0006777327472824491,
+      "pl_top2_delta_E_ci95": [
+        0.0005065432345321858,
+        0.0008675917899050675
+      ]
+    },
+    "drop-jockey_distance": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5049183924508929,
+      "top3_logloss_delta_E": 0.0012786673653407605,
+      "top3_logloss_delta_E_ci95": [
+        0.0006417121216826473,
+        0.0019256591815386575
+      ],
+      "gold": 0.12650352550808794,
+      "gold_delta_E": -0.002073828287017835,
+      "gold_delta_E_ci95": [
+        -0.00878997983269564,
+        0.004948811746949425
+      ],
+      "good": 0.2185815014516798,
+      "good_delta_E": -0.0008295313148071339,
+      "good_delta_E_ci95": [
+        -0.009873807407014238,
+        0.00826549243568271
+      ],
+      "pl_top2": 0.023110270366058578,
+      "pl_top2_delta_E": 0.00071281141456676,
+      "pl_top2_delta_E_ci95": [
+        0.0005419124099329525,
+        0.0008996769733761335
+      ]
+    },
+    "drop-sire_surface": {
+      "races": 2411,
+      "horses": 28840,
+      "top3_logloss": 0.5049475591921515,
+      "top3_logloss_delta_E": 0.001307834106599336,
+      "top3_logloss_delta_E_ci95": [
+        0.0006678948639035062,
+        0.0019493391725266894
+      ],
+      "gold": 0.12650352550808794,
+      "gold_delta_E": -0.002073828287017835,
+      "gold_delta_E_ci95": [
+        -0.00914856401286464,
+        0.004948811746949425
+      ],
+      "good": 0.2198257984238905,
+      "good_delta_E": 0.00041476565740356696,
+      "good_delta_E_ci95": [
+        -0.008733056774217623,
+        0.009499462735247674
+      ],
+      "pl_top2": 0.023033561570160496,
+      "pl_top2_delta_E": 0.0006361026186686754,
+      "pl_top2_delta_E_ci95": [
+        0.0004719810442494522,
+        0.000805361080212688
+      ]
+    }
+  },
+  "season_metrics": {
+    "2021": {
+      "E": 0.507776147481802,
+      "R1": 0.5099717882021068,
+      "R2": 0.5101454911151482
+    },
+    "2022": {
+      "E": 0.5017213134182057,
+      "R1": 0.5023954582136301,
+      "R2": 0.5021415246995786
+    },
+    "2023": {
+      "E": 0.5014150196368187,
+      "R1": 0.502553316387699,
+      "R2": 0.5023869268953219
+    }
+  },
+  "market_common_sample": {
+    "E": {
+      "races": 2410,
+      "horses": 28833,
+      "top3_logloss": 0.5036344060968618,
+      "top3_logloss_delta_E": 0.0,
+      "top3_logloss_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "gold": 0.12863070539419086,
+      "gold_delta_E": 0.0,
+      "gold_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "good": 0.21950207468879668,
+      "good_delta_E": 0.0,
+      "good_delta_E_ci95": [
+        0.0,
+        0.0
+      ],
+      "pl_top2": 0.022380205400040126,
+      "pl_top2_delta_E": 0.0,
+      "pl_top2_delta_E_ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "R2": {
+      "races": 2410,
+      "horses": 28833,
+      "top3_logloss": 0.5048898605299238,
+      "top3_logloss_delta_E": 0.0012554544330619507,
+      "top3_logloss_delta_E_ci95": [
+        0.0006176920403998078,
+        0.0019027716840410308
+      ],
+      "gold": 0.12489626556016598,
+      "gold_delta_E": -0.0037344398340248964,
+      "gold_delta_E_ci95": [
+        -0.010834012113617376,
+        0.002902549051325282
+      ],
+      "good": 0.21991701244813278,
+      "good_delta_E": 0.0004149377593360996,
+      "good_delta_E_ci95": [
+        -0.009183319105870546,
+        0.009512683801394146
+      ],
+      "pl_top2": 0.023060746382922447,
+      "pl_top2_delta_E": 0.0006805409828823197,
+      "pl_top2_delta_E_ci95": [
+        0.0005112022548006207,
+        0.0008688566027738209
+      ]
+    },
+    "Market": {
+      "races": 2410,
+      "horses": 28833,
+      "top3_logloss": 0.4769914372968574,
+      "top3_logloss_delta_E": -0.02664296880000447,
+      "top3_logloss_delta_E_ci95": [
+        -0.029958276718843876,
+        -0.023604039634236965
+      ],
+      "gold": 0.175103734439834,
+      "gold_delta_E": 0.046473029045643155,
+      "gold_delta_E_ci95": [
+        0.03182247769288478,
+        0.06145757975837372
+      ],
+      "good": 0.27593360995850624,
+      "good_delta_E": 0.056431535269709544,
+      "good_delta_E_ci95": [
+        0.039745329135424,
+        0.07351761227493926
+      ],
+      "pl_top2": 0.03143878160448568,
+      "pl_top2_delta_E": 0.009058576204445558,
+      "pl_top2_delta_E_ci95": [
+        0.007980416877649677,
+        0.010296525009125866
+      ]
+    }
+  }
+}
