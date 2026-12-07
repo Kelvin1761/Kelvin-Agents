@@ -222,6 +222,7 @@ ALLOWED = {
     ".agents/scripts/evidence_integrity.py": "read-only checker; resolves through wongchoi_paths (offload marker) like the reviewer",
     ".agents/scripts/nba_ml/nba_ml_pit.py": "NBA",
     "Horse_Racing_Dashboard/backend/services/nba_published_analysis.py": "NBA",
+    ".agents/skills/shared_wong_choi/blindspot_probe.py": "NBA: read-only research probe over sealed production snapshots",
     ".agents/scripts/colab_job.py": "upload blocklist only: refuses any path naming a snapshot folder; never reads one",
 }
 SKIP_PARTS = {"tests", "scratch", "docs", "archive", ".git", "node_modules", ".venv", "__pycache__"}
