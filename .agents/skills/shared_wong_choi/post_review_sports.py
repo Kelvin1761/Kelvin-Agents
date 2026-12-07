@@ -47,6 +47,7 @@ for _p in (str(RACING), str(HERE), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from probability_gap import at_least  # noqa: E402
 import post_review as PR  # noqa: E402  （輸出位置、_cohorts、_atomic、_short、output_dir）
 
 VERSION = "post-review-sports-v1"
@@ -73,8 +74,8 @@ def _band(p: float) -> str:
 
 
 def _gap_band(d: float) -> str:
-    return "模型高過市場 ≥10pp" if d >= 0.10 else "模型高過市場 5–10pp" if d >= 0.05 else \
-        "模型低過市場 ≥5pp" if d <= -0.05 else "同市場 ±5pp"
+    return "模型高過市場 ≥10pp" if d >= 0.10 else "模型高過市場 5–10pp" if at_least(d, 0.05) else \
+        "模型低過市場 ≥5pp" if at_least(-d, 0.05) else "同市場 ±5pp"
 
 
 def _gap_band_open(d: float) -> str:
