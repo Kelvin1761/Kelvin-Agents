@@ -61,6 +61,7 @@ if str(SHARED_WC) not in sys.path:
 SHARED_RACING_SCRIPTS = SHARED_WC / "shared_racing" / "scripts"
 if str(SHARED_RACING_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SHARED_RACING_SCRIPTS))
+from sportsbet_maintenance import sportsbet_maintenance  # noqa: E402
 from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
@@ -151,6 +152,32 @@ LOCK_WAIT_SECONDS = 2700   # 正式 run 撞鎖最多等 45 分鐘（control plan
 
 class TemporaryFailure(RuntimeError):
     """要再試嘅失敗（網絡、rate limit、build/deploy 暫時炸）。"""
+
+
+class SportsbetMaintenance(TemporaryFailure):
+    def __init__(self, until: datetime):
+        self.until = until
+        super().__init__(f"Sportsbet 維護至 {until:%Y-%m-%d %H:%M %Z}")
+
+
+def handle_sportsbet_maintenance(runlog, exc: SportsbetMaintenance) -> None:
+    import sportsbet_maintenance as maintenance
+    def notify(text):
+        if not getattr(runlog, "notify_enabled", True):
+            return False
+        try:
+            import au_notify
+            sent = au_notify.push(f"{ALERT_TITLE}\n\n{text}", audience="primary", include_ntfy=False)
+            return any(item.startswith("telegram(") and item.endswith(": ok") for item in sent)
+        except Exception as error:  # noqa: BLE001
+            log(f"[maintenance] 通知失敗：{error}")
+            return False
+    previous = runlog.data.get("maintenance_until")
+    if not previous or exc.until.timestamp() > datetime.fromisoformat(previous).timestamp():
+        runlog.data["maintenance_until"] = exc.until.isoformat()
+    maintenance.notify_once(exc.until, notify)
+    runlog.step("sportsbet-maintenance", "retry-pending", until=exc.until.isoformat(),
+                retry_at=maintenance.retry_time(exc.until).isoformat())
 
 
 # ── run log ─────────────────────────────────────────────────────────────────
@@ -280,11 +307,24 @@ class RunLog:
         if not getattr(self, "notify_enabled", True):
             log("[notify] 跳過（--no-notify）")
             return
+        # Preserve the complete run log, but remove maintenance from general alerts.
+        data = dict(self.data)
+        data["errors"] = [e for e in self.data.get("errors", [])
+                          if e.get("message") != "Sportsbet API 維護中"]
+        maintenance = bool(data.get("maintenance_until"))
+        outcomes = [s for s in data.get("steps", []) if s.get("step") == "outcome" and s.get("status") == "partial"]
+        reasons = set(outcomes[-1].get("reasons") or []) if outcomes else set()
+        if (data.get("status") == "partial" and maintenance and not data["errors"]
+                and not data.get("warnings")
+                and reasons <= {"hard_temporary"}):
+            return
+        data["steps"] = [s for s in data.get("steps", []) if s.get("step") != "sportsbet-maintenance"]
+        data.pop("maintenance_until", None)
         try:
             sys.path.insert(0, str(HERE))
             import au_notify
 
-            sent = au_notify.send(self.data)
+            sent = au_notify.send(data)
             if sent:
                 log(f"[notify] {'; '.join(sent)}")
             # ⚠️ 失敗嗰陣多送一條診斷。真正嘅成本唔係修，係「由發現到有足夠資料
@@ -293,7 +333,7 @@ class RunLog:
             if self.data.get("status") in ("failed", "partial"):
                 import au_diagnose
 
-                text = au_diagnose.diagnose(self.data, au_diagnose.runs())
+                text = au_diagnose.diagnose(data, au_diagnose.runs())
                 au_diagnose.BUNDLE.write_text(text, encoding="utf-8")
                 au_notify.push("🔎 " + au_diagnose.phone_summary(text))
         except Exception as exc:  # noqa: BLE001
@@ -640,7 +680,12 @@ def api_next_events(runlog: RunLog) -> list[dict]:
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(NEXT_EVENTS_URL, timeout=30)
+        until = sportsbet_maintenance(response)
+        if until is not None:
+            raise SportsbetMaintenance(until)
         payload = response.json() if response.status_code == 200 else None
+    except SportsbetMaintenance:
+        raise
     except Exception as exc:  # noqa: BLE001
         runlog.warn(f"NextEvents API 攞唔到（{type(exc).__name__}: {exc}）")
         return []
@@ -817,7 +862,12 @@ def api_day_meetings(runlog: RunLog, day: str,
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(ALL_RACING_URL.format(day=day), timeout=30)
+        until = sportsbet_maintenance(response)
+        if until is not None:
+            raise SportsbetMaintenance(until)
         payload = response.json() if response.status_code == 200 else None
+    except SportsbetMaintenance:
+        raise
     except Exception as exc:  # noqa: BLE001
         runlog.warn(f"AllRacing API 攞唔到（{type(exc).__name__}: {exc}）")
         return []
@@ -4930,6 +4980,10 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                 if publisher is not None:
                     kwargs["on_complete"] = publisher.submit
                 analysed = step_analyse_next_day(runlog, review_day, **kwargs)
+            except SportsbetMaintenance as exc:
+                handle_sportsbet_maintenance(runlog, exc)
+                runlog.error("analyse-next-day", "Sportsbet API 維護中")
+                temporary = True
             except TemporaryFailure as exc:
                 runlog.error("analyse-next-day", f"暫時性：{exc}")
                 alert_now(runlog, f"❌ 下一個賽日成日做唔到分析：{str(exc)[:300]}\n"
@@ -4986,6 +5040,9 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     if not args.skip_refresh:
         try:
             step_race_start_times(runlog, today)
+        except SportsbetMaintenance as exc:
+            handle_sportsbet_maintenance(runlog, exc)
+            temporary = True
         except Exception as exc:  # noqa: BLE001 - never fails the run
             runlog.warn(f"開跑時間：{type(exc).__name__}: {exc}")
 
@@ -5005,6 +5062,10 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
                                           max_meetings=args.max_meetings,
                                           rounds=args.rounds,
                                           round_gap=args.round_gap)
+        except SportsbetMaintenance as exc:
+            handle_sportsbet_maintenance(runlog, exc)
+            runlog.error("refresh-active", "Sportsbet API 維護中")
+            temporary = True
         except TemporaryFailure as exc:
             runlog.error("refresh-active", f"暫時性：{exc}")
             temporary = True
@@ -5024,6 +5085,10 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             if (not refresh_fill_today_odds(runlog, filled, today)
                     and runlog.data.get("fill_today_odds_non_odds_failure", True)):
                 temporary = True
+        except SportsbetMaintenance as exc:
+            handle_sportsbet_maintenance(runlog, exc)
+            runlog.error("fill-today", "Sportsbet API 維護中")
+            temporary = True
         except TemporaryFailure as exc:
             # 今日冇賽事、索引頁攞唔到 —— 都唔應該令早更失敗。
             runlog.step("fill-today", "skipped", detail=str(exc))

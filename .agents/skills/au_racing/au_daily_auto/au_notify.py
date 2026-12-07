@@ -168,7 +168,7 @@ def split_blocks(text: str, limit: int = LIMIT) -> list[str]:
 
 
 def push(text: str, title: str = "🏇 AU 覆盤",
-         audience: str = "primary") -> list[str]:
+         audience: str = "primary", include_ntfy: bool = True) -> list[str]:
     """推一段自訂文字（覆盤／摘要用）。太長會喺馬場邊界分條。"""
     tok = os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN")
     chunks = split_blocks(text)
@@ -182,7 +182,7 @@ def push(text: str, title: str = "🏇 AU 覆盤",
                        {"Content-Type": "application/json"})
             out.append(f"telegram(…{str(chat)[-4:]}): "
                        f"{'ok' if err is None else err}")
-    topic = os.environ.get("WC_NOTIFY_NTFY_TOPIC")
+    topic = os.environ.get("WC_NOTIFY_NTFY_TOPIC") if include_ntfy else None
     if topic:
         # ⚠️ 用 `text` 唔用 `chunk` —— 之前 loop 覆寫咗個變數名，ntfy 只會收到
         # 最後一條，即係長訊息喺 ntfy 嗰邊靜靜咁少咗前面幾段。

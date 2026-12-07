@@ -170,6 +170,36 @@ def _last_exit_code(manifest: RunManifest) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def _maintenance_waiting(payload: object, now: datetime) -> bool:
+    """Only an explicitly zoned maintenance end can defer an AU attempt."""
+    if not isinstance(payload, dict):
+        return False
+    try:
+        end = datetime.fromisoformat(payload.get("maintenance_until", ""))
+        if end.tzinfo is None or end.utcoffset() is None:
+            return False
+        return now.timestamp() < end.timestamp() + 15 * 60
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _maintenance_reported(payload: object) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    try:
+        end = datetime.fromisoformat(payload.get("maintenance_until", ""))
+        return end.tzinfo is not None and end.utcoffset() is not None
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def _manifest_waiting(manifest: RunManifest, now: datetime) -> bool:
+    operations = manifest.payload.get("operations") or []
+    if not operations or manifest.state is not RunState.PARTIAL or _last_exit_code(manifest) != 75:
+        return False
+    return _maintenance_waiting((operations[-1].get("detail") or {}).get("source_payload"), now)
+
+
 #: `--force` 最多可以行到第幾個 attempt。純粹係防止一個爛狀態令我哋無限
 #: 行落去；正常一日唔會用到幾個。
 FORCE_ATTEMPT_CEILING = 20
@@ -181,6 +211,7 @@ def _next_request(
     retry: RetryPolicy,
     *,
     force: bool = False,
+    now: datetime | None = None,
 ) -> RunRequest:
     """Resume at the first unused retry attempt when earlier attempts were temporary.
 
@@ -198,12 +229,23 @@ def _next_request(
     有辦法開一個新 attempt。`--max-attempts` 同 `FORCE_ATTEMPT_CEILING` 照封頂。
     """
     candidate = request
+    # Explicit --attempt must not jump over a still-deferred preceding attempt.
+    # Check every earlier attempt, not only attempt-1 (Sol r3: `--attempt 3` must not
+    # skip a deferred attempt 1 when attempt 2 was never created).
+    if candidate.identity.domain is Domain.AU and candidate.identity.attempt > 1:
+        for earlier in range(candidate.identity.attempt - 1, 0, -1):
+            previous = replace(candidate, identity=replace(candidate.identity, attempt=earlier))
+            path = manifest_path(state_root / "runs", previous.identity)
+            if path.exists() and _manifest_waiting(RunManifest.load(path), now or datetime.now(SYDNEY)):
+                return previous
     while True:
         path = manifest_path(state_root / "runs", candidate.identity)
         if not path.exists():
             return candidate
         existing = RunManifest.load(path)
         exit_code = _last_exit_code(existing)
+        if candidate.identity.domain is Domain.AU and _manifest_waiting(existing, now or datetime.now(SYDNEY)):
+            return candidate
         if (
             existing.state is RunState.PARTIAL
             and exit_code is not None
@@ -258,6 +300,9 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
     while True:
         result = adapter.execute(current)
         exit_code = result.detail.get("exit_code")
+        if (current.identity.domain is Domain.AU and result.state is RunState.PARTIAL
+                and exit_code == 75 and _maintenance_reported(result.detail.get("source_payload"))):
+            return result
         if not (
             result.state is RunState.PARTIAL
             and isinstance(exit_code, int)
@@ -349,11 +394,17 @@ def main(
     state_root = args.state_root.expanduser().resolve()
     retry = RetryPolicy(max_attempts=args.max_attempts)
     if not args.dry_run:
-        request = _next_request(request, state_root, retry, force=args.force)
+        request = _next_request(request, state_root, retry, force=args.force, now=clock)
 
     root = repo_root or Path(__file__).resolve().parents[3]
     adapter = create_adapter(domain, root, state_root)
-    result = execute_with_retry(adapter, request, retry)
+    manifest_file = manifest_path(state_root / "runs", request.identity)
+    if (not args.dry_run and domain is Domain.AU and manifest_file.exists()
+            and _manifest_waiting(RunManifest.load(manifest_file), clock)):
+        result = OperationResult(state=RunState.PARTIAL, status="maintenance_deferred",
+                                 detail={"exit_code": 75, "reason": "maintenance_wait"})
+    else:
+        result = execute_with_retry(adapter, request, retry)
     event = operational_event(request, result)
     output = {
         "schema_version": "wong-choi-control-result/v1",
