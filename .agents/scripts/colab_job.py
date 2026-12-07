@@ -28,7 +28,8 @@ DATE_KEYS = frozenset(k.lower() for k in DATE_FIELDS)
 STRUCTURED_SUFFIXES = frozenset({'.csv', '.jsonl', '.json'})
 SAFE_TEXT_SUFFIXES = frozenset({'.py', '.md', '.sh', '.js', '.ts', '.css', '.html'})
 UNSCANNED_TEXT_SUFFIXES = frozenset({'.txt', '.yaml', '.yml', '.toml'})
-NEW_PER_GPU_ATTEMPTS = 3
+NEW_PER_GPU_ATTEMPTS = 1
+NEW_T4_ATTEMPTS = 2
 NEW_MAX_ATTEMPTS = 6
 NEW_TIMEOUT_MAX = 600
 _DATE_ISO_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s].*)')
@@ -342,7 +343,10 @@ def _run_job(args, temp, runner):
         print(f'⛔ {exc}', file=sys.stderr)
         return 2
     session = 'wc-' + uuid.uuid4().hex
+    gpu_requested = args.gpu
     gpu_list = list(dict.fromkeys([args.gpu] + list(getattr(args, 'gpu_fallbacks', None) or [])))
+    if args.gpu != 'none' and not getattr(args, 'no_t4_fallback', False) and 'T4' not in gpu_list:
+        gpu_list.append('T4')
     commands = [['colab', 'new', '-s', session] + ([] if args.gpu == 'none' else ['--gpu', args.gpu])]
     uploads = direct + [x[0] for x in archives]
     for item in uploads:
@@ -372,29 +376,35 @@ def _run_job(args, temp, runner):
     started = time.time()
     error = None
     results = []
+    selected_gpu = gpu_requested
+    gpu_503 = []
     try:
         for cmd in commands:
             if cmd[1] == 'new':
-                total_attempts = 0
+                high_attempts = 0
                 new_timeout = min(args.timeout, NEW_TIMEOUT_MAX)
-                selected_gpu = gpu_list[0]
+                proc = None
                 for gpu in gpu_list:
-                    if total_attempts >= NEW_MAX_ATTEMPTS:
-                        break
+                    if gpu != 'T4' and high_attempts >= NEW_MAX_ATTEMPTS:
+                        continue
                     selected_gpu = gpu
+                    args.gpu = selected_gpu
                     new_cmd = ['colab', 'new', '-s', session] + ([] if gpu == 'none' else ['--gpu', gpu])
-                    for attempt in range(NEW_PER_GPU_ATTEMPTS):
-                        if total_attempts >= NEW_MAX_ATTEMPTS:
-                            break
-                        total_attempts += 1
+                    max_tries = NEW_T4_ATTEMPTS if gpu == 'T4' else NEW_PER_GPU_ATTEMPTS
+                    is_503 = False
+                    for attempt in range(max_tries):
+                        if gpu != 'T4':
+                            high_attempts += 1
                         proc = call(new_cmd, capture_output=True, text=True, timeout=new_timeout)
-                        if not proc.returncode or '503' not in ((proc.stderr or '') + (proc.stdout or '')):
+                        is_503 = bool(proc.returncode and '503' in ((proc.stderr or '') + (proc.stdout or '')))
+                        if not is_503:
                             break
-                        if attempt < NEW_PER_GPU_ATTEMPTS - 1 and total_attempts < NEW_MAX_ATTEMPTS and runner is None:
+                        if attempt < max_tries - 1 and runner is None:
                             time.sleep(120)
-                    if not proc.returncode or '503' not in ((proc.stderr or '') + (proc.stdout or '')):
+                    if is_503 and gpu != 'none' and gpu not in gpu_503:
+                        gpu_503.append(gpu)
+                    if not is_503:
                         break
-                args.gpu = selected_gpu
             else:
                 proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
             if proc.returncode:
@@ -414,7 +424,8 @@ def _run_job(args, temp, runner):
     record = {'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'inputs': inputs, 'archives': [x[0] for x in archives],
               'holdout_after': args.holdout_after, 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
-              'gpu': args.gpu, 'seconds': round(time.time() - started, 1), 'cu_before': before,
+              'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
+              'seconds': round(time.time() - started, 1), 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
@@ -464,6 +475,7 @@ def main(argv=None):
     run.add_argument('--output', action='append', default=[])
     run.add_argument('--gpu', choices=['none', 'T4', 'L4', 'A100', 'G4'], default='none')
     run.add_argument('--gpu-fallback', dest='gpu_fallbacks', action='append', choices=['T4', 'L4', 'A100', 'G4'])
+    run.add_argument('--no-t4-fallback', action='store_true')
     run.add_argument('--timeout', type=int, default=3600)
     run.add_argument('--title', default='')
     run.add_argument('--pip', action='append', default=[])

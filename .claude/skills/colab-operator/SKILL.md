@@ -44,7 +44,7 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 ## Workflow
 
 ### Provision
-- `colab new -s <name>` (CPU). Add `--gpu A100` or `--tpu v6e1` for accelerators. **Always pass `-s <name>`** — an omitted name is auto-generated as a random 6-hex string, which makes later commands ambiguous.
+- `colab new -s <name>` (CPU). Add `--gpu T4` (預設；高級卡 L4／G4／A100 經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑) or `--tpu v6e1` for accelerators. **Always pass `-s <name>`** — an omitted name is auto-generated as a random 6-hex string, which makes later commands ambiguous.
 - Supported `--gpu`: `T4`, `L4`, `G4`, `H100`, `A100`. Supported `--tpu`: `v5e1`, `v6e1`.
 - **Gotcha**: an unrecognized `--gpu` value silently falls back to **A100** (which then usually fails the next step). A `400` on `colab new` with an accelerator means no quota/entitlement for it on this account — fall back to `--gpu T4` or omit the flag for CPU.
 - Accelerator availability is tier-gated; most accounts can only get CPU. Don't assume a GPU/TPU will allocate.
@@ -95,12 +95,14 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 Kelvin's **Google AI Pro** plan includes **200 Compute Units (CU) / month** (`colab usage`). Local hardware is an **Apple M1 (8 GB RAM, ~23 GB free SSD)**, so Colab CLI is our primary compute offload worker to save both local memory/disk and Claude/Codex/Gemini AI credits.
 
 ### Hardware & CU Rate Guide
+> **T4 優先（2026-12-07）**：高級卡（L4／G4／A100）經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑（Qwen2.5-14B Q4_K_M ~9 GB，T4 16 GB VRAM 可直接跑）。
+
 | Tier | Command Flag | Approx. Rate | Best Wong Choi Workload |
 |---|---|---|---|
 | **CPU** | `colab run` (no `--gpu`) | ~0.08 CU/hr | Heavy Python backtests, walk-forward ablations, Monte Carlo simulations, >1 GB scratch processing |
-| **T4 (16 GB)** | `colab run --gpu T4` | ~1.3–2.0 CU/hr | Plan B-2 `Qwen2.5-7B-Instruct` (`fast` tier in `colab_llm.py`), PyTorch/XGBoost/LightGBM GPU training, Blender EEVEE headless renders |
-| **L4 (24 GB)** | `colab run --gpu L4` | ~4.8 CU/hr | Plan B-2 `Qwen2.5-14B-Instruct` (`balanced` tier), weekly review synthesis, Cycles GPU baking/rendering |
-| **A100 (40 GB)** | `colab run --gpu A100` | ~12–15 CU/hr | **End-of-month surplus sweeps only**, `Qwen2.5-32B-Instruct` (`heavy` tier), large-scale corpus sweeps or multi-angle 4K Blender renders |
+| **T4 (16 GB，預設)** | `colab run --gpu T4` | ~1.5 CU/hr | Plan B-2 `Qwen2.5-7B-Instruct` (`fast`) 與 `Qwen2.5-14B-Instruct` 4-bit (`balanced`；14B 4-bit 喺 T4 跑)、每週總結、PyTorch/XGBoost/LightGBM GPU training、Blender EEVEE headless renders |
+| **L4 (24 GB，高級卡易 503)** | `colab run --gpu L4` | ~1.7–4.8 CU/hr | 高級卡經常 503 要排隊，預設 T4；僅作首選試探（遇 503 應降級去 T4／`balanced` 14B）、Cycles GPU baking/rendering |
+| **A100 (40 GB，高級卡易 503)** | `colab run --gpu A100` | ~7.5–13 CU/hr | 高級卡經常 503 要排隊，預設 T4；`heavy`（32B）遇 503 自動降級去 T4 14B，僅作月底配額充足時嘅首選試探 |
 
 ### Mandatory Offload Rules
 1. **Default to ephemeral `colab run`**: Never leave `colab new` VMs idling. `colab run` tears down the VM immediately when the script exits or errors. If a multi-step job needs `colab new`, always clean up with `colab stop -s <name>` in a `finally` block or trap.
@@ -110,11 +112,11 @@ Kelvin's **Google AI Pro** plan includes **200 Compute Units (CU) / month** (`co
 ### End-of-Month `use-colab` Burn-Down Rule
 Unused monthly CU expires at the end of the billing cycle. Whenever `codex_delegate.py status` or `colab_llm.py status` flags **Colab Surplus (`use-colab`)** (last 7 days of the month with `balance >= 60 CU`, or second half of month with `balance >= 180 CU`):
 - Offload queued heavy Python walk-forward/ablation sweeps to Colab CPU/T4 instead of running locally.
-- Run deep `review_investigator` / corpus audits on Colab L4/A100 using `colab_llm.py` (`balanced` / `heavy` tiers) so Claude, Codex, and Gemini quotas stay free for orchestration and judgment.
-- Batch-render HK racing game Blender (`.blend` / `bpy`) assets and lightmaps on Colab T4/L4.
+- Run deep `review_investigator` / corpus audits on Colab T4 using `colab_llm.py`（高級卡經常 503 要排隊，預設 T4；14B 4-bit `balanced` 喺 T4 跑，`heavy` 遇 503 會自動降級去 T4 14B）so Claude, Codex, and Gemini quotas stay free for orchestration and judgment.
+- Batch-render HK racing game Blender (`.blend` / `bpy`) assets and lightmaps on Colab T4（高級卡 L4 經常 503 要排隊，預設 T4）.
 
 ### Plan B-2 Open-Weight LLM CLI (`.agents/scripts/colab_llm.py`)
 ```bash
 python3 .agents/scripts/colab_llm.py status   # CU balance, surplus status, Gemini API key check
-python3 .agents/scripts/colab_llm.py models   # View fast (T4 7B) / balanced (L4 14B) / heavy (A100 32B) specs
+python3 .agents/scripts/colab_llm.py models   # View fast (T4 7B) / balanced (T4 14B) / heavy (A100 32B, 503→T4 14B) specs
 ```

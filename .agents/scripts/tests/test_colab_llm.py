@@ -57,6 +57,71 @@ class ColabLlmTest(unittest.TestCase):
         self.assertEqual(seen["cmd"][:4], ["colab", "run", "--gpu", "T4"])
         self.assertIn("Qwen/Qwen2.5-7B-Instruct-GGUF", seen["script"])
 
+    def test_balanced_tier_uses_t4_and_high_tiers_declare_balanced_fallback(self):
+        self.assertEqual(cl.COLAB_MODELS["balanced"]["gpu"], "T4")
+        self.assertEqual(cl.COLAB_MODELS["balanced"]["cu_per_hr"], cl.COLAB_MODELS["fast"]["cu_per_hr"])
+        for tier, expected_gpu in (("heavy", "A100"), ("qwen4", "A100"), ("qwen38", "L4"), ("gemma4", "L4")):
+            self.assertEqual(cl.COLAB_MODELS[tier]["gpu"], expected_gpu)
+            self.assertEqual(cl.COLAB_MODELS[tier]["fallback"], "balanced")
+
+        seen = {}
+
+        def fake_runner(cmd, **kw):
+            seen["cmd"] = cmd
+            seen["script"] = Path(cmd[-1]).read_text(encoding="utf-8")
+            return mock.Mock(
+                returncode=0,
+                stdout=f"{cl.START_MARKER}\n週報內容\n{cl.END_MARKER}\n",
+                stderr="",
+            )
+
+        reply, err = cl.run_colab_llm("weekly", tier="balanced", runner=fake_runner)
+        self.assertEqual(err, "")
+        self.assertEqual(reply, "週報內容")
+        self.assertEqual(seen["cmd"][:4], ["colab", "run", "--gpu", "T4"])
+        self.assertIn("Qwen/Qwen2.5-14B-Instruct-GGUF", seen["script"])
+
+    def test_heavy_503_falls_back_to_balanced_t4_14b(self):
+        import contextlib
+        import io
+
+        calls = []
+
+        def fake_runner(cmd, **kw):
+            gpu = cmd[cmd.index("--gpu") + 1]
+            script = Path(cmd[-1]).read_text(encoding="utf-8")
+            calls.append((gpu, script))
+            if gpu == "A100":
+                return mock.Mock(returncode=1, stdout="", stderr="HTTP 503 Service Unavailable")
+            return mock.Mock(
+                returncode=0,
+                stdout=f"{cl.START_MARKER}\n14B覆核結果\n{cl.END_MARKER}\n",
+                stderr="",
+            )
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            reply, err = cl.run_colab_llm("deep audit", tier="heavy", runner=fake_runner)
+        self.assertEqual(err, "")
+        self.assertEqual([g for g, _ in calls], ["A100", "T4"])
+        self.assertIn("Qwen/Qwen2.5-32B-Instruct-GGUF", calls[0][1])
+        self.assertIn("Qwen/Qwen2.5-14B-Instruct-GGUF", calls[1][1])
+        self.assertNotIn("已降級", reply)
+        self.assertIn("14B覆核結果", reply)
+        self.assertIn("已降級去 T4 14B", stderr_buf.getvalue())
+
+    def test_heavy_non_503_error_does_not_fallback(self):
+        calls = []
+
+        def fake_runner(cmd, **kw):
+            calls.append(cmd[cmd.index("--gpu") + 1])
+            return mock.Mock(returncode=1, stdout="", stderr="HTTP 401 Unauthorized")
+
+        reply, err = cl.run_colab_llm("deep audit", tier="heavy", runner=fake_runner)
+        self.assertEqual(calls, ["A100"])
+        self.assertEqual(reply, "")
+        self.assertIn("401", err)
+
     def test_gemini_api_skips_cleanly_without_key_and_parses_response(self):
         import tempfile
         with mock.patch.dict("os.environ", {}, clear=False):

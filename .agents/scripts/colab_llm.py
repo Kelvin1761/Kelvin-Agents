@@ -44,30 +44,33 @@ QWEN4_REPO = "Qwen/Qwen4-35B-A3B-FP8"
 QWEN38_REPO = "ggml-org/Qwen3.8-27B-GGUF"
 GEMMA4_REPO = "axteam/gemma-4-31B-it-GGUF"
 
+T4_CU_PER_HR = 1.5
+
 COLAB_MODELS: dict[str, dict[str, str | float]] = {
-    "qwen4": {"gpu": "A100", "repo": QWEN4_REPO, "filename": "", "engine": "vllm", "cu_per_hr": 7.5, "use": "FP8 抽取；硬件及引擎未驗證"},
-    "qwen38": {"gpu": "L4", "repo": QWEN38_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "use": "4-bit GGUF 抽取；未驗證"},
-    "gemma4": {"gpu": "L4", "repo": GEMMA4_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "use": "4-bit GGUF 跨家族對照；未驗證"},
+    "qwen4": {"gpu": "A100", "repo": QWEN4_REPO, "filename": "", "engine": "vllm", "cu_per_hr": 7.5, "fallback": "balanced", "use": "FP8 抽取；硬件及引擎未驗證（503 降去 T4 14B）"},
+    "qwen38": {"gpu": "L4", "repo": QWEN38_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "fallback": "balanced", "use": "4-bit GGUF 抽取；未驗證（503 降去 T4 14B）"},
+    "gemma4": {"gpu": "L4", "repo": GEMMA4_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "fallback": "balanced", "use": "4-bit GGUF 跨家族對照；未驗證（503 降去 T4 14B）"},
     "fast": {
         "gpu": "T4",
         "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
         "filename": "qwen2.5-7b-instruct-q4_k_m.gguf",
-        "cu_per_hr": 1.5,
+        "cu_per_hr": T4_CU_PER_HR,
         "use": "legacy：每日覆盤解讀 JSON、調查員封包、快速港式中文摘要",
     },
     "balanced": {
-        "gpu": "L4",
+        "gpu": "T4",
         "repo": "Qwen/Qwen2.5-14B-Instruct-GGUF",
         "filename": "qwen2.5-14b-instruct-q4_k_m.gguf",
-        "cu_per_hr": 4.8,
-        "use": "legacy：每週 AI 總結、複雜個案調查",
+        "cu_per_hr": T4_CU_PER_HR,
+        "use": "legacy：每週 AI 總結、複雜個案調查（14B 4-bit ~9GB 喺 T4 跑）",
     },
     "heavy": {
         "gpu": "A100",
         "repo": "Qwen/Qwen2.5-32B-Instruct-GGUF",
         "filename": "qwen2.5-32b-instruct-q4_k_m.gguf",
         "cu_per_hr": 13.0,
-        "use": "legacy：大型語料深度覆檢",
+        "fallback": "balanced",
+        "use": "legacy：大型語料深度覆檢（A100 503 自動降級去 T4 14B）",
     },
 }
 
@@ -156,30 +159,14 @@ print("{END_MARKER}")
 '''
 
 
-def run_colab_llm(
-    prompt: str,
-    files: dict[str, str] | None = None,
-    tier: str = "fast",
-    timeout: int = DEFAULT_TIMEOUT,
+def _exec_colab_llm(
+    payload_b64: str,
+    spec: dict[str, str | float],
+    timeout: int,
     runner=None,
-) -> tuple[str, str]:
-    """用一次性 `colab run --gpu <GPU>` 跑開源 Qwen 模型；跑完即釋放 VM。"""
-    if runner is None and os.environ.get("PYTEST_CURRENT_TEST"):
-        raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_colab_llm，必須注入 runner")
-    spec = COLAB_MODELS.get(tier)
-    if spec is None:
-        return "", f"唔支援嘅 Colab 模型級別：{tier}"
-    if tier in ("qwen4", "qwen38", "gemma4"):
-        return "", "新模型只供 colab_smoke_llm 測試，未驗證前不可作文字後備"
-    if runner is None:
-        ok, why = colab_available()
-        if not ok:
-            return "", f"Colab LLM 不可用：{why}"
-
-    payload = json.dumps({"prompt": prompt, "files": files or {}}, ensure_ascii=False).encode("utf-8")
-    payload_b64 = base64.b64encode(payload).decode("ascii")
+) -> tuple[str, str, bool]:
+    """執行一次一次性 `colab run --gpu <GPU>`；回傳 (reply, err, is_503)。"""
     gpu = str(spec["gpu"])
-
     with tempfile.TemporaryDirectory(prefix="colab_llm_") as tmp:
         script_path = Path(tmp) / "run_llm.py"
         script_path.write_text(_build_remote_script(payload_b64, spec), encoding="utf-8")
@@ -194,13 +181,56 @@ def run_colab_llm(
                 timeout=timeout,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            return "", f"{type(exc).__name__}: {exc}"
+            return "", f"{type(exc).__name__}: {exc}", False
 
     reply = extract_delimited_reply(proc.stdout or "")
+    combined = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
     if proc.returncode != 0 or not reply:
-        detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-300:]
-        return "", detail or f"colab run rc={proc.returncode}"
-    return reply, ""
+        is_503 = proc.returncode != 0 and "503" in combined
+        detail = combined[-300:] or f"colab run rc={proc.returncode}"
+        return "", detail, is_503
+    return reply, "", False
+
+
+def run_colab_llm(
+    prompt: str,
+    files: dict[str, str] | None = None,
+    tier: str = "fast",
+    timeout: int = DEFAULT_TIMEOUT,
+    runner=None,
+) -> tuple[str, str]:
+    """用一次性 `colab run --gpu <GPU>` 跑開源 Qwen 模型；跑完即釋放 VM。高級卡 503 時自動降級去 fallback tier。"""
+    if runner is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_colab_llm，必須注入 runner")
+    spec = COLAB_MODELS.get(tier)
+    if spec is None:
+        return "", f"唔支援嘅 Colab 模型級別：{tier}"
+    if tier in ("qwen4", "qwen38", "gemma4"):
+        return "", "新模型只供 colab_smoke_llm 測試，未驗證前不可作文字後備"
+    if runner is None:
+        ok, why = colab_available()
+        if not ok:
+            return "", f"Colab LLM 不可用：{why}"
+
+    payload = json.dumps({"prompt": prompt, "files": files or {}}, ensure_ascii=False).encode("utf-8")
+    payload_b64 = base64.b64encode(payload).decode("ascii")
+
+    reply, err, is_503 = _exec_colab_llm(payload_b64, spec, timeout, runner=runner)
+    if reply and not err:
+        return reply, ""
+
+    fallback_tier = str(spec.get("fallback") or "")
+    if is_503 and fallback_tier and fallback_tier != tier and fallback_tier in COLAB_MODELS:
+        orig_gpu = str(spec["gpu"])
+        fb_spec = COLAB_MODELS[fallback_tier]
+        notice = f"已降級去 T4 14B（原 {tier}/{orig_gpu} 遇 503）"
+        print(f"⚠️ {notice}", file=sys.stderr)
+        fb_reply, fb_err, _ = _exec_colab_llm(payload_b64, fb_spec, timeout, runner=runner)
+        if fb_reply and not fb_err:
+            return fb_reply, ""  # 降級只寫 stderr：reply 要保持可 json.loads
+        return "", f"{notice}，但 {fallback_tier} 亦失敗：{fb_err}"
+
+    return "", err
 
 
 def _read_gemini_api_key(env_path: Path | None = None) -> str | None:
@@ -412,7 +442,8 @@ def cmd_status() -> int:
 def cmd_models() -> int:
     print("Colab Plan B-2 模型級別：")
     for tier, spec in COLAB_MODELS.items():
-        print(f"  {tier:<9} GPU={spec['gpu']:<4} ~{spec['cu_per_hr']:.1f} CU/hr  {spec['repo']} ({spec['filename']})")
+        fb = f" [503→{spec['fallback']}]" if spec.get("fallback") else ""
+        print(f"  {tier:<9} GPU={spec['gpu']:<4} ~{spec['cu_per_hr']:.1f} CU/hr  {spec['repo']} ({spec['filename']}){fb}")
         print(f"            用途：{spec['use']}")
     return 0
 

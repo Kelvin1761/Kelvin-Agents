@@ -25,7 +25,7 @@ python3 .agents/scripts/colab_llm.py status
 | `use-codex` | Codex ≤3 日重置仍有餘（`use-codex`） | 日常 Codex 行先、系列預算放寬；Sol 補覆核、Astra 提早審計 |
 | `use-claude` | Claude ≤3 日重置仍有餘 | 日常交 Sonnet／Haiku 或 Opus 自己做；覆核照派 Sol／Astra |
 | `claude-only` | Codex 停派 | 日常先派 Gemini Pro（唔得先 Haiku／Sonnet）；B 級覆核派 Gemini Neon 或 Opus 自己做 |
-| `use-colab` | 月底最後 7 日剩 ≥60 CU（或下半月剩 ≥180 CU） | 主動將重型回測、消融、Blender GPU 算圖、Colab `Qwen2.5-14B/32B` 掃描卸載去 `colab run` |
+| `use-colab` | 月底最後 7 日剩 ≥60 CU（或下半月剩 ≥180 CU） | 主動將重型回測、消融、Blender GPU 算圖、Colab `Qwen2.5-14B`（14B 4-bit 喺 T4 跑；高級卡經常 503 要排隊，預設 T4）掃描卸載去 `colab run` |
 
 ## 1b. 派工前先 `route`（支援雙總指揮）
 
@@ -56,7 +56,7 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 | **review** | Codex Sol 最新（唯讀） | **B 級首選把關**：leakage 審計、實驗結論覆核、`./保存.sh` 前睇 diff（預算 30pp/週） | 代判 KEEP／REJECT |
 | **design / deep** | Codex Astra 最新（唯讀） | C 級架構／實驗設計、難題、真分歧終審（共 15pp/週） | 日常細工 |
 | **quick / chore** (Codex) | Codex Luna 最新 | 唯讀／簡單機械改動（Gemini 停派時自動兜底） | 複雜邏輯 |
-| **compute** | Google Colab CLI (`colab`) | 200 CU/月：重型回測、消融、ML 訓練、Blender 無頭 GPU 渲染、Plan B-2 開源 LLM（用 `colab run` 跑完即停） | 長開閒置 VM 燒 CU |
+| **compute** | Google Colab CLI (`colab`) | 200 CU/月：重型回測、消融、ML 訓練、Blender 無頭 GPU 渲染、Plan B-2 開源 LLM（用 `colab run` 跑完即停；高級卡經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑） | 長開閒置 VM 燒 CU |
 
 ## 3. Google AI Pro 全套配額善用清單
 
@@ -69,7 +69,7 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 ## 4. 自學系統降級鏈（`review_ai` / `review_investigator` / `self_repair_triage` / `health_sweep`）
 
 - **每日覆盤寫手 (`review_ai.py`)**：`Hydrogen → (官方 Gemini API 若有設) → Terra (analyze, 唯讀) → Luna (quick, 唯讀) → Sonnet → Plan B-2 (Colab T4 Qwen2.5-7B) → Plan B-1 (Python 確定性港式中文摘要 + 自動排隊補跑)`。
-- **每週總結 (`review_ai.py weekly`)**：`Opus → Neon (b_review) → Terra (analyze) → Sonnet → Colab L4 (Qwen2.5-14B) → Python 確定性週報 (.fallback.md)`。
+- **每週總結 (`review_ai.py weekly`)**：`Opus → Neon (b_review) → Terra (analyze) → Sonnet → Colab T4 (Qwen2.5-14B 4-bit；高級卡經常 503 要排隊，預設 T4) → Python 確定性週報 (.fallback.md)`。
 - **個案調查員 (`review_investigator.py`)**：`Hydrogen → Luna (quick) → Terra (analyze) → Sonnet → Colab T4 (Qwen2.5-7B)`。
 - **自動維修診斷／健康巡查 (`self_repair_triage.py` / `health_sweep.py`)**：`Hydrogen → Terra (analyze) → Luna (quick) → Sonnet`。
 

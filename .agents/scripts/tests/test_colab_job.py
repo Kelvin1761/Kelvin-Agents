@@ -173,8 +173,10 @@ def test_gpu_503_retries_then_fallback(tmp_path, monkeypatch):
         unavailable = cmd[1] == 'new' and cmd[-1] == 'A100'
         return SimpleNamespace(returncode=int(unavailable), stderr='HTTP 503' if unavailable else '', stdout='')
     assert job.run_job(args(script, gpu='A100', gpu_fallbacks=['T4']), fake) == 0
-    assert [c[0][-1] for c in calls if c[0][1] == 'new'] == ['A100', 'A100', 'A100', 'T4']
+    assert [c[0][-1] for c in calls if c[0][1] == 'new'] == ['A100', 'T4']
     assert next(kw['timeout'] for cmd, kw in calls if cmd[1] == 'exec') == 90
+    entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
+    assert entry['gpu_requested'] == 'A100' and entry['gpu'] == 'T4' and entry['gpu_503'] == ['A100']
 
 
 def test_tar_content_scanned(tmp_path):
@@ -273,8 +275,79 @@ def test_gpu_fallback_dedup_cap_and_new_timeout(tmp_path, monkeypatch):
     rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['A100', 'L4', 'T4', 'L4', 'G4'], timeout=3600), fake)
     assert rc == 1
     new_calls = [(cmd, kw) for cmd, kw in calls if cmd[1] == 'new']
-    assert [cmd[-1] for cmd, _ in new_calls] == ['A100', 'A100', 'A100', 'L4', 'L4', 'L4']
+    assert [cmd[-1] for cmd, _ in new_calls] == ['A100', 'L4', 'T4', 'T4', 'G4']
     assert all(kw['timeout'] <= 600 for _, kw in new_calls)
+    entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
+    assert entry['gpu_requested'] == 'A100' and entry['gpu_503'] == ['A100', 'L4', 'T4', 'G4']
+
+
+def test_three_high_gpus_503_still_opens_t4(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    t4_tries = 0
+    def fake(cmd, **kwargs):
+        nonlocal t4_tries
+        calls.append(cmd)
+        if cmd[1] == 'new':
+            gpu = cmd[-1]
+            if gpu in ('A100', 'L4', 'G4'):
+                return SimpleNamespace(returncode=1, stderr='HTTP 503', stdout='')
+            if gpu == 'T4':
+                t4_tries += 1
+                if t4_tries == 1:
+                    return SimpleNamespace(returncode=1, stderr='HTTP 503', stdout='')
+        return SimpleNamespace(returncode=0, stderr='', stdout='')
+    # 未明確俾 T4 fallback 時自動加喺尾，而且 T4 503 重試一次後成功
+    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['L4', 'G4']), fake)
+    assert rc == 0
+    assert [cmd[-1] for cmd in calls if cmd[1] == 'new'] == ['A100', 'L4', 'G4', 'T4', 'T4']
+    entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
+    assert entry['ok'] and entry['gpu_requested'] == 'A100' and entry['gpu'] == 'T4'
+    assert entry['gpu_503'] == ['A100', 'L4', 'G4']
+
+
+def test_t4_guaranteed_even_when_high_gpu_cap_exceeded(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'new' and cmd[-1] != 'T4':
+            return SimpleNamespace(returncode=1, stderr='HTTP 503', stdout='')
+        return SimpleNamespace(returncode=0, stderr='', stdout='')
+    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'T4']), fake)
+    assert rc == 0
+    new_gpus = [cmd[-1] for cmd in calls if cmd[1] == 'new']
+    assert new_gpus == ['A100', 'H1', 'H2', 'H3', 'H4', 'H5', 'T4']
+
+
+def test_no_t4_fallback_and_cpu_job_skip_auto_t4(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=1 if cmd[1] == 'new' else 0, stderr='HTTP 503', stdout='')
+    rc = job.run_job(args(script, gpu='A100', no_t4_fallback=True), fake)
+    assert rc == 1
+    assert [cmd[-1] for cmd in calls if cmd[1] == 'new'] == ['A100']
+    lines = (tmp_path / 'colab_jobs.jsonl').read_text().splitlines()
+    entry = json.loads(lines[-1])
+    assert entry['gpu_requested'] == 'A100' and entry['gpu'] == 'A100' and entry['gpu_503'] == ['A100']
+
+    calls.clear()
+    rc_cpu = job.run_job(args(script, gpu='none'), fake)
+    assert rc_cpu == 1
+    cpu_new = [cmd for cmd in calls if cmd[1] == 'new']
+    assert len(cpu_new) == 1 and '--gpu' not in cpu_new[0]
+    assert job.main(['run', '--script', str(script), '--gpu', 'A100', '--no-t4-fallback', '--dry-run']) == 0
 
 
 def test_input_single_chunked_hash_and_tar_streaming(tmp_path, monkeypatch):
