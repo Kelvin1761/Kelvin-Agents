@@ -153,7 +153,7 @@ def test_forward_board_lists_max_disagree20(tmp_path, monkeypatch, conn):
     assert row["experiment"] == "EXP-20261125-10" and "20pp" in row["label"]
 
 
-def test_forward_board_shows_frozen_milestone_verdict(tmp_path, monkeypatch, conn):
+def test_forward_board_shows_stopped_frozen_result(tmp_path, monkeypatch, conn):
     import tennis_wc.publish.telegram as T
     import tennis_wc.select.sharp_forward as SF
     import tennis_wc.store.db as db
@@ -173,4 +173,7 @@ def test_forward_board_shows_frozen_milestone_verdict(tmp_path, monkeypatch, con
     (tmp_path / T.FORWARD_STATE).write_text(json.dumps({"250": {"verdict": "CONTINUE_TO_600", "settled": 250}}))
     T.publish_forward_board(tmp_path)
     tests = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
-    assert next(t for t in tests if t["key"] == "featured")["verdict"] == "CONTINUE_TO_600"
+    row = next(t for t in tests if t["key"] == "featured")
+    assert row["status"] == "stop" and row["count"] == 267
+    assert row["note"] == "REJECT，Kelvin 2026-12-08"
+    assert row["roi"] == -0.20912734082397014

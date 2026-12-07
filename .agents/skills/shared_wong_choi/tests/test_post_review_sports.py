@@ -336,3 +336,13 @@ def test_sgm_loader_not_called_under_pytest_without_injection(monkeypatch):
 
     assert S.nba_sgm_records() == []
     assert called == []
+
+
+def test_nba_review_reads_featured_clv_in_percentage_points(monkeypatch):
+    monkeypatch.setattr(S, "nba_rows", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(S, "nba_featured", lambda d: [
+        {"state": "won", "clv": {"status": "same_line", "pp": 2.5}, "legs": [{}]},
+        {"state": "void", "clv": {"status": "unavailable"}, "legs": [{}]},
+    ])
+    review = S.nba_review("2026-11-25", sgm_loader=lambda: [])
+    assert [item["clv"] for item in review["featured"]] == [2.5, None]

@@ -536,7 +536,7 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
         entry = {"event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
                  f"{'大' if leg.get('side') == 'over' else '細'} {leg.get('ou_line')}", "odds": f.get("odds"),
                  "p_model": f.get("p_model"), "p_fair": f.get("p_fair"), "state": state, "profit": f.get("profit"),
-                 "actual": leg.get("actual"), "clv": clv.get("clv_pp") if isinstance(clv, dict) else None,
+                 "actual": leg.get("actual"), "clv": clv.get("pp") if isinstance(clv, dict) else None,
                  "minutes": led.get("minutes")}
         if state == "lost":
             entry["miss"] = nba_classify(led.get("minutes"), f.get("p_model"), f.get("p_fair"))

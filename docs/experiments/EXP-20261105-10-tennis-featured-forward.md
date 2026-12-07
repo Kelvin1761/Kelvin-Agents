@@ -42,6 +42,12 @@
 - 夠數第一次推 Telegram（`check_featured_forward_milestone`，state 喺 `data/logs/featured-forward-state.json`）。
 - 永遠唔會自動改模型或者開真錢。
 
+## 結論（Kelvin，2026-12-08）
+
+**REJECT，停止前向追蹤及 milestone 通知。** 250 注檢查點已判 REJECT，當時 state 記錄已結算 253 注；截至 2026-12-08 用 `featured.performance(featured_shadow.old_rule_series(conn))` 對 live DB 唯讀重算並凍結：**267 注、109 中、ROI −20.9%、95% bootstrap CI [−32.6%, −8.9%]**。置信區間全負，符合預先登記嘅 250 注停止條件；Kelvin 於 2026-12-08 拍板停止。今日凍結數字同 253 注檢查點係不同時間嘅快照。
+
+此決定只停止呢個實驗追蹤；精選揀注規則、精選卡及 live_bets 不受影響。
+
 ## 描述性重播（唔計入判決）
 
 `featured.candidates(pending_only=False)` + `choose`，10-28 至 11-05 用每日第一次定價時間：

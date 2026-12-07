@@ -10,6 +10,7 @@ Kelvin 決定。
 from __future__ import annotations
 
 import importlib.util
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -27,6 +28,7 @@ class ForwardTest:
     action: str          # 夠數之後要做乜
     cohort: tuple[str, ...] = ()
     direction: str = ""
+    stopped: bool = False
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -34,10 +36,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
                 "EXP-20261109-04 M", "docs/experiments/patches/nba_forward_mt/evaluate.py", "M",
-                "結果已凍結；pass 只證明模型高估呢類腿，改揀腿規則要另外預先登記同過 model-regression-gate"),
+                "結果已凍結；pass 只證明模型高估呢類腿，改揀腿規則要另外預先登記同過 model-regression-gate", stopped=True),
     ForwardTest("late_receivers", "21:00 後主力臨場缺陣，接手出手／助攻嘅隊友係咪被低估",
                 "EXP-20261109-04 T", "docs/experiments/patches/nba_forward_mt/evaluate.py", "T",
-                "結果已凍結；pass 都只係研究訊號，唔會自動落注；點估 ≥+5pp 但 CI 跨零就按協議延長一次"),
+                "結果已凍結；pass 都只係研究訊號，唔會自動落注；點估 ≥+5pp 但 CI 跨零就按協議延長一次", stopped=True),
     ForwardTest("featured_250", "大細盤精選紙上盤：中期檢查（250 注）",
                 "EXP-20261110-01 F250", "docs/experiments/patches/nba_featured/evaluate.py", "F250",
                 "中期唔會判 PASS；STOP（CI 上限 < 0）就建議停 card，否則繼續到 1,000 注"),
@@ -249,6 +251,15 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     group_error = None
     disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
     for test in tests:
+        if test.stopped:
+            # 唯讀既有凍結結果；缺檔都唔重新評估或者推送。
+            path = reports / f"EXP-20261109-04-{test.test}-result.json"
+            try:
+                result = json.loads(path.read_text())
+                report[test.key] = {**result.get("progress", {}), "frozen_result": result, "stopped": True}
+            except (OSError, ValueError) as exc:
+                report[test.key] = {"stopped": True, "frozen_error": str(exc)}
+            continue
         try:
             if test.script == disagree_script and loader is _load:
                 if grouped is None and group_error is None:
@@ -329,6 +340,15 @@ def _board_verdict(text):
 
 def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     """NBA 進度嘅計數欄唔一樣（注／日／宗）：揀第一個有 checkpoint 嘅欄。"""
+    if test.stopped:
+        progress = item.get("frozen_result", {}).get("progress", {})
+        cp = progress.get("checkpoint", {})
+        field, unit = ("days", "日") if test.test == "M" else ("events", "宗")
+        note = "REJECT，Kelvin 2026-12-08"
+        if item.get("frozen_error"):
+            note += "；凍結結果讀取失敗"
+        return fb.row(test.key, test.label, test.experiment, count=progress.get(field),
+                      minimum=cp.get(field), unit=unit, status="stop", note=note)
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
     verdict = _board_verdict(item.get("verdict"))
@@ -358,7 +378,9 @@ def summary_line(report: dict) -> str:
     parts = []
     for test in FORWARD_TESTS:
         item = report.get(test.key) or {}
-        if item.get("error"):
+        if test.stopped:
+            parts.append(f"{test.experiment} 已停（REJECT，Kelvin 2026-12-08）")
+        elif item.get("error"):
             parts.append(f"{test.experiment} ⚠️")
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
