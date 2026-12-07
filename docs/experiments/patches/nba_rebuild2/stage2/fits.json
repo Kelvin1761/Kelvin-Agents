@@ -1,0 +1,14 @@
+{
+  "2024": {
+    "train_season": 2023,
+    "beta": 0.07428049338488867,
+    "training_rows": 27414,
+    "training_trigger_rows": 403
+  },
+  "2025": {
+    "train_season": 2024,
+    "beta": 0.03539217819714241,
+    "training_rows": 27871,
+    "training_trigger_rows": 287
+  }
+}
