@@ -565,11 +565,12 @@ def test_featured_pick_carries_milestone_leg_analysis(tmp_path):
 
 
 def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
+    import services.nba_tracking as nt
     day = '2026-12-04'
     folder = tmp_path / f'{day} NBA Analysis'
     folder.mkdir()
-    legs = [{'player': 'First Player', 'team': 'BOS', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4},
-            {'player': 'Second Player', 'team': 'NYK', 'market': 'reb', 'line': 6, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4}]
+    legs = [{'player': 'First Player', 'team': 'BOS', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4, 'p_final': .8},
+            {'player': 'Second Player', 'team': 'NYK', 'market': 'reb', 'line': 6, 'side': 'over', 'lb_price': None, 'sb_price': 1.4, 'p_final': .7}]
     payload = {'target_date': day, 'tag': TAG, 'decision': 'BET', 'odds': 2.5, 'legs': legs, 'sb_combo': {},
                'captured_at': '2026-12-03T10:10:00+00:00', 'event_start_time': '2026-12-04T00:40:00+00:00'}
     (folder / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(payload))
@@ -590,6 +591,11 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     assert [(a['game_tag'], a['decision']) for a in out['ladbrokes_activity']] == [(TAG, 'BET'), ('NO_BET', 'NO_BET')]
     rec = out['ladbrokes_records'][0]   # 同 Sportsbet SGM 卡同一個形狀（Kelvin 2026-12-03）
     assert rec['book'] == 'ladbrokes' and rec['tracking_kind'] == 'formal'
+    assert rec['model_probability'] == .56
+    assert [leg['price'] for leg in rec['legs']] == [1.5, None]
+    assert all(leg['price_book'] == 'ladbrokes' and 'sb_price' not in leg for leg in rec['legs'])
+    assert nt._ladbrokes_joint([{'p_final': .8}, {'p_final': None}]) is None
+    assert nt._ladbrokes_joint([]) is None
     assert [leg['stat'] for leg in rec['legs']] == ['PTS', 'REB']
     settle(['miss', 'void'])
     out = build(tmp_path)

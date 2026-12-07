@@ -3142,18 +3142,31 @@ test('featured CLV displays close, line movement, pending and notice',()=>{
 test('NBA Ladbrokes paper section reuses the SGM card with a Ladbrokes link', () => {
   const eid='bf6c9e52-e4d1-418a-8951-7d92f4df3d24';
   const base={day:'2026-12-04',event_name:'WAS @ MIA',ladbrokes_event_name:'Miami Heat vs Washington Wizards',stake:1,book:'ladbrokes',tracking_kind:'formal',ladbrokes_event_id:eid};
-  const won={...base,id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',game_tag:'WAS_MIA',odds:2.5,state:'won',profit:1.5,start_time_utc:'2026-12-04T00:40:00Z',legs:[{player:'Bam Adebayo',team:'MIA',market:'pts',stat:'PTS',line:20,lb_price:1.6,sb_price:1.5,p_final:0.65,state:'won',actual:25}]};
-  const open={...base,id:'nba:2026-12-04:CHI_CLE:ladbrokes_sgm',game_tag:'CHI_CLE',odds:2.2,state:'pending',profit:null,start_time_utc:'2999-01-01T00:00:00Z',sb_combo_sb_odds:2.1,legs:[{player:'Darius Garland',team:'CLE',market:'ast',stat:'AST',line:6,lb_price:1.4,sb_price:1.45,state:'pending',actual:null}]};
+  const won={...base,id:'nba:2026-12-04:WAS_MIA:ladbrokes_sgm',game_tag:'WAS_MIA',odds:2.5,model_probability:.5,state:'won',profit:1.5,start_time_utc:'2026-12-04T00:40:00Z',legs:[{player:'Bam Adebayo',team:'MIA',market:'pts',stat:'PTS',line:20,lb_price:1.6,sb_price:1.5,p_final:0.65,why:{price:1.5,p_market:0.6667,p_final:0.70},state:'won',actual:25}]};
+  const open={...base,id:'nba:2026-12-04:CHI_CLE:ladbrokes_sgm',game_tag:'CHI_CLE',odds:2.2,state:'pending',profit:null,start_time_utc:'2999-01-01T00:00:00Z',sb_combo_sb_odds:2.1,legs:[{player:'Darius Garland',team:'CLE',market:'ast',stat:'AST',line:6,lb_price:null,sb_price:1.45,why:{price:1.45,p_market:0.69,p_final:0.7},state:'pending',actual:null}]};
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[won,open]}}}}});
   const html=api.renderSportsWorkspace('nba');
   assert.match(html,/Ladbrokes SGM（紙上追蹤）/);
-  assert.match(html,/穩膽 SGM · Ladbrokes/);              // 同 Sportsbet SGM 同一張卡
+  assert.match(html,/Ladbrokes 組合/);
   assert.match(html,/class="bet-record bet-record--won"/);
-  // 兩間莊家各自 edge：0.65 − 1/1.6 = +2.5pp；0.65 − 1/1.5 = −1.7pp
-  assert.match(html,/LB 1\.60 <b class="edge-tag pos">edge \+2\.5pp<\/b> · SB 1\.50 <b class="edge-tag neg">edge −1\.7pp<\/b>/);
+  assert.match(html,/LB 1\.60 <b class="edge-tag pos">edge \+2\.5pp<\/b>/);
+  assert.match(html,/模型聯合機率 vs Ladbrokes 報價[^>]*>模型 50% · 市場 40% · <b class="edge-tag pos">edge \+10pp/);
+  assert.match(html,/edge —/);
   assert.match(html,/累計 1 注 · 中 1/);
   assert.match(html,new RegExp('ladbrokes\\.com\\.au/sports/basketball/usa/nba/miami-heat-vs-washington-wizards/'+eid+'#same-game-multi'));
-  assert.match(html,/Sportsbet 組合 <b>2\.10 倍/);
+  const lbCards=[...html.matchAll(/<article class="bet-record bet-record--[^]*?<\/article>/g)].map(m=>m[0]);
+  assert.equal(lbCards.length,2);
+  for (const card of lbCards) assert.doesNotMatch(card,/Sportsbet| · SB 1\.50/);
+  const missingPriceCard=lbCards.find(card=>card.includes("Darius Garland"));
+  assert.match(missingPriceCard,/ · LB — edge —/);
+  assert.match(missingPriceCard,/leg-why-final">—<\/b>/);
+  const wonCard=lbCards.find(card=>card.includes('Bam Adebayo'));
+  assert.match(wonCard,/leg-why-final">65%<\/b>/);
+  assert.doesNotMatch(wonCard,/模型預期值係負數/);
+  assert.doesNotMatch(html,/title="[^"]*Sportsbet[^"]*">同一個模型/);
+  const noProbability={...won,legs:[{...won.legs[0],p_final:null}]};
+  const apiMissing=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],ladbrokes_records:[noProbability]}}}}});
+  assert.match(apiMissing.renderSportsWorkspace('nba'),/ · LB 1\.60 edge —/);
   assert.doesNotMatch(html,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/chi-at-cle/);   // Ladbrokes 卡唔出 Sportsbet 掣
 });
 

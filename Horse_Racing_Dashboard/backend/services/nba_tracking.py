@@ -10,6 +10,7 @@ import os
 import re
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 from .nba_published_analysis import verified_published_reports
 
@@ -99,6 +100,17 @@ def _valid_pick(pick):
             and pick.get('market') in ('pts', 'reb', 'ast', 'fg3m') and _number(pick.get('ou_line'))
             and not float(pick['ou_line']).is_integer() and _number(pick.get('price')) and pick['price'] > 1
             and _number(pick.get('edge')))
+
+
+def _ladbrokes_joint(legs):
+    """Use the report's joint calculation on probabilities frozen in the slip."""
+    if not legs or any(not _number(leg.get('p_final')) or not 0 <= leg['p_final'] <= 1 for leg in legs):
+        return None
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_engine.report import joint
+    return round(joint([SimpleNamespace(p_final=leg['p_final']) for leg in legs]), 10)
 
 
 def _daily_top(picks):
@@ -357,9 +369,14 @@ def build_tracking(roots, ledger_root, firewall):
                         legs = []
                         for leg in data['legs']:
                             result = settlements.get(_key(tag, leg), {})
-                            legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'sb_price', 'p_final')},
+                            why = _why(priced.get(_key(tag, leg)), sidecar)
+                            if why:
+                                why.pop('price', None)
+                                why.pop('p_market', None)
+                            legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'p_final')},
+                                         'price_book': 'ladbrokes', 'price': leg.get('lb_price'),
                                          'stat': LADBROKES_STAT.get(leg.get('market'), leg.get('market')),
-                                         'why': _why(priced.get(_key(tag, leg)), sidecar),
+                                         'why': why,
                                          'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
                                          'actual': result.get('actual')})
                         state, profit = settle_sgm(odds, [leg['state'] for leg in legs])
@@ -373,6 +390,7 @@ def build_tracking(roots, ledger_root, firewall):
                             'book': 'ladbrokes', 'tracking_kind': 'formal', 'ladbrokes_event_id': data.get('ladbrokes_event_id'),
                             'ladbrokes_event_name': lb_name,
                             'start_time_utc': data.get('event_start_time'), 'odds': odds, 'stake': 1, 'rule': data.get('rule'),
+                            'model_probability': _ladbrokes_joint(data['legs']),
                             'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
