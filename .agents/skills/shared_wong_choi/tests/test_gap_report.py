@@ -154,3 +154,36 @@ def test_related_experiments_require_field_and_ongoing_overrides_reject(tmp_path
     assert G._experiment_status('狀態：REJECT；進行中') is None
     assert G._experiment_status('正文提及 NEEDS MORE TESTING') is None
     assert not G._field_mentioned('trial_score_extra', 'trial_score')
+
+
+def test_tennis_surface_is_inferred_information_and_id2_explained():
+    surface = 'evidence.profiles.serve_return.<id1>.surface'
+    missing = 'evidence.profiles.serve_return.<id2>.serve.hold_rate'
+    rows = [_wk('2026-W49', surface, 0.04, 'daily'), _wk('2026-W49', missing, 0.33, 'daily')]
+    g = G.field_gaps(rows, today='2026-12-07')
+    assert [x['field'] for x in g['gaps']] == [missing]
+    assert 'TML 只有 ATP（含 Challenger），冇 WTA／ITF' in g['gaps'][0]['why']
+    assert g['information'][0]['fallback_rate_inferred'] == 0.96
+    assert '冇指定場地' in g['information'][0]['why']
+
+
+def test_tml_freshness_uses_success_not_content_or_failed_run(tmp_path):
+    import sqlite3
+    db = tmp_path / 'tennis.db'
+    with sqlite3.connect(db) as con:
+        con.execute('CREATE TABLE player_match_history (source_provider TEXT, match_date TEXT)')
+        con.execute("INSERT INTO player_match_history VALUES ('tennismylife_history', '2026-11-23')")
+    folder = tmp_path / 'runs' / 'tennis' / '2026-12-07' / 'daily' / 'run1'
+    folder.mkdir(parents=True)
+    def manifest(name, stamp, status):
+        (folder / name).write_text(json.dumps({'completed_at': stamp, 'analysis': {'stage_timings': [
+            {'stage': 'history_lowtier', 'status': status}]} }))
+    manifest('attempt-1.json', '2026-12-07T07:00:00Z', 'ok')
+    manifest('attempt-2.json', '2026-12-07T08:00:00Z', 'failed')
+    manifest('attempt-3.json', '2026-12-08T08:00:00Z', 'ok')
+    info = G.tml_freshness('2026-12-07', tmp_path, db)
+    assert info['lag_days'] == 0 and info['latest_content_date'] == '2026-11-23'
+    assert info['last_success_at'].startswith('2026-12-07T07:00')
+    assert G.tml_freshness('2026-12-06', tmp_path, db)['lag_days'] is None
+    g = G.field_gaps([_wk('2026-W49', info['field'], 1, 'daily') | {'mean': 12}], today='2026-12-07')
+    assert g['gaps_total'] == 0

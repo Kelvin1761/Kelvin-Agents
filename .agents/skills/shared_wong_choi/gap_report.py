@@ -19,10 +19,12 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 from collections import defaultdict
 from datetime import date as Date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -116,8 +118,10 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     # 成熟週 = 最新完結週往前 LAG_WEEKS 週（全域週曆，唔睇個別欄有冇紀錄）；嗰週全域都冇資料就退去之前最近嘅全域週
     older_weeks = [w for w in weeks if w <= lag_cut]
     mature = max(older_weeks) if older_weeks else None
-    gaps, hidden = [], []
+    gaps, hidden, information = [], [], []
     for (src, field), wk in by.items():
+        if field == "source_lag.tennismylife_history":  # 舊記錄以賽事開始日計，不可當抓取 lag
+            continue
         if field in EVENT_FIELDS or _numeric_segment(field):
             continue
         lat = latest
@@ -128,6 +132,12 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
         earlier = [w for w in weeks if w < lat]
         prev = earlier[-1] if earlier else None
         now = wk.get(lat)
+        if re.fullmatch(r"evidence\.profiles\.serve_return\.<id\d+>\.surface", field):
+            if now and now.get("fill_rate") is not None:
+                information.append({"field": field, "source": src, "n": now.get("n"),
+                                    "fallback_rate_inferred": round(1 - now["fill_rate"], 4),
+                                    "why": "surface 空值推算同場地樣本不足而回退全場地；亦可能冇指定場地，並非已確認回退"})
+            continue
         if not now:
             if prev and prev in wk and not _is_known(field, known):    # 上週仲有、今週冇咗（Sol）
                 gaps.append({"field": field, "source": src, "fill_rate": None, "weak_rate": None, "n": 0,
@@ -154,13 +164,60 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
             reasons.append(f"證據弱率 {weak:.0%}")
         if fill is not None and old.get("fill_rate") is not None and old["fill_rate"] - fill >= DROP:
             reasons.append(f"由 {first} {old['fill_rate']:.0%} 跌到 {fill:.0%}")
+        if reasons and re.match(r"evidence\.profiles\.serve_return\.<id2>\.", field):
+            reasons.append("TML 只有 ATP（含 Challenger），冇 WTA／ITF")
         if reasons:
             gaps.append({"field": field, "source": src, "fill_rate": fill, "weak_rate": weak, "n": now.get("n"),
                          "why": "；".join(reasons)})
     gaps.sort(key=lambda g: (-(1 if ("跌到" in g["why"] or "冇咗" in g["why"]) else 0),
                              g["fill_rate"] if g["fill_rate"] is not None else 0))
     return {"week": latest, "gaps": gaps[:MAX_PER_DOMAIN], "gaps_total": len(gaps),
-            "known_retired_hidden": sorted(hidden), "known_retired_total": len(hidden)}
+            "known_retired_hidden": sorted(hidden), "known_retired_total": len(hidden), "information": information}
+
+
+def tml_freshness(today: str, root: Path | None = None, db: Path | None = None) -> dict:
+    """用明確成功的 stage 與 manifest 完成時間；內容日期只供參考。"""
+    from field_health_sports import tennis_db
+
+    end = datetime.combine(Date.fromisoformat(today) + timedelta(days=1), datetime.min.time(), ZoneInfo("Australia/Sydney"))
+    successes = []
+    base = (root or control_root()) / "runs" / "tennis"
+    for path in base.glob("*/*/*/attempt-*.json"):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            stamp = datetime.fromisoformat(manifest["completed_at"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None or stamp >= end:
+                continue
+            def has_success(obj):
+                if isinstance(obj, dict):
+                    stages = obj.get("stage_timings") or []
+                    if any(isinstance(s, dict) and s.get("stage") == "history_lowtier" and s.get("status") == "ok" for s in stages):
+                        issues = (obj.get("errors") or []) + (obj.get("warnings") or [])
+                        return not any(isinstance(x, dict) and x.get("source") == "history_lowtier"
+                                       and x.get("warning") != "identity_conflicts_summary" for x in issues)
+                    return any(has_success(v) for v in obj.values())
+                return isinstance(obj, list) and any(has_success(v) for v in obj)
+            if has_success(manifest):
+                successes.append(stamp)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    last = max(successes, default=None)
+    content = None
+    try:
+        con = sqlite3.connect(f"file:{db or tennis_db()}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT MAX(match_date) FROM player_match_history WHERE source_provider=? AND match_date<=?",
+                              ("tennismylife_history", today)).fetchone()
+            content = row[0] if row else None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    local_day = last.astimezone(ZoneInfo("Australia/Sydney")).date() if last else None
+    return {"field": "source_lag.tennismylife_history", "last_success_at": last.isoformat() if last else None,
+            "lag_days": (Date.fromisoformat(today) - local_day).days if local_day else None,
+            "latest_content_date": content,
+            "why": "以成功抓取 run 完成時間計；來源最新內容日期只供參考" if last else "冇搵到成功抓取紀錄；新鮮度未知"}
 
 
 DOMAIN_KEYS = {"au": (r"\bAU\b",), "hkjc": (r"HKJC",), "nba": (r"\bNBA\b",), "tennis": (r"Tennis", r"網球")}
@@ -281,6 +338,14 @@ def build(today: str | None = None) -> dict:
         try:
             rows = _racing_rows(dom) if dom in ("au", "hkjc") else _sports_rows(dom)
             domains[dom] = field_gaps(rows, known_retired(dom), today)
+            if dom == "tennis":
+                freshness = tml_freshness(today)
+                domains[dom].setdefault("information", []).append(freshness)
+                lag = freshness["lag_days"]
+                if lag is not None and lag >= 7:
+                    domains[dom]["gaps"].append({"field": freshness["field"], "source": "run_manifest", "fill_rate": None,
+                                                  "weak_rate": None, "n": 1, "why": f"最近成功抓取落後 {lag} 日"})
+                    domains[dom]["gaps_total"] += 1
         except Exception as exc:  # noqa: BLE001 — 一個 domain 讀唔到唔阻其他
             domains[dom] = {"error": f"{type(exc).__name__}: {exc}"}
     rej = old_rejects(today, limit=None)
