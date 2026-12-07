@@ -429,3 +429,12 @@ python3 .agents/skills/au_racing/sb_browser_fetch.py 2026-08-06
 ```bash
 python3 -m pytest .agents/skills/au_racing/au_daily_auto/tests/ -q
 ```
+
+### Sportsbet 維護與重試
+
+NextEvents／AllRacing 回 HTTP 503 而 JSON 有有效 `releaseEndTime` 時，
+帶 offset／Z 依原時區解讀；冇 offset 當悉尼時間並記 warning，DST 重疊或不存在嘅時間拒收。
+run payload 記錄維護結束時間，primary 通知同一截止時間只發一次；狀態檔損壞唔會阻止正常 run。
+control plane 喺結束時間加 15 分鐘前暫停該 slot 嘅重試；之後沿用現有 attempt 上限同重試政策。
+此機制唔會安排新派工，實際重試取決於現有 recovery 或排程再次呼叫原 slot。
+一般非維護 503 維持原有行為。

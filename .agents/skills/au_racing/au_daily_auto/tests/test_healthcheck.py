@@ -588,6 +588,19 @@ class AutofixTests(unittest.TestCase):
 
 
 class AnalysisRecoveryTests(unittest.TestCase):
+    def test_spawn_failure_does_not_mark_day_attempted(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             unittest.mock.patch.multiple(
+                 H, HERE=Path(tmp), RUNNER=Path(tmp) / "runner",
+                 run_in_progress=lambda: False, _attempted=lambda: set()), \
+             unittest.mock.patch.object(H, "_mark") as mark, \
+             unittest.mock.patch.object(H.subprocess, "Popen", side_effect=OSError("spawn failed")):
+            H.RUNNER.write_text("#!/bin/zsh\n")
+            ok, detail = H.start_analysis_recovery(DAY)
+        self.assertFalse(ok)
+        self.assertIn("spawn failed", detail)
+        mark.assert_not_called()
+
     def test_unanalysed_day_starts_the_normal_morning_pipeline_once(self):
         started = {}
 

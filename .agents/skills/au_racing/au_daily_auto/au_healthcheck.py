@@ -627,7 +627,6 @@ def start_analysis_recovery(day: str) -> tuple[bool, str]:
     out = HERE / "logs" / f"auto-recovery-{day}.out"
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        _mark(key)  # 開 process 前先記；crash 都唔會變成每次 healthcheck 再開一個。
         with out.open("w") as fh:
             # `--slot recovery`：同上面 `heal()` 一樣，唔可以佔住排程嗰格 10:00。
             # 呢度用一個**固定**名（唔加時間）係有意嘅 —— 補跑一日只應該開一次，
@@ -636,6 +635,7 @@ def start_analysis_recovery(day: str) -> tuple[bool, str]:
                 [str(RUNNER), "morning", "--slot", "recovery", "--today", day,
                  "--rounds", "3", "--round-gap", "420"],
                 stdout=fh, stderr=fh, start_new_session=True)
+        _mark(key)  # Popen 失敗唔算試過；process 真係開到先記。
     except Exception as exc:  # noqa: BLE001
         return False, f"{type(exc).__name__}: {exc}"
     return True, f"已開始 morning recovery；log：{out.name}"

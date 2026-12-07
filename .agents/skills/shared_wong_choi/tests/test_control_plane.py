@@ -283,3 +283,59 @@ def test_late_final_refreshes_get_their_own_slot_and_role(tmp_path, capsys) -> N
         assert payload["detail"]["command"][-2:] == ["--freshness-role", "final_refresh"]
         seen.append(payload["scheduled_slot"])
     assert len(set(seen)) == 4   # never collapsed into one duplicate-skipped slot
+
+
+def test_au_maintenance_defers_reentry_until_elapsed_deadline(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from shared_wong_choi.control import RunManifest, manifest_path
+    identity = RunIdentity(Domain.AU, "morning", date(2026, 12, 8), "10:00")
+    path = manifest_path(tmp_path / "runs", identity)
+    manifest = RunManifest.create(path, identity)
+    manifest.transition(RunState.RUNNING)
+    end = datetime(2026, 12, 8, 0, tzinfo=timezone.utc)
+    manifest.record_operation(operation=Operation.PREDICT, status="partial", detail={"exit_code": 75, "source_payload": {"maintenance_until": end.isoformat(), "pure_maintenance": True}})
+    manifest.transition(RunState.PARTIAL)
+    request = RunRequest(identity, Operation.PREDICT)
+    retry = RetryPolicy(max_attempts=3)
+    assert M._next_request(request, tmp_path, retry, force=True, now=end + timedelta(minutes=14)).identity.attempt == 1
+    explicit = replace(request, identity=replace(identity, attempt=2))
+    assert M._next_request(explicit, tmp_path, retry, now=end + timedelta(minutes=14)).identity.attempt == 1
+    skipped = replace(request, identity=replace(identity, attempt=3))  # attempt 2 never created
+    assert M._next_request(skipped, tmp_path, retry, now=end + timedelta(minutes=14)).identity.attempt == 1
+    assert M._next_request(request, tmp_path, retry, now=end + timedelta(minutes=15)).identity.attempt == 2
+
+
+def test_au_maintenance_never_immediately_retries_even_if_end_expired():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from shared_wong_choi.contracts import OperationResult
+    request = RunRequest(RunIdentity(Domain.AU, "morning", date(2026, 12, 8), "10:00"), Operation.PREDICT)
+    def partial(end):
+        return OperationResult(state=RunState.PARTIAL, status="partial", detail={"exit_code": 75, "source_payload": {"maintenance_until": end.isoformat(), "pure_maintenance": True}})
+    now = datetime.now(timezone.utc)
+    success = OperationResult(state=RunState.SUCCEEDED, status="ok", detail={})
+    adapter = SimpleNamespace(execute=Mock(side_effect=[partial(now), success]))
+    M.execute_with_retry(adapter, request, RetryPolicy(max_attempts=3))
+    assert adapter.execute.call_count == 1
+    adapter.execute = Mock(side_effect=[partial(now - timedelta(minutes=16)), success])
+    M.execute_with_retry(adapter, request, RetryPolicy(max_attempts=3))
+    assert adapter.execute.call_count == 1
+
+
+def test_main_returns_75_without_starting_deferred_au_attempt(tmp_path, monkeypatch, capsys):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from shared_wong_choi.control import RunManifest, manifest_path
+    identity = RunIdentity(Domain.AU, "morning", date(2026, 12, 8), "10:00")
+    manifest = RunManifest.create(manifest_path(tmp_path / "runs", identity), identity)
+    manifest.transition(RunState.RUNNING)
+    end = datetime(2026, 12, 8, 0, tzinfo=timezone.utc)
+    manifest.record_operation(operation=Operation.PREDICT, status="partial", detail={"exit_code": 75, "source_payload": {"maintenance_until": end.isoformat(), "pure_maintenance": True}})
+    manifest.transition(RunState.PARTIAL)
+    adapter = SimpleNamespace(execute=Mock())
+    monkeypatch.setattr(M, "create_adapter", lambda *args: adapter)
+    assert M.main(["--domain", "au", "--mode", "morning", "--date", "2026-12-08", "--state-root", str(tmp_path), "--force"], now=end + timedelta(minutes=14)) == 75
+    adapter.execute.assert_not_called()
+    assert 'maintenance_deferred' in capsys.readouterr().out
