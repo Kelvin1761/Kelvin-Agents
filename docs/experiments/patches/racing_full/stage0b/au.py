@@ -21,7 +21,7 @@ exec(funcs['val']);exec(funcs['yes'])
 s=funcs['au'].replace("for p in sorted(AU.glob(date+' *')):", "for p in sorted(list(AU.glob(date+' *')) + list(AU.parent.glob(date+' *'))):").replace("for date in ('2026-09-01','2026-09-02'):","for date in sorted({k[0] for k in keys}):")
 s=s.replace("n=int(re.search(r'Race (\\d+)',card.name).group(1)); fp=", "n=int(re.search(r'Race (\\d+)',card.name).group(1));\n                if not re.search(r'Race \d+ Racecard\.md$',card.name) or (date,p.name,n) not in keys: continue\n                fp=")
 assert 'not in keys' in s
-exec(s); au()
+exec(s); globals()['au']()
 found={(x['date'],x['meeting'],x['race']) for x in races}; print(json.dumps({'matched_cards':len(found),'missing_cards':len(keys-found),'runners':len(rows),'missing_formguides':sum(not Path(r['history_source']).exists() for r in races)}))
 by_meeting={(x['date'],x['race'],x['card_source']):x['meeting'] for x in races}
 # Card paths uniquely identify venue; use source to recover race key.
