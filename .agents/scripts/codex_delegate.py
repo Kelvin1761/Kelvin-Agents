@@ -1389,6 +1389,26 @@ def automation_order(candidates: list[str], *, claude_used=None, claude_resets_a
         print(f"⚠️ automation_order 失敗（改用預設次序）：{type(exc).__name__}: {exc}", file=sys.stderr)
         return list(candidates)
 
+# Kelvin 2026-12-08 批准：外置碟數據資料夾畀 Gemini／Codex 唯讀，Codex 寫入角色可寫 scratch。
+# 私人／備份資料夾（Antigravity-Backup、Mac-*、Screen Recording、video、gdrive-export、backups、
+# restore-drills、recovery、settlement-artifacts…）唔開。外置碟冇掛載就乜都唔加（唔好寫落內置碟）。
+ARCHIVE_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive")
+ARCHIVE_READ_DIRS = ("hkjc-history", "au", "nba", "tennis", "betfair-market-log",
+                     "prediction-snapshots", "research-phases", "scratch")
+ARCHIVE_WRITE_DIR = "scratch"
+
+
+def archive_read_dirs() -> list[Path]:
+    if not ARCHIVE_ROOT.is_dir():
+        return []
+    return [ARCHIVE_ROOT / name for name in ARCHIVE_READ_DIRS if (ARCHIVE_ROOT / name).is_dir()]
+
+
+def archive_write_dir() -> Path | None:
+    path = ARCHIVE_ROOT / ARCHIVE_WRITE_DIR
+    return path if path.is_dir() else None
+
+
 def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str | None,
           claude_used: float | None = None, claude_resets_at: float | None = None, now: float | None = None,
           orchestrator: str = "claude", colab_available: bool | None = None, writer: str | None = None) -> dict:
@@ -1496,6 +1516,9 @@ def build_command(role: str, cwd: Path, out_file: Path,
         for name in WRITABLE_DOT_DIRS:
             if (cwd / name).is_dir():
                 cmd += ["--add-dir", str(cwd / name)]
+        scratch = archive_write_dir()
+        if scratch is not None:
+            cmd += ["--add-dir", str(scratch)]
     return cmd + ["-"]
 
 
@@ -1583,6 +1606,8 @@ def cmd_run_gemini(args) -> int:
            "--model", model, "--mode", "accept-edits" if write else "plan", "--output-format", "json",
            "--disable-slash-commands", "--add-dir", str(brief_dir),
            "--print-timeout", f"{args.timeout}s"]
+    if not write:  # Kelvin 2026-12-08：唯讀角色自動可讀外置碟數據資料夾
+        extras = list(extras) + [str(p) for p in archive_read_dirs() if str(p) not in extras]
     for extra in extras:  # 要讀 --cd 以外嘅資料夾（log、資料根）就逐個加入 workspace
         cmd += ["--add-dir", str(_resolved(Path(extra)))]
     ro_roots = [cwd, brief_dir] + [_resolved(Path(x)) for x in extras]

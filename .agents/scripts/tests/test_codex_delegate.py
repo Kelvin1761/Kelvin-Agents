@@ -1227,3 +1227,28 @@ def test_automation_order_logs_exception_to_stderr(monkeypatch, capsys):
     monkeypatch.setattr(cd, 'read_agy_usage', boom)
     assert cd.automation_order(['hydrogen', 'luna']) == ['hydrogen', 'luna']
     assert 'agy boom' in capsys.readouterr().err
+
+
+class ArchiveAccessTest(unittest.TestCase):
+    """Kelvin 2026-12-08：外置碟數據資料夾唯讀、scratch 可寫；私人資料夾唔開。"""
+
+    def test_unmounted_archive_adds_nothing(self):
+        with mock.patch.object(cd, "ARCHIVE_ROOT", Path("/nonexistent/WongChoi-Archive")):
+            self.assertEqual(cd.archive_read_dirs(), [])
+            self.assertIsNone(cd.archive_write_dir())
+            cmd = cd.build_command("grunt", Path(tempfile.mkdtemp()), Path("/tmp/out.md"), model="m")
+            self.assertNotIn("WongChoi-Archive", " ".join(cmd))
+
+    def test_only_allowlisted_dirs_are_exposed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "WongChoi-Archive"
+            for name in ("hkjc-history", "scratch", "gdrive-export-20261121", "backups"):
+                (root / name).mkdir(parents=True)
+            with mock.patch.object(cd, "ARCHIVE_ROOT", root):
+                names = {p.name for p in cd.archive_read_dirs()}
+                self.assertEqual(names, {"hkjc-history", "scratch"})
+                cmd = cd.build_command("grunt", Path(tmp), Path(tmp) / "out.md", model="m")
+                self.assertIn(str(root / "scratch"), cmd)
+                self.assertNotIn(str(root / "backups"), cmd)
+                ro = cd.build_command("review", Path(tmp), Path(tmp) / "out.md", model="m", read_only=True)
+                self.assertNotIn(str(root / "scratch"), ro)
