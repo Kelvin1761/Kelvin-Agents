@@ -203,7 +203,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     return out
 
 
-def check(*, work_dir: Path, push: Callable[[str], None], run: Callable = _default_run,
+def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _default_run,
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS) -> dict:
     """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。"""
     state_path = work_dir / STATE_FILE
@@ -217,11 +217,12 @@ def check(*, work_dir: Path, push: Callable[[str], None], run: Callable = _defau
         item = progress(test, work_dir=work_dir, run=run)
         report[test.key] = item
         if item["ready"] and test.key not in notified:
-            push(f"🧪 Forward 測試夠數：{test.label}（{test.experiment}）\n"
+            delivered = push(f"🧪 Forward 測試夠數：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n"
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")
-            notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
+            if delivered is True:
+                notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
     state["last"] = report
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()

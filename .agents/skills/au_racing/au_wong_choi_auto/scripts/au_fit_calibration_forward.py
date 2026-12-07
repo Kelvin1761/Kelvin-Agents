@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import tempfile
+import re
 from pathlib import Path
 
 import numpy as np
@@ -94,6 +95,7 @@ def tag_value(horse):
 def probability_rows(races, snapshots):
     """Map frozen scores with the shared strictly prior-day walk-forward fit."""
     import model_probability as M
+    from au_racing_engine.market_reference import harville_top_k
     wf = M.walk_forward(races, "au")
     rows, counts = [], defaultdict(int)
     for race in races:
@@ -118,13 +120,8 @@ def probability_rows(races, snapshots):
             counts["missing_tags_horses"] += len(race["rows"])
             continue
         abilities = [x["ability"] for x in race["rows"]]
-        top3 = M.top3_probs(abilities, wf[day], "au")
         win = M.win_probs(abilities, wf[day]["beta_win"])
-        # After withdrawals use the remaining field; normalise to three places.
-        top3 = top3 * (min(3, len(top3)) / top3.sum())
-        if any(not 0 <= p <= 1 for p in top3):
-            counts["invalid_probability_races"] += 1
-            continue
+        top3, _ = harville_top_k(win.tolist())
         for x, p3, pw in zip(race["rows"], top3, win):
             tagged = tag_value(lookup.get(x["n"], {}))
             if tagged is None:
@@ -142,41 +139,82 @@ def collect(root):
     races, snapshots, blocked, counts = [], {}, set(), defaultdict(int)
     for meeting in meetings:
         day = meeting.name[:10]
+        try:
+            status = json.loads((meeting / "AU_Settlement_Status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = {}
+        if str(status.get("settlement_state", "")).lower() == "void":
+            counts["void_meetings"] += 1
+            continue
         got, source = M.collect_meeting("au", meeting, core)
-        if day >= START:
-            if source != "snapshot":
+        if source != "snapshot":
+            if day >= START and source != "excluded":
                 blocked.add(day)
-                counts[source] += 1
-                continue
-            snapshot, created, cutoff = core.select_prerace_snapshot(meeting, "au")
-            if not snapshot or not created or not cutoff or created >= cutoff:
+            counts[source] += 1
+            continue
+        snapshot, created, cutoff = core.select_prerace_snapshot(meeting, "au")
+        if not snapshot or not created or not cutoff or created >= cutoff:
+            if day >= START:
                 blocked.add(day)
-                counts["unverified_snapshot"] += 1
-                continue
-            result_file = core.find_existing_results_file("au", meeting)
-            results = core.load_structured_results("au", Path(result_file))
-            predictions = core.load_prediction_rows(snapshot, "au")
-            # Every advertised race needs a result; all result runners need a placing.
-            incomplete = not predictions or set(predictions) != set(results)
-            for result in results.values():
-                scratches = set(result.get("scratched_horse_numbers") or [])
-                rr = [x for x in result.get("results") or [] if x.get("horse_no") not in scratches]
-                if not rr or any(not x.get("horse_no") or not str(x.get("placing") or "").isdigit()
-                                 or not 0 < int(x["placing"]) < 90 for x in rr):
-                    incomplete = True
-            if incomplete:
+            counts["unverified_snapshot"] += 1
+            continue
+        result_file = core.find_existing_results_file("au", meeting)
+        results = core.load_structured_results("au", Path(result_file))
+        predictions = core.load_prediction_rows(snapshot, "au")
+        try:
+            timetable = json.loads((meeting / "Race_Start_Times.json").read_text(encoding="utf-8"))
+            starts = timetable.get("races") or {}
+            abandoned = {int(n) for n in timetable.get("abandoned") or []}
+        except (OSError, ValueError, TypeError):
+            starts, abandoned = {}, set()
+        cards = {int(m.group(1)) for p in meeting.glob("* Race * Racecard.md")
+                 if (m := re.search(r"Race (\d+) Racecard\.md$", p.name))}
+        expected = cards or set(predictions)
+        # Every advertised race needs a result; all result runners need a placing.
+        incomplete = not expected or bool((expected - abandoned) - set(results))
+        for rn in expected - abandoned:
+            result = results.get(rn, {})
+            scratches = set(result.get("scratched_horse_numbers") or [])
+            rr = [x for x in result.get("results") or [] if x.get("horse_no") not in scratches]
+            predicted = {x.get("horse_no") for x in predictions.get(rn, [])}
+            actual = {x.get("horse_no") for x in rr}
+            try:
+                horses = json.loads((Path(snapshot) / f"Race_{rn}_Logic.json").read_text(encoding="utf-8"))["horses"]
+                if not isinstance(horses, dict) or not horses:
+                    raise ValueError("missing field")
+                field = {int(float(h.get("horse_number") or key)) for key, h in horses.items()}
+                if len(field) != len(horses) or any(n <= 0 for n in field):
+                    raise ValueError("invalid field")
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                field = set()
+            if not rr or any(not x.get("horse_no") or not str(x.get("placing") or "").isdigit()
+                             or not 0 < int(x["placing"]) < 90 for x in rr):
+                incomplete = True
+            if not field or field - scratches - actual or actual - field or not predicted or actual - predicted:
+                incomplete = True
+        if incomplete:
+            if day >= START:
                 blocked.add(day)
-                counts["incomplete_meetings"] += 1
-                continue
-            duplicate_races = {rn for rn, ps in predictions.items()
-                               if len({p.get("horse_no") for p in ps}) != len(ps)}
-            for rn, result in results.items():
-                numbers = [x.get("horse_no") for x in result.get("results") or []]
-                if len(set(numbers)) != len(numbers):
-                    duplicate_races.add(rn)
-            got = [r for r in got if r["race"] not in duplicate_races]
-            snapshots[meeting.name] = Path(snapshot)
-            counts["skipped_races"] += len(results) - len(got)
+            counts["incomplete_meetings"] += 1
+            continue
+        duplicate_races = {rn for rn, ps in predictions.items()
+                           if len({p.get("horse_no") for p in ps}) != len(ps)}
+        for rn, result in results.items():
+            numbers = [x.get("horse_no") for x in result.get("results") or []]
+            if len(set(numbers)) != len(numbers):
+                duplicate_races.add(rn)
+        verified = set()
+        for rn in expected - abandoned:
+            try:
+                start = float(starts[str(rn)])
+                if not math.isfinite(start) or start <= 0 or created.tzinfo is None or created.timestamp() >= start:
+                    raise ValueError("unverified start")
+                verified.add(rn)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                counts["unverified_start_races"] += 1
+        got = [r for r in got if r["race"] in verified and r["race"] not in duplicate_races]
+        snapshots[meeting.name] = Path(snapshot)
+        counts["skipped_races"] += len(results) - len(got)
         races.extend(got)
     rows, excluded = probability_rows(races, snapshots)
     counts.update(excluded)

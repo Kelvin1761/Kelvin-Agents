@@ -100,12 +100,15 @@ def test_verdict_is_frozen_and_restores_status(tmp_path, monkeypatch):
 
 def test_unfinished_earlier_day_blocks_later_complete_days(tmp_path, monkeypatch):
     import model_probability as M
-    from datetime import datetime, timedelta
+    import json
+    from datetime import datetime, timedelta, timezone
     early = tmp_path / '2026-12-09_early'
     later = tmp_path / '2026-12-10_later'
     for p in (early, later):
         p.mkdir()
-    now = datetime(2026, 12, 10, 10)
+    now = datetime(2026, 12, 10, 10, tzinfo=timezone.utc)
+    (later / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}}}))
+    (later / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': now.timestamp() + 3600}}))
     class Core:
         def select_prerace_snapshot(self, meeting, platform):
             return meeting, now, now + timedelta(hours=1)
@@ -127,3 +130,64 @@ def test_unfinished_earlier_day_blocks_later_complete_days(tmp_path, monkeypatch
     assert rows == []
     assert blocked == ['2026-12-09']
     assert counts['no_results'] == 1
+
+
+def test_complete_field_and_race_start_apply_to_training_and_forward(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    import model_probability as M
+    days = ['2026-12-08', '2026-12-09', '2026-12-10']
+    meetings = [tmp_path / (d + '_test') for d in days]
+    created = datetime(2026, 12, 8, 0, 15, tzinfo=timezone.utc)
+    for m in meetings:
+        m.mkdir()
+        (m / 'Race_1_Logic.json').write_text(json.dumps({'horses': {str(n): {} for n in range(1, 6)}}))
+        (m / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': created.timestamp() + 60}}))
+    class Core:
+        def select_prerace_snapshot(self, meeting, platform):
+            return meeting, created, datetime(2026, 12, 8, 1, tzinfo=timezone.utc)
+        def find_existing_results_file(self, platform, meeting): return meeting / 'result.json'
+        def load_structured_results(self, platform, path):
+            return {1: {'results': [{'horse_no': n, 'placing': n} for n in range(1, 5)]}}
+        def load_prediction_rows(self, snapshot, platform):
+            return {1: [{'horse_no': n} for n in range(1, 6)]}
+    monkeypatch.setattr(M, '_core', lambda: Core())
+    monkeypatch.setattr(M, 'meeting_list', lambda *args: meetings)
+    monkeypatch.setattr(M, 'collect_meeting', lambda platform, meeting, core:
+                        ([{'date': meeting.name[:10], 'meeting': meeting.name, 'race': 1}], 'snapshot'))
+    monkeypatch.setattr(f, 'probability_rows', lambda races, snapshots: (races, {}))
+    rows, counts, blocked = f.collect(tmp_path)
+    assert not rows and blocked == days[1:] and counts['incomplete_meetings'] == 3
+    # Explicit scratches make the field complete; a post-start snapshot is excluded.
+    original = Core.load_structured_results
+    def results(self, platform, path):
+        out = original(self, platform, path)
+        out[1]['scratched_horse_numbers'] = [5]
+        return out
+    monkeypatch.setattr(Core, 'load_structured_results', results)
+    (meetings[0] / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': created.timestamp() - 60}}))
+    (meetings[1] / 'Race_Start_Times.json').write_text('{}')
+    rows, counts, blocked = f.collect(tmp_path)
+    assert [r['date'] for r in rows] == [days[2]]
+    assert counts['unverified_start_races'] == 2 and not blocked
+    (meetings[1] / 'AU_Settlement_Status.json').write_text(json.dumps({'settlement_state': 'void'}))
+    monkeypatch.setattr(M, 'collect_meeting', lambda platform, meeting, core:
+                        ([], 'no_results') if meeting == meetings[1] else
+                        ([{'date': meeting.name[:10], 'meeting': meeting.name, 'race': 1}], 'snapshot'))
+    rows, counts, blocked = f.collect(tmp_path)
+    assert not blocked and counts['void_meetings'] == 1 and rows[0]['date'] == days[2]
+
+
+def test_extreme_scores_have_bounded_top3(tmp_path, monkeypatch):
+    import json
+    import model_probability as M
+    monkeypatch.setattr(M, 'walk_forward', lambda races, platform: {f.START: {'beta_win': 1}})
+    tags = {'good': [], 'bad': [], 'note': []}
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {
+        str(n): {'horse_number': n, 'python_auto': {'tags': tags}} for n in range(1, 6)}}))
+    race = {'date': f.START, 'meeting': 'm', 'race': 1,
+            'rows': [{'n': n, 'ability': score, 'pos': n} for n, score in enumerate([0, 0, 0, 10, 10], 1)]}
+    rows, counts = f.probability_rows([race], {'m': tmp_path})
+    assert len(rows) == 5 and not counts
+    assert all(0 <= r['p_top3'] <= 1 for r in rows)
+    assert sum(r['p_top3'] for r in rows) == pytest.approx(3)

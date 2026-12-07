@@ -14,4 +14,9 @@
 
 ## 資料口徑及接線
 
-Opus 決定：使用賽前封存快照嘅 `Auto_Scoring` 分數，經現有 `model_probability.walk_forward` 映射；每個賽日只用嚴格早於該日嘅賽果擬合。退出馬剔走後場內正規化（獨贏總和 1、前三總和 3）；標籤缺失剔除並計數。只計完整賽日，截止日前如有未完成場次不得判決。判決以實驗 ID 排他封存，AU tracker 更新狀態、發布 forward board 並首次夠數通知。
+Opus 決定：使用賽前封存快照嘅 `Auto_Scoring` 分數，經現有 `model_probability.walk_forward` 映射；每個賽日只用嚴格早於該日嘅賽果擬合。退出馬剔走後場內正規化獨贏（總和 1），入前三機率由 `au_racing_engine.market_reference.harville_top_k` 計（同引擎同一個標準，唔另寫公式）；標籤缺失剔除並計數。只計完整賽日，截止日前如有未完成場次不得判決。判決以實驗 ID 排他封存，AU tracker 更新狀態、發布 forward board 並首次夠數通知。
+
+## 已知限制（Opus 2026-12-08 r4 拍板）
+
+- **賽前 cutoff 用 Sportsbet 公布開跑時間**（`Race_Start_Times.json`），唔係實際跳閘時間。快照要嚴格早過公布時間先計；冇時間或時間無效嘅場次剔除並計入 `unverified_start_races`。接受理由：預測快照係賽前排程封存（通常早幾個鐘），延遲開跑只會令快照更早，唔會令賽後資訊入快照；提早開跑（罕見）最多令個別場次被誤收，計數會照報。
+- 名單／賽果唔齊嘅賽日會令之後嘅賽日全部唔計（`first_blocked`），避免挑選有利日子。
