@@ -310,3 +310,76 @@ def test_stale_meeting_is_frozen_out(tmp_path, monkeypatch):
     import model_probability as M
     rows, counts, blocked = f.collect(tmp_path, today='2026-12-20', frozen=frozen)
     assert counts['frozen_excluded_meetings'] == 1 and not rows
+
+
+def test_place_only_quote_is_not_a_prestart_quote(tmp_path, monkeypatch):
+    import json
+    m = tmp_path / 'po'
+    m.mkdir()
+    _one_day(m, monkeypatch, starts=['1'], predictions={1: [{'horse_no': 1}, {'horse_no': 2}, {'horse_no': 3}]})
+    meeting = m / '2026-12-10_test'
+    meeting.joinpath('Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}, '3': {}}}))
+    snap = json.loads(meeting.joinpath('Odds.json').read_text())
+    for rn in snap['snapshots'][0]['races'].values():
+        for v in rn.values():
+            v.pop('Sportsbet-FixedWin'); v['Sportsbet-FixedPlace'] = 1.5
+    meeting.joinpath('Odds.json').write_text(json.dumps(snap))
+    rows, counts, blocked = f.collect(m, today='2026-12-11')
+    assert not rows and counts['no_prestart_quote_races'] == 1
+
+
+def test_frozen_file_roundtrip_and_corrupt_file_stops(tmp_path, monkeypatch):
+    import json
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, 'DATA_ROOT', tmp_path / 'official')
+    monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path / 'canonical')
+    seen = []
+    def fake_collect(root, frozen=None, **k):
+        seen.append(set(frozen))
+        frozen.add('2026-12-10_x')
+        return [], {}, []
+    monkeypatch.setattr(f, 'collect', fake_collect)
+    f.run(tmp_path / 'copy', tmp_path / 'work')
+    f.run(tmp_path / 'copy', tmp_path / 'work')
+    assert seen == [set(), {'2026-12-10_x'}]
+    path = tmp_path / 'work' / (f.EXPERIMENT + '.frozen-exclusions.json')
+    path.write_text('{broken')
+    with pytest.raises(ValueError):
+        f.run(tmp_path / 'copy', tmp_path / 'work')
+
+
+def test_newly_stale_meeting_does_not_train_the_fit(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    import model_probability as M
+    created = datetime(2026, 12, 10, 0, 15, tzinfo=timezone.utc)
+    meetings = []
+    for name in ('2026-12-10_A', '2026-12-10_B'):
+        m = tmp_path / name
+        m.mkdir()
+        (m / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}}}))
+        (m / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': created.timestamp() + 60}}))
+        _quote(m, created, {1: [1, 2]})
+        meetings.append(m)
+    class Core:
+        def select_prerace_snapshot(self, meeting, platform):
+            return meeting, created, datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+        def find_existing_results_file(self, platform, meeting): return meeting / 'r.json'
+        def load_structured_results(self, platform, path):
+            return {1: {'results': [{'horse_no': 1, 'placing': 1}, {'horse_no': 2, 'placing': 2}]}}
+        def load_prediction_rows(self, snapshot, platform): return {1: [{'horse_no': 1}, {'horse_no': 2}]}
+    monkeypatch.setattr(M, '_core', lambda: Core())
+    monkeypatch.setattr(M, 'meeting_list', lambda *a: meetings)
+    monkeypatch.setattr(M, 'collect_meeting', lambda platform, meeting, core:
+                        ([{'date': '2026-12-10', 'meeting': meeting.name, 'race': 1}], 'snapshot'))
+    calls = []
+    def fake_rows(races, snapshots):
+        names = {r['meeting'] for r in races}
+        calls.append(sorted(names))
+        bad = {('2026-12-10', '2026-12-10_A')} if '2026-12-10_A' in names else set()
+        return [{'date': r['date'], 'meeting': r['meeting'], 'tagged': True} for r in races], {}, bad
+    monkeypatch.setattr(f, 'probability_rows', fake_rows)
+    frozen = set()
+    rows, counts, blocked = f.collect(tmp_path, today='2026-12-20', frozen=frozen)
+    assert frozen == {'2026-12-10_A'} and calls[-1] == ['2026-12-10_B']
+    assert [r['meeting'] for r in rows] == ['2026-12-10_B'] and not blocked

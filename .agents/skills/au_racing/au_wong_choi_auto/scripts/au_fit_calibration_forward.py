@@ -271,18 +271,22 @@ def collect(root, today=None, frozen=None):
             # Results carry no scratchings and are sometimes truncated (e.g. 18-runner race with 1 row).
             # A field horse missing from results must be unpriced at the last pre-start Sportsbet quote;
             # otherwise the whole race is dropped (never only its tail), so selection is not by placing.
-            last = None
+            best_ts, priced = None, set()
             for q in quotes:
                 try:
-                    if datetime.fromisoformat(q["captured_at"]).timestamp() < start and str(rn) in (q.get("races") or {}):
-                        last = q
-                except (KeyError, TypeError, ValueError, AttributeError):
+                    ts = datetime.fromisoformat(q["captured_at"]).timestamp()
+                    race_q = (q.get("races") or {}).get(str(rn)) or {}
+                    win = {int(n) for n, v in race_q.items() if str(n).isdigit() and isinstance(v, dict)
+                           and isinstance(v.get("Sportsbet-FixedWin"), (int, float))
+                           and math.isfinite(v["Sportsbet-FixedWin"]) and v["Sportsbet-FixedWin"] > 1}
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
                     continue
-            if last is None:
+                # Latest pre-start quote (by timestamp, not array order) with at least one valid win price.
+                if ts < start and win and (best_ts is None or ts > best_ts):
+                    best_ts, priced = ts, win
+            if best_ts is None:
                 counts["no_prestart_quote_races"] += 1
                 continue
-            priced = {int(n) for n, v in last["races"][str(rn)].items()
-                      if str(n).isdigit() and isinstance(v, dict) and v.get("Sportsbet-FixedWin")}
             runners = {x.get("horse_no") for x in results.get(rn, {}).get("results") or []}
             if missing_field.get(rn, set()) - runners & priced:
                 counts["priced_runner_missing_races"] += 1
@@ -298,10 +302,17 @@ def collect(root, today=None, frozen=None):
         counts["skipped_races"] += len(results) - len(got)
         races.extend(got)
     rows, excluded, bad_days = probability_rows(races, snapshots)
-    counts.update(excluded)
     for d, name in sorted(bad_days):
         hold(d, name)
-    rows = [r for r in rows if r["meeting"] not in frozen]
+    if any(r["meeting"] in frozen for r in races):
+        # A meeting that just went stale must not train the mapping either: refit without it.
+        races = [r for r in races if r["meeting"] not in frozen]
+        rows, excluded, bad_days = probability_rows(races, snapshots)
+        for d, name in sorted(bad_days):
+            hold(d, name)
+        if any(r["meeting"] in frozen for r in races):
+            raise RuntimeError("stale exclusions did not converge")
+    counts.update(excluded)
     # No later complete date may be used while an earlier date lacks results.
     first_blocked = min(blocked) if blocked else None
     rows = [r for r in rows if first_blocked is None or r["date"] < first_blocked]
@@ -321,9 +332,13 @@ def run(root, work_dir):
     else:
         frozen_path = verdict_path.with_name(EXPERIMENT + ".frozen-exclusions.json")
         try:
-            frozen = set(json.loads(frozen_path.read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
-            frozen = set()
+            loaded = json.loads(frozen_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            loaded = []
+        # Any other read/format error must stop the run: an empty list would re-admit frozen meetings.
+        if not isinstance(loaded, list) or not all(isinstance(x, str) for x in loaded):
+            raise ValueError(f"{frozen_path.name}: not a list of meeting names")
+        frozen = set(loaded)
         before = set(frozen)
         rows, counts, blocked = collect(Path(root), frozen=frozen)
         if frozen != before:
