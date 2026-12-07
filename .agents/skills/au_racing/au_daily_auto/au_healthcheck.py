@@ -104,6 +104,7 @@ def au_venues_today(day: str) -> set[str] | None:
 
     venues = set()
     succeeded = False
+    incomplete = False
     try:
         events = S.api_next_events(_Quiet())
         by_day = S.events_by_day(events)
@@ -112,7 +113,7 @@ def au_venues_today(day: str) -> set[str] | None:
                   if slot.get("status_codes") != [S.ABANDONED_STATUS]}
         succeeded = True
     except Exception:  # noqa: BLE001
-        pass
+        incomplete = True
     try:
         # NextEvents 只有最近約 30 場 —— 後面嘅場次（2026-10-26 Newcastle）唔喺
         # 度，用佢做「應該有咩」會令漏咗嘅場次睇落似冇漏。AllRacing 有成日名單。
@@ -121,7 +122,12 @@ def au_venues_today(day: str) -> set[str] | None:
                 venues.add(name)
         succeeded = True
     except Exception:  # noqa: BLE001
-        pass
+        incomplete = True
+    if succeeded and incomplete:
+        # 單端失敗時，另一端名單可能截短；仍要查本機已評分但未發佈嘅場次。
+        for name, count in local_scored(day).items():
+            if count > 0 and not any(S._venue_key(name) == S._venue_key(v) for v in venues):
+                venues.add(name)
     return venues if succeeded else None
 
 

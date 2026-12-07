@@ -95,6 +95,34 @@ class TestCorpusArchiveGuard(unittest.TestCase):
                                 for m in runlog.data["meetings_processed"]))
 
 
+class TestMaintenanceDiscovery(unittest.TestCase):
+    def test_incomplete_api_keeps_unmatched_index_pending(self):
+        from datetime import datetime, timezone
+        error = S.SportsbetMaintenance(datetime(2026, 12, 8, tzinfo=timezone.utc))
+        day = "2026-12-08"
+        index = {name: {"meetingId": name, "races": [1]} for name in ("dubbo", "newcastle")}
+        for failed in ("next", "day"):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as tmp:
+                runlog = S.RunLog("morning", date(2026, 12, 8), Path(tmp) / "run.json", notify=False)
+                folder = Path(tmp) / f"{day} Dubbo Race 1-1"
+                with unittest.mock.patch.object(S, "api_next_events", return_value=[], side_effect=error if failed == "next" else None), \
+                     unittest.mock.patch.object(S, "events_by_day", return_value={day: {"Dubbo": {}}}), \
+                     unittest.mock.patch.object(S, "api_day_meetings", return_value=["Dubbo"], side_effect=error if failed == "day" else None), \
+                     unittest.mock.patch.object(S, "fetch_date_index", return_value=index), \
+                     unittest.mock.patch.object(S, "find_meeting_dir", return_value=folder), \
+                     unittest.mock.patch.object(S, "record_race_start_times", return_value=False), \
+                     unittest.mock.patch.object(S, "analyse_one_meeting", return_value=(folder, True, True)) as analyse:
+                    result = S.step_analyse_next_day(runlog, date(2026, 12, 8), target_day=day)
+                self.assertEqual(result, [folder])
+                self.assertEqual(analyse.call_args.args[2]["venue"], "Dubbo")
+                self.assertTrue(any(m["meeting"] == f"{day} newcastle" and m["status"] == "pending_extraction" for m in runlog.data["meetings_processed"]))
+                steps = runlog.data["steps"]
+                self.assertFalse(any(s["status"] == "non-au-excluded" for s in steps))
+                self.assertEqual(next(s for s in steps if s["step"] == "analyse-next-day" and s["status"] == "done")["pending"], 1)
+                with unittest.mock.patch.object(S, "close_browser"):
+                    self.assertEqual(S.finish_run(runlog, True, False), S.EXIT_TEMPORARY)
+
+
 class TestGoing(unittest.TestCase):
     def test_api_and_page_formats(self):
         self.assertEqual(S.normalise_going("Soft (5)"), "Soft 5")

@@ -44,6 +44,22 @@ def test_one_api_failure_does_not_hide_unanalysed_meeting():
         day_api.assert_called_once()
 
 
+def test_one_api_failure_still_checks_local_unpublished_meeting():
+    import au_daily_schedule as S
+    for failed in ("next", "day"):
+        with unittest.mock.patch.object(S, "api_next_events", return_value=[],
+                                        side_effect=RuntimeError("503") if failed == "next" else None), \
+             unittest.mock.patch.object(S, "events_by_day", return_value={DAY: {"Dubbo": {"status_codes": []}}}), \
+             unittest.mock.patch.object(S, "api_day_meetings", return_value=["Dubbo"],
+                                        side_effect=RuntimeError("503") if failed == "day" else None), \
+             unittest.mock.patch.multiple(H, live_meetings=lambda: {f"{DAY}|Dubbo"},
+                                         local_scored=lambda day: {"Newcastle": 7},
+                                         run_in_progress=lambda: False):
+            result = H.check(DAY)
+        assert result["state"] == "unpublished"
+        assert result["publishable"] == ["Newcastle"]
+
+
 # 語料 CSV 覆蓋率檢查讀**真**資料根。2026-10-10 修好佢個預設路徑之前，佢喺
 # production 永遠回 `[]`，所以呢度啲 test 一直「碰巧」hermetic；修好之後真實
 # 嘅死欄警告就漏咗入嚟。佢自己有專門 test（test_corpus_column_health.py）。

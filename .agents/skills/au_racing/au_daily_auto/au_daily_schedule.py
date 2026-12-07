@@ -2379,11 +2379,13 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # NextEvents is truncated (~30 races): add every AU meeting AllRacing lists for
     # the day, without going (racecard going is used until NextEvents reaches it).
     first_starts: dict[str, int] = {}
+    day_maintenance = None
     race_starts: dict[str, dict] = {}
     try:
         day_list = api_day_meetings(runlog, target, starts=first_starts,
                                     race_starts=race_starts)
     except SportsbetMaintenance as exc:
+        day_maintenance = exc
         if not api_venues:
             raise
         runlog.warn(f"AllRacing 維護中，使用 NextEvents 場次：{exc}")
@@ -2430,7 +2432,16 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     if collided:
         runlog.step("discover", "duplicate-venue-dropped", meetings=collided,
                     reason="兩個索引頁 slug 配到同一個 API 馬場；留低名同場數對得上嗰個")
-    if excluded:
+    discovery_incomplete = bool(next_maintenance or day_maintenance)
+    discovery_pending = excluded if discovery_incomplete else []
+    if discovery_incomplete:
+        # 即使索引頁全部配中，維護期間仍無法證明索引同 API 名單完整。
+        for name in discovery_pending or ["澳洲場次名單待確認"]:
+            runlog.meeting(f"{target} {name}", "pending_extraction",
+                           detail="Sportsbet 維護，場次名單未齊；維護後再確認")
+        runlog.step("discover", "still-pending", meetings=discovery_pending,
+                    detail="Sportsbet 維護，未配對索引場次須待確認")
+    elif excluded:
         runlog.step("discover", "non-au-excluded", meetings=excluded,
                     reason="API 澳洲名單冇呢啲馬場")
     # ⚠️ 逆向檢查。上面條 loop 由**索引頁**行落嚟，所以一個配唔到嘅 slug 只會
@@ -2576,7 +2587,8 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                                        for p in remaining))
     runlog.step("analyse-next-day", "done", race_day=target,
                 planned=len(planned), analysed=len(analysed),
-                pending=len(remaining))
+                pending=len(remaining) + (max(1, len(discovery_pending))
+                                          if discovery_incomplete else 0))
     return analysed
 
 
