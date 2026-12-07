@@ -132,6 +132,8 @@ def availability_metadata(maps):
         return {"contract": 1, "status": "unverified"}
     return {"contract": 1, "status": "verified", "source": "ESPN team roster/injuries",
             "captured_at": min(value.captured_at for value in maps.values()),
+            "team_captured_at": {team: value.captured_at for team, value in maps.items()},
+            "captured_at_max": max(value.captured_at for value in maps.values()),
             "rosters": {team: value.roster_names for team, value in maps.items()}}
 
 
