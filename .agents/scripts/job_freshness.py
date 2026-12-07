@@ -59,6 +59,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
                                      f"{CP}/nba/*/pregame/13%3A00/attempt-*.json"], 20),
     "nba-wong-choi.warmup": ([f"{CP}/nba/*/pregame/19%3A00/attempt-*.json"], 28),
     "nba-wong-choi.production": ([f"{CP}/nba/*/pregame/21%3A00/attempt-*.json", f"{NBD}/logs/launchd-production.log"], 28),
+    "nba-wong-choi.bet-return": ([f"{NBD}/logs/run-*-bet-return.json"], 28),
     "nba-wong-choi.health": ([f"{CP}/nba/*/health/*/attempt-*.json"], 28),
     "nba-wong-choi.postgame": ([f"{CP}/nba/*/postgame/*/attempt-*.json"], 1),
     "tennis-wong-choi.betfair": ([f"{TLOG}/tennis_betfair_tick.log"], 1),

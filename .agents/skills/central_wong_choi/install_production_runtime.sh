@@ -24,6 +24,7 @@ LABELS=(
   com.antigravity.hkjc-wong-choi.startup
   com.antigravity.hkjc-wong-choi.watch
   com.antigravity.hkjc-wong-choi.weekly
+  com.antigravity.nba-wong-choi.bet-return
   com.antigravity.nba-wong-choi.final-refresh
   com.antigravity.nba-wong-choi.health
   com.antigravity.nba-wong-choi.postgame

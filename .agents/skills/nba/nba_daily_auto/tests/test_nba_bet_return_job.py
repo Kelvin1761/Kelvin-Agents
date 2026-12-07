@@ -1,0 +1,248 @@
+import signal
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import nba_bet_return_job as job
+
+
+@pytest.fixture
+def setup_job(tmp_path, monkeypatch):
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    (snapshot / 'Sportsbet_Odds_A_B.json').write_text('{}')
+    calls, frozen = [], []
+    monkeypatch.setattr(job.bonus, 'records', lambda: frozen)
+    monkeypatch.setattr(job.schedule, 'live_dir', lambda day: tmp_path)
+    monkeypatch.setattr(job.schedule, 'latest_snapshot', lambda *a, **kw: snapshot)
+    monkeypatch.setattr(job.schedule, 'load_espn_events', lambda day: ({'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, True))
+    monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **kw: {'errors': {}, 'unmatched': []})
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [], 'game_reasons': {}})
+    def freeze(day, result):
+        frozen.append({'target_date': day, 'rule': job.bonus.RULE, **result})
+        return frozen[-1]
+    monkeypatch.setattr(job.bonus, 'freeze', freeze)
+    monkeypatch.setattr(job.bonus, 'card', lambda day, picks: 'card' if picks else '今日冇合資格組合')
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(job.schedule, 'send_message', lambda *a, **kw: calls.append(('notify', a, kw)) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: calls.append(('deploy', a)) or 'ok')
+    return calls, frozen
+
+
+def test_empty_freezes_and_retry_is_noop(setup_job):
+    calls, frozen = setup_job
+    assert job.run_day('2026-12-08') == 'complete'
+    assert frozen[0]['picks'] == []
+    assert calls[0][1][0] == '今日冇合資格組合'
+    assert calls[0][2]['audience'] == 'content'
+    assert job.run_day('2026-12-08') == 'complete'
+    assert len(calls) == 1
+    job.deploy_frozen('2026-12-08')
+    job.deploy_frozen('2026-12-08')
+    assert [c[0] for c in calls] == ['notify', 'deploy']
+
+
+def test_pick_publishes_then_deploys(setup_job, monkeypatch):
+    calls, _ = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    job.run_day('2026-12-08')
+    job.deploy_frozen('2026-12-08')
+    assert [c[0] for c in calls] == ['notify', 'deploy']
+    assert calls[0][1][0] == 'card'
+
+
+@pytest.mark.parametrize('failure', ['capture', 'quote', 'timeout'])
+def test_failure_does_not_freeze_or_publish_and_can_retry(setup_job, monkeypatch, failure):
+    calls, frozen = setup_job
+    if failure == 'capture':
+        monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **kw: {'errors': {'A_B': 'bad parse'}})
+    elif failure == 'quote':
+        monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [], 'game_reasons': {'4': {'A_B': 'quote_unavailable'}}})
+    else:
+        monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **kw: signal.raise_signal(signal.SIGALRM))
+    with pytest.raises((RuntimeError, job.CaptureTimeout)):
+        job.run_day('2026-12-08')
+    assert not frozen and not calls
+    monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **kw: {'errors': {}, 'unmatched': []})
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    job.run_day('2026-12-08')
+    assert calls[0][1][0] == 'card'
+
+
+def test_settlement_catches_up_archived_and_skips_pending(monkeypatch):
+    monkeypatch.setattr(job.bonus, 'records', lambda: [{'rule': job.bonus.RULE, 'target_date': f'2026-12-0{d}', 'picks': [1]} for d in (4, 5, 6, 7, 8)])
+    seen, sent = [], []
+    def message(day):
+        seen.append(day)
+        return None if day.endswith('7') else 'settled'
+    monkeypatch.setattr(job.bonus, 'postgame_text', message)
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: sent.append((a, kw)) or {'ok': True})
+    job.settle_recent('2026-12-08')
+    assert seen == ['2026-12-08', '2026-12-07', '2026-12-06', '2026-12-05', '2026-12-04']
+    assert [s[0][0] for s in sent] == ['bet-return:2026-12-08:settled', 'bet-return:2026-12-06:settled', 'bet-return:2026-12-05:settled', 'bet-return:2026-12-04:settled']
+
+
+def test_main_timeout_reports_primary_and_uses_own_lock(tmp_path, monkeypatch):
+    from datetime import datetime
+    import fcntl
+    calls = []
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 7, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    monkeypatch.setattr(job, 'run_day', lambda day: (_ for _ in ()).throw(job.CaptureTimeout()))
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: calls.append((a, kw)))
+    monkeypatch.setattr(sys, 'argv', ['job'])
+    with (tmp_path / 'nba_daily_schedule.lock').open('a') as main_lock:
+        fcntl.flock(main_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert job.main() == 1
+    assert (tmp_path / 'nba_bet_return.lock').exists()
+    assert len(calls) == 1 and calls[0][1]['audience'] == 'primary'
+
+
+def test_notification_failure_still_deploys_and_surfaces_error(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: {'ok': False})
+    with pytest.raises(RuntimeError, match='notification failed'):
+        job.run_day('2026-12-08')
+    assert frozen
+    job.deploy_frozen('2026-12-08')
+    assert calls[0][0] == 'deploy'
+
+
+def test_notification_retries_once_without_redeploy(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    attempts = []
+    def send(*args, **kwargs):
+        attempts.append(args)
+        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+    monkeypatch.setattr(job.schedule, 'send_message', send)
+    with pytest.raises(RuntimeError, match='notification failed'):
+        job.run_day('2026-12-08')
+    job.deploy_frozen('2026-12-08')
+    job.run_day('2026-12-08')
+    job.run_day('2026-12-08')
+    assert len(attempts) == 2 and len(frozen) == 1
+    assert [c[0] for c in calls] == ['deploy']
+
+
+def test_deployment_retries_once_without_resending(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    attempts = []
+    def deploy(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise RuntimeError('failed')
+        return 'ok'
+    monkeypatch.setattr(job.schedule, '_deploy', deploy)
+    job.run_day('2026-12-08')
+    with pytest.raises(RuntimeError, match='deployment failed'):
+        job.deploy_frozen('2026-12-08')
+    job.deploy_frozen('2026-12-08')
+    job.deploy_frozen('2026-12-08')
+    assert len(attempts) == 2 and len(frozen) == 1
+    assert [c[0] for c in calls] == ['notify']
+
+
+def test_settlement_notification_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(job.bonus, 'records', lambda: [{'rule': job.bonus.RULE, 'target_date': '2026-12-08', 'picks': [1]}])
+    monkeypatch.setattr(job.bonus, 'postgame_text', lambda day: 'settled')
+    attempts = []
+    def send(*args, **kwargs):
+        attempts.append(args)
+        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+    monkeypatch.setattr(job.schedule, 'send_message', send)
+    with pytest.raises(RuntimeError, match='settlement notification failed'):
+        job.settle_recent('2026-12-08')
+    job.settle_recent('2026-12-08')
+    job.settle_recent('2026-12-08')
+    assert len(attempts) == 2
+
+
+def test_partial_snapshot_never_freezes(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.schedule, 'snapshot_is_partial', lambda snapshot: True)
+    with pytest.raises(RuntimeError, match='complete production snapshot'):
+        job.run_day('2026-12-08')
+    assert not calls and not frozen
+
+
+def test_other_game_failure_does_not_block_valid_pick(setup_job, monkeypatch, tmp_path):
+    calls, frozen = setup_job
+    (tmp_path / 'snapshot' / 'Sportsbet_Odds_C_D.json').write_text('{}')
+    monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **k: {'errors': {'C_D': 'bad'}, 'unmatched': []})
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **k: {'picks': [{'leg_count': 3}], 'game_reasons': {'3': {'C_D': 'quote_unavailable'}}})
+    job.run_day('2026-12-08')
+    assert frozen[0]['picks'] and calls[0][0] == 'notify'
+
+
+def test_deploy_failure_records_failure_and_retries(setup_job, monkeypatch, tmp_path):
+    job.run_day('2026-12-08')
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: 'failed')
+    with pytest.raises(RuntimeError, match='deployment failed'):
+        job.deploy_frozen('2026-12-08')
+    assert job.schedule._read_json(tmp_path / 'bet_return_deployments.json', {})['2026-12-08']['status'] == 'failed'
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: 'ok')
+    job.deploy_frozen('2026-12-08')
+    assert job.schedule._read_json(tmp_path / 'bet_return_deployments.json', {})['2026-12-08'] == 'deployed'
+
+
+def test_deployment_runs_after_h2_lock_released(setup_job, monkeypatch):
+    import fcntl
+    calls, _ = setup_job
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    def deploy(*args):
+        with (job.schedule.STATE_DIR / 'nba_bet_return.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        calls.append(('deploy', args))
+        return 'ok'
+    monkeypatch.setattr(job.schedule, '_deploy', deploy)
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08'])
+    assert job.main() == 0
+    assert [c[0] for c in calls] == ['notify', 'deploy']
+
+
+def test_settlement_seven_calendar_days_ignores_empty_cards(monkeypatch):
+    rows = [{'rule': job.bonus.RULE, 'target_date': f'2026-12-0{d}', 'picks': [] if d >= 6 else [1]} for d in range(1, 9)]
+    monkeypatch.setattr(job.bonus, 'records', lambda: rows)
+    seen = []
+    monkeypatch.setattr(job.bonus, 'postgame_text', lambda day: seen.append(day) or 'settled')
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: {'ok': True})
+    job.settle_recent('2026-12-08')
+    assert seen == ['2026-12-05', '2026-12-04', '2026-12-03', '2026-12-02']
+
+
+def test_standard_launchd_template_runs_after_production_retry():
+    import plistlib
+    root = Path(__file__).resolve().parents[1]
+    templates = root / 'launchd'
+    h2 = plistlib.loads((templates / 'com.antigravity.nba-wong-choi.bet-return.plist.template').read_bytes())
+    prod = plistlib.loads((templates / 'com.antigravity.nba-wong-choi.production.plist.template').read_bytes())
+    times = lambda item: [60 * t['Hour'] + t['Minute'] for t in item['StartCalendarInterval']]
+    assert times(h2) == [21 * 60 + 50, 22 * 60 + 20, 22 * 60 + 50, 23 * 60 + 20, 23 * 60 + 50]
+    assert min(times(h2)) >= max(times(prod)) + 5
+    assert h2['ProgramArguments'] == ['__BET_RETURN_RUNNER__']
+    assert '__BET_RETURN_RUNNER__' in (root / 'install_macos_launchd.sh').read_text()
+    assert not (root / 'install_bet_return.sh').exists()
+
+
+def test_deploy_has_no_alarm_timeout():
+    """Sol r5：父層 SIGALRM 逾時會放鎖而 deploy.sh 子程序繼續上傳。"""
+    import inspect
+    assert 'alarm' not in inspect.getsource(job.deploy_frozen)
+
+
+def test_plist_has_late_retry_slots():
+    import plistlib
+    from pathlib import Path
+    p = Path(job.__file__).parent / 'launchd' / 'com.antigravity.nba-wong-choi.bet-return.plist.template'
+    slots = [(d['Hour'], d['Minute']) for d in plistlib.loads(p.read_bytes())['StartCalendarInterval']]
+    assert slots[0] == (21, 50) and (23, 50) in slots

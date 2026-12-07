@@ -3282,3 +3282,18 @@ test('fallback and failed investigations are not reported as empty findings', ()
   assert.match(legacy, /讀咗 0 個個案/);
   assert.doesNotMatch(legacy, /今日冇搵到有出處嘅線索/);
 });
+
+
+test('Bet Return paper section renders book-specific prices and missing reasons',()=>{
+  const pick={platform:'Ladbrokes',leg_count:4,game_tag:'A_B',odds:2.5,p_win:.4,p_one_miss:.3,bet_edge:0,ev_bonus:.21,ev_cash:.3,state:'one_miss',legs:[
+    {player:'LB Player',market:'pts',line:20,price_book:'Ladbrokes',leg_price:1.6,leg_edge:.025,sb_price:9.99},
+    {player:'Wrong book',market:'reb',line:5,price_book:'Sportsbet',leg_price:9.99,leg_edge:.99}]};
+  const tracking={status:'valid',records:[],featured_records:[],bet_return_days:[{target_date:'2026-01-01',picks:[pick],game_reasons:{'3':{'C_D':'quote_below_2'}}}]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+  const html=api.renderSportsWorkspace('nba');
+  assert.match(html,/Bet Return SGM（紙上盤）/);
+  assert.match(html,/Ladbrokes 4 腿/); assert.match(html,/腿價 1\.60 · 腿 edge/);
+  assert.match(html,/注單 edge/);assert.match(html,/失一腳退注碼/);
+  assert.match(html,/3 腿 C_D：報價低於 2\.0/);
+  assert.doesNotMatch(html,/9\.99|99%/);
+});

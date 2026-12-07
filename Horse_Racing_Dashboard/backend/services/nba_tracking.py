@@ -274,6 +274,23 @@ def ladbrokes_summary(records):
             'pending': sum(r.get('state') == 'pending' for r in records)}
 
 
+def _bet_return_days(ledger_root):
+    """Read frozen paper cards and annotate their current settlement, without ROI aggregation."""
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_daily_auto import nba_bonus_sgm, nba_market_ledger
+    days = nba_bonus_sgm.records()
+    result = []
+    for day in days:
+        rows = nba_market_ledger.read_rows(Path(ledger_root), day['target_date'])
+        # Match the dashboard's verified-settlement policy.
+        rows = [r for r in rows if nba_bonus_sgm.verified_settlement(r)]
+        result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows)}
+                                        for p in day.get('picks', [])]})
+    return result
+
+
 def build_tracking(roots, ledger_root, firewall):
     from .multisport_exporter import nba_combos, nba_report_sidecar
     ledger_root = Path(ledger_root)
@@ -527,6 +544,11 @@ def build_tracking(roots, ledger_root, firewall):
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
+    try:
+        bet_return_days = _bet_return_days(ledger_root)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        warnings.append(f'bet_return_unavailable:{type(exc).__name__}')
+        bet_return_days = []
     return {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
             'covered_dates':sorted(folders), 'records':records,
@@ -535,6 +557,7 @@ def build_tracking(roots, ledger_root, firewall):
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
+            'bet_return_days': bet_return_days,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
             'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
