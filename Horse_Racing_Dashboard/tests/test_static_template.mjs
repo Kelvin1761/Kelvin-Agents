@@ -149,6 +149,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
       setLocationSearchForTest: (search) => { window.location.search = search; },
       isNewerSnapshot: typeof isNewerSnapshot === "function" ? isNewerSnapshot : null,
       formatSnapshotStamp: typeof formatSnapshotStamp === "function" ? formatSnapshotStamp : null,
+      formatSydneyStamp: typeof formatSydneyStamp === "function" ? formatSydneyStamp : null,
       sportsPickLines: typeof sportsPickLines === "function" ? sportsPickLines : null,
       sportsLegParts: typeof sportsLegParts === "function" ? sportsLegParts : null,
       sportsAnalysisCards: typeof sportsAnalysisCards === "function" ? sportsAnalysisCards : null,
@@ -3183,4 +3184,34 @@ test('tennis prop labels raw, no-vig and pricing probabilities separately', () =
   assert.match(html,/原始模型 61/);
   assert.match(html,/去水市場 46/);
   assert.match(html,/定價用機率 47/);
+});
+
+test('tennis visible price formats timestamp in Sydney MM-DD HH:mm and mobile CSS rules wrap without clipping', () => {
+  const { formatSydneyStamp, tennisRenderBets } = loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
+  assert.equal(formatSydneyStamp('2026-12-06T12:36:04Z'), '12-06 23:36');
+  assert.equal(formatSydneyStamp('2026-12-06T13:05:00Z'), '12-07 00:05');
+  assert.equal(formatSydneyStamp('2026-07-06T12:36:04Z'), '07-06 22:36');
+  for (const junk of ['', null, undefined, 'not-a-date']) {
+    assert.equal(formatSydneyStamp(junk), '');
+  }
+
+  const card = tennisRenderBets([{
+    id: 't-1', kind: 'featured', featured: true, state: 'pending',
+    event_name: 'Player One vs Player Two', selection: 'Player One',
+    market: 'match_winner', odds: 1.85,
+    visible_price: { status: 'visible', odds: 1.8, captured_at: '2026-12-06T12:36:04Z' },
+  }]);
+  assert.match(card, /凍結價 · 最新可見價 1\.80（12-06 23:36）/);
+  assert.doesNotMatch(card, /2026-12-06T12:36:04Z/);
+
+  const template = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  assert.match(template, /\.tennis-pick-odds\{min-width:0;flex-shrink:1;/);
+  assert.match(template, /\.tennis-pick-odds small\{display:block;overflow-wrap:anywhere;/);
+  assert.match(template, /\.tennis-pick-odds small:first-child\{display:inline\}/);
+  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.tennis-pick-panel\{flex-direction:column;align-items:flex-start\}[\s\S]*?\.tennis-pick-odds\{text-align:left\}/);
+  assert.match(template, /\.tennis-edge-legend\{display:flex;flex-wrap:wrap;/);
+  assert.match(template, /\.sports-notice > span \{ min-width: 0; overflow-wrap: anywhere; \}/);
+  assert.match(template, /\.history-card__event \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(template, /\.bet-record-head>div\{min-width:0;overflow-wrap:anywhere\}/);
+  assert.match(template, /\.sports-record > div:first-child \{ min-width: 0; overflow-wrap: anywhere; \}/);
 });
