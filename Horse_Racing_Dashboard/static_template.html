@@ -3941,10 +3941,33 @@ function nbaFeaturedCard(scope,period){
 function nbaFeaturedMain(){if(!['valid','stale'].includes(nbaTrackingFeed().status))return '';const period='day',rows=nbaFeaturedPeriodRows(period).slice().sort((a,b)=>(b.day+String(b.start_time_utc)).localeCompare(a.day+String(a.start_time_utc))),shown=rows.slice(0,12);
  return `<div class="section-label"><h2>⭐ 大細盤精選（紙上盤）</h2><span>一場一注、每日最多 10 注 · <button class="nba-analysis-link" onclick="setSportsTab('featured')">完整紀錄 →</button></span></div>${nbaFeaturedCard('today',period)}${shown.length?'<div class="ou-slips">'+nbaFeaturedSlips(shown)+'</div>'+(rows.length>shown.length?'<div class="nba-notice">顯示最新 '+shown.length+' 注（共 '+rows.length+' 注），其餘喺「⭐ 大細盤精選」。</div>':''):'<div class="nba-missing">'+(period==='day'?'暫未有精選；每晚 21:00 出聽日精選（大細盤開咗盤先有）。':'呢個時段未有精選紀錄。')+'</div>'}`;}
 // 賽前分析併入 NBA 主頁（Kelvin 2026-11-13）：預設收埋，撳「查看賽前分析」打開。
+function lbNoBetLabel(a){
+ if(a.no_bet_reason==='quote_under_2')return `組合報價 ${Number.isFinite(a.odds)?nbaMoney.format(a.odds)+' 倍 ':''}&lt;2.0`;
+ if(a.no_bet_reason==='no_c_combo')return '未有合資格 C 組合';
+ return esc(a.no_bet_reason||'NO_BET');
+}
 function nbaLadbrokesSection(){
- const rows=nbaNormaliseRecords(nbaTrackingFeed().ladbrokes_records).filter(r=>r.day===nbaLatestDay(nbaNormaliseRecords(nbaTrackingFeed().ladbrokes_records))||r.state==='pending'),all=nbaNormaliseRecords(nbaTrackingFeed().ladbrokes_records),done=all.filter(r=>r.state==='won'||r.state==='lost');
+ const all=nbaNormaliseRecords(nbaTrackingFeed().ladbrokes_records),latestBetDay=nbaLatestDay(all),rows=all.filter(r=>r.day===latestBetDay||r.state==='pending'),done=all.filter(r=>r.state==='won'||r.state==='lost');
  const wins=done.filter(r=>r.state==='won').length, profit=done.reduce((n,r)=>n+(nbaPnl(r)||0),0), roi=done.length?profit/done.length*100:null;
- return `<div class="section-label nba-sgm-head"><h2>🧾 Ladbrokes SGM（紙上追蹤）</h2><span title="同 Sportsbet 穩膽同一個模型（C 公式），腿價同組合報價用 Ladbrokes；21:00 唯一注單；只追蹤、唔入 ROI 板、唔發 Telegram（EXP-20261203-41）">同一個模型 · 腿價同組合價用 Ladbrokes</span><span>累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}</span></div>${rows.length?'<div class="bet-list">'+nbaRenderBets(rows,'today')+'</div>':'<div class="nba-missing">未有紀錄（2026-12-04 起）</div>'}`;
+ const act=Array.isArray(nbaTrackingFeed().ladbrokes_activity)?nbaTrackingFeed().ladbrokes_activity:[],latestActDay=nbaLatestDay(act);
+ let notice='';
+ const lbFmtItem=a=>`${esc(a.event_name||String(a.game_tag||'').replace(/_/g,' @ '))}：${lbNoBetLabel(a)}`;
+ if(latestActDay&&latestActDay>latestBetDay){
+  const dayAct=act.filter(a=>a.day===latestActDay),dayNoBets=dayAct.filter(a=>a.decision==='NO_BET');
+  if(dayNoBets.length&&dayNoBets.length===dayAct.length){
+   const nQuoted=dayNoBets.filter(a=>Number.isFinite(a.odds)).length;
+   const items=dayNoBets.map(lbFmtItem).join('；');
+   notice=`<div class="nba-notice">最新分析（${esc(latestActDay)}）：已分析 ${dayNoBets.length} 場（${nQuoted} 場取得組合報價），全部 NO_BET（${items}）。${latestBetDay?`以下顯示最近有落注日（${esc(latestBetDay)}）紀錄。`:''}</div>`;
+  }
+ }else if(latestActDay&&latestActDay===latestBetDay){
+  const dayNoBets=act.filter(a=>a.day===latestActDay&&a.decision==='NO_BET');
+  if(dayNoBets.length){
+   const nQuoted=dayNoBets.filter(a=>Number.isFinite(a.odds)).length;
+   const items=dayNoBets.map(lbFmtItem).join('；');
+   notice=`<div class="nba-notice">${esc(latestActDay)} 另有 ${dayNoBets.length} 場已分析（${nQuoted} 場取得組合報價）但 NO_BET（${items}）。</div>`;
+  }
+ }
+ return `<div class="section-label nba-sgm-head"><h2>🧾 Ladbrokes SGM（紙上追蹤）</h2><span title="同 Sportsbet 穩膽同一個模型（C 公式），腿價同組合報價用 Ladbrokes；21:00 唯一注單；只追蹤、唔入 ROI 板、唔發 Telegram（EXP-20261203-41）">同一個模型 · 腿價同組合價用 Ladbrokes</span><span>累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}</span></div>${notice}${rows.length?'<div class="bet-list">'+nbaRenderBets(rows,'today')+'</div>':'<div class="nba-missing">未有紀錄（2026-12-04 起）</div>'}`;
 }
 function nbaLatestDay(rows){return rows.reduce((m,r)=>r.day>m?r.day:m,'');}
 function nbaPregameSection(latest){if(!latest?.games?.length)return '';return `<details class="panel nba-pregame" id="nba-pregame"><summary><b>賽前分析</b> · ${esc(latest.event_date)} · ${Number(latest.coverage?.analysed_games||0)}／${latest.games.length} 場已分析 · ${Number(latest.coverage?.review_candidates||0)} 個 SGM 候選</summary><div class="nba-notice">正式穩膽 = steady（C）：真實組合價 ≥2.0、冇 EV 閘，模型預期 EV 為負；累計 −10u 自動暫停。</div>${renderNbaLatestAnalysis(latest)}</details>`;}

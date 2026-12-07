@@ -276,8 +276,8 @@ def build_tracking(roots, ledger_root, firewall):
                 continue
             if day >= TRACKING_START_DATE:
                 folders.setdefault(day, []).append(folder)
-    records, featured_records, ladbrokes_records = [], [], []
-    ladbrokes_seen = set()
+    records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
+    ladbrokes_seen, ladbrokes_scanned_days = set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -300,6 +300,8 @@ def build_tracking(roots, ledger_root, firewall):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
         if None in excluded:
+            if day >= '2026-12-04':
+                ladbrokes_scanned_days.add(day)
             continue
         publications = []
         for folder in sources:
@@ -308,15 +310,21 @@ def build_tracking(roots, ledger_root, firewall):
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
             reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
             for folder in sources:
-                for file in sorted(folder.glob('Ladbrokes_SGM_*.json')):
+                sgm_files = sorted(folder.glob('Ladbrokes_SGM_*.json'))
+                if sgm_files:
+                    ladbrokes_scanned_days.add(day)
+                for file in sgm_files:
                     try:
                         data = json.loads(file.read_text())
                         tag = data.get('tag')
                         odds = data.get('odds')
                         identity = f'nba:{day}:{tag}:ladbrokes_sgm'
-                        if (not tag or tag in excluded or data.get('target_date') != day
-                                or identity in ladbrokes_seen or data.get('decision') != 'BET'
-                                or not _number(odds) or odds < MIN_SGM_PRICE or not data.get('legs')):
+                        decision = data.get('decision')
+                        valid_bet = (decision == 'BET' and _number(odds)
+                                     and odds >= MIN_SGM_PRICE and bool(data.get('legs')))
+                        if not tag or tag in excluded or data.get('target_date') != day:
+                            continue
+                        if decision != 'NO_BET' and not valid_bet:
                             continue
                         try:   # 報價一定要喺開波前（EXP-20261203-41；Sol 2026-12-03）
                             quoted_at = datetime.fromisoformat(str(data.get('captured_at')).replace('Z', '+00:00'))
@@ -324,6 +332,19 @@ def build_tracking(roots, ledger_root, firewall):
                             if quoted_at.tzinfo is None or tip_at.tzinfo is None or quoted_at >= tip_at:
                                 continue
                         except (TypeError, ValueError):
+                            continue
+                        activity_row = {
+                            'id': identity, 'day': day, 'game_tag': tag,
+                            'event_name': tag.replace('_', ' @ '),
+                            'decision': decision, 'no_bet_reason': data.get('no_bet_reason'),
+                            'odds': odds if _number(odds) else None,
+                            'captured_at': data.get('captured_at'),
+                            'lb_coverage': data.get('lb_coverage'),
+                        }
+                        if not valid_bet:
+                            ladbrokes_activity.setdefault(identity, activity_row)
+                            continue
+                        if identity in ladbrokes_seen:
                             continue
                         sidecar, priced = {}, {}
                         report = reports.get((data.get('snapshot_id'), tag))
@@ -355,6 +376,7 @@ def build_tracking(roots, ledger_root, firewall):
                             'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
+                        ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
@@ -495,7 +517,9 @@ def build_tracking(roots, ledger_root, firewall):
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
-            'ladbrokes_records': ladbrokes_records, 'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
+            'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
+            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
+            'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),
             'recal_forward':_recal_forward(ledger_root),

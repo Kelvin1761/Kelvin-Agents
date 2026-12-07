@@ -587,6 +587,7 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     assert out['records'] == [] and out['featured_records'] == []
     assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['profit'] == 1.5
     assert out['ladbrokes_summary']['bets'] == 1 and out['ladbrokes_summary']['wins'] == 1
+    assert [(a['game_tag'], a['decision']) for a in out['ladbrokes_activity']] == [(TAG, 'BET'), ('NO_BET', 'NO_BET')]
     rec = out['ladbrokes_records'][0]   # 同 Sportsbet SGM 卡同一個形狀（Kelvin 2026-12-03）
     assert rec['book'] == 'ladbrokes' and rec['tracking_kind'] == 'formal'
     assert [leg['stat'] for leg in rec['legs']] == ['PTS', 'REB']
@@ -594,6 +595,114 @@ def test_ladbrokes_paper_settlement_and_isolation(tmp_path):
     out = build(tmp_path)
     assert out['ladbrokes_records'][0]['state'] == 'void'
     assert out['ladbrokes_summary']['bets'] == 0
+
+
+def test_ladbrokes_activity_records_no_bet_and_rejects_late_capture(tmp_path):
+    day = '2026-12-05'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    base = {'target_date': day, 'decision': 'NO_BET', 'no_bet_reason': 'quote_under_2', 'odds': 1.89, 'legs': [],
+            'captured_at': '2026-12-04T10:04:00+00:00', 'event_start_time': '2026-12-05T11:10:00+00:00',
+            'lb_coverage': {'matched': 199, 'total': 237}}
+    (folder / 'Ladbrokes_SGM_PHI_ATL.json').write_text(json.dumps({**base, 'tag': 'PHI_ATL'}))
+    # 開波後先報價嘅 NO_BET 一樣要被擋走
+    (folder / 'Ladbrokes_SGM_LATE_GAME.json').write_text(
+        json.dumps({**base, 'tag': 'LATE_GAME', 'captured_at': '2026-12-05T12:00:00+00:00'})
+    )
+    # 壞掉嘅 BET（legs: [null]）被結算拒收時，唔可以殘留喺 ladbrokes_activity（Sol 2026-12-04）
+    (folder / 'Ladbrokes_SGM_BAD_BET.json').write_text(
+        json.dumps({**base, 'tag': 'BAD_BET', 'decision': 'BET', 'no_bet_reason': None, 'odds': 2.2, 'legs': [None]})
+    )
+    out = build(tmp_path)
+    assert out['ladbrokes_records'] == []
+    assert out['ladbrokes_summary']['bets'] == 0
+    assert len(out['ladbrokes_activity']) == 1
+    assert 'ladbrokes_unavailable:2026-12-05:Ladbrokes_SGM_BAD_BET.json' in out['warnings']
+    act = out['ladbrokes_activity'][0]
+    assert act['day'] == day and act['game_tag'] == 'PHI_ATL' and act['event_name'] == 'PHI @ ATL'
+    assert act['decision'] == 'NO_BET' and act['no_bet_reason'] == 'quote_under_2' and act['odds'] == 1.89
+
+
+def test_ladbrokes_multi_root_bet_overrides_no_bet_and_merge_drops_bad_cached_bet(tmp_path):
+    """Sol r2/r3（2026-12-04）：多目錄 BET 覆蓋 NO_BET；ladbrokes_scanned_days 統一清走失效或轉為 NO_BET 嘅舊快取。"""
+    import services.nba_tracking as nt
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+
+    day = '2026-12-05'
+    root_a, root_b = tmp_path / 'a', tmp_path / 'b'
+    (root_a / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_b / f'{day} NBA Analysis').mkdir(parents=True)
+    legs = [{'player': 'P1', 'team': 'PHI', 'market': 'pts', 'line': 20, 'side': 'over', 'lb_price': 1.5, 'sb_price': 1.4}]
+    no_bet = {'target_date': day, 'tag': TAG, 'decision': 'NO_BET', 'no_bet_reason': 'quote_under_2', 'odds': 1.9,
+              'legs': [], 'captured_at': '2026-12-04T10:00:00+00:00', 'event_start_time': '2026-12-05T11:10:00+00:00'}
+    bet = {**no_bet, 'decision': 'BET', 'no_bet_reason': None, 'odds': 2.2, 'legs': legs, 'sb_combo': {}}
+    (root_a / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(no_bet))
+    (root_b / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(bet))
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    out = nt.build_tracking([root_a, root_b], ledger, lambda *a, **kw: [])
+    assert out['ladbrokes_scanned_days'] == [day]
+    assert len(out['ladbrokes_records']) == 1 and out['ladbrokes_records'][0]['odds'] == 2.2
+    assert len(out['ladbrokes_activity']) == 1 and out['ladbrokes_activity'][0]['decision'] == 'BET'
+
+    # 就算當日全部檔案都被拒收（例如低於 2.0 嘅 BAD_BET），ladbrokes_scanned_days 仍要包含嗰日
+    root_bad = tmp_path / 'bad'
+    (root_bad / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_bad / f'{day} NBA Analysis' / 'Ladbrokes_SGM_UNDER2.json').write_text(
+        json.dumps({**no_bet, 'tag': 'UNDER2', 'decision': 'BET', 'odds': 1.85, 'legs': legs})
+    )
+    out_bad = nt.build_tracking([root_bad], ledger, lambda *a, **kw: [])
+    assert out_bad['ladbrokes_records'] == [] and out_bad['ladbrokes_activity'] == []
+    assert out_bad['ladbrokes_scanned_days'] == [day]
+
+    # Case 1: ladbrokes_scanned_days 清走當日舊 BET，保留未被重掃嘅前一日紀錄
+    prev_id = 'nba:2026-12-04:WAS_MIA:ladbrokes_sgm'
+    bad_id = f'nba:{day}:BAD_BET:ladbrokes_sgm'
+    old1 = {
+        'status': 'valid', 'records': [], 'featured_records': [],
+        'ladbrokes_records': [{'id': prev_id, 'day': '2026-12-04', 'state': 'won'}, {'id': bad_id, 'day': day, 'state': 'pending'}],
+        'ladbrokes_activity': [{'id': prev_id, 'day': '2026-12-04', 'decision': 'BET'}, {'id': bad_id, 'day': day, 'decision': 'BET'}],
+    }
+    fresh1 = {
+        'status': 'valid', 'covered_dates': [day], 'records': [], 'featured_records': [],
+        'ladbrokes_records': [], 'ladbrokes_activity': [], 'ladbrokes_scanned_days': [day],
+    }
+    m1 = _merge_sports_feed({'sports': {'nba': {'tracking': old1}}}, {'sports': {'nba': {'tracking': fresh1}}})['sports']['nba']['tracking']
+    assert [r['id'] for r in m1['ladbrokes_records']] == [prev_id]
+    assert [r['id'] for r in m1['ladbrokes_activity']] == [prev_id]
+
+    # Case 2: 同一 ID 由 cached BET 轉做 fresh NO_BET，兩張表同時替換，唔會同一 ID 既係 BET 又係 NO_BET
+    flip_id = f'nba:{day}:PHI_ATL:ladbrokes_sgm'
+    old2 = {
+        'status': 'valid', 'records': [], 'featured_records': [],
+        'ladbrokes_records': [{'id': flip_id, 'day': day, 'state': 'pending'}],
+        'ladbrokes_activity': [{'id': flip_id, 'day': day, 'decision': 'BET'}],
+    }
+    fresh2 = {
+        'status': 'valid', 'covered_dates': [day], 'records': [], 'featured_records': [],
+        'ladbrokes_records': [],
+        'ladbrokes_activity': [{'id': flip_id, 'day': day, 'decision': 'NO_BET'}],
+    }
+    m2 = _merge_sports_feed({'sports': {'nba': {'tracking': old2}}}, {'sports': {'nba': {'tracking': fresh2}}})['sports']['nba']['tracking']
+    assert m2['ladbrokes_records'] == []
+    assert [(r['id'], r['decision']) for r in m2['ladbrokes_activity']] == [(flip_id, 'NO_BET')]
+
+    # Case 3: 全日 no_prediction 核銷（Sol r4）都要記落 ladbrokes_scanned_days，令 merge 清走舊快取 BET
+    root_np = tmp_path / 'np'
+    (root_np / f'{day} NBA Analysis').mkdir(parents=True)
+    (root_np / f'{day} NBA Analysis' / f'Ladbrokes_SGM_{TAG}.json').write_text(json.dumps(bet))
+    ledger_np = tmp_path / 'ledger_np'
+    (ledger_np / 'ledger').mkdir(parents=True)
+    (ledger_np / 'ledger' / f'{day}.jsonl').write_text(
+        json.dumps({'row_type': 'no_prediction', 'target_date': day, 'game_tag': None}) + '\n'
+    )
+    out_np = nt.build_tracking([root_np], ledger_np, lambda *a, **kw: [])
+    assert out_np['ladbrokes_records'] == [] and out_np['ladbrokes_activity'] == []
+    assert out_np['ladbrokes_scanned_days'] == [day]
+    m3 = _merge_sports_feed({'sports': {'nba': {'tracking': old1}}}, {'sports': {'nba': {'tracking': out_np}}})['sports']['nba']['tracking']
+    assert [r['id'] for r in m3['ladbrokes_records']] == [prev_id]
+    assert [r['id'] for r in m3['ladbrokes_activity']] == [prev_id]
 
 
 def test_min_sgm_price_matches_engine():
