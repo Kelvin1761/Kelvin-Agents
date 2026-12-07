@@ -77,6 +77,7 @@ from au_research_evidence import (  # noqa: E402
     SETTLEMENT_STATUS_NAME,
     SETTLEMENT_STATUS_SCHEMA,
     build_feature_projection,
+    validate_snapshot_projection,
     capture_settlement_evidence,
     resolve_settlement_evidence,
 )
@@ -2926,6 +2927,14 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS
                     for path in folder.glob(pattern) if path.is_file() and path.stat().st_size > 0}),
             )
+            # Candidate verification is observational until downstream publication
+            # adopts race versions. It must not change the legacy publish gate.
+            try:
+                races = validate_snapshot_projection(snapshot, recommendations)
+                candidate_error = None
+            except Exception as exc:  # noqa: BLE001
+                races = []
+                candidate_error = f"{type(exc).__name__}: {exc}"
             record = record_prediction_decision_if_configured(
                 domain=Domain.AU,
                 event_id=folder.name,
@@ -2946,6 +2955,10 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 "snapshot": str(snapshot),
                 "status": record.get("status"),
                 "prediction_id": record.get("prediction_id"),
+                "candidate_error": candidate_error,
+                "races": [{"race": race, "prediction_id": record.get("prediction_id"),
+                           "manifest_sha256": hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest()}
+                          for race in races],
             }
         )
     runlog.step("prediction-evidence", "ok", meetings=written)

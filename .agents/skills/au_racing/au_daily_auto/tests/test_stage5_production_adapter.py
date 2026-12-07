@@ -63,7 +63,6 @@ def test_prediction_adapter_hash_pins_inputs_projection_and_analysis_odds(
     folder = _prediction_meeting(tmp_path)
     monkeypatch.setenv("WC_AU_SCHED_LOG_DIR", str(tmp_path / "logs"))
     with (
-        mock.patch.object(schedule, "scoring_recommendations", return_value=[]),
         mock.patch.object(
             schedule,
             "record_prediction_decision_if_configured",
@@ -104,7 +103,6 @@ def test_prediction_adapter_records_missing_analysis_without_substituting_mornin
     folder = _prediction_meeting(tmp_path, with_analysis_odds=False)
     monkeypatch.setenv("WC_AU_SCHED_LOG_DIR", str(tmp_path / "logs"))
     with (
-        mock.patch.object(schedule, "scoring_recommendations", return_value=[]),
         mock.patch.object(
             schedule,
             "record_prediction_decision_if_configured",
@@ -221,3 +219,18 @@ def test_morning_review_records_settlement_and_propagates_evidence_failure(
     assert result == schedule.EXIT_TEMPORARY
     settle.assert_called_once_with(mock.ANY, [EVENT])
     assert finish.call_args.args[2] is True
+
+
+def test_candidate_validation_failure_does_not_change_legacy_publication_gate(tmp_path):
+    folder = _prediction_meeting(tmp_path)
+    log = _runlog(tmp_path)
+    with (
+        mock.patch.object(schedule, "validate_snapshot_projection", side_effect=ValueError("mismatch")),
+        mock.patch.object(schedule, "record_prediction_decision_if_configured",
+                          return_value={"status": "appended", "prediction_id": "p"}) as record,
+    ):
+        assert schedule.step_prediction_evidence(log, [folder]) is True
+    record.assert_called_once()
+    entry = log.data["steps"][-1]
+    assert entry["meetings"][0]["races"] == []
+    assert "mismatch" in entry["meetings"][0]["candidate_error"]
