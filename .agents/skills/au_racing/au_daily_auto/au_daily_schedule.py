@@ -158,6 +158,10 @@ class SportsbetSourceUnavailable(TemporaryFailure):
     """Sportsbet source failed; absence of racing has not been established."""
 
 
+class MeetingIndexUnavailable(TemporaryFailure):
+    """A meeting source exists but the meeting index is unavailable."""
+
+
 class SportsbetMaintenance(TemporaryFailure):
     def __init__(self, until: datetime):
         self.until = until
@@ -2409,9 +2413,15 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     if added:
         runlog.step("discover", "allracing-added", race_day=target, meetings=added,
                     reason="NextEvents 只有最近約 30 場；AllRacing 補返當日其餘澳洲場次")
-    index = fetch_date_index(runlog, target)
+    try:
+        index = fetch_date_index(runlog, target)
+    except TemporaryFailure as exc:
+        if api_venues:
+            raise MeetingIndexUnavailable(str(exc)) from exc
+        raise
     if not index:
-        raise TemporaryFailure(f"{target} 索引頁冇任何場次")
+        error = MeetingIndexUnavailable if api_venues else TemporaryFailure
+        raise error(f"{target} 索引頁冇任何場次")
 
     runlog.step("discover", "ok", race_day=target, index_meetings=len(index),
                 api_venues=sorted(api_venues))
@@ -3063,7 +3073,11 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
         runlog.step("refresh-active", "nothing-to-do")
         return []
 
-    events = api_next_events(runlog)
+    try:
+        events = api_next_events(runlog)
+    except TemporaryFailure as exc:
+        runlog.warn(f"NextEvents 不可用，逐場覆核使用賽事頁資料：{exc}")
+        events = []
     api = events_by_day(events)
     updated: list[Path] = []
     remaining = list(folders)
@@ -4817,7 +4831,7 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
         if set(reasons) != {"hard_temporary"}:
             runlog.data["pure_maintenance"] = False
         runlog.step("outcome", "partial", retryable=retryable or None,
-                    reasons=reasons, detail="下一次排程會接住做")
+                    reasons=reasons, detail="今次執行未完全成功")
         runlog.finish("partial")
         return EXIT_TEMPORARY
     runlog.finish("ok")
@@ -5138,8 +5152,12 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             runlog.error("fill-today", str(exc), reason="sportsbet_source_unavailable")
             temporary = True
             runlog.data["other_temporary"] = True
+        except MeetingIndexUnavailable as exc:
+            runlog.error("fill-today", str(exc), reason="meeting_index_unavailable")
+            temporary = True
+            runlog.data["other_temporary"] = True
         except TemporaryFailure as exc:
-            # 今日冇賽事、索引頁攞唔到 —— 都唔應該令早更失敗。
+            # 未有可用場次來源，保留原有跳過行為。
             runlog.step("fill-today", "skipped", detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             runlog.error("fill-today", f"{type(exc).__name__}: {exc}")

@@ -86,7 +86,7 @@ def notify_once(until: datetime, notify) -> bool:
                     continue
             if key in recent:
                 return True
-            if notify(f"Sportsbet 維護至 {until.astimezone(SYDNEY):%Y-%m-%d %H:%M %Z}（悉尼時間）；等候下一個可補分析時段"):
+            if notify(f"Sportsbet API 回報維護至 {until.astimezone(SYDNEY):%Y-%m-%d %H:%M %Z}（悉尼時間）"):
                 recent[key] = now.isoformat()
                 tmp = STATE.with_suffix(f".{os.getpid()}.tmp")
                 tmp.write_text(json.dumps({"notified_at": recent}, ensure_ascii=False), encoding="utf-8")

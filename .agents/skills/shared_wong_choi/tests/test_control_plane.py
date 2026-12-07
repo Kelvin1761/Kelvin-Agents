@@ -305,7 +305,7 @@ def test_au_maintenance_defers_reentry_until_elapsed_deadline(tmp_path):
     assert M._next_request(request, tmp_path, retry, now=end + timedelta(minutes=15)).identity.attempt == 2
 
 
-def test_au_maintenance_never_immediately_retries_even_if_end_expired():
+def test_au_maintenance_retries_when_cooldown_expired():
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -318,9 +318,9 @@ def test_au_maintenance_never_immediately_retries_even_if_end_expired():
     adapter = SimpleNamespace(execute=Mock(side_effect=[partial(now), success]))
     M.execute_with_retry(adapter, request, RetryPolicy(max_attempts=3))
     assert adapter.execute.call_count == 1
-    adapter.execute = Mock(side_effect=[partial(now - timedelta(minutes=16)), success])
-    M.execute_with_retry(adapter, request, RetryPolicy(max_attempts=3))
-    assert adapter.execute.call_count == 1
+    adapter.execute = Mock(side_effect=[partial(now - timedelta(hours=1)), success])
+    assert M.execute_with_retry(adapter, request, RetryPolicy(max_attempts=3)) == success
+    assert adapter.execute.call_count == 2
 
 
 def test_main_returns_75_without_starting_deferred_au_attempt(tmp_path, monkeypatch, capsys):

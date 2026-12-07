@@ -69,6 +69,7 @@ def test_alert_dedup_corruption_and_run_payload(tmp_path, monkeypatch):
     S.handle_sportsbet_maintenance(run, error)
     S.handle_sportsbet_maintenance(run, error)
     push.assert_called_once()
+    assert "補分析" not in push.call_args.args[0]
     assert push.call_args.kwargs == {"audience": "primary", "include_ntfy": False}
     assert json.loads(run.path.read_text())["maintenance_until"] == error.until.isoformat()
     assert "requests" not in json.loads(M.STATE.read_text())
@@ -202,3 +203,58 @@ def test_notification_failure_recorded_after_event(tmp_path, monkeypatch):
     monkeypatch.setattr(au_notify, "push", push)
     S.handle_sportsbet_maintenance(log, S.SportsbetMaintenance(datetime.now(M.SYDNEY)))
     assert log.data["steps"][-1]["status"] == "not-sent"
+
+
+@pytest.mark.parametrize("error_type", ["maintenance", "unavailable"])
+def test_refresh_uses_race_pages_when_next_events_503(tmp_path, monkeypatch, error_type):
+    today = date(2026, 12, 8)
+    folder = tmp_path / "meeting"
+    log = S.RunLog("morning", today, tmp_path / "run.json", notify=False)
+    monkeypatch.setattr(S, "dashboard_au_meetings", lambda _: [{"date": today.isoformat(), "venue": "Randwick", "key": "meeting"}])
+    monkeypatch.setattr(S, "find_meeting_dir", lambda *_: folder)
+    error = (S.SportsbetMaintenance(datetime.now(M.SYDNEY) + timedelta(hours=1))
+             if error_type == "maintenance" else S.SportsbetSourceUnavailable("503"))
+    monkeypatch.setattr(S, "api_next_events", Mock(side_effect=error))
+    refresh = Mock(return_value=True)
+    monkeypatch.setattr(S, "refresh_one_meeting", refresh)
+    assert S.step_refresh_active(log, today) == [folder]
+    refresh.assert_called_once_with(log, folder, {})
+    monkeypatch.setattr(S, "api_day_meetings", Mock(return_value=["Randwick"]))
+    monkeypatch.setattr(S, "fetch_date_index", Mock(side_effect=RuntimeError("index reached")))
+    with pytest.raises(RuntimeError, match="index reached"):
+        S.step_analyse_next_day(log, today, target_day=today.isoformat())
+
+
+@pytest.mark.parametrize("index_error", [False, True])
+def test_morning_maintenance_and_missing_index_is_mixed_failure(tmp_path, monkeypatch, index_error):
+    import au_notify, au_diagnose
+    today = date(2026, 12, 8)
+    end = datetime.now(M.SYDNEY) + timedelta(hours=1)
+    log = S.RunLog("morning", today, tmp_path / "run.json")
+    args = SimpleNamespace(skip_review=True, skip_deploy=True, skip_analysis=False,
+                           skip_refresh=False, max_meetings=0, rounds=1, round_gap=0)
+    monkeypatch.setattr(M, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(au_notify, "push", Mock(return_value=["telegram(test): ok"]))
+    send = Mock(return_value=[])
+    monkeypatch.setattr(au_notify, "send", send)
+    monkeypatch.setattr(au_diagnose, "diagnose", lambda *_: "index unavailable")
+    monkeypatch.setattr(au_diagnose, "runs", lambda: [])
+    monkeypatch.setattr(au_diagnose, "phone_summary", lambda x: x)
+    monkeypatch.setattr(au_diagnose, "BUNDLE", tmp_path / "diagnosis.txt")
+    monkeypatch.setattr(S, "step_race_start_times", Mock(side_effect=S.SportsbetMaintenance(end)))
+    monkeypatch.setattr(S, "step_refresh_active", Mock(return_value=[]))
+    monkeypatch.setattr(S, "api_next_events", Mock(return_value=[]))
+    monkeypatch.setattr(S, "api_day_meetings", Mock(return_value=["Randwick"]))
+    monkeypatch.setattr(S, "fetch_date_index", Mock(side_effect=S.TemporaryFailure("index unavailable")) if index_error else Mock(return_value={}))
+    monkeypatch.setattr(S, "step_prediction_evidence", Mock(return_value=True))
+    monkeypatch.setattr(S, "step_dashboard", Mock(return_value=True))
+    monkeypatch.setattr(S, "step_mirror_reports", Mock())
+    monkeypatch.setattr(S, "push_run_summary", Mock())
+    monkeypatch.setattr(S, "close_browser", Mock())
+    assert S.run_morning(log, args, today) == S.EXIT_TEMPORARY
+    assert log.data["other_temporary"] is True
+    assert log.data["pure_maintenance"] is False
+    assert any(e.get("reason") == "meeting_index_unavailable" for e in log.data["errors"])
+    assert "下一次排程" not in next(s["detail"] for s in log.data["steps"] if s.get("step") == "outcome" and s.get("status") == "partial")
+    send.assert_called_once()
+    assert any(e.get("reason") == "meeting_index_unavailable" for e in send.call_args.args[0]["errors"])
