@@ -54,6 +54,7 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
         sys.path.insert(0, _p)
 
 from wongchoi_paths import AU_RACING, AU_RACING_MIRROR  # noqa: E402
+from sportsbet_maintenance import sportsbet_maintenance  # noqa: E402
 
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
 if str(SHARED_WC) not in sys.path:
@@ -640,6 +641,13 @@ def api_next_events(runlog: RunLog) -> list[dict]:
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(NEXT_EVENTS_URL, timeout=30)
+        if response.status_code == 503 and hasattr(runlog, "sportsbet_maintenance_until"):
+            try:
+                until = sportsbet_maintenance(response)
+            except Exception:  # noqa: BLE001 — diagnostics must not alter API fallback
+                until = None
+            if until is not None:
+                runlog.sportsbet_maintenance_until = until
         payload = response.json() if response.status_code == 200 else None
     except Exception as exc:  # noqa: BLE001
         runlog.warn(f"NextEvents API 攞唔到（{type(exc).__name__}: {exc}）")
@@ -817,6 +825,13 @@ def api_day_meetings(runlog: RunLog, day: str,
                                    verbose=False, cache_only=False)
     try:
         response = fetcher.session.get(ALL_RACING_URL.format(day=day), timeout=30)
+        if response.status_code == 503 and hasattr(runlog, "sportsbet_maintenance_until"):
+            try:
+                until = sportsbet_maintenance(response)
+            except Exception:  # noqa: BLE001 — diagnostics must not alter API fallback
+                until = None
+            if until is not None:
+                runlog.sportsbet_maintenance_until = until
         payload = response.json() if response.status_code == 200 else None
     except Exception as exc:  # noqa: BLE001
         runlog.warn(f"AllRacing API 攞唔到（{type(exc).__name__}: {exc}）")
@@ -2308,6 +2323,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     六個 08-09 場次抽到一個，其餘五個 pending，冇任何後續步驟會再碰佢哋。
     """
     runlog.step("analyse-next-day", "start")
+    runlog.sportsbet_maintenance_until = None
     events = api_next_events(runlog)
     by_day = events_by_day(events)
     if target_day:
@@ -2325,8 +2341,12 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # the day, without going (racecard going is used until NextEvents reaches it).
     first_starts: dict[str, int] = {}
     race_starts: dict[str, dict] = {}
-    day_list = api_day_meetings(runlog, target, starts=first_starts,
-                                race_starts=race_starts)
+    try:
+        day_list = api_day_meetings(runlog, target, starts=first_starts,
+                                    race_starts=race_starts)
+    finally:
+        maintenance_until = runlog.sportsbet_maintenance_until
+        del runlog.sportsbet_maintenance_until
     added = [name for name in day_list
              if not any(_venue_key(name) == _venue_key(v) for v in api_venues)]
     for name in added:
@@ -2347,6 +2367,8 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # brighton、assiniboia_downs）。所以 API 配對係硬性要求，唔係警告：配唔到
     # 就唔分析，並且喺 log 列出被剔走嘅場次。
     if not api_venues:
+        if maintenance_until is not None:
+            raise TemporaryFailure(f"Sportsbet API 維護中（503），回報恢復時間 {maintenance_until:%Y-%m-%d %H:%M}（按悉尼時間理解，未經 Sportsbet 確認時區）—— 今次唔分析")
         raise TemporaryFailure(
             f"{target} 攞唔到 API 澳洲場次名單 —— 唔可以由索引頁分辨澳洲同海外，"
             f"今次唔分析（索引頁有 {len(index)} 個場次）")
