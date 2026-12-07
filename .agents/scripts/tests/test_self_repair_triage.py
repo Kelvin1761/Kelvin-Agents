@@ -532,3 +532,18 @@ def test_historical_pure_log_job_uses_approx_end_cutoff_for_quota(tmp_path):
         "輸出過期",
     )
     assert repair.report.unknown[-1]["bucket"] == "kelvin"
+
+
+def test_triage_order_stops_on_success(monkeypatch, tmp_path):
+    import codex_delegate
+    from types import SimpleNamespace
+    calls = []
+    monkeypatch.setattr(codex_delegate, 'automation_order', lambda xs: ['agy_sonnet', 'hydrogen'] + [x for x in xs if x not in ('agy_sonnet', 'hydrogen')])
+    def run(cmd, **kwargs):
+        calls.append(cmd[3])
+        Path(cmd[cmd.index('--out') + 1]).write_text('{"cause":"ok"}')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(T.subprocess, 'run', run)
+    bundle = tmp_path / 'bundle'; bundle.write_text('{}')
+    data, err, who = T.ask_ai('x', bundle, tmp_path)
+    assert data['cause'] == 'ok' and not err and who == 'agy_sonnet' and calls == ['agy_sonnet']

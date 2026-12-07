@@ -14,6 +14,9 @@ import review_ai as R  # noqa: E402
 @pytest.fixture(autouse=True)
 def isolate_control_state(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    monkeypatch.setattr(R.codex_delegate, "automation_order", lambda xs: xs)
+    monkeypatch.setattr(R, "_run_agy_writer", lambda *a: (None, "agy unavailable"))
+    monkeypatch.setattr(R, "_delegate_review", lambda *a, **k: ([], "agy unavailable"))
 
 REVIEW = {"summary": {"races": 9, "slots": 27, "model_top3_hits": 12, "market_top3_hits": 13, "model_top1_wins": 1,
                       "fav_wins": 2, "winner_in_model_top5": 4, "model_logloss_top3": 0.5478},
@@ -591,3 +594,57 @@ def test_daily_rerun_reads_archived_review(tmp_path, monkeypatch):
     except Exception:   # noqa: BLE001 —— 之後嘅步驟唔係今次測試重點
         pass
     assert seen == [arch / "2026-11-05.json"]
+
+
+def test_writer_obeys_automation_order(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(R.codex_delegate, 'automation_order', lambda xs: ['luna', 'hydrogen'] + [x for x in xs if x not in ('luna', 'hydrogen')])
+    monkeypatch.setattr(R, '_run_codex_writer', lambda *a, **kw: (calls.append(kw['role']) or {'narrative': 'ok'}, ''))
+    monkeypatch.setattr(R, '_run_hydrogen_writer', lambda *a: (_ for _ in ()).throw(AssertionError('must stop')))
+    data, err = R.run_gemini('au', tmp_path / 'x')
+    assert data['_writer'] == 'luna' and not err and calls == ['quick']
+
+
+def test_hypothesis_order_and_stop(monkeypatch):
+    calls = []
+    monkeypatch.setattr(R.codex_delegate, 'automation_order', lambda xs: ['neon', 'sol', 'agy_opus', 'sonnet'])
+    monkeypatch.setattr(R, '_delegate_review', lambda *a, **kw: (calls.append(kw['role']) or [dict(a[2][0], review={})], ''))
+    monkeypatch.setattr(R, 'sol_review', lambda *a: (_ for _ in ()).throw(AssertionError('must stop')))
+    _, who, err = R.review_hypotheses('au', '2026-01-01', [{'cohort': ['tag:x']}])
+    assert who == 'neon' and not err and calls == ['b_review']
+
+
+def test_weekly_uses_agy_opus_first(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(R.PR, 'output_dir', lambda d: tmp_path / 'reviews' / d)
+    monkeypatch.setattr(R, 'ledger_path', lambda: tmp_path / 'ledger')
+    monkeypatch.setattr(R.codex_delegate, 'automation_order', lambda xs: list(reversed(xs)))
+    monkeypatch.setattr(R, '_run_weekly_delegate', lambda role, *a, **k: (calls.append(role) or '週報', ''))
+    monkeypatch.setattr(R, '_claude', lambda *a, **k: (_ for _ in ()).throw(AssertionError('must stop')))
+    result = R.weekly(today='2026-11-30')
+    assert result['writer'] == 'agy_opus' and calls == ['agy_opus']
+
+
+def test_weekly_sorts_fallback_after_agy_opus(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(R.PR, 'output_dir', lambda d: tmp_path / 'reviews' / d)
+    monkeypatch.setattr(R, 'ledger_path', lambda: tmp_path / 'ledger')
+    monkeypatch.setattr(R.codex_delegate, 'automation_order', lambda xs: ['sonnet'] + [x for x in xs if x != 'sonnet'])
+    monkeypatch.setattr(R, '_run_weekly_delegate', lambda role, *a, **k: (calls.append(role) or '', 'unavailable'))
+    monkeypatch.setattr(R, '_claude', lambda prompt, model, **kw: (calls.append(model) or '週報', ''))
+    result = R.weekly(today='2026-11-30')
+    assert result['writer'] == 'sonnet' and calls == ['agy_opus', 'sonnet']
+
+
+def test_order_exception_daily_reaches_python(tmp_path, monkeypatch, capsys):
+    (tmp_path / "2026-11-25.json").write_text(json.dumps(REVIEW, ensure_ascii=False), encoding="utf-8")
+    def fail(_):
+        raise RuntimeError("quota reader failed")
+    monkeypatch.setattr(R.codex_delegate, "automation_order", fail)
+    for name in ("_run_agy_writer", "_run_hydrogen_writer", "_run_gemini_api_writer", "_run_codex_writer", "_run_sonnet_writer", "_run_colab_writer"):
+        if hasattr(R, name):
+            monkeypatch.setattr(R, name, lambda *a, **k: (None, "unavailable"))
+    monkeypatch.setattr(R, "_gemini_api_writer", lambda *a, **k: (None, "unavailable"), raising=False)
+    r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
+    assert r["writer"] == "python_fallback"
+    assert "quota reader failed" in capsys.readouterr().err

@@ -28,7 +28,7 @@ if str(HERE) not in sys.path:
 
 import codex_delegate as delegate  # noqa: E402
 
-MIN_CU_RESERVE = 5.0
+MIN_CU_RESERVE = delegate.COLAB_RESERVE_CU
 DEFAULT_TIMEOUT = 900
 START_MARKER = "<<<COLAB_LLM_START>>>"
 END_MARKER = "<<<COLAB_LLM_END>>>"
@@ -40,27 +40,34 @@ GEMINI_API_MAX_DAILY_CALLS = 20
 INPUT_AUD_PER_M = 4.0
 OUTPUT_AUD_PER_M = 20.0
 
+QWEN4_REPO = "Qwen/Qwen4-35B-A3B-FP8"
+QWEN38_REPO = "ggml-org/Qwen3.8-27B-GGUF"
+GEMMA4_REPO = "axteam/gemma-4-31B-it-GGUF"
+
 COLAB_MODELS: dict[str, dict[str, str | float]] = {
+    "qwen4": {"gpu": "A100", "repo": QWEN4_REPO, "filename": "", "engine": "vllm", "cu_per_hr": 7.5, "use": "FP8 抽取；硬件及引擎未驗證"},
+    "qwen38": {"gpu": "L4", "repo": QWEN38_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "use": "4-bit GGUF 抽取；未驗證"},
+    "gemma4": {"gpu": "L4", "repo": GEMMA4_REPO, "filename": "", "engine": "llama", "cu_per_hr": 1.7, "use": "4-bit GGUF 跨家族對照；未驗證"},
     "fast": {
         "gpu": "T4",
         "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
         "filename": "qwen2.5-7b-instruct-q4_k_m.gguf",
         "cu_per_hr": 1.5,
-        "use": "每日覆盤解讀 JSON、調查員封包、快速港式中文摘要",
+        "use": "legacy：每日覆盤解讀 JSON、調查員封包、快速港式中文摘要",
     },
     "balanced": {
         "gpu": "L4",
         "repo": "Qwen/Qwen2.5-14B-Instruct-GGUF",
         "filename": "qwen2.5-14b-instruct-q4_k_m.gguf",
         "cu_per_hr": 4.8,
-        "use": "每週 AI 總結、複雜個案調查",
+        "use": "legacy：每週 AI 總結、複雜個案調查",
     },
     "heavy": {
         "gpu": "A100",
         "repo": "Qwen/Qwen2.5-32B-Instruct-GGUF",
         "filename": "qwen2.5-32b-instruct-q4_k_m.gguf",
         "cu_per_hr": 13.0,
-        "use": "月底餘額掃描、大型語料深度覆檢（use-colab）",
+        "use": "legacy：大型語料深度覆檢",
     },
 }
 
@@ -162,6 +169,8 @@ def run_colab_llm(
     spec = COLAB_MODELS.get(tier)
     if spec is None:
         return "", f"唔支援嘅 Colab 模型級別：{tier}"
+    if tier in ("qwen4", "qwen38", "gemma4"):
+        return "", "新模型只供 colab_smoke_llm 測試，未驗證前不可作文字後備"
     if runner is None:
         ok, why = colab_available()
         if not ok:
@@ -342,6 +351,47 @@ def run_gemini_api(
         return "", f"{type(exc).__name__}: {str(exc).replace(key, '[REDACTED]')}"[:300]
 
 
+
+def resolve_files(tier, list_files=None):
+    spec = COLAB_MODELS[tier]
+    if list_files is None:
+        from huggingface_hub import list_repo_files
+        list_files = list_repo_files
+    files = list_files(str(spec["repo"]))
+    if spec.get("engine") == "vllm":
+        if "config.json" not in files or not any(f.endswith(".safetensors") for f in files):
+            raise ValueError(f"{spec['repo']} 缺少 config 或 safetensors")
+        return [f for f in files if f == "config.json" or f.endswith(".safetensors")]
+    if spec.get("filename"):
+        matches = [f for f in files if f == spec["filename"]]
+    else:
+        matches = [f for f in files if f.lower().endswith("q4_k_m.gguf") and "mmproj" not in f.lower() and "mtp" not in f.lower() and "dflash" not in f.lower()]
+    if len(matches) != 1:
+        raise ValueError(f"{spec['repo']} 找不到唯一 Q4_K_M GGUF：{matches}")
+    return matches
+
+def resolve_on_colab(tier):
+    """Resolve metadata on a disposable Colab VM, never on the local host."""
+    import argparse
+    import tempfile
+    import colab_job
+    spec = COLAB_MODELS[tier]
+    with tempfile.TemporaryDirectory(prefix="colab-resolve-") as tmp:
+        script = Path(tmp) / "resolve.py"
+        output = Path(tmp) / "result.json"
+        script.write_text("from huggingface_hub import list_repo_files\nimport json\n" +
+                          "files=list_repo_files(" + repr(str(spec['repo'])) + ")\n" +
+                          "open('/content/resolve.json','w').write(json.dumps(files))\n", encoding="utf-8")
+        args = argparse.Namespace(script=str(script), input=[], input_dir=[], repo_bundle=[], allow_dirty=False,
+            workdir='/content/repo', holdout_after='2024-07-31', allow_post_holdout=False,
+            output=[f'/content/resolve.json:{output}'], gpu='none', timeout=600,
+            title=f'resolve public model metadata {tier}', pip=['huggingface_hub'], dry_run=False)
+        if colab_job.run_job(args):
+            raise RuntimeError("Colab resolve 失敗")
+        files = json.loads(output.read_text(encoding="utf-8"))
+        return resolve_files(tier, list_files=lambda _: files)
+
+
 def cmd_status() -> int:
     usage = delegate.read_colab_usage()
     ok, why = colab_available(usage=usage)
@@ -372,7 +422,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     sub.add_parser("models")
+    resolve = sub.add_parser("resolve")
+    resolve.add_argument("tier", choices=COLAB_MODELS)
     args = ap.parse_args(argv)
+    if args.cmd == "resolve":
+        try:
+            print(json.dumps(resolve_on_colab(args.tier), ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            print(f"無法解析模型：{exc}", file=sys.stderr)
+            return 1
     return cmd_status() if args.cmd == "status" else cmd_models()
 
 

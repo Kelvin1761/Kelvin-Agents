@@ -25,7 +25,7 @@ Codex 每週額度預算：Terra 45pp、Sol 30pp、Astra 15pp（design＋deep �
 每次 Codex run 記低前後 7 日窗讀數，重疊期間按時間分攤；超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 
 Gemini 經 Antigravity CLI（`agy`，Kelvin 嘅 Google 訂閱；舊 Gemini CLI 2026-11-25 已唔再支援個人用戶）。
-agy 冇得讀額度：撞到 429／RESOURCE_EXHAUSTED 就自動停派 5 個鐘（`gemini_quota.json`）。
+agy 讀 Gemini 同第三方模型兩個額度池；撞 429 會分池停派。
 
 用法：
   python3 codex_delegate.py status                       # 兩個窗嘅用量、節奏、建議
@@ -234,7 +234,7 @@ def gemini_catalog() -> list[str]:
         except (OSError, subprocess.SubprocessError):
             out = ""
         _GEMINI_CATALOG = [line.split("\t", 1)[0].strip() for line in out.splitlines()
-                           if line.startswith("gemini-")]
+                           if line.startswith(("gemini-", "claude-"))]
     return _GEMINI_CATALOG
 
 
@@ -283,14 +283,14 @@ def latest_gemini(effort: str, slugs: list[str] | None = None, tier: str | None 
     return min(efforts.items(), key=lambda kv: abs(GEMINI_EFFORTS.index(kv[0]) - want))[1]
 
 
-def gemini_quota_file() -> Path:
-    return control_root() / "gemini_quota.json"
+def gemini_quota_file(pool: str = "gemini") -> Path:
+    return control_root() / ("gemini_quota.json" if pool == "gemini" else "agy3p_quota.json")
 
 
-def gemini_paused_until(now: float | None = None, path: Path | None = None) -> float | None:
+def gemini_paused_until(now: float | None = None, path: Path | None = None, pool: str = "gemini") -> float | None:
     now = time.time() if now is None else now
     try:
-        until = float(json.loads((path or gemini_quota_file()).read_text())["exhausted_until"])
+        until = float(json.loads((path or gemini_quota_file(pool)).read_text())["exhausted_until"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return until if until > now else None
@@ -309,13 +309,17 @@ class Window:
     used: float
     window_minutes: int
     resets_at: float
+    auto_reset: bool = True
 
     def effective_used(self, now: float) -> float:
         # resets_at 冇值（0）= 唔知幾時重置，當未重置（Sol 2026-11-26：唔好當用咗 0%）
-        return 0.0 if 0 < self.resets_at <= now else self.used
+        # agy3p 設 auto_reset=False：reset 時間已過都保留 used，直至有新嘅 /usage 讀數
+        return 0.0 if self.auto_reset and 0 < self.resets_at <= now else self.used
 
     def elapsed_pct(self, now: float) -> float:
         span = self.window_minutes * 60
+        if self.resets_at <= 0:
+            return 0.0
         left = max(0.0, self.resets_at - now)
         return max(0.0, min(100.0, 100.0 * (1 - left / span))) if span else 0.0
 
@@ -326,6 +330,78 @@ class Limits:
     weekly: Window | None
     observed_at: float  # 嗰個 session 檔嘅 mtime
 
+
+AGY_ROLES = {"agy_opus": ("opus", "high"), "agy_sonnet": ("sonnet", "medium")}
+
+def latest_agy_claude(role: str, slugs=None) -> str:
+    family, effort = AGY_ROLES[role]
+    pattern = re.compile(r"^claude-" + family + r"-(\d+(?:-\d+)*)-(low|medium|high)$")
+    matches = [(tuple(map(int, m.group(1).split("-"))), slug) for slug in (gemini_catalog() if slugs is None else slugs)
+               if (m := pattern.match(slug)) and m.group(2) == effort]
+    return max(matches)[1] if matches else f"claude-{family}-5-5-{effort}"
+
+def read_agy_usage(runner=None) -> dict | None:
+    import tempfile
+    if runner is None and "PYTEST_CURRENT_TEST" in os.environ:
+        return None
+    now = time.time()
+    cache = control_root() / "agy_usage_cache.json"
+    raw = None
+    try:
+        cached = json.loads(cache.read_text())
+        if 0 <= now - cached["at"] < 600:
+            raw = cached["data"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if raw is None:
+        if runner is None and "PYTEST_CURRENT_TEST" in os.environ:
+            return None
+        try:
+            with tempfile.TemporaryDirectory(prefix="agy_usage_") as tmp:
+                proc = (runner or subprocess.run)(["agy", "-p", "/usage", "--output-format", "json"], cwd=tmp, capture_output=True, text=True, timeout=60)
+            if proc.returncode:
+                return None
+            raw = json.loads(proc.stdout)
+            if raw.get("status") != "SUCCESS":
+                return None
+            try:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps({"at": now, "data": raw}))
+            except OSError:
+                pass
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            return None
+    pools = {}
+    try:
+        for group in raw["command"]["data"]["groups"]:
+            for bucket in group["buckets"]:
+                prefix = bucket["id"].split("-")[0]
+                pool = {"gemini": "gemini", "3p": "agy3p"}.get(prefix)
+                key = {"weekly": "weekly", "5h": "five_hour"}.get(bucket["window"])
+                if not pool or not key:
+                    continue
+                fraction = float(bucket["remaining_fraction"])
+                if not 0 <= fraction <= 1:
+                    raise ValueError("額度比例無效")
+                reset = _parse_ts(bucket["reset_time"])
+                used = 100 * (1 - fraction)
+                pools.setdefault(pool, {})[key] = Window(used, 10080 if key == "weekly" else 300, reset,
+                                                         auto_reset=(pool != "agy3p"))
+        return {k: Limits(v.get("five_hour"), v.get("weekly"), now) for k, v in pools.items()} or None
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+        return None
+
+def agy_unavailable(pool="gemini") -> str | None:
+    if not shutil_which("agy"):
+        return "agy 唔喺 PATH"
+    paused = gemini_paused_until(pool=pool)
+    if paused:
+        return f"{pool} 額度暫停至 {_fmt_reset(paused)}"
+    usage = read_agy_usage() or {}
+    state, why = budget_state(usage.get(pool))
+    if state == "stop":
+        return f"{pool} 停派：{why}"
+    return None
 
 def _window(raw: dict | None) -> Window | None:
     if not raw or raw.get("used_percent") is None:
@@ -362,7 +438,10 @@ def read_limits(sessions_dir: Path | None = None, scan: int = 40) -> Limits | No
             windows = [w for w in (_window(last.get("primary")), _window(last.get("secondary"))) if w]
             five = next((w for w in windows if w.window_minutes <= 600), None)
             week = next((w for w in windows if w.window_minutes > 600), None)
-            return Limits(five, week, path.stat().st_mtime)
+            try:
+                return Limits(five, week, path.stat().st_mtime)
+            except OSError:
+                continue
     return None
 
 
@@ -476,8 +555,11 @@ MODES = {
     "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：日常（查詢、改動、feature）交 Sonnet／Haiku subagent 或 Opus 自己做，覆核／設計照派 Sol／Astra 攞獨立意見",
 }
 
+COLAB_RESERVE_CU = 20.0
 COLAB_MONTHLY_SURPLUS_BALANCE = 60.0
 COLAB_MIDMONTH_SURPLUS_BALANCE = 180.0
+for _mode in MODES:
+    MODES[_mode] += "；回測、walk-forward、消融、大語料統計、ML 訓練同 Blender 預設用 colab_job.py，Colab 用唔到先本機跑"
 
 
 def read_colab_usage(runner=None) -> dict | None:
@@ -510,23 +592,15 @@ def colab_surplus(usage: dict | None, today=None) -> str | None:
     if not usage:
         return None
     bal = float(usage.get("balance") or 0.0)
-    import calendar
-    from datetime import date as Date
-    d = today or Date.today()
-    days_in_month = calendar.monthrange(d.year, d.month)[1]
-    days_left = days_in_month - d.day
-    if (days_left <= 7 and bal >= COLAB_MONTHLY_SURPLUS_BALANCE) or (
-        d.day >= 15 and bal >= COLAB_MIDMONTH_SURPLUS_BALANCE
-    ):
-        return (f"Colab 仲剩 {bal:.1f} CU（距離月底尚餘 {days_left} 日，唔用會過期）—— "
-                "主動將重型回測／walk-forward 消融／Blender 算圖／Colab Qwen2.5-14B/32B 掃描卸載去 `colab run`")
+    if bal >= COLAB_RESERVE_CU:
+        return f"Colab 優先（剩 {bal:.1f} CU）"
     return None
 
 # ── 用得慢就多用（Kelvin 2026-11-26）：額度唔止「快用完要慳」，仲有「用得慢、就嚟重置 = 唔用就嘥」──
 # 每個池（Codex 7 日窗、Claude 每週）：就嚟重置（≤ SURPLUS_WITHIN_DAYS 日）而剩低嘅夠多，
 # 而且用得慢過時間（落後 ≥ SURPLUS_BEHIND_PP）或者已經 < USE_IT_DAYS 日，就當「有餘」。
 # 有餘嘅池喺日常類工作排前（幾個池都有餘 = 每日要燒得最多嗰個先），Codex 有餘仲會放寬系列預算。
-# Gemini 冇得讀額度，冇得按速度調。
+# Gemini 同 agy 第三方池都按額度速度排序。
 SURPLUS_WITHIN_DAYS = 3.0
 SURPLUS_BEHIND_PP = 15.0
 SURPLUS_RESERVE_PP = 10.0  # 放寬系列預算時，距停派線至少留返呢啲畀 Sol 覆核
@@ -553,6 +627,8 @@ class Surplus:
 
 def pool_surplus(pool: str, used: float, resets_at: float, window_seconds: float,
                  now: float, cap: float = STOP_WEEKLY) -> Surplus | None:
+    if pool == "agy3p":
+        return None
     left = resets_at - now
     if left <= 0 or window_seconds <= 0:
         return None
@@ -816,7 +892,7 @@ def cmd_grade(args) -> int:
 # ── 命令 ────────────────────────────────────────────────────────────────
 
 def _fmt_reset(ts: float) -> str:
-    return time.strftime("%m-%d %H:%M", time.localtime(ts))
+    return time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts > 0 else "未知"
 
 
 def cmd_status(args) -> int:
@@ -831,6 +907,19 @@ def cmd_status(args) -> int:
                 print(f"  {name}：用咗 {w.effective_used(time.time()):.0f}%，{_fmt_reset(w.resets_at)} 重置")
         age_h = (time.time() - limits.observed_at) / 3600
         print(f"  （讀自 {age_h:.1f} 個鐘前嘅 session 檔）")
+    agy_usage = read_agy_usage() or {}
+    for pool in ("gemini", "agy3p"):
+        lim = agy_usage.get(pool)
+        if lim is None:
+            print(f"{pool} 狀態：unknown —— 讀唔到額度")
+            continue
+        state_pool, reason = budget_state(lim)
+        print(f"{pool} 狀態：{state_pool} —— {reason}")
+        for name, w in (("週", lim.weekly), ("5 小時", lim.five_hour)):
+            if w:
+                elapsed = f"{w.elapsed_pct(time.time()):.1f}%" if w.resets_at > 0 else "未知"
+                print(f"  {name}：用咗 {w.effective_used(time.time()):.1f}%，時間過咗 {elapsed}，{_fmt_reset(w.resets_at)} 重置")
+    print("agy3p 細池：只做少於 50k token 嘅任務")
     print("角色 → 模型：")
     for role, (family, effort, sandbox) in ROLES.items():
         mark = "✓" if role_allowed(role, state) else "✗"
@@ -845,7 +934,7 @@ def cmd_status(args) -> int:
         print(f"  {mark} {role:<8} {latest_gemini(effort, tier=tier):<26} {'寫入' if write else '唯讀'}{fb}")
     colab = read_colab_usage()
     if colab is not None:
-        print(f"Colab CLI：✓ 剩餘 {colab['balance']:.1f} CU（rate {colab['rate_per_hr']:.2f}/hr，active={colab['active']}）")
+        print(f"Colab CLI：✓ Colab 優先（剩 {colab['balance']:.1f} CU）（rate {colab['rate_per_hr']:.2f}/hr，active={colab['active']}）")
         if cs := colab_surplus(colab):
             print(f"  💡 {cs}")
     elif shutil_which("colab"):
@@ -1172,6 +1261,7 @@ ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "review": ("B", [("review", "codex"), ("b_review", "gemini"), ("opus", "")], "B 級獨立覆核：Sol 優先、次選 Gemini 4 Neon，唔落 Hydrogen／Sonnet"),
     "design": ("C", [("design", "codex"), ("review", "codex"), ("b_review", "gemini"), ("opus", "")], "架構／實驗設計／難題"),
     "arbitrate": ("C", [("deep", "codex"), ("b_review", "gemini"), ("opus", "")], "分歧終審"),
+    "batch-llm": ("A", [("colab", "colab"), ("scan", "gemini"), ("quick", "codex"), ("opus", "")], "批量抽取／分類，Python 核輸出"),
     "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("opus", "")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
 }
 GEMINI_ORCH_ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
@@ -1184,8 +1274,24 @@ GEMINI_ORCH_ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "review": ("B", [("review", "codex"), ("opus", "")], "B 級獨立覆核（Gemini 做總指揮時必經 Codex Sol，其次 Opus；絕不自我覆核）"),
     "design": ("C", [("design", "codex"), ("review", "codex"), ("opus", ""), ("gemini_orch", "gemini")], "架構／實驗設計／難題"),
     "arbitrate": ("C", [("deep", "codex"), ("opus", "")], "分歧終審（獨立於 Gemini）"),
+    "batch-llm": ("A", [("colab", "colab"), ("scan", "gemini"), ("quick", "codex"), ("sonnet", "claude")], "批量抽取／分類，Python 核輸出"),
     "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("gemini_orch", "gemini")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
 }
+# agy Claude 係獨立細池（<50k token）：覆核仍須避開寫手家族，且唔派大任務（big-read／batch-llm）。
+_AGY_EXCLUDED_TASKS = frozenset({"big-read", "batch-llm", "edit", "feature", "heavy", "3d", "compute"})
+for _table in (ROUTES, GEMINI_ORCH_ROUTES):
+    for _task, (_risk, _chain, _desc) in list(_table.items()):
+        _new = []
+        for _role, _provider in _chain:
+            if (_role, _provider) == ("sonnet", "claude") and _task not in _AGY_EXCLUDED_TASKS:
+                _new.append(("agy_sonnet", "agy"))
+            if (_role, _provider) == ("opus", "") and _task not in _AGY_EXCLUDED_TASKS:
+                _new.append(("agy_opus", "agy"))
+            _new.append((_role, _provider))
+        if _task == "compute":
+            _desc = "回測、walk-forward、消融、大語料統計、ML 訓練同 Blender 預設 colab_job.py；Colab 用唔到先本機跑"
+        _table[_task] = (_risk, _new, _desc)
+
 # 日常類：有餘嘅池可以排前；覆核／設計／終審要獨立意見，次序唔郁
 CLAUDE_SUBAGENTS = {"sonnet": 'Sonnet subagent（Agent tool，model: "sonnet"）',
                     "haiku": 'Haiku subagent（Agent tool，model: "haiku"）'}
@@ -1197,6 +1303,8 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
                       gemini_problem: str | None, claude_used: float | None,
                       colab_available: bool | None = None) -> str | None:
     """呢個人選而家用唔用得？用得 = None；用唔得 = 原因。"""
+    if provider == "agy":
+        return agy_unavailable("agy3p") or model_is_bad(latest_agy_claude(role))
     if role == "gemini_orch":
         return gemini_problem
     if provider == "colab":
@@ -1217,23 +1325,97 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
 
 
 def _pool(role: str, provider: str) -> str:
-    return "claude" if role == "opus" or provider == "claude" else provider
+    return "claude" if role == "opus" or provider == "claude" else "agy3p" if provider == "agy" else provider
 
+
+def _pace_sort(items, pools, limits, claude_used, claude_resets_at, now, colab, opus_last=True, compute=False):
+    now = time.time() if now is None else now
+    scores = {}
+    for pool, lim in limits.items():
+        if not lim:
+            continue
+        if pool == "agy3p":
+            lim = Limits(
+                Window(lim.five_hour.used, lim.five_hour.window_minutes, lim.five_hour.resets_at, auto_reset=False) if lim.five_hour else None,
+                Window(lim.weekly.used, lim.weekly.window_minutes, lim.weekly.resets_at, auto_reset=False) if lim.weekly else None,
+                lim.observed_at,
+            )
+        state, _ = budget_state(lim, now)
+        if state == "stop":
+            scores[pool] = (3, 0)
+        elif state == "tight":
+            scores[pool] = (2, 0)
+        elif pool == "gemini":
+            scores[pool] = (1, 0)
+        elif lim.weekly and lim.weekly.resets_at > now:
+            w = lim.weekly
+            used = w.effective_used(now)
+            extra = None if pool == "agy3p" else pool_surplus(pool, used, w.resets_at, w.window_minutes * 60, now)
+            scores[pool] = (0, -extra.per_day) if extra else (2, 0) if used - w.elapsed_pct(now) >= CLAUDE_AHEAD_PP else (1, 0)
+    if claude_used is not None and claude_resets_at and claude_resets_at > now:
+        extra = claude_surplus(claude_used, claude_resets_at, now)
+        scores["claude"] = (3, 0) if claude_used >= CLAUDE_EXHAUSTED else (0, -extra.per_day) if extra else (2, 0) if claude_pace(claude_used, claude_resets_at, now)[1] >= CLAUDE_AHEAD_PP else (1, 0)
+    for pool in ("gemini", "agy3p"):
+        if gemini_paused_until(now=now, pool=pool):
+            scores[pool] = (3, 0)
+    if compute and colab and colab.get("balance", 0) >= COLAB_RESERVE_CU:
+        import calendar
+        from datetime import datetime
+        date = datetime.fromtimestamp(now)
+        days = max(1, calendar.monthrange(date.year, date.month)[1] - date.day)
+        scores["colab"] = (0, -(colab["balance"] - COLAB_RESERVE_CU) / days)
+    def key(item):
+        pool = pools(item)
+        if compute and pool == "colab":
+            return (-1, 0)
+        if pool == "python":
+            return (6, 0)
+        if pool == "colab" and not compute:
+            return (5, 0)
+        if pool == "claude" and scores.get(pool, (1, 0))[0] != 0:
+            return (4, 0)
+        if opus_last and (item == "opus" or isinstance(item, tuple) and item[0] == "opus"):
+            return (4, 0)
+        return scores.get(pool, (1, 0))
+    return sorted(items, key=key)
+
+def automation_order(candidates: list[str], *, claude_used=None, claude_resets_at=None, now=None) -> list[str]:
+    labels = {"hydrogen": "gemini", "neon": "gemini", "gemini_api": "gemini", "terra": "codex", "luna": "codex", "sol": "codex", "sonnet": "claude", "haiku": "claude", "agy_sonnet": "agy3p", "agy_opus": "agy3p", "opus": "claude", "colab": "colab", "python": "python"}
+    try:
+        limits = dict(read_agy_usage() or {})
+        limits["codex"] = read_limits()
+        return _pace_sort(candidates, lambda x: labels.get(x, x), limits, claude_used, claude_resets_at, now, read_colab_usage(), opus_last=False)
+    except Exception as exc:
+        print(f"⚠️ automation_order 失敗（改用預設次序）：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return list(candidates)
 
 def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str | None,
           claude_used: float | None = None, claude_resets_at: float | None = None, now: float | None = None,
-          orchestrator: str = "claude", colab_available: bool | None = None) -> dict:
+          orchestrator: str = "claude", colab_available: bool | None = None, writer: str | None = None) -> dict:
     table = GEMINI_ORCH_ROUTES if orchestrator == "gemini" else ROUTES
     risk, chain, desc = table[task]
     extra = {}
+    colab_usage = read_colab_usage() if task in ("compute", "batch-llm") else None
+    if task in ("compute", "batch-llm") and colab_available is None:
+        colab_available = bool(shutil_which("colab") and colab_usage and colab_usage.get("balance", 0) >= COLAB_RESERVE_CU)
+    elif task in ("compute", "batch-llm") and colab_usage and colab_usage.get("balance", 0) < COLAB_RESERVE_CU:
+        colab_available = False
     if codex_state in ("normal", "unknown") and (c := codex_surplus(codex, now)):
         extra["codex"] = c
     if c := claude_surplus(claude_used, claude_resets_at, now):
         extra["claude"] = c
-    urgency = {k: v.per_day for k, v in extra.items()}
-    if task in DAILY_TASKS and urgency:
-        # 有餘嘅池排前，每日要燒得多嗰個先；其餘次序照舊（sorted 係穩定排序）
-        chain = sorted(chain, key=lambda c: -urgency.get(_pool(*c), 0.0))
+    if task == "review":
+        writer = "gemini" if orchestrator == "gemini" and writer in (None, "unknown") else (writer or "unknown")
+        chain = list(ROUTES["review"][1])
+        families = {"codex": "openai", "gemini": "google", "agy": "anthropic", "": "anthropic"}
+        excluded = {"codex": "openai", "gemini": "google", "claude": "anthropic"}.get(writer)
+        chain = [c for c in chain if families.get(c[1]) != excluded or excluded is None]
+    if task in DAILY_TASKS or task in ("compute", "batch-llm") or task == "review" and writer != "unknown":
+        limits = dict(read_agy_usage() or {})
+        limits["codex"] = codex
+        chain = _pace_sort(chain, lambda c: _pool(*c), limits, claude_used, claude_resets_at, now, colab_usage if task == "compute" else read_colab_usage(), compute=task == "compute")
+    if task in DAILY_TASKS and "claude" not in extra:
+        chain = sorted(chain, key=lambda c: _pool(*c) == "claude")
     skipped = []
     for role, provider in chain:
         problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
@@ -1260,6 +1442,8 @@ def _route_who(r: dict) -> str:
         return "Opus 自己做"
     if r["role"] == "gemini_orch":
         return "Gemini Orchestrator（自己做）"
+    if r["provider"] == "agy":
+        return f"agy {r['role'].split('_')[1].title()}（Google 池，唔食 Claude Code）"
     if r["provider"] == "colab":
         return "Colab CLI（colab run 雲端卸載）"
     if r["role"] in CLAUDE_SUBAGENTS:
@@ -1281,7 +1465,7 @@ def cmd_route(args) -> int:
     for task in tasks:
         r = route(task, limits, state, gem, args.claude_weekly,
                   _parse_ts(args.claude_resets) if args.claude_resets else None,
-                  orchestrator=orch)
+                  orchestrator=orch, writer=getattr(args, "writer", None))
         out.append(r)
         risk, _, desc = table[task]
         print(f"{task:<10}[{risk}] → {_route_label(r)}    ｜{desc}")
@@ -1351,7 +1535,8 @@ def changed_files(cwd: Path) -> list[str]:
 
 def cmd_run_gemini(args) -> int:
     role = args.role
-    paused = gemini_paused_until()
+    pool = "agy3p" if role in AGY_ROLES else "gemini"
+    paused = gemini_paused_until(pool=pool)
     if paused:
         print(f"⛔ 唔派：Gemini 額度用完，{_fmt_reset(paused)} 之後先再試。", file=sys.stderr)
         return 3
@@ -1367,7 +1552,7 @@ def cmd_run_gemini(args) -> int:
     if not cwd.is_dir():
         print(f"⛔ --cd 唔存在：{cwd}", file=sys.stderr)
         return 2
-    default_effort, write = GEMINI_ROLES[role]
+    default_effort, write = (AGY_ROLES[role][1], False) if role in AGY_ROLES else GEMINI_ROLES[role]
     extras = getattr(args, "add_dir", None) or []
     if extras and write:  # 寫入角色加額外資料夾 = 可以寫出 worktree 以外（Sol 2026-11-26）
         print("⛔ --add-dir 只限唯讀角色（scan／quick／third）", file=sys.stderr)
@@ -1378,8 +1563,8 @@ def cmd_run_gemini(args) -> int:
             print(f"⛔ {problem}", file=sys.stderr)
             return 2
     effort = "xhigh" if args.effort == "max" else (args.effort if args.effort in GEMINI_EFFORTS else default_effort)
-    model = args.model or latest_gemini(effort, tier=GEMINI_ROLE_TIER.get(role))
-    if not eligible_gemini([model]):
+    model = args.model or (latest_agy_claude(role) if role in AGY_ROLES else latest_gemini(effort, tier=GEMINI_ROLE_TIER.get(role)))
+    if not (re.fullmatch(r"claude-(opus|sonnet)-\d+(?:-\d+)*-(low|medium|high)", model) and model.startswith("claude-" + AGY_ROLES[role][0] + "-") if role in AGY_ROLES else eligible_gemini([model])):
         print(f"⛔ 唔准用 {model}（Kelvin 2026-11-25：唔用 Gemini Flash／Lite；型號要似 gemini-4-hydrogen-high）",
               file=sys.stderr)
         return 2
@@ -1462,15 +1647,16 @@ def cmd_run_gemini(args) -> int:
     if error and _gemini_quota_error(raw_error or error):
         until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
         try:
-            gemini_quota_file().parent.mkdir(parents=True, exist_ok=True)
-            gemini_quota_file().write_text(json.dumps({"exhausted_until": until, "error": error}, ensure_ascii=False))
+            gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)
+            gemini_quota_file(pool).write_text(json.dumps({"exhausted_until": until, "error": error}, ensure_ascii=False))
             error += f"（已停派 Gemini 到 {_fmt_reset(until)}）"
-            alert(f"⚠️ Gemini（Hydrogen）撞到額度上限，停派到 {_fmt_reset(until)}；期間 scan／quick／chore 退返 Luna、sprint 退返 Terra（Codex 都用唔到就 Sonnet／Haiku subagent）。")
+            if pool == "gemini":
+                alert(f"⚠️ Gemini（Hydrogen）撞到額度上限，停派到 {_fmt_reset(until)}；期間 scan／quick／chore 退返 Luna、sprint 退返 Terra（Codex 都用唔到就 Sonnet／Haiku subagent）。")
         except OSError:
             error += "（⚠️ 停派狀態寫唔到）"
     usage = data.get("usage") or {}
     entry = {
-        "ts": started, "provider": "gemini", "role": role, "model": model, "effort": effort,
+        "ts": started, "provider": "agy" if role in AGY_ROLES else "gemini", "role": role, "model": model, "effort": effort,
         "cwd": str(cwd), "ok": ok, "seconds": round(time.time() - started, 1),
         "thread_id": data.get("conversation_id"), "budget_state": "n/a", "forced": False,
         "input_tokens": usage.get("input_tokens"), "cached_input_tokens": usage.get("cache_read_tokens"),
@@ -1494,6 +1680,9 @@ def cmd_run_gemini(args) -> int:
 
 
 def gemini_unavailable() -> str | None:
+    problem = agy_unavailable("gemini")
+    if problem:
+        return problem
     paused = gemini_paused_until()
     if paused:
         return f"Gemini 額度用完（{_fmt_reset(paused)} 之後再試）"
@@ -1510,6 +1699,18 @@ def cmd_run(args) -> int:
         print(f"⚠️ 型號檢查失敗：{exc}", file=sys.stderr)
     role = args.role
     args.provider = getattr(args, "provider", "auto")
+    if args.provider == "agy" and role not in AGY_ROLES:
+        print(f"⛔ {role} 冇 agy Claude 版本", file=sys.stderr)
+        return 2
+    if role in AGY_ROLES:
+        if args.provider not in ("auto", "agy"):
+            print(f"⛔ {role} 只支援 agy", file=sys.stderr)
+            return 2
+        problem = agy_unavailable("agy3p")
+        if problem:
+            print(f"⛔ 唔派：{problem}", file=sys.stderr)
+            return 3
+        return cmd_run_gemini(args)
     if args.provider == "gemini" and role not in GEMINI_ROLES:
         print(f"⛔ {role} 冇 Gemini 版本", file=sys.stderr)
         return 2
@@ -1667,8 +1868,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="總指揮模型（預設 claude；Claude 爆額時可用 gemini）")
     st.set_defaults(func=cmd_status)
     rn = sub.add_parser("run")
-    rn.add_argument("role", choices=sorted(set(ROLES) | set(GEMINI_ROLES)))
-    rn.add_argument("--provider", choices=["auto", "gemini", "codex"], default="auto",
+    rn.add_argument("role", choices=sorted(set(ROLES) | set(GEMINI_ROLES) | set(AGY_ROLES)))
+    rn.add_argument("--provider", choices=["auto", "gemini", "codex", "agy"], default="auto",
                     help="scan／quick／chore／sprint／b_review 預設 Gemini（用唔到退返 Codex）；codex = 指定用 Codex 版")
     rn.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
                     help="總指揮（寫入任務前言，預設 claude）")
@@ -1693,6 +1894,7 @@ def main(argv: list[str] | None = None) -> int:
     ro.add_argument("--claude-resets", help="Claude 每週重置時間（ISO）；有先計到 Claude 用得慢")
     ro.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
                     help="總指揮（claude 預設 / gemini 後備）")
+    ro.add_argument("--writer", choices=["codex", "gemini", "claude", "unknown"], default=None)
     ro.add_argument("--json", action="store_true")
     ro.set_defaults(func=cmd_route)
     gr = sub.add_parser("grade", help="收貨評分：accepted（收貨）／rework（要改）／redo（重做）")
