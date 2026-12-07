@@ -87,7 +87,7 @@ def residual_fit(rows):
     if not fit.success: raise RuntimeError(f'residual fit: {fit.message}')
     return lambda x,offset: float(expit(offset+np.dot(np.array(x)/scale,fit.x)))
 
-def run(matches):
+def run(matches, include_2022=False):
     if any(m['date'].year not in (2022,2023) for m in matches): raise ValueError('outside dev window')
     months=sorted({m['date'].replace(day=1) for m in matches}); h=History(); history=defaultdict(list); train=[]; out=[]
     for month in months:
@@ -102,7 +102,7 @@ def run(matches):
                     a,b=prices['PS']; market=b/(a+b); off=logit(market)
                     rec={'date':str(day),'joint':jp,'heuristic':hp,'elo':ep,'blend':(jp+ep)/2,'market':market,'residual':residual(x,off),'x':x,'offset':off,'prices':prices}
                     new.append(rec)
-                    if day.year==2023: out.append(rec)
+                    if day.year==2023 or include_2022: out.append(rec)
             train.extend(new)
             for m in batch:
                 h.update(m)
