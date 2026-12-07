@@ -122,6 +122,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sportsbet_edge", "模型喺 Sportsbet 有冇 edge（同 LBE 一樣規則，用 Sportsbet 價；Kelvin 12-04 加）",
                 "EXP-20261203-41 SBE", "docs/experiments/patches/nba_ladbrokes/evaluate.py", "SBE",
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
+    ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
+    ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
 )
 
 
@@ -177,9 +179,10 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         return (f"被剔走 {result.get('n_bets')} 注、{result.get('days')} 日；平注 ROI {pct(result.get('roi'))} "
                 f"[{pct(ci[0])}, {pct(ci[1])}]；保留注 ROI {pct(result.get('kept_roi'))}；未能標記 {result.get('unknown')} 注"
                 + (f"；原始 p {result['p_one_sided']:.3f}；Holm 待定" if holm is None and result.get("p_one_sided") is not None else ("" if holm is None else f"；Holm p {holm:.3f}")))
-    if test.test == "SR":
-        return (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
-                f"[{fmt(ci[0])}, {fmt(ci[1])}]；命中 {fmt(result.get('hit_rate'))}")
+    if test.test in ("SR", "BR3", "BR4"):
+        line = (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
+                f"[{fmt(ci[0])}, {fmt(ci[1])}]")
+        return line + (f"；命中 {fmt(result.get('hit_rate'))}" if test.test == "SR" else "")
     if test.test in ("LS", "BP", "GAP", "LBE", "SBE"):
         ci = result.get("ci") or [None, None]
         unit = {"LS": "注", "BP": "注", "GAP": "腿", "LBE": "腿", "SBE": "腿"}[test.test]
@@ -363,6 +366,8 @@ def summary_line(report: dict) -> str:
         elif test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):
             parts.append(f"{test.experiment} 剔走 {item.get('bets')}/{item['checkpoint']['bets']} 注（未能標記 {item.get('unknown')}）"
                          + (" ✅" if item.get("ready") else ""))
+        elif test.test in ("BR3", "BR4"):
+            parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test in ("SR", "LS", "BP", "GAP", "LBE", "SBE"):

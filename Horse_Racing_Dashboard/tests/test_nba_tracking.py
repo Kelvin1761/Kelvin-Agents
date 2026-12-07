@@ -718,3 +718,20 @@ def test_min_sgm_price_matches_engine():
     import re
     found = re.findall(r'^MIN_SGM_PRICE = ([0-9.]+)\s*$', path.read_text(), re.M)
     assert found == [repr(nba_tracking.MIN_SGM_PRICE)]
+
+
+def test_bet_return_export_reads_frozen_card_and_verified_settlement(tmp_path, monkeypatch):
+    from services import nba_tracking as nt
+    from nba_daily_auto import nba_bonus_sgm as bonus
+    publication(tmp_path)
+    results(tmp_path, ('hit', 'miss'))
+    pick = {'target_date': DAY, 'game_tag': TAG, 'platform': 'Sportsbet', 'leg_count': 2,
+            'legs': [{'player': 'First Player', 'market': 'pts', 'line': 20},
+                     {'player': 'Second Player', 'market': 'reb', 'line': 6}]}
+    path = tmp_path / 'bet_return_sgm_records.jsonl'
+    path.write_text(json.dumps({'rule': bonus.RULE, 'target_date': DAY, 'picks': [pick]}) + '\n')
+    monkeypatch.setattr(bonus, 'records', lambda: bonus.records_from_test(path))
+    monkeypatch.setattr(bonus, 'records_from_test', lambda p: [json.loads(p.read_text())], raising=False)
+    result = build(tmp_path)
+    assert result['bet_return_days'][0]['picks'][0]['state'] == 'one_miss'
+    assert result['records'] == [] or all(r.get('rule') != bonus.RULE for r in result['records'])

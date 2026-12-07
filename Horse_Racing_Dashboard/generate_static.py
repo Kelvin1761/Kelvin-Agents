@@ -926,6 +926,9 @@ def _merge_sports_feed(cached, fresh, today=None):
                     if r.get('day') not in featured_days}
         featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
+        bonus_days = {r.get('target_date'): r for r in (old_tracking or {}).get('bet_return_days', [])}
+        bonus_days.update({r.get('target_date'): r for r in fresh_tracking.get('bet_return_days', [])})
+        nba['tracking']['bet_return_days'] = sorted(bonus_days.values(), key=lambda r: r.get('target_date', ''))
         lb_fresh_days = (
             set(fresh_tracking.get('ladbrokes_scanned_days', []))
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}

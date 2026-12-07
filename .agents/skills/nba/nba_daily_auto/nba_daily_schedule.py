@@ -52,6 +52,7 @@ import nba_reliability  # noqa: E402
 import nba_no_prediction as no_prediction  # noqa: E402
 import nba_forward_tracker as forward_tracker  # noqa: E402
 import nba_featured_card as featured_card  # noqa: E402
+from nba_daily_auto import nba_bonus_sgm as bonus_sgm, nba_ladbrokes  # noqa: E402
 import nba_featured_availability as featured_availability  # noqa: E402
 
 HOOK_DIR = (
@@ -1263,6 +1264,40 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
+def _send_bonus_sgm(target_date: str, folder: Path, snapshot: Path, log: Any, blocked_tags=()) -> None:
+    """Freeze once and publish independently of the legacy SGM switch."""
+    try:
+        existing = next((r for r in bonus_sgm.records() if r.get('target_date') == target_date
+                         and r.get('rule') == bonus_sgm.RULE), None)
+        if existing is None:
+            tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
+            try:
+                nba_ladbrokes.capture(folder, target_date, tags, odds_folder=snapshot)
+            except Exception as exc:
+                log.step('bet_return_capture', 'failed', error=f'{type(exc).__name__}: {exc}')
+            result = bonus_sgm.select_day(target_date, snapshot, folder)
+            for n in ('4', '3'):
+                for tag in blocked_tags:
+                    result.setdefault('game_reasons', {}).setdefault(n, {})[tag] = 'analysis_blocked'
+            existing = bonus_sgm.freeze(target_date, result)
+        message = bonus_sgm.card(target_date, existing.get('picks', []),
+                                 existing.get('reasons'), existing.get('game_reasons'))
+        sent = notify_once(f'bet-return-card:{target_date}', message, audience='content')
+        log.step('telegram_bet_return_card', str(sent.get('status') or 'unknown'), picks=len(existing.get('picks', [])))
+    except Exception as exc:
+        log.step('telegram_bet_return_card', 'failed', error=f'{type(exc).__name__}: {exc}')
+
+
+def _send_bonus_postgame(target_date: str, log: Any) -> None:
+    try:
+        message = bonus_sgm.postgame_text(target_date)
+        result = (notify_once(f'bet-return-postgame:{target_date}', message, audience='content')
+                  if message else {'status': 'no_picks'})
+        log.step('telegram_bet_return_postgame', str(result.get('status') or 'unknown'))
+    except Exception as exc:
+        log.step('telegram_bet_return_postgame', 'failed', error=f'{type(exc).__name__}: {exc}')
+
+
 def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
     """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
 
@@ -1455,6 +1490,7 @@ def run_pregame(
             )
             if (partial is not None and freshness_role is FreshnessRole.PRODUCTION
                     and season_context["automation_mode"] != "shadow"):
+                _send_bonus_sgm(target_date, folder, partial, log, blocked.blocked)
                 _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
             # Still a failure: no dashboard, and the next run retries the
@@ -1504,6 +1540,9 @@ def run_pregame(
                 freshness_role=freshness_role.value,
                 refreshable_games=sorted(refreshable_tags),
             )
+
+    if freshness_role is FreshnessRole.PRODUCTION and season_context["automation_mode"] != "shadow":
+        _send_bonus_sgm(target_date, folder, snapshot, log)
 
     if freshness_role is FreshnessRole.PRODUCTION:
         _ladbrokes_step(target_date, folder, snapshot, log)
@@ -2027,6 +2066,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
     if date_written_off:
         log.step("telegram_performance", "skipped", reason="no_prediction")
     elif archive.is_dir():
+        _send_bonus_postgame(target_date, log)
         try:
             # Track-only SGM: its summary is not built, so a blocked SGM summary cannot hold back 精選.
             performance_message = postgame_message(target_date, archive) if SGM_TELEGRAM else ""

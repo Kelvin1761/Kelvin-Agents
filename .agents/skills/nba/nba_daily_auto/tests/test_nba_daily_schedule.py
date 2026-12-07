@@ -197,7 +197,7 @@ class NbaDailyScheduleTests(unittest.TestCase):
             def latest(_folder, *, role=None):
                 return warmup if role is schedule.FreshnessRole.WARMUP else None
 
-            with mock.patch.object(
+            with mock.patch.object(schedule, "_send_bonus_sgm") as bonus_send, mock.patch.object(
                 schedule, "live_dir", return_value=folder
             ), mock.patch.object(
                 schedule, "latest_snapshot", side_effect=latest
@@ -226,6 +226,8 @@ class NbaDailyScheduleTests(unittest.TestCase):
                     schedule_events=({"BOS_LAL": now + timedelta(hours=8)}, True),
                 )
             self.assertEqual(status, "complete")
+            bonus_send.assert_called_once()
+            self.assertEqual(bonus_send.call_args.args[:3], ("2026-10-21", folder, production))
             refresh.assert_called_once()
             orchestrate.assert_called_once()
             self.assertIs(
@@ -1121,3 +1123,41 @@ def test_espn_error_json_is_unknown(monkeypatch, payloads):
         responses.append(response)
     monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=responses))
     assert nba_schedule.load_espn_events('2026-12-07') == ({}, False)
+
+
+# Keep the real implementation available while the autouse fixture protects all other tests.
+_real_send_bonus_sgm = schedule._send_bonus_sgm
+
+def test_bonus_schedule_capture_freeze_and_content_once(tmp_path, monkeypatch):
+    snap = tmp_path / 'snapshot'; snap.mkdir()
+    (snap / 'Sportsbet_Odds_A_B.json').write_text('{}')
+    calls = []
+    saved = []
+    monkeypatch.setattr(schedule.bonus_sgm, 'records', lambda: saved)
+    monkeypatch.setattr(schedule.nba_ladbrokes, 'capture', lambda *a, **kw: calls.append(('capture', a, kw)))
+    monkeypatch.setattr(schedule.bonus_sgm, 'select_day', lambda *a: calls.append(('select',)) or {'picks': [], 'reasons': {}})
+    def freeze(day, result):
+        calls.append(('freeze',))
+        saved.append({'target_date': day, 'rule': schedule.bonus_sgm.RULE, **result})
+        return saved[-1]
+    monkeypatch.setattr(schedule.bonus_sgm, 'freeze', freeze)
+    monkeypatch.setattr(schedule, 'notify_once', lambda *a, **kw: calls.append(('notify', a, kw)) or {'status': 'sent'})
+    monkeypatch.setattr(schedule, 'SGM_TELEGRAM', False)
+    _real_send_bonus_sgm('2026-12-07', tmp_path, snap, _Log())
+    _real_send_bonus_sgm('2026-12-07', tmp_path, snap, _Log())
+    assert [c[0] for c in calls] == ['capture', 'select', 'freeze', 'notify', 'notify']
+    assert calls[0][2]['odds_folder'] == snap
+    assert calls[3][2]['audience'] == 'content'
+    assert calls[3][1][0] == calls[4][1][0]
+
+
+_real_send_bonus_postgame = schedule._send_bonus_postgame
+
+def test_bonus_postgame_content_independent_of_sgm_switch(monkeypatch):
+    monkeypatch.setattr(schedule, 'SGM_TELEGRAM', False)
+    monkeypatch.setattr(schedule.bonus_sgm, 'postgame_text', lambda date: '失一腳退注碼')
+    calls = []
+    monkeypatch.setattr(schedule, 'notify_once', lambda *a, **kw: calls.append((a, kw)) or {'status': 'sent'})
+    _real_send_bonus_postgame('2026-12-07', _Log())
+    assert calls[0][0] == ('bet-return-postgame:2026-12-07', '失一腳退注碼')
+    assert calls[0][1]['audience'] == 'content'
