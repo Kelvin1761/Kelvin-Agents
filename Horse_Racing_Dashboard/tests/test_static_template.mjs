@@ -3297,3 +3297,14 @@ test('Bet Return paper section renders book-specific prices and missing reasons'
   assert.match(html,/3 腿 C_D：報價低於 2\.0/);
   assert.doesNotMatch(html,/9\.99|99%/);
 });
+
+test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affecting other headers', () => {
+  const api = loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
+  const html = api.renderSportsWorkspace('tennis');
+  assert.match(html, /class="sports-shell sports-shell--tennis"[\s\S]*?<div class="page-head">[\s\S]*?<div class="date"><strong>\d{4}-\d{2}-\d{2}<\/strong>/);
+
+  const template = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  assert.match(template, /^\.sports-shell--tennis \.page-head>div:first-child\{min-width:0\}$/m);
+  assert.match(template, /^\.sports-shell--tennis \.date\{white-space:nowrap;flex-shrink:0;max-width:none\}$/m);
+  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:11px\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:13px\}/);
+});

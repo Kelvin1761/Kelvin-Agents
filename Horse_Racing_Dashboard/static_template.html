@@ -1131,6 +1131,8 @@
 :is(.sports-shell--nba,.sports-shell--tennis) .eyebrow{font-size:11px;letter-spacing:.14em;font-weight:700;color:var(--accent);margin-bottom:6px}
 :is(.sports-shell--nba,.sports-shell--tennis) .date{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:8px 14px;text-align:right;font-size:12px;line-height:1.5;box-shadow:var(--shadow)}
 :is(.sports-shell--nba,.sports-shell--tennis) .date strong{font-size:15px;font-weight:700}
+.sports-shell--tennis .page-head>div:first-child{min-width:0}
+.sports-shell--tennis .date{white-space:nowrap;flex-shrink:0;max-width:none}
 :is(.sports-shell--nba,.sports-shell--tennis) .tabs{gap:4px;border:0;background:#e9edf4;padding:4px;border-radius:14px;margin:22px 0 22px;width:max-content;max-width:100%;overflow-x:auto}
 :is(.sports-shell--nba,.sports-shell--tennis) .tab{border:0;border-radius:10px;min-width:0;padding:9px 18px;font-size:14px;font-weight:600;color:#475467;min-height:40px;white-space:nowrap}
 :is(.sports-shell--nba,.sports-shell--tennis) .tab[aria-selected=true],:is(.sports-shell--nba,.sports-shell--tennis) .tab[aria-pressed=true]{background:var(--paper);color:var(--ink);box-shadow:0 1px 3px rgba(16,24,40,.12)}
@@ -1273,6 +1275,8 @@
 @media (max-width:480px){
 :is(.sports-shell--nba,.sports-shell--tennis) .tennis-pick-panel{flex-direction:column;align-items:flex-start}
 :is(.sports-shell--nba,.sports-shell--tennis) .tennis-pick-odds{text-align:left}
+.sports-shell--tennis .date{padding:6px 10px;font-size:11px}
+.sports-shell--tennis .date strong{font-size:13px}
 }
 </style>
 <style id="hkjc-insights">

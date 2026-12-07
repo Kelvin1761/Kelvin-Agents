@@ -23,6 +23,9 @@ import glob
 import json
 import os
 import plistlib
+import re
+import subprocess
+from functools import lru_cache
 import time
 from datetime import datetime
 from pathlib import Path
@@ -441,6 +444,53 @@ def _matching_control_result(path: str, manifest_path: str, manifest: dict | Non
     return False
 
 
+# 只扣有明確 Sleep → Wake/DarkWake 配對嘅時間；不完整資料絕不估算。
+_PM_EVENT = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4})\s+(Sleep|Wake|DarkWake)\s{2,}\t")
+
+
+def parse_sleep_windows(log: str) -> list[tuple[float, float]]:
+    windows = []
+    sleep_start = None
+    seen = False
+    last = None
+    for line in log.splitlines():
+        match = _PM_EVENT.match(line)
+        if not match:
+            if re.match(r"^\S+\s+\S+\s+\S+\s+(?:Sleep|Wake|DarkWake)\s{2,}\t", line):
+                raise ValueError("malformed pmset event")
+            continue
+        seen = True
+        ts = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S %z").timestamp()
+        if last is not None and ts < last:
+            raise ValueError("pmset events out of order")
+        last = ts
+        event = match.group(2)
+        if event == "Sleep":
+            # 重複 Sleep 代表資料不完整，不能多扣。
+            sleep_start = ts
+        else:
+            if sleep_start is not None:
+                windows.append((sleep_start, ts))
+                sleep_start = None
+    if not seen:
+        raise ValueError("no sleep events")
+    return windows
+
+
+@lru_cache(maxsize=1)
+def sleep_windows() -> list[tuple[float, float]] | None:
+    try:
+        result = subprocess.run(["pmset", "-g", "log"], capture_output=True, text=True,
+                                timeout=20, check=True)
+        return parse_sleep_windows(result.stdout)
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
+        return None
+
+
+def sleep_hours_between(start: float, end: float, windows: list[tuple[float, float]]) -> float:
+    return sum(max(0.0, min(end, stop) - max(start, begin)) for begin, stop in windows) / 3600
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -448,6 +498,11 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     patterns, max_age = REGISTRY[label]
     hit = newest(patterns)
     age = None if hit is None else (now - hit[0]) / 3600
+    # 唔需要扣睡眠就唔呼叫 pmset；未知資料時保留原本牆鐘時間判斷。
+    windows = sleep_windows() if age is not None and age > max_age else None
+    deducted = sleep_hours_between(hit[0], now, windows) if hit and windows is not None else 0.0
+    effective_age = None if age is None else max(0.0, age - deducted)
+    sleep_data_available = windows is not None
     pending = False
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
@@ -476,16 +531,24 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                 current_evidence = False
         except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
             pass
-    sdata = data if manifest_ok else None
+    # 扣睡眠唔可以收埋最後一次明確失敗；但舊成功亦唔能夠證明退出碼已自癒。
+    old_failure = (isinstance(data, dict) and
+                   str(data.get("state") or data.get("status") or "").lower() in FAILED_STATES)
+    adjusted_failure = (hit and mhit and hit[1] == mhit[1] and age is not None and age > max_age
+                        and effective_age <= max_age and old_failure)
+    sdata = data if manifest_ok or adjusted_failure else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
     sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
     lock_blocked = bool(sdata) and sstate == "blocked" and _is_lock_blocked(sdata)
     return {"label": label, "registered": True, "max_age_hours": max_age,
             "age_hours": None if age is None else round(age, 2),
-            "fresh": age is not None and age <= max_age,
+            "fresh": effective_age is not None and effective_age <= max_age,
+            "effective_age_hours": None if effective_age is None else round(effective_age, 2),
+            "sleep_hours": round(deducted, 2),
+            "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": run_state(mhit[1]) if (mhit and manifest_ok) else None,
+            "state": run_state(mhit[1]) if (mhit and sdata is not None) else None,
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,
@@ -509,8 +572,12 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
     if c.get("pending_first_run") and (exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN)):
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
+    sleep_note = (f"扣除睡眠 {c['sleep_hours']:.1f} 小時" if c.get("sleep_data_available")
+                  else "冇睡眠資料" if c.get("sleep_data_available") is False else None)
     if not c["fresh"]:
-        return "bad", f"{label} 輸出過期：最新 {age}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+        detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
+                  if c['age_hours'] is not None else "從未寫過")
+        return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
     if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
@@ -522,7 +589,7 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）
         return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
-        return "ok", f"{label}（輸出 {age}）"
+        return "ok", f"{label}（輸出 {age}；扣除睡眠 {c['sleep_hours']:.1f} 小時後 {c['effective_age_hours']:.1f} 小時）" if sleep_note else f"{label}（輸出 {age}）"
     # 退出碼非 0：只有最新 run 自己寫住已完成並成功／休眠先算自癒；SIGKILL 殘留嘅 running 唔算自癒。
     if c.get("current_run_evidence") and (c.get("state") or "").lower() in COMPLETED_HEALTHY_STATES:
         return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
@@ -548,7 +615,9 @@ def main(argv=None) -> int:
                     "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")
-            print(f"{mark} {r['label']:38s} {r['age_hours']} / {r['max_age_hours']} 鐘  {r['state'] or ''}")
+            note = (f"扣除睡眠 {r['sleep_hours']:.1f} 小時，計算年齡 {r['effective_age_hours']:.1f} 小時"
+                    if r['sleep_data_available'] else "冇睡眠資料" if r['sleep_data_available'] is False else "")
+            print(f"{mark} {r['label']:38s} {r['age_hours']} / {r['max_age_hours']} 鐘  {r['state'] or ''} {note}")
     return 0
 
 
