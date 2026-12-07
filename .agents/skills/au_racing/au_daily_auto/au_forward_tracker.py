@@ -36,6 +36,9 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("fit_calibration", "人馬合拍純校準 forward", "EXP-20261208-02",
+                "fit_calibration", 2100, "匹", "已凍結判決，查看狀態及結果；不自動改模型",
+                status_file="au-fit-calibration-forward-status.json", ready_from_status=True),
     ForwardTest("winning_time_blind", "WinningTime 速度盲測（global_add＋近期加權兩組，共用 terminal）",
                 "EXP-20260927-02 / EXP-20261009-05", "status_file", 2000, "場",
                 "scheduler 夠數會自動揭盲同判 Stage 4；睇 AU_Speed_Candidate_Gate.json，上線要 /approve SHA",
@@ -158,7 +161,18 @@ def _default_run(cmd: list[str]) -> tuple[int, str]:
 def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run) -> dict:
     """→ {count, minimum, ready, done, error}。讀唔到就 error，唔當 ready。"""
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
-    if test.kind == "status_file":
+    if test.kind == "fit_calibration":
+        script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_fit_calibration_forward.py"
+        try:
+            rc, output = run([sys.executable, str(script), "--work-dir", str(work_dir)])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            # Isolate this arm: the other forward tests must still update and notify.
+            out["error"] = f"fit calibration {type(exc).__name__}"
+            return out
+        if rc:
+            out["error"] = f"fit calibration rc={rc}: {output[-300:]}"
+            return out
+    if test.kind in ("status_file", "fit_calibration"):
         path = work_dir / test.status_file
         try:
             status = json.loads(path.read_text(encoding="utf-8"))
@@ -194,7 +208,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     return out
 
 
-def check(*, work_dir: Path, push: Callable[[str], None], run: Callable = _default_run,
+def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _default_run,
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS) -> dict:
     """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。"""
     state_path = work_dir / STATE_FILE
@@ -208,11 +222,12 @@ def check(*, work_dir: Path, push: Callable[[str], None], run: Callable = _defau
         item = progress(test, work_dir=work_dir, run=run)
         report[test.key] = item
         if item["ready"] and test.key not in notified:
-            push(f"🧪 Forward 測試夠數：{test.label}（{test.experiment}）\n"
+            delivered = push(f"🧪 Forward 測試夠數：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n"
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")
-            notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
+            if delivered is True:
+                notified[test.key] = {"count": item["count"], "minimum": item["minimum"]}
     state["last"] = report
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
