@@ -60,7 +60,7 @@ def _payload(combo, frozen, platform, price_for):
     return result
 
 
-def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb_quote=quote_combo, lb_quote=nba_ladbrokes.quote_sgm):
+def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb_quote=quote_combo, lb_quote=nba_ladbrokes.quote_sgm, excluded_tags=(), exclude_failed_games=False):
     """Quote at the 21:00 step. Returns picks and per-arm diagnostic reasons; writes nothing."""
     snapshot, ladbrokes_folder = Path(snapshot), Path(ladbrokes_folder)
     manifest = json.loads((snapshot / 'manifest.json').read_text())
@@ -71,6 +71,9 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb
     details = {3: {}, 4: {}}
     for source in sorted(snapshot.glob('Sportsbet_Odds_*.json')):
         tag = source.stem.removeprefix('Sportsbet_Odds_')
+        if tag in excluded_tags:
+            details[3][tag] = details[4][tag] = 'ladbrokes_unavailable'
+            continue
         start = (event_starts or {}).get(tag)
         if not isinstance(start, datetime) or start.tzinfo is None:
             diagnostics[3].add('missing_official_start'); diagnostics[4].add('missing_official_start')
@@ -152,6 +155,11 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb
     for n in (3, 4):
         if not candidates[n] and not diagnostics[n]:
             diagnostics[n].add('no_eligible_game')
+    if exclude_failed_games:
+        failures = {'quote_unavailable', 'ladbrokes_unavailable', 'invalid_snapshot', 'missing_official_start'}
+        failed_tags = {tag for games in details.values() for tag, reason in games.items() if reason in failures}
+        candidates = {n: [pick for pick in rows if pick['game_tag'] not in failed_tags]
+                      for n, rows in candidates.items()}
     picks = [max(candidates[n], key=lambda r: r['ev_bonus']) for n in (4, 3) if candidates[n]]
     return {'picks': picks, 'reasons': {str(n): sorted(diagnostics[n]) if not candidates[n] else [] for n in (4, 3)},
             'game_reasons': {str(n): details[n] for n in (4, 3)}}

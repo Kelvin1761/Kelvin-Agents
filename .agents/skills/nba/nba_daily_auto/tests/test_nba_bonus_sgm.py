@@ -184,3 +184,17 @@ def test_postgame_waits_for_all_settlements(monkeypatch):
     assert bonus.postgame_text('2026-12-07') is None
     rows[0]['state'] = 'won'
     assert '全中' in bonus.postgame_text('2026-12-07')
+
+
+def test_failed_game_is_excluded_from_both_arms(tmp_path, monkeypatch):
+    snap, lb = fixture_snapshot(tmp_path, monkeypatch)
+    starts = {'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts=starts,
+                              sb_quote=lambda *a: SimpleNamespace(quote={'status': 'failed'}),
+                              lb_quote=lambda *a: [3.0], exclude_failed_games=True)
+    assert result['picks'] == []
+    assert result['game_reasons']['3']['A_B'] == 'quote_unavailable'
+    result = bonus.select_day('2026-12-07', snap, lb, event_starts=starts,
+                              excluded_tags={'A_B'}, exclude_failed_games=True)
+    assert result['picks'] == []
+    assert result['game_reasons']['3']['A_B'] == 'ladbrokes_unavailable'

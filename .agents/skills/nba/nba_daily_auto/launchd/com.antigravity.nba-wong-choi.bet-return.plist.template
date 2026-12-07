@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.antigravity.nba-wong-choi.bet-return</string>
-  <key>ProgramArguments</key><array><string>__RUNNER__</string></array>
+  <key>ProgramArguments</key><array><string>__BET_RETURN_RUNNER__</string></array>
   <key>StartCalendarInterval</key><array>
-    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>35</integer></dict>
+    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>50</integer></dict>
+    <dict><key>Hour</key><integer>22</integer><key>Minute</key><integer>20</integer></dict>
   </array>
   <key>ProcessType</key><string>Background</string>
   <key>StandardOutPath</key><string>__LOG_DIR__/launchd-bet-return.log</string>

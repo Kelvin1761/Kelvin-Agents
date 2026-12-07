@@ -46,7 +46,10 @@ DOMAIN_LABELS: dict[str, dict[str, tuple[str, ...]]] = {
         )
     },
     "nba": {
-        label: (
+        "com.antigravity.nba-wong-choi.bet-return": (
+            ".agents/skills/nba/nba_daily_auto/run_nba_bet_return.sh",
+        ),
+        **{label: (
             ".agents/skills/nba/nba_daily_auto/run_nba_daily_schedule.sh",
         )
         for label in (
@@ -56,7 +59,7 @@ DOMAIN_LABELS: dict[str, dict[str, tuple[str, ...]]] = {
             "com.antigravity.nba-wong-choi.production",
             "com.antigravity.nba-wong-choi.startup",
             "com.antigravity.nba-wong-choi.warmup",
-        )
+        )},
     },
     "tennis": {
         "com.antigravity.tennis-wong-choi.card": (

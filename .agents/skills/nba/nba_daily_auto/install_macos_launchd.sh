@@ -3,6 +3,7 @@ set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNNER="$SCRIPT_DIR/run_nba_daily_schedule.sh"
+BET_RETURN_RUNNER="$SCRIPT_DIR/run_nba_bet_return.sh"
 LOG_DIR="$SCRIPT_DIR/logs"
 DEST_DIR="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
@@ -53,7 +54,7 @@ launchctl bootout "$DOMAIN/$LEGACY_PREGAME_LABEL" >/dev/null 2>&1 || true
 for template in "$SCRIPT_DIR"/launchd/*.plist.template; do
   name="$(basename "$template" .template)"
   target="$DEST_DIR/$name"
-  sed -e "s|__RUNNER__|$RUNNER|g" -e "s|__LOG_DIR__|$LOG_DIR|g" "$template" > "$target"
+  sed -e "s|__RUNNER__|$RUNNER|g" -e "s|__BET_RETURN_RUNNER__|$BET_RETURN_RUNNER|g" -e "s|__LOG_DIR__|$LOG_DIR|g" "$template" > "$target"
   chmod 644 "$target"
   label="${name%.plist}"
   launchctl bootout "$DOMAIN/$label" >/dev/null 2>&1 || true

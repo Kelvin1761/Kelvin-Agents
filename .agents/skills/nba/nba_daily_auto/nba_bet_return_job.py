@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import signal
-from datetime import date
+from datetime import date, timedelta
 
 import nba_daily_schedule as schedule
 from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
@@ -35,9 +35,11 @@ def notify_once(key, message, *, audience):
 
 
 def settle_recent(today):
-    """Check the three latest frozen game days at or before today, including archives."""
+    """Retry settled frozen cards from the last seven calendar days."""
+    first = (date.fromisoformat(today) - timedelta(days=6)).isoformat()
     days = sorted({r['target_date'] for r in bonus.records()
-                   if r.get('rule') == bonus.RULE and r.get('target_date', '') <= today}, reverse=True)[:3]
+                   if r.get('rule') == bonus.RULE and r.get('picks')
+                   and first <= r.get('target_date', '') <= today}, reverse=True)
     failures = []
     for day in days:
         message = bonus.postgame_text(day)
@@ -59,8 +61,8 @@ def run_day(day):
     if row is not None:
         return publish_frozen(day, row, folder)
     snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
-    if snapshot is None:
-        raise RuntimeError('production snapshot unavailable')
+    if snapshot is None or schedule.snapshot_is_partial(snapshot):
+        raise RuntimeError('complete production snapshot unavailable')
     starts, reachable = schedule.load_espn_events(day)
     if not reachable:
         raise RuntimeError('official schedule unavailable')
@@ -71,14 +73,16 @@ def run_day(day):
     signal.alarm(ladbrokes.MAX_RUNTIME_S)
     try:
         capture = ladbrokes.capture(folder, day, tags, odds_folder=snapshot)
-        if capture.get('errors') or capture.get('unmatched'):
-            raise RuntimeError(f'Ladbrokes capture failed: {capture}')
-        result = bonus.select_day(day, snapshot, folder, event_starts=starts)
+        excluded = set(capture.get('errors', {})) | set(capture.get('unmatched', []))
+        result = bonus.select_day(day, snapshot, folder, event_starts=starts,
+                                  excluded_tags=excluded, exclude_failed_games=True)
         failures = {'quote_unavailable', 'ladbrokes_unavailable', 'invalid_snapshot', 'missing_official_start'}
         errors = {n: {tag: reason for tag, reason in games.items() if reason in failures}
                   for n, games in result.get('game_reasons', {}).items()}
-        if any(errors.values()):
-            raise RuntimeError(f'quote or input failure: {errors}')
+        failed_tags = set(capture.get('errors', {})) | set(capture.get('unmatched', []))
+        failed_tags.update(tag for games in errors.values() for tag in games)
+        if not result.get('picks') and set(tags) <= failed_tags:
+            raise RuntimeError(f'all games failed: {errors}; capture: {capture}')
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
@@ -98,22 +102,47 @@ def publish_frozen(day, row, folder):
     except Exception as exc:
         failures.append(f'content notification failed: {exc}')
 
-    path = schedule.STATE_DIR / 'bet_return_deployments.json'
-    state = schedule._read_json(path, {})
-    if not isinstance(state, dict):
-        state = {}
-    if picks and day not in state:
-        try:
-            result = schedule._deploy('NBA Bet Return', folder)
-            if result != 'ok':
-                raise RuntimeError(f'deploy returned {result}')
-            state[day] = 'deployed'
-            schedule._write_json(path, state)
-        except Exception as exc:
-            failures.append(f'deployment failed: {exc}')
     if failures:
         raise RuntimeError('; '.join(failures))
     return 'complete'
+
+
+class DeployTimeout(Exception):
+    pass
+
+
+def _deploy_alarm(_signum, _frame):
+    raise DeployTimeout('deployment timed out after 180 seconds')
+
+
+def deploy_frozen(day):
+    """Deploy outside the H2 lock; serialize retries with a separate lock."""
+    with (schedule.STATE_DIR / 'nba_bet_return_deploy.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('deployment already in progress')
+        path = schedule.STATE_DIR / 'bet_return_deployments.json'
+        state = schedule._read_json(path, {})
+        if not isinstance(state, dict):
+            state = {}
+        if state.get(day) == 'deployed':
+            return
+        previous = signal.signal(signal.SIGALRM, _deploy_alarm)
+        signal.alarm(180)
+        try:
+            result = schedule._deploy('NBA Bet Return', schedule.live_dir(day))
+            if result != 'ok':
+                raise RuntimeError(f'deploy returned {result}')
+            state[day] = 'deployed'
+        except Exception as exc:
+            state[day] = {'status': 'failed', 'error': str(exc)}
+            schedule._write_json(path, state)
+            raise RuntimeError(f'deployment failed: {exc}') from exc
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        schedule._write_json(path, state)
 
 
 def main():
@@ -124,30 +153,41 @@ def main():
     now = schedule.now_sydney()
     day = date.fromisoformat(args.date).isoformat() if args.date else schedule.pregame_target(now).isoformat()
     schedule.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    log = schedule.RunLog('bet-return', day)
+    error = None
     with (schedule.STATE_DIR / 'nba_bet_return.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
-        log = schedule.RunLog('bet-return', day)
         try:
             settlement_error = None
             try:
                 settle_recent(now.date().isoformat())
             except Exception as exc:
                 settlement_error = exc
-            status = 'complete' if args.settle else run_day(day)
+            if not args.settle:
+                run_day(day)
             if settlement_error is not None:
                 raise settlement_error
-            log.finish(status)
-            return 0
         except CaptureTimeout:
             error = '抓價逾時（300 秒）'
         except Exception as exc:
             error = f'{type(exc).__name__}: {exc}'
+    # The freeze and notification are protected above. Deployment must never
+    # hold that lock, even if the content notification failed.
+    if not args.settle and any(r.get('rule') == bonus.RULE and r.get('target_date') == day
+                               for r in bonus.records()):
+        try:
+            deploy_frozen(day)
+        except Exception as exc:
+            error = f'{error}; {exc}' if error else str(exc)
+    if error:
         log.finish('failed', error=error)
         notify_once(f'bet-return:{day}:error:{error}', f'⚠️ NBA Bet Return 失敗：{error}', audience='primary')
         return 1
+    log.finish('complete')
+    return 0
 
 
 if __name__ == '__main__':
