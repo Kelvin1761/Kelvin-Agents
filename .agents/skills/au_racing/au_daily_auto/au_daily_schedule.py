@@ -4317,7 +4317,10 @@ def deploy_dashboard(runlog: RunLog, snapshot: Path) -> dict:
                     "production_url": "https://wongchoi-dashboard.pages.dev",
                     "commit": commit.group(1) if commit else None,
                     "completed_at": stamp()}
-        last = error_excerpt(out, rc)
+        errors = [line.strip() for line in (out or "").splitlines() if "[ERROR]" in line or "Cloudflare 未登入" in line]
+        last = "\n".join(errors)[-2000:] if errors else error_excerpt(out, rc)
+        if rc == 77:
+            return {"ok": False, "attempts": attempt, "detail": last, "error_class": "auth"}
         runlog.retry("deploy", attempt, last)
         time.sleep(20 * attempt)
     return {"ok": False, "attempts": 3, "detail": last}

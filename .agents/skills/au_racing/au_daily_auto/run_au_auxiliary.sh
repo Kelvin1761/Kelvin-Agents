@@ -49,7 +49,7 @@ case "$TASK" in
   # 08-05 → 11-05 每晚第一個請求就 HTTP 400「Invalid Date」，結構上做唔到。Lpos 只靠上面 forward。
   mobile-sectionals)
     MS="$SCRIPT_DIR/../au_wong_choi_auto/scripts"
-    exec /usr/bin/python3 "$MS/au_mobile_sectionals.py" fetch --status "$SCRIPT_DIR/work/au-mobile-sectionals-fetch.json" ;;
+    exec /usr/bin/caffeinate -ims /usr/bin/python3 "$MS/au_mobile_sectionals.py" fetch --status "$SCRIPT_DIR/work/au-mobile-sectionals-fetch.json" ;;
   *)
     print -r -- "用法：$0 healthcheck|bot|betfair-snapshot|betfair-settle|mobile-sectionals" >&2
     exit 2

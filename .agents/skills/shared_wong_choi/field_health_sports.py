@@ -227,10 +227,28 @@ def alerts(domain: str, day: str, history: list[dict] | None = None) -> list[dic
         if lo <= r["date"] < day:
             base[r["field"]].append(r)
     out = []
-    if not today and len({r["date"] for r in rows if lo <= r["date"] < day}) >= 10:
+    game_counts = {r["date"]: r["mean"] for r in rows if r.get("field") == "scheduled_games" and r.get("mean") is not None}
+    if domain == "nba" and day in game_counts and game_counts[day] == 0:
+        return []
+    game_tag_shrunk = False
+    if domain == "nba" and game_counts.get(day, 0) > 0:
+        ledger_games = today.get("game_tag", {}).get("distinct", 0)
+        if ledger_games < game_counts[day]:
+            out.append({"field": "game_tag", "kind": "shrunk", "detail": f"ledger {ledger_games} 場，賽程 {game_counts[day]:g} 場"})
+            game_tag_shrunk = True
+    active_days = {
+        r["date"] for r in rows
+        if lo <= r["date"] < day
+        and r.get("field") != "scheduled_games"
+        and game_counts.get(r["date"]) != 0
+    }
+    if not (set(today) - {"scheduled_games"}) and len(active_days) >= 10:
         out.append({"field": "（全部欄位）", "kind": "empty", "detail": "今日完全冇數據，但之前 14 日有 ≥10 日有"})
-        return out
+        if domain != "nba" or not game_counts.get(day, 0):
+            return out
     for field, hist in base.items():
+        if field == "scheduled_games":
+            continue
         if field.startswith("source_lag."):
             t = today.get(field)
             lags = [h["mean"] for h in hist if h.get("mean") is not None]
@@ -242,19 +260,38 @@ def alerts(domain: str, day: str, history: list[dict] | None = None) -> list[dic
             continue
         if len({h["date"] for h in hist}) < MIN_BASE_DAYS:
             continue
+        if domain == "nba" and day not in game_counts:
+            hist = [h for h in hist if game_counts.get(h["date"]) != 0]
+            if len(hist) < MIN_BASE_DAYS:
+                continue
         fill = statistics.median(h["fill_rate"] for h in hist)
         dist = statistics.median(h["distinct"] for h in hist)
         n = statistics.median(h["n"] for h in hist)
         t = today.get(field)
+        shrink_n = n
+        current_n = t["n"] if t else 0
+        shrink_allowed = True
+        if domain == "nba":
+            games = game_counts.get(day, 0)
+            per_game = [h["n"] / game_counts[h["date"]] for h in hist if game_counts.get(h["date"], 0) > 0]
+            shrink_allowed = games > 2 and len(per_game) >= MIN_BASE_DAYS
+            if day not in game_counts:
+                shrink_allowed = True
+            elif shrink_allowed:
+                shrink_n = statistics.median(per_game)
+                current_n /= games
         if t is None:
-            if n >= 50:
+            if not (field == "game_tag" and game_tag_shrunk) and (
+                (domain == "nba" and game_counts.get(day, 0) > 0)
+                or ((domain != "nba" or day not in game_counts) and n >= 50)
+            ):
                 out.append({"field": field, "kind": "shrunk", "detail": f"今日冇呢欄（之前每日 n 中位數 {n:g}）"})
             continue
         if fill >= 0.8 and t["fill_rate"] < 0.5:
             out.append({"field": field, "kind": "dead", "detail": f"填充率 {fill:.2f} → {t['fill_rate']:.2f}"})
         elif dist >= 5 and t["n"] >= 30 and t["distinct"] == 1 and t.get("mean") is not None:   # 只計數值欄
             out.append({"field": field, "kind": "constant", "detail": f"唔同值 {dist:g} → 1（n={t['n']}）"})
-        elif n >= 50 and t["n"] < 0.3 * n:
+        elif n >= 50 and shrink_allowed and current_n < (0.5 if domain == "nba" and day not in game_counts else 0.3) * shrink_n and not (field == "game_tag" and game_tag_shrunk):
             out.append({"field": field, "kind": "shrunk", "detail": f"n {n:g} → {t['n']}"})
     known = _known(domain)
     out = [a for a in out if not _is_known(a["field"], known)]
@@ -329,8 +366,23 @@ def weekly_table(domain: str, weeks: int = 8, today: str | Date | None = None) -
 
 
 def run_day(domain: str, day: str, telegram: bool = False) -> dict:
-    rows = nba_rows(day) if domain == "nba" else tennis_rows(day)
+    try:
+        rows = nba_rows(day) if domain == "nba" else tennis_rows(day)
+    except Exception:  # A failed NBA ledger read must not replace the saved day.
+        if domain != "nba":
+            raise
+        rows = []
     prof = profile(rows)
+    if domain == "nba":
+        try:
+            sys.path.insert(0, str(NBA_AUTO.parent))
+            from nba_schedule import load_espn_schedule
+            games, reachable = load_espn_schedule(day)
+            if reachable:
+                prof.append({"field": "scheduled_games", "n": 1, "fill_rate": 1.0,
+                             "distinct": 1, "mean": len(games), "sd": None})
+        except Exception:  # 賽程讀唔到唔當零場
+            pass
     if prof:
         try:
             prof += source_lags(domain, day)
@@ -338,7 +390,7 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
             pass
     lock = _lock(domain)
     try:
-        if prof:
+        if prof and (domain != "nba" or rows):
             write_day(domain, day, prof)
         found = alerts(domain, day)          # 冇數據都要判（「成日冇數據」）
         due = due_alerts(domain, day, found) if telegram else []

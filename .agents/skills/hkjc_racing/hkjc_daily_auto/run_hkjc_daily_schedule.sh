@@ -36,6 +36,6 @@ export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 # Weekly is a release review and intraday is a read-only prospective evidence
 # collector; neither is a new event prediction lifecycle run.
 if [ "$MODE" = "weekly" ] || [ "$MODE" = "intraday" ]; then
-  exec /usr/bin/python3 "$SCRIPT_DIR/hkjc_daily_schedule.py" --mode "$MODE" "$@"
+  exec /usr/bin/caffeinate -ims /usr/bin/python3 "$SCRIPT_DIR/hkjc_daily_schedule.py" --mode "$MODE" "$@"
 fi
-exec /usr/bin/python3 "$CONTROL_PLANE" --domain hkjc --mode "$MODE" "$@"
+exec /usr/bin/caffeinate -ims /usr/bin/python3 "$CONTROL_PLANE" --domain hkjc --mode "$MODE" "$@"

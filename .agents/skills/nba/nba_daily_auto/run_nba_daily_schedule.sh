@@ -31,4 +31,4 @@ if [[ "$MODE" == "postgame" ]]; then
   RESULTS_QUARTER=$((10#$RESULTS_MINUTE / 15 * 15))
   set -- --scheduled-slot "postgame-$(TZ=Australia/Sydney date +%Y%m%d-%H)-${RESULTS_QUARTER}" "$@"
 fi
-exec /usr/bin/python3 "$CONTROL_PLANE" --domain nba --mode "$MODE" "$@"
+exec /usr/bin/caffeinate -ims /usr/bin/python3 "$CONTROL_PLANE" --domain nba --mode "$MODE" "$@"

@@ -94,6 +94,8 @@ NBA_NEXT_DAY_SLOTS = frozenset({"19:00", "21:00", "21:45"})
 NBA_REREAD_MARKET_SLOTS = frozenset({"19:00", "21:00", "21:45"})
 
 FIXED_MODE_SLOTS: dict[tuple[Domain, str], str] = {
+    (Domain.NBA, "health"): "10:30",
+    (Domain.HKJC, "postrace"): "08:30",
     (Domain.AU, "evening"): "22:00",
     (Domain.AU, "morning"): "10:00",
     (Domain.TENNIS, "card"): "09:00",

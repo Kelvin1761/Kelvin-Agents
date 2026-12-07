@@ -32,7 +32,7 @@ class OffsiteBackupTests(unittest.TestCase):
         ob.STATE = t / "state.json"
         os.environ["TMPDIR"] = str(t)
         self._workroot = ob._workroot
-        ob._workroot = lambda: t
+        ob._workroot = lambda *args: t
 
     def tearDown(self) -> None:
         ob.STATE = self._state
@@ -515,7 +515,7 @@ def test_missing_source_after_key_switch_uses_matching_generation(tmp_path, monk
     key2.write_text('key-two')
     cfg = {'backend': f'local:{tmp_path / "remote"}', 'key_file': str(key1)}
     monkeypatch.setattr(ob, 'STATE', tmp_path / 'state.json')
-    monkeypatch.setattr(ob, '_workroot', lambda: tmp_path)
+    monkeypatch.setattr(ob, '_workroot', lambda *args: tmp_path)
     sources = [('disk', src)]
     ob.cmd_run(cfg=cfg, sources=sources)
     src.rename(tmp_path / 'unplugged')
@@ -544,7 +544,7 @@ def test_restore_and_drill_with_key_a_after_key_b_backup_without_rerun(tmp_path,
     cfg_a = {"backend": f"local:{remote}", "key_file": str(key_a)}
     cfg_b = {"backend": f"local:{remote}", "key_file": str(key_b)}
     monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
-    monkeypatch.setattr(ob, "_workroot", lambda: tmp_path)
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
     sources = [("data", src)]
 
     gen_a = ob.cmd_run(cfg=cfg_a, sources=sources)["generation"]
@@ -605,3 +605,130 @@ class EncryptManifestTests(unittest.TestCase):
             ob._encrypt_json({"a": 1}, str(key), target)
             self.assertTrue(target.exists() and target.stat().st_size > 0)
             self.assertEqual(ob._decrypt_json(target, str(key)), {"a": 1})
+
+
+def test_skips_rebuildable_and_staging_directories(tmp_path):
+    for dirname in ("Dashboard_Snapshot", ".compress-staging", "keep"):
+        folder = tmp_path / dirname
+        folder.mkdir()
+        (folder / "a").write_text("data")
+    groups = ob.plan_groups([("data", tmp_path)])
+    assert all("Dashboard_Snapshot" not in g["name"] and ".compress-staging" not in g["name"] for g in groups)
+    assert any("keep" in g["name"] for g in groups)
+
+
+def test_pack_preserves_tar_error_if_listing_disappears(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+    monkeypatch.setattr(ob, "_zstd", lambda: "zstd")
+    (tmp_path / "x").write_text("x")
+    def fail(*args, **kwargs):
+        (tmp_path / "files.txt").unlink(missing_ok=True)
+        return subprocess.CompletedProcess([], 2, "", "tar: Cannot stat")
+    monkeypatch.setattr(ob.subprocess, "run", fail)
+    with pytest.raises(ob.BackupError, match="Cannot stat"):
+        ob.pack({"base": str(tmp_path), "name": "test"}, [["x"]], "key", tmp_path)
+
+
+def test_pack_retry_rejects_deleted_file(tmp_path, monkeypatch):
+    import subprocess
+    import pytest
+    root = tmp_path / "source"
+    root.mkdir()
+    for name in ("a", "b", "c"):
+        (root / name).write_text(name)
+    group = {"name": "data", "base": str(root), "members": ["a", "b", "c"]}
+    files = ob.file_list(group)
+    monkeypatch.setattr(ob, "_zstd", lambda: "zstd")
+    def run(*args, **kwargs):
+        (root / "a").unlink()
+        return subprocess.CompletedProcess([], 1, "", "tar: Cannot stat")
+    monkeypatch.setattr(ob.subprocess, "run", run)
+    with pytest.raises(ob.SourceChanged):
+        ob.pack(group, files, "key", tmp_path)
+    assert len(files) == 3
+
+
+def test_workroot_uses_local_until_reserve(monkeypatch, tmp_path):
+    from collections import namedtuple
+    monkeypatch.setattr(ob.tempfile, 'gettempdir', lambda: str(tmp_path))
+    usage = namedtuple('usage', 'total used free')
+    monkeypatch.setattr(ob.shutil, 'disk_usage', lambda path: usage(0, 0, 12 * 1024**3))
+    assert ob._workroot(1024**3) == tmp_path
+    monkeypatch.setattr(ob.os.path, 'ismount', lambda path: False)
+    import pytest
+    with pytest.raises(ob.BackupError):
+        ob._workroot(3 * 1024**3)
+
+
+def test_oserror_records_failed_state(monkeypatch, tmp_path):
+    import pytest
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state.json')
+    monkeypatch.setattr(ob, 'backend_for', lambda name: object())
+    monkeypatch.setattr(ob, '_lock', lambda: open(tmp_path / 'lock', 'w'))
+    monkeypatch.setattr(ob, '_run_locked', lambda *args: (_ for _ in ()).throw(OSError('disk error')))
+    with pytest.raises(OSError):
+        ob.cmd_run(cfg={'backend': 'test'})
+    manifests = list(tmp_path.glob('runs/central/*/offsite-backup/attempt-*.json'))
+    assert len(manifests) == 1
+    assert 'disk error' in manifests[0].read_text()
+
+
+def test_pack_rejects_missing_or_empty_source(tmp_path):
+    import pytest
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'data').write_text('x')
+    group = ob.plan_groups([('test', root)])[0]
+    files = ob.file_list(group)
+    (root / 'data').unlink()
+    with pytest.raises(ob.BackupError):
+        ob.pack(group, files, 'unused', tmp_path)
+    with pytest.raises(ob.BackupError):
+        ob.pack(group, [], 'unused', tmp_path)
+
+
+def test_empty_source_opt_in_and_snapshot_loss(tmp_path, monkeypatch):
+    import pytest
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'empty').mkdir()
+    key = tmp_path / 'key'
+    key.write_text('test')
+    cfg = {'backend': 'local:' + str(tmp_path / 'remote'), 'key_file': str(key)}
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state')
+    monkeypatch.setattr(ob, '_workroot', lambda *args: tmp_path)
+    be = ob.backend_for(cfg['backend'])
+    assert ob._run_locked(True, cfg, be, [('data', root, True)])['files'] == 0
+    with pytest.raises(ob.BackupError, match='來源為空'):
+        ob._run_locked(True, cfg, be, [('data', root)])
+    for i in range(4):
+        (root / str(i)).write_text('x')
+    original = ob.file_list
+    def disappearing(group):
+        files = original(group)
+        if group['name'].endswith('/3'):
+            for i in range(3):
+                (root / str(i)).unlink()
+        return files
+    monkeypatch.setattr(ob, 'file_list', disappearing)
+    with pytest.raises(ob.BackupError, match='下跌'):
+        ob._run_locked(True, cfg, be, [('data', root)])
+
+
+def test_changed_retry_never_publishes_latest(tmp_path, monkeypatch):
+    import pytest
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "a").write_text("a")
+    key = tmp_path / "key"
+    key.write_text("key")
+    cfg = {"backend": "local:" + str(tmp_path / "remote"), "key_file": str(key)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state")
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
+    monkeypatch.setattr(ob, "pack", lambda *args: (_ for _ in ()).throw(ob.SourceChanged("changed")))
+    with pytest.raises(ob.SourceChanged):
+        ob._run_locked(False, cfg, ob.backend_for(cfg["backend"]), [("data", root)])
+    assert not (tmp_path / "remote" / "manifests" / "LATEST").exists()
+    assert not list((tmp_path / "remote").rglob("LATEST.*"))

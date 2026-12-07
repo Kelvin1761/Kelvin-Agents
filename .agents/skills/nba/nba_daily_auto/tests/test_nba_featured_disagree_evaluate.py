@@ -237,3 +237,56 @@ def test_deadline_retry_excludes_later_games_from_frozen_family(monkeypatch, tmp
     assert progress['bets'] == 149 and not progress['ready']
     assert family['eligible'] == ['DS'] and family['adjusted']['AV_H1'] == 1
     assert not (tmp_path / f'{ev.EXPERIMENT}-AV_H1-result.json').exists()
+
+
+def test_export_timeout_default_and_shared_records_cache(monkeypatch):
+    import inspect
+    assert inspect.signature(ev._export_with_timeout).parameters['timeout'].default == 900
+    calls = []
+    monkeypatch.setattr(ev, '_export_with_timeout', lambda repo: calls.append(repo) or {'status': 'valid', 'featured_records': []})
+    ev._cache().clear()
+    ev.featured_records()
+    ev.featured_records()
+    assert len(calls) == 1
+    ev._cache().clear()
+
+
+def test_one_arm_failure_does_not_block_other_arms(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "_final_rows", lambda rows: (_ for _ in ()).throw(ValueError("broken arm")))
+    monkeypatch.setattr(ev, "_sgm_status", lambda *args: {"ready": False})
+    results = ev.evaluate(out_dir=tmp_path, data=[], rows=[], sgm_days=[])
+    assert "broken arm" in results[next(iter(ev.ARMS))]["error"]
+    assert results["SGM_AV"]["status"] == "not_ready"
+
+
+def test_sgm_error_does_not_skip_family_judgement(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, '_sgm_status', lambda *args: (_ for _ in ()).throw(RuntimeError('offline')))
+    judged = []
+    monkeypatch.setattr(ev, '_judge_family', lambda out, results, now: (judged.append(True) or results))
+    result = ev.evaluate(out_dir=tmp_path, rows=[], sgm_days=[], data=[])
+    assert result['SGM_AV']['status'] == 'error'
+    assert judged == [True]
+
+
+def test_deadline_arm_error_retries_before_freezing_family(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    class July(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2027, 7, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(ev, 'datetime', July)
+    rows = [{'id': str(i), 'day': '2027-06-30', 'state': 'lost', 'pnl': -1,
+             'tags': {a: True for a in ev.ARMS}} for i in range(150)]
+    original = ev._arm_result
+    def flaky(rows, arm, *args):
+        if arm == 'DS':
+            raise RuntimeError('temporary')
+        return original(rows, arm, *args)
+    monkeypatch.setattr(ev, '_arm_result', flaky)
+    result = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, sgm_days=[])
+    assert result['DS']['status'] == 'error'
+    assert not (tmp_path / f'{ev.EXPERIMENT}-holm-result.json').exists()
+    monkeypatch.setattr(ev, '_arm_result', original)
+    result = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, sgm_days=[])
+    assert 'DS' in json.loads((tmp_path / f'{ev.EXPERIMENT}-holm-result.json').read_text())['eligible']
+    assert result['DS']['holm_p'] is not None

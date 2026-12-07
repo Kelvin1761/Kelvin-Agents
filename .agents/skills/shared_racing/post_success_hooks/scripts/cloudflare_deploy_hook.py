@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -26,7 +28,27 @@ DEFAULT_TIMEOUT_SEC = 1800
 QUEUE_PATH = PROJECT_ROOT / "_temporary_files" / "post_success_deploy_queue.json"
 
 
-def run_post_success_cloudflare_deploy(
+@dataclass(frozen=True)
+class DeployResult:
+    ok: bool
+    detail: str = ""
+    error_class: str = "other"
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def _redact_output(text: str) -> str:
+    text = re.sub(r"(?i)(bearer\s+|CLOUDFLARE_API_TOKEN\s*=\s*)[^\s\"']+", r"\1[REDACTED]", text)
+    return re.sub(r"(?<![A-Za-z0-9_])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_])", "[REDACTED]", text)
+
+
+def run_post_success_cloudflare_deploy(**kwargs) -> bool:
+    """Compatibility wrapper for callers expecting a bool."""
+    return bool(run_post_success_cloudflare_deploy_result(**kwargs))
+
+
+def run_post_success_cloudflare_deploy_result(
     *,
     source: str,
     target_dir: Path | None = None,
@@ -34,21 +56,21 @@ def run_post_success_cloudflare_deploy(
     batch: bool = False,
     flush_batch: bool = False,
     allow_failure: bool = True,
-) -> bool:
+) -> DeployResult:
     if skip:
         print(f"⏭️ Cloudflare deploy skipped for {source} (--skip-cloudflare-deploy)")
-        return False
+        return DeployResult(False, "skipped")
 
     if _env_truthy(DISABLE_ENV):
         print(f"⏭️ Cloudflare deploy skipped for {source} ({DISABLE_ENV}=1)")
-        return False
+        return DeployResult(False, "disabled")
 
     if batch or _deploy_mode() == "batch":
         queue_post_success_deploy(source=source, target_dir=target_dir)
         if flush_batch:
-            return flush_post_success_cloudflare_deploy(source=f"{source} batch flush", allow_failure=allow_failure)
+            return _flush_result(source=f"{source} batch flush", allow_failure=allow_failure)
         print(f"📦 Cloudflare deploy queued for {source}; flush later with cloudflare_deploy_hook.py --flush-batch")
-        return False
+        return DeployResult(False, "queued")
 
     return _run_deploy(
         source=source,
@@ -82,10 +104,14 @@ def queue_post_success_deploy(*, source: str, target_dir: Path | None = None) ->
 
 
 def flush_post_success_cloudflare_deploy(*, source: str = "batch", allow_failure: bool = True) -> bool:
+    return bool(_flush_result(source=source, allow_failure=allow_failure))
+
+
+def _flush_result(*, source: str, allow_failure: bool) -> DeployResult:
     queue = _read_queue()
     if not queue:
         print("📦 Cloudflare deploy queue empty; nothing to flush")
-        return False
+        return DeployResult(False, "queue empty")
     print(f"📦 Flushing Cloudflare deploy queue ({len(queue)} queued item(s))")
     return _run_deploy(source=source, target_dir=None, allow_failure=allow_failure, clear_queue_on_success=True)
 
@@ -97,12 +123,12 @@ def _run_deploy(
     target_dir: Path | None,
     allow_failure: bool,
     clear_queue_on_success: bool,
-) -> bool:
+) -> DeployResult:
     if not DEPLOY_SCRIPT.exists():
         message = f"⚠️ Cloudflare deploy hook missing: {DEPLOY_SCRIPT}"
         if allow_failure:
             print(message)
-            return False
+            return DeployResult(False, message)
         raise FileNotFoundError(message)
 
     timeout_sec = _deploy_timeout_seconds()
@@ -120,7 +146,7 @@ def _run_deploy(
         )
         if allow_failure:
             print(message)
-            return False
+            return DeployResult(False, message)
         raise RuntimeError(message)
     if snapshot is not None:
         deploy_env["WC_DASHBOARD_BASE_SNAPSHOT"] = str(snapshot)
@@ -131,26 +157,41 @@ def _run_deploy(
             [str(DEPLOY_SCRIPT)],
             cwd=PROJECT_ROOT,
             text=True,
+            capture_output=True,
             timeout=timeout_sec,
             env=deploy_env,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        partial = []
+        for stream in (exc.stdout, exc.stderr):
+            if stream:
+                text = stream.decode(errors="replace") if isinstance(stream, bytes) else stream
+                text = _redact_output(text)
+                print(text)
+                partial.append(text)
         message = f"⚠️ Cloudflare deploy timed out after {timeout_sec}s"
+        if partial:
+            message += ": " + "\n".join(partial)[-2000:]
         if allow_failure:
             print(message)
-            return False
+            return DeployResult(False, message, "timeout")
         raise SystemExit(message)
 
+    output = _redact_output((getattr(result, "stdout", "") or "") + (getattr(result, "stderr", "") or ""))
+    if output:
+        print(output, end="" if output.endswith("\n") else "\n")
     if result.returncode == 0:
         if clear_queue_on_success:
             _clear_queue()
         print(f"✅ Cloudflare deploy finished for {source}")
-        return True
+        return DeployResult(True, "deployed")
 
-    message = f"⚠️ Cloudflare deploy failed for {source} (exit {result.returncode})"
+    errors = [line for line in output.splitlines() if "[ERROR]" in line or "Cloudflare 未登入" in line]
+    detail = "\n".join(errors)[-2000:]
+    message = f"⚠️ Cloudflare deploy failed for {source} (exit {result.returncode})" + (f": {detail}" if detail else "")
     if allow_failure:
         print(message)
-        return False
+        return DeployResult(False, message, "auth" if result.returncode == 77 else "other")
     raise SystemExit(result.returncode)
 
 

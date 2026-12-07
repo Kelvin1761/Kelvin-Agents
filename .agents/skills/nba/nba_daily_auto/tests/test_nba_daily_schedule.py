@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import json
 import os
 import plistlib
@@ -493,6 +495,7 @@ class NbaDailyScheduleTests(unittest.TestCase):
     def test_track_only_sgm_postgame_still_refreshes_reliability(self) -> None:
         """reliability_latest.json froze at 2026-11-16: it was only built inside `if SGM_TELEGRAM`."""
         self.assertFalse(schedule.SGM_TELEGRAM)
+        order = []
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "live"
             archive = Path(tmp) / "archive"
@@ -504,12 +507,12 @@ class NbaDailyScheduleTests(unittest.TestCase):
             with mock.patch.object(schedule, "live_dir", return_value=folder), mock.patch.object(
                 schedule, "latest_snapshot", return_value=folder / "snapshot"
             ), mock.patch.object(schedule, "_run", return_value=result), mock.patch.object(
-                schedule, "_deploy", return_value="ok"
+                schedule, "_deploy", side_effect=lambda *args: order.append("deploy") or "ok"
             ), mock.patch.object(schedule, "_record_settlement_evidence"), mock.patch.object(
                 schedule, "_record_no_prediction_ledger"
             ), mock.patch.object(schedule, "_settle_market_ledger"), mock.patch.object(
                 schedule, "_forward_tracker"
-            ), mock.patch.object(schedule, "_record_roi_board", return_value=False), mock.patch.object(
+            ), mock.patch.object(schedule, "_record_roi_board", side_effect=lambda *args: order.append("board") or False), mock.patch.object(
                 schedule, "_steady_stop_text", return_value="STEADY"
             ), mock.patch.object(schedule, "_featured_postgame_text", return_value="FEATURED"), mock.patch.object(
                 schedule, "_reliability_text", return_value="RELIABILITY"
@@ -517,9 +520,40 @@ class NbaDailyScheduleTests(unittest.TestCase):
                 schedule, "notify_once", return_value={"status": "sent"}
             ) as notify:
                 self.assertEqual(schedule.run_postgame("2026-11-24", _Log()), "archived")
+        self.assertEqual(order, ["board", "deploy"])
         reliability.assert_called_once()
         content = [c.args[1] for c in notify.call_args_list if c.kwargs.get("audience") == "content"]
         self.assertEqual(content, ["FEATURED"])  # the calibration line stays out of the 精選-only push
+
+    def test_postgame_deploy_exception_does_not_block_reporting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder, archive = root / "live", root / "archive"
+            folder.mkdir()
+            archive.mkdir()
+            result = subprocess.CompletedProcess([], 0, json.dumps({"status": "archived", "archive_path": str(archive)}), "")
+            log = _Log()
+            with mock.patch.object(schedule, "STATE_DIR", root), mock.patch.object(schedule, "live_dir", return_value=folder), mock.patch.object(
+                schedule, "latest_snapshot", return_value=folder / "snapshot"
+            ), mock.patch.object(schedule, "_run", return_value=result), mock.patch.object(
+                schedule, "_deploy", side_effect=RuntimeError("deploy failed")
+            ), mock.patch.object(schedule, "_record_settlement_evidence"), mock.patch.object(
+                schedule, "_record_no_prediction_ledger"
+            ), mock.patch.object(schedule, "_settle_market_ledger"), mock.patch.object(schedule, "_forward_tracker"), mock.patch.object(
+                schedule, "_post_review"
+            ), mock.patch.object(schedule, "_record_roi_board", return_value=False) as roi, mock.patch.object(
+                schedule, "_steady_stop_text", return_value="steady"
+            ) as stop, mock.patch.object(schedule, "_featured_postgame_text", return_value="featured"), mock.patch.object(
+                schedule, "_reliability_text", return_value="reliability"
+            ), mock.patch.object(schedule, "notify_once", return_value={"status": "sent"}) as notify, mock.patch.dict(
+                os.environ, {"WC_DISABLE_POST_SUCCESS_DEPLOY": "0"}
+            ):
+                self.assertEqual(schedule.run_postgame("2026-11-24", log), "archived")
+            self.assertTrue((root / "dashboard_pending_2026-11-24.json").exists())
+            self.assertTrue(any(name == "dashboard" and state == "failed" for name, state, _ in log.steps))
+            roi.assert_called_once()
+            stop.assert_called_once()
+            self.assertTrue(any(c.kwargs.get("audience") == "content" for c in notify.call_args_list))
 
     def test_archived_day_retries_exact_frozen_settlement_without_deploy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -959,3 +993,131 @@ def test_evidence_only_folder_is_not_live_for_catch_up(tmp_path, monkeypatch):
     assert not sched.is_live(folder)                               # 已歸檔＋淨係證據 = 殼
     (folder / "Game_A_B_Full_Analysis.md").write_text("r")
     assert sched.is_live(folder)
+
+
+def test_incremental_deploy_failure_retried_without_new_settlements(tmp_path):
+    folder = tmp_path / 'live'
+    folder.mkdir()
+    results = folder / 'results.json'
+    results.write_text('{}')
+    log = _Log()
+    with mock.patch.object(schedule, 'STATE_DIR', tmp_path), \
+         mock.patch.object(schedule, 'live_dir', return_value=folder), \
+         mock.patch.object(schedule, 'is_live', return_value=True), \
+         mock.patch.object(schedule, 'latest_snapshot', return_value=folder), \
+         mock.patch.object(schedule.no_prediction, 'covers_date', return_value=False), \
+         mock.patch.object(schedule, 'results_due', side_effect=[['BOS_LAL'], []]), \
+         mock.patch.object(schedule.market_ledger, '_aware', return_value=None), \
+         mock.patch.object(schedule.market_ledger, '_iso', return_value='tip'), \
+         mock.patch.object(schedule, '_run', return_value=subprocess.CompletedProcess([], 0)), \
+         mock.patch.object(schedule.market_ledger, 'results_brief_for', return_value=results), \
+         mock.patch.object(schedule.market_ledger, 'ledger_root', return_value=tmp_path), \
+         mock.patch.object(schedule.market_ledger, 'settle', return_value={'appended': 1}), \
+         mock.patch.object(schedule, '_deploy', side_effect=[schedule.TemporaryFailure('failed'), 'ok']) as deploy:
+        import pytest
+        with pytest.raises(schedule.TemporaryFailure):
+            schedule.run_results_refresh('2026-12-07', log)
+        pending = tmp_path / 'dashboard_pending_2026-12-07.json'
+        assert pending.exists()
+        assert schedule.run_results_refresh('2026-12-07', log) == 'updated'
+        assert not pending.exists()
+        assert deploy.call_count == 2
+
+
+def test_deploy_auth_is_not_temporary(tmp_path):
+    import pytest
+    result = schedule.run_post_success_cloudflare_deploy_result
+    from cloudflare_deploy_hook import DeployResult
+    with mock.patch.object(schedule, 'run_post_success_cloudflare_deploy_result', return_value=DeployResult(False, 'login failed', 'auth')):
+        with pytest.raises(RuntimeError, match='login failed') as exc:
+            schedule._deploy('test', tmp_path)
+    assert not isinstance(exc.value, schedule.TemporaryFailure)
+    assert result
+
+
+def test_disabled_clears_pending_without_updated(tmp_path):
+    folder = tmp_path / 'live'
+    folder.mkdir()
+    pending = tmp_path / 'dashboard_pending_2026-12-07.json'
+    pending.write_text('{}')
+    with mock.patch.object(schedule, 'STATE_DIR', tmp_path), \
+         mock.patch.object(schedule, 'live_dir', return_value=folder), \
+         mock.patch.object(schedule, 'is_live', return_value=True), \
+         mock.patch.object(schedule, 'latest_snapshot', return_value=folder), \
+         mock.patch.object(schedule.no_prediction, 'covers_date', return_value=False), \
+         mock.patch.object(schedule, 'results_due', return_value=[]), \
+         mock.patch.object(schedule, '_deploy', return_value='disabled'):
+        assert schedule.run_results_refresh('2026-12-07', _Log()) == 'disabled'
+    assert not pending.exists()
+
+
+def test_archived_pending_deploy_retries(tmp_path):
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    pending = tmp_path / 'dashboard_pending_2026-12-07.json'
+    pending.write_text('{}')
+    with mock.patch.object(schedule, 'STATE_DIR', tmp_path), \
+         mock.patch.object(schedule, 'live_dir', return_value=tmp_path / 'missing'), \
+         mock.patch.object(schedule, 'archived_dirs', return_value=[archive]), \
+         mock.patch.object(schedule, '_record_settlement_evidence'), \
+         mock.patch.object(schedule, '_record_no_prediction_ledger'), \
+         mock.patch.object(schedule, '_settle_market_ledger'), \
+         mock.patch.object(schedule, '_deploy', return_value='ok') as deploy:
+        assert schedule.run_postgame('2026-12-07', _Log()) == 'already_archived'
+    deploy.assert_called_once()
+    assert not pending.exists()
+
+
+def test_catchup_retries_archived_pending_and_expires(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'STATE_DIR', tmp_path)
+    recent = tmp_path / 'dashboard_pending_2026-12-05.json'
+    expired = tmp_path / 'dashboard_pending_2026-11-29.json'
+    recent.write_text('{}')
+    expired.write_text('{}')
+    monkeypatch.setattr(schedule, 'archived_dirs', lambda day: [tmp_path])
+    monkeypatch.setattr(schedule, 'is_live', lambda folder: False)
+    monkeypatch.setattr(schedule, '_deploy', lambda *args: 'ok')
+    messages = []
+    monkeypatch.setattr(schedule, 'notify_once', lambda *args, **kwargs: (messages.append(args) or {'ok': True}))
+    schedule.catch_up_postgame('2026-12-07', _Log())
+    assert not recent.exists() and not expired.exists() and len(messages) == 1
+
+
+def test_espn_partial_query_is_not_reachable(monkeypatch):
+    import nba_schedule
+    from unittest.mock import MagicMock
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"events": []}'
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=[response, OSError('offline')]))
+    events, reachable = nba_schedule.load_espn_events('2026-12-07')
+    assert events == {} and reachable is False
+
+
+def test_catchup_runtime_error_keeps_pending_and_continues(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'STATE_DIR', tmp_path)
+    pending = tmp_path / 'dashboard_pending_2026-12-05.json'
+    pending.write_text('{}')
+    monkeypatch.setattr(schedule, 'archived_dirs', lambda day: [tmp_path])
+    monkeypatch.setattr(schedule, '_deploy', mock.Mock(side_effect=RuntimeError('auth')))
+    monkeypatch.setattr(schedule, 'live_dir', lambda day: tmp_path / day)
+    monkeypatch.setattr(schedule, 'is_live', lambda folder: folder.name in {'2026-12-05', '2026-12-06'})
+    monkeypatch.setattr(schedule, 'latest_snapshot', lambda folder: object())
+    run = mock.Mock(side_effect=[RuntimeError('auth'), 'archived'])
+    monkeypatch.setattr(schedule, 'run_postgame', run)
+    assert schedule.catch_up_postgame('2026-12-07', _Log()) == ['2026-12-06']
+    assert pending.exists() and run.call_count == 2
+
+
+@pytest.mark.parametrize('payloads', [
+    [b'{"error":"offline"}', b'{}'],
+    [b'{"events":[]}', b'{"error":"offline", "events":[]}'],
+])
+def test_espn_error_json_is_unknown(monkeypatch, payloads):
+    import nba_schedule
+    responses = []
+    for payload in payloads:
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = payload
+        responses.append(response)
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=responses))
+    assert nba_schedule.load_espn_events('2026-12-07') == ({}, False)
