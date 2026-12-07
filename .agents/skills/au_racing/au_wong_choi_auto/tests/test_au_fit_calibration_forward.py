@@ -83,6 +83,14 @@ def test_tag_missing_is_not_control():
     assert f.tag_value({'python_auto': {'tags': tags}}) is True
 
 
+def _quote(meeting, captured, races):
+    """Pre-start Sportsbet quote: {race: [priced horse numbers]}."""
+    import json
+    meeting.joinpath('Odds.json').write_text(json.dumps({'snapshots': [{
+        'captured_at': captured.isoformat(),
+        'races': {str(rn): {str(n): {'Sportsbet-FixedWin': 3.0} for n in hs} for rn, hs in races.items()}}]}))
+
+
 def test_verdict_is_frozen_and_restores_status(tmp_path, monkeypatch):
     import json
     import wongchoi_paths
@@ -90,10 +98,10 @@ def test_verdict_is_frozen_and_restores_status(tmp_path, monkeypatch):
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
     monkeypatch.setattr(f, 'TARGET_DAYS', 2)
     monkeypatch.setattr(f, 'TARGET_HORSES', 4)
-    monkeypatch.setattr(f, 'collect', lambda root: (sample(), {}, []))
+    monkeypatch.setattr(f, 'collect', lambda root, **k: (sample(), {}, []))
     result = f.run(tmp_path, tmp_path / 'work')
     assert result['evaluation']['cutoff'] == '2026-12-10'
-    monkeypatch.setattr(f, 'collect', lambda root: pytest.fail('frozen verdict must not be recomputed'))
+    monkeypatch.setattr(f, 'collect', lambda root, **k: pytest.fail('frozen verdict must not be recomputed'))
     restored = f.run(tmp_path, tmp_path / 'other')
     assert restored == result
     assert json.loads((tmp_path / 'other/au-fit-calibration-forward-status.json').read_text()) == result
@@ -110,6 +118,7 @@ def test_unfinished_earlier_day_blocks_later_complete_days(tmp_path, monkeypatch
     now = datetime(2026, 12, 10, 10, tzinfo=timezone.utc)
     (later / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}}}))
     (later / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': now.timestamp() + 3600}}))
+    _quote(later, now, {1: [1, 2]})
     class Core:
         def select_prerace_snapshot(self, meeting, platform):
             return meeting, now, now + timedelta(hours=1)
@@ -126,7 +135,7 @@ def test_unfinished_earlier_day_blocks_later_complete_days(tmp_path, monkeypatch
                         ([], 'no_results') if meeting == early else
                         ([{'date': '2026-12-10', 'meeting': later.name, 'race': 1}], 'snapshot'))
     monkeypatch.setattr(f, 'probability_rows', lambda races, snapshots:
-                        ([{'date': r['date'], 'tagged': True} for r in races], {}, set()))
+                        ([{'date': r['date'], 'meeting': r['meeting'], 'tagged': True} for r in races], {}, set()))
     rows, counts, blocked = f.collect(tmp_path, today='2026-12-11')
     assert rows == []
     assert blocked == ['2026-12-09']
@@ -144,6 +153,7 @@ def test_complete_field_and_race_start_apply_to_training_and_forward(tmp_path, m
         m.mkdir()
         (m / 'Race_1_Logic.json').write_text(json.dumps({'horses': {str(n): {} for n in range(1, 6)}}))
         (m / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': created.timestamp() + 60}}))
+        _quote(m, created, {1: [1, 2, 3, 4]})
     class Core:
         def select_prerace_snapshot(self, meeting, platform):
             return meeting, created, datetime(2026, 12, 8, 1, tzinfo=timezone.utc)
@@ -199,14 +209,14 @@ def test_noncanonical_root_never_seals_official_verdict(tmp_path, monkeypatch):
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path / 'canonical')
     monkeypatch.setattr(f, 'TARGET_DAYS', 2)
     monkeypatch.setattr(f, 'TARGET_HORSES', 4)
-    monkeypatch.setattr(f, 'collect', lambda root: (sample(), {}, []))
+    monkeypatch.setattr(f, 'collect', lambda root, **k: (sample(), {}, []))
     result = f.run(tmp_path / 'research-copy', tmp_path / 'work')
     assert result['state'] == 'evaluated'
     assert not (official / 'WongChoiControl').exists()
     assert (tmp_path / 'work' / (f.EXPERIMENT + '.nonofficial-verdict.json')).exists()
 
 
-def _one_day(tmp_path, monkeypatch, *, predictions, starts, collected=(1,), places=(1, 2), today='2026-12-11'):
+def _one_day(tmp_path, monkeypatch, *, predictions, starts, collected=(1,), places=(1, 2), today='2026-12-11', quoted=None, frozen=None, field=('1', '2')):
     import json
     from datetime import datetime, timezone
     import model_probability as M
@@ -216,6 +226,7 @@ def _one_day(tmp_path, monkeypatch, *, predictions, starts, collected=(1,), plac
     (m / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}}}))
     (m / 'Race_2_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}}}))
     (m / 'Race_Start_Times.json').write_text(json.dumps({'races': {k: created.timestamp() + 60 for k in starts}}))
+    _quote(m, created, quoted if quoted is not None else {int(k): [1, 2] for k in starts})
     class Core:
         def select_prerace_snapshot(self, meeting, platform):
             return meeting, created, datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
@@ -228,7 +239,7 @@ def _one_day(tmp_path, monkeypatch, *, predictions, starts, collected=(1,), plac
     monkeypatch.setattr(M, 'collect_meeting', lambda platform, meeting, core:
                         ([{'date': '2026-12-10', 'meeting': m.name, 'race': r} for r in collected], 'snapshot'))
     monkeypatch.setattr(f, 'probability_rows', lambda races, snapshots: (races, {}, set()))
-    return f.collect(tmp_path, today=today)
+    return f.collect(tmp_path, today=today, frozen=frozen)
 
 
 def test_advertised_but_unpredicted_race_blocks_day(tmp_path, monkeypatch):
@@ -260,4 +271,42 @@ def test_result_ranks_must_be_contiguous(tmp_path, monkeypatch, places, ok):
 def test_stale_incomplete_day_is_excluded_not_held(tmp_path, monkeypatch):
     rows, counts, blocked = _one_day(tmp_path, monkeypatch, starts=['1'], places=(1, 3), today='2026-12-20',
                                      predictions={1: [{'horse_no': 1}, {'horse_no': 2}]})
-    assert blocked == [] and counts['stale_incomplete'] == 1 and not rows
+    assert blocked == [] and counts['stale_incomplete_meetings'] == 1 and not rows
+
+
+def test_priced_horse_missing_from_results_drops_whole_race(tmp_path, monkeypatch):
+    # Field 1-2 both priced pre-start but results only list horse 1 (truncated) -> race dropped.
+    import json
+    from datetime import datetime, timezone
+    import model_probability as M
+    rows, counts, blocked = _one_day(tmp_path, monkeypatch, starts=['1'], places=(1, 2),
+                                     predictions={1: [{'horse_no': 1}, {'horse_no': 2}]},
+                                     quoted={1: [1, 2, 3]})
+    # horse 3 is not in the frozen field -> irrelevant; field complete -> kept
+    assert rows and not blocked
+
+
+def test_truncated_result_is_dropped_not_tail_trimmed(tmp_path, monkeypatch):
+    import json
+    import model_probability as M
+    m = tmp_path / 'trunc'
+    m.mkdir()
+    rows, counts, blocked = _one_day(m, monkeypatch, starts=['1'], places=(1, 2),
+                                     predictions={1: [{'horse_no': 1}, {'horse_no': 2}, {'horse_no': 3}]},
+                                     quoted={1: [1, 2, 3]})
+    # Logic field has horses 1-2 only in fixture; give it a 3rd priced horse absent from results.
+    meeting = m / '2026-12-10_test'
+    meeting.joinpath('Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {}, '2': {}, '3': {}}}))
+    rows, counts, blocked = f.collect(m, today='2026-12-11')
+    assert not rows and counts['priced_runner_missing_races'] == 1
+
+
+def test_stale_meeting_is_frozen_out(tmp_path, monkeypatch):
+    frozen = set()
+    rows, counts, blocked = _one_day(tmp_path, monkeypatch, starts=['1'], places=(1, 3), today='2026-12-20',
+                                     frozen=frozen, predictions={1: [{'horse_no': 1}, {'horse_no': 2}]})
+    assert frozen == {'2026-12-10_test'}
+    # Even once the data is fixed, the frozen meeting never re-enters.
+    import model_probability as M
+    rows, counts, blocked = f.collect(tmp_path, today='2026-12-20', frozen=frozen)
+    assert counts['frozen_excluded_meetings'] == 1 and not rows

@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import re
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -100,15 +101,25 @@ def probability_rows(races, snapshots):
     """Map frozen scores with the shared strictly prior-day walk-forward fit."""
     import model_probability as M
     from au_racing_engine.market_reference import harville_top_k
-    wf = M.walk_forward(races, "au")
-    rows, counts, bad_days = [], defaultdict(int), set()
+    rows, counts, bad = [], defaultdict(int), set()
+    clean = []
     for race in races:
+        if any(not isinstance(x.get("ability"), (int, float)) or not math.isfinite(x["ability"])
+               for x in race["rows"]):
+            # Validate before the fit so a bad score never trains later days' mapping.
+            counts["invalid_ability_races"] += 1
+            if race["date"] >= START:
+                bad.add((race["date"], race["meeting"]))
+            continue
+        clean.append(race)
+    wf = M.walk_forward(clean, "au")
+    for race in clean:
         day = race["date"]
         if day < START:
             continue
         if day not in wf:
             counts["missing_mapping_races"] += 1
-            bad_days.add(day)
+            bad.add((day, race["meeting"]))
             continue
         path = snapshots[race["meeting"]] / f"Race_{race['race']}_Logic.json"
         try:
@@ -123,12 +134,7 @@ def probability_rows(races, snapshots):
                 lookup[n] = horse
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             counts["missing_tags_horses"] += len(race["rows"])
-            bad_days.add(day)
-            continue
-        if any(not isinstance(x.get("ability"), (int, float)) or not math.isfinite(x["ability"])
-               for x in race["rows"]):
-            counts["invalid_ability_races"] += 1
-            bad_days.add(day)
+            bad.add((day, race["meeting"]))
             continue
         abilities = [x["ability"] for x in race["rows"]]
         win = M.win_probs(abilities, wf[day]["beta_win"])
@@ -138,33 +144,39 @@ def probability_rows(races, snapshots):
             if tagged is None:
                 counts["missing_tags_horses"] += 1
                 continue
-            rows.append({"date": day, "tagged": tagged, "p_top3": float(p3),
+            rows.append({"date": day, "meeting": race["meeting"], "tagged": tagged, "p_top3": float(p3),
                          "p_win": float(pw), "position": x["pos"]})
-    return rows, dict(counts), bad_days
+    return rows, dict(counts), bad
 
 
-def collect(root, today=None):
+def collect(root, today=None, frozen=None):
     import model_probability as M
     core = M._core()
     meetings = M.meeting_list("au", root)
     races, snapshots, blocked, counts = [], {}, set(), defaultdict(int)
     if today is None:
-        from datetime import datetime
         from zoneinfo import ZoneInfo
         today = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
     from datetime import date, timedelta
     hold_from = (date.fromisoformat(today) - timedelta(days=HOLD_DAYS)).isoformat()
 
-    def hold(day):
-        """Incomplete forward day: hold later days if recent, else exclude it (counted)."""
+    frozen = set() if frozen is None else frozen
+
+    def hold(day, meeting_name):
+        """Incomplete forward meeting: hold this and later days while recent; once past the hold
+        window, exclude that meeting for good (added to ``frozen`` so later data cannot re-admit it)."""
         if day < START:
             return
         if day >= hold_from:
             blocked.add(day)
         else:
-            counts["stale_incomplete"] += 1
+            counts["stale_incomplete_meetings"] += 1
+            frozen.add(meeting_name)
     for meeting in meetings:
         day = meeting.name[:10]
+        if meeting.name in frozen:
+            counts["frozen_excluded_meetings"] += 1
+            continue
         try:
             status = json.loads((meeting / "AU_Settlement_Status.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -175,12 +187,12 @@ def collect(root, today=None):
         got, source = M.collect_meeting("au", meeting, core)
         if source != "snapshot":
             if source != "excluded":
-                hold(day)
+                hold(day, meeting.name)
             counts[source] += 1
             continue
         snapshot, created, cutoff = core.select_prerace_snapshot(meeting, "au")
         if not snapshot or not created or not cutoff or created >= cutoff:
-            hold(day)
+            hold(day, meeting.name)
             counts["unverified_snapshot"] += 1
             continue
         result_file = core.find_existing_results_file("au", meeting)
@@ -189,16 +201,18 @@ def collect(root, today=None):
         try:
             timetable = json.loads((meeting / "Race_Start_Times.json").read_text(encoding="utf-8"))
             starts = timetable.get("races") or {}
+            events = timetable.get("events") or {}
             abandoned = {int(n) for n in timetable.get("abandoned") or []}
         except (OSError, ValueError, TypeError):
-            starts, abandoned = {}, set()
+            starts, events, abandoned = {}, {}, set()
         cards = {int(m.group(1)) for p in meeting.glob("* Race * Racecard.md")
                  if (m := re.search(r"Race (\d+) Racecard\.md$", p.name))}
-        advertised = {int(k) for k in starts if str(k).isdigit()}
+        advertised = {int(k) for k in list(starts) + list(events) if str(k).isdigit()}
         # Union: a race that is advertised/carded but never predicted must block the day.
         expected = cards | advertised | set(predictions)
         # Every advertised race needs a result; all result runners need a placing.
         incomplete = not expected or bool((expected - abandoned) - set(results))
+        missing_field = {}
         for rn in expected - abandoned:
             result = results.get(rn, {})
             scratches = set(result.get("scratched_horse_numbers") or [])
@@ -214,6 +228,7 @@ def collect(root, today=None):
                     raise ValueError("invalid field")
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 field = set()
+            missing_field[rn] = field
             if not rr or any(not x.get("horse_no") or not str(x.get("placing") or "").isdigit()
                              or not 0 < int(x["placing"]) < 90 for x in rr):
                 incomplete = True
@@ -237,22 +252,46 @@ def collect(root, today=None):
             if len(set(numbers)) != len(numbers):
                 incomplete = True
         if incomplete:
-            hold(day)
+            hold(day, meeting.name)
             counts["incomplete_meetings"] += 1
             continue
+        try:
+            quotes = json.loads((meeting / "Odds.json").read_text(encoding="utf-8")).get("snapshots") or []
+        except (OSError, ValueError, AttributeError):
+            quotes = []
         verified = set()
         for rn in expected - abandoned:
             try:
                 start = float(starts[str(rn)])
                 if not math.isfinite(start) or start <= 0 or created.tzinfo is None or created.timestamp() >= start:
                     raise ValueError("unverified start")
-                verified.add(rn)
             except (KeyError, TypeError, ValueError, OverflowError):
                 counts["unverified_start_races"] += 1
+                continue
+            # Results carry no scratchings and are sometimes truncated (e.g. 18-runner race with 1 row).
+            # A field horse missing from results must be unpriced at the last pre-start Sportsbet quote;
+            # otherwise the whole race is dropped (never only its tail), so selection is not by placing.
+            last = None
+            for q in quotes:
+                try:
+                    if datetime.fromisoformat(q["captured_at"]).timestamp() < start and str(rn) in (q.get("races") or {}):
+                        last = q
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+            if last is None:
+                counts["no_prestart_quote_races"] += 1
+                continue
+            priced = {int(n) for n, v in last["races"][str(rn)].items()
+                      if str(n).isdigit() and isinstance(v, dict) and v.get("Sportsbet-FixedWin")}
+            runners = {x.get("horse_no") for x in results.get(rn, {}).get("results") or []}
+            if missing_field.get(rn, set()) - runners & priced:
+                counts["priced_runner_missing_races"] += 1
+                continue
+            verified.add(rn)
         got = [r for r in got if r["race"] in verified]
         if {r["race"] for r in got} != verified:
             # A verified race the shared collector dropped (e.g. no valid score) must not be skipped silently.
-            hold(day)
+            hold(day, meeting.name)
             counts["collector_dropped_meetings"] += 1
             continue
         snapshots[meeting.name] = Path(snapshot)
@@ -260,10 +299,9 @@ def collect(root, today=None):
         races.extend(got)
     rows, excluded, bad_days = probability_rows(races, snapshots)
     counts.update(excluded)
-    for d in sorted(bad_days):
-        hold(d)
-    stale = {d for d in bad_days if START <= d < hold_from}
-    rows = [r for r in rows if r["date"] not in stale]
+    for d, name in sorted(bad_days):
+        hold(d, name)
+    rows = [r for r in rows if r["meeting"] not in frozen]
     # No later complete date may be used while an earlier date lacks results.
     first_blocked = min(blocked) if blocked else None
     rows = [r for r in rows if first_blocked is None or r["date"] < first_blocked]
@@ -281,7 +319,18 @@ def run(root, work_dir):
     if verdict_path.exists():
         payload = json.loads(verdict_path.read_text(encoding="utf-8"))
     else:
-        rows, counts, blocked = collect(Path(root))
+        frozen_path = verdict_path.with_name(EXPERIMENT + ".frozen-exclusions.json")
+        try:
+            frozen = set(json.loads(frozen_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            frozen = set()
+        before = set(frozen)
+        rows, counts, blocked = collect(Path(root), frozen=frozen)
+        if frozen != before:
+            frozen_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = frozen_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(frozen), ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, frozen_path)
         days = sorted({r["date"] for r in rows})
         n = sum(r["tagged"] for r in rows)
         ready = len(days) >= TARGET_DAYS and n >= TARGET_HORSES
