@@ -1,0 +1,24 @@
+{
+  "atp": {
+    "both_sides_valid_source_counts": 6861,
+    "source_rows": 6862
+  },
+  "limitations": [
+    "source match keys not verified canonical IDs",
+    "tournament week not actual match date",
+    "source point counts are not independently identity-verified",
+    "available is synthetic",
+    "no verified Sportsbet prices, score-to-contract settlement or resolved rules joined"
+  ],
+  "population_sha256": "9b31a03e6768206d6895534eb5e736150c7ff34c7fead1c542a3bb68e66f159c",
+  "projection_sha256": "56cc66bfeeb173c4f56589b44f801f8390cb786bb0d90a85cd28b4037015ddf9",
+  "rows": 13274,
+  "source_key_sha256": "0155e8a2944a9fd07d3f40e7fb854e8ef058f5c5fbef5bdfcb41b5e2ce8e1704",
+  "source_sha256": "285c0302f518651e62e7d2489e32c6df15db4be51638370f887538e193581b60",
+  "unique_source_keys": 13274,
+  "window": [
+    "2023-01-01",
+    "2025-07-01"
+  ],
+  "window_end_exclusive": true
+}
