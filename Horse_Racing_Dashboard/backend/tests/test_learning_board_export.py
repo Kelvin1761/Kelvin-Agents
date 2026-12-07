@@ -144,3 +144,142 @@ def test_export_reads_archived_reviews_and_dedupes(tmp_path):
     d8 = days[1]
     assert d8["summary"]["races"] == 99                    # 原目錄優先
     assert d8["ai"] is not None                            # 歸檔入面嘅 .ai.json 照讀
+
+
+def test_daily_problem_board_dates_evidence_and_review(tmp_path):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo('Australia/Sydney')).date()
+    r = tmp_path / 'reviews' / 'au'
+    r.mkdir(parents=True)
+    day = today.isoformat()
+    (r / f'{day}.json').write_text('{}')
+    (r / f'{today - timedelta(days=7)}.json').write_text('{}')
+    (r / f'{day}.investigate.json').write_text(json.dumps({'version': 'review-investigator-v3', 'cases': [
+        {'findings_kept': [{'type': 'extraction_error', 'claim': 'x' * 300, 'evidence': [{'file': 'PRE.md', 'line': 3}]}] * 9}]}))
+    (r / f'{day}.ai.json').write_text(json.dumps({'reviewer': 'sol', 'hypotheses': [
+        {'title': 'A', 'direction': 'model_under', 'review': {'worth': True, 'arm': 'a'}},
+        {'title': 'B', 'review': {'done_before': 'EXP-1'}},
+        {'title': 'C', 'review': {'worth': False, 'note': '不足'}}],
+        'rejected_hypotheses': [{'title': 'D', 'rejected': '錯誤'}]}))
+    learning = tmp_path / 'learning'
+    learning.mkdir()
+    (learning / 'hypotheses.jsonl').write_text(json.dumps({'domain': 'au', 'source_day': day, 'title': 'A', 'state': 'covered', 'arm': 'a'}) + '\n')
+    board = export_learning_board(tmp_path)['daily_problem_board']['domains']
+    assert board['hkjc']['days'] == []
+    assert len(board['au']['days']) == 1
+    items = board['au']['days'][0]['items']
+    assert len(items) == 9 and len(items[0]['text']) == 200
+    assert items[0]['evidence'] == ['PRE.md:3'] and items[0]['source'].endswith('.investigate.json')
+    assert [i['verdict'] for i in items[5:]] == ['值得驗證；未確認登記 forward', '重複舊實驗：EXP-1', '拒絕：不足', '拒絕：錯誤']
+
+
+def test_broken_files_and_ledger_are_isolated(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("Australia/Sydney")).date()
+    r = tmp_path / "reviews" / "nba"
+    r.mkdir(parents=True)
+    for offset in range(3):
+        date = str(today - timedelta(days=offset))
+        (r / f"{date}.json").write_text(json.dumps({"date": date}))
+    (r / f"{today}.ai.json").write_text(json.dumps({"status": "ok", "hypotheses": [{"review": "bad"}]}))
+    yesterday = today - timedelta(days=1)
+    (r / f"{yesterday}.investigate.json").write_text("{")
+    ledger = tmp_path / "learning" / "hypotheses.jsonl"
+    ledger.mkdir(parents=True)  # directory produces an OSError on read
+    board = export_learning_board(tmp_path)
+    assert board["hypotheses_error"] == "假設帳讀取失敗"
+    days = board["domains"]["nba"]["days"]
+    assert "error" in days[0] and "error" in days[1] and "error" not in days[2]
+    problem = board["daily_problem_board"]["domains"]["nba"]["days"]
+    assert [d["investigate_status"] for d in problem] == ["missing", "error", "missing"]
+    assert board["generated_at"]
+
+
+def test_matching_uses_mechanism_and_verified_arm(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from shared_wong_choi import review_ai
+    monkeypatch.setattr(review_ai, "registered_arm_specs", lambda domain: {"a": (["tag:A"], "model_under")})
+    day = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+    r = tmp_path / "reviews" / "au"
+    r.mkdir(parents=True)
+    (r / f"{day}.json").write_text("{}")
+    (r / f"{day}.ai.json").write_text(json.dumps({"reviewer": "sol", "hypotheses": [
+        {"title": "same", "cohort": ["tag:A"], "direction": "model_under", "review": {"worth": True}},
+        {"title": "same", "cohort": ["tag:B"], "direction": "model_under", "review": {"worth": True}},
+        {"title": "same", "cohort": ["tag:A"], "direction": "model_over", "review": {"worth": True}}],
+        "rejected_hypotheses": [{"title": "bad", "rejected": "規則"}]}))
+    ledger = tmp_path / "learning" / "hypotheses.jsonl"
+    ledger.parent.mkdir()
+    ledger.write_text(json.dumps({"domain": "au", "cohort": ["tag:A"], "direction": "model_under", "state": "covered", "arm": "a"}))
+    items = export_learning_board(tmp_path)["daily_problem_board"]["domains"]["au"]["days"][0]["items"]
+    assert items[0]["verdict"] == "已登記 forward arm：a"
+    assert all("未確認" in x["verdict"] for x in items[1:3])
+    assert items[3]["reviewer"] == "Python 規則"
+    monkeypatch.setattr(review_ai, "registered_arm_specs", lambda domain: {})
+    assert "未確認" in export_learning_board(tmp_path)["daily_problem_board"]["domains"]["au"]["days"][0]["items"][0]["verdict"]
+
+
+def test_investigation_per_category_and_empty(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    day = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+    r = tmp_path / "reviews" / "au"
+    r.mkdir(parents=True)
+    (r / f"{day}.json").write_text("{}")
+    inv = r / f"{day}.investigate.json"
+    inv.write_text(json.dumps({"version": "review-investigator-v3", "cases": [{"findings_kept":
+        [{"type": "extraction_error", "claim": "x"}] * 9 + [{"type": "data_gap", "claim": "y"}] * 9}]}))
+    result = export_learning_board(tmp_path)["daily_problem_board"]["domains"]["au"]["days"][0]
+    assert len(result["items"]) == 10 and result["investigate_status"] == "available"
+    inv.write_text(json.dumps({"version": "review-investigator-v3", "cases": []}))
+    result = export_learning_board(tmp_path)["daily_problem_board"]["domains"]["au"]["days"][0]
+    assert result["items"] == [] and result["investigate_status"] == "available"
+
+
+def test_partial_investigation_and_broken_ai_are_isolated(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    day = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+    r = tmp_path / 'reviews' / 'au'
+    r.mkdir(parents=True)
+    (r / f'{day}.json').write_text('{}')
+    (r / f'{day}.investigate.json').write_text(json.dumps({'version': 'review-investigator-v3', 'status': 'ok', 'cases': [
+        {'error': '搵唔到場次'}, {'findings_kept': [{'type': 'data_gap', 'claim': '已核實'}]}]}))
+    (r / f'{day}.ai.json').write_text(json.dumps({'hypotheses': [{'review': '壞資料'}]}))
+    result = export_learning_board(tmp_path)['daily_problem_board']['domains']['au']['days'][0]
+    assert result['investigate_status'] == 'partial' and result['investigate_failed_cases'] == 1
+    assert [i['text'] for i in result['items']] == ['已核實']
+    assert result['ai_status'] == 'error'
+
+
+def test_fallback_and_investigation_counts_shared(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    day = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+    r = tmp_path / 'reviews' / 'au'
+    r.mkdir(parents=True)
+    (r / f'{day}.json').write_text('{}')
+    (r / f'{day}.ai.json').write_text(json.dumps({'status': 'fallback', 'writer': 'python_fallback', 'hypotheses': []}))
+    (r / f'{day}.investigate.json').write_text(json.dumps({'version': 'review-investigator-v3', 'cases': [{'error': 'failed'}, {'findings_kept': []}]}))
+    board = export_learning_board(tmp_path)
+    problem = board['daily_problem_board']['domains']['au']['days'][0]
+    legacy = board['domains']['au']['days'][0]
+    assert problem['ai_status'] == 'python_fallback'
+    for key in ('investigate_status', 'investigate_failed_cases', 'investigate_read_cases'):
+        assert problem[key] == legacy[key]
+    assert problem['investigate_read_cases'] == 1 and problem['investigate_failed_cases'] == 1
+
+
+def test_broken_gap_nested_data_only_degrades_gap(tmp_path):
+    learning = tmp_path / 'learning'
+    learning.mkdir()
+    path = learning / 'gap_report.json'
+    for bad in (['bad'], {'au': []}, {'au': {'gaps': [{'ongoing_experiments': 'bad'}]}}):
+        path.write_text(json.dumps({'domains': bad}))
+        board = export_learning_board(tmp_path)
+        assert board['status'] == 'valid' and board['daily_problem_board']
+        assert any(d.get('error') for d in board['gap_report']['domains'].values())

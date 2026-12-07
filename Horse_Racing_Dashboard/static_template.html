@@ -4489,6 +4489,13 @@ function lbSetDomain(key) { lbDomain = key; render(); }
 function lbN(v) { return esc(String(v ?? '—')); }   // 所有插入 HTML 嘅值都 esc（Sol：數字欄都唔例外）
 function lbPct(v) { return v == null ? '—' : `${(100 * Number(v)).toFixed(1)}%`; }
 function lbPp(v) { return v == null ? '—' : `${v > 0 ? '+' : ''}${Number(v).toFixed(1)}pp`; }
+function lbInvestigationStatus(day) {
+  const status = day.investigate_status;
+  const text = ['partial', 'incomplete'].includes(status) && day.investigate_failed_cases
+    ? `調查未完成（${lbN(day.investigate_failed_cases)} 個案讀唔到）`
+    : ({missing: '冇調查檔', available: '調查已完成', unsupported: '調查版本未支援', incomplete: '調查未完成', partial: '調查未完成', error: '調查檔讀取失敗'}[status] || '調查狀態未知');
+  return {text, read: day.investigate_read_cases, complete: status === 'available'};
+}
 
 function lbDayHtml(key, d, open) {
   const s = d.summary || {};
@@ -4570,11 +4577,13 @@ function lbDayHtml(key, d, open) {
         + `<div class="lb-coh__read">單獨決定：啱 ${lbN(r.decisive_right)}／錯 <b>${lbN(r.decisive_wrong)}</b>${r.decisive_wrong > r.decisive_right ? ' <span class="lb-tag lb-tag--warn">單獨決定時錯多過啱</span>' : ''}</div></li>`).join('')}</ul>` : '';
   // AI 調查員（2026-11-29）：Hydrogen 讀賽前原文搵線索，Python 核實每條引文；只係線索，唔改模型。
   const iv = d.investigate;
+  const ivStatus = lbInvestigationStatus(d);
   const ivRef = r => r.leg ? `${esc(r.event || '')}：${esc(r.leg)}` : `${esc(String(r.meeting || '').replace(/^\d{4}-\d{2}-\d{2}[ _]/, '').replace(/\s+Race\s+\d+(-\d+)?$/i, ''))} R${lbN(r.race)}${r.kind ? `（個案 ${esc(r.kind)}）` : ''}`;
-  const ivHtml = iv && (iv.cases || []).length ? `<p class="calib-card__meta lb-coh-help">讀咗 ${lbN((iv.summary || {}).cases)} 個個案；每條都有原文出處，對唔上嘅已刪（${lbN((iv.summary || {}).dropped || 0)} 條）。「抽取錯誤」同「數據缺口」會交去修數據，唔係調權重。</p>`
-      + `<ul class="lb-cohs">${iv.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${ivRef(c.ref || {})}</b></div>`
+  const ivHtml = iv ? `<p class="calib-card__meta lb-coh-help">${ivStatus.text}；讀咗 ${lbN(ivStatus.read)} 個個案；每條都有原文出處，對唔上嘅已刪（${lbN((iv.summary || {}).dropped || 0)} 條）。「抽取錯誤」同「數據缺口」會交去修數據，唔係調權重。</p>`
+    + ((iv.cases || []).length ?
+      `<ul class="lb-cohs">${iv.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${ivRef(c.ref || {})}</b></div>`
         + (c.findings || []).map(f => `<div class="lb-coh__read"><span class="lb-tag lb-tag--wide ${f.type === '抽取錯誤' || f.type === '數據缺口' ? 'lb-tag--warn' : ''}">${esc(f.type)}</span> ${esc(f.claim)} <small>${esc((f.evidence || []).join('、'))}</small></div>`).join('') + `</li>`).join('')}</ul>`
-    : iv ? '<p class="calib-card__meta">AI 調查員今日冇搵到有出處嘅線索</p>' : '';
+    : ivStatus.complete ? '<p class="calib-card__meta">AI 調查員今日冇搵到有出處嘅線索</p>' : '') : '';
   // NBA SGM 組合覆盤（2026-11-27，Kelvin「same level of details and harshness」）：正式停損中＝紙上。只係描述，唔改模型、唔郁停損。
   const sg = d.sgm;
   const sgPct = v => v == null ? '—' : `${(100 * Number(v)).toFixed(1)}%`;
@@ -4593,7 +4602,7 @@ function lbDayHtml(key, d, open) {
     : '';
   const hyps = d.ai && d.ai.hypotheses && d.ai.hypotheses.length ? `<ul class="lb-list">${d.ai.hypotheses.map(h =>
     `<li>${esc(h.title)} <span class="lb-tag ${h.verdict === '值得驗證' ? 'lb-tag--good' : h.verdict === '洩漏' ? 'lb-tag--bad' : ''}">${esc(h.verdict)}</span></li>`).join('')}</ul>` : '';
-  return `<details class="lb-day"${open ? ' open' : ''}><summary>${esc(d.date)}${d.reconciliation_ok === false ? ' <span class="lb-tag lb-tag--bad">核數有缺</span>' : ''}</summary>
+  return `<details class="lb-day"${open ? ' open' : ''}><summary>${esc(d.date)}${d.error ? ` <span class="lb-tag lb-tag--bad">${esc(d.error)}</span>` : ''}${d.reconciliation_ok === false ? ' <span class="lb-tag lb-tag--bad">核數有缺</span>' : ''}</summary>
     <div class="lb-kpis">${kpis}</div>${ai}
     ${misses ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">失手場（每場一匹高估／低估）</h4><ul class="lb-list">${misses}</ul>` : ''}
     ${favSecond ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🔬 大熱贏、我哋排第二：點解冇揀佢（逐項拆分差；只係解釋，唔改模型）</h4>${favSecond}` : ''}
@@ -4605,6 +4614,30 @@ function lbDayHtml(key, d, open) {
     ${cohorts ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">今日組別 vs 之前 live 日（描述，唔係判決）</h4><p class="calib-card__meta lb-coh-help">「今日」= 入前三數同模型預期嘅差（+ 即模型低估）；「之前 live 日」= 同一組別跨日偏差同 95% 區間。</p>${cohorts}` : ''}
     ${hyps ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">AI 提出嘅假設（${esc(d.ai.reviewer ? (d.ai.reviewer === 'sol' ? 'Sol 審' : d.ai.reviewer === 'sonnet' ? 'Sonnet 審' : d.ai.reviewer) : '未審')}）</h4>${hyps}` : ''}
   </details>`;
+}
+
+function renderDailyProblemBoard() {
+  const domains = DASHBOARD_DATA.learning_board?.daily_problem_board?.domains || {};
+  const labels = {hkjc: '香港賽馬', au: 'AU 賽馬', nba: 'NBA', tennis: '網球'};
+  const categories = ['抽取錯誤', '模型用錯', '賽前線索', '賽後解釋', '數據缺口', 'AI 假設'];
+  const cards = Object.entries(labels).map(([key, label]) => {
+    const days = domains[key]?.days || [];
+    if (!days.length) return `<article class="calib-card"><h3>${esc(label)}</h3><p>未有覆盤</p></article>`;
+    return `<article class="calib-card"><h3>${esc(label)}</h3>${days.map(day => {
+      const items = day.items || [];
+      const chips = categories.map(category => {
+        const found = items.filter(item => item.category === category);
+        const rows = found.map(item => `<li>${esc(day.date)}・${esc(label)}：${esc(item.text)}${item.direction ? `・方向：${esc({model_under: '模型低估', model_over: '模型高估'}[item.direction] || item.direction)}` : ''}${item.verdict ? `・${esc(item.reviewer)} 審：${esc(item.verdict)}` : ''}<br><small>來源：${esc(item.source)}${(item.evidence || []).length ? '；引文：' + item.evidence.map(esc).join('、') : ''}</small></li>`).join('');
+        const unavailable = category === 'AI 假設' ? day.ai_status !== undefined && day.ai_status !== 'available' : day.investigate_status !== 'available';
+        return `<details><summary><span class="lb-tag">${esc(category)} ${unavailable ? '—' : found.length}</span></summary>${rows ? `<ul class="lb-list">${rows}</ul>` : `<p>${category === 'AI 假設' && day.ai_status === 'python_fallback' ? 'AI 未產生假設（寫手：python 後備）' : unavailable ? (category === 'AI 假設' ? 'AI 假設資料未可用' : '調查資料未可用') : '未有項目'}</p>`}</details>`;
+      }).join('');
+      return `<details><summary>${esc(day.date)}・${items.length} 項（每類最多 5 項）${day.error ? `・${esc(day.error)}` : ''}</summary><p>${lbInvestigationStatus(day).text}</p>${chips}</details>`;
+    }).join('')}</article>`;
+  }).join('');
+  const lb = DASHBOARD_DATA.learning_board || {};
+  const generated = Date.parse(lb.generated_at || "");
+  const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
+  return `<section class="pf-panel">${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}<h2 class="pf-h2">🧭 每日問題板 <small>最近 7 日・只診斷，唔入分；每類最多顯示 5 項</small></h2><div class="calib-grid">${cards}</div></section>`;
 }
 
 function renderLearningBoard() {
@@ -4620,7 +4653,7 @@ function renderLearningBoard() {
   const sweep = sw ? `<p class="calib-card__meta" style="font-size:.78rem">🩺 健康巡查 ${esc(sw.date)}（${esc(sw.checked_by || '—')} 抽查、Python 核實）：原文抽查 ${lbN(sw.samples ?? 0)} 匹、確認對唔上 <b>${(sw.confirmed_mismatches || []).length}</b>、欄位趨勢異常 <b>${(sw.trend_flags || []).length}</b></p>`
     + ((sw.trend_flags || []).length ? `<ul class="lb-list">${sw.trend_flags.slice(0, 8).map(t => `<li>${esc(t.platform)}／${esc(t.field)}：${esc(t.issue || '')}</li>`).join('')}</ul>` : '') : '';
   const hyps = (lb.hypotheses || []).slice(0, 15);
-  const hypTable = hyps.length ? `<div class="lb-wrap"><table class="lb-table"><thead><tr><th>假設</th><th>範疇</th><th>出世</th><th>狀態</th></tr></thead><tbody>${hyps.map(h =>
+  const hypTable = lb.hypotheses_error ? `<p class="calib-card__meta">${esc(lb.hypotheses_error)}</p>` : hyps.length ? `<div class="lb-wrap"><table class="lb-table"><thead><tr><th>假設</th><th>範疇</th><th>出世</th><th>狀態</th></tr></thead><tbody>${hyps.map(h =>
     `<tr><td>${esc(h.title || '')}<br><small>${esc((h.cohort || []).join(' ＋ '))}・${h.direction === 'model_under' ? '模型低估' : '模型高估'}</small></td><td>${esc(h.domain)}</td><td>${esc(h.born || '')}</td>`
     + `<td><span class="lb-tag ${h.state === 'watching' ? 'lb-tag--warn' : h.state === 'supported' ? 'lb-tag--good' : (h.state === 'rejected' || h.state === 'void') ? 'lb-tag--bad' : ''}">${esc({watching: '觀察中', covered: '已有測試', supported: '支持', rejected: '否決', undecided: '未定', void: '作廢（洩漏）'}[h.state] || h.state || '')}</span>${h.done_before ? `<br><small>${esc(h.done_before)}</small>` : ''}`
     + (h.state === 'watching' && h.progress ? `<br><small>進度 ${lbN(h.progress.days)}/${lbN(h.progress.need_days)} 日、${lbN(h.progress.n)}/${lbN(h.progress.need_n)}</small>` : '')
@@ -4636,7 +4669,10 @@ function renderLearningBoard() {
     return `<article class="calib-card"><h3>${esc(zhDom[k] || k)} <small>缺口 ${lbN(d.gaps_total ?? 0)}${extra ? '・' + esc(extra) : ''}</small></h3>${items ? `<ul class="lb-list">${items}</ul>` : '<p class="calib-card__meta">冇明顯缺口</p>'}</article>`;
   }).join('') : '';
   const gapPanel = gapHtml ? `<section class="pf-panel"><h2 class="pf-h2">🔍 改善空間 <small>${esc(gr.date || '')}・填唔滿嘅輸入欄＋可以重評嘅舊 REJECT；唔准假設已經做晒</small></h2><div class="calib-grid">${gapHtml}</div></section>` : '';
+  const generated = Date.parse(lb.generated_at || "");
+  const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
   return `<section class="pf-panel">
+      ${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}
       <h2 class="pf-h2">🧠 自學：每日覆盤 <small>Python 出數、Gemini 解讀、Python 核數字、AI 審假設（Sol／Sonnet）；只描述，唔改模型</small></h2>
       ${weekly}
       <div class="lb-tabs" role="group" aria-label="範疇">${tabs}</div>
@@ -4815,6 +4851,7 @@ function renderPortfolioWorkspace() {
       <h2 class="pf-h2">${tableTitle} <small>ROI% · 盈虧 · 注數</small></h2>
       <div class="pf-table-wrap"><table class="pf-table"><thead><tr><th scope="col">時段</th>${PF_SPORTS.map(s => `<th scope="col"><span class="pf-dot" style="background:${s.color}"></span>${esc(s.label)}</th>`).join('')}<th scope="col">合計</th></tr></thead><tbody>${tableRows}</tbody></table></div>
     </section>
+    ${renderDailyProblemBoard()}
     ${renderLearningBoard()}
     ${renderForwardBoard()}
     ${renderCalibrationBoard()}

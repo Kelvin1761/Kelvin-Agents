@@ -82,7 +82,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
       setFocusedElementForTest: (value) => { document.activeElement = value; },
       setSeenAutoVersionForTest: (value) => { sessionStorage.setItem('wc_nba_auto_version', value); },
       calcProfit,
-      pfPeriod, pfSum, renderPortfolioWorkspace,
+      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, renderLearningBoard,
       setPortfolioForTest: (value) => { portfolioSnapshot = value; },
       setPfViewForTest: (granularity, offset = 0) => { pfGranularity = granularity; pfOffset = offset; },
       mergeBetStateMaps,
@@ -3214,4 +3214,58 @@ test('tennis visible price formats timestamp in Sydney MM-DD HH:mm and mobile CS
   assert.match(template, /\.history-card__event \{[^}]*overflow-wrap: anywhere;/);
   assert.match(template, /\.bet-record-head>div\{min-width:0;overflow-wrap:anywhere\}/);
   assert.match(template, /\.sports-record > div:first-child \{ min-width: 0; overflow-wrap: anywhere; \}/);
+});
+
+
+test('daily problem board shows missing reviews for all domains', () => {
+  const t = loadTemplateFunctions();
+  const html = t.renderDailyProblemBoard();
+  assert.match(html, /每日問題板/);
+  assert.equal((html.match(/未有覆盤/g) || []).length, 4);
+});
+
+
+test('learning board marks stale data, ledger failures and investigation availability', () => {
+  const day = (status) => ({date: '2026-12-07', items: [], investigate_status: status});
+  const learning_board = {status: 'valid', generated_at: new Date(Date.now() - 37 * 3600000).toISOString(),
+    hypotheses_error: '假設帳讀取失敗', domains: {au: {label: 'AU', days: []}},
+    daily_problem_board: {domains: {au: {days: [day('missing'), day('available')]}}}};
+  const t = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board});
+  assert.match(t.renderLearningBoard(), /過期/);
+  assert.match(t.renderLearningBoard(), /假設帳讀取失敗/);
+  const html = t.renderDailyProblemBoard();
+  assert.match(html, /冇調查檔/);
+  assert.match(html, /調查已完成/);
+  assert.match(html, /抽取錯誤 —/);
+  assert.match(html, /抽取錯誤 0/);
+  learning_board.generated_at = new Date().toISOString();
+  assert.doesNotMatch(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard(), /過期/);
+});
+
+
+test('problem board warns of stale data and unread investigation cases', () => {
+  const learning_board = {generated_at: new Date(Date.now() - 37 * 3600000).toISOString(),
+    daily_problem_board: {domains: {au: {days: [{date: '2026-12-07', items: [], investigate_status: 'partial', investigate_failed_cases: 2, ai_status: 'error'}]}}}};
+  let html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderDailyProblemBoard();
+  assert.match(html, /過期/);
+  assert.match(html, /調查未完成（2 個案讀唔到）/);
+  assert.match(html, /AI 假設 —/);
+  learning_board.generated_at = new Date().toISOString();
+  html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderDailyProblemBoard();
+  assert.doesNotMatch(html, /過期/);
+});
+
+test('fallback and failed investigations are not reported as empty findings', () => {
+  const day = {date: '2026-12-07', items: [], investigate_status: 'partial', investigate_failed_cases: 2,
+    investigate_read_cases: 0, ai_status: 'python_fallback', investigate: {summary: {cases: 2}, cases: []}};
+  const learning_board = {generated_at: new Date().toISOString(), domains: {au: {label: 'AU', days: [day]}},
+    daily_problem_board: {domains: {au: {days: [day]}}}};
+  const t = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board});
+  const problem = t.renderDailyProblemBoard();
+  const legacy = t.renderLearningBoard();
+  assert.match(problem, /AI 假設 —/);
+  assert.match(problem, /AI 未產生假設（寫手：python 後備）/);
+  for (const html of [problem, legacy]) assert.match(html, /調查未完成（2 個案讀唔到）/);
+  assert.match(legacy, /讀咗 0 個個案/);
+  assert.doesNotMatch(legacy, /今日冇搵到有出處嘅線索/);
 });

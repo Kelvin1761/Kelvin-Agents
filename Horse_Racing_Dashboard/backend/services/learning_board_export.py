@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+import sys
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -30,7 +32,7 @@ def control_root() -> Path:
 def _read(p: Path):
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, UnicodeError):
         return None
 
 
@@ -184,7 +186,7 @@ def _deep_bc(rv: dict) -> dict | None:
             "ledger": {"pairs": led.get("pairs"), "right": led.get("right"), "rows": rows[:8]}}
 
 
-def _investigate(inv: dict | None) -> dict | None:
+def _investigate(inv: dict | None, *, full: bool = False) -> dict | None:
     """AI 調查員（2026-11-29）：Hydrogen 讀賽前原文、Python 核引文。只抄保留咗嘅發現（每條帶引文），唔帶被刪嘅。"""
     if not isinstance(inv, dict) or not isinstance(inv.get("cases"), list):
         return None
@@ -201,8 +203,8 @@ def _investigate(inv: dict | None) -> dict | None:
         cases.append({"ref": ref, "findings": [{"type": zh[f["type"]], "claim": str(f.get("claim") or "")[:200],
                                                  "confidence": f.get("confidence"),
                                                  "evidence": [f"{e.get('file')}:{e.get('line')}" for e in (f.get("evidence") or [])[:4]]}
-                                                for f in kept[:4]]})
-    return {"summary": inv.get("summary"), "status": inv.get("status"), "version": inv.get("version"), "cases": cases[:15]}
+                                                for f in (kept if full else kept[:4])]})
+    return {"summary": inv.get("summary"), "status": inv.get("status"), "version": inv.get("version"), "cases": cases if full else cases[:15]}
 
 
 def _day(domain: str, rv: dict, ai: dict | None) -> dict:
@@ -241,9 +243,97 @@ def _verdict(rv: dict | None) -> str:
     return "值得驗證" if rv.get("worth") else "唔值得"
 
 
+def _problem_day(root: Path, domain: str, p: Path, ledger: list[dict], ledger_error: bool,
+                 ai: dict | None, inv: dict | None, inv_status: str, review_ai) -> dict:
+    """只輸出已核實線索；每類最多五項。"""
+    day = p.stem
+    ai_path = _sibling(root, domain, p, ".ai.json")
+    inv_path = _sibling(root, domain, p, ".investigate.json")
+    items = []
+    source = lambda path: str(path.relative_to(root))[:200]  # noqa: E731
+    for case in (inv or {}).get("cases", []):
+        for f in case.get("findings", []):
+            items.append({"category": f["type"], "text": f["claim"][:200], "source": source(inv_path),
+                          "evidence": [str(e)[:200] for e in f.get("evidence", [])[:2]]})
+    if ai:
+        for h in (ai.get("hypotheses") or []) + (ai.get("rejected_hypotheses") or []):
+            if not isinstance(h, dict):
+                raise ValueError("假設格式唔啱")
+            review = h.get("review") or {}
+            if not isinstance(review, dict):
+                raise ValueError("假設審核格式唔啱")
+            cohort, direction = h.get("cohort"), h.get("direction")
+            row = None
+            if isinstance(cohort, list) and cohort and all(isinstance(c, str) for c in cohort) and direction in ("model_under", "model_over"):
+                key = review_ai.mechanism_key(domain, cohort, direction)
+                row = next((x for x in ledger if x.get("domain") == domain and not x.get("merged_into")
+                            and isinstance(x.get("cohort"), list) and all(isinstance(c, str) for c in x["cohort"])
+                            and review_ai.mechanism_key(domain, x["cohort"], x.get("direction")) == key
+                            and review_ai.effective_state(x) == "covered"), None)
+            reviewer = str(ai.get("reviewer") or "未審")[:200]
+            if h.get("rejected"):
+                verdict, reviewer = "拒絕：" + str(h["rejected"]), "Python 規則"
+            elif review.get("leak"):
+                verdict = "拒絕：洩漏 " + str(review.get("note") or "")
+            elif review.get("done_before"):
+                verdict = "重複舊實驗：" + str(review["done_before"])
+            elif review and review.get("worth") is False:
+                verdict = "拒絕：" + str(review.get("note") or "未列原因")
+            elif ledger_error:
+                verdict = "假設帳讀取失敗，未能確認登記"
+            elif row:
+                verdict = "已登記 forward arm：" + str(row["arm"])
+            elif review.get("worth") is True:
+                verdict = "值得驗證；未確認登記 forward"
+            else:
+                verdict = "未審"
+            items.append({"category": "AI 假設", "text": str(h.get("title") or "未有標題")[:200],
+                          "direction": str(direction or "")[:200], "verdict": verdict[:200],
+                          "reviewer": reviewer, "source": source(ai_path)})
+    counts = {}
+    limited = []
+    for item in items:
+        category = item["category"]
+        counts[category] = counts.get(category, 0) + 1
+        if counts[category] <= 5:
+            limited.append(item)
+    return {"date": day, "items": limited, "investigate_status": inv_status}
+
+
+def _optional_dict(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    value = _read(path)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} 讀取失敗或格式唔啱")
+    return value
+
+
 def export_learning_board(root: Path | None = None) -> dict:
     root = Path(root or control_root())
     domains = {}
+    problem_domains = {}
+    skills = str(Path(__file__).resolve().parents[3] / ".agents" / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi import review_ai
+
+    ledger_rows = []
+    ledger_error = False
+    ledger_path = root / "learning" / "hypotheses.jsonl"
+    try:
+        if ledger_path.exists():
+            for line in ledger_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    if not isinstance(row, dict):
+                        raise ValueError("假設帳格式唔啱")
+                    ledger_rows.append(row)
+    except (OSError, ValueError, UnicodeError):
+        ledger_rows = []
+        ledger_error = True
+    today = datetime.now(ZoneInfo("Australia/Sydney")).date()
+    since = (today - timedelta(days=6)).isoformat()
     for key, label in DOMAINS:
         d = root / "reviews" / key
         by_day: dict[str, Path] = {}
@@ -254,27 +344,81 @@ def export_learning_board(root: Path | None = None) -> dict:
         for src in (sorted(d.glob("????-??-??.json")) if d.is_dir() else []):
             by_day[src.stem] = src
         files = [by_day[k] for k in sorted(by_day)]
+        problem_days = []
         days = []
-        for p in files[-DAYS:][::-1]:
-            rv = _read(p)
-            if isinstance(rv, dict):
-                try:      # 壞檔唔好拖死成個匯出（Sol）
-                    day = _day(key, rv, _read(_sibling(root, key, p, ".ai.json")))
-                    day["investigate"] = _investigate(_read(_sibling(root, key, p, ".investigate.json")))
-                    days.append(day)
-                except Exception:  # noqa: BLE001
-                    days.append({"date": rv.get("date"), "summary": {}, "error": "覆盤檔格式唔啱"})
-        domains[key] = {"label": label, "days": days}
-    hyps = []
-    ledger = root / "learning" / "hypotheses.jsonl"
-    if ledger.exists():
-        for line in ledger.read_text(encoding="utf-8").splitlines():
-            try:
-                h = json.loads(line)
-            except ValueError:
+        for p in files[::-1]:
+            if p not in files[-DAYS:] and not (since <= p.stem <= today.isoformat()):
                 continue
-            hyps.append({k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction", "state",
-                                               "done_before", "progress", "result", "judged_at")})
+            errors = []
+            try:
+                rv = _optional_dict(p)
+                if rv is None:
+                    raise ValueError("覆盤檔讀取失敗")
+                day = _day(key, rv, None)
+            except Exception:  # noqa: BLE001
+                day = {"date": p.stem, "summary": {}}
+                errors.append("覆盤檔格式唔啱或讀取失敗")
+            ai = None
+            try:
+                ai = _optional_dict(_sibling(root, key, p, ".ai.json"))
+                if ai is not None:
+                    # Reuse the existing projection to validate nested AI fields.
+                    projected = _day(key, {"date": p.stem}, ai)
+                    if "ai" in projected:
+                        day["ai"] = projected["ai"]
+                    for field in ("hypotheses", "rejected_hypotheses"):
+                        if field in ai and not isinstance(ai[field], list):
+                            raise ValueError("假設清單格式唔啱")
+            except Exception:  # noqa: BLE001
+                ai = None
+                day.pop("ai", None)
+                errors.append("AI 檔格式唔啱或讀取失敗")
+            inv = None
+            inv_path = _sibling(root, key, p, ".investigate.json")
+            inv_status = "missing"
+            failed_cases = 0
+            read_cases = 0
+            try:
+                raw_inv = _optional_dict(inv_path)
+                if raw_inv is not None:
+                    if not isinstance(raw_inv.get("cases"), list):
+                        raise ValueError("調查格式唔啱")
+                    failed_cases = sum(1 for case in raw_inv["cases"] if isinstance(case, dict) and case.get("error"))
+                    read_cases = len(raw_inv["cases"]) - failed_cases
+                    inv = _investigate(raw_inv, full=True)
+                    inv_status = ("unsupported" if inv is None else
+                                  "available" if not failed_cases and raw_inv.get("status") in (None, "ok") else "partial")
+                    day["investigate"] = _investigate(raw_inv)
+            except Exception:  # noqa: BLE001
+                inv_status = "error"
+                errors.append("調查檔格式唔啱或讀取失敗")
+            problem = {"date": p.stem, "items": [], "investigate_status": inv_status,
+                       "investigate_failed_cases": failed_cases, "investigate_read_cases": read_cases,
+                       "ai_status": "python_fallback" if ai and ai.get("writer") == "python_fallback" and not (ai.get("hypotheses") or ai.get("rejected_hypotheses")) else "available" if ai else "unavailable"}
+            for source_name, source_ai, source_inv in (("調查", None, inv), ("AI 假設", ai, None)):
+                try:
+                    part = _problem_day(root, key, p, ledger_rows, ledger_error, source_ai, source_inv, inv_status, review_ai)
+                    problem["items"].extend(part["items"])
+                except Exception:  # noqa: BLE001
+                    errors.append(f"{source_name}欄位格式唔啱")
+                    if source_name == "AI 假設":
+                        problem["ai_status"] = "error"
+                    else:
+                        problem["investigate_status"] = "error"
+            day["investigate_status"] = problem["investigate_status"]
+            day["investigate_failed_cases"] = failed_cases
+            day["investigate_read_cases"] = read_cases
+            if errors:
+                day["error"] = "；".join(errors)
+                problem["error"] = day["error"]
+            if p in files[-DAYS:]:
+                days.append(day)
+            if since <= p.stem <= today.isoformat():
+                problem_days.append(problem)
+        problem_domains[key] = {"label": label, "days": problem_days}
+        domains[key] = {"label": label, "days": days}
+    hyps = [{k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction", "state",
+                                     "done_before", "progress", "result", "judged_at")} for h in ledger_rows]
     sweeps = sorted((root / "health_sweep").glob("????-??-??.json")) if (root / "health_sweep").is_dir() else []
     sweep = _read(sweeps[-1]) if sweeps else None
     if isinstance(sweep, dict):
@@ -285,10 +429,31 @@ def export_learning_board(root: Path | None = None) -> dict:
         weekly = {k: weekly.get(k) for k in ("since", "until", "text")}
     gap = _read(root / "learning" / "gap_report.json")
     if isinstance(gap, dict):
-        gap = {"date": gap.get("date"), "domains": {
-            k: {"gaps": (v or {}).get("gaps", [])[:8], "gaps_total": (v or {}).get("gaps_total"),
-                "known_retired_total": (v or {}).get("known_retired_total"), "error": (v or {}).get("error"),
-                "old_rejects": (v or {}).get("old_rejects", [])[:3]} for k, v in (gap.get("domains") or {}).items()}}
+        try:
+            domains_gap = gap.get("domains") or {}
+            if not isinstance(domains_gap, dict):
+                raise ValueError("domains 格式唔啱")
+            projected_gap = {}
+            for k, v in domains_gap.items():
+                try:
+                    if not isinstance(v, dict):
+                        raise ValueError("範疇格式唔啱")
+                    gaps = v.get("gaps", [])
+                    rejects = v.get("old_rejects", [])
+                    if not isinstance(gaps, list) or not isinstance(rejects, list):
+                        raise ValueError("清單格式唔啱")
+                    for item in gaps:
+                        if not isinstance(item, dict) or any(not isinstance(item.get(field, []), list) for field in ("ongoing_experiments", "related_rejects")):
+                            raise ValueError("缺口格式唔啱")
+                    projected_gap[k] = {"gaps": gaps[:8], "gaps_total": v.get("gaps_total"),
+                                        "known_retired_total": v.get("known_retired_total"), "error": v.get("error"),
+                                        "old_rejects": rejects[:3]}
+                except (TypeError, ValueError):
+                    projected_gap[k] = {"error": "改善空間資料格式唔啱"}
+            gap = {"date": gap.get("date"), "domains": projected_gap}
+        except (TypeError, ValueError):
+            gap = {"date": gap.get("date"), "domains": {"unknown": {"error": "改善空間資料格式唔啱"}}}
     return {"schema_version": SCHEMA_VERSION, "status": "valid",
-            "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "domains": domains, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap}
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
+            "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap}
