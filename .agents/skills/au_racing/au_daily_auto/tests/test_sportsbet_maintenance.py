@@ -22,7 +22,7 @@ class Response:
         return self.payload
 
 
-def test_timestamp_formats_dst_and_warning(caplog):
+def test_timestamp_formats_dst():
     def parse(value):
         raw = datetime.fromisoformat(value.replace("Z", "+00:00")) if "T" in value and len(value) > 10 else datetime(2026, 12, 8)
         now = raw.replace(tzinfo=M.SYDNEY) if raw.tzinfo is None else raw
@@ -37,7 +37,6 @@ def test_timestamp_formats_dst_and_warning(caplog):
     assert parse("2026-04-05T02:30:00+11:00").fold == 0
     assert parse("2026-04-05T02:30:00+10:00").fold == 1
     assert parse("2026-12-08T04:00:00") is not None
-    assert "assuming Australia/Sydney" in caplog.text
     assert M.sportsbet_maintenance(Response(200, {"releaseEndTime": "2026-12-08T04:00:00Z"})) is None
 
 
@@ -58,8 +57,8 @@ def test_deadline_window_and_overflow():
 
 
 @pytest.mark.parametrize("responses,maintenance", [
-    (("maintenance", "empty"), True),
-    (("empty", "maintenance"), True),
+    (("maintenance", "empty"), "NextEvents"),
+    (("empty", "maintenance"), "AllRacing"),
     (("other503", "empty"), False),
     (("empty", "other503"), False),
     (("empty", "empty"), False),
@@ -79,11 +78,15 @@ def test_discovery_message_only_when_maintenance(monkeypatch, responses, mainten
     with pytest.raises(S.TemporaryFailure) as error:
         S.step_analyse_next_day(log, date(2026, 12, 8), target_day="2026-12-09")
     if maintenance:
-        assert str(error.value) == f"Sportsbet API 維護中（503），回報恢復時間 {end.astimezone(M.SYDNEY):%Y-%m-%d %H:%M}（按悉尼時間理解，未經 Sportsbet 確認時區）—— 今次唔分析"
+        assert str(error.value) == (
+            f"Sportsbet {maintenance} 回 503，回報維護預計結束 "
+            f"{end.astimezone(M.SYDNEY):%Y-%m-%d %H:%M}（悉尼時間；原文冇時區就假設悉尼）"
+            f"—— 攞唔到 API 澳洲場次名單，今次唔分析")
     else:
         assert str(error.value) == ("2026-12-09 攞唔到 API 澳洲場次名單 —— 唔可以由索引頁分辨澳洲同海外，"
                                     "今次唔分析（索引頁有 1 個場次）")
     assert get.call_count == 2
+    assert not hasattr(log, "sportsbet_maintenance_until")
 
 
 def test_healthy_source_still_proceeds(monkeypatch):

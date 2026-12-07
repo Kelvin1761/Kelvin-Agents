@@ -1,7 +1,6 @@
 """Parse Sportsbet maintenance deadlines."""
 from __future__ import annotations
 
-import logging
 import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -25,9 +24,7 @@ def sportsbet_maintenance(response, *, now: datetime | None = None) -> datetime 
         candidates = [value.replace(tzinfo=SYDNEY, fold=fold) for fold in (0, 1)]
         valid = [v for v in candidates if v.astimezone(timezone.utc).astimezone(SYDNEY).replace(tzinfo=None) == value]
         if not valid or len({v.utcoffset() for v in valid}) != 1:
-            logging.warning("Sportsbet maintenance: invalid or ambiguous Sydney time %s", raw)
             return None
-        logging.warning("Sportsbet maintenance: no offset in %s; assuming Australia/Sydney", raw)
         return _validated(valid[0], now)
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
