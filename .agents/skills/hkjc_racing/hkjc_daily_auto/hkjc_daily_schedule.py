@@ -1239,7 +1239,8 @@ def run_prerace(
         notify("⛔ HKJC 發佈已攔｜"
                f"{meeting['date']} {meeting['venue']}\n"
                "欄位級合約發現死欄位，唔會上板：\n" + "\n".join(blocking[:4]))
-        set_control_outcome("failed", reason="data_contract_dead_field", meeting=key)
+        set_control_outcome("failed", reason="data_contract_dead_field",
+                            meeting=f"{meeting['date']}|{meeting['venue']}")
         return EXIT_FAILED
     with timed_prerace_step("deploy"):
         deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)

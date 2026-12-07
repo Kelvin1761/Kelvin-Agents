@@ -63,3 +63,28 @@ def test_a_meeting_without_logic_files_is_skipped(tmp_path, monkeypatch):
 
 def pytest_fail():
     raise AssertionError("contract must not run without Logic files")
+
+
+def test_no_local_used_before_assignment_in_scheduler():
+    """2026-12-07：死欄位攔截分支用咗未賦值嘅 `key`，令攔截本身 UnboundLocalError。"""
+    import ast
+    from pathlib import Path
+
+    src = Path(sched.__file__).read_text(encoding="utf-8")
+    for fn in ast.walk(ast.parse(src)):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        first_store: dict[str, int] = {}
+        loads: list[tuple[str, int]] = []
+        params = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name):
+                if isinstance(node.ctx, ast.Store):
+                    first_store[node.id] = min(first_store.get(node.id, 10**9), node.lineno)
+                else:
+                    loads.append((node.id, node.lineno))
+        bad = [
+            (name, line) for name, line in loads
+            if name == "key" and name not in params and name in first_store and line < first_store[name]
+        ]
+        assert not bad, f"{fn.name}: `key` used before assignment at {bad}"

@@ -123,6 +123,9 @@ DEAD_SPREAD = 0.01          # within-race spread indistinguishable from constant
 # An all-neutral value can be the intended result, so these still warn but must
 # not block publication.  Keep the list explicit and covered by signal-map
 # tests so a live ranking field can never be downgraded accidentally.
+# Capped completeness scores: constant at the cap = full data, not dead.
+CEILING_FIELDS = {"confidence_score"}
+
 ADVISORY_DEAD_FIELDS = {
     "au": {"weight_score"},
     "hkjc": set(),
@@ -393,7 +396,21 @@ def check(baseline: dict, paths, platform: str) -> tuple[list, dict]:
         sparse_neutral = (want_neutral is not None
                           and want_neutral > DEAD_BASELINE_MAX
                           and got_neutral == 1.0)
-        if want_spread > 1.0 and got_spread <= DEAD_SPREAD and sparse_neutral:
+        # A capped completeness score (HKJC confidence_score = 48+6×5+5 = 83)
+        # is legitimately constant when every runner has full data and no
+        # debutant (2026-12-09 HappyValley: 108/108 at 83.0). Only the
+        # ceiling case is exempt; constant values anywhere else still block.
+        at_ceiling = (name in CEILING_FIELDS
+                      and expected.get("max") is not None
+                      and actual["min"] is not None
+                      and actual["min"] == actual["max"] == expected["max"])
+        if want_spread > 1.0 and got_spread <= DEAD_SPREAD and at_ceiling:
+            violations.append(Violation(
+                name, "spread",
+                f"全場同分而且係上限 {expected['max']:g}（資料齊全、冇初出）—— 只提示",
+                "warning",
+            ))
+        elif want_spread > 1.0 and got_spread <= DEAD_SPREAD and sparse_neutral:
             violations.append(Violation(
                 name, "spread",
                 f"全場中性，基準亦有 {want_neutral:.1%} 中性 —— 稀疏證據，只提示",
