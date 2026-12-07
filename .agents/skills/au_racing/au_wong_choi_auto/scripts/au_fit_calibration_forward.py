@@ -14,6 +14,10 @@ import numpy as np
 START = "2026-12-09"
 TARGET_HORSES = 2100
 TARGET_DAYS = 60
+# A day whose data is still incomplete within this many days of "today" (Sydney) holds every later
+# day (results may still arrive). Older incomplete days are excluded and counted, not held forever:
+# 30-day dry run (2026-12-08) found ~1 permanently incomplete meeting every few days.
+HOLD_DAYS = 3
 
 
 def evaluate(rows, *, draws=10000, seed=20261208):
@@ -97,13 +101,14 @@ def probability_rows(races, snapshots):
     import model_probability as M
     from au_racing_engine.market_reference import harville_top_k
     wf = M.walk_forward(races, "au")
-    rows, counts = [], defaultdict(int)
+    rows, counts, bad_days = [], defaultdict(int), set()
     for race in races:
         day = race["date"]
         if day < START:
             continue
         if day not in wf:
             counts["missing_mapping_races"] += 1
+            bad_days.add(day)
             continue
         path = snapshots[race["meeting"]] / f"Race_{race['race']}_Logic.json"
         try:
@@ -118,6 +123,12 @@ def probability_rows(races, snapshots):
                 lookup[n] = horse
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             counts["missing_tags_horses"] += len(race["rows"])
+            bad_days.add(day)
+            continue
+        if any(not isinstance(x.get("ability"), (int, float)) or not math.isfinite(x["ability"])
+               for x in race["rows"]):
+            counts["invalid_ability_races"] += 1
+            bad_days.add(day)
             continue
         abilities = [x["ability"] for x in race["rows"]]
         win = M.win_probs(abilities, wf[day]["beta_win"])
@@ -129,14 +140,29 @@ def probability_rows(races, snapshots):
                 continue
             rows.append({"date": day, "tagged": tagged, "p_top3": float(p3),
                          "p_win": float(pw), "position": x["pos"]})
-    return rows, dict(counts)
+    return rows, dict(counts), bad_days
 
 
-def collect(root):
+def collect(root, today=None):
     import model_probability as M
     core = M._core()
     meetings = M.meeting_list("au", root)
     races, snapshots, blocked, counts = [], {}, set(), defaultdict(int)
+    if today is None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+    from datetime import date, timedelta
+    hold_from = (date.fromisoformat(today) - timedelta(days=HOLD_DAYS)).isoformat()
+
+    def hold(day):
+        """Incomplete forward day: hold later days if recent, else exclude it (counted)."""
+        if day < START:
+            return
+        if day >= hold_from:
+            blocked.add(day)
+        else:
+            counts["stale_incomplete"] += 1
     for meeting in meetings:
         day = meeting.name[:10]
         try:
@@ -148,14 +174,13 @@ def collect(root):
             continue
         got, source = M.collect_meeting("au", meeting, core)
         if source != "snapshot":
-            if day >= START and source != "excluded":
-                blocked.add(day)
+            if source != "excluded":
+                hold(day)
             counts[source] += 1
             continue
         snapshot, created, cutoff = core.select_prerace_snapshot(meeting, "au")
         if not snapshot or not created or not cutoff or created >= cutoff:
-            if day >= START:
-                blocked.add(day)
+            hold(day)
             counts["unverified_snapshot"] += 1
             continue
         result_file = core.find_existing_results_file("au", meeting)
@@ -169,7 +194,9 @@ def collect(root):
             starts, abandoned = {}, set()
         cards = {int(m.group(1)) for p in meeting.glob("* Race * Racecard.md")
                  if (m := re.search(r"Race (\d+) Racecard\.md$", p.name))}
-        expected = cards or set(predictions)
+        advertised = {int(k) for k in starts if str(k).isdigit()}
+        # Union: a race that is advertised/carded but never predicted must block the day.
+        expected = cards | advertised | set(predictions)
         # Every advertised race needs a result; all result runners need a placing.
         incomplete = not expected or bool((expected - abandoned) - set(results))
         for rn in expected - abandoned:
@@ -190,19 +217,29 @@ def collect(root):
             if not rr or any(not x.get("horse_no") or not str(x.get("placing") or "").isdigit()
                              or not 0 < int(x["placing"]) < 90 for x in rr):
                 incomplete = True
-            if not field or field - scratches - actual or actual - field or not predicted or actual - predicted:
+            # Results never carry scratchings (0/1,252 races, 2026-11-08..12-07), and ~24% of races
+            # lose late scratchings after the snapshot. Starters = result runners: every starter must be
+            # in the frozen field and predicted; field horses absent from results count as scratched.
+            try:
+                places = sorted(int(x["placing"]) for x in rr)
+            except (TypeError, ValueError, KeyError):
+                places = []
+            # Standard competition ranking (dead heat 1,1,3): each place is its position or a tie.
+            ranks_ok = len(places) >= 2 and all(
+                p == i + 1 or (i and p == places[i - 1]) for i, p in enumerate(places))
+            if not field or not ranks_ok or actual - field or not predicted or actual - predicted:
                 incomplete = True
-        if incomplete:
-            if day >= START:
-                blocked.add(day)
-            counts["incomplete_meetings"] += 1
-            continue
-        duplicate_races = {rn for rn, ps in predictions.items()
-                           if len({p.get("horse_no") for p in ps}) != len(ps)}
+        for rn, ps in predictions.items():
+            if len({p.get("horse_no") for p in ps}) != len(ps):
+                incomplete = True
         for rn, result in results.items():
             numbers = [x.get("horse_no") for x in result.get("results") or []]
             if len(set(numbers)) != len(numbers):
-                duplicate_races.add(rn)
+                incomplete = True
+        if incomplete:
+            hold(day)
+            counts["incomplete_meetings"] += 1
+            continue
         verified = set()
         for rn in expected - abandoned:
             try:
@@ -212,12 +249,21 @@ def collect(root):
                 verified.add(rn)
             except (KeyError, TypeError, ValueError, OverflowError):
                 counts["unverified_start_races"] += 1
-        got = [r for r in got if r["race"] in verified and r["race"] not in duplicate_races]
+        got = [r for r in got if r["race"] in verified]
+        if {r["race"] for r in got} != verified:
+            # A verified race the shared collector dropped (e.g. no valid score) must not be skipped silently.
+            hold(day)
+            counts["collector_dropped_meetings"] += 1
+            continue
         snapshots[meeting.name] = Path(snapshot)
         counts["skipped_races"] += len(results) - len(got)
         races.extend(got)
-    rows, excluded = probability_rows(races, snapshots)
+    rows, excluded, bad_days = probability_rows(races, snapshots)
     counts.update(excluded)
+    for d in sorted(bad_days):
+        hold(d)
+    stale = {d for d in bad_days if START <= d < hold_from}
+    rows = [r for r in rows if r["date"] not in stale]
     # No later complete date may be used while an earlier date lacks results.
     first_blocked = min(blocked) if blocked else None
     rows = [r for r in rows if first_blocked is None or r["date"] < first_blocked]
@@ -225,8 +271,12 @@ def collect(root):
 
 
 def run(root, work_dir):
-    from wongchoi_paths import DATA_ROOT
-    verdict_path = Path(DATA_ROOT) / "WongChoiControl/forward_verdicts" / (EXPERIMENT + ".json")
+    from wongchoi_paths import AU_RACING, DATA_ROOT
+    if Path(root).resolve() == Path(AU_RACING).resolve():
+        verdict_path = Path(DATA_ROOT) / "WongChoiControl/forward_verdicts" / (EXPERIMENT + ".json")
+    else:
+        # Non-canonical roots (tests, research copies) must never seal the official verdict.
+        verdict_path = Path(work_dir) / (EXPERIMENT + ".nonofficial-verdict.json")
     status_path = Path(work_dir) / "au-fit-calibration-forward-status.json"
     if verdict_path.exists():
         payload = json.loads(verdict_path.read_text(encoding="utf-8"))

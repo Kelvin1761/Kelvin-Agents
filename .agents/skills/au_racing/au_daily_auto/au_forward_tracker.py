@@ -163,7 +163,12 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
     if test.kind == "fit_calibration":
         script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_fit_calibration_forward.py"
-        rc, output = run([sys.executable, str(script), "--work-dir", str(work_dir)])
+        try:
+            rc, output = run([sys.executable, str(script), "--work-dir", str(work_dir)])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            # Isolate this arm: the other forward tests must still update and notify.
+            out["error"] = f"fit calibration {type(exc).__name__}"
+            return out
         if rc:
             out["error"] = f"fit calibration rc={rc}: {output[-300:]}"
             return out

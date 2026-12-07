@@ -71,3 +71,14 @@ def test_failed_delivery_retries_then_marks_notified(tmp_path):
     assert len(attempts) == 2
     state = json.loads((tmp_path / tracker.STATE_FILE).read_text())
     assert 't_file' in state['notified']
+
+
+def test_fit_calibration_timeout_is_isolated(tmp_path):
+    import subprocess
+    def boom(cmd):
+        if "au_fit_calibration_forward.py" in " ".join(map(str, cmd)):
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return 0, ""
+    fit = [t for t in tracker.FORWARD_TESTS if t.kind == "fit_calibration"][0]
+    got = tracker.progress(fit, work_dir=tmp_path, run=boom)
+    assert got["error"].startswith("fit calibration TimeoutExpired") and not got["ready"]
