@@ -857,7 +857,7 @@ class TestFillTodayTarget(unittest.TestCase):
                 S, "api_next_events", lambda *a, **k: object()))
             stack.enter_context(unittest.mock.patch.object(
                 S, "events_by_day", lambda *a, **k: by_day))
-            # 唔好真係打 Sportsbet：2026-12-08 gate 撞正 API 維護，呢度拋 SportsbetMaintenance
+            # 保持離線：唔好真係打 Sportsbet AllRacing。
             stack.enter_context(unittest.mock.patch.object(
                 S, "api_day_meetings", lambda *a, **k: []))
             stack.enter_context(unittest.mock.patch.object(
