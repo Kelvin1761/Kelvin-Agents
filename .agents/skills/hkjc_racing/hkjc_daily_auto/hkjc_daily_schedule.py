@@ -18,6 +18,7 @@ for launchd/cron:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 from glob import escape as glob_escape
 import hashlib
@@ -116,6 +117,30 @@ EXIT_TEMPORARY = 75
 EXIT_FAILED = 1
 
 _CONTROL_OUTCOME: dict[str, object] = {}
+_PRERACE_STEPS: list[dict[str, object]] = []
+
+
+@contextmanager
+def timed_prerace_step(name: str):
+    started_at = stamp()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _PRERACE_STEPS.append({"name": name, "started_at": started_at,
+                               "finished_at": stamp(),
+                               "seconds": max(0.0, time.monotonic() - started)})
+
+
+def collect_pipeline_timings(output: str) -> None:
+    for line in output.splitlines():
+        if line.startswith("HKJC_STEP_TIMING="):
+            try:
+                record = json.loads(line.partition("=")[2])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                _PRERACE_STEPS.append(record)
 
 
 def set_control_outcome(status: str, **detail: object) -> None:
@@ -136,6 +161,7 @@ def emit_control_outcome(args: argparse.Namespace, code: int) -> int:
         json.dumps(
             {
                 **_CONTROL_OUTCOME,
+                **({"steps": list(_PRERACE_STEPS)} if _PRERACE_STEPS else {}),
                 "mode": args.mode,
                 "exit_code": code,
             },
@@ -312,8 +338,11 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
             timeout=timeout,
             check=False,
         )
-    except subprocess.TimeoutExpired:
-        return 124, f"TIMEOUT after {timeout}s"
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        return 124, f"{output}\nTIMEOUT after {timeout}s"
     output = (completed.stdout or "").strip()
     if output:
         for line in output.splitlines()[-20:]:
@@ -1087,7 +1116,8 @@ def run_prerace(
     collect_speedpro: bool = True,
 ) -> int:
     try:
-        meeting = meeting or discover_next_meeting()
+        with timed_prerace_step("discovery"):
+            meeting = meeting or discover_next_meeting()
     except Exception as exc:  # noqa: BLE001
         notify(f"⚠️ HKJC pre-race discovery 暫時失敗：{exc}")
         set_control_outcome("partial", reason="racecard_discovery_failed")
@@ -1108,11 +1138,13 @@ def run_prerace(
 
     if collect_speedpro:
         # 喺 full pipeline 之前、best-effort：SpeedPro 失敗永遠唔影響下面。
-        collect_speedpro_best_effort(state, state_path, meeting)
+        with timed_prerace_step("speedpro"):
+            collect_speedpro_best_effort(state, state_path, meeting)
     meeting_dir = meeting_dir_for(meeting, create=True)
     # 賠率快照排喺 pipeline **之前**：抽取／評分失敗都照樣留到呢個時間點，
     # 而佢自己失敗亦唔會影響下面任何嘢（見 `capture_prerace_odds`）。
-    odds_capture = capture_prerace_odds(state, state_path, meeting, meeting_dir, "prerace")
+    with timed_prerace_step("odds_capture"):
+        odds_capture = capture_prerace_odds(state, state_path, meeting, meeting_dir, "prerace")
     if not force and meeting_date == today and (odds_capture or {}).get("status") == "closed":
         log(f"HKJC pre-race dormant: all betting pools closed for {meeting['date']}")
         set_control_outcome("dormant", reason="meeting_pools_closed", meeting=meeting["date"])
@@ -1120,19 +1152,21 @@ def run_prerace(
     # `field_change` 只會由 `run_lineup` 傳入：見 batch_extract 個閘度嘅說明。
     # 佢以前只鬆 starter PDF 一格；2026-11-03 起 PDF 已經唔入閘，兩個模式嘅
     # 閘一樣（排位表同賽績照樣要 fresh），呢個值只係照記低。
-    code, output = run_cmd(
-        [
-            sys.executable,
-            str(HKJC_ORCHESTRATOR),
-            meeting["url"],
-            "--auto",
-            "--validate-engine",
-            "--skip-cloudflare-deploy",
-        ],
-        # Live card by construction: the engine refuses to fall back to
-        # replay-mode (neutral J/T) scoring if its date check ever disagrees.
-        env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1"},
-    )
+    with timed_prerace_step("pipeline"):
+        code, output = run_cmd(
+            [
+                sys.executable,
+                str(HKJC_ORCHESTRATOR),
+                meeting["url"],
+                "--auto",
+                "--validate-engine",
+                "--skip-cloudflare-deploy",
+            ],
+            # Live card by construction: the engine refuses to fall back to
+            # replay-mode (neutral J/T) scoring if its date check ever disagrees.
+            env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1"},
+        )
+    collect_pipeline_timings(output)
     if code != 0:
         key = f"{meeting['date']}|{meeting['venue']}"
         record = state["meetings"].setdefault(key, {})
@@ -1174,42 +1208,47 @@ def run_prerace(
         set_control_outcome("failed", reason="prerace_pipeline_failed", meeting=key)
         return EXIT_FAILED
     try:
-        snapshot = create_prediction_snapshot(meeting_dir)
+        with timed_prerace_step("snapshot"):
+            snapshot = create_prediction_snapshot(meeting_dir)
     except Exception as exc:  # noqa: BLE001
         notify(f"❌ HKJC scoring 完成但 prediction snapshot 失敗：{exc}")
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
     try:
-        evidence = record_prediction_decision_if_configured(
-            domain=Domain.HKJC,
-            event_id=f"{meeting['date']}|{meeting['venue']}",
-            snapshot=snapshot,
-            evidence_root=Path(
-                os.environ.get(
-                    "WONGCHOI_CONTROL_STATE_ROOT",
-                    Path.home() / "WongChoiData" / "WongChoiControl",
+        with timed_prerace_step("evidence"):
+            evidence = record_prediction_decision_if_configured(
+                domain=Domain.HKJC,
+                event_id=f"{meeting['date']}|{meeting['venue']}",
+                snapshot=snapshot,
+                evidence_root=Path(
+                    os.environ.get(
+                        "WONGCHOI_CONTROL_STATE_ROOT",
+                        Path.home() / "WongChoiData" / "WongChoiControl",
+                    )
                 )
+                / "evidence",
+                decision_state=DecisionState.RECOMMEND,
             )
-            / "evidence",
-            decision_state=DecisionState.RECOMMEND,
-        )
     except Exception as exc:  # noqa: BLE001
         notify(f"❌ HKJC prediction evidence 寫入失敗，Dashboard 已攔截：{exc}")
         set_control_outcome("failed", reason="prediction_evidence_failed")
         return EXIT_FAILED
-    blocking = check_data_contract(meeting_dir)
+    with timed_prerace_step("data_contract"):
+        blocking = check_data_contract(meeting_dir)
     if blocking:
         notify("⛔ HKJC 發佈已攔｜"
                f"{meeting['date']} {meeting['venue']}\n"
                "欄位級合約發現死欄位，唔會上板：\n" + "\n".join(blocking[:4]))
         set_control_outcome("failed", reason="data_contract_dead_field", meeting=key)
         return EXIT_FAILED
-    deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
+    with timed_prerace_step("deploy"):
+        deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
     if deploy_code != 0:
         notify(f"⏳ HKJC evidence 已保存但 Dashboard deploy 失敗：{deploy_output[-1200:]}")
         set_control_outcome("partial", reason="dashboard_deploy_failed")
         return EXIT_TEMPORARY
-    mirror = mirror_meeting(meeting_dir)
+    with timed_prerace_step("mirror"):
+        mirror = mirror_meeting(meeting_dir)
 
     key = f"{meeting['date']}|{meeting['venue']}"
     record = state.setdefault("meetings", {}).setdefault(key, {})
@@ -1528,7 +1567,10 @@ def refresh_dashboard_after_results(
     # Merge each settled meeting again so its reflected result reaches the
     # board. Without a snapshot `deploy.sh` republishes the live projection
     # unchanged, so the card kept showing its pre-race state for ever.
-    code, output = publish_dashboard_meetings(*meeting_dirs)
+    try:
+        code, output = publish_dashboard_meetings(*meeting_dirs)
+    except TimeoutError as exc:
+        code, output = 124, str(exc)
     if code != 0:
         state["pending_dashboard_refresh"] = {
             "meeting_dirs": [str(path) for path in meeting_dirs],
@@ -1708,6 +1750,10 @@ def run_postrace(state: dict, state_path: Path) -> int:
         save_state(state_path, state)
         completed.append(meeting_dir)
 
+    # A dashboard deployment failure must not suppress the independent review.
+    if completed:
+        update_post_review_async(completed)
+
     dashboard_targets = sorted({*retry_dirs, *completed}, key=lambda path: str(path))
     if dashboard_targets:
         refreshed = refresh_dashboard_after_results(
@@ -1732,7 +1778,6 @@ def run_postrace(state: dict, state_path: Path) -> int:
             forward_tracker_remind(state, state_path)
             update_pit_sections_async()     # 全部賽日入咗庫先更新一次段速表
             update_calibration_shadow_async()   # 校準機率 shadow（EXP-20261125-07）
-            update_post_review_async(completed)  # 自動覆盤（自學循環 L1）
     if overall == EXIT_TEMPORARY:
         set_control_outcome("partial", reason="results_pending")
     else:
@@ -2374,6 +2419,7 @@ def _clear_skip(lock_path: Path, mode: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _PRERACE_STEPS.clear()
     args = parse_args(argv)
     _CONTROL_OUTCOME.clear()
     args.state_file.parent.mkdir(parents=True, exist_ok=True)

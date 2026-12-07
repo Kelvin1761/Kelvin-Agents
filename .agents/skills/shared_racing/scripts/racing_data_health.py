@@ -369,6 +369,17 @@ def scan_meeting(platform: str, meeting_dir: Path) -> dict:
                 })
             # 賽績刷新失敗但舊檔對得上排位表 → 已當齊（2026-11-22），照講出嚟。
             kept_fg = readiness.get("formguides_kept_verified") or []
+            missing_runs = [
+                f"R{row.get('race')}：" + "、".join(map(str, row['formguide_missing_latest']))
+                for row in readiness.get('races', [])
+                if row.get('formguide_missing_latest')
+            ]
+            if missing_runs:
+                issues.append({
+                    "severity": "warning",
+                    "code": "FORMGUIDE_STALE_MISSING_RUN",
+                    "message": "舊賽績欠已知賽果最近一仗，馬號：" + "；".join(missing_runs),
+                })
             if kept_fg:
                 issues.append({
                     "severity": "warning",

@@ -158,3 +158,25 @@ def test_postrace_settles_reverse_bias_into_separate_ledger(tmp_path: Path) -> N
     assert reverse_copy.read_bytes() == before
     assert state["meetings"][meeting.name]["reverse_bias_shadow"]["status"] == "settled"
     assert state["meetings"][meeting.name]["rail_draw_history"]["status"] == "refreshed"
+
+
+def test_post_review_starts_when_dashboard_refresh_fails(tmp_path: Path) -> None:
+    meeting = _meeting(tmp_path, "2026-10-04_ShaTin")
+    (meeting / "HKJC_Reflection_Report.md").write_text("done", encoding="utf-8")
+    (meeting / f"{meeting.name}_全日賽果.json").write_text('{"1":{"results":[]}}')
+    state_path = tmp_path / "state.json"
+    state = schedule.load_state(state_path)
+    with (
+        mock.patch.object(schedule, "pending_postrace_meetings", return_value=[meeting]),
+        mock.patch.object(schedule, "run_cmd", return_value=(0, "{}")),
+        mock.patch.object(schedule, "record_settlement_for_event", return_value={"ok": True}),
+        mock.patch.object(schedule, "capture_postrace_artifacts", return_value=[]),
+        mock.patch.object(schedule, "mirror_meeting", return_value={"status": "ok"}),
+        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": 1}),
+        mock.patch.object(schedule, "refresh_dashboard_after_results", return_value=False),
+        mock.patch.object(schedule, "update_post_review_async") as review,
+        mock.patch.object(schedule, "notify"),
+        mock.patch.object(schedule, "log"),
+    ):
+        assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    review.assert_called_once_with([meeting])
