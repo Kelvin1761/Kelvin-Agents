@@ -1,0 +1,298 @@
+[
+  {
+    "date": "2026-10-21",
+    "cutoff_utc": "2026-10-20T10:00:00+00:00",
+    "games": 0,
+    "price_observed_games": 3,
+    "bound_sidecars": 0,
+    "sidecar_pct": null,
+    "injury_verified_games": 0,
+    "injury_pct": null,
+    "injury_pct_price_games": 0.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": false,
+    "pts_recorded_ou_lines": 41,
+    "pts_paired": 41,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 41,
+      "reb": 39,
+      "ast": 28,
+      "fg3m": 32
+    },
+    "paired_games_by_market": {
+      "pts": 3,
+      "reb": 3,
+      "ast": 3,
+      "fg3m": 3
+    },
+    "pts_sidecar_legs": 0,
+    "pts_ids": 0,
+    "pts_id_pct": null,
+    "m3_history_games": 0,
+    "versions": {},
+    "snapshots": 0,
+    "first_snapshot": null,
+    "last_snapshot": null
+  },
+  {
+    "date": "2026-10-22",
+    "cutoff_utc": "2026-10-21T10:00:00+00:00",
+    "games": 0,
+    "price_observed_games": 11,
+    "bound_sidecars": 0,
+    "sidecar_pct": null,
+    "injury_verified_games": 0,
+    "injury_pct": null,
+    "injury_pct_price_games": 0.0,
+    "only_postgame_dnp": true,
+    "postgame_dnp_observed": true,
+    "pts_recorded_ou_lines": 41,
+    "pts_paired": 41,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 41,
+      "reb": 42,
+      "ast": 29,
+      "fg3m": 32
+    },
+    "paired_games_by_market": {
+      "pts": 3,
+      "reb": 3,
+      "ast": 3,
+      "fg3m": 3
+    },
+    "pts_sidecar_legs": 0,
+    "pts_ids": 0,
+    "pts_id_pct": null,
+    "m3_history_games": 0,
+    "versions": {},
+    "snapshots": 0,
+    "first_snapshot": null,
+    "last_snapshot": null
+  },
+  {
+    "date": "2026-10-23",
+    "cutoff_utc": "2026-10-22T10:00:00+00:00",
+    "games": 2,
+    "price_observed_games": 2,
+    "bound_sidecars": 2,
+    "sidecar_pct": 100.0,
+    "injury_verified_games": 0,
+    "injury_pct": 0.0,
+    "injury_pct_price_games": 0.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": false,
+    "pts_recorded_ou_lines": 28,
+    "pts_paired": 28,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 28,
+      "reb": 24,
+      "ast": 18,
+      "fg3m": 24
+    },
+    "paired_games_by_market": {
+      "pts": 2,
+      "reb": 2,
+      "ast": 2,
+      "fg3m": 2
+    },
+    "pts_sidecar_legs": 233,
+    "pts_ids": 225,
+    "pts_id_pct": 96.6,
+    "m3_history_games": 0,
+    "versions": {
+      "nba-market-eval-legs/v1": 2
+    },
+    "snapshots": 1,
+    "first_snapshot": "2026-10-22T08:13:24.158697+00:00",
+    "last_snapshot": "2026-10-22T08:13:24.158697+00:00"
+  },
+  {
+    "date": "2026-10-24",
+    "cutoff_utc": "2026-10-23T10:00:00+00:00",
+    "games": 0,
+    "price_observed_games": 12,
+    "bound_sidecars": 0,
+    "sidecar_pct": null,
+    "injury_verified_games": 0,
+    "injury_pct": null,
+    "injury_pct_price_games": 0.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": false,
+    "pts_recorded_ou_lines": 28,
+    "pts_paired": 28,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 28,
+      "reb": 26,
+      "ast": 21,
+      "fg3m": 23
+    },
+    "paired_games_by_market": {
+      "pts": 2,
+      "reb": 2,
+      "ast": 2,
+      "fg3m": 2
+    },
+    "pts_sidecar_legs": 0,
+    "pts_ids": 0,
+    "pts_id_pct": null,
+    "m3_history_games": 0,
+    "versions": {},
+    "snapshots": 0,
+    "first_snapshot": null,
+    "last_snapshot": null
+  },
+  {
+    "date": "2026-10-25",
+    "cutoff_utc": "2026-10-24T10:00:00+00:00",
+    "games": 8,
+    "price_observed_games": 8,
+    "bound_sidecars": 8,
+    "sidecar_pct": 100.0,
+    "injury_verified_games": 8,
+    "injury_pct": 100.0,
+    "injury_pct_price_games": 100.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": true,
+    "pts_recorded_ou_lines": 15,
+    "pts_paired": 15,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 15,
+      "reb": 14,
+      "ast": 12,
+      "fg3m": 12
+    },
+    "paired_games_by_market": {
+      "pts": 2,
+      "reb": 2,
+      "ast": 2,
+      "fg3m": 2
+    },
+    "pts_sidecar_legs": 260,
+    "pts_ids": 248,
+    "pts_id_pct": 95.4,
+    "m3_history_games": 0,
+    "versions": {
+      "nba-market-eval-legs/v1": 8
+    },
+    "snapshots": 3,
+    "first_snapshot": "2026-10-24T08:23:45.539715+00:00",
+    "last_snapshot": "2026-10-24T08:23:45.539715+00:00"
+  },
+  {
+    "date": "2026-10-26",
+    "cutoff_utc": "2026-10-25T10:00:00+00:00",
+    "games": 0,
+    "price_observed_games": 7,
+    "bound_sidecars": 0,
+    "sidecar_pct": null,
+    "injury_verified_games": 0,
+    "injury_pct": null,
+    "injury_pct_price_games": 0.0,
+    "only_postgame_dnp": true,
+    "postgame_dnp_observed": true,
+    "pts_recorded_ou_lines": 48,
+    "pts_paired": 48,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 48,
+      "reb": 45,
+      "ast": 30,
+      "fg3m": 37
+    },
+    "paired_games_by_market": {
+      "pts": 4,
+      "reb": 4,
+      "ast": 4,
+      "fg3m": 4
+    },
+    "pts_sidecar_legs": 0,
+    "pts_ids": 0,
+    "pts_id_pct": null,
+    "m3_history_games": 0,
+    "versions": {},
+    "snapshots": 0,
+    "first_snapshot": null,
+    "last_snapshot": null
+  },
+  {
+    "date": "2026-10-27",
+    "cutoff_utc": "2026-10-26T10:00:00+00:00",
+    "games": 9,
+    "price_observed_games": 9,
+    "bound_sidecars": 9,
+    "sidecar_pct": 100.0,
+    "injury_verified_games": 9,
+    "injury_pct": 100.0,
+    "injury_pct_price_games": 100.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": true,
+    "pts_recorded_ou_lines": 81,
+    "pts_paired": 81,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 81,
+      "reb": 76,
+      "ast": 50,
+      "fg3m": 63
+    },
+    "paired_games_by_market": {
+      "pts": 6,
+      "reb": 6,
+      "ast": 6,
+      "fg3m": 6
+    },
+    "pts_sidecar_legs": 787,
+    "pts_ids": 759,
+    "pts_id_pct": 96.4,
+    "m3_history_games": 0,
+    "versions": {
+      "nba-market-eval-legs/v1": 9
+    },
+    "snapshots": 2,
+    "first_snapshot": "2026-10-26T08:37:56.072340+00:00",
+    "last_snapshot": "2026-10-26T08:37:56.072340+00:00"
+  },
+  {
+    "date": "2026-10-28",
+    "cutoff_utc": "2026-10-27T10:00:00+00:00",
+    "games": 4,
+    "price_observed_games": 4,
+    "bound_sidecars": 4,
+    "sidecar_pct": 100.0,
+    "injury_verified_games": 4,
+    "injury_pct": 100.0,
+    "injury_pct_price_games": 100.0,
+    "only_postgame_dnp": false,
+    "postgame_dnp_observed": false,
+    "pts_recorded_ou_lines": 35,
+    "pts_paired": 35,
+    "pts_paired_pct": 100.0,
+    "paired_by_market": {
+      "pts": 35,
+      "reb": 33,
+      "ast": 25,
+      "fg3m": 27
+    },
+    "paired_games_by_market": {
+      "pts": 3,
+      "reb": 3,
+      "ast": 3,
+      "fg3m": 3
+    },
+    "pts_sidecar_legs": 336,
+    "pts_ids": 325,
+    "pts_id_pct": 96.7,
+    "m3_history_games": 0,
+    "versions": {
+      "nba-market-eval-legs/v1": 4
+    },
+    "snapshots": 1,
+    "first_snapshot": "2026-10-27T08:14:16.875753+00:00",
+    "last_snapshot": "2026-10-27T08:14:16.875753+00:00"
+  }
+]
