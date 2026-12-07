@@ -29,7 +29,7 @@ PROVIDER_NAME = "jeff_sackmann"
 # files in the exact Sackmann column layout (incl. serve stats), so the same
 # ingestion path applies. This is the low-tier history source that lets the
 # model price Challenger players (Phase 2b; Sackmann's own qual_chall files
-# were unreachable). ATP only — TML carries no WTA/ITF data.
+# were unreachable). This importer covers ATP; WTA serve data has a separate importer.
 TML_PROVIDER_NAME = "tennismylife_history"
 TML_LOW_TIER_URLS = {
     "CHALLENGER": "https://stats.tennismylife.org/data/{year}_challenger.csv",

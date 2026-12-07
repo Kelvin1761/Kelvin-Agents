@@ -8,6 +8,7 @@ hand-set rule still used for first-set-winner pricing.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 
 from tennis_wc.model.history import active_clause, as_of_clause, as_of_params, clean_history_row
@@ -90,6 +91,7 @@ def serve_return_profile(
     surface: str | None = None,
     window: int = DEFAULT_WINDOW,
     start_time: str | None = None,
+    _include_tml: bool = True,
 ) -> ServeReturnProfile:
     """Serve and return rates over the player's last ``window`` matches.
 
@@ -118,12 +120,38 @@ def serve_return_profile(
         """,
         tuple(params),
     ).fetchall()
+    # Keep the default path byte-for-byte equivalent. TML rows live outside the
+    # general match history so Elo, ranking and non-serve features cannot see them.
+    baseline_elo = None
+    tml_enabled = _include_tml and os.environ.get("TENNIS_TML_WTA_SERVE", "0") == "1"
+    if tml_enabled:
+        baseline_elo = serve_return_profile(conn, player_id, as_of_date, surface=surface, window=window,
+                                            start_time=start_time, _include_tml=False).opponent_elo_mean
+        from tennis_wc.sources.ingest_tml_wta_serve import TML_WTA_AVAILABILITY_LAG_DAYS
+        present = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tml_wta_serve_history'").fetchone()
+        if present:
+            extra_params = [player_id, as_of_date]
+            extra_surface = ""
+            if surface:
+                extra_surface = " AND LOWER(COALESCE(surface,'')) = LOWER(?)"
+                extra_params.append(surface)
+            extra_params.append(window)
+            extra = conn.execute(f"""SELECT -id AS id,{','.join((*_SERVE_COLUMNS, *_RETURN_COLUMNS))},
+                NULL AS opponent_elo, match_date FROM tml_wta_serve_history
+                WHERE player_id=? AND date(match_date, '+{TML_WTA_AVAILABILITY_LAG_DAYS} days') < date(?)
+                AND typeof(hold_rate) IN ('integer','real') AND hold_rate BETWEEN 0 AND 1
+                {extra_surface} ORDER BY match_date DESC, id DESC LIMIT ?""", extra_params).fetchall()
+            # Obtain dates for existing rows to merge the two rolling windows.
+            dates = {r['id']: r['match_date'] for r in conn.execute(
+                f"SELECT id,match_date FROM player_match_history WHERE id IN ({','.join('?' for _ in rows)})",
+                [r['id'] for r in rows])} if rows else {}
+            rows = sorted([*rows, *extra], key=lambda r: (r['match_date'] if r['id'] < 0 else dates[r['id']], r['id']), reverse=True)[:window]
     rows = [clean_history_row(row) for row in rows]
     used_surface = surface
     if surface and len(rows) < MIN_SAMPLES:
         return serve_return_profile(
             conn, player_id, as_of_date, surface=None, window=window,
-            start_time=start_time,
+            start_time=start_time, _include_tml=_include_tml,
         )
     if not surface:
         used_surface = None
@@ -148,7 +176,7 @@ def serve_return_profile(
         matches=len(rows),
         serve=serve,
         returning=returning,
-        opponent_elo_mean=_mean(row["opponent_elo"] for row in rows),
+        opponent_elo_mean=baseline_elo if tml_enabled else _mean(row["opponent_elo"] for row in rows),
         surface=used_surface,history_ids=tuple(int(r['id']) for r in rows),
     )
 
