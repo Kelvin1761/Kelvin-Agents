@@ -258,3 +258,62 @@ def test_morning_maintenance_and_missing_index_is_mixed_failure(tmp_path, monkey
     assert "下一次排程" not in next(s["detail"] for s in log.data["steps"] if s.get("step") == "outcome" and s.get("status") == "partial")
     send.assert_called_once()
     assert any(e.get("reason") == "meeting_index_unavailable" for e in send.call_args.args[0]["errors"])
+
+@pytest.mark.parametrize("failed", ["next", "day"])
+def test_healthcheck_keeps_healthy_source_during_maintenance(tmp_path, monkeypatch, failed, caplog):
+    import au_healthcheck as H
+    today = "2026-12-08"
+    end = datetime.now(M.SYDNEY) + timedelta(hours=1)
+    next_api = Mock(side_effect=S.SportsbetMaintenance(end)) if failed == "next" else Mock(return_value=["event"])
+    day_api = Mock(side_effect=S.SportsbetMaintenance(end)) if failed == "day" else Mock(return_value=["Randwick"])
+    monkeypatch.setattr(S, "api_next_events", next_api)
+    monkeypatch.setattr(S, "api_day_meetings", day_api)
+    monkeypatch.setattr(S, "events_by_day", lambda _: {today: {"Randwick": {}}})
+    monkeypatch.setattr(H, "run_in_progress", lambda: False)
+    monkeypatch.setattr(H, "live_meetings", lambda: set())
+    monkeypatch.setattr(H, "local_scored", lambda _: {})
+    result = H.check(today)
+    assert result["state"] == "unanalysed"
+    assert result["expected"] == ["Randwick"]
+    next_api.assert_called_once()
+    day_api.assert_called_once()
+    assert str(end.year) in caplog.text
+
+
+@pytest.mark.parametrize("independent", [False, True])
+def test_morning_refresh_maintenance_controls_retries(tmp_path, monkeypatch, independent):
+    import au_notify
+    from shared_wong_choi import control_plane as C
+    from shared_wong_choi.contracts import Domain, Operation, OperationResult, RunIdentity, RunRequest, RunState
+    from shared_wong_choi.control import RetryPolicy
+    today = date(2026, 12, 8)
+    end = datetime.now(M.SYDNEY) + timedelta(hours=1)
+    monkeypatch.setattr(M, "STATE", tmp_path / "notify-state.json")
+    monkeypatch.setattr(M, "notify_once", Mock(return_value=True))
+    monkeypatch.setattr(au_notify, "push", Mock(return_value=["telegram(test): ok"]))
+    monkeypatch.setattr(S, "step_race_start_times", Mock(side_effect=S.SportsbetMaintenance(end)))
+    monkeypatch.setattr(S, "api_next_events", Mock(side_effect=S.SportsbetMaintenance(end)))
+    monkeypatch.setattr(S, "dashboard_au_meetings", lambda _: [{"date": today.isoformat(), "venue": "Randwick", "key": "meeting"}])
+    folder = tmp_path / "meeting"
+    monkeypatch.setattr(S, "find_meeting_dir", lambda *_: folder)
+    monkeypatch.setattr(S, "refresh_one_meeting", Mock(return_value=True))
+    monkeypatch.setattr(S, "step_analyse_next_day", Mock(side_effect=S.SportsbetMaintenance(end)))
+    monkeypatch.setattr(S, "step_prediction_evidence", Mock(return_value=True))
+    monkeypatch.setattr(S, "step_dashboard", Mock(return_value=True))
+    for name in ("step_mirror_reports", "push_run_summary", "push_betting", "close_browser"):
+        monkeypatch.setattr(S, name, Mock())
+    args = SimpleNamespace(skip_review=True, skip_deploy=True, skip_analysis=False, skip_refresh=False,
+                           max_meetings=0, rounds=1, round_gap=0)
+    calls = []
+    class Adapter:
+        def execute(self, request):
+            calls.append(request.identity.attempt)
+            log = S.RunLog("morning", today, tmp_path / f"run-{len(calls)}.json", notify=False)
+            if independent:
+                log.warn("independent fault")
+            code = S.run_morning(log, args, today)
+            assert code == S.EXIT_TEMPORARY
+            return OperationResult(RunState.PARTIAL, "partial", detail={"exit_code": code, "source_payload": log.data})
+    request = RunRequest(RunIdentity(Domain.AU, "morning", today, "10:00"), Operation.PREDICT)
+    C.execute_with_retry(Adapter(), request, RetryPolicy(max_attempts=3))
+    assert calls == ([1, 2, 3] if independent else [1])

@@ -244,8 +244,9 @@ class RunLog:
         log(f"   · {name}: {status}" + (f" {compact(detail)}" if detail else ""))
         self.flush()
 
-    def warn(self, message: str) -> None:
-        self.data["warnings"].append({"at": stamp(), "message": message})
+    def warn(self, message: str, *, reason: str = "other", until: str | None = None) -> None:
+        self.data["warnings"].append({"at": stamp(), "message": message,
+                                      "reason": reason, "until": until})
         log(f"⚠️  {message}")
         self.flush()
 
@@ -3076,7 +3077,9 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
     try:
         events = api_next_events(runlog)
     except TemporaryFailure as exc:
-        runlog.warn(f"NextEvents 不可用，逐場覆核使用賽事頁資料：{exc}")
+        runlog.warn(f"NextEvents 不可用，逐場覆核使用賽事頁資料：{exc}",
+                    reason="sportsbet_maintenance" if isinstance(exc, SportsbetMaintenance) else "other",
+                    until=exc.until.isoformat() if isinstance(exc, SportsbetMaintenance) else None)
         events = []
     api = events_by_day(events)
     updated: list[Path] = []
@@ -4799,7 +4802,9 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
         and dashboard_ok and hard_temporary
         and runlog.data.get("other_temporary") is False
         and not retryable and not attention and not adverse_steps
-        and not runlog.data.get("warnings")
+        and all(w.get("reason") == "sportsbet_maintenance"
+                and w.get("until") == runlog.data.get("maintenance_until")
+                for w in runlog.data.get("warnings", []))
         and all(e.get("reason") == "sportsbet_maintenance" for e in runlog.data.get("errors", [])))
     if not dashboard_ok:
         runlog.finish("failed")
@@ -5048,7 +5053,9 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                 m.get("status") == "failed" for m in runlog.data["meetings_processed"])
             runlog.data["other_temporary"] = bool(runlog.data.get("other_temporary") or publisher_failed)
             temporary = temporary or publisher_failed
-            ok = bool(result.get("published") or result.get("complete"))
+            # An empty-queue archive upload failure is temporary and must retry.
+            empty_upload_failed = result.get("last_batch_ok") is False and not publisher.queue["jobs"]
+            ok = bool(result.get("published") or result.get("complete") or empty_upload_failed)
         else:
             evidence_ok = step_prediction_evidence(runlog, analysed)
             if not evidence_ok:

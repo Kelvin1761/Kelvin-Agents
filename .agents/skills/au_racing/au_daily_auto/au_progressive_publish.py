@@ -231,6 +231,9 @@ class ProgressivePublisher:
             self.schedule.reject_publication(self.runlog, Path(name), reason)
         if result.get("worker_error"):
             self.runlog.error("progressive-publication", result["worker_error"])
+        elif result.get("last_batch_ok") is False:
+            self.runlog.error("progressive-publication",
+                              f"發佈失敗：{result.get('last_error') or result.get('cloudflare_deployment') or 'unknown'}")
         self.runlog.step("progressive-publication", "complete" if result.get("complete") else "partial",
                          published=len(result.get("published", {})),
                          queued=len(self.queue["jobs"]), batches=result.get("batch_count", 0))
@@ -299,6 +302,7 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
             batch = publish_batch(schedule, root, jobs, queue.get("archived", []),
                                   state["batch_count"], date.fromisoformat(queue["review_day"]))
             attempted = True
+            state["last_batch_ok"] = bool(batch["ok"])
             state["publication_seconds"] += batch["elapsed_seconds"]
             for key in ("cloudflare_deployment", "dashboard_validation"):
                 if batch.get(key) is not None:
@@ -307,6 +311,7 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
                 state["rejected"][name] = reason
                 rejected_ids.add(known[name]["id"])
             if batch["ok"]:
+                state.pop("last_error", None)
                 for job in jobs:
                     if job["meeting"] not in batch["rejected"]:
                         state["published"][job["meeting"]] = job["id"]
@@ -325,7 +330,8 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
             # Reload after upload: several meetings may have completed meanwhile.
             continue
         if done:
-            state["complete"] = not state["pending"] and not state["rejected"]
+            state["complete"] = (not state["pending"] and not state["rejected"]
+                                 and bool(batch["ok"]))
             state["finished"] = True
             atomic_json(root / "result.json", state)
             return 0

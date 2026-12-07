@@ -471,3 +471,60 @@ def test_submit_freezes_the_live_timetable(tmp_path, monkeypatch):
     frozen = Path(publisher.queue['jobs'][0]['folder'])
     assert (frozen / S.RACE_START_TIMES_FILE).exists()
     assert P.meeting_digest(frozen) == publisher.queue['jobs'][0]['digest']
+
+
+def test_evening_empty_queue_failed_archive_upload_is_not_pure_maintenance(tmp_path, monkeypatch):
+    from datetime import date, datetime, timedelta
+    from types import SimpleNamespace
+    import sportsbet_maintenance as M
+    import au_notify
+    import au_diagnose
+    end = datetime.now(M.SYDNEY) + timedelta(hours=1)
+    monkeypatch.setattr(M, "STATE", tmp_path / "notify-state.json")
+    monkeypatch.setattr(au_notify, "push", Mock(return_value=["telegram(test): ok"]))
+    send = Mock(return_value=[])
+    monkeypatch.setattr(au_notify, "send", send)
+    monkeypatch.setattr(au_diagnose, "diagnose", lambda *_: "upload failed")
+    monkeypatch.setattr(au_diagnose, "runs", lambda: [])
+    monkeypatch.setattr(au_diagnose, "phone_summary", lambda x: x)
+    monkeypatch.setattr(au_diagnose, "BUNDLE", tmp_path / "diagnosis.txt")
+    monkeypatch.setattr(S, "step_analyse_next_day", Mock(side_effect=S.SportsbetMaintenance(end)))
+    for name in ("step_trainer_residual_table", "step_trainer_residual_shadow", "step_mirror_reports", "push_run_summary", "close_browser"):
+        monkeypatch.setattr(S, name, Mock())
+    def failed_upload(log, *args, **kwargs):
+        log.data["cloudflare_deployment"] = {"ok": False}
+        log.error("deploy", "upload failed")
+        return False
+    monkeypatch.setattr(S, "step_dashboard", failed_upload)
+    class SynchronousPublisher(P.ProgressivePublisher):
+        def _start(self):
+            root = self.root
+            class Process:
+                returncode = 0
+                def wait(self, timeout=None):
+                    P.run_worker(root, S, poll_seconds=0)
+                def poll(self):
+                    return 0
+            self.process = Process()
+    monkeypatch.setattr(P, "ProgressivePublisher", SynchronousPublisher)
+    monkeypatch.setenv("WC_AU_PROGRESSIVE_PUBLISH", "1")
+    run = S.RunLog("evening", date(2026, 12, 8), tmp_path / "run.json")
+    args = SimpleNamespace(skip_review=True, skip_results_ingest=True, skip_speed_shadow=True,
+                           skip_deploy=False, skip_analysis=False, max_meetings=0, rounds=1, round_gap=0)
+    assert S.run_evening(run, args, date(2026, 12, 8)) == S.EXIT_TEMPORARY
+    result = run.data["progressive_publication"]
+    assert result["last_error"] and result["cloudflare_deployment"]["ok"] is False
+    assert not result["complete"] and run.data["other_temporary"]
+    assert not run.data["pure_maintenance"]
+    send.assert_called_once()
+    from shared_wong_choi import control_plane as C
+    from shared_wong_choi.contracts import Domain, Operation, OperationResult, RunIdentity, RunRequest, RunState
+    from shared_wong_choi.control import RetryPolicy
+    calls = []
+    class Adapter:
+        def execute(self, request):
+            calls.append(request.identity.attempt)
+            return OperationResult(RunState.PARTIAL, "partial", detail={"exit_code": S.EXIT_TEMPORARY, "source_payload": run.data})
+    request = RunRequest(RunIdentity(Domain.AU, "evening", date(2026, 12, 8), "22:00"), Operation.PREDICT)
+    C.execute_with_retry(Adapter(), request, RetryPolicy(max_attempts=3))
+    assert calls == [1, 2, 3]
