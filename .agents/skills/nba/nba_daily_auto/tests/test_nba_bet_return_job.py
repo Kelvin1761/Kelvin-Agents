@@ -25,8 +25,9 @@ def setup_job(tmp_path, monkeypatch):
         return frozen[-1]
     monkeypatch.setattr(job.bonus, 'freeze', freeze)
     monkeypatch.setattr(job.bonus, 'card', lambda day, picks: 'card' if picks else '今日冇合資格組合')
-    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: calls.append(('notify', a, kw)) or {'ok': True})
-    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: calls.append(('deploy', a)))
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(job.schedule, 'send_message', lambda *a, **kw: calls.append(('notify', a, kw)) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(job.schedule, '_deploy', lambda *a: calls.append(('deploy', a)) or 'ok')
     return calls, frozen
 
 
@@ -34,9 +35,9 @@ def test_empty_freezes_and_retry_is_noop(setup_job):
     calls, frozen = setup_job
     assert job.run_day('2026-12-08') == 'complete'
     assert frozen[0]['picks'] == []
-    assert calls[0][1][0] == 'bet-return:2026-12-08:empty'
+    assert calls[0][1][0] == '今日冇合資格組合'
     assert calls[0][2]['audience'] == 'content'
-    assert job.run_day('2026-12-08') == 'already_frozen'
+    assert job.run_day('2026-12-08') == 'complete'
     assert len(calls) == 1
 
 
@@ -45,7 +46,7 @@ def test_pick_publishes_then_deploys(setup_job, monkeypatch):
     monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
     job.run_day('2026-12-08')
     assert [c[0] for c in calls] == ['notify', 'deploy']
-    assert calls[0][1][0] == 'bet-return:2026-12-08:card'
+    assert calls[0][1][0] == 'card'
 
 
 @pytest.mark.parametrize('failure', ['capture', 'quote', 'timeout'])
@@ -63,7 +64,7 @@ def test_failure_does_not_freeze_or_publish_and_can_retry(setup_job, monkeypatch
     monkeypatch.setattr(job.ladbrokes, 'capture', lambda *a, **kw: {'errors': {}, 'unmatched': []})
     monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
     job.run_day('2026-12-08')
-    assert calls[0][1][0].endswith(':card')
+    assert calls[0][1][0] == 'card'
 
 
 def test_settlement_catches_up_archived_and_skips_pending(monkeypatch):
@@ -73,7 +74,7 @@ def test_settlement_catches_up_archived_and_skips_pending(monkeypatch):
         seen.append(day)
         return None if day.endswith('7') else 'settled'
     monkeypatch.setattr(job.bonus, 'postgame_text', message)
-    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: sent.append((a, kw)))
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: sent.append((a, kw)) or {'ok': True})
     job.settle_recent('2026-12-08')
     assert seen == ['2026-12-08', '2026-12-07', '2026-12-06']
     assert [s[0][0] for s in sent] == ['bet-return:2026-12-08:settled', 'bet-return:2026-12-06:settled']
@@ -104,3 +105,53 @@ def test_notification_failure_still_deploys_and_surfaces_error(setup_job, monkey
     with pytest.raises(RuntimeError, match='notification failed'):
         job.run_day('2026-12-08')
     assert frozen and calls[0][0] == 'deploy'
+
+
+def test_notification_retries_once_without_redeploy(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    attempts = []
+    def send(*args, **kwargs):
+        attempts.append(args)
+        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+    monkeypatch.setattr(job.schedule, 'send_message', send)
+    with pytest.raises(RuntimeError, match='notification failed'):
+        job.run_day('2026-12-08')
+    job.run_day('2026-12-08')
+    job.run_day('2026-12-08')
+    assert len(attempts) == 2 and len(frozen) == 1
+    assert [c[0] for c in calls] == ['deploy']
+
+
+def test_deployment_retries_once_without_resending(setup_job, monkeypatch):
+    calls, frozen = setup_job
+    monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
+    attempts = []
+    def deploy(*args):
+        attempts.append(args)
+        if len(attempts) == 1:
+            raise RuntimeError('failed')
+        return 'ok'
+    monkeypatch.setattr(job.schedule, '_deploy', deploy)
+    with pytest.raises(RuntimeError, match='deployment failed'):
+        job.run_day('2026-12-08')
+    job.run_day('2026-12-08')
+    job.run_day('2026-12-08')
+    assert len(attempts) == 2 and len(frozen) == 1
+    assert [c[0] for c in calls] == ['notify']
+
+
+def test_settlement_notification_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(job.bonus, 'records', lambda: [{'rule': job.bonus.RULE, 'target_date': '2026-12-08'}])
+    monkeypatch.setattr(job.bonus, 'postgame_text', lambda day: 'settled')
+    attempts = []
+    def send(*args, **kwargs):
+        attempts.append(args)
+        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+    monkeypatch.setattr(job.schedule, 'send_message', send)
+    with pytest.raises(RuntimeError, match='settlement notification failed'):
+        job.settle_recent('2026-12-08')
+    job.settle_recent('2026-12-08')
+    job.settle_recent('2026-12-08')
+    assert len(attempts) == 2

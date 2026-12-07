@@ -38,16 +38,26 @@ def settle_recent(today):
     """Check the three latest frozen game days at or before today, including archives."""
     days = sorted({r['target_date'] for r in bonus.records()
                    if r.get('rule') == bonus.RULE and r.get('target_date', '') <= today}, reverse=True)[:3]
+    failures = []
     for day in days:
         message = bonus.postgame_text(day)
         if message:
-            notify_once(f'bet-return:{day}:settled', message, audience='content')
+            try:
+                result = notify_once(f'bet-return:{day}:settled', message, audience='content')
+                if not isinstance(result, dict) or not result.get('ok'):
+                    failures.append(day)
+            except Exception:
+                failures.append(day)
+    if failures:
+        raise RuntimeError(f'settlement notification failed: {failures}')
 
 
 def run_day(day):
-    if any(r.get('target_date') == day and r.get('rule') == bonus.RULE for r in bonus.records()):
-        return 'already_frozen'
+    row = next((r for r in bonus.records()
+                if r.get('target_date') == day and r.get('rule') == bonus.RULE), None)
     folder = schedule.live_dir(day)
+    if row is not None:
+        return publish_frozen(day, row, folder)
     snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
     if snapshot is None:
         raise RuntimeError('production snapshot unavailable')
@@ -73,13 +83,36 @@ def run_day(day):
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
     row = bonus.freeze(day, result)
+    return publish_frozen(day, row, folder)
+
+
+def publish_frozen(day, row, folder):
+    """Retry independent publication steps using the original frozen picks."""
     picks = row.get('picks', [])
     key = 'card' if picks else 'empty'
-    sent = notify_once(f'bet-return:{day}:{key}', bonus.card(day, picks), audience='content')
-    if picks:
-        schedule._deploy('NBA Bet Return', folder)
-    if not isinstance(sent, dict) or not sent.get('ok'):
-        raise RuntimeError('content notification failed after freeze')
+    failures = []
+    try:
+        sent = notify_once(f'bet-return:{day}:{key}', bonus.card(day, picks), audience='content')
+        if not isinstance(sent, dict) or not sent.get('ok'):
+            failures.append('content notification failed')
+    except Exception as exc:
+        failures.append(f'content notification failed: {exc}')
+
+    path = schedule.STATE_DIR / 'bet_return_deployments.json'
+    state = schedule._read_json(path, {})
+    if not isinstance(state, dict):
+        state = {}
+    if picks and day not in state:
+        try:
+            result = schedule._deploy('NBA Bet Return', folder)
+            if result != 'ok':
+                raise RuntimeError(f'deploy returned {result}')
+            state[day] = 'deployed'
+            schedule._write_json(path, state)
+        except Exception as exc:
+            failures.append(f'deployment failed: {exc}')
+    if failures:
+        raise RuntimeError('; '.join(failures))
     return 'complete'
 
 
@@ -98,8 +131,14 @@ def main():
             return 0
         log = schedule.RunLog('bet-return', day)
         try:
-            settle_recent(now.date().isoformat())
+            settlement_error = None
+            try:
+                settle_recent(now.date().isoformat())
+            except Exception as exc:
+                settlement_error = exc
             status = 'complete' if args.settle else run_day(day)
+            if settlement_error is not None:
+                raise settlement_error
             log.finish(status)
             return 0
         except CaptureTimeout:
