@@ -94,28 +94,35 @@ def live_odds_issues(day: str) -> list[str]:
 
 def au_venues_today(day: str) -> set[str] | None:
     """今日應該有邊幾個澳洲馬場（Sportsbet API，curl 得到，唔使瀏覽器）。"""
+    import au_daily_schedule as S
+
+    class _Quiet:
+        def warn(self, *a, **k): pass
+        def step(self, *a, **k): pass
+        def retry(self, *a, **k): pass
+        data: dict = {}
+
+    venues = set()
+    succeeded = False
     try:
-        import au_daily_schedule as S
-
-        class _Quiet:
-            def warn(self, *a, **k): pass
-            def step(self, *a, **k): pass
-            def retry(self, *a, **k): pass
-            data: dict = {}
-
         events = S.api_next_events(_Quiet())
         by_day = S.events_by_day(events)
         # 全場取消（每場 statusCode 'B'）冇嘢好分析，唔算「應該有」。
         venues = {v for v, slot in (by_day.get(day) or {}).items()
                   if slot.get("status_codes") != [S.ABANDONED_STATUS]}
+        succeeded = True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         # NextEvents 只有最近約 30 場 —— 後面嘅場次（2026-10-26 Newcastle）唔喺
         # 度，用佢做「應該有咩」會令漏咗嘅場次睇落似冇漏。AllRacing 有成日名單。
         for name in S.api_day_meetings(_Quiet(), day):
             if not any(S._venue_key(name) == S._venue_key(v) for v in venues):
                 venues.add(name)
-        return venues
+        succeeded = True
     except Exception:  # noqa: BLE001
-        return None
+        pass
+    return venues if succeeded else None
 
 
 def local_scored(day: str) -> dict[str, int]:

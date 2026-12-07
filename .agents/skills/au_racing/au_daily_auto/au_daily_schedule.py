@@ -2358,7 +2358,12 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     六個 08-09 場次抽到一個，其餘五個 pending，冇任何後續步驟會再碰佢哋。
     """
     runlog.step("analyse-next-day", "start")
-    events = api_next_events(runlog)
+    next_maintenance = None
+    try:
+        events = api_next_events(runlog)
+    except SportsbetMaintenance as exc:
+        next_maintenance = exc
+        events = []
     by_day = events_by_day(events)
     if target_day:
         target = target_day
@@ -2375,8 +2380,18 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # the day, without going (racecard going is used until NextEvents reaches it).
     first_starts: dict[str, int] = {}
     race_starts: dict[str, dict] = {}
-    day_list = api_day_meetings(runlog, target, starts=first_starts,
-                                race_starts=race_starts)
+    try:
+        day_list = api_day_meetings(runlog, target, starts=first_starts,
+                                    race_starts=race_starts)
+    except SportsbetMaintenance as exc:
+        if not api_venues:
+            raise
+        runlog.warn(f"AllRacing 維護中，使用 NextEvents 場次：{exc}")
+        day_list = []
+    if next_maintenance:
+        if not day_list:
+            raise next_maintenance
+        runlog.warn(f"NextEvents 維護中，使用 AllRacing 場次：{next_maintenance}")
     added = [name for name in day_list
              if not any(_venue_key(name) == _venue_key(v) for v in api_venues)]
     for name in added:
@@ -3038,7 +3053,11 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
         runlog.step("refresh-active", "nothing-to-do")
         return []
 
-    events = api_next_events(runlog)
+    try:
+        events = api_next_events(runlog)
+    except SportsbetMaintenance as exc:
+        runlog.warn(f"NextEvents 維護中，繼續用賽事頁覆核：{exc}")
+        events = []
     api = events_by_day(events)
     updated: list[Path] = []
     remaining = list(folders)

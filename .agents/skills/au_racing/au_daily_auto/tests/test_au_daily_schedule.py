@@ -844,6 +844,55 @@ class TestFillTodayTarget(unittest.TestCase):
     再碰。log 寫住「下一次排程再試」，但實際上冇人再試。
     """
 
+    def test_next_events_maintenance_still_uses_allracing(self):
+        from datetime import datetime, timezone
+        error = S.SportsbetMaintenance(datetime(2026, 12, 8, tzinfo=timezone.utc))
+        runlog = unittest.mock.MagicMock()
+        with unittest.mock.patch.object(S, "api_next_events", side_effect=error), \
+             unittest.mock.patch.object(S, "api_day_meetings", return_value=["Newcastle"]) as day_api, \
+             unittest.mock.patch.object(S, "fetch_date_index", side_effect=S.TemporaryFailure("stop")) as index:
+            with self.assertRaisesRegex(S.TemporaryFailure, "stop"):
+                S.step_analyse_next_day(runlog, date(2026, 12, 8), target_day="2026-12-08")
+        day_api.assert_called_once()
+        index.assert_called_once()
+        runlog.warn.assert_called()
+
+    def test_both_sources_unavailable_propagates_maintenance(self):
+        from datetime import datetime, timezone
+        error = S.SportsbetMaintenance(datetime(2026, 12, 8, tzinfo=timezone.utc))
+        with unittest.mock.patch.object(S, "api_next_events", side_effect=error), \
+             unittest.mock.patch.object(S, "api_day_meetings", return_value=[]):
+            with self.assertRaises(S.SportsbetMaintenance):
+                S.step_analyse_next_day(unittest.mock.MagicMock(), date(2026, 12, 8), target_day="2026-12-08")
+
+    def test_allracing_maintenance_still_uses_next_events(self):
+        from datetime import datetime, timezone
+        error = S.SportsbetMaintenance(datetime(2026, 12, 8, tzinfo=timezone.utc))
+        runlog = unittest.mock.MagicMock()
+        with unittest.mock.patch.object(S, "api_next_events", return_value=[]), \
+             unittest.mock.patch.object(S, "events_by_day", return_value={"2026-12-08": {"Newcastle": {}}}), \
+             unittest.mock.patch.object(S, "api_day_meetings", side_effect=error), \
+             unittest.mock.patch.object(S, "fetch_date_index", return_value={"newcastle": {}}), \
+             unittest.mock.patch.object(S, "match_venue", side_effect=S.TemporaryFailure("stop")) as match:
+            with self.assertRaisesRegex(S.TemporaryFailure, "stop"):
+                S.step_analyse_next_day(runlog, date(2026, 12, 8), target_day="2026-12-08")
+        match.assert_called_once_with("newcastle", ["Newcastle"])
+        runlog.warn.assert_called()
+
+    def test_refresh_continues_when_next_events_in_maintenance(self):
+        from datetime import datetime, timezone
+        error = S.SportsbetMaintenance(datetime(2026, 12, 8, tzinfo=timezone.utc))
+        folder = Path("/tmp/2026-12-08 Newcastle Race 1-8")
+        board = [{"date": "2026-12-08", "venue": "Newcastle", "key": "2026-12-08|Newcastle"}]
+        runlog = unittest.mock.MagicMock()
+        with unittest.mock.patch.object(S, "dashboard_au_meetings", return_value=board), \
+             unittest.mock.patch.object(S, "find_meeting_dir", return_value=folder), \
+             unittest.mock.patch.object(S, "api_next_events", side_effect=error), \
+             unittest.mock.patch.object(S, "refresh_one_meeting", return_value=True) as refresh:
+            result = S.step_refresh_active(runlog, date(2026, 12, 8))
+        refresh.assert_called_once_with(runlog, folder, {})
+        self.assertEqual(result, [folder])
+
     def _target(self, review_day, by_day, target_day=None):
         seen = {}
 

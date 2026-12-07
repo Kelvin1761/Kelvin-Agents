@@ -183,16 +183,6 @@ def _maintenance_waiting(payload: object, now: datetime) -> bool:
         return False
 
 
-def _maintenance_reported(payload: object) -> bool:
-    if not isinstance(payload, dict):
-        return False
-    try:
-        end = datetime.fromisoformat(payload.get("maintenance_until", ""))
-        return end.tzinfo is not None and end.utcoffset() is not None
-    except (ValueError, TypeError, OverflowError):
-        return False
-
-
 def _manifest_waiting(manifest: RunManifest, now: datetime) -> bool:
     operations = manifest.payload.get("operations") or []
     if not operations or manifest.state is not RunState.PARTIAL or _last_exit_code(manifest) != 75:
@@ -301,7 +291,8 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
         result = adapter.execute(current)
         exit_code = result.detail.get("exit_code")
         if (current.identity.domain is Domain.AU and result.state is RunState.PARTIAL
-                and exit_code == 75 and _maintenance_reported(result.detail.get("source_payload"))):
+                and exit_code == 75 and _maintenance_waiting(
+                    result.detail.get("source_payload"), datetime.now(SYDNEY))):
             return result
         if not (
             result.state is RunState.PARTIAL

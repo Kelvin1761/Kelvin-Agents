@@ -26,6 +26,24 @@ DAY = "2026-08-10"
 VENUES = {"Dubbo", "Kilcoy", "Nowra", "Pakenham Synthetic"}
 
 
+def test_one_api_failure_does_not_hide_unanalysed_meeting():
+    import au_daily_schedule as S
+    for failed in ("next", "day"):
+        next_result = []
+        day_result = ["Newcastle"]
+        next_effect = RuntimeError("503") if failed == "next" else None
+        day_effect = RuntimeError("503") if failed == "day" else None
+        with unittest.mock.patch.object(S, "api_next_events", return_value=next_result, side_effect=next_effect), \
+             unittest.mock.patch.object(S, "events_by_day", return_value={DAY: {"Newcastle": {"status_codes": []}}}), \
+             unittest.mock.patch.object(S, "api_day_meetings", return_value=day_result, side_effect=day_effect) as day_api, \
+             unittest.mock.patch.multiple(H, live_meetings=lambda: set(), local_scored=lambda day: {},
+                                         run_in_progress=lambda: False):
+            result = H.check(DAY)
+        assert result["state"] == "unanalysed"
+        assert result["expected"] == ["Newcastle"]
+        day_api.assert_called_once()
+
+
 # 語料 CSV 覆蓋率檢查讀**真**資料根。2026-10-10 修好佢個預設路徑之前，佢喺
 # production 永遠回 `[]`，所以呢度啲 test 一直「碰巧」hermetic；修好之後真實
 # 嘅死欄警告就漏咗入嚟。佢自己有專門 test（test_corpus_column_health.py）。
