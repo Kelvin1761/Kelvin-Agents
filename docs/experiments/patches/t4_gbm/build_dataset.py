@@ -7,18 +7,13 @@ import json
 from pathlib import Path
 import re
 import sys
-import tempfile
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[4]
 AU = ROOT / '.agents/skills/au_racing/au_wong_choi_auto/scripts'
 sys.path.insert(0, str(AU))
-from au_eval import date_partitions
-from au_archive_calibrator import (ARCHIVE_ROOT, HISTORICAL_RESULTS_CSV, FEATURE_SCORE_KEYS,
-    MATRIX_KEYS, choose_track_rows, detect_meeting_date, load_historical_results,
-    load_scoring_rows, normalize_horse_name, parse_int)
-from au_weight_improvement_search import _corpus_meeting_dirs, meeting_track
+from au_eval import date_partitions, load_races, default_scorer
 
 VOLUME = Path('/Volumes/Kelvin Hardisk 1')
 SCRATCH = VOLUME / 'WongChoi-Archive/scratch/t4-gbm'
@@ -26,56 +21,32 @@ HK_REPLAY = VOLUME / 'WongChoi-Archive/hkjc-history/analysis/replay_all/v4/cons/
 HK_START, HK_END = '2020-09-01', '2024-07-31'
 
 
-def au_split(meetings):
-    # Inventory only: metadata for Logic-bearing meeting directories, never race contents.
-    inventory = [{'date': detect_meeting_date(md), 'path': md} for md in meetings
-                 if detect_meeting_date(md) and any(md.glob('Race_*_Logic.json'))]
-    for item in inventory:
-        date.fromisoformat(item['date'])
-    dev, hold = date_partitions(inventory)
-    if not dev or not hold or max(inventory[i]['date'] for i in dev) >= min(inventory[i]['date'] for i in hold):
-        raise ValueError('Insufficient distinct dates for a whole-date split')
-    return [inventory[i] for i in dev], max(inventory[i]['date'] for i in dev)
-
-
-def au_rows(archive, results_path):
-    meetings, end = au_split(_corpus_meeting_dirs(archive))
-    # Existing loader gets a development-only temporary CSV; later dates are never parsed as outcomes.
-    with results_path.open(encoding='utf-8-sig', newline='') as src, tempfile.TemporaryDirectory() as tmp:
-        filtered = Path(tmp) / 'dev.csv'
-        with filtered.open('w', encoding='utf-8', newline='') as f:
-            header = src.readline()
-            if not header.startswith('Date,'):
-                raise ValueError('Unexpected results header')
-            f.write(header)
-            for line in src:
-                day = line[:10]
-                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) or line[10:11] != ',':
-                    raise ValueError('Invalid results date prefix')
-                if day <= end:
-                    f.write(line)
-        results = load_historical_results(filtered)
+def au_rows(corpus):
+    """Use the evaluator's full date population, exporting development rows only."""
+    races = load_races(corpus)
+    if any(not r.get('date') for r in races):
+        raise ValueError('All evaluator races must have dates; refusing index fallback')
+    for race in races:
+        date.fromisoformat(race['date'])
+    dev, hold = date_partitions(races)
+    if not dev or not hold:
+        raise ValueError('Empty development or holdout partition')
+    dev_dates = [races[i]['date'] for i in dev]
+    hold_dates = [races[i]['date'] for i in hold]
+    end = max(dev_dates)
+    if end >= min(hold_dates):
+        raise ValueError('Development and holdout dates overlap')
+    print(f'evaluator_dev_races={len(dev)} dev_range={min(dev_dates)}..{end} '
+          f'holdout_races={len(hold)} holdout_range={min(hold_dates)}..{max(hold_dates)}')
     out = []
-    for item in meetings:
-        md, day = item['path'], item['date']
-        for path in sorted(md.glob('Race_*_Auto_Scoring.csv')):
-            race = parse_int(path.stem)
-            matched = choose_track_rows(results.get((day, race), []), meeting_track(md))
-            lookup = {r['horse_slug']: r for r in matched}
-            if not race or len(lookup) != len(matched):
-                continue
-            rows = []
-            for s in load_scoring_rows(path):
-                r = lookup.get(normalize_horse_name(s['horse_name']))
-                if r is None:
-                    continue
-                row = {'race_key': f'{md.name}|{race}', 'date': day, 'horse_number': s['horse_number'],
-                       'finish_pos': r['pos'], 'sp': r['sp'], 'engine_score': s['rank_score']}
-                row.update({f'leaf__{k}': s['feature_scores'][k] for k in FEATURE_SCORE_KEYS})
-                row.update({f'dim__{k}': s['matrix_scores'].get(k) for k in MATRIX_KEYS})
-                rows.append(row)
-            if complete(rows, len(matched)):
-                out.extend(rows)
+    for i in dev:
+        race = races[i]
+        for h in race['rows']:
+            row = {'race_key': f"{race['date']}|{race['meeting']}|{race['race']}",
+                   'date': race['date'], 'horse_number': h['n'], 'finish_pos': h['pos'],
+                   'sp': h.get('sp'), 'bsp': h.get('bsp'), 'engine_score': default_scorer(h)}
+            row.update({f'leaf__{k}': v for k, v in h['features'].items()})
+            out.append(row)
     return out, end
 
 
@@ -144,15 +115,14 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--platform', choices=['au', 'hkjc'], required=True)
     p.add_argument('--out', type=Path)
-    p.add_argument('--archive-root', type=Path, default=ARCHIVE_ROOT)
-    p.add_argument('--results', type=Path, default=HISTORICAL_RESULTS_CSV)
+    p.add_argument('--au-data', type=Path, help='existing evaluator leaves JSON corpus')
     p.add_argument('--hkjc-replay', type=Path, default=HK_REPLAY)
     a = p.parse_args()
-    if not VOLUME.is_mount():
-        raise SystemExit('External volume not mounted')
-    rows, end = au_rows(a.archive_root, a.results) if a.platform == 'au' else hkjc_rows(a.hkjc_replay)
-    if a.platform == 'au':
-        print('WARNING: Logic-directory date inventory is not yet certified equivalent to evaluator corpus dates.')
+    if a.platform == 'au' and not a.au_data:
+        raise SystemExit('AU requires --au-data pointing to an existing evaluator leaves JSON corpus')
+    if a.out is None and not VOLUME.is_mount():
+        raise SystemExit('External volume not mounted; specify a writable --out')
+    rows, end = au_rows(a.au_data) if a.platform == 'au' else hkjc_rows(a.hkjc_replay)
     write_dataset(rows, end, a.out or SCRATCH / f'{a.platform}_dev.parquet', a.platform)
 
 if __name__ == '__main__':

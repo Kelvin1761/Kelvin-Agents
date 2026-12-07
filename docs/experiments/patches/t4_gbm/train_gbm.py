@@ -65,7 +65,8 @@ def metrics(df, scores):
         winner = np.flatnonzero(ranked.finish_pos.to_numpy() == 1)[0]
         nll = float(-np.log(prob[winner]))
         values.append((float(winner == 0), float((ranked.finish_pos.iloc[:2] <= 3).all()), nll))
-        item = {'race_key': str(ranked.race_key.iloc[0]), 'nll': nll, 'sp_nll': None}
+        item = {'race_key': str(ranked.race_key.iloc[0]), 'date': str(ranked.date.iloc[0].date()),
+                'good': values[-1][1], 'nll': nll, 'sp_nll': None}
         sp = pd.to_numeric(ranked.sp, errors='coerce').to_numpy(dtype=float)
         if np.isfinite(sp).all() and (sp > 1).all():
             m = 1 / sp; m /= m.sum()
@@ -80,15 +81,46 @@ def metrics(df, scores):
             'nll_minus_sp': float((b[:,0]-b[:,1]).mean()) if len(b) else None}
 
 
+def good_day_bootstrap(baseline, challenger, repetitions=1000, seed=7):
+    """Paired race differences, resampling entire dates and weighting races equally."""
+    base = {r['race_key']: r for r in baseline['race_nll']}
+    cand = {r['race_key']: r for r in challenger['race_nll']}
+    if not base or base.keys() != cand.keys():
+        raise ValueError('Bootstrap requires identical paired races')
+    days = {}
+    for key, b in base.items():
+        c = cand[key]
+        if b['date'] != c['date']:
+            raise ValueError('Mismatched paired race dates')
+        days.setdefault(b['date'], []).append(c['good'] - b['good'])
+    sums = np.array([sum(v) for v in days.values()], dtype=float)
+    counts = np.array([len(v) for v in days.values()], dtype=float)
+    rng = np.random.default_rng(seed)
+    sample = rng.integers(0, len(days), size=(repetitions, len(days)))
+    delta = sums[sample].sum(axis=1) / counts[sample].sum(axis=1)
+    return {'difference': float(sums.sum() / counts.sum()),
+            'ci95': [float(x) for x in np.quantile(delta, [.025, .975])],
+            'days': len(days), 'replicates': repetitions, 'seed': seed}
+
+
 def fit_predict(kind, xtrain, y, groups, xtest, gpu):
-    if kind == 'xgboost':
+    if kind in ('xgboost', 'xgboost_ndcg'):
         from xgboost import XGBRanker
         def fit(device):
-            model = XGBRanker(objective='rank:pairwise', tree_method='hist', device=device,
+            params = {'objective': 'rank:ndcg', 'lambdarank_pair_method': 'topk'} if kind == 'xgboost_ndcg' else {'objective': 'rank:pairwise'}
+            model = XGBRanker(**params, tree_method='hist', device=device,
                               n_estimators=150, max_depth=4, learning_rate=.05, random_state=7, n_jobs=4)
             model.fit(xtrain, y, group=groups, verbose=False)
             return model.predict(xtest)
-    else:
+    elif kind == 'lightgbm':
+        from lightgbm import LGBMRanker
+        def fit(device):
+            model = LGBMRanker(objective='lambdarank', n_estimators=150, max_depth=4,
+                               learning_rate=.05, random_state=7, n_jobs=4, verbosity=-1)
+            model.fit(xtrain, y, group=groups)
+            return model.predict(xtest)
+        return fit('cpu'), 'cpu', None
+    elif kind == 'catboost':
         from catboost import CatBoostRanker
         def fit(device):
             model = CatBoostRanker(loss_function='YetiRank', task_type='GPU' if device == 'cuda' else 'CPU',
@@ -97,6 +129,8 @@ def fit_predict(kind, xtrain, y, groups, xtest, gpu):
             group_id = np.repeat(np.arange(len(groups)), groups)
             model.fit(xtrain.fillna(-999), y, group_id=group_id)
             return model.predict(xtest.fillna(-999))
+    else:
+        raise ValueError(f'Unknown model: {kind}')
     if gpu:
         try:
             return fit('cuda'), 'gpu', None
@@ -123,6 +157,12 @@ def main():
     df, features = prepare(read_input(a.input))
     output = {'diagnostic_only': True, 'features': features, 'cutoff': str(df.dev_end.iloc[0]),
               'nll_method': 'softmax(-ordinal_rank/field_size), common fixed ranking proxy; not calibrated', 'folds': []}
+    try:
+        import lightgbm  # noqa: F401
+        lightgbm_available = True
+    except (ImportError, OSError) as exc:
+        lightgbm_available = False
+        output['lightgbm_skipped'] = f'{type(exc).__name__}: {exc}'
     for year, tr, te in folds(df):
         train, test = df.loc[tr], df.loc[te]
         group = train.groupby('race_key', sort=False).size().to_numpy()
@@ -133,6 +173,13 @@ def main():
             for model in ('xgboost','catboost'):
                 pred, device, warning = fit_predict(model, train[features], y, group, test[features], a.gpu)
                 record['models'][f'{model}_{target}'] = {'device': device, 'gpu_error': warning, **metrics(test, pred)}
+        relevance = train.finish_pos.map({1: 3, 2: 2, 3: 1}).fillna(0).astype(int)
+        for model in ['xgboost_ndcg'] + (['lightgbm'] if lightgbm_available else []):
+            pred, device, warning = fit_predict(model, train[features], relevance, group, test[features], a.gpu)
+            result = metrics(test, pred)
+            record['models'][model] = {'device': device, 'gpu_error': warning, **result}
+        for result in record['models'].values():
+            result['good_minus_engine_day_bootstrap'] = good_day_bootstrap(baseline, result)
         output['folds'].append(record)
     if not output['folds']:
         raise SystemExit('No chronological folds: need at least two calendar years.')
