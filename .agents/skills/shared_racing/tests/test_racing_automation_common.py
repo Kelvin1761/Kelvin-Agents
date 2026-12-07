@@ -631,3 +631,15 @@ def test_hkjc_unverified_missing_is_unconfirmed(tmp_path):
     issue = next(i for i in issues if i['code'] == 'MISSING_TRACKWORK_RUNNERS')
     assert '未能確認' in issue['message'] and "'1'" in issue['message'] and "'2'" in issue['message']
     assert not any(i['code'] == 'NO_RECENT_TRACKWORK' for i in issues)
+
+
+def test_hkjc_health_reports_missing_latest_formguide_run(tmp_path):
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({
+        'status': 'ready', 'expected_races': 1, 'racecards_ready': 1,
+        'formguides_ready': 0, 'races': [{'race': 2, 'formguide_missing_latest': [3, 7]}],
+    }), encoding='utf-8')
+    issue = next(i for i in scan_meeting('hkjc', meeting)['issues']
+                 if i['code'] == 'FORMGUIDE_STALE_MISSING_RUN')
+    assert issue['severity'] == 'warning'
+    assert 'R2：3、7' in issue['message']

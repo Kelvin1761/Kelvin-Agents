@@ -23,6 +23,8 @@ import argparse
 import json
 import tempfile
 import subprocess
+import time
+from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse, parse_qs
@@ -248,7 +250,7 @@ def derive_urls(base_url, race_no):
     return racecard_url, formguide_url
 
 
-def extract_single_race(race_no, base_url, output_dir, date_prefix):
+def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadline=None):
     """Extract racecard + formguide for a single race."""
     racecard_url, formguide_url = derive_urls(base_url, race_no)
     results = {'race': race_no, 'racecard_ok': False, 'formguide_ok': False,
@@ -262,39 +264,108 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix):
             capture_output=True, text=True, timeout=60,
             encoding='utf-8', env=SUBPROCESS_ENV
         )
+        # The racecard script historically prints errors but exits zero.
+        rc_error = next((line for line in (rc_result.stdout or '').splitlines()
+                         if line.startswith('Error:')), None)
+        rc_failed = rc_result.returncode != 0 or rc_error is not None
         ok, error, state = _keep_valid_candidate(
-            rc_file, rc_result.stdout or '', 'Racecard', race_no, rc_result.returncode
+            rc_file, rc_result.stdout or '', 'Racecard', race_no, int(rc_failed)
         )
         results['racecard_ok'] = ok
         results['racecard_state'] = state
+        results['racecard_extract_failed'] = rc_failed
         if not ok:
-            results['errors'].append(error or f"Racecard R{race_no}: {rc_result.stderr[:200]}")
+            results['errors'].append(f"Racecard R{race_no}: {rc_error}" if rc_error else
+                                     error or f"Racecard R{race_no}: {(rc_result.stderr or '')[:200]}")
     except Exception as e:
+        results['racecard_state'] = _artifact_state(rc_file, 'Racecard', race_no)
+        results['racecard_extract_failed'] = True
         results['errors'].append(f"Racecard R{race_no}: {str(e)}")
 
     # Formguide
     fg_file = os.path.join(output_dir, f"{date_prefix} Race {race_no} 賽績.md")
     try:
-        fg_result = subprocess.run(
-            [VENV_PYTHON, FORMGUIDE_SCRIPT, formguide_url],
-            capture_output=True, text=True, timeout=120,
-            encoding='utf-8', env=SUBPROCESS_ENV
-        )
-        # Filter out the "Extracting form guide" log line
-        lines = fg_result.stdout.splitlines(keepends=True)
-        filtered = [l for l in lines if "Extracting form guide using Playwright" not in l]
-        content = ''.join(filtered)
+        # Retry only the two transient source states. Short intervals and a
+        # shorter retry timeout bound lock occupancy even if HKJC stalls later.
+        deadline = retry_deadline
+        for attempt in range(3):
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining < 30:
+                    break
+            fg_result = subprocess.run(
+                [VENV_PYTHON, FORMGUIDE_SCRIPT, formguide_url],
+                capture_output=True, text=True, timeout=120 if attempt == 0 else 30,
+                encoding='utf-8', env=SUBPROCESS_ENV
+            )
+            lines = (fg_result.stdout or '').splitlines(keepends=True)
+            content = ''.join(l for l in lines if "Extracting form guide using Playwright" not in l)
+            error = _content_error(content, 'Formguide', race_no)
+            transient = fg_result.returncode == 0 and (not content.strip() or (error and 'source not published/ready' in error))
+            if attempt == 0 and deadline is None:
+                deadline = time.monotonic() + 90
+            if (not transient or attempt == 2 or
+                    time.monotonic() + 33 > deadline):
+                break
+            time.sleep(3)
         ok, error, state = _keep_valid_candidate(
             fg_file, content, 'Formguide', race_no, fg_result.returncode
         )
         results['formguide_ok'] = ok
         results['formguide_state'] = state
+        results['formguide_extract_failed'] = fg_result.returncode != 0
         if not ok:
-            results['errors'].append(error or f"Formguide R{race_no}: {fg_result.stderr[:200]}")
+            if fg_result.returncode != 0:
+                error = f"Formguide R{race_no}: extractor exit={fg_result.returncode}: {(fg_result.stderr or '')[:200]}"
+            results['errors'].append(error)
     except Exception as e:
+        results['formguide_state'] = _artifact_state(fg_file, 'Formguide', race_no)
+        results['formguide_extract_failed'] = True
         results['errors'].append(f"Formguide R{race_no}: {str(e)}")
 
     return results
+
+
+def _latest_known_runs(results_root, meeting_date):
+    """Latest completed result by unambiguous horse name, strictly before meeting."""
+    latest, identities = {}, {}
+    for path in Path(results_root).glob('hkjc results */*/full_day_results.json'):
+        try:
+            day = datetime.strptime(path.parent.name, '%Y-%m-%d').date()
+            if day >= meeting_date:
+                continue
+            data = json.loads(path.read_text(encoding='utf-8'))
+            for race in data.values():
+                for runner in race.get('results', []):
+                    if not str(runner.get('pos', '')).strip().isdigit():
+                        continue
+                    match = re.fullmatch(r'\s*(.+?)\s*\(([A-Za-z]\d+)\)\s*', runner.get('horse_name', ''))
+                    if not match:
+                        continue
+                    name, identity = match.groups()
+                    identities.setdefault(name, set()).add(identity.upper())
+                    latest[name] = max(day, latest.get(name, day))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return {name: day for name, day in latest.items() if len(identities[name]) == 1}
+
+
+def _missing_latest_runs(formguide, latest):
+    missing = []
+    for block in re.split(r'(?=^馬號:\s*\d+\b)', formguide, flags=re.M):
+        number = re.search(r'^馬號:\s*(\d+)', block, re.M)
+        name = re.search(r'^馬名:\s*(.+?)\s*$', block, re.M)
+        if not number or not name or name.group(1) not in latest:
+            continue
+        dates = []
+        for value in re.findall(r'^\s*\[\d+\]\s*(\d{2}/\d{2}/\d{4})', block, re.M):
+            try:
+                dates.append(datetime.strptime(value, '%d/%m/%Y').date())
+            except ValueError:
+                pass
+        if latest[name.group(1)] not in dates:
+            missing.append(int(number.group(1)))
+    return missing
 
 
 def extract_starter_pdf(date_yyyymmdd, output_dir, date_prefix):
@@ -463,8 +534,21 @@ def main():
 
     # 刷新失敗但舊賽績檔仲喺度：對返今次 fresh 排位表，對得上就當齊（見
     # `_kept_formguide_matches_racecard`）。`formguide_ok` 照舊只代表「今次刷新成功」。
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+    from wongchoi_paths import HK_RACING
+    latest_runs = _latest_known_runs(
+        HK_RACING / 'HKJC_Race_Results_Database',
+        datetime.strptime(date_raw, '%Y/%m/%d').date(),
+    )
     for result in all_results:
         result['formguide_usable'] = bool(result.get('formguide_ok'))
+        if result.get('formguide_state') == 'kept':
+            fg_path = Path(output_dir) / f"{date_prefix} Race {result['race']} 賽績.md"
+            try:
+                result['formguide_missing_latest'] = _missing_latest_runs(
+                    fg_path.read_text(encoding='utf-8'), latest_runs)
+            except OSError:
+                pass
         if (not result.get('formguide_ok') and result.get('racecard_ok')
                 and result.get('formguide_state') == 'kept'):
             r = result['race']
@@ -552,6 +636,11 @@ def main():
     kept_verified = [r['race'] for r in all_results
                      if r.get('formguide_usable') and not r.get('formguide_ok')]
     ready = total_rc == len(races) and usable_fg == len(races)
+    extract_failed = any(
+        (not r.get('racecard_ok') and r.get('racecard_extract_failed')) or
+        (not r.get('formguide_usable') and r.get('formguide_extract_failed'))
+        for r in all_results
+    )
     starter_pdf_soft_fail = not pdf_ok
     if starter_pdf_soft_fail:
         how = "用碟上舊有效檔" if pdf_valid else "海外往績改用 fsc 後備"
@@ -559,7 +648,7 @@ def main():
     readiness = {
         "schema_version": 1,
         "generated_at": datetime.now().astimezone().isoformat(timespec='seconds'),
-        "status": "ready" if ready else "waiting_source",
+        "status": "ready" if ready else "extract_failed" if extract_failed else "waiting_source",
         "meeting_date": date_raw,
         "expected_races": len(races),
         "starter_pdf_ready": pdf_ok,
@@ -581,12 +670,15 @@ def main():
         "formguides_kept_verified": kept_verified,
         "trackwork_ready": tw_ok_count,
         "races": all_results,
-        "self_recovery": "automatic_retry" if not ready else "not_needed",
+        "self_recovery": "not_needed" if ready else "manual_investigation" if extract_failed else "automatic_retry",
     }
     readiness_path = os.path.join(output_dir, "Extraction_Readiness.json")
     _atomic_write_json(readiness_path, readiness)
     print(f"   Readiness: {readiness['status']} ({readiness_path})")
     if not ready:
+        if extract_failed:
+            print("❌ HKJC extractor failed；請檢查錯誤記錄。")
+            sys.exit(1)
         print("⏳ HKJC required source 未齊；保留最後有效檔案，exit 75 等 scheduler 自動重試。")
         sys.exit(EXIT_TEMPORARY)
 

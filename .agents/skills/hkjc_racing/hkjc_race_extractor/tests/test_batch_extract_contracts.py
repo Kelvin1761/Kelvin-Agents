@@ -200,7 +200,7 @@ def test_the_gate_mode_and_pdf_soft_fail_are_recorded_in_the_manifest():
     assert '"starter_pdf_soft_fail": starter_pdf_soft_fail,' in src
 
 
-def _run_main(tmp_path, monkeypatch, pdf_result, formguide_ok=True):
+def _run_main(tmp_path, monkeypatch, pdf_result, formguide_ok=True, race_result=None):
     monkeypatch.setattr(sys, "argv", [
         str(SCRIPT), "--base_url",
         "https://racing.hkjc.com/zh-hk/local/information/racecard"
@@ -215,7 +215,7 @@ def _run_main(tmp_path, monkeypatch, pdf_result, formguide_ok=True):
         mock.patch.object(batch, "extract_trackwork_meeting",
                           return_value={"ok": True, "races": {1: {"json_ok": True, "md_ok": True}},
                                         "error": ""}),
-        mock.patch.object(batch, "extract_single_race", return_value=race),
+        mock.patch.object(batch, "extract_single_race", return_value=race_result or race),
     ):
         try:
             batch.main()
@@ -243,9 +243,138 @@ def test_missing_formguide_still_blocks_even_with_a_good_pdf(tmp_path, monkeypat
     assert readiness["starter_pdf_soft_fail"] is False
 
 
+def test_batch_nonzero_formguide_exit_is_extract_failed(tmp_path, monkeypatch):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    responses = iter([_completed(valid), _completed('')])
+    def run(*args, **kwargs):
+        result = next(responses)
+        if 'formguide' in args[0][1].lower():
+            result.returncode, result.stderr = 7, 'tool broke'
+        return result
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    race = batch.extract_single_race(1, 'https://x/?racedate=2026/11/04&Racecourse=HV', str(tmp_path), '11-04')
+    code, readiness = _run_main(tmp_path, monkeypatch, (True, '', 'fresh'), race_result=race)
+    assert code == 1
+    assert readiness['status'] == 'extract_failed'
+    assert 'tool broke' in readiness['races'][0]['errors'][-1]
+
+
+@pytest.mark.parametrize('failed_tool', ['racecard', 'formguide'])
+@pytest.mark.parametrize('failure', [subprocess.TimeoutExpired('x', 60), OSError('cannot start')])
+def test_batch_tool_exception_is_extract_failed(tmp_path, monkeypatch, failed_tool, failure):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+
+    def run(args, **kwargs):
+        if failed_tool in args[1].lower():
+            raise failure
+        return _completed(valid)
+
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    race = batch.extract_single_race(1, 'https://x/?racedate=2026/11/04&Racecourse=HV', str(tmp_path), '11-04')
+    code, readiness = _run_main(tmp_path, monkeypatch, (True, '', 'fresh'), race_result=race)
+    assert race[f'{failed_tool}_extract_failed'] is True
+    assert code == 1
+    assert readiness['status'] == 'extract_failed'
+
+
+def test_batch_racecard_error_output_is_extract_failed(tmp_path, monkeypatch):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    responses = iter([_completed('Error: network broke\n'), _completed(valid)])
+    monkeypatch.setattr(batch.subprocess, 'run', lambda *args, **kwargs: next(responses))
+    race = batch.extract_single_race(1, 'https://x/?racedate=2026/11/04&Racecourse=HV', str(tmp_path), '11-04')
+    code, readiness = _run_main(tmp_path, monkeypatch, (True, '', 'fresh'), race_result=race)
+    assert code == 1
+    assert readiness['status'] == 'extract_failed'
+    assert 'network broke' in readiness['races'][0]['errors'][0]
+
+
 @pytest.mark.parametrize("race_count, expected_timeout", [(2, 300), (11, 660)])
 def test_trackwork_budget_scales_with_meeting_size(tmp_path, race_count, expected_timeout):
     with mock.patch.object(batch.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
         batch.extract_trackwork_meeting("http://x", list(range(1, race_count + 1)),
                                        str(tmp_path), "10-19")
     assert run.call_args.kwargs["timeout"] == expected_timeout
+
+
+def test_formguide_retries_empty_then_succeeds(tmp_path, monkeypatch):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    responses = iter([_completed(valid), _completed(''), _completed('沒有賽績紀錄'), _completed(valid)])
+    monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **kw: next(responses))
+    monkeypatch.setattr(batch.time, 'sleep', lambda seconds: None)
+    result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
+    assert result['formguide_state'] == 'fresh'
+    assert (tmp_path / '12-07 Race 1 賽績.md').read_text() == valid
+
+
+def test_latest_run_check_skips_ambiguous_names_and_future(tmp_path):
+    def write(day, runners):
+        path = tmp_path / 'hkjc results 2026 27' / day / 'full_day_results.json'
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({'1': {'results': runners}}, ensure_ascii=False))
+    write('2026-12-01', [{'horse_name': '甲(J123)', 'pos': '1'}, {'horse_name': '乙(J456)', 'pos': '2'}])
+    write('2026-12-02', [{'horse_name': '乙(K456)', 'pos': '1'}])
+    write('2026-12-08', [{'horse_name': '甲(J123)', 'pos': '1'}])
+    from datetime import date
+    latest = batch._latest_known_runs(tmp_path, date(2026, 12, 7))
+    assert latest == {'甲': date(2026, 12, 1)}
+    assert batch._missing_latest_runs('馬號: 3\n馬名: 甲\n  [1] 01/11/2026 | x\n馬號: 4\n馬名: 乙\n', latest) == [3]
+    assert batch._missing_latest_runs('馬號: 3\n馬名: 甲\n  [1] 01/12/2026 | x\n', latest) == []
+
+
+def test_formguide_retries_exhausted_preserves_old_file(tmp_path, monkeypatch):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    path = tmp_path / '12-07 Race 1 賽績.md'
+    path.write_text(valid, encoding='utf-8')
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['timeout'])
+        return _completed(valid if len(calls) == 1 else '')
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    monkeypatch.setattr(batch.time, 'sleep', lambda seconds: None)
+    result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=float('inf'))
+    assert calls == [60, 120, 30, 30]
+    assert result['formguide_state'] == 'kept'
+    assert path.read_text() == valid
+
+
+def test_formguide_retry_deadline_prevents_retry(tmp_path, monkeypatch):
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(1)
+        return _completed('')
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=0)
+    assert len(calls) == 2
+    assert result['formguide_state'] == 'missing'
+
+
+def test_each_race_gets_initial_fetch_and_own_retry_window(tmp_path, monkeypatch):
+    clock = [0]
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['timeout'])
+        if kwargs['timeout'] == 120:
+            clock[0] += 150  # A slow first fetch must not consume its retry window.
+        return _completed('')
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(batch.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    for race in (1, 2):
+        batch.extract_single_race(race, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
+    assert calls == [60, 120, 30, 30] * 2
+
+
+def test_formguide_nonzero_preserves_error_without_retry(tmp_path, monkeypatch):
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs["timeout"])
+        result = _completed("")
+        if len(calls) == 2:
+            result.returncode = 7
+            result.stderr = "network broke"
+        return result
+    monkeypatch.setattr(batch.subprocess, "run", run)
+    result = batch.extract_single_race(1, "https://x/?racedate=2026/12/07&Racecourse=ST", str(tmp_path), "12-07")
+    assert len(calls) == 2
+    assert calls[1] == 120
+    assert "exit=7" in result["errors"][-1] and "network broke" in result["errors"][-1]

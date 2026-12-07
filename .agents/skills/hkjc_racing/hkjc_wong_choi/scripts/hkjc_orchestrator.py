@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
@@ -62,6 +65,19 @@ TEMP_FILE_PATTERNS = (
     "test_pdf.txt",
     "race",
 )
+
+
+@contextmanager
+def _timed_step(name: str):
+    started_at = datetime.now(timezone.utc).isoformat()
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        record = {"name": name, "started_at": started_at,
+                  "finished_at": datetime.now(timezone.utc).isoformat(),
+                  "seconds": max(0.0, time.monotonic() - start)}
+        print("HKJC_STEP_TIMING=" + json.dumps(record), flush=True)
 
 
 def _run(cmd: list[str], label: str) -> None:
@@ -359,15 +375,25 @@ def main() -> None:
     target_dir: Path | None = None
     try:
         target_dir, url = _resolve_target(args.target)
-        _maybe_extract(url, target_dir, args.skip_extract)
+        if not args.skip_extract and url:
+            with _timed_step("extract"):
+                _maybe_extract(url, target_dir, args.skip_extract)
         race_workers = bounded_workers(args.race_workers)
         print(f"⚙️ Race-level workers: {race_workers}")
-        _generate_facts(target_dir, args.skip_facts, race_workers)
-        _generate_logic(target_dir, args.skip_logic, race_workers)
-        _run_auto(target_dir, args.validate_engine)
-        _run_data_health_gate(target_dir)
-        _run_compliance_gate(target_dir)
-        run_drift_advisory("hkjc", target_dir)
+        if not args.skip_facts:
+            with _timed_step("facts"):
+                _generate_facts(target_dir, args.skip_facts, race_workers)
+        if not args.skip_logic:
+            with _timed_step("logic"):
+                _generate_logic(target_dir, args.skip_logic, race_workers)
+        with _timed_step("auto_scoring"):
+            _run_auto(target_dir, args.validate_engine)
+        with _timed_step("data_health"):
+            _run_data_health_gate(target_dir)
+        with _timed_step("compliance"):
+            _run_compliance_gate(target_dir)
+        with _timed_step("drift_review"):
+            run_drift_advisory("hkjc", target_dir)
         run_post_success_cloudflare_deploy(
             source="HKJC Wong Choi",
             target_dir=target_dir,
