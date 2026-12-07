@@ -58,6 +58,8 @@ def test_alerts():
     h += _hist("gone", 14)
     h += _hist("always_empty", 14, fill_rate=0.0) + [{"date": day, "field": "always_empty", "n": 100, "fill_rate": 0, "distinct": 0, "mean": None}]
     h += _hist("few_days", 3) + [{"date": day, "field": "few_days", "n": 100, "fill_rate": 0.0, "distinct": 0, "mean": None}]
+    h += _hist("game_tag", 14, distinct=10) + [{"date": day, "field": "game_tag", "n": 100, "fill_rate": 1, "distinct": 10, "mean": None}]
+    h += _hist("scheduled_games", 14, mean=10) + [{"date": day, "field": "scheduled_games", "mean": 10}]
     got = {(a["field"], a["kind"]) for a in F.alerts("nba", day, h)}
     assert got == {("dead_one", "dead"), ("const_num", "constant"), ("gone", "shrunk")}
 
@@ -159,3 +161,86 @@ def test_weekly_source_lag_uses_latest_date(monkeypatch):
     assert F.weekly_table('tennis', today='2026-11-30')[0]['mean'] == 9
     rows[0]['mean'] = None
     assert 'mean' not in F.weekly_table('tennis', today='2026-11-30')[0]
+
+
+def test_nba_shrink_normalizes_games_and_skips_small_slates():
+    day = "2026-11-15"
+    history = _hist("value", 14, n=100) + _hist("game_tag", 14, distinct=10) + _hist("scheduled_games", 14, mean=10)
+    def check(games, n):
+        today = [{"date": day, "field": "scheduled_games", "mean": games},
+                 {"date": day, "field": "game_tag", "n": n, "fill_rate": 1, "distinct": games, "mean": None},
+                 {"date": day, "field": "value", "n": n, "fill_rate": 1, "distinct": 8, "mean": 1}]
+        return [a for a in F.alerts("nba", day, history + today) if a["field"] == "value" and a["kind"] == "shrunk"]
+    assert not check(2, 1)
+    assert not check(3, 30)
+    assert check(3, 5)
+
+
+def test_nba_missing_field_and_games_on_small_slate():
+    day = "2026-11-15"
+    history = _hist("value", 14, n=10) + _hist("game_tag", 14, distinct=10)
+    today = [{"date": day, "field": "scheduled_games", "mean": 2},
+             {"date": day, "field": "game_tag", "distinct": 1, "n": 5, "fill_rate": 1}]
+    alerts = {(a["field"], a["kind"]) for a in F.alerts("nba", day, history + today)}
+    assert ("value", "shrunk") in alerts and ("game_tag", "shrunk") in alerts
+
+
+def test_nba_entire_ledger_missing_still_reports_fields():
+    history = _hist("value", 14) + _hist("game_tag", 14, distinct=10)
+    today = [{"date": "2026-11-15", "field": "scheduled_games", "mean": 1}]
+    alerts = F.alerts("nba", "2026-11-15", history + today)
+    assert [a["field"] for a in alerts].count("game_tag") == 1
+    found = {(a["field"], a["kind"]) for a in alerts}
+    assert ("value", "shrunk") in found and ("game_tag", "shrunk") in found and ("（全部欄位）", "empty") in found
+
+
+def test_nba_zero_game_day_silent_and_excluded_from_active_days():
+    day = "2026-11-15"
+    full_hist = _hist("value", 14) + _hist("game_tag", 14, distinct=10) + _hist("scheduled_games", 14, mean=10)
+    assert F.alerts("nba", day, full_hist + [{"date": day, "field": "scheduled_games", "mean": 0}]) == []
+
+    # 過去 14 日只有 6 日有真實數據 + 8 日 0 場休賽日：活躍日得 6 (<10)，今日冇數據唔應觸發 empty
+    d0 = date(2026, 11, 1)
+    active = _hist("value", 6) + _hist("scheduled_games", 6, mean=8)
+    off_days = [{"date": (d0 + timedelta(days=i)).isoformat(), "field": "scheduled_games", "n": 1,
+                 "fill_rate": 1.0, "distinct": 1, "mean": 0} for i in range(6, 14)]
+    assert all(a["kind"] != "empty" for a in F.alerts("nba", day, active + off_days))
+    assert all(a["kind"] != "empty" for a in F.alerts("nba", day, active + off_days + [{"date": day, "field": "scheduled_games", "mean": 5}]))
+
+
+def test_nba_espn_unreachable_falls_back_to_n_ge_50():
+    day = "2026-11-15"
+    history = _hist("big_gone", 14, n=100) + _hist("small_gone", 14, n=20) + _hist("present", 14, n=100)
+    today = [{"date": day, "field": "present", "n": 100, "fill_rate": 1.0, "distinct": 20, "mean": 1.0}]
+    found = {(a["field"], a["kind"]) for a in F.alerts("nba", day, history + today)}
+    assert ("big_gone", "shrunk") in found
+    assert ("small_gone", "shrunk") not in found
+
+
+def test_run_day_empty_profile_preserves_existing_day_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-11-25"
+    F.write_day("tennis", day, [{"field": "keep_me", "n": 10, "fill_rate": 1.0, "distinct": 5, "mean": 1.0, "sd": 0.5}])
+    monkeypatch.setattr(F, "tennis_rows", lambda d: [])
+    res = F.run_day("tennis", day)
+    assert res["fields"] == 0
+    assert [r["field"] for r in F.load("tennis") if r["date"] == day] == ["keep_me"]
+
+
+def test_nba_outage_still_reports_more_than_half_row_loss():
+    day = '2026-11-15'
+    rows = _hist('example', 14) + [dict(date=day, field='example', n=49, fill_rate=1.0, distinct=20, mean=1)]
+    assert any(a['field'] == 'example' and a['kind'] == 'shrunk' for a in F.alerts('nba', day, rows))
+
+
+def test_nba_empty_or_failed_ledger_preserves_saved_day(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(F.NBA_AUTO.parent))
+    import nba_schedule
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(nba_schedule, "load_espn_schedule", lambda day: ([{}], True))
+    day = "2026-11-25"
+    F.write_day("nba", day, [{"field": "keep_me", "n": 10, "fill_rate": 1.0, "distinct": 5, "mean": 1.0, "sd": 0.5}])
+    for read in (lambda d: [], lambda d: (_ for _ in ()).throw(OSError("unavailable"))):
+        monkeypatch.setattr(F, "nba_rows", read)
+        F.run_day("nba", day)
+        assert [r["field"] for r in F.load("nba") if r["date"] == day] == ["keep_me"]

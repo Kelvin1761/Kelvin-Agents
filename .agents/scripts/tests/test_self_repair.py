@@ -1211,6 +1211,17 @@ class Round5Tests(Round3Tests):
         self.assertNotIn(SLOT, self.state()["pending_verification"])
         self.assertTrue(fake.telegrams)
 
+    def test_diagnostic_manifest_preserves_early_errors(self):
+        data = {"errors": ["auth failed"], "cloudflare_deployment": {"status": "failed"},
+                "retries": 3, "zz_large": list(range(500))}
+        text = sr.diagnostic_manifest_text(data)
+        self.assertIn("auth failed", text)
+        self.assertIn("cloudflare_deployment", text)
+        self.assertIn("retries", text)
+        if "zz_large" in text:
+            self.assertLess(text.index("auth failed"), text.index("zz_large"))
+        self.assertLess(len(text.splitlines()), 220)
+
 
 if __name__ == "__main__":
     unittest.main()

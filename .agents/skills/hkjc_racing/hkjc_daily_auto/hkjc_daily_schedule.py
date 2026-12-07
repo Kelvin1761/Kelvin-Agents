@@ -11,6 +11,7 @@ for launchd/cron:
   ``collect_speedpro_best_effort``).
 * ``intraday``: collect partial results into a prospective reverse-bias shadow only.
 * ``postrace``: extract results and run the unified reflector once results exist.
+  同日人手重跑要加 ``--force``，否則會 duplicate_skipped。
 * ``recovery``: retry only meetings whose required sources were temporarily unavailable.
 * ``weekly``: send the current performance/review state and create a non-draft
   PR only when an external candidate gate explicitly says ``passed``.

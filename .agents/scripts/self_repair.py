@@ -285,6 +285,15 @@ def _historical_cutoff(manifest: dict | None) -> tuple[str | None, float | None]
     return None, None
 
 
+def diagnostic_manifest_text(data: dict) -> str:
+    """Keep the important failure fields before the bounded remainder."""
+    keys = ("errors", "warnings", "retries", "cloudflare_deployment", "status", "state", "failed_step")
+    important = {key: data[key] for key in keys if key in data}
+    remaining = {key: value for key, value in data.items() if key not in keys}
+    other = json.dumps(remaining, ensure_ascii=False, indent=1).splitlines()
+    return json.dumps(important, ensure_ascii=False, indent=1) + "\n" + "\n".join(other[-200:])
+
+
 def last_log_section(text: str, manifest: dict | None = None) -> str:
     """Use the last explicit run header; without a verifiable current header, omit old history."""
     lines = text.splitlines()
@@ -819,7 +828,7 @@ class SelfRepair:
             hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
         if hit and hit[1].endswith(".json"):
             data = self.sys.read_json(hit[1]) or {}          # 讀成個 manifest（唔係尾 200 行，會截斷）
-            manifest = {"path": hit[1], "text": self.sys.tail(Path(hit[1]), 200),
+            manifest = {"path": hit[1], "text": diagnostic_manifest_text(data),
                         "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
                         "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
         elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
@@ -827,9 +836,9 @@ class SelfRepair:
         historical = bool(fresh and fresh.get("current_run_evidence") is False)
         if historical and manifest:
             manifest["historical"] = True
-        err_log = ((last_log_section(self.sys.tail(Path(err_path)), manifest or {}) if historical else recent_log(self.sys.tail(Path(err_path)), manifest, self.sys.mtime(Path(err_path))))
+        err_log = ((last_log_section(self.sys.tail(Path(err_path), 120), manifest or {}) if historical else recent_log(self.sys.tail(Path(err_path), 120), manifest, self.sys.mtime(Path(err_path))))
                    if err_path else None)
-        out_log = ((last_log_section(self.sys.tail(Path(out_path), 40), manifest or {}) if historical else recent_log(self.sys.tail(Path(out_path), 40), manifest, self.sys.mtime(Path(out_path))))
+        out_log = ((last_log_section(self.sys.tail(Path(out_path), 120), manifest or {}) if historical else recent_log(self.sys.tail(Path(out_path), 120), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
         fingerprint_err, fingerprint_out = err_log, out_log
         if historical:

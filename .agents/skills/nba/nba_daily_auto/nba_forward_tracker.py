@@ -289,6 +289,9 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
             report[test.key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
             continue
+        if result.get("error"):
+            report[test.key] = {**progress, "error": result["error"]}
+            continue
         if result.get("status") == "not_ready":
             report[test.key] = {**progress, "ready": False, "evaluation": result}
             continue

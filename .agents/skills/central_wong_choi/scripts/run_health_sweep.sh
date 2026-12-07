@@ -16,4 +16,4 @@ cd "$PROJECT_ROOT"
 # 開工前追上 origin/main（每個排程 wrapper 都要；失敗唔阻開工）
 /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') health sweep"
-exec /usr/bin/python3 "$PROJECT_ROOT/.agents/skills/shared_wong_choi/health_sweep.py" --telegram
+exec /usr/bin/caffeinate -ims /usr/bin/python3 "$PROJECT_ROOT/.agents/skills/shared_wong_choi/health_sweep.py" --telegram

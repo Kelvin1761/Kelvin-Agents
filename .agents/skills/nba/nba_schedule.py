@@ -97,9 +97,8 @@ def load_espn_events(
     """
     target = date.fromisoformat(target_date)
     events: dict[str, datetime] = {}
-    ok_pages = 0
-    query_dates = (target - timedelta(days=1), target)
-    for query_date in query_dates:
+    successful_queries = 0
+    for query_date in (target - timedelta(days=1), target):
         url = f"{ESPN_SCOREBOARD}?dates={query_date:%Y%m%d}"
         try:
             req = request.Request(
@@ -113,14 +112,14 @@ def load_espn_events(
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception:
             continue
-        if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+        if not isinstance(payload, dict) or "error" in payload or not isinstance(payload.get("events"), list):
             continue
-        ok_pages += 1
+        successful_queries += 1
         for tag, starts_at in events_for_sydney_date(payload, target_date).items():
             current = events.get(tag)
             if current is None or starts_at < current:
                 events[tag] = starts_at
-    return events, (ok_pages == len(query_dates))
+    return events, successful_queries == 2
 
 
 def load_espn_schedule(target_date: str, *, timeout: int = 10) -> tuple[set[str], bool]:

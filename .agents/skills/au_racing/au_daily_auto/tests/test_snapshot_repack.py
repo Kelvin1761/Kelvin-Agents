@@ -56,3 +56,15 @@ def test_hard_upload_limit_stops_before_validation_or_deployment(tmp_path, monke
     assert schedule.step_dashboard(Mock(), [], []) is False
     validate.assert_not_called()
     deploy.assert_not_called()
+
+
+def test_deploy_auth_error_is_not_retried(tmp_path, monkeypatch):
+    call = Mock(return_value=(77, "✘ [ERROR] invalid api token\nCloudflare 未登入"))
+    monkeypatch.setattr(schedule, "run_cmd", call)
+    sleep = Mock()
+    monkeypatch.setattr(schedule.time, "sleep", sleep)
+    result = schedule.deploy_dashboard(Mock(), tmp_path / "snapshot.json")
+    assert not result["ok"] and result["attempts"] == 1 and result["error_class"] == "auth"
+    assert "[ERROR] invalid api token" in result["detail"]
+    call.assert_called_once()
+    sleep.assert_not_called()

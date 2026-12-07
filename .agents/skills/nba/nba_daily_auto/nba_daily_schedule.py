@@ -65,7 +65,7 @@ HOOK_DIR = (
 SHARED_DIR = PROJECT_ROOT / ".agents" / "skills" / "shared_racing" / "scripts"
 sys.path.insert(0, str(HOOK_DIR))
 sys.path.insert(0, str(SHARED_DIR))
-from cloudflare_deploy_hook import run_post_success_cloudflare_deploy  # noqa: E402
+from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result  # noqa: E402
 from racing_telegram import send_message  # noqa: E402
 
 DASHBOARD_BACKEND = PROJECT_ROOT / "Horse_Racing_Dashboard" / "backend"
@@ -797,13 +797,16 @@ def _deploy(source: str, folder: Path) -> str:
         "1", "true", "yes", "on"
     }:
         return "disabled"
-    ok = run_post_success_cloudflare_deploy(
+    result = run_post_success_cloudflare_deploy_result(
         source=source,
         target_dir=folder,
         allow_failure=True,
     )
-    if not ok:
-        raise TemporaryFailure("cloudflare_deploy_failed")
+    if not result.ok:
+        message = f"cloudflare_deploy_failed: {result.detail}"
+        if result.error_class == "auth":
+            raise RuntimeError(message)
+        raise TemporaryFailure(message)
     return "ok"
 
 
@@ -1860,7 +1863,14 @@ def run_results_refresh(target_date: str, log: RunLog) -> str:
     state_path = STATE_DIR / f"results_attempts_{target_date}.json"
     attempts = _read_json(state_path, {})
     due = results_due(folder, target_date, now, attempts=attempts)
+    pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"
     if not due:
+        if pending_path.exists():
+            deploy = _deploy("NBA verified Final results update", folder)
+            log.step("dashboard", deploy)
+            if deploy in {"ok", "disabled"}:
+                pending_path.unlink(missing_ok=True)
+            return "updated" if deploy == "ok" else "disabled"
         return "not_due"
     for tag in due:
         odds = _read_json(folder / f"Sportsbet_Odds_{tag}.json", {})
@@ -1878,8 +1888,13 @@ def run_results_refresh(target_date: str, log: RunLog) -> str:
     settled = market_ledger.settle(target_date, results, root=market_ledger.ledger_root())
     log.step("incremental_results", "ok", **settled)
     if settled.get("appended", 0):
-        log.step("dashboard", _deploy("NBA verified Final results update", folder))
-        return "updated"
+        _write_json(pending_path, {"target_date": target_date})
+    if pending_path.exists():
+        deploy = _deploy("NBA verified Final results update", folder)
+        log.step("dashboard", deploy)
+        if deploy in {"ok", "disabled"}:
+            pending_path.unlink(missing_ok=True)
+        return "updated" if deploy == "ok" else "disabled"
     return "unchanged"
 
 
@@ -1927,6 +1942,12 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _settle_market_ledger(archives[0], target_date, log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")
+            pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"
+            if pending_path.exists() and len(archives) == 1:
+                deploy = _deploy("NBA Wong Choi scheduled postgame", archives[0])
+                log.step("dashboard", deploy)
+                if deploy in {"ok", "disabled"}:
+                    pending_path.unlink(missing_ok=True)
             log.step("postgame", "already_archived")
             return "already_archived"
         log.step("postgame", "dormant", reason="no_live_analysis")
@@ -1963,6 +1984,11 @@ def run_postgame(target_date: str, log: RunLog) -> str:
     if status != "archived":
         return status
 
+    pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"
+    if os.environ.get("WC_DISABLE_POST_SUCCESS_DEPLOY", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        _write_json(pending_path, {"target_date": target_date})
+    else:
+        pending_path.unlink(missing_ok=True)
     archive = Path(str(summary.get("archive_path") or ""))
     if date_written_off:
         log.step("settlement_evidence", "skipped", reason="no_prediction")
@@ -1973,9 +1999,19 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         _settle_market_ledger(archive if archive.is_dir() else folder, target_date, log)
         _forward_tracker(log)
         _post_review(target_date, log)
+    board_has_bets = False
+    if not date_written_off and archive.is_dir():
+        board_has_bets = _record_roi_board(target_date, log)
     deploy_target = archive if archive.is_dir() else folder
-    deploy = _deploy("NBA Wong Choi scheduled postgame", deploy_target)
-    log.step("dashboard", deploy)
+    try:
+        deploy = _deploy("NBA Wong Choi scheduled postgame", deploy_target)
+    except Exception as exc:  # Deployment must not block stop-loss or postgame reporting.
+        deploy = "failed"
+        log.step("dashboard", deploy, error=f"{type(exc).__name__}: {exc}")
+    else:
+        log.step("dashboard", deploy)
+    if deploy in {"ok", "disabled"}:
+        pending_path.unlink(missing_ok=True)
     operational_text = f"✅ NBA Wong Choi {target_date} 覆盤完成並已歸檔\nDashboard：{deploy}"
     if date_written_off:
         operational_text = (
@@ -1994,7 +2030,6 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         try:
             # Track-only SGM: its summary is not built, so a blocked SGM summary cannot hold back 精選.
             performance_message = postgame_message(target_date, archive) if SGM_TELEGRAM else ""
-            board_has_bets = _record_roi_board(target_date, log)
             # The stop-loss check runs either way (it can pause the policy); its line is SGM-only.
             steady_text = _steady_stop_text(target_date, log)
             featured_text = _featured_postgame_text(target_date, log)
@@ -2049,6 +2084,32 @@ def catch_up_postgame(target_date: str, log: RunLog) -> list[str]:
     """
     done = []
     today = date.fromisoformat(target_date)
+    # Archived days may still have a failed deployment. Keep retrying across days.
+    for pending in sorted(STATE_DIR.glob("dashboard_pending_*.json")):
+        try:
+            day = pending.stem.removeprefix("dashboard_pending_")
+            age = (today - date.fromisoformat(day)).days
+        except ValueError:
+            continue
+        if age < 1:
+            continue
+        if age > 7:
+            notice = notify_once(f"dashboard-pending-expired:{day}",
+                                 f"⚠️ NBA {day} Dashboard 部署超過 7 日仍未完成，停止重試")
+            if notice.get("ok"):
+                pending.unlink(missing_ok=True)
+            log.step("dashboard_pending_expired", "failed", date=day)
+            continue
+        archives = archived_dirs(day)
+        if len(archives) != 1:
+            continue
+        try:
+            deploy = _deploy("NBA Wong Choi pending postgame", archives[0])
+            log.step("dashboard_pending", deploy, date=day)
+            if deploy == "ok":
+                pending.unlink(missing_ok=True)
+        except (TemporaryFailure, RuntimeError) as exc:
+            log.step("dashboard_pending", "failed", date=day, error=str(exc))
     for back in range(CATCH_UP_DAYS, 0, -1):
         day = (today - timedelta(days=back)).isoformat()
         folder = live_dir(day)
@@ -2056,7 +2117,7 @@ def catch_up_postgame(target_date: str, log: RunLog) -> list[str]:
             continue
         try:
             status = run_postgame(day, log)
-        except TemporaryFailure as exc:
+        except Exception as exc:  # Catch-up failures must not block today.
             log.step("postgame_catch_up", "failed", date=day, error=str(exc))
             continue
         log.step("postgame_catch_up", status, date=day)

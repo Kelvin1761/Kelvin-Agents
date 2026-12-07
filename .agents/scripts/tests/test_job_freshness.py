@@ -36,6 +36,18 @@ class JobFreshnessTests(unittest.TestCase):
         jf.PLIST_DIR = self._plist_dir
         self.tmp.cleanup()
 
+    def test_registered_slots_include_drifted_latest_attempt(self):
+        for label in ("hkjc-wong-choi.postrace", "nba-wong-choi.health"):
+            pattern = self._reg[label][0][0]
+            self.assertIn("/*/attempt-*.json", pattern)
+            jf.REGISTRY[label] = ([str(self.t / "runs" / "*" / "attempt-*.json")], 28)
+            for slot, state in (("08%3A30", "succeeded"), ("08%3A42", "failed")):
+                path = self.t / "runs" / slot / "attempt-1.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"state": state}))
+                os.utime(path, (time.time() - (60 if state == "succeeded" else 0),) * 2)
+            self.assertEqual(jf.classify(label, 0)[0], "bad")
+
     def test_fresh_log_with_nonzero_exit_is_only_warn(self):
         (self.t / "x.log").write_text("hi")                      # 失敗嗰次都會寫 log，證明唔到自癒
         self.assertEqual(jf.classify("x.log", 75)[0], "warn")

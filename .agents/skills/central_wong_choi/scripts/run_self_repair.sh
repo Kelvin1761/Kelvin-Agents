@@ -14,4 +14,4 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/us
 
 cd "$PROJECT_ROOT"
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') self-repair ${*:-(dry-run)}"
-exec /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/self_repair.py" "$@"
+exec /usr/bin/caffeinate -ims /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/self_repair.py" "$@"

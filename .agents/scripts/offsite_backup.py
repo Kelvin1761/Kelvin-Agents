@@ -162,12 +162,16 @@ def place_system(restored: Path, *, overwrite: bool = False, dry_run: bool = Fal
     return {"placed": len(placed), "skipped_existing": len(skipped), "dry_run": dry_run,
             "placed_files": placed[:50], "skipped_files": skipped[:50]}
 TENNIS_DB_POINTER = HOME / ".wongchoi_tennis_db"
-SKIP_NAMES = {".DS_Store", "__pycache__", ".pytest_cache"}
+SKIP_NAMES = {".DS_Store", "__pycache__", ".pytest_cache", "Dashboard_Snapshot", ".compress-staging"}
 SKIP_SUFFIXES = (".db-wal", ".db-shm", ".pyc", ".tmp")
 
 
 class BackupError(RuntimeError):
     pass
+
+
+class SourceChanged(BackupError):
+    """The original archive listing is no longer valid; do not publish this generation."""
 
 
 # ---------------------------------------------------------------- 設定
@@ -351,9 +355,9 @@ def plan_groups(sources=None) -> list[dict]:
                         continue
                     buckets.setdefault(child.name[:7], []).append(f"{entry.name}/{child.name}")
                 for tag, members in buckets.items():
-                    groups.append({"name": _safe(f"{prefix}/{entry.name}/{tag}"), "base": str(root), "members": members})
+                    groups.append({"name": _safe(f"{prefix}/{entry.name}/{tag}"), "base": str(root), "members": members, "source_dev": root.stat().st_dev})
             else:
-                groups.append({"name": _safe(f"{prefix}/{entry.name}"), "base": str(root), "members": [entry.name]})
+                groups.append({"name": _safe(f"{prefix}/{entry.name}"), "base": str(root), "members": [entry.name], "source_dev": root.stat().st_dev})
     return groups
 
 
@@ -396,22 +400,53 @@ def _zstd() -> str:
     return shlex.quote(found)
 
 
+def _validate_group(group: dict, files: list[list]) -> None:
+    base = Path(group["base"])
+    if not base.is_dir() or ("source_dev" in group and base.stat().st_dev != group["source_dev"]):
+        raise BackupError(f"來源消失或卸載：{group['name']}")
+    if not files or any(not (base / member).exists() for member in group.get("members", [])):
+        raise BackupError(f"來源清單為空或缺少組別：{group['name']}")
+    if any(not (base / f[0]).is_file() for f in files):
+        raise BackupError(f"來源清單包含不存在的檔案：{group['name']}")
+
+
 def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[Path]:
     """tar（只包 file_list 列出嘅檔）→ zstd → openssl → 切舊。→ 每舊嘅路徑。"""
+    _validate_group(group, files)
     listing = workdir / "files.txt"
     listing.write_bytes(b"".join(f[0].encode("utf-8") + b"\0" for f in files))   # NUL 分隔：檔名有換行都唔會錯
     prefix = workdir / "part."
     pipeline = (
-        f"tar -C {shlex.quote(group['base'])} --null -cf - -T {shlex.quote(str(listing))}"
+        f"tar -C {shlex.quote(group['base'])} --null -cf - -T {shlex.quote(str(listing))} --"
         f" | {_zstd()} -q -T0 -10"
         f" | openssl enc -aes-256-cbc -pbkdf2 -iter {PBKDF2_ITER} -salt -pass file:{shlex.quote(key_file)}"
         f" | split -b {PART_BYTES} -a 3 - {shlex.quote(str(prefix))}"
     )
-    proc = subprocess.run(["/bin/bash", "-o", "pipefail", "-c", pipeline], capture_output=True,
-                          encoding="utf-8", errors="replace")
-    listing.unlink()
-    if proc.returncode != 0:
-        raise BackupError(f"打包 {group['name']} 失敗：{proc.stderr[-400:]}")
+    def check_retry_snapshot():
+        try:
+            _validate_group(group, files)
+            if "members" in group and file_list(group) != files:
+                raise SourceChanged(f"重試期間來源清單改變：{group['name']}")
+        except (OSError, BackupError) as exc:
+            raise SourceChanged(f"重試期間來源清單改變：{group['name']}") from exc
+
+    for attempt in range(2):
+        proc = subprocess.run(["/bin/bash", "-o", "pipefail", "-c", pipeline], capture_output=True,
+                              encoding="utf-8", errors="replace")
+        if proc.returncode == 0:
+            if attempt:
+                check_retry_snapshot()
+            else:
+                _validate_group(group, files)
+            break
+        transient = "cannot stat" in proc.stderr.lower() or "file changed" in proc.stderr.lower()
+        if not transient or attempt:
+            listing.unlink(missing_ok=True)
+            raise BackupError(f"打包 {group['name']} 失敗：{proc.stderr[-400:]}")
+        for part in workdir.glob("part.*"):
+            part.unlink(missing_ok=True)
+        check_retry_snapshot()
+    listing.unlink(missing_ok=True)
     return sorted(workdir.glob("part.*"))
 
 
@@ -487,12 +522,15 @@ def write_state(state: dict) -> None:
     tmp.replace(STATE)
 
 
-def _workroot() -> Path:
-    """暫存：外置碟有掛載就用（AGENTS.md：>1GB 暫存放外置碟），冇就用系統 tmp（每組做完即刪，最多一組大）。"""
-    if os.path.ismount("/Volumes/Kelvin Hardisk 1"):
+def _workroot(estimated_bytes: int = 0) -> Path:
+    """Use local temporary storage unless the estimate breaches the 10 GB reserve."""
+    local = Path(tempfile.gettempdir())
+    if estimated_bytes > max(0, shutil.disk_usage(local).free - 10 * 1024**3):
+        if not os.path.ismount("/Volumes/Kelvin Hardisk 1"):
+            raise BackupError("暫存空間不足，外置碟未掛載")
         SCRATCH.mkdir(parents=True, exist_ok=True)
         return SCRATCH
-    return Path(tempfile.gettempdir())
+    return local
 
 
 def _tennis_snapshot(workdir: Path) -> Path | None:
@@ -595,18 +633,38 @@ def _run_locked(dry_run, cfg, be, sources):
     state = dict(profiles.get(identity) or {})
     prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
-    work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot()))
-    srcs = list(SOURCES if sources is None else sources)
+    # Optional allow_empty is retained for caller-supplied sources; production sources require files.
+    srcs = [(item[0], item[1], item[2] if len(item) > 2 else False)
+            for item in (SOURCES if sources is None else sources)]
+    snapshot = {prefix: (root, allow_empty, root.stat().st_dev if root.is_dir() else None)
+                for prefix, root, allow_empty in srcs}
+    estimate_groups = plan_groups([(p, root) for p, (root, _, dev) in snapshot.items() if dev is not None])
+    initial_files = [(g, file_list(g)) for g in estimate_groups]
+    estimate = max((sum(f[1] for f in files) for _, files in initial_files), default=0)
+    if sources is None:
+        try:
+            db = Path(TENNIS_DB_POINTER.read_text(encoding="utf-8").strip())
+            snapshot_size = sum(p.stat().st_size for p in (db, Path(str(db) + "-wal")) if p.is_file())
+            estimate = max(estimate, snapshot_size) + snapshot_size
+        except OSError:
+            pass
+    work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot(estimate)))
     try:
         tdb = _tennis_snapshot(work) if sources is None else None
         if tdb:
-            srcs.append(("tennis", tdb.parent))
+            srcs.append(("tennis", tdb.parent, False))
         sysroot = stage_system(work) if sources is None else None
         if sysroot:
-            srcs.append(("system", sysroot.parent))
+            srcs.append(("system", sysroot.parent, False))
         # 來源唔喺度（外置碟冇插／網球 DB 讀唔到）→ 上一代嗰啲組原封不動帶落新一代。
         # 唔帶嘅話佢哋會喺新 manifest 消失，7 代之後遠端副本就俾保留規則刪走（Sol 覆核 2026-11-25）。
-        absent = {prefix for prefix, root in srcs if not root.exists()}
+        for prefix, root, allow_empty in srcs:
+            if prefix not in snapshot:
+                snapshot[prefix] = (root, allow_empty, root.stat().st_dev if root.is_dir() else None)
+        for prefix, (root, _, dev) in snapshot.items():
+            if dev is not None and (not root.is_dir() or root.stat().st_dev != dev):
+                raise BackupError(f"來源消失或卸載：{prefix}")
+        absent = {prefix for prefix, (_, _, dev) in snapshot.items() if dev is None}
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
@@ -618,7 +676,28 @@ def _run_locked(dry_run, cfg, be, sources):
             be.get(f"manifests/{state['generations'][-1]}.enc", previous)
             prev_manifest = _decrypt_json(previous, cfg["key_file"])
             carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
-        groups = plan_groups([(p, r) for p, r in srcs if r.exists()])
+        staged_names = {"tennis", "system"} if sources is None else set()
+        staged_groups = plan_groups([(p, root) for p, (root, _, dev) in snapshot.items()
+                                     if p in staged_names and dev is not None])
+        # Keep the original source snapshot, including the lists used for sizing.
+        group_files = initial_files + [(g, file_list(g)) for g in staged_groups]
+        counts = {p: 0 for p in snapshot if p not in absent}
+        for g, files in group_files:
+            counts[g["name"].split("/", 1)[0]] += len(files)
+        for prefix, count in counts.items():
+            if not count and not snapshot[prefix][1]:
+                raise BackupError(f"來源為空：{prefix}")
+        group_files = [(g, files) for g, files in group_files if files]
+        groups = [g for g, _ in group_files]
+
+        def check_sources():
+            for prefix, count in counts.items():
+                root, _, dev = snapshot[prefix]
+                if not root.is_dir() or root.stat().st_dev != dev:
+                    raise BackupError(f"來源消失或卸載：{prefix}")
+                if sum(1 for _ in _walk(root)) * 2 < count:
+                    raise BackupError(f"來源檔案數下跌超過一半：{prefix}")
+        check_sources()
         if tdb:
             # 快照每次都係新 mtime：fingerprint 用內容 hash，唔係 mtime
             for g in groups:
@@ -628,8 +707,8 @@ def _run_locked(dry_run, cfg, be, sources):
         uploaded = reused = resumed = up_bytes = 0
         failed: list[dict] = []
         pend = dict(state.get("pending") or {})
-        for g in groups:
-            files = file_list(g)
+        for g, files in group_files:
+            _validate_group(g, files)
             fp = g.get("content_hash") or fingerprint(files)
             old = prev.get(g["name"])
             entry = {"name": g["name"], "fingerprint": fp, "files": files}
@@ -649,11 +728,15 @@ def _run_locked(dry_run, cfg, be, sources):
                 objs: list[dict] = []
                 try:
                     parts = pack(g, files, cfg["key_file"], gdir)
+                    fp = g.get("content_hash") or fingerprint(files)
+                    entry["fingerprint"] = fp
                     for i, p in enumerate(parts):
                         key = f"objects/{g['name']}/{gen}.{i:03d}"
                         be.put(key, p)
                         objs.append({"key": key, "sha256": _sha256(p), "bytes": p.stat().st_size})
                         up_bytes += p.stat().st_size
+                except SourceChanged:
+                    raise
                 except BackupError as exc:
                     # 一組失敗：manifest 唔可以指住唔存在嘅 object。有上一代版本就帶舊版（fingerprint 唔變，
                     # 下次 run 會再試）；冇就成組唔入呢代 manifest。其餘組照做，最後 run 報失敗（exit 2）。
@@ -680,6 +763,7 @@ def _run_locked(dry_run, cfg, be, sources):
                 profiles[identity] = dict(state)
                 write_state({**state, "profile_id": identity, "profiles": profiles})
             manifest["groups"].append(entry)
+        check_sources()
         manifest["groups"].extend(carried)
         summary = {"generation": gen, "groups": len(groups) + len(carried), "uploaded_groups": uploaded,
                    "reused_groups": reused, "resumed_groups": resumed, "failed_groups": failed,
@@ -740,7 +824,7 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         if not groups:
             raise BackupError("最新一代冇任何組可以還原")
         picked = rng.sample(groups, min(n_groups, len(groups)))
-        base_of = {g["name"]: g["base"] for g in plan_groups(SOURCES if sources is None else sources)}
+        base_of = {g["name"]: g["base"] for g in plan_groups([(item[0], item[1]) for item in (SOURCES if sources is None else sources)])}
         results = []
         for g in picked:
             gdir = work / "dl"

@@ -286,7 +286,7 @@ def _export_worker(repo, conn):
         conn.close()
 
 
-def _export_with_timeout(repo, timeout=300):
+def _export_with_timeout(repo, timeout=900):
     ctx = multiprocessing.get_context('fork')
     parent, child = ctx.Pipe(False)
     process = ctx.Process(target=_export_worker, args=(repo, child), daemon=True)
@@ -322,7 +322,10 @@ def _export_with_timeout(repo, timeout=300):
         if process.is_alive():
             warnings.warn('export_tracking worker terminated after timeout or error', RuntimeWarning)
             process.terminate()
-            process.join(timeout)
+            process.join(2)
+            if process.is_alive():
+                process.kill()
+                process.join(2)
         parent.close()
 
 
@@ -520,30 +523,33 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
         rows = build_rows(data, featured_records())
     now = datetime.now(timezone.utc).isoformat()
     for name in todo:
-        if name == 'SGM_AV':
-            days = _sgm_days(ledger, analysis) if sgm_days is None else sgm_days
-            state = _sgm_status(ledger, analysis, days)
-            if not state.get('ready'):
-                results[name] = {'status': 'not_ready', 'progress': state}
-                continue
-            results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'progress': state, **sgm_av(data, days)}
-        elif name.endswith('_I'):
-            arm = name[:-2]
-            if sum(r['tags'][arm] is True for r in rows if r['state'] != 'pending') < INTERIM:
-                results[name] = {'status': 'not_ready', 'bets': _counts(rows, arm)['removed'], 'checkpoint': INTERIM}
-                continue
-            results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'interim': True,
-                             'verdict': 'report_only', **_arm_result(rows, arm, INTERIM)}
-        else:
-            # Freeze raw p from games through the registered deadline, even on a later retry.
-            final_rows = _final_rows(rows)
-            if _counts(final_rows, name)['removed'] < FINAL:
-                results[name] = {'status': 'not_ready', 'bets': _counts(final_rows, name)['removed'], 'checkpoint': FINAL}
-                continue
-            res = _arm_result(final_rows, name)
-            results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now,
-                             'holm_p': None, 'verdict': 'holm_pending', **res}
-        _write(out_dir / f'{EXPERIMENT}-{name}-result.json', results[name])
+        try:
+            if name == 'SGM_AV':
+                days = _sgm_days(ledger, analysis) if sgm_days is None else sgm_days
+                state = _sgm_status(ledger, analysis, days)
+                if not state.get('ready'):
+                    results[name] = {'status': 'not_ready', 'progress': state}
+                    continue
+                results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'progress': state, **sgm_av(data, days)}
+            elif name.endswith('_I'):
+                arm = name[:-2]
+                if sum(r['tags'][arm] is True for r in rows if r['state'] != 'pending') < INTERIM:
+                    results[name] = {'status': 'not_ready', 'bets': _counts(rows, arm)['removed'], 'checkpoint': INTERIM}
+                    continue
+                results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'interim': True,
+                                 'verdict': 'report_only', **_arm_result(rows, arm, INTERIM)}
+            else:
+                # Freeze raw p from games through the registered deadline, even on a later retry.
+                final_rows = _final_rows(rows)
+                if _counts(final_rows, name)['removed'] < FINAL:
+                    results[name] = {'status': 'not_ready', 'bets': _counts(final_rows, name)['removed'], 'checkpoint': FINAL}
+                    continue
+                res = _arm_result(final_rows, name)
+                results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now,
+                                 'holm_p': None, 'verdict': 'holm_pending', **res}
+            _write(out_dir / f'{EXPERIMENT}-{name}-result.json', results[name])
+        except Exception as exc:
+            results[name] = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
     # Single-arm tracker calls freeze raw results only; family judging requires a full batch.
     if only:
         return results
@@ -558,7 +564,8 @@ def _judge_family(out_dir, results, now):
     family_path = out_dir / f'{EXPERIMENT}-holm-result.json'
     family = json.loads(family_path.read_text(encoding='utf-8')) if family_path.is_file() else None
     raw = {a: frozen(a) for a in ARMS}
-    if family is None and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= DEADLINE):
+    errors = any(results.get(a, {}).get("status") == "error" for a in ARMS)
+    if family is None and not errors and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= DEADLINE):
         adjusted = stats.holm({a: (raw[a] or {}).get('p_one_sided') for a in ARMS})
         family = {'adjusted': adjusted, 'frozen_at': now, 'eligible': [a for a in ARMS if raw[a]]}
         _write(family_path, family)

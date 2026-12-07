@@ -69,6 +69,93 @@ else
 fi
 echo "   - Python: $PYTHON_BIN"
 
+if [ "$BUILD_ONLY" -eq 0 ]; then
+# 加入這段碼確保讀取到 Node 環境 (nvm)
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+
+# ⚠️ wrangler 一定要釘版本。`npx wrangler` 冇釘就每次去 registry 攞當日最新，
+# 而 2026-08-12 最新嗰個（4.122.0）依賴一個上游冇發佈嘅 miniflare@5.20260811.0-alpha，
+# npm 直接 ETARGET，發佈死咗。package.json 一直寫住呢個 pin 同埋警告呢件事，
+# 但 deploy.sh 冇套落去 —— 個 pin 喺文件度，唔喺執行路徑度。
+# 由 package.json 讀，令兩邊唔會各自漂移。
+WRANGLER_VERSION="$("$PYTHON_BIN" - <<'PYPIN'
+import json, pathlib, sys
+try:
+    d = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
+    v = (d.get("devDependencies") or {}).get("wrangler") or ""
+    print(v.lstrip("^~"))
+except Exception:
+    print("")
+PYPIN
+)"
+if [ -z "$WRANGLER_VERSION" ]; then
+    echo "❌ 錯誤：package.json 讀唔到 devDependencies.wrangler —— 唔會用未釘版本嘅 wrangler 發佈"
+    exit 1
+fi
+# ⚠️ 一定要 export —— 下面 whoami 嗰段內嵌 python 係另一個 process，
+# 讀唔到未 export 嘅 shell 變數，就會變成 `wrangler@` 空版本。
+export WRANGLER_VERSION
+echo "   - Wrangler: 釘 ${WRANGLER_VERSION}（由 package.json 讀）"
+
+if ! command -v npx >/dev/null 2>&1; then
+    echo "❌ 錯誤：搵唔到 npx，未能執行 wrangler deploy"
+    exit 1
+fi
+
+if [ "$BUILD_ONLY" -eq 0 ]; then
+    if { [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; } && [ -f "$HOME/.wongchoi_cloudflare.env" ]; then
+        EXISTING_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
+        EXISTING_API_TOKEN="${CLOUDFLARE_API_TOKEN:-}"
+        set -a
+        . "$HOME/.wongchoi_cloudflare.env"
+        set +a
+        [ -z "$EXISTING_ACCOUNT_ID" ] || export CLOUDFLARE_ACCOUNT_ID="$EXISTING_ACCOUNT_ID"
+        [ -z "$EXISTING_API_TOKEN" ] || export CLOUDFLARE_API_TOKEN="$EXISTING_API_TOKEN"
+        unset EXISTING_ACCOUNT_ID EXISTING_API_TOKEN
+    fi
+    if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+        RESOLVED_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID"
+    else
+    RESOLVED_ACCOUNT_ID="$("$PYTHON_BIN" - <<'PYA'
+import json, os, subprocess, sys
+try:
+    p = subprocess.run(["npx", "wrangler@" + os.environ["WRANGLER_VERSION"], "whoami", "--json"],
+                       text=True, capture_output=True, timeout=60)
+except subprocess.TimeoutExpired:
+    print("Cloudflare whoami 預檢逾時", file=sys.stderr)
+    sys.exit(1)
+output = (p.stdout or "") + (p.stderr or "")
+auth_msg = f"Cloudflare 未登入：請 npx wrangler@{os.environ['WRANGLER_VERSION']} login 或設 ~/.wongchoi_cloudflare.env"
+data = None
+try:
+    parsed = json.loads(p.stdout or "")
+    if isinstance(parsed, dict):
+        data = parsed
+except ValueError:
+    pass
+account = ""
+if data is not None:
+    accounts = data.get("accounts")
+    if isinstance(accounts, list):
+        account = next((a.get("id", "") for a in accounts if isinstance(a, dict) and a.get("id")), "")
+    if data.get("loggedIn") is False:
+        print(auth_msg, file=sys.stderr)
+        sys.exit(77)
+if p.returncode or data is None or "error" in data:
+    print("Cloudflare whoami 預檢失敗", file=sys.stderr)
+    sys.exit(1)
+if not account and not os.environ.get("CLOUDFLARE_ACCOUNT_ID"):
+    print(auth_msg, file=sys.stderr)
+    sys.exit(77)
+print(os.environ.get("CLOUDFLARE_ACCOUNT_ID") or account)
+PYA
+)" || exit $?
+    fi
+fi
+
+fi
+
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 
@@ -240,60 +327,8 @@ if [ "$BUILD_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-# 加入這段碼確保讀取到 Node 環境 (nvm)
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-
-# ⚠️ wrangler 一定要釘版本。`npx wrangler` 冇釘就每次去 registry 攞當日最新，
-# 而 2026-08-12 最新嗰個（4.122.0）依賴一個上游冇發佈嘅 miniflare@5.20260811.0-alpha，
-# npm 直接 ETARGET，發佈死咗。package.json 一直寫住呢個 pin 同埋警告呢件事，
-# 但 deploy.sh 冇套落去 —— 個 pin 喺文件度，唔喺執行路徑度。
-# 由 package.json 讀，令兩邊唔會各自漂移。
-WRANGLER_VERSION="$("$PYTHON_BIN" - <<'PYPIN'
-import json, pathlib, sys
-try:
-    d = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))
-    v = (d.get("devDependencies") or {}).get("wrangler") or ""
-    print(v.lstrip("^~"))
-except Exception:
-    print("")
-PYPIN
-)"
-if [ -z "$WRANGLER_VERSION" ]; then
-    echo "❌ 錯誤：package.json 讀唔到 devDependencies.wrangler —— 唔會用未釘版本嘅 wrangler 發佈"
-    exit 1
-fi
-# ⚠️ 一定要 export —— 下面 whoami 嗰段內嵌 python 係另一個 process，
-# 讀唔到未 export 嘅 shell 變數，就會變成 `wrangler@` 空版本。
-export WRANGLER_VERSION
-echo "   - Wrangler: 釘 ${WRANGLER_VERSION}（由 package.json 讀）"
-
-if ! command -v npx >/dev/null 2>&1; then
-    echo "❌ 錯誤：搵唔到 npx，未能執行 wrangler deploy"
-    exit 1
-fi
-
 echo "☁️ 第三步：推送上 Cloudflare Pages..."
 echo "   - Pages Project: $PAGES_PROJECT"
-RESOLVED_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
-if [ -z "$RESOLVED_ACCOUNT_ID" ]; then
-    # ⚠️ 用 heredoc，唔用 -c '...'。原本係單引號包住嘅一行 python，一旦裏面要用
-    # 引號（例如讀 env）就會提早結束個 shell 字串，整段靜靜咁壞掉、回空，
-    # 於是 account ID 變空，wrangler 打 `/accounts//pages/...` 然後 APIError。
-    RESOLVED_ACCOUNT_ID="$("$PYTHON_BIN" <<'PYACC' 2>/dev/null
-import json, os, subprocess
-ver = os.environ.get("WRANGLER_VERSION", "")
-pkg = f"wrangler@{ver}" if ver else "wrangler"
-try:
-    raw = subprocess.check_output(["npx", pkg, "whoami", "--json"], text=True)
-    accounts = json.loads(raw).get("accounts") or []
-    if accounts:
-        print(accounts[0].get("id", ""))
-except Exception:
-    pass
-PYACC
-)"
-fi
 if [ -n "$RESOLVED_ACCOUNT_ID" ]; then
     echo "   - Account ID: ${RESOLVED_ACCOUNT_ID}"
 else
@@ -322,7 +357,9 @@ echo "   - Commit Hash: $COMMIT_HASH"
 # Running from a tmp CWD silently drops Functions + KV → 匯入投注記錄 fails with
 # "寫入 ROI 資料庫失敗". CF_PAGES_BRANCH=main + --branch main force a production
 # deploy so wongchoi-dashboard.pages.dev updates.
-(
+wrangler_output="$(mktemp "${TMPDIR:-/tmp}/wc-wrangler.XXXXXX")"
+trap 'rm -f "$wrangler_output"' EXIT
+if (
     cd "$SCRIPT_DIR"
     env CI=1 CF_PAGES_BRANCH=main WRANGLER_VERSION="$WRANGLER_VERSION" CLOUDFLARE_ACCOUNT_ID="$RESOLVED_ACCOUNT_ID" npx "wrangler@${WRANGLER_VERSION}" pages deploy "$DIST_DIR" \
         --project-name "$PAGES_PROJECT" \
@@ -330,7 +367,23 @@ echo "   - Commit Hash: $COMMIT_HASH"
         --commit-hash "$COMMIT_HASH" \
         --commit-message "$COMMIT_MESSAGE" \
         --commit-dirty="$COMMIT_DIRTY"
-)
+) >"$wrangler_output" 2>&1; then
+    rc=0
+else
+    rc=$?
+fi
+# Only this invocation's output may classify this failure.
+if [ "$rc" -ne 0 ] && grep -Eiq 'not logged in|not authenticated|invalid api token|authentication (error|failed)' "$wrangler_output"; then
+    rc=77
+fi
+python3 - "$wrangler_output" <<'PYREDACT'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+text = re.sub(r'(?i)(bearer\s+|CLOUDFLARE_API_TOKEN\s*=\s*)[^\s"\']+', r'\1[REDACTED]', text)
+text = re.sub(r'(?<![A-Za-z0-9_])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_])', '[REDACTED]', text)
+sys.stdout.write(text)
+PYREDACT
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
 if [ "$KEEP_DIST" -eq 0 ]; then
     rm -rf "$DIST_DIR"
