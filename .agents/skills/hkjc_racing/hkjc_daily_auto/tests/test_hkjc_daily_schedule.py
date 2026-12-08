@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pytest
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -683,3 +684,18 @@ def test_snapshot_mtime_change_after_precheck_gets_new_clock(tmp_path, monkeypat
     second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
     assert second != first
     assert json.loads((second / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T02:00:00+00:00'
+
+
+def test_snapshot_rejects_card_replaced_after_timetable(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    _official_races(meeting, [1])
+    original = schedule.create_immutable_snapshot
+    def replace_before_capture(*args, **kwargs):
+        card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 19:35\n')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace_before_capture)
+    with pytest.raises(RuntimeError, match='changed after timetable'):
+        schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))

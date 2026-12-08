@@ -63,6 +63,11 @@ def _fixture(domain):
         else:
             sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: 沙田\n時間: 14:00\n'.encode()
         sources['Race_Start_Times.sealed.json'] = _raw({'decision_at': day + 'T02:00:00Z', 'missing': [], 'races': {'1': day + ('T03:00:00Z' if domain == 'au' else 'T06:00:00Z')}})
+        if domain == 'hkjc':
+            seal = json.loads(sources['Race_Start_Times.sealed.json'])
+            card = sources['Race 1 排位表.md']
+            seal['source'] = {'1': {'name': 'Race 1 排位表.md', 'sha256': hashlib.sha256(card).hexdigest()}}
+            sources['Race_Start_Times.sealed.json'] = _raw(seal)
         event = meeting
     else:
         key = {'date': day, 'game': 'A_B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
@@ -358,7 +363,11 @@ def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
         mutable = 'Race_Start_Times.json' if domain == 'au' else 'Race 1 排位表.md'
         other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
         _replace_source(other_m, other_s, mutable, b'later start')
-        assert batch([snapshot(other_m, other_s)])['samples'][0]['event_start'] == result['samples'][0]['event_start']
+        changed = batch([snapshot(other_m, other_s)])
+        if domain == 'hkjc':
+            assert changed['excluded']['unavailable'] == 1
+        else:
+            assert changed['samples'][0]['event_start'] == result['samples'][0]['event_start']
 
 
 def test_late_comparison_still_detects_reschedule(monkeypatch):

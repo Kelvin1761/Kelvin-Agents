@@ -37,6 +37,7 @@ def learn(tmp_path, monkeypatch):
     monkeypatch.setattr(observer, "first_observation", lambda *a, decision_at, **kw: decision_at)
     monkeypatch.setattr(observer, "verified_observations", lambda **kw: [])
     root = tmp_path / "control"
+    monkeypatch.setattr(observer, "WITNESS_ROOT", root)
     (root / "learning").mkdir(parents=True)
     state = {"good": [], "rejected": [], "error": None, "closures": [], "chain_extra": []}
 
@@ -1257,3 +1258,36 @@ def test_judge_returns_blocked_when_witness_goes_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(F, 'registered_family_lock', lambda *a: nullcontext())
     result = F.judge_registered_family('family', tmp_path, production_root=tmp_path)
     assert result['state'] == 'blocked_offline'
+
+
+def test_run_arm_reports_witness_offline_before_family(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    def offline(*args, **kwargs):
+        raise observer.WitnessOffline('down')
+    monkeypatch.setattr(F, 'collect', offline)
+    result = F.run_arm(arm, 'evaluate', tmp_path / 'work' / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline'
+    assert json.loads((tmp_path / 'work' / 'status.json').read_text())['state'] == 'blocked_offline'
+
+
+def test_changed_witness_prevents_family_closure(learn, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import learning_snapshot_observer as observer
+    _root, state, add = learn
+    add('L-au-1')
+    prod = tmp_path / 'au'
+    prod.mkdir()
+    _patch_collect(monkeypatch, {'L-au-1'})
+    @contextmanager
+    def changed():
+        raise observer.WitnessChanged('conflict added')
+        yield
+    monkeypatch.setattr(observer, 'unchanged_observations', changed)
+    result = F.judge_registered_family(FAMILY, prod, prod, today='2027-02-01')
+    assert result == {'state': 'waiting_family', 'waiting_for': ['witness_changed']}
+    assert not state['closures']
+    assert not F.registered_family_lock_path(FAMILY).exists()

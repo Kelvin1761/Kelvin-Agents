@@ -414,7 +414,7 @@ SNAPSHOT_PATTERNS = (
 )
 
 
-def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
+def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_bytes=None) -> bytes:
     """Seal each racecard's Hong Kong post time and its source bytes."""
     try:
         meeting_day = date.fromisoformat(meeting_dir.name[:10])
@@ -445,7 +445,7 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
             seen.add(race)
             known.add(race)
             try:
-                raw = card.read_bytes()
+                raw = card_bytes[card.name] if card_bytes is not None else card.read_bytes()
                 content = raw.decode("utf-8")
                 day_match = re.search(r"^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$", content, re.M)
                 race_match = re.search(r"^場次[:：]\s*第\s*(\d+)\s*場\s*$", content, re.M)
@@ -498,7 +498,8 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
     captured_at = at or now_local()
-    sealed = _sealed_race_start_times(meeting_dir, captured_at)
+    card_bytes = {p.name: p.read_bytes() for p in files if re.search(r" Race \d+ 排位表\.md$", p.name)}
+    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes)
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
     reuse_signature = None
@@ -536,6 +537,7 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         meeting_dir, domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
+        expected_source_hashes={name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
         additional_files={"Race_Start_Times.sealed.json": sealed},
         reuse_latest_only=True, reuse_additional_files=reuse_files, reuse_signature=reuse_signature,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS

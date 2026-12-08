@@ -212,6 +212,16 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             if digests[name] != recorded[name]:
                 raise ValueError('source_hash_mismatch')
             verified_sources[name] = raw
+        if domain == 'hkjc' and 'Race_Start_Times.sealed.json' in verified_sources:
+            seal = _json(verified_sources['Race_Start_Times.sealed.json'])
+            if seal.get('status') != 'unavailable':
+                source = seal.get('source')
+                races = seal.get('races')
+                if not isinstance(source, dict) or not isinstance(races, dict) or set(source) != set(races):
+                    raise ValueError('source_hash_mismatch')
+                for entry in source.values():
+                    if not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256') or entry.get('name') not in recorded:
+                        raise ValueError('source_hash_mismatch')
         available = _utc(manifest['created_at'])
         if atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')

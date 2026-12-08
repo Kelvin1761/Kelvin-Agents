@@ -17,6 +17,9 @@ import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
 from learning_racing_time import valid_witness
 
+class WitnessChanged(Exception):
+    """Witness changed during a decision; retry from scratch."""
+
 class WitnessOffline(OSError):
     """Witness chain cannot be verified; do not treat it as an absent observation."""
 
@@ -94,7 +97,7 @@ def verified_observations(*, root=None):
         status = json.loads((chain.dir / "snapshot_observer_status.json").read_text())
         completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
         now = datetime.now(timezone.utc)
-        if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(hours=26):
+        if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(minutes=30):
             raise WitnessOffline("witness heartbeat stale")
         return rows
     except Exception as exc:
@@ -108,6 +111,16 @@ def fixed_observations():
         yield
     finally:
         _FIXED_ROWS.reset(token)
+
+@contextmanager
+def unchanged_observations():
+    """Hold the observer lock through the irreversible write."""
+    chain = Chain(_witness_root(None), 'snapshot_observations')
+    with chain.locked():
+        rows = verified_observations()
+        if _FIXED_ROWS.get() is None or rows != _FIXED_ROWS.get():
+            raise WitnessChanged('witness chain changed')
+        yield
 
 def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc

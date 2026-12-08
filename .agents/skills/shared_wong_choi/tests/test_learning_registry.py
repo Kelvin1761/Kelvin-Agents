@@ -19,6 +19,11 @@ NOW = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def isolate_witness_root(monkeypatch, tmp_path):
     monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'control')
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(observer, 'datetime', FixedClock)
 
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
@@ -500,6 +505,12 @@ def test_corrupted_witness_chain_is_offline(tmp_path, monkeypatch):
     chain = Chain(tmp_path, 'snapshot_observations')
     chain.dir.mkdir()
     chain.checkpoint([])
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(observer, "datetime", FixedClock)
+    (chain.dir / "snapshot_observer_status.json").write_text(json.dumps({"state": "succeeded", "completed_at": NOW.isoformat()}))
     assert observer.first_observation('au', 'a' * 64, NOW) is None
     chain.log.write_text('corrupt\n')
     with pytest.raises(observer.WitnessOffline):

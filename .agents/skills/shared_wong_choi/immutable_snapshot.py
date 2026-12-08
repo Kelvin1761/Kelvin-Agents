@@ -113,6 +113,7 @@ def create_immutable_snapshot(
     reuse_latest_only: bool = False,
     reuse_additional_files: Mapping[str, bytes] | None = None,
     reuse_signature: str | None = None,
+    expected_source_hashes: Mapping[str, str] | None = None,
 ) -> Path:
     if type(capture_file_metadata) is not bool:
         raise ValueError("boolean metadata capture flag required")
@@ -155,6 +156,8 @@ def create_immutable_snapshot(
                 path, max_bytes=min(MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES - source_bytes),
             )
             source_bytes += originals[path.name]["bytes"]
+        if expected_source_hashes is not None and any(name not in originals or originals[name]["sha256"] != sha for name, sha in expected_source_hashes.items()):
+            raise RuntimeError("snapshot source changed after timetable capture")
         selected_names = list(originals) if metadata_source_names is None else list(metadata_source_names)
         if (any(not isinstance(name, str) or name not in originals for name in selected_names)
                 or len(set(selected_names)) != len(selected_names)):

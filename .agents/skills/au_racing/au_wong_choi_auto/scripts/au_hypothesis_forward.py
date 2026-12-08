@@ -1148,16 +1148,19 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
     production_root = Path(production_root) if production_root is not None else production_au_root()
     if Path(root).resolve() != production_root.resolve():
         raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
-    from learning_snapshot_observer import fixed_observations, WitnessOffline
+    from learning_snapshot_observer import fixed_observations, unchanged_observations, WitnessOffline, WitnessChanged
     try:
         with registered_family_lock(family_id), fixed_observations():
             return _judge_registered_family_locked(family_id, root, learning=learning,
                                                    production_learning=production_learning, today=today, **kw)
     except WitnessOffline as exc:
         return {"state": "blocked_offline", "blocked": [f"witness_offline:{type(exc).__name__}"]}
+    except WitnessChanged:
+        return {"state": "waiting_family", "waiting_for": ["witness_changed"]}
 
 
 def _judge_registered_family_locked(family_id: str, root: Path, *, learning, production_learning, today, **kw) -> dict:
+    from learning_snapshot_observer import unchanged_observations
     learning = Path(learning) if learning is not None else learning_root()
     production_learning = Path(production_learning) if production_learning is not None else production_learning_root()
     if learning.resolve() != production_learning.resolve():      # 環境變數唔准換判決用嘅登記根（Sol r1）
@@ -1199,7 +1202,9 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                     def _seal(pending=pending):
                         for arm, counts in pending:
                             seal_expiry(arm, counts)
-                    if registry.run_if_family_unchanged(learning, family_id, chain_members, _seal):
+                    with unchanged_observations():
+                        unchanged = registry.run_if_family_unchanged(learning, family_id, chain_members, _seal)
+                    if unchanged:
                         return {"state": "waiting_family", "waiting_for": waiting}
                     chain_members = registry.family_members(learning, family_id)
                     arms, rejected, error = registered(learning)
@@ -1207,7 +1212,8 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                         return {"state": "registry_error", "error": error}
                     continue
                 # 鎖內只比對本家族全體（無關家族登記唔影響；Sol r11–r13）；變咗就用同一份已固定證據重驗
-                closure = registry.close_family(learning, family_id, expect_members=chain_members)
+                with unchanged_observations():
+                    closure = registry.close_family(learning, family_id, expect_members=chain_members)
                 if closure is not None:
                     break
             chain_members = registry.family_members(learning, family_id)
@@ -1224,7 +1230,8 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
     closed_ids = set(closure["members"])
     members = sorted((a for a in arms.values() if a.family_id == family_id and a.id in closed_ids), key=lambda a: a.id)
-    per, waiting, offline = _family_window(members, root, today, strict_core)
+    with unchanged_observations():
+        per, waiting, offline = _family_window(members, root, today, strict_core)
     if offline:
         return {"state": "blocked_offline", "blocked": offline[:20]}
     if waiting:
@@ -1256,10 +1263,9 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                                    "p": h[arm.id]["p"], "p_holm": h[arm.id]["p_holm"], "holm_reject": h[arm.id]["reject"],
                                    "unregistered_members": m - len(members)},
                            rule="自學家族：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0；到期缺數 = 未定")
-    from learning_snapshot_observer import verified_observations
-    verified_observations()
-    seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
-                     "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
+    with unchanged_observations():
+        seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
+                         "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
     return {"state": "evaluated", "evaluations": out}
 
 
@@ -1300,7 +1306,13 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         return st
     weights = load_frozen(arm)
     since = arm.start if command == "status" else CALIBRATION_SINCE
-    races, sources = collect(arm, H1.meeting_list(root, since), weights)
+    from learning_snapshot_observer import WitnessOffline
+    try:
+        races, sources = collect(arm, H1.meeting_list(root, since), weights)
+    except WitnessOffline as exc:
+        st = {"experiment": arm.id, "state": "blocked_offline", "blocked": [f"witness_offline:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+        H1._atomic_write(out_path, st)
+        return st
     st = status(arm, races, sources, weights)
     st["verdict_file"] = str(verdict_storage_path(arm))
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
