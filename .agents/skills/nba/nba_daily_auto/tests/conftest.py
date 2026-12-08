@@ -13,3 +13,5 @@ import pytest
 def _isolated_nba_state(monkeypatch, tmp_path_factory):
     root = tmp_path_factory.mktemp("nba_state")
     monkeypatch.setenv("WC_NBA_HTTP_CACHE_DIR", str(root / "nba_http"))
+    # pregame 測試唔准真係開 Ladbrokes 背景抓取（playwright；2026-12-09 有一個空轉咗 25 個鐘）
+    monkeypatch.setenv("WC_NBA_LADBROKES_DISABLED", "1")

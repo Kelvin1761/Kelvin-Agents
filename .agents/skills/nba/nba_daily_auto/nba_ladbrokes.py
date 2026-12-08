@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -26,6 +27,84 @@ HEADERS = {'User-Agent': 'WongChoi-research/1.0 (personal, read-only)',
            'Accept': 'application/json', 'Content-Type': 'application/json'}
 PAGE = 'https://www.ladbrokes.com.au/sports/basketball/usa/nba'
 MAX_RUNTIME_S = 300
+HARD_KILL_GRACE_S = 60
+
+
+class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Exception／OSError 食咗（Sol 第二輪）
+    pass
+
+
+def _process_table() -> dict[int, tuple[int, str]]:
+    """{pid: (ppid, 啟動時間)}；啟動時間用嚟核身份（PID 重用唔會殺錯人）。"""
+    import subprocess
+    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,lstart='], capture_output=True, text=True, timeout=10,
+                         check=True).stdout
+    table = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2].strip())
+    return table
+
+
+def _descendants(table: dict[int, tuple[int, str]], root: int) -> dict[int, str]:
+    """root 嘅所有子孫（唔理 process group：playwright 將 chromium 放喺另一組）→ {pid: 啟動時間}。"""
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _start) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found: dict[int, str] = {}
+    stack = [root]
+    while stack:
+        for kid in children.get(stack.pop(), []):
+            if kid not in found and kid != root:
+                found[kid] = table[kid][1]
+                stack.append(kid)
+    return found
+
+
+def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_GRACE_S) -> None:
+    """兩段限時：夠鐘先拋 RuntimeLimit（俾 playwright 嘅 with 關瀏覽器）；再過 grace 秒仲未走就硬殺。
+
+    2026-12-09 發現：RuntimeLimit 喺 playwright sync greenlet 入面被食咗，個進程 100% CPU 空轉咗 25 個鐘
+    （連 node driver 同 chrome-headless）。所以：
+    * 軟限時：記低當刻全部子孫 {pid: 啟動時間}（唔理 process group —— chromium 喺另一組）。
+    * 硬限時（唔拋例外）：合併「而家嘅子孫」同「軟限時記低、而家仲喺度兼啟動時間一樣」嘅（driver 先走、
+      chromium 被重新收養都捉到；PID 重用唔會殺錯），逐個 SIGKILL，再 os._exit(124) —— 冇嘢食得咗（Sol r1–r2）。"""
+    recorded: dict[int, str] = {}
+
+    def _hard_kill(_signum, _frame):
+        try:
+            sys.stderr.write(f'nba_ladbrokes still alive {grace}s after RuntimeLimit; hard kill\n')
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            table = _process_table()
+            targets = _descendants(table, os.getpid())
+            for pid, started in recorded.items():
+                if pid in table and table[pid][1] == started:
+                    targets.setdefault(pid, started)
+        except Exception:  # noqa: BLE001 — 核唔到身份就唔發 signal（PID 可能已重用），自己照走（Sol r3）
+            targets = {}
+        for pid in targets:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        os._exit(124)
+
+    def _timeout(_signum, _frame):
+        try:
+            recorded.update(_descendants(_process_table(), os.getpid()))
+        except Exception:  # noqa: BLE001
+            pass
+        signal.signal(signal.SIGALRM, _hard_kill)
+        signal.alarm(grace)
+        raise RuntimeLimit(f'nba_ladbrokes exceeded {seconds}s')
+    signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(seconds)
+
+
 STATS = {'Points': 'points', 'Rebounds': 'rebounds', 'Assists': 'assists',
          'Three Point FG': 'threes_made', 'Threes': 'threes_made'}
 
@@ -319,15 +398,7 @@ def main(argv=None):
     parser.add_argument('--snapshot', required=True)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
-    import signal
-
-    class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Exception／OSError 食咗（Sol 第二輪）
-        pass
-
-    def _timeout(_signum, _frame):
-        raise RuntimeLimit(f'nba_ladbrokes exceeded {MAX_RUNTIME_S}s')
-    signal.signal(signal.SIGALRM, _timeout)   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器
-    signal.alarm(MAX_RUNTIME_S)
+    install_runtime_limit()   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器，關唔到就硬殺
     snapshot = Path(args.snapshot)
     if json.loads((snapshot / 'manifest.json').read_text()).get('snapshot_role') != 'production':
         raise ValueError('production snapshot required')
