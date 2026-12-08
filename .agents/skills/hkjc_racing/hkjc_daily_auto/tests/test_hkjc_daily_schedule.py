@@ -720,3 +720,32 @@ def test_bounded_snapshot_reader_rejects_symlink_and_fifo(tmp_path):
     for path in (link, fifo):
         with pytest.raises((OSError, ValueError)):
             schedule._bounded_card_read(path)
+
+
+def test_optional_readiness_oversize_does_not_block_snapshot(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text('{}')
+    (meeting / 'Extraction_Readiness.json').write_bytes(b'x' * 100)
+    original = schedule._bounded_card_read
+    def read(path, limit=schedule.MAX_SOURCE_BYTES):
+        return original(path, 10 if path.name == 'Extraction_Readiness.json' else limit)
+    monkeypatch.setattr(schedule, '_bounded_card_read', read)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['status'] == 'unavailable'
+    assert not (snapshot / 'Extraction_Readiness.json').exists()
+
+
+def test_optional_readiness_replacement_uses_captured_copy(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / '12-08 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1])
+    readiness = meeting / 'Extraction_Readiness.json'
+    original_bytes = readiness.read_bytes()
+    original = schedule.create_immutable_snapshot
+    def replace(*args, **kwargs):
+        readiness.write_text('changed')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert (snapshot / 'Extraction_Readiness.json').read_bytes() == original_bytes
+    assert '1' in json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['races']

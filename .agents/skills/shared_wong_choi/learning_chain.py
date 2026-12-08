@@ -11,6 +11,7 @@ import tempfile
 from contextlib import contextmanager
 
 ZERO = '0' * 64
+MAX_CHAIN_BYTES = 128 * 1024 * 1024
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
@@ -52,8 +53,27 @@ class Chain:
     def verify(self, *, repair_head=False):
         rows = []
         prev = ZERO
-        if self.log.exists():
-            raw = self.log.read_bytes()
+        try:
+            fd = os.open(self.log, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            fd = None
+        if fd is not None:
+            try:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_CHAIN_BYTES:
+                    raise ValueError('invalid chain log')
+                chunks, count = [], 0
+                while True:
+                    chunk = os.read(fd, min(1024 * 1024, MAX_CHAIN_BYTES - count + 1))
+                    if not chunk: break
+                    chunks.append(chunk); count += len(chunk)
+                    if count > MAX_CHAIN_BYTES: raise ValueError('chain log too large')
+                after = os.fstat(fd)
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) or count != before.st_size:
+                    raise ValueError('chain log changed during read')
+                raw = b''.join(chunks)
+            finally:
+                os.close(fd)
             if raw and not raw.endswith(b'\n'): raise ValueError('truncated chain')
             for line in raw.splitlines():
                 try:

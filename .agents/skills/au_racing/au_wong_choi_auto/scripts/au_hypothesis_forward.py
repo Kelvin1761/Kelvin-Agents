@@ -1312,7 +1312,19 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         locked_dirs.add(registered_family_lock_path(arm.family_id).resolve().parent)
     if out_dir in locked_dirs:
         raise ValueError(f"--output 唔准寫入判決鎖目錄 {sorted(map(str, locked_dirs))}")
-    locked = load_verdict(arm)
+    from learning_snapshot_observer import WitnessOffline
+    def block(exc, reason):
+        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False,
+              "blocked": [f"{reason}:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+        H1._atomic_write(out_path, st)
+        return st
+    try:
+        locked = load_verdict(arm)
+        if locked and (locked.get("frozen_sha256") != arm.sha256 or not isinstance(locked.get("evaluation"), dict)
+                       or "verdict" not in locked["evaluation"]):
+            raise ValueError("invalid verdict or frozen SHA")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return block(exc, "verdict_offline")
     if locked:
         previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
         undetermined = (locked.get("evaluation") or {}).get("verdict") == "UNDETERMINED"
@@ -1324,7 +1336,6 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
             H1._atomic_write(out_path, st)
         return st
     since = arm.start if command == "status" else CALIBRATION_SINCE
-    from learning_snapshot_observer import WitnessOffline
     try:
         weights = load_frozen(arm)
         meetings = strict_meeting_list(root, since) if arm.registered else H1.meeting_list(root, since)
@@ -1343,7 +1354,10 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         H1._atomic_write(out_path, st)
         return st
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
-        fam = judge_registered_family(arm.family_id, root)     # 可信根寫死，唔用環境推導嘅 production_root
+        try:
+            fam = judge_registered_family(arm.family_id, root)     # 可信根寫死
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return block(exc, "verdict_offline")
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
             st["outcomes_visible"] = True
@@ -1356,7 +1370,10 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     elif command == "evaluate" and arm.registered:
         pass
     elif command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
-        fam = judge_family(root, production_root)
+        try:
+            fam = judge_family(root, production_root)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return block(exc, "verdict_offline")
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
             st["outcomes_visible"] = True

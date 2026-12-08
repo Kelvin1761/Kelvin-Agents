@@ -485,6 +485,7 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     })
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
+    files = [p for p in files if p.name != "Extraction_Readiness.json"]
     captured_at = at or now_local()
     card_bytes = {}
     for p in files:
@@ -495,7 +496,10 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         readiness_raw = _bounded_card_read(meeting_dir / "Extraction_Readiness.json")
     except (OSError, ValueError):
         readiness_raw = None
-    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes, readiness_raw)
+    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes, readiness_raw if readiness_raw is not None else b"")
+    additional = {"Race_Start_Times.sealed.json": sealed}
+    if readiness_raw:
+        additional["Extraction_Readiness.json"] = readiness_raw
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
     reuse_signature = None
@@ -508,8 +512,10 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
             manifest = json.loads(bounded_regular_read(manifests[0]))
             entry = next(x for x in manifest["files"] if x["name"] == previous.name)
             previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
-                                if x["name"] not in {previous.name, "Research_Source_File_Metadata.json"}}
+                                if x["name"] not in {previous.name, "Research_Source_File_Metadata.json", "Extraction_Readiness.json"}}
             current_sources = {p.name: _source_record(p)[0]["sha256"] for p in files}
+            old_readiness = next((x["sha256"] for x in manifest["files"] if x["name"] == "Extraction_Readiness.json"), None)
+            new_readiness = hashlib.sha256(readiness_raw).hexdigest() if readiness_raw else None
             metadata_raw = bounded_regular_read(manifests[0].parent / "Research_Source_File_Metadata.json")
             metadata = json.loads(metadata_raw)
             metadata_entry = next(x for x in manifest["files"] if x["name"] == "Research_Source_File_Metadata.json")
@@ -520,12 +526,12 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
             manifest_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
             if (old_at.utcoffset() is not None and manifest_at.utcoffset() is not None
                     and hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
-                    and old_at == manifest_at and previous_sources == current_sources
+                    and old_at == manifest_at and previous_sources == current_sources and old_readiness == new_readiness
                     and hashlib.sha256(metadata_raw).hexdigest() == metadata_entry["sha256"]
                     and metadata["files"] == current_metadata
                     and {k: v for k, v in old.items() if k != "decision_at"}
                     == {k: v for k, v in new.items() if k != "decision_at"}):
-                reuse_files = {"Race_Start_Times.sealed.json": old_raw}
+                reuse_files = dict(additional, **{"Race_Start_Times.sealed.json": old_raw})
                 reuse_signature = manifest["signature"]
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             pass
@@ -533,9 +539,8 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         meeting_dir, domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
-        expected_source_hashes={**{name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
-                                **({"Extraction_Readiness.json": hashlib.sha256(readiness_raw).hexdigest()} if readiness_raw else {})},
-        additional_files={"Race_Start_Times.sealed.json": sealed},
+        expected_source_hashes={name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
+        additional_files=additional,
         reuse_latest_only=True, reuse_additional_files=reuse_files, reuse_signature=reuse_signature,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),

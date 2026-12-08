@@ -1307,3 +1307,26 @@ def test_run_arm_status_witness_failure_is_blocked(learn, tmp_path, monkeypatch)
     result = F.run_arm(arm, 'status', path, tmp_path)
     assert result['state'] == 'blocked_offline' and result['ready'] is False
     assert json.loads(path.read_text()) == result
+
+@pytest.mark.parametrize('failure', ['corrupt', 'sha', 'judge'])
+def test_run_arm_overwrites_stale_ready_on_verdict_failure(learn, tmp_path, monkeypatch, failure):
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    path = tmp_path / 'work' / 'status.json'
+    path.parent.mkdir()
+    path.write_text('{"ready": true}')
+    if failure == 'corrupt':
+        monkeypatch.setattr(F, 'load_verdict', lambda _: (_ for _ in ()).throw(ValueError('bad JSON')))
+    elif failure == 'sha':
+        monkeypatch.setattr(F, 'load_verdict', lambda _: {'frozen_sha256': 'wrong', 'evaluation': {'verdict': 'PASS'}})
+    else:
+        monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+        monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+        monkeypatch.setattr(F, 'strict_meeting_list', lambda *a: [])
+        monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': []}))
+        monkeypatch.setattr(F, 'status', lambda *a: {'ready': True})
+        monkeypatch.setattr(F, 'judge_registered_family', lambda *a: (_ for _ in ()).throw(ValueError('bad verdict')))
+    result = F.run_arm(arm, 'evaluate', path, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(path.read_text()) == result
