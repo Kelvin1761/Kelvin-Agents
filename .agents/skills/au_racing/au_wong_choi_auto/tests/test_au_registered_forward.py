@@ -35,7 +35,7 @@ def learn(tmp_path, monkeypatch):
     """假 registry：每個 arm 一份 frozen 檔；registered_arms 回指定 good／rejected。"""
     root = tmp_path / "control"
     (root / "learning").mkdir(parents=True)
-    state = {"good": [], "rejected": [], "error": None, "closures": []}
+    state = {"good": [], "rejected": [], "error": None, "closures": [], "chain_extra": []}
 
     def add(aid, **kw):
         m = _manifest(aid, **kw)
@@ -59,11 +59,16 @@ def learn(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "registered_arms", fake)
     import learning_registry as registry
 
+    def chain_members(r, fid):         # 鏈上本家族全體（chain_extra = 已登記但而家被隔離）
+        return sorted([g["manifest"]["arm_id"] for g in state["good"] if g["manifest"]["family_id"] == fid]
+                      + list(state["chain_extra"]))
+    monkeypatch.setattr(registry, "family_members", chain_members)
+
     def fake_close(r, fid, now=None, expect_seq=None, expect_members=None):   # 真 close_family 喺 test_learning_registry 測
         existing = registry.read_family_closure(r, fid)
         if existing:
             return existing
-        members = sorted(g["manifest"]["arm_id"] for g in state["good"] if g["manifest"]["family_id"] == fid)
+        members = chain_members(r, fid)
         if state.get("insert_before_close"):                   # 模擬鎖內先見到本家族新登記
             state["insert_before_close"]()
             state["insert_before_close"] = None
@@ -973,3 +978,20 @@ def test_same_family_registration_rechecks_with_pinned_evidence(learn, tmp_path,
     assert len({id(c) for c in cores}) == 1                                     # 全程同一份固定證據
     arms = F.registered()[0]
     assert all(F.registered_expiry_path(arms[a]).exists() for a in ("L-au-1", "L-au-2"))
+
+
+# 16. Sol r12 追加：家族有被隔離 arm 照截冊
+
+def test_family_with_quarantined_member_still_closes_and_judges(learn, tmp_path, monkeypatch):
+    _root, state, add = learn
+    add("L-au-1")
+    state["chain_extra"].append("L-au-bad")                                  # 登記咗、而家被隔離
+    state["rejected"].append({"arm_id": "L-au-bad", "reason": "manifest hash mismatch"})
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, {"L-au-1"})
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.001, "PASS"))
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "evaluated" and list(got["evaluations"]) == ["L-au-1"]
+    fam = got["evaluations"]["L-au-1"]["family"]
+    assert fam["m"] == 3 and fam["unregistered_members"] == 2                # 隔離 arm 唔評、Holm 照當 p=1

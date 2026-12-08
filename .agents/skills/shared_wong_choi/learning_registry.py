@@ -170,11 +170,24 @@ def _row_family(root, row):
     return fam
 
 
+def _family_member_ids(root, rows, family_id):
+    return sorted(row['arm_id'] for row in rows
+                  if row.get('event') == 'register' and _row_family(root, row) == family_id)
+
+
+def family_members(root, family_id):
+    """鏈上本家族全體登記 arm（包括之後被隔離嘅）；同 close_family 鎖內比對用同一個定義（Sol r12）。"""
+    root = Path(root)
+    chain = Chain(root, 'registrations')
+    with chain.locked():
+        return _family_member_ids(root, chain.verify(), family_id)
+
+
 def close_family(root, family_id, now=None, *, expect_seq=None, expect_members=None):
     """截冊（SL-PR3c-2）：喺登記鏈同一把鎖入面封存一次「呢個家族唔再收新登記」，連埋截冊嗰刻
     已登記嘅成員清單（家族由鏈紀錄讀，舊紀錄核 manifest SHA；任何一筆讀唔到就唔截，拋錯）。
     expect_seq：調用者睇過嘅鏈長度；鎖內發現有新登記插隊就唔截、回 None，等下次重查（Sol r2）。
-    expect_members：調用者驗過嘅本家族成員；鎖內本家族成員唔同就唔截、回 None（無關家族登記唔影響；Sol r11）。
+    expect_members：調用者睇過嘅本家族全體登記（`family_members()`，包括被隔離）；鎖內本家族成員唔同就唔截、回 None（無關家族登記唔影響；Sol r11）。
     判決只用呢份清單；之後 register() 一律拒收同家族新 arm。已封就原樣回。"""
     root = Path(root)
     path = family_closed_path(root, family_id)
@@ -186,8 +199,7 @@ def close_family(root, family_id, now=None, *, expect_seq=None, expect_members=N
             return existing
         if expect_seq is not None and len(rows) != expect_seq:
             return None
-        members = sorted(row['arm_id'] for row in rows
-                         if row.get('event') == 'register' and _row_family(root, row) == family_id)
+        members = _family_member_ids(root, rows, family_id)
         if expect_members is not None and members != sorted(expect_members):
             return None
         doc = {'family_id': family_id, 'closed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),

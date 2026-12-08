@@ -453,3 +453,12 @@ def test_family_closure_expect_members_only_compares_own_family(tmp_path):
     assert registry.close_family(tmp_path, arm['family'], expect_members=[]) is None      # 本家族多咗 arm-1 = 唔截
     closure = registry.close_family(tmp_path, arm['family'], expect_members=['arm-1'])     # 一致 = 截（唔理鏈長度）
     assert closure['members'] == ['arm-1']
+
+
+def test_family_members_matches_closure_definition(tmp_path):
+    arm, package = setup(tmp_path)
+    assert registry.family_members(tmp_path, arm['family']) == []
+    run(tmp_path, arm, package)
+    members = registry.family_members(tmp_path, arm['family'])
+    assert members == ['arm-1'] and registry.family_members(tmp_path, 'other-family') == []
+    assert registry.close_family(tmp_path, arm['family'], expect_members=members)['members'] == members

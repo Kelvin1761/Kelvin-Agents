@@ -1116,6 +1116,7 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         if today < quarter_end(family["quarter"]):
             return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
         for _attempt in range(3):
+            chain_members = registry.family_members(learning, family_id)   # 鏈上全體（含被隔離；佢哋唔評、Holm 當 p=1）
             pending: list = []
             per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
             if offline:
@@ -1125,7 +1126,7 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                     seal_expiry(arm, counts)
                 return {"state": "waiting_family", "waiting_for": waiting}
             # 鎖內只比對本家族成員（無關家族登記唔影響；Sol r11）；本家族真有新成員就用同一份已固定證據重驗
-            closure = registry.close_family(learning, family_id, expect_members=[a.id for a in current])
+            closure = registry.close_family(learning, family_id, expect_members=chain_members)
             if closure is not None:
                 break
             arms, _rejected, error = registered(learning)
