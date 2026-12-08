@@ -73,6 +73,8 @@ def setup(root):
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha,
                               frozen_sha256=frozen_sha)
+    import learning_split
+    learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
     return arm, package
 
 def run(root, arm, package):

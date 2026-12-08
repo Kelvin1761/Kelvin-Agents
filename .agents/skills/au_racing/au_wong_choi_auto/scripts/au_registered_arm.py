@@ -172,6 +172,11 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
     late = [r["date"] for r in dev if date.fromisoformat(r["date"]) >= limit]
     if late:
         raise ValueError(f"fit corpus has dates on/after {limit.isoformat()}: {min(late)}")
+    import sys
+    sys.path.insert(0, str(F.SKILLS / "shared_wong_choi"))
+    import learning_split
+    if any(not learning_split.valid_au_meeting(r.get("meeting"), r.get("date")) for r in dev):
+        raise ValueError("invalid AU dev meeting name")
     allowed = {(r["meeting"], int(r["race"]), r["date"]) for r in dev}
     meetings = sorted({r["meeting"] for r in dev})
     arm = as_arm(compiled)

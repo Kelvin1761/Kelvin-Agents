@@ -179,6 +179,8 @@ def test_au_population_includes_archive(tmp_path):
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
 def test_export_dev_filters_seals_and_is_write_once(tmp_path, domain):
     rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    if domain == 'au':
+        rows = [dict(r, meeting=r['date'] + '_Test') for r in rows]
     if domain == 'nba':
         rows = [dict(r, day=r['date'], state='won', settled_at='2024-08-02T00:00:00Z') for r in rows]
     elif domain == 'tennis':
@@ -206,3 +208,11 @@ def test_dev_symlink_rejected(tmp_path):
         split.read_dev(tmp_path, 'au')
     with pytest.raises(OSError):
         split.export_dev(tmp_path, 'au', b'{"races": []}')
+
+
+@pytest.mark.parametrize('meeting', ['2024-08-01_Test', '../2024-07-31_Test', '2024-07-31_../x', '2024-07-31_..', '2024-07-31_\\escape'])
+def test_au_export_rejects_mismatched_or_unsafe_meeting(tmp_path, meeting):
+    split.freeze_split(tmp_path, 'au', ['2024-07-31'], 'test', {})
+    raw = json.dumps({'races': [{'date': '2024-07-31', 'meeting': meeting}]}).encode()
+    split.export_dev(tmp_path, 'au', raw)
+    assert split.read_dev(tmp_path, 'au') == []

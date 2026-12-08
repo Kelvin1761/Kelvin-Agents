@@ -29,7 +29,7 @@ def validate_proposal_split(candidate, root, domain, proposal_sha=None):
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise ValueError('proposal split unavailable or invalid') from exc
     if split_ref is None:
-        if split is None or proposal_sha in split.get('exempt_proposals', []):
+        if split is not None and proposal_sha in split.get('exempt_proposals', []):
             return None
         raise ValueError('proposal split required')
     if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:

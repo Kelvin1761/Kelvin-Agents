@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from au_registered_arm import compile_au_arm, mappable_templates
+from au_registered_arm import compile_au_arm, mappable_templates, fit_weights
 from au_hypothesis_forward import ARMS
 
 
@@ -71,7 +71,7 @@ def _corpus(effect, *, days=40, start="2026-08-10", seed=7):
             pos = _np.empty(n, int); pos[order] = _np.arange(1, n + 1)
             rows = [{"n": i + 1, "pos": int(pos[i]), "ability": float(ability[i]), "features": {},
                      "days_since_last": float(gap[i])} for i in range(n)]
-            races.append({"date": day, "meeting": f"M{d}", "race": r + 1, "rows": rows})
+            races.append({"date": day, "meeting": f"{day}_M{d}", "race": r + 1, "rows": rows})
     return _json.dumps({"races": races}).encode()
 
 
@@ -241,3 +241,13 @@ def test_pinned_core_returns_only_the_verified_snapshot():
     pinned = _ra.PinnedSnapshotCore(Core(), ("A", 1, 3))
     assert pinned.select_prerace_snapshot("anything", "au") == ("A", 1, 3)
     assert pinned.load_prediction_rows("A", "au") == {"path": "A"}
+
+
+@pytest.mark.parametrize('meeting', ['2026-08-11_Test', '../2026-08-10_Test', '2026-08-10_../x'])
+def test_fit_rejects_unsafe_meeting_before_collector(meeting):
+    raw = _json.loads(_corpus(-1))
+    raw['races'][0]['meeting'] = meeting
+    with pytest.raises(ValueError, match='invalid AU dev meeting'):
+        fit_weights(compile_au_arm(manifest()), _json.dumps(raw).encode(), fit_cutoff='2026-12-01',
+                    born='2026-12-02T00:00:00Z', direction='model_over',
+                    collect_races=lambda *a: pytest.fail('collector called'))

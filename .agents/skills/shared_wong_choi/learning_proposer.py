@@ -204,8 +204,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             if Path(base).resolve() != (root / 'learning' / 'splits' / (domain + '.dev.json')).resolve():
                 raise ValueError('baseline must be the sealed dev file')
         else:
-            baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
-            baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None
+            raise ValueError('split manifest missing')
         if (not isinstance(base, str) or not isinstance(baseline_sha, str) or len(baseline_sha) != 64
                 or any(c not in '0123456789abcdef' for c in baseline_sha) or baseline_sha != profile.get('sha256')):
             raise ValueError('baseline missing or sha256 mismatch')
@@ -242,7 +241,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             inputs = {'effect_pp': effect * 100, 'coverage': coverage, 'gap_pp': gap_pp, 'seeds': 100, 'window': 'dev', 'base': base, 'baseline_sha256': baseline_sha}
             if not math.isfinite(coverage) or not math.isfinite(gap_pp):
                 raise ValueError('nonfinite inputs')
-            if split is not None and profile_error:
+            if profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             elif watching >= 10:
                 power = {'status': 'l3_full'}
@@ -284,11 +283,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                     if blocked: power['status'] = blocked
         except (TypeError, ValueError, ZeroDivisionError):
             inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
-            power = {'status': 'power_inputs_out_of_range'}
+            power = ({'status': 'power_profile_missing', 'error': profile_error}
+                     if profile_error else {'status': 'power_inputs_out_of_range'})
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
-                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha,
+                    'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')

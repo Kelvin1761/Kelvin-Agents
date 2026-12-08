@@ -32,7 +32,8 @@ def test_fixed_id_must_still_be_eligible_on_export_and_read(tmp_path, domain):
 
 
 def test_no_split_preserves_legacy_and_partial_split_fails_closed(tmp_path):
-    assert registry.validate_proposal_split({}, tmp_path, 'au', 'a' * 64) is None
+    with pytest.raises(ValueError, match='split required'):
+        registry.validate_proposal_split({}, tmp_path, 'au', 'a' * 64)
     seal = tmp_path / 'learning/splits/au.sha256'
     seal.parent.mkdir(parents=True)
     seal.write_text('a' * 64)
@@ -51,7 +52,7 @@ def test_cli_uses_only_sealed_keys_not_catalog(tmp_path, monkeypatch):
 
 def test_proposal_binds_to_actual_sealed_dev_sha(tmp_path, monkeypatch):
     from test_learning_proposer import prepare, _stub_freeze
-    base = prepare(tmp_path)
+    base = prepare(tmp_path, sealed=False)
     split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'official', {})
     sha = split.export_dev(tmp_path, 'au', base.read_bytes())
     path = tmp_path / 'learning/splits/au.dev.json'

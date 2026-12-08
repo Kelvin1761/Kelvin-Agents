@@ -281,7 +281,15 @@ def read_split(control_root, domain):
 
 
 
+def valid_au_meeting(name, day):
+    return (isinstance(name, str) and isinstance(day, str) and _dev_day(day)
+            and name.startswith(day) and '/' not in name and '\\' not in name
+            and '..' not in name and name not in ('.', '..'))
+
+
 def _record_key(record, domain, manifest):
+    if domain == 'au' and not valid_au_meeting(record.get('meeting'), record.get('date')):
+        return None
     if domain in ('au', 'hkjc'):
         return record.get('date')
     cutoff = datetime.fromisoformat(manifest.get('source_summary', {}).get('settlement_cutoff', manifest['generated_at']).replace('Z', '+00:00'))

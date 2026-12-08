@@ -37,7 +37,7 @@ def _stub_au_fit(monkeypatch, request):
         monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
 
 
-def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
+def prepare(root, *, coverage=.2, effect=.04, exploratory=False, sealed=True):
     family = screen.make_family('au', '2026Q3', datetime(2026, 6, 1, tzinfo=timezone.utc))
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (family['family_id'] + '.json')).write_text(json.dumps(family))
@@ -46,10 +46,25 @@ def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
     data = {'generated_at': '2026-12-01T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': exploratory, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [nom]}
     folder = root / 'learning' / 'screens' / '2026Q3'; folder.mkdir(parents=True)
     (folder / 'au.json').write_text(json.dumps(data))
-    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'id': 'dev'}, {'date': '2026-07-01', 'id': 'later'}]}))
+    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'meeting': '2026-06-01_Test', 'id': 'dev'}, {'date': '2026-07-01', 'meeting': '2026-07-01_Test', 'id': 'later'}]}))
     (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': hashlib.sha256(base.read_bytes()).hexdigest(), 'window_end': '2026-06-30'}}))
+    if sealed:
+        import learning_split
+        learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
+        digest = learning_split.export_dev(root, 'au', base.read_bytes())
+        dev = root / 'learning/splits/au.dev.json'
+        (root / 'learning/power_config.json').write_text(json.dumps({'au': {'base': str(dev), 'sha256': digest, 'window_end': '2026-06-30'}}))
+        return dev
     return base
 
+
+
+def _refreeze_legacy_inventory(root):
+    import learning_split
+    path = root / 'learning/splits/au.json'
+    path.unlink()
+    path.with_suffix('.sha256').unlink()
+    learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
 
 def test_conversion_and_immutable_end_date(tmp_path):
     base = prepare(tmp_path); calls = []
@@ -185,6 +200,7 @@ def test_cross_month_retry_and_identity(tmp_path):
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     other['signoff']['power_result_sha256'] = candidate['power']['result_sha256']
     other['signoff']['proposal_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _refreeze_legacy_inventory(tmp_path)
     with pytest.raises(ValueError, match='identity'): registry.register(arm, 'H-1', other, root=tmp_path, now=first, proposal=path)
 
 
@@ -420,7 +436,7 @@ def test_au_cutoff_matches_contract_split(count):
     ('2026-06-05', '2026-06-05', False), ('2026-06-03', '2026-06-03', False),
 ])
 def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clamped):
-    base = prepare(tmp_path)
+    base = prepare(tmp_path, sealed=False)
     races = [{'date': f'2026-06-{i:02}', 'id': i} for i in range(1, 8)]
     base.write_text(json.dumps({'races': races}))
     path = tmp_path / 'learning' / 'power_config.json'
@@ -429,17 +445,10 @@ def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clam
     if configured is None: del config['au']['window_end']
     else: config['au']['window_end'] = configured
     path.write_text(json.dumps(config))
-    calls = []
-    def runner(domain, snapshot, gap, coverage):
-        calls.append(True)
-        copied = json.loads(Path(snapshot).read_text())['races']
-        assert copied == [row for row in races if row['date'] <= effective]
-        assert all(row['date'] < '2026-06-06' for row in copied)
-        return {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
-    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
-    assert calls and proposal['power']['status'] == 'power_ok'
-    baseline = proposal['power']['baseline']
+    baseline = proposer.window_details(base.read_bytes(), 'au', configured)
     assert (baseline['configured_window_end'], baseline['contract_dev_end'], baseline['window_end'], baseline['window_end_clamped']) == (configured, '2026-06-05', effective, clamped)
+    snapshot, _ = proposer.dev_snapshot(base.read_bytes(), 'au', effective)
+    assert json.loads(snapshot)['races'] == [row for row in races if row['date'] <= effective]
 
 
 def test_au_cutoff_requires_development_dates():
@@ -509,6 +518,7 @@ def test_power_result_bound_to_runner_inputs(tmp_path, field, value):
     candidate['proposal_sha256'] = proposer.content_digest(candidate)
     path.write_text(json.dumps(candidate)); path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    _refreeze_legacy_inventory(tmp_path)
     with pytest.raises(ValueError, match='not bound'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
     assert quota.slots(tmp_path) == []
@@ -530,6 +540,8 @@ def test_retry_rejects_wrong_month_committed(tmp_path):
 def test_sealed_split_filters_before_snapshot(tmp_path, domain):
     import learning_split
     rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    if domain == 'au':
+        rows = [dict(r, meeting=r['date'] + '_Test') for r in rows]
     if domain == 'nba':
         rows = [dict(r, day=r['date'], state='won', settled_at='2024-08-02T00:00:00Z') for r in rows]
     elif domain == 'tennis':
@@ -544,8 +556,8 @@ def test_sealed_split_filters_before_snapshot(tmp_path, domain):
 
 def test_au_split_does_not_remove_another_15_percent(tmp_path):
     import learning_split
-    base = prepare(tmp_path)
-    rows = [{'date': f'2026-06-{i:02}', 'id': i} for i in range(1, 8)]
+    base = prepare(tmp_path, sealed=False)
+    rows = [{'date': f'2026-06-{i:02}', 'meeting': f'2026-06-{i:02}_Test', 'id': i} for i in range(1, 8)]
     base.write_text(json.dumps({'races': rows}))
     config_path = tmp_path / 'learning' / 'power_config.json'
     config = json.loads(config_path.read_text())
@@ -565,7 +577,7 @@ def test_au_split_does_not_remove_another_15_percent(tmp_path):
 
 def test_registry_rejects_changed_split(tmp_path, monkeypatch):
     import learning_split
-    base = prepare(tmp_path)
+    base = prepare(tmp_path, sealed=False)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
     digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
     config_path = tmp_path / 'learning/power_config.json'
@@ -594,7 +606,7 @@ def test_registry_rejects_changed_split(tmp_path, monkeypatch):
 
 def test_split_proposer_never_reads_baseline(tmp_path, monkeypatch):
     import learning_split
-    base = prepare(tmp_path)
+    base = prepare(tmp_path, sealed=False)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
     digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
     config_path = tmp_path / 'learning/power_config.json'
@@ -613,6 +625,19 @@ def test_split_proposer_never_reads_baseline(tmp_path, monkeypatch):
 
 def test_split_missing_dev_reports_missing(tmp_path):
     import learning_split
-    prepare(tmp_path)
+    prepare(tmp_path, sealed=False)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
     assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
+
+
+def test_missing_split_never_reads_baseline_even_with_full_l3(tmp_path, monkeypatch):
+    base = prepare(tmp_path, sealed=False)
+    (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('mixed baseline opened')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
+    assert p['status'] == p['power']['status'] == 'power_profile_missing'
