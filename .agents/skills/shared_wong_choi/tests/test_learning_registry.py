@@ -41,11 +41,20 @@ def setup(root):
                                        'dev_corpus_sha256': hashlib.sha256(dev_raw).hexdigest(),
                                        'runs': {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}}))
     result_sha = hashlib.sha256(result_path.read_bytes()).hexdigest()
-    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'result_sha256': result_sha, 'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    au = proposer._au_registered_arm()
+    compiled = au.compile_au_arm({'arm_id': 'arm-1', 'dsl': arm})
+    frozen_doc = {'arm_id': 'arm-1', 'same_mechanism_as': compiled.same_mechanism_as, 'terms': [compiled.term.__dict__],
+                  'weights': {compiled.term.key: -0.25},
+                  'fit': {'fit_cutoff': '2026-11-30', 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest()},
+                  'program_sha256': au.program_sha256()}
+    frozen_sha = au.seal_frozen(root, frozen_doc)
+    frozen = {'status': 'sealed', 'sha256': frozen_sha, 'weights': frozen_doc['weights'], 'program_sha256': frozen_doc['program_sha256']}
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'frozen': frozen, 'result_sha256': result_sha, 'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
     proposal['proposal_sha256'] = proposer.content_digest(proposal)
     path.write_text(json.dumps(proposal))
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
-    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha,
+                              frozen_sha256=frozen_sha)
     return arm, package
 
 def run(root, arm, package):
@@ -56,6 +65,28 @@ def test_au_horse_unit_requires_new_signoff(tmp_path):
     package['metadata']['sample_unit'] = 'horse: meeting|race|horse_no'
     with pytest.raises(ValueError, match='re-sign'):
         run(tmp_path, arm, package)
+
+
+def test_legacy_au_manifest_rejected_on_all_read_paths(tmp_path, monkeypatch):
+    arm, package = setup(tmp_path)
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW,
+                            proposal=tmp_path / 'learning/proposals/2026Q3/au/arm-1.json')
+    folder = tmp_path / 'learning/arms/arm-1'
+    path = folder / (sha + '.json')
+    manifest = json.loads(path.read_bytes())
+    manifest['sample_unit'] = 'horse: meeting|race|horse_no'
+    raw = json.dumps(manifest).encode()
+    old_sha = hashlib.sha256(raw).hexdigest()
+    path.unlink()
+    (folder / (old_sha + '.json')).write_bytes(raw)
+    rows = [{'event': 'register', 'arm_id': 'arm-1', 'manifest_sha256': old_sha,
+             'at': manifest['registered_at']}]
+    monkeypatch.setattr(Chain, 'verify', lambda self, **kwargs: rows)
+    for action in (lambda: registry.verify(tmp_path),
+                   lambda: registry.lookup('arm-1', tmp_path),
+                   lambda: run(tmp_path, arm, package)):
+        with pytest.raises(ValueError, match='re-sign'):
+            action()
 
 def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     arm, package = setup(tmp_path)

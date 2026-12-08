@@ -22,6 +22,34 @@ import learning_quota
 import quarterly_screen as screen
 from learning_chain import canonical
 
+AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
+
+
+def _au_registered_arm():
+    """Lazy import: only AU proposals need the AU engine helpers."""
+    import sys
+    if str(AU_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(AU_SCRIPTS))
+    import au_registered_arm
+    return au_registered_arm
+
+
+def freeze_au_weights(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None):
+    """Compile the AU template and fit/seal its frozen weights once (SL-PR3c-1).
+    Returns the power-report fragment; never raises for a template or fit refusal."""
+    module = _au_registered_arm()
+    try:
+        compiled = module.compile_au_arm({'arm_id': arm_id, 'dsl': obj})
+    except ValueError as exc:
+        return 'template_unmapped', {'status': 'template_unmapped', 'reason': str(exc)}
+    kwargs = {} if fit_rows is None else {'field_rows': fit_rows}
+    try:
+        doc = module.fit_weights(compiled, dev_raw, fit_cutoff=fit_cutoff, born=born, direction=obj['direction'], **kwargs)
+    except (ValueError, KeyError, ZeroDivisionError) as exc:
+        return 'fit_rejected', {'status': 'fit_rejected', 'reason': str(exc)}
+    sha = module.seal_frozen(root, doc)
+    return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}
+
 RULES = {
     'au': {'sample_unit': 'race: meeting|race'},
     'hkjc': {'sample_unit': 'horse: meeting|race|horse_no'},
@@ -123,7 +151,7 @@ def dev_snapshot(raw, domain, window_end):
     return output, {'rows': len(kept), 'min_date': min(dates).isoformat(), 'max_date': max(dates).isoformat()}
 
 
-def propose(quarter, domain, *, root=None, now=None, runner=None):
+def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     start, end = screen.quarter_bounds(quarter)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -228,6 +256,11 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
                     power['result_sha256'] = hashlib.sha256(result_path.read_bytes()).hexdigest()
                 power['baseline'] = dict(window, path=str(Path(base).resolve()), sha256=baseline_sha)
                 power['dev_corpus'] = dict(dev_info, path=str(snapshot.resolve()), sha256=dev_sha)
+                if domain == 'au' and power.get('status') == 'power_ok':
+                    blocked, frozen = freeze_au_weights(root, arm_id, obj, dev_raw, fit_cutoff=(today - timedelta(days=1)).isoformat(),
+                                                        born=now.isoformat(), fit_rows=fit_rows)
+                    power['frozen'] = frozen
+                    if blocked: power['status'] = blocked
         except (TypeError, ValueError, ZeroDivisionError):
             inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
             power = {'status': 'power_inputs_out_of_range'}
