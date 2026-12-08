@@ -7,14 +7,22 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import au_daily_schedule as schedule  # noqa: E402
+import au_race_versions  # noqa: E402
 
 
 EVENT = "2026-09-19 Test Race 1-1"
+
+
+@pytest.fixture(autouse=True)
+def isolate_shadow_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(au_race_versions, "INDEX_PATH", tmp_path / "versions.sqlite")
 
 
 def _runlog(tmp_path: Path) -> schedule.RunLog:
@@ -232,5 +240,51 @@ def test_candidate_validation_failure_does_not_change_legacy_publication_gate(tm
         assert schedule.step_prediction_evidence(log, [folder]) is True
     record.assert_called_once()
     entry = log.data["steps"][-1]
-    assert entry["meetings"][0]["races"] == []
-    assert "mismatch" in entry["meetings"][0]["candidate_error"]
+    assert entry["meetings"][0]["prediction_id"] == "p"
+    assert log.data["au_race_versions_shadow"]["errors"] == 1
+
+
+@pytest.mark.parametrize('mode', ['normal', 'progressive'])
+@pytest.mark.parametrize('failure', ['manifest', 'sqlite', 'receipt'])
+def test_shadow_faults_preserve_evidence_and_queued_inputs(tmp_path, monkeypatch, mode, failure):
+    import au_progressive_publish as progressive
+    folder = _prediction_meeting(tmp_path)
+    (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': 2000000000}}))
+    monkeypatch.setattr(schedule, 'WORK_DIR', tmp_path / 'work')
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    log = _runlog(tmp_path)
+    recorded = False
+    real_read = Path.read_bytes
+    failed_once = False
+    def record(**kwargs):
+        nonlocal recorded
+        recorded = True
+        return {'status': 'appended', 'prediction_id': 'p'}
+    def read(path):
+        nonlocal failed_once
+        if recorded and not failed_once and path.name == 'manifest.json' and failure == 'manifest':
+            failed_once = True
+            raise OSError('shadow manifest')
+        return real_read(path)
+    monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', record)
+    if failure == 'manifest':
+        monkeypatch.setattr(Path, 'read_bytes', read)
+    elif failure == 'sqlite':
+        monkeypatch.setattr(au_race_versions, 'RaceVersions', mock.Mock(side_effect=OSError('sqlite')))
+    else:
+        monkeypatch.setattr(schedule, '_shadow_receipt', mock.Mock(side_effect=OSError('receipt')))
+    if mode == 'normal':
+        assert schedule.step_prediction_evidence(log, [folder]) is True
+    else:
+        publisher = progressive.ProgressivePublisher(schedule, log, [])
+        monkeypatch.setattr(publisher, '_start', lambda: None)
+        publisher.submit(folder)
+        assert len(publisher.queue['jobs']) == 1
+        queued = Path(publisher.queue['jobs'][0]['folder'])
+        assert (queued / 'Race_1_Logic.json').read_text() == (folder / 'Race_1_Logic.json').read_text()
+        assert (queued / schedule.RACE_START_TIMES_FILE).read_text() == (folder / schedule.RACE_START_TIMES_FILE).read_text()
+    entry = next(step for step in log.data['steps'] if step.get('step') == 'prediction-evidence')
+    assert entry['status'] == 'ok'
+    assert entry['meetings'][0]['prediction_id'] == 'p'
+    assert not log.data['errors']
+    assert log.data['au_race_versions_shadow']['errors'] >= 1

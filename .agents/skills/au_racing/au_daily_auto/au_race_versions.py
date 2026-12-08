@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -17,15 +18,20 @@ ROOT = Path(__file__).resolve().parents[4]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wongchoi_paths import DATA_ROOT, prediction_snapshot_dir
+from wongchoi_paths import prediction_snapshot_dir
 
-INDEX_PATH = DATA_ROOT / "WongChoiControl" / "au_race_versions.sqlite"
+INDEX_PATH = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or
+                  Path.home() / "WongChoiData" / "WongChoiControl") / "au_race_versions.sqlite"
 
 
 def _utc(value):
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timezone-aware clock required")
     return value.astimezone(timezone.utc)
+
+
+def _now_utc():
+    return datetime.now(timezone.utc)
 
 
 def resolve_snapshot(meeting_dir: Path, snapshot_name: str, manifest_sha: str) -> Path:
@@ -101,19 +107,24 @@ class RaceVersions:
             return dict(row) if row else None
 
     def publish(self, meeting: str, race: int, prediction_id: str, *, expected_id: str | None,
-                start_at: datetime, now: datetime):
-        now, start = _utc(now), _utc(start_at)
+                start_at: datetime):
+        start = _utc(start_at)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             candidate = db.execute("SELECT * FROM candidates WHERE meeting=? AND race=? AND prediction_id=?",
                                    (meeting, race, prediction_id)).fetchone()
             if candidate is None:
                 raise ValueError("candidate missing")
+            recorded = db.execute("SELECT start_at FROM race_start_times WHERE meeting=? AND race=? AND prediction_id=?",
+                                  (meeting, race, prediction_id)).fetchone()
+            if not recorded or _utc(datetime.fromisoformat(recorded[0])) != start:
+                raise ValueError("missing or inconsistent candidate start time")
             current = db.execute('''SELECT c.* FROM published p JOIN candidates c
                 ON c.meeting=p.meeting AND c.race=p.race AND c.prediction_id=p.prediction_id
                 WHERE p.meeting=? AND p.race=?''', (meeting, race)).fetchone()
             if current and current['prediction_id'] == prediction_id:
                 return dict(current)
+            now = _utc(_now_utc())
             if now >= start - timedelta(seconds=120):
                 db.execute("INSERT INTO deadline_rejections VALUES (?, ?, ?, ?, ?)",
                            (meeting, race, prediction_id, now.isoformat(), start.isoformat()))
