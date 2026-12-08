@@ -291,6 +291,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                     'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
+        if power['status'] == 'power_profile_missing':
+            # A transient missing prerequisite must never reserve the immutable arm ID.
+            blocked_id = content_digest(proposal)
+            _write_once(root / 'learning' / 'proposal_blocked' / (blocked_id + '.json'), proposal)
+            result.append(proposal)
+            continue
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         created = _write_once(out, proposal)
         if created:

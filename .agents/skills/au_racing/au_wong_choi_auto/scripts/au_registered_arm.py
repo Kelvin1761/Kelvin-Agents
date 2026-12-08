@@ -133,15 +133,35 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     import sys
     sys.path.insert(0, str(F.SKILLS / "shared_racing" / "scripts"))
     from corpus_paths import corpus_roots
-    from wongchoi_paths import AU_RACING
-    roots = corpus_roots(Path(AU_RACING))
+    import wongchoi_paths as paths
+    roots = corpus_roots(Path(paths.AU_RACING))
     core = F.H1._core()
     zero = {t.key: 0.0 for t in arm.terms}
     races = []
     for name in meeting_names:
-        folder = next((base / name for base in roots if (base / name).is_dir()), None)
+        folder = next((base / name for base in roots if (base / name).is_symlink() or (base / name).is_dir()), None)
         if folder is None:
             continue
+        if folder.is_symlink():
+            raise ValueError(f"meeting symlink rejected: {name}")
+        # The reflector reads manifests during selection, so validate all roots
+        # and markers before giving it the meeting, not after it selects a file.
+        for snap_name in core.SNAPSHOT_DIRS:
+            local = folder / snap_name
+            marker = paths.snapshot_offload_marker(folder, snap_name)
+            if local.is_symlink() or marker.is_symlink():
+                raise ValueError(f"snapshot path symlink rejected: {name}")
+            if not local.is_dir() and marker.is_file():
+                try:
+                    rel = json.loads(marker.read_text(encoding='utf-8'))['archive_relpath']
+                    if rel != (Path('au') / name / snap_name).as_posix():
+                        raise ValueError('offload target does not match meeting')
+                    target = paths.prediction_snapshot_dir(folder, snap_name)
+                    for part in (target, target.parent, target.parent.parent):
+                        if part.is_symlink():
+                            raise ValueError('offload target symlink rejected')
+                except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"invalid offload marker: {name}") from exc
         snapshot, created, cutoff = core.select_prerace_snapshot(folder, "au")
         if snapshot is None or created is None or cutoff is None or created >= cutoff:
             continue

@@ -52,6 +52,46 @@ import pytest as _pytest
 import au_registered_arm as _ra
 
 
+@pytest.mark.parametrize('case', ['meeting_symlink', 'wrong_offload', 'offload_symlink', 'valid_offload'])
+def test_snapshot_collector_checks_identity_before_selection(tmp_path, monkeypatch, case):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    name = '2026-06-01_Test'
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    root.mkdir()
+    folder = root / name
+    if case == 'meeting_symlink':
+        target = root / '2026-07-01_Other'
+        target.mkdir()
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        folder.mkdir()
+        target_name = '2026-07-01_Other' if case == 'wrong_offload' else name
+        target = archive / 'au' / target_name / '_prediction_snapshots'
+        if case == 'offload_symlink':
+            other = archive / 'au' / '2026-07-01_Other' / '_prediction_snapshots'
+            other.mkdir(parents=True)
+            target.parent.mkdir(parents=True)
+            target.symlink_to(other, target_is_directory=True)
+        else:
+            target.mkdir(parents=True)
+        paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{target_name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    called = []
+    core = SimpleNamespace(SNAPSHOT_DIRS=('Prediction_Snapshots', '_prediction_snapshots'),
+                           select_prerace_snapshot=lambda *a: called.append(True) or (None, None, None))
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    if case == 'valid_offload':
+        assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name]) == []
+        assert called == [True]
+    else:
+        with pytest.raises(ValueError):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name])
+        assert not called
+
+
 def _corpus(effect, *, days=40, start="2026-08-10", seed=7):
     """Synthetic BASE-style corpus: horses with days 36–89 place less often than
     ability implies when effect < 0 (model overrates them)."""

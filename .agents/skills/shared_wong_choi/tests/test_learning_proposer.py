@@ -130,6 +130,30 @@ def test_missing_config_and_baseline(tmp_path):
     assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
 
 
+@pytest.mark.parametrize('missing', ['split', 'dev'])
+def test_missing_prerequisite_does_not_reserve_proposal(tmp_path, missing):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    if missing == 'dev':
+        learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW,
+                               runner=lambda *a: pytest.fail('runner read missing dev'))[0]
+    assert blocked['status'] == 'power_profile_missing'
+    assert len(list((tmp_path / 'learning/proposal_blocked').glob('*.json'))) == 1
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    if missing == 'split':
+        learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    sha = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config = tmp_path / 'learning/power_config.json'
+    config.write_text(json.dumps({'au': {'base': str(tmp_path / 'learning/splits/au.dev.json'),
+                                          'sha256': sha, 'window_end': '2026-06-30'}}))
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    actual = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert actual['status'] == 'power_ok'
+    assert actual['arm_id'] == blocked['arm_id']
+    assert (tmp_path / 'learning/proposals/2026Q3/au' / (actual['arm_id'] + '.json')).is_file()
+
+
 def test_crash_reservation_recovery(tmp_path):
     arm, package = setup(tmp_path)
     class Crash(BaseException): pass
