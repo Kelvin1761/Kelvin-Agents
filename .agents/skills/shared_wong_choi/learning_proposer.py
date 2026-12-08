@@ -246,6 +246,11 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             inputs = {'effect_pp': effect * 100, 'coverage': coverage, 'gap_pp': gap_pp, 'seeds': 100, 'window': 'dev', 'base': base, 'baseline_sha256': baseline_sha}
             if not math.isfinite(coverage) or not math.isfinite(gap_pp):
                 raise ValueError('nonfinite inputs')
+        except (TypeError, ValueError, ZeroDivisionError):
+            inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
+            power = ({'status': 'power_profile_missing', 'error': profile_error}
+                     if profile_error else {'status': 'power_inputs_out_of_range'})
+        else:
             if profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             elif watching >= 10:
@@ -271,15 +276,21 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                 # A failed run must not reserve the immutable snapshot name.
                 with tempfile.TemporaryDirectory(dir=snapshot.parent, prefix='.power-') as temp_dir:
                     temporary_snapshot = Path(temp_dir) / 'devdata'
-                    temporary_snapshot.write_bytes(dev_raw)
+                    with temporary_snapshot.open('xb') as f:
+                        f.write(dev_raw); f.flush(); os.fsync(f.fileno())
                     power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(temporary_snapshot), runner=runner, capture=reports)
+                    if reports:
+                        try:
+                            os.link(temporary_snapshot, snapshot)
+                        except FileExistsError:
+                            if snapshot.is_symlink() or snapshot.read_bytes() != dev_raw:
+                                raise ValueError('dev snapshot conflict')
+                        fd_dir = os.open(snapshot.parent, os.O_RDONLY)
+                        try: os.fsync(fd_dir)
+                        finally: os.close(fd_dir)
                 if reports:
-                    try:
-                        with snapshot.open('xb') as f:
-                            f.write(dev_raw); f.flush(); os.fsync(f.fileno())
-                    except FileExistsError:
-                        if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
-                    if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
+                    if snapshot.is_symlink() or hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha:
+                        raise ValueError('dev snapshot hash mismatch')
                     result_path = root / 'learning' / 'power' / arm_id / 'result.json'
                     # Bind the raw seed runs to the exact runner inputs (Sol r6):
                     # the same runs must not back a proposal with a different gap/coverage/corpus.
@@ -296,10 +307,6 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                                                         born=now.isoformat(), fit_rows=fit_rows)
                     power['frozen'] = frozen
                     if blocked: power['status'] = blocked
-        except (TypeError, ValueError, ZeroDivisionError):
-            inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
-            power = ({'status': 'power_profile_missing', 'error': profile_error}
-                     if profile_error else {'status': 'power_inputs_out_of_range'})
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},

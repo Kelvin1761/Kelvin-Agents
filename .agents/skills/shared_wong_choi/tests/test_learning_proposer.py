@@ -822,3 +822,58 @@ def test_unserializable_power_report_is_retryable(tmp_path, bad):
     success = lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
     retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=success)[0]
     assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+@pytest.mark.parametrize('after_link', [False, True])
+def test_devdata_interrupted_publication_retries(tmp_path, monkeypatch, after_link):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    original_link = proposer.os.link
+    def interrupted(src, dst):
+        if str(dst).endswith('.devdata'):
+            if after_link:
+                original_link(src, dst)
+            raise OSError('interrupted publication')
+        return original_link(src, dst)
+    monkeypatch.setattr(proposer.os, 'link', interrupted)
+    with pytest.raises(OSError, match='interrupted publication'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    snapshots = list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert len(snapshots) == int(after_link)
+    if snapshots:
+        assert json.loads(snapshots[0].read_bytes())['races']
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer.os, 'link', original_link)
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+@pytest.mark.parametrize('conflict_kind', ['devdata', 'result'])
+def test_archive_conflict_does_not_seal_proposal_and_can_retry(tmp_path, monkeypatch, conflict_kind):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    original_write = proposer._write_once
+    def interrupted(path, obj):
+        if path.name == 'result.json':
+            raise OSError('interrupted before result')
+        return original_write(path, obj)
+    monkeypatch.setattr(proposer, '_write_once', interrupted)
+    with pytest.raises(OSError, match='interrupted before result'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    snapshot = next((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    if conflict_kind == 'devdata':
+        original = snapshot.read_bytes()
+        snapshot.write_bytes(b'conflicting archive')
+        conflict = snapshot
+    else:
+        conflict = tmp_path / 'learning/power' / snapshot.stem / 'result.json'
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text('{}')
+    monkeypatch.setattr(proposer, '_write_once', original_write)
+    with pytest.raises(ValueError, match='conflict'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    if conflict_kind == 'devdata':
+        snapshot.write_bytes(original)
+    else:
+        conflict.unlink()
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
