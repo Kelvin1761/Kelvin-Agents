@@ -807,3 +807,18 @@ def test_power_error_retry_with_changed_cutoff(tmp_path):
     snapshot = Path(retried['power']['dev_corpus']['path'])
     assert len(json.loads(snapshot.read_text())['races']) == 2
     assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == retried['power']['dev_corpus']['sha256']
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), object()])
+def test_unserializable_power_report_is_retryable(tmp_path, bad):
+    prepare(tmp_path)
+    def invalid(*args):
+        return {'runs': [{'seed': i, 'verdict': 'PASS', 'metric': bad} for i in range(100)]}
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=invalid)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    assert not list((tmp_path / 'learning/power').rglob('result.json'))
+    success = lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=success)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']

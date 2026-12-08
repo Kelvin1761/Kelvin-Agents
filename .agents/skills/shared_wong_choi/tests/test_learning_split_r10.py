@@ -94,3 +94,24 @@ def test_freeze_refuses_mismatched_proposal_seal(tmp_path):
     with pytest.raises(ValueError, match='proposal seal mismatch'):
         split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
     assert not (tmp_path / 'learning/splits/au.json').exists()
+
+
+def test_nba_missing_ledger_does_not_stop_later_settlements(tmp_path, monkeypatch):
+    dashboard = split._REPO / 'Horse_Racing_Dashboard'
+    monkeypatch.syspath_prepend(str(dashboard))
+    from backend.services import nba_tracking as tracking
+    root = tmp_path / 'tracking'
+    for day in ('2026-11-20', '2026-11-21', '2026-11-22'):
+        (root / (day + ' NBA Analysis')).mkdir(parents=True)
+    ledger = tmp_path / 'market' / 'ledger'
+    ledger.mkdir(parents=True)
+    row = {'target_date': '2026-11-22', 'row_type': 'settlement', 'outcome': 'hit', 'game_tag': 'game'}
+    (ledger / '2026-11-22.jsonl').write_text(json.dumps(row) + '\n')
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(ledger.parent))
+    monkeypatch.setattr(tracking, '_tracking_roots', lambda repo: [root])
+    monkeypatch.setattr(tracking, '_verified_settlement', lambda row: True)
+    monkeypatch.setattr(tracking, '_key', lambda tag, row: (tag, 'player', 'market'))
+    monkeypatch.setattr(tracking, 'verified_published_reports', lambda *a, **kw: [])
+    monkeypatch.setattr(tracking, '_firewall', lambda: None)
+    monkeypatch.setattr(tracking, '_featured_records', lambda day, picks, actuals, sources: list(actuals.values()))
+    assert split._nba_records() == [row]

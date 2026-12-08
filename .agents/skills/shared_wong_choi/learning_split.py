@@ -117,16 +117,19 @@ def _nba_records():
     records = []
     for day, sources in sorted(folders.items()):
         actuals, excluded = {}, set()
-        with (ledger / 'ledger' / f'{day}.jsonl').open(encoding='utf-8') as stream:
-            for line in stream:
-                row = json.loads(line)
-                if row.get('target_date') != day:
-                    continue
-                if row.get('row_type') == 'no_prediction':
-                    excluded.add(row.get('game_tag'))
-                elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit', 'miss', 'void'}
-                      and tracking._verified_settlement(row)):
-                    actuals.setdefault(tracking._key(row.get('game_tag'), row)[:3], row)
+        try:
+            with (ledger / 'ledger' / f'{day}.jsonl').open(encoding='utf-8') as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if row.get('target_date') != day:
+                        continue
+                    if row.get('row_type') == 'no_prediction':
+                        excluded.add(row.get('game_tag'))
+                    elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit', 'miss', 'void'}
+                          and tracking._verified_settlement(row)):
+                        actuals.setdefault(tracking._key(row.get('game_tag'), row)[:3], row)
+        except FileNotFoundError:
+            continue
         if None in excluded:
             continue
         publications = []

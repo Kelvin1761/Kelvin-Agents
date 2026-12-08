@@ -8,6 +8,7 @@ tool because the approximation distorts at high coverage.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from pathlib import Path
 
@@ -121,6 +122,8 @@ def power_check(proposal, *, base=None, runner=None, capture=None):
             return {'status': 'power_inputs_out_of_range'}
         report = (runner or _runner)(domain, base, gap_pp, coverage)
         count, rate = summarize_runs(report)
+        # Match result persistence before the caller reserves its dev snapshot.
+        json.dumps(report, ensure_ascii=False, sort_keys=True, allow_nan=False).encode('utf-8')
         if capture is not None: capture.append(report)
         return {'status': 'rejected_power' if rate < .5 else 'queued_power' if rate < .8 else 'power_ok',
                 'pass_rate': rate, 'gap_pp': gap_pp, 'coverage': coverage, 'seeds': count, 'window': 'dev'}
