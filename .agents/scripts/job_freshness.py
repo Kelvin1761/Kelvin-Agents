@@ -515,6 +515,16 @@ def quarterly_due_quarter(label: str, now: float) -> str:
     return f"{year}Q{index + 1}"
 
 
+def quarterly_last_slot(label: str, now: float) -> float:
+    """Most recent scheduled Sydney slot, including the current instant."""
+    local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    months = (1, 4, 7, 10) if label.endswith("quarterly-screen") else (3, 6, 9, 12)
+    day = 8 if label.endswith("quarterly-screen") else 20
+    slots = [datetime(year, month, day, 10, tzinfo=ZoneInfo("Australia/Sydney"))
+             for year in (local.year - 1, local.year) for month in months]
+    return max(slot.timestamp() for slot in slots if slot.timestamp() <= now)
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -534,7 +544,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     pending = False
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
-        pending = not quarterly and installed is not None and installed <= max_age
+        pending = (installed is not None and
+                   (now - installed * 3600 > quarterly_last_slot(label, now) if quarterly else installed <= max_age))
     # 有 stdout 又有 manifest 嘅 job（NBA production）：run 資料一定讀 manifest，唔好俾較新嘅 stdout 遮住
     mhit = hit
     if hit and not hit[1].endswith(".json"):
@@ -568,7 +579,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                    str(data.get("state") or data.get("status") or "").lower() in FAILED_STATES)
     adjusted_failure = (hit and mhit and hit[1] == mhit[1] and age is not None and age > max_age
                         and effective_age <= max_age and old_failure)
-    sdata = data if manifest_ok or adjusted_failure else None
+    sdata = data if isinstance(data, dict) and (manifest_ok or adjusted_failure) else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
     sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
@@ -580,7 +591,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_hours": round(deducted, 2),
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": ("failed" if invalid_quarterly else run_state(mhit[1])) if (mhit and sdata is not None) else None,
+            "state": "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,

@@ -9,26 +9,33 @@ TZ_NAME="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"
 [ "$TZ_NAME" = "Australia/Sydney" ] || { print -u2 -- 'Sydney timezone required'; exit 1; }
 mkdir -p "$AGENTS_DIR" "$SKILL_DIR/scripts/logs"
 DOMAIN="gui/$(id -u)"
+LOCK_DIR="$AGENTS_DIR/.quarterly-install.lock"
+mkdir "$LOCK_DIR" 2>/dev/null || { print -u2 -- 'quarterly installer is locked'; exit 1; }
+STAGE_DIR=""
+written=()
+loaded=()
+cleanup() {
+  local result=$1
+  trap - EXIT
+  if (( result != 0 )); then
+    for OLD in "${loaded[@]}"; do
+      "$LAUNCHCTL" bootout "$DOMAIN/$OLD" 2>/dev/null || true
+    done
+    for OLD in "${written[@]}"; do
+      rm -f "$AGENTS_DIR/$OLD.plist"
+    done
+  fi
+  [[ -z "$STAGE_DIR" ]] || rm -rf "$STAGE_DIR"
+  rmdir "$LOCK_DIR"
+  exit $result
+}
+trap 'cleanup $?' EXIT
 for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   DEST="$AGENTS_DIR/$LABEL.plist"
   [ ! -e "$DEST" ] || { print -u2 -- "already installed: $DEST"; exit 1; }
 done
 STAGE_DIR="$(mktemp -d "$AGENTS_DIR/.quarterly.XXXXXX")"
-installed=()
-cleanup() {
-  local result=$1
-  trap - EXIT
-  if (( result != 0 )); then
-    for OLD in "${installed[@]}"; do
-      "$LAUNCHCTL" bootout "$DOMAIN/$OLD" 2>/dev/null || true
-      rm -f "$AGENTS_DIR/$OLD.plist"
-    done
-  fi
-  rm -rf "$STAGE_DIR"
-  exit $result
-}
-trap 'cleanup $?' EXIT
 for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   /usr/bin/python3 - "$STAGE_DIR/$KIND.plist" "$REPO_ROOT" "$SKILL_DIR" "$LABEL" "$KIND" <<'PY'
@@ -53,9 +60,10 @@ for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   DEST="$AGENTS_DIR/$LABEL.plist"
   chmod 644 "$STAGE_DIR/$KIND.plist" || cleanup 1
-  installed+=("$LABEL")
-  mv "$STAGE_DIR/$KIND.plist" "$DEST" || cleanup 1
+  ln "$STAGE_DIR/$KIND.plist" "$DEST" || cleanup 1
+  written+=("$LABEL")
   "$LAUNCHCTL" bootstrap "$DOMAIN" "$DEST" || cleanup 1
+  loaded+=("$LABEL")
   "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null || cleanup 1
 done
 print -r -- 'quarterly seal and screen installed'

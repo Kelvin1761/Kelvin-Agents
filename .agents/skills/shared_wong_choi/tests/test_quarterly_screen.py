@@ -242,7 +242,7 @@ def test_late_family_reader_flag_and_quarterly_paths(monkeypatch, tmp_path):
         assert dsl.read_family(family['family_id'], 'au', allow_exploratory=True) is None
 
 
-@pytest.mark.parametrize('failure', ['chmod', 'mv', 'bootstrap', 'print'])
+@pytest.mark.parametrize('failure', ['chmod', 'ln', 'bootstrap', 'print'])
 def test_installer_rolls_back_all_on_second_job_failure(tmp_path, failure):
     import os
     import subprocess
@@ -253,7 +253,7 @@ def test_installer_rolls_back_all_on_second_job_failure(tmp_path, failure):
     # Simulate launchctl and failure points entirely in a temporary directory.
     overrides = '''
 chmod() { if [[ "$FAIL_POINT" = chmod && "$2" = */screen.plist ]]; then return 1; fi; command chmod "$@"; }
-mv() { if [[ "$FAIL_POINT" = mv && "$1" = */screen.plist ]]; then return 1; fi; command mv "$@"; }
+ln() { if [[ "$FAIL_POINT" = ln && "$1" = */screen.plist ]]; then return 1; fi; command ln "$@"; }
 plutil() { return 0; }
 mock_launchctl() {
   print -r -- "$*" >> "$CALL_LOG"
@@ -271,3 +271,48 @@ mock_launchctl() {
     assert not list(agents.glob('*.plist')), result.stderr
     calls = log.read_text()
     assert 'bootout' in calls and 'quarterly-seal' in calls
+
+
+def test_empty_sealed_family_rejected_by_reader_and_screen(monkeypatch, tmp_path):
+    family = q.seal('au', '2026Q3', tmp_path, datetime(2026, 6, 20, tzinfo=timezone.utc))
+    family['members'] = []
+    family['sha256'] = dsl.family_digest(family)
+    path = tmp_path / 'learning/families/au-L4-2026Q3.json'
+    path.write_text(json.dumps(family))
+    monkeypatch.setattr(dsl, 'control_root', lambda: tmp_path)
+    assert dsl.read_family(family['family_id'], 'au') is None
+    with pytest.raises(ValueError, match='invalid sealed family'):
+        q.screen('au', '2026Q3', tmp_path, lambda *a: [], datetime(2026, 10, 8, tzinfo=timezone.utc))
+    assert not (tmp_path / 'learning/screens/2026Q3/au.json').exists()
+
+
+def test_installer_preserves_competing_resources_and_respects_lock(tmp_path):
+    import os
+    import subprocess
+    source = Path(__file__).resolve().parents[2] / 'central_wong_choi/install_quarterly_screen.sh'
+    script = tmp_path / 'repo/.agents/skills/central_wong_choi/install.sh'
+    script.parent.mkdir(parents=True)
+    overrides = """
+plutil() { return 0; }
+ln() { if [[ "$1" = */screen.plist ]]; then print -r -- other > "$2"; return 1; fi; command ln "$@"; }
+mock_launchctl() { print -r -- "$*" >> "$CALL_LOG"; return 0; }
+"""
+    body = source.read_text().replace('[ "$TZ_NAME" = "Australia/Sydney" ]', '[ 1 = 1 ]')
+    body = body.replace('set -eu', 'set -eu\n' + overrides).replace('"${WC_LAUNCHCTL_BIN:-launchctl}"', '"mock_launchctl"')
+    script.write_text(body)
+    agents = tmp_path / 'agents'
+    agents.mkdir()
+    log = tmp_path / 'calls'
+    env = dict(os.environ, WC_LAUNCH_AGENTS_DIR=str(agents), CALL_LOG=str(log))
+    lock = agents / '.quarterly-install.lock'
+    lock.mkdir()
+    assert subprocess.run(['/bin/zsh', str(script)], env=env, capture_output=True).returncode != 0
+    assert lock.is_dir() and not log.exists()
+    lock.rmdir()
+    result = subprocess.run(['/bin/zsh', str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    other = agents / 'com.antigravity.central-wong-choi.quarterly-screen.plist'
+    assert other.read_text().strip() == 'other'
+    assert 'bootout gui/' in log.read_text()
+    assert not any('bootout' in line and 'quarterly-screen' in line for line in log.read_text().splitlines())
+    assert not lock.exists()

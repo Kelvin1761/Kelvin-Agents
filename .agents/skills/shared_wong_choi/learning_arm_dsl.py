@@ -99,7 +99,7 @@ def read_family(family_id, domain, not_after=None, *, allow_exploratory=False):
         if (not isinstance(payload, dict) or set(payload) not in ({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}, {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
                 or payload['family_id'] != family_id or payload['domain'] != domain or payload['quarter'] != match.group(2)
                 or type(payload['alpha']) not in (int, float) or payload['alpha'] != 0.05
-                or payload['correction'] != 'holm' or not isinstance(payload['members'], list)
+                or payload['correction'] != 'holm' or not isinstance(payload['members'], list) or not payload['members']
                 or not isinstance(payload['sealed_at'], str) or not payload['sealed_at']
                 or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
             return None
