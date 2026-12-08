@@ -1,5 +1,3 @@
-import hashlib
-
 import builtins
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -308,21 +306,41 @@ def test_au_catalog_names_and_exclusions_without_artifact_reads(tmp_path, monkey
     assert summary['date_count'] == 2
 
 
-def test_hkjc_replay_date_only_excludes_holdout(tmp_path):
-    baseline = tmp_path / 'baseline.jsonl'
-    rows = [
-        {'date': '2020-09-01', 'horses': [{'secret': 'dev'}]},
-        {'date': '2024-07-31', 'horses': [{'secret': 'dev'}]},
-        {'date': '2024-07-31', 'horses': []},
-        {'date': '2024-09-01', 'horses': [{'secret': 'holdout'}]},
-    ]
-    baseline.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    keys, summary = split.contract_dates('hkjc', baseline, win=('2020-09-01', '2024-07-31'))
+def test_hkjc_replay_date_only_excludes_holdout(tmp_path, monkeypatch):
+    root = tmp_path / 'replay_all'
+    for name in ('2020-08-31_old', '2020-09-01_ShaTin', '2024-07-31_HappyValley',
+                 '2024-07-31_ShaTin', '2024-09-01_holdout', '2021-99-99_invalid', 'not-a-date'):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / 'secret').write_text('must not be opened')
+    def fail(*args, **kwargs):
+        pytest.fail('opened a file while enumerating HKJC')
+    monkeypatch.setattr(builtins, 'open', fail)
+    monkeypatch.setattr(Path, 'open', fail)
+    monkeypatch.setattr(Path, 'read_text', fail)
+    monkeypatch.setattr(Path, 'read_bytes', fail)
+    keys, summary = split.contract_dates('hkjc', root, win=('2020-09-01', '2024-07-31'))
     assert keys == ['2020-09-01', '2024-07-31']
-    assert set(summary) == {'split_version', 'source_file', 'source_sha256', 'source_function_sha256', 'experiment_record', 'dev_date_count'}
-    assert summary['source_sha256'] == hashlib.sha256(baseline.read_bytes()).hexdigest()
+    assert set(summary) == {'split_version', 'source_root', 'date_index_sha256',
+                            'source_function_sha256', 'dev_date_count'}
+    assert summary['date_index_sha256'] == split._keys_hash(keys)
+    assert summary['source_root'] == str(root)
+    assert summary['dev_date_count'] == 2
     assert '2024-09-01' not in json.dumps([keys, summary])
-    assert 'horses' not in json.dumps([keys, summary])
+    # The narrower ruler also applies independently of the fixed safety window.
+    assert split.contract_dates('hkjc', root, win=('2021-01-01', '2024-07-30'))[0] == []
+
+
+def test_hkjc_missing_mount_fails(monkeypatch):
+    monkeypatch.setattr(split.os.path, 'ismount', lambda _: False)
+    with pytest.raises(OSError, match='external volume is not mounted'):
+        split.contract_dates('hkjc', split._HKJC_ROOT, win=('2020-09-01', '2024-07-31'))
+
+
+def test_hkjc_missing_root_fails(tmp_path):
+    with pytest.raises(OSError, match='cannot scan HKJC meeting root'):
+        split.contract_dates('hkjc', tmp_path / 'missing', win=('2020-09-01', '2024-07-31'))
+
 
 def test_latest_chain_fails_closed_and_proposer_uses_latest(tmp_path):
     import learning_proposer as proposer

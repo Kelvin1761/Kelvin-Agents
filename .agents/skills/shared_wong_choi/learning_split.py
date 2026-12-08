@@ -48,7 +48,11 @@ def hkjc_dev_dates(meeting_dirs):
 
 
 
-def contract_dates(domain, root, *, win=None, experiment_record=None):
+_HKJC_VOLUME = Path('/Volumes/Kelvin Hardisk 1')
+_HKJC_ROOT = _HKJC_VOLUME / 'WongChoi-Archive/hkjc-history/replay_all'
+
+
+def contract_dates(domain, root, *, win=None):
     """Read HKJC replay dates or enumerate AU directory names."""
     root = Path(root)
     if domain == 'hkjc':
@@ -58,24 +62,17 @@ def contract_dates(domain, root, *, win=None, experiment_record=None):
             ruler = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ruler)
             win = ruler.WIN['dev']
-        dates = set()
-        digest = hashlib.sha256()
-        with root.open('rb') as stream:
-            for line in stream:
-                digest.update(line)
-                if not line.strip():
-                    continue
-                day = json.loads(line).get('date')
-                if isinstance(day, str) and win[0] <= day <= win[1] and '2020-09-01' <= day <= '2024-07-31':
-                    try:
-                        if date.fromisoformat(day).isoformat() == day:
-                            dates.add(day)
-                    except ValueError:
-                        pass
-        keys = sorted(dates)
-        return keys, {'split_version': 'replay-date-v1', 'source_file': str(root.resolve()),
-                      'source_sha256': digest.hexdigest(), 'source_function_sha256': _SOURCE_HASHES[domain],
-                      'experiment_record': str(experiment_record) if experiment_record else None,
+        if (root == _HKJC_VOLUME or _HKJC_VOLUME in root.parents) and not os.path.ismount(_HKJC_VOLUME):
+            raise OSError(f'HKJC external volume is not mounted: {_HKJC_VOLUME}')
+        try:
+            with os.scandir(root) as entries:
+                names = [entry.name for entry in entries
+                         if re.fullmatch(r'\d{4}-\d{2}-\d{2}_.+', entry.name)]
+        except OSError as exc:
+            raise OSError(f'cannot scan HKJC meeting root {root}: {exc}') from exc
+        keys = [day for day in hkjc_dev_dates(names) if win[0] <= day <= win[1]]
+        return keys, {'split_version': 'replay-directory-date-v1', 'source_root': str(root.absolute()),
+                      'date_index_sha256': _keys_hash(keys), 'source_function_sha256': _SOURCE_HASHES[domain],
                       'dev_date_count': len(keys)}
     if domain != 'au':
         raise ValueError('unsupported racing domain')
@@ -490,8 +487,7 @@ def main():
     source = freeze.add_mutually_exclusive_group()
     source.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
     source.add_argument('--from-contract', action='store_true')
-    freeze.add_argument('--replay-baseline', type=Path, help='HKJC replay baseline JSONL')
-    freeze.add_argument('--experiment-record', type=Path, help='experiment record documenting HKJC baseline')
+    freeze.add_argument('--meeting-root', type=Path, default=_HKJC_ROOT, help='HKJC replay meeting directory')
     freeze.add_argument('--cutoff-utc', help='explicit timezone-aware ISO settlement cutoff')
     freeze.add_argument('--new-version', action='store_true')
     freeze.add_argument('--dry-run', action='store_true')
@@ -523,12 +519,8 @@ def main():
         try:
             sys.path.insert(0, str(_REPO))
             import wongchoi_paths
-            root = wongchoi_paths.AU_RACING if args.domain == 'au' else args.replay_baseline
-            if root is None:
-                raise ValueError('HKJC --replay-baseline is required')
-            if args.domain == 'hkjc' and (args.experiment_record is None or not args.experiment_record.is_file()):
-                raise ValueError('HKJC --experiment-record must identify an existing record')
-            keys, summary = contract_dates(args.domain, root, experiment_record=args.experiment_record)
+            root = wongchoi_paths.AU_RACING if args.domain == 'au' else args.meeting_root
+            keys, summary = contract_dates(args.domain, root)
             if not keys:
                 raise ValueError('no development dates')
         except (OSError, ValueError, ImportError) as exc:
