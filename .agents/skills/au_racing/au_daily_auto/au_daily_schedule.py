@@ -1968,13 +1968,55 @@ def step_h1_forward(runlog: RunLog) -> bool:
         return False
 
 
+def _hyp_listing(out: str) -> dict | None:
+    """`au_hypothesis_forward.py list` 嘅 JSON 行（靜態＋自學登記 arm）。搵唔到 = None。"""
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                doc = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(doc, dict) and isinstance(doc.get("arms"), list) \
+                    and all(isinstance(x, str) and x for x in doc["arms"]):
+                return doc
+    return None
+
+
+HYP_REGISTRY_ALERT_STATE = "au-hyp-registry-alert.json"
+
+
+def _hyp_registry_alert(runlog: RunLog, listing: dict) -> None:
+    """自學登記鏈斷（registry_error）或者有 arm 被隔離：推 primary，同一個問題只推一次（送達先記帳）。
+    靜態 arm 照跑，唔影響 live。"""
+    problems = []
+    if listing.get("registry_error"):
+        problems.append(f"登記鏈讀唔到，自學 arm 全部暫停：{listing['registry_error']}")
+    for item in listing.get("rejected") or []:
+        problems.append(f"自學 arm {item.get('arm_id')} 被隔離：{item.get('reason')}")
+    path = WORK_DIR / HYP_REGISTRY_ALERT_STATE
+    try:
+        sent = set(json.loads(path.read_text(encoding="utf-8")).get("sent") or [])
+    except (OSError, json.JSONDecodeError, AttributeError):
+        sent = set()
+    new = [x for x in problems if x not in sent]
+    if not new:
+        return
+    if alert_now(runlog, "🧪 AU 自學 forward（shadow，唔影響 live）\n" + "\n".join(new[:10])) is True:
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"sent": sorted(sent | set(new))}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def step_hyp_forward(runlog: RunLog) -> bool:
     """通用假設 forward（`au_hypothesis_forward.ARMS`：H2 EXP-20261126-01、H3 EXP-20261126-02 …）。
     逐個 arm `nightly --arm`（各自 timeout，一個卡住唔拖死其他）：status（盲），夠數就 evaluate 一次並凍結。
     唔郁排名、永遠唔自動改模型。失敗只 log＋runlog.step，唔 runlog.warn（同 step_h1_forward）。"""
     try:
-        rc, out = run_cmd([sys.executable, str(HYP_FORWARD), "list"], timeout=120)
-        arms = [x.strip() for x in (out or "").splitlines() if x.strip().startswith("EXP-")] if rc == 0 else []
+        rc, out = run_cmd([sys.executable, str(HYP_FORWARD), "list", "--work-dir", str(WORK_DIR)], timeout=120)
+        listing = _hyp_listing(out) if rc == 0 else None
+        arms = listing["arms"] if listing else []
+        if listing:
+            _hyp_registry_alert(runlog, listing)
         if not arms:
             detail = error_excerpt(out, rc)
             log(f"⚠️  假設 forward 列唔到 arm（唔影響 live）：{detail}")

@@ -149,6 +149,28 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 status_file="au-hyp-forward-EXP-20261201-08.json", ready_from_status=True),
 )
 
+REGISTERED_LIST_FILE = "au-hyp-registered.json"   # = au_hypothesis_forward.REGISTERED_LIST_FILE（runner 寫）
+
+
+def registered_tests(work_dir: Path) -> tuple[tuple[ForwardTest, ...], str]:
+    """自學登記 arm（SL-PR3c-2）：讀 runner 今晚寫低嘅同一份清單，每個 frozen SHA 一行。→ (tests, 問題)。
+    清單讀唔到 = 冇登記 arm（靜態照跑），問題字串會喺總板出一行 error。"""
+    path = work_dir / REGISTERED_LIST_FILE
+    if not path.exists():
+        return (), ""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        tests = tuple(ForwardTest(
+            f"learn_{a['id']}_{a['frozen_sha256'][:12]}", a["title"], a["id"], "status_file", int(a["target_races"]), "場",
+            f"要同時夠 {int(a['target_days'])} 個賽日同 {int(a['target_races'])} 場（{a['end_date']} 到期，缺數封「未定」）；"
+            f"家族 {a['family_id']} 季尾後全部夠數／到期先一次過判（Holm＋m3 追市場軌）；PASS 先由你決定上唔上線",
+            status_file=a["status_file"], ready_from_status=True) for a in doc.get("arms") or [])
+        error = doc.get("registry_error") or ""
+        return tests, (f"登記鏈：{error}" if error else "")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return (), f"{path.name}: {type(exc).__name__}"
+
+
 _S2_DAYS = re.compile(r"forward days with snapshot \+ results:\s*(\d+)\s*/\s*(\d+)")
 _S2_DONE = re.compile(r"already evaluated:\s*(True|False)")
 
@@ -209,8 +231,13 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
 
 
 def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _default_run,
-          tests: tuple[ForwardTest, ...] = FORWARD_TESTS) -> dict:
-    """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。"""
+          tests: tuple[ForwardTest, ...] | None = None) -> dict:
+    """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。
+    預設 = 靜態 FORWARD_TESTS ＋ 自學登記 arm（runner 寫嘅同一份清單）。"""
+    registry_problem = ""
+    if tests is None:
+        extra, registry_problem = registered_tests(work_dir)
+        tests = FORWARD_TESTS + extra
     state_path = work_dir / STATE_FILE
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -236,7 +263,9 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  status=("error" if report[t.key]["error"] else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
                                  note=report[t.key]["error"] or (t.action if report[t.key]["ready"] else ""))
-                          for t in tests])
+                          for t in tests]
+                         + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
+                                    unit="場", status="error", note=registry_problem)] if registry_problem else []))
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}", file=sys.stderr)
     work_dir.mkdir(parents=True, exist_ok=True)

@@ -131,10 +131,19 @@ class Arm:
     target_days: int
     target_races: int
     terms: tuple[Term, ...]
+    # 自學登記 arm（SL-PR3c-2）先有；靜態 arm 全部留空，行為不變。
+    registered_at: str = ""   # UTC ISO：只收呢個時間之後發佈嘅賽前快照
+    end_date: str = ""        # 悉尼日期：過咗仍未夠數 = 封「未定」
+    family_id: str = ""       # 自學家族（Holm）
+    frozen_abs: str = ""      # learning/frozen/<id>/<sha>.json 絕對路徑
+
+    @property
+    def registered(self) -> bool:
+        return bool(self.registered_at)
 
     @property
     def frozen_path(self) -> Path:
-        return PATCH_DIR / self.frozen
+        return Path(self.frozen_abs) if self.frozen_abs else PATCH_DIR / self.frozen
 
     @property
     def z_leaves(self) -> tuple[str, ...]:
@@ -177,6 +186,99 @@ ARMS: dict[str, Arm] = {
         "EXP-20261201-08.frozen.json", "83300b01911b644717ee75a707381f69f31df4797c9d864dbcf014561e9bd502", "2026-12-01", 60, 2000,
         (Term("trip_cut", "ind", "trip_cut", ">=", 1.0),)),
 }
+
+
+# ---------------------------------------------------------------- 自學登記 arm（SL-PR3c-2）
+# 由 learning registry（hash chain＋manifest＋frozen 權重）讀出，鎖內逐筆驗；單 arm 壞只隔離嗰個，
+# 鏈斷 = 成個登記來源停（靜態 ARMS 照跑），由 runner 推 primary。永遠只寫 shadow，唔郁 live。
+REGISTERED_LIST_FILE = "au-hyp-registered.json"
+REGISTERED_FAMILIES: dict[str, dict] = {}   # registered() 填：family_id → 已驗封存家族（members／alpha／quarter）
+SYDNEY_TZ = "Australia/Sydney"
+
+
+def learning_root() -> Path:
+    sys.path.insert(0, str(SKILLS / "shared_wong_choi"))
+    from hypothesis_judge import control_root
+    return Path(control_root())
+
+
+def registered(root: Path | None = None) -> tuple[dict[str, Arm], list[dict], str | None]:
+    """→ (登記 arm, 被隔離嘅 arm [{arm_id, reason}], 鏈錯誤或 None)。"""
+    from zoneinfo import ZoneInfo
+    try:
+        root = Path(root) if root is not None else learning_root()
+        if not (root / "learning" / "registrations.jsonl").exists():
+            return {}, [], None
+        import au_registered_arm as R
+        good, rejected = R.registered_arms(root)
+    except Exception as exc:  # noqa: BLE001 — 鏈／鎖／import 壞 = 停登記來源，唔拖死靜態 arm
+        return {}, [], f"{type(exc).__name__}: {exc}"
+    arms: dict[str, Arm] = {}
+    for item in good:
+        m, c = item["manifest"], item["compiled"]
+        REGISTERED_FAMILIES[m.get("family_id")] = item["family"]
+        try:
+            aid, dsl, sha = m["arm_id"], m["dsl"], m["power_report"]["frozen"]["sha256"]
+            if aid in ARMS or aid in arms:
+                raise ValueError("arm ID 撞咗")
+            at = datetime.fromisoformat(m["registered_at"].replace("Z", "+00:00"))
+            if at.tzinfo is None:
+                raise ValueError("registered_at 冇時區")
+            start = at.astimezone(ZoneInfo(SYDNEY_TZ)).date().isoformat()
+            datetime.strptime(dsl["end_date"], "%Y-%m-%d")
+            arms[aid] = Arm(aid, f"自學 {m.get('hypothesis_id')}（{c.term.bin or c.term.key}，{dsl['direction']}）",
+                            f"learning:{m.get('hypothesis_id')}", sha + ".json", sha, start,
+                            int(dsl["min_days"]), int(dsl["N"]), (c.term,),
+                            registered_at=at.astimezone(timezone.utc).isoformat(), end_date=dsl["end_date"],
+                            family_id=m["family_id"],
+                            frozen_abs=str(root / "learning" / "frozen" / aid / (sha + ".json")))
+        except (KeyError, TypeError, ValueError) as exc:
+            rejected.append({"arm_id": m.get("arm_id"), "reason": f"{type(exc).__name__}: {exc}"})
+    return arms, rejected, None
+
+
+def all_arms(root: Path | None = None) -> dict[str, Arm]:
+    return {**ARMS, **registered(root)[0]}
+
+
+def write_registered_list(work_dir: Path, arms: dict[str, Arm], rejected: list, error: str | None) -> dict:
+    """runner 同 tracker 共讀嘅同一份清單（tracker 唔自己再讀 registry）。"""
+    doc = {"arms": [{"id": a.id, "title": a.title, "target_races": a.target_races, "target_days": a.target_days,
+                     "end_date": a.end_date, "family_id": a.family_id, "frozen_sha256": a.sha256,
+                     "status_file": status_file_name(a)} for a in arms.values()],
+           "rejected": rejected, "registry_error": error,
+           "generated_at": datetime.now(timezone.utc).isoformat()}
+    H1._atomic_write(Path(work_dir) / REGISTERED_LIST_FILE, doc)
+    return doc
+
+
+def _after_registration(arm: Arm, races: list[dict]) -> list[dict]:
+    """登記 arm：forward 窗（日期 ≥ start）只收登記之後發佈嘅賽前快照；start 之前嘅場只做 walk-forward
+    校準（evaluate 唔計分），照留。按 (日期, 場次, 場號) 去重（同一場兩個根目錄只計一次）。
+    ordering：PR5 未封開賽時間之前，用 (日期, 場次, 場號) 做穩定次序。"""
+    if not arm.registered:
+        return races
+    at = datetime.fromisoformat(arm.registered_at)
+    seen, out = set(), []
+    for r in sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])):
+        key = (r["date"], r["meeting"], r["race"])
+        if key in seen:
+            continue
+        if r["date"] >= arm.start:
+            try:
+                pub = datetime.fromisoformat(r.get("published_at") or "")
+            except ValueError:
+                continue
+            if pub.tzinfo is None or pub <= at:
+                continue
+        seen.add(key)
+        out.append(r)
+    return out
+
+
+def sydney_today() -> str:
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo(SYDNEY_TZ)).date().isoformat()
 
 
 class FrozenParamsChanged(RuntimeError):
@@ -230,11 +332,18 @@ def verdict_path(arm: Arm) -> Path:
 
 
 def verdict_storage_path(arm: Arm) -> Path:
+    if arm.registered:
+        return registered_family_lock_path(arm.family_id)
     return family_lock_path() if arm.id in CORRECTION_FAMILY else verdict_path(arm)
 
 
 def load_verdict(arm: Arm) -> dict | None:
     family = verdict_storage_path(arm)
+    if arm.registered:
+        if not family.exists():
+            return None
+        record = json.loads(family.read_text(encoding="utf-8"))["arms"].get(arm.id)
+        return {"experiment": arm.id, **record} if record else None
     if arm.id in CORRECTION_FAMILY and family.exists():
         record = json.loads(family.read_text(encoding="utf-8"))["arms"][arm.id]
         return {"experiment": arm.id, **record}
@@ -386,7 +495,7 @@ def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], d
         if info["source"] == "offline":
             offline.append(Path(m).name)
         races.extend(got)
-    races = [r for r in races if r.get("source") == SOURCE_TAG]
+    races = _after_registration(arm, [r for r in races if r.get("source") == SOURCE_TAG])
     return sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])), \
         {"meetings": dict(sources), "skipped_races": skipped, "offline": offline}
 
@@ -394,7 +503,8 @@ def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], d
 # ---------------------------------------------------------------- 計數（盲）同判決
 
 def forward_counts(arm: Arm, races: list[dict]) -> dict:
-    fwd = [r for r in H1._eligible(races) if r["date"] >= arm.start]
+    fwd = [r for r in H1._eligible(_after_registration(arm, races)) if r["date"] >= arm.start
+           and (not arm.end_date or r["date"] <= arm.end_date)]   # 登記 arm：到期日之後嘅場唔計
     by_day = defaultdict(int)
     for r in fwd:
         by_day[r["date"]] += 1
@@ -414,7 +524,10 @@ def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
     fwd = [r for r in races if r["date"] >= arm.start]
     shift = [abs(x["cand_ability"] - x["ability"]) for r in fwd for x in r["rows"] if "cand_ability" in x]
     ready = c["cutoff"] is not None
-    return {"experiment": arm.id, "title": arm.title, "source": arm.source, "start_date": arm.start,
+    expired = bool(arm.registered and not ready and sydney_today() > arm.end_date)
+    extra = {"registered_at": arm.registered_at, "end_date": arm.end_date, "family_id": arm.family_id,
+             "expired": expired} if arm.registered else {}
+    return {**extra, "experiment": arm.id, "title": arm.title, "source": arm.source, "start_date": arm.start,
             "target_races": arm.target_races, "target_days": arm.target_days,
             "races_collected": c["races"], "race_days": c["days"], "ready": ready,
             "cutoff_date": c["cutoff"], "frozen_sha256": arm.sha256, "weights": weights,
@@ -422,7 +535,7 @@ def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
             "sources": sources,
             "interim": {"mean_abs_shift": float(np.mean(shift)) if shift else None,
                         "note": "盲測：未判之前只報數量（shift 唔睇賽果）"},
-            "outcomes_visible": False, "state": "ready" if ready else "collecting",
+            "outcomes_visible": False, "state": "ready" if ready else "expired" if expired else "collecting",
             "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
@@ -564,9 +677,108 @@ def judge_family(root: Path, production_root: Path | None = None, **kw) -> dict:
     return {"state": "evaluated", "evaluations": verdicts}
 
 
+# ---------------------------------------------------------------- 自學家族判決（SL-PR3c-2）
+# 規則（Astra 設計，登記前寫死）：
+#   * 家族 = learning 封存家族（`au-L4-<季>`）；m = 封存成員數，α = 封存 alpha。未登記或被隔離嘅成員計 p=1。
+#   * 要等：家族嗰季完結（之後唔會再有成員登記）而且每個登記 arm 都「夠數」或「到期」。
+#   * 夠數 arm：evaluate（排名尺 v2＋windowed gap_change ≤ 0）；到期仍缺數 = 「未定」（UNDETERMINED），p=1。
+#   * PASS = Holm 成立 ∧ arm 層 PASS；家族判決原子封存一次；全程 shadow，永遠唔改 live。
+
+def registered_family_lock_path(family_id: str) -> Path:
+    from wongchoi_paths import DATA_ROOT
+    if not family_id or "/" in family_id or family_id.startswith("."):
+        raise ValueError(f"family id 唔安全：{family_id!r}")
+    return Path(DATA_ROOT) / "WongChoiControl" / "forward_verdicts" / f"learning-{family_id}.json"
+
+
+def quarter_end(quarter: str) -> str:
+    """'2026Q4' → 下一季第一日（悉尼），即呢季最後可以登記嘅日子之後。"""
+    y, q = int(quarter[:4]), int(quarter[-1])
+    return f"{y + 1}-01-01" if q == 4 else f"{y}-{3 * q + 1:02d}-01"
+
+
+def seal_once(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError as exc:
+            raise AlreadyJudged(f"{path} 已經有判決") from exc
+    finally:
+        os.unlink(tmp)
+
+
+def judge_registered_family(family_id: str, root: Path, production_root: Path | None = None, *,
+                            learning: Path | None = None, today: str | None = None, **kw) -> dict:
+    if production_root is None or Path(root).resolve() != Path(production_root).resolve():
+        raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
+    lock = registered_family_lock_path(family_id)
+    if lock.exists():
+        raise AlreadyJudged(f"{lock} 已經判過")
+    arms, _rejected, error = registered(learning)
+    if error:
+        return {"state": "registry_error", "error": error}
+    family = REGISTERED_FAMILIES.get(family_id)
+    members = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
+    if not family or not members:
+        return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
+    today = today or sydney_today()
+    if today < quarter_end(family["quarter"]):
+        return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
+    per, waiting, offline = {}, [], []
+    for arm in members:
+        races, sources = collect(arm, H1.meeting_list(root, CALIBRATION_SINCE), load_frozen(arm))
+        offline += sources["offline"]
+        if forward_counts(arm, races)["cutoff"] is not None:
+            per[arm.id] = races
+        elif today > arm.end_date:
+            per[arm.id] = None
+        else:
+            waiting.append(arm.id)
+    if offline:
+        return {"state": "blocked_offline", "blocked": offline[:20]}
+    if waiting:
+        return {"state": "waiting_family", "waiting_for": waiting}
+    m, alpha = len(family["members"]), float(family["alpha"])
+    if m < len(members):
+        raise ValueError(f"家族 {family_id} 成員數 {m} < 登記 arm {len(members)}")
+    evals, pv = {}, {}
+    for arm in members:
+        if per[arm.id] is None:
+            evals[arm.id] = {"verdict": "UNDETERMINED", "reason": "到期仍未夠數（缺數）", "end_date": arm.end_date,
+                             "evaluated_at": datetime.now(timezone.utc).isoformat()}
+            pv[arm.id] = 1.0
+        else:
+            evals[arm.id] = evaluate(arm, per[arm.id], **kw)
+            p = (evals[arm.id].get("ranking_ruler") or {}).get("p_dlogloss_ge0_boot")
+            pv[arm.id] = float(p) if p is not None and np.isfinite(p) and 0 <= p <= 1 else 1.0
+    for i in range(m - len(members)):
+        pv[f"~unregistered-{i + 1}"] = 1.0        # 未登記／被隔離成員：p=1，m 唔減
+    h = holm(pv, alpha)
+    out = {}
+    for arm in members:
+        ev = evals[arm.id]
+        arm_level = ev["verdict"]
+        final = "UNDETERMINED" if arm_level == "UNDETERMINED" else \
+            "PASS" if arm_level == "PASS" and h[arm.id]["reject"] else "FAIL"
+        out[arm.id] = dict(ev, verdict=final, arm_level_verdict=arm_level,
+                           family={"id": family_id, "m": m, "alpha": alpha, "method": "Holm step-down（單邊 bootstrap p）",
+                                   "p": h[arm.id]["p"], "p_holm": h[arm.id]["p_holm"], "holm_reject": h[arm.id]["reject"],
+                                   "unregistered_members": m - len(members)},
+                           rule="自學家族：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0；到期缺數 = 未定")
+    seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"),
+                     "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
+    return {"state": "evaluated", "evaluations": out}
+
+
 def judge_once(arm: Arm, races: list[dict], **kw) -> dict:
-    if arm.id in CORRECTION_FAMILY:
-        raise RuntimeError("修正 arm 唔准單獨判決：必須經 judge_family（家族 Holm，四個 arm 一次過）")
+    if arm.id in CORRECTION_FAMILY or arm.registered:
+        raise RuntimeError("家族 arm 唔准單獨判決：必須經 judge_family／judge_registered_family（家族 Holm 一次過）")
     if verdict_path(arm).exists():
         raise AlreadyJudged(f"{arm.id} 已經判過")
     ev = evaluate(arm, races, **kw)
@@ -596,7 +808,18 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     races, sources = collect(arm, H1.meeting_list(root, since), weights)
     st = status(arm, races, sources, weights)
     st["verdict_file"] = str(verdict_storage_path(arm))
-    if command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
+    if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
+        fam = judge_registered_family(arm.family_id, root, production_root)
+        if fam["state"] == "evaluated":
+            st["evaluation"] = fam["evaluations"][arm.id]
+            st["outcomes_visible"] = True
+            st["state"] = "evaluated"
+        else:
+            st["state"] = fam["state"] if fam["state"] != "waiting_family" or st["ready"] else "expired"
+            st.update({k: v for k, v in fam.items() if k != "state"})
+    elif command == "evaluate" and arm.registered:
+        pass
+    elif command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
         fam = judge_family(root, production_root)
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
@@ -626,26 +849,34 @@ def status_file_name(arm: Arm) -> str:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["status", "evaluate", "nightly", "list"])
-    ap.add_argument("--arm", choices=sorted(ARMS))
+    ap.add_argument("--arm")
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--output")
     ap.add_argument("--work-dir")
     a = ap.parse_args(argv)
     from wongchoi_paths import AU_RACING
     root = Path(a.data_root) if a.data_root else Path(AU_RACING)
+    reg, rejected, reg_error = registered()
+    arms_all = {**ARMS, **reg}
+    if a.arm and a.arm not in arms_all:
+        ap.error(f"冇呢個 arm：{a.arm}（registry：{reg_error or '正常'}）")
     if a.command == "list":
-        print("\n".join(ARMS))
+        # stdout 第一行 = JSON（runner 讀）；登記清單同時寫入 work dir，tracker 讀同一份
+        doc = {"arms": list(arms_all), "rejected": rejected, "registry_error": reg_error}
+        if a.work_dir:
+            write_registered_list(Path(a.work_dir), reg, rejected, reg_error)
+        print(json.dumps(doc, ensure_ascii=False))
         return 0
     if a.command == "nightly":
         if not a.work_dir:
             ap.error("nightly 要 --work-dir")
         rc = 0
-        arms = [ARMS[a.arm]] if a.arm else list(ARMS.values())
+        arms = [arms_all[a.arm]] if a.arm else list(arms_all.values())
         for arm in arms:
             try:
                 out = Path(a.work_dir) / status_file_name(arm)
                 st = run_arm(arm, "status", out, root, production_root=Path(AU_RACING))
-                if st.get("ready") and st.get("state") != "evaluated":
+                if (st.get("ready") or st.get("expired")) and st.get("state") != "evaluated":
                     st = run_arm(arm, "evaluate", out, root, production_root=Path(AU_RACING))
                 print(f"{arm.id}: {st.get('state')} {st.get('races_collected')} 場／{st.get('race_days')} 日")
             except Exception as exc:  # 一個 arm 壞唔好拖死其他
@@ -654,7 +885,7 @@ def main(argv=None):
         return rc
     if not (a.arm and a.output):
         ap.error("status／evaluate 要 --arm 同 --output")
-    st = run_arm(ARMS[a.arm], a.command, Path(a.output), root, production_root=Path(AU_RACING))
+    st = run_arm(arms_all[a.arm], a.command, Path(a.output), root, production_root=Path(AU_RACING))
     print(json.dumps({k: v for k, v in st.items() if k != "evaluation"}, ensure_ascii=False))
     return 0
 
