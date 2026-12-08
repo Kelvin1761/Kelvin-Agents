@@ -102,6 +102,31 @@ def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     manifest.write_bytes(manifest.read_bytes() + b' ')
     with pytest.raises(ValueError, match='manifest'): registry.verify(tmp_path)
 
+
+def test_au_registered_list_rejects_frozen_tamper_and_broken_chain(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    module = proposer._au_registered_arm()
+    good, rejected = module.registered_arms(tmp_path)
+    assert len(good) == 1 and not rejected
+    chain = Chain(tmp_path, 'registrations')
+    with chain.locked():
+        rows = chain.verify()
+        chain.append(rows, {'event': 'register', 'arm_id': 'bad-arm',
+                            'manifest_sha256': 'a' * 64, 'at': NOW.isoformat()})
+    good, rejected = module.registered_arms(tmp_path)
+    assert len(good) == 1 and [r['arm_id'] for r in rejected] == ['bad-arm']
+    sha = good[0]['manifest']['power_report']['frozen']['sha256']
+    frozen = tmp_path / 'learning' / 'frozen' / 'arm-1' / (sha + '.json')
+    frozen.write_bytes(frozen.read_bytes() + b' ')
+    good, rejected = module.registered_arms(tmp_path)
+    assert not good and {r['arm_id'] for r in rejected} == {'arm-1', 'bad-arm'}
+    assert 'hash mismatch' in rejected[0]['reason']
+    chain = tmp_path / 'learning' / 'registrations.jsonl'
+    chain.write_bytes(chain.read_bytes()[:-1])
+    with pytest.raises(ValueError, match='truncated chain'):
+        module.registered_arms(tmp_path)
+
 def test_tail_deleted_and_event_changed(tmp_path):
     arm, package = setup(tmp_path); run(tmp_path, arm, package)
     path = tmp_path / 'learning' / 'registrations.jsonl'; original = path.read_bytes()
