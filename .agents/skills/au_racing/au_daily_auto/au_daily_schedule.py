@@ -2717,7 +2717,12 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str) -> dict
     # froze on an 11-day-old window and 26 of 75 meetings scored zero. Nothing
     # complained, because a per-meeting failure looks exactly like a maiden card.
     # Filled-vs-unrated is all-or-nothing when it breaks, so 0 is the alarm.
-    if not result.get("filled") and result.get("no_official_rating"):
+    # 2026-11-02 (824a8104) keeps ratings across Racecard rebuilds, so a re-run of an
+    # already-filled meeting returns filled=0 with already_had>0 — that is healthy, not
+    # a failed lookup. Only "no horse has a rating at all" is the alarm (11-02..12-08
+    # it fired on every morning re-run, 10-20 false alarms a day).
+    if (not result.get("filled") and not result.get("already_had")
+            and result.get("no_official_rating")):
         runlog.warn(f"{folder.name}: RA 配到場次但**一個讓磅分都補唔到**"
                     f"（{result['no_official_rating']} 匹全部冇）—— 通常係查冊壞咗，"
                     f"唔係全場真係未評分，請查 RA 州曆同馬名比對")
@@ -2727,6 +2732,7 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str) -> dict
         return result
     runlog.step("ra-ratings", "ok", meeting=folder.name,
                 filled=result["filled"],
+                already_had=result.get("already_had", 0),
                 no_official=result["no_official_rating"],
                 ra_venue=result["ra_venue"])
     return result

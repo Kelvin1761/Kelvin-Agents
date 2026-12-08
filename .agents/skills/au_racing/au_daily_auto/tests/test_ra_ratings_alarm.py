@@ -1,0 +1,42 @@
+"""RA zero-fill alarm must not fire on re-runs of an already-filled meeting (2026-12-08)."""
+from __future__ import annotations
+
+import sys
+import types
+from pathlib import Path
+
+DAILY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DAILY))
+import au_daily_schedule as S  # noqa: E402
+
+
+class Log:
+    def __init__(self):
+        self.warnings, self.steps = [], []
+
+    def warn(self, msg):
+        self.warnings.append(msg)
+
+    def step(self, name, status, **kw):
+        self.steps.append((name, status, kw))
+
+
+def _run(monkeypatch, result):
+    fake = types.SimpleNamespace(apply_to_meeting=lambda *a, **k: result, Fetcher=lambda **k: None)
+    monkeypatch.setitem(sys.modules, "ra_fields", fake)
+    log = Log()
+    S.apply_ra_ratings(log, Path("/tmp/2026-12-05 Doomben Race 1-10"), "2026-12-05", "Doomben")
+    return log
+
+
+def test_rerun_with_ratings_already_present_is_ok(monkeypatch):
+    log = _run(monkeypatch, {"ok": True, "ra_venue": "Doomben", "ra_key": "k",
+                             "filled": 0, "no_official_rating": 16, "already_had": 117})
+    assert not log.warnings
+    assert log.steps[-1][1] == "ok" and log.steps[-1][2]["already_had"] == 117
+
+
+def test_nothing_rated_at_all_still_alarms(monkeypatch):
+    log = _run(monkeypatch, {"ok": True, "ra_venue": "Doomben", "ra_key": "k",
+                             "filled": 0, "no_official_rating": 22, "already_had": 0})
+    assert log.warnings and log.steps[-1][1] == "zero-filled"
