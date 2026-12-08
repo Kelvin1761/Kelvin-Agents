@@ -25,11 +25,16 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 from functools import lru_cache
 import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
+from hypothesis_judge import control_root
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -82,6 +87,8 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.model-probe": ([f"{HOME}/WongChoiData/WongChoiControl/model_probe/latest.json"], 28),
     "central-wong-choi.astra-audit": ([f"{HOME}/WongChoiData/WongChoiControl/astra_audit/latest.json"], 172),
     # 每週 AI 覆盤總結（2026-11-26）：review_ai.py weekly 寫 reviews/weekly/<日>.json
+    "central-wong-choi.quarterly-screen": ([f"{control_root()}/learning/screens/*/manifest.json"], 2400),
+    "central-wong-choi.quarterly-seal": ([f"{control_root()}/learning/seal_runs/*/manifest.json"], 2400),
     "central-wong-choi.review-weekly": ([f"{HOME}/WongChoiData/WongChoiControl/reviews/weekly/*.json"], 172),
     # 每週健康巡查（2026-11-26）：health_sweep.py 寫 health_sweep/<日>.json（AI 失敗唔寫 .json）
     "central-wong-choi.health-sweep": ([f"{HOME}/WongChoiData/WongChoiControl/health_sweep/*.json"], 172),
@@ -491,11 +498,42 @@ def sleep_hours_between(start: float, end: float, windows: list[tuple[float, flo
     return sum(max(0.0, min(end, stop) - max(start, begin)) for begin, stop in windows) / 3600
 
 
+def quarterly_due_quarter(label: str, now: float) -> str:
+    local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    q = (local.month - 1) // 3 + 1
+    quarter_index = local.year * 4 + q - 1
+    if label.endswith("quarterly-screen"):
+        # The scheduled run is at 10:00 on day 8 of the first month.
+        if local.month == 3 * q - 2 and (local.day < 8 or (local.day == 8 and local.hour < 10)):
+            quarter_index -= 1
+        quarter_index -= 1
+    else:
+        # Seal the coming quarter at 10:00 on day 20 of the last month.
+        if local.month == 3 * q and (local.day > 20 or (local.day == 20 and local.hour >= 10)):
+            quarter_index += 1
+    year, index = divmod(quarter_index, 4)
+    return f"{year}Q{index + 1}"
+
+
+def quarterly_last_slot(label: str, now: float) -> float:
+    """Most recent scheduled Sydney slot, including the current instant."""
+    local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    months = (1, 4, 7, 10) if label.endswith("quarterly-screen") else (3, 6, 9, 12)
+    day = 8 if label.endswith("quarterly-screen") else 20
+    slots = [datetime(year, month, day, 10, tzinfo=ZoneInfo("Australia/Sydney"))
+             for year in (local.year - 1, local.year) for month in months]
+    return max(slot.timestamp() for slot in slots if slot.timestamp() <= now)
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
         return {"label": label, "registered": False, "reason": UNREGISTERED_REASON.get(label, "未登記")}
     patterns, max_age = REGISTRY[label]
+    quarterly = label in ("central-wong-choi.quarterly-screen", "central-wong-choi.quarterly-seal")
+    expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
+    if quarterly:
+        patterns = [p.replace("/*/manifest.json", f"/{expected_quarter}/manifest.json") for p in patterns]
     hit = newest(patterns)
     age = None if hit is None else (now - hit[0]) / 3600
     # 唔需要扣睡眠就唔呼叫 pmset；未知資料時保留原本牆鐘時間判斷。
@@ -506,12 +544,17 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     pending = False
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
-        pending = installed is not None and installed <= max_age
+        pending = (installed is not None and
+                   (now - installed * 3600 > quarterly_last_slot(label, now) if quarterly else installed <= max_age))
     # 有 stdout 又有 manifest 嘅 job（NBA production）：run 資料一定讀 manifest，唔好俾較新嘅 stdout 遮住
     mhit = hit
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = _read_json(mhit[1]) if mhit else None
+    invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
+        or not isinstance(data.get("domains"), dict) or set(data["domains"]) != {"au", "hkjc", "nba", "tennis"}
+        or any(not isinstance(v, dict) or v.get("status") not in ("ok", "insufficient") for v in data["domains"].values())
+        or data.get("status") != "ok")
     manifest_age = None if mhit is None else (now - mhit[0]) / 3600
     # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
     # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
@@ -536,7 +579,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                    str(data.get("state") or data.get("status") or "").lower() in FAILED_STATES)
     adjusted_failure = (hit and mhit and hit[1] == mhit[1] and age is not None and age > max_age
                         and effective_age <= max_age and old_failure)
-    sdata = data if manifest_ok or adjusted_failure else None
+    sdata = data if isinstance(data, dict) and (manifest_ok or adjusted_failure) else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
     benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
     sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
@@ -548,7 +591,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_hours": round(deducted, 2),
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": run_state(mhit[1]) if (mhit and sdata is not None) else None,
+            "state": "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,

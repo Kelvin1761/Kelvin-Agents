@@ -12,6 +12,7 @@ import math
 import re
 
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from hypothesis_judge import control_root
 from review_ai import mechanism_key
@@ -83,7 +84,7 @@ def family_digest(payload):
 DIRECTIONS = ('model_under', 'model_over')
 
 
-def read_family(family_id, domain, not_after=None):
+def read_family(family_id, domain, not_after=None, *, allow_exploratory=False):
     """Read a sealed family; its directory must be writable only by trusted systems.
 
     A digest verifies consistency, not authenticity; the PR3 writer must enforce
@@ -95,14 +96,19 @@ def read_family(family_id, domain, not_after=None):
     try:
         path = control_root() / 'learning' / 'families' / (family_id + '.json')
         payload = _strict_json(path.read_text(encoding='utf-8'))
-        if (not isinstance(payload, dict) or set(payload) != {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}
+        if (not isinstance(payload, dict) or set(payload) not in ({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}, {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
                 or payload['family_id'] != family_id or payload['domain'] != domain or payload['quarter'] != match.group(2)
                 or type(payload['alpha']) not in (int, float) or payload['alpha'] != 0.05
-                or payload['correction'] != 'holm' or not isinstance(payload['members'], list)
+                or payload['correction'] != 'holm' or not isinstance(payload['members'], list) or not payload['members']
                 or not isinstance(payload['sealed_at'], str) or not payload['sealed_at']
                 or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
             return None
         sealed = _utc(payload['sealed_at'])
+        quarter = match.group(2)
+        start = datetime(int(quarter[:4]), 3 * int(quarter[-1]) - 2, 1, tzinfo=ZoneInfo('Australia/Sydney'))
+        late = sealed >= start
+        if ('sealed_late' in payload and (type(payload['sealed_late']) is not bool or payload['sealed_late'] != late)) or (late and not allow_exploratory):
+            return None
         if not_after is not None and sealed.date() > not_after:   # 登記之後先封印嘅 family 唔收
             return None
         members = payload['members']
