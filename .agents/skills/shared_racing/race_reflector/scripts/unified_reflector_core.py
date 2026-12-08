@@ -665,6 +665,11 @@ def load_prediction_rows(meeting_dir: Path, platform: str) -> dict[int, list[dic
         "hkjc": meeting_dir / "HKJC_Auto_Scoring.csv",
     }[platform]
     csv_paths = [meeting_csv] if meeting_csv.exists() else sorted(meeting_dir.glob("Race_*_Auto_Scoring.csv"))
+    return prediction_rows_from_csvs(csv_paths)
+
+
+def prediction_rows_from_csvs(csv_paths) -> dict[int, list[dict[str, Any]]]:
+    """Parse already-chosen scoring CSVs (callers that verified a snapshot pass its exact file list)."""
     by_race: dict[int, list[dict[str, Any]]] = defaultdict(list)
     score_key = "ability_score"
 

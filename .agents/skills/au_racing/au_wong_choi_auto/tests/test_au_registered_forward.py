@@ -693,3 +693,44 @@ def test_io_error_in_collection_blocks_instead_of_sealing(learn, tmp_path, monke
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
     assert got["state"] == "blocked_offline" and got["blocked"][0].startswith("io_error:L-au-1")
     assert not F.registered_expiry_path(F.registered()[0]["L-au-1"]).exists()
+
+
+# 11. Sol r7 追加：揀快照唔准回退、讀 CSV 用已驗清單
+
+def test_strict_select_never_falls_back_on_bad_newer_snapshot(tmp_path):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    _snapshot(meeting, created="2026-12-11T08:00:00+11:00")             # 舊快照（好）
+    newer = meeting / "_prediction_snapshots" / "s2"
+    newer.mkdir()
+    (newer / "manifest.json").write_text("{bad")                       # 新快照 manifest 壞
+    strict = F.StrictJudgeCore(F.H1._core())
+    with pytest.raises(ValueError):
+        strict.select_prerace_snapshot(meeting, "au")
+    (newer / "manifest.json").unlink()                                  # 冇 manifest 一樣唔准跳過
+    with pytest.raises(FileNotFoundError):
+        strict.select_prerace_snapshot(meeting, "au")
+
+
+def test_strict_select_missing_listed_csv_blocks(tmp_path):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    snap = _snapshot(meeting)
+    (snap / "Race_1_Auto_Scoring.csv").unlink()                         # manifest 有列、檔唔見
+    with pytest.raises((ValueError, OSError)):
+        F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")
+
+
+def test_strict_prediction_rows_use_verified_manifest_list(tmp_path, monkeypatch):
+    import hashlib as h
+    snap = tmp_path / "s"
+    snap.mkdir()
+    csv = "race_number,horse_number,ability_score\n1,1,60\n1,2,55\n"
+    (snap / "Race_1_Auto_Scoring.csv").write_text(csv)
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "x", "files": [
+        {"name": "Race_1_Auto_Scoring.csv", "sha256": h.sha256(csv.encode()).hexdigest()}]}))
+    core = F.H1._core()
+    strict = F.StrictJudgeCore(core)
+    assert strict.load_prediction_rows(snap, "au") == core.load_prediction_rows(snap, "au")
+    monkeypatch.setattr(type(snap), "glob", lambda self, pat: iter([]))          # glob 失靈都唔影響
+    assert len(strict.load_prediction_rows(snap, "au")[1]) == 2

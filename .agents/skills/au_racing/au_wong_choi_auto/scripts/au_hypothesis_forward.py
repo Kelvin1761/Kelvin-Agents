@@ -827,6 +827,8 @@ class StrictJudgeCore:
         return Path(meeting_dir) / "Race_Results_Reflector.md" if "Race_Results_Reflector.md" in names else None
 
     def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
+        """嚴格揀快照（Sol r7）：每個快照子目錄（唔計 . 開頭暫存）都一定要有讀得到、格式啱嘅 manifest，
+        否則拋錯（唔准跳去舊快照）。候選 = 賽前發佈＋manifest 列明有評分 CSV；揀最新嗰個，驗唔過就拋，唔回退。"""
         import fnmatch
         import au_registered_arm as R
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
@@ -845,25 +847,38 @@ class StrictJudgeCore:
                     continue                      # 真係冇快照
             base = prediction_snapshot_dir(meeting_dir, name)     # 外置碟讀唔到 = SnapshotArchiveOffline
             for sub in self._names(base):
+                if sub.startswith("."):
+                    continue
                 folder = base / sub
-                try:
-                    raw = (folder / "manifest.json").read_text(encoding="utf-8")
-                except (FileNotFoundError, NotADirectoryError):
+                manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))   # 冇／壞 = 拋
+                created = datetime.fromisoformat(manifest["created_at"])
+                if created.tzinfo is None:
+                    raise ValueError(f"快照 created_at 冇時區：{folder}")
+                if created >= post:
                     continue
-                try:
-                    created = datetime.fromisoformat(json.loads(raw)["created_at"])
-                except (ValueError, KeyError, TypeError):
-                    continue                      # 格式壞（唔係 I/O）同原版一樣跳過
-                if created.tzinfo is None or created >= post:
-                    continue
-                if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in self._names(folder)):
-                    continue
+                listed = [f.get("name") for f in manifest.get("files") or [] if isinstance(f, dict)]
+                if not any(isinstance(n, str) and fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
+                    continue                      # manifest 本身冇評分 CSV = 唔係候選（同原版規則）
                 if best is None or created > best[1]:
                     best = (folder, created)
         if best is None:
             return (None, None, post)
-        R.verify_snapshot_dir(best[0])            # 每個檔對 manifest SHA；之後讀取嘅都係已驗內容
+        R.verify_snapshot_dir(best[0])            # 每個檔對 manifest SHA；驗唔過即拋，唔回退舊快照
         return (best[0], best[1], post)
+
+    def load_prediction_rows(self, snapshot: Path, platform: str = "au"):
+        """直接用已驗 manifest 嘅檔案清單揀評分 CSV（唔再 glob；Sol r7）。"""
+        import fnmatch
+        snapshot = Path(snapshot)
+        manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+        names = sorted(f["name"] for f in manifest.get("files") or [])
+        if "Meeting_Auto_Scoring.csv" in names:
+            chosen = ["Meeting_Auto_Scoring.csv"]
+        else:
+            chosen = [n for n in names if fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv")]
+        if not chosen:
+            raise ValueError(f"已驗快照冇評分 CSV：{snapshot}")
+        return self._core.prediction_rows_from_csvs([snapshot / n for n in chosen])
 
 
 def strict_meeting_list(root: Path, since: str) -> list[Path]:
