@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time as _time
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -685,6 +685,54 @@ def latest_snapshot(
     return snapshots[-1] if snapshots else None
 
 
+def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, copied):
+    """Freeze only starts independently supplied by the official schedule."""
+    name = "NBA_Tip_Offs.json"
+    seal = {"status": "unavailable", "decision_at": decision_at.isoformat(),
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(), "games": {}, "no_trusted_start": sorted(tags)}
+    try:
+        raw = (folder / name).read_bytes()
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+        tips = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(tips, dict) or tips.get("date") != target_date or not isinstance(tips.get("games"), dict):
+            raise ValueError("invalid timetable")
+        (temp / name).write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        copied[name] = {"sha256": digest, "bytes": len(raw)}
+        seal.update(status="ok", source={"name": name, "sha256": digest})
+        for tag in tags:
+            try:
+                game = tips["games"][tag]
+                side = json.loads((temp / f"Game_{tag}_Full_Analysis.md{market_ledger.SIDECAR_SUFFIX}").read_bytes(), object_pairs_hook=unique)
+                start = datetime.fromisoformat(game["start"].replace("Z", "+00:00"))
+                side_start = datetime.fromisoformat(side["game_date"].replace("Z", "+00:00"))
+                official = (event_starts or {})[tag]
+                if (start.tzinfo is None or start.utcoffset() is None or side_start.tzinfo is None or side_start.utcoffset() is None
+                    or official.tzinfo is None or official.utcoffset() is None
+                    or start != official or start != side_start or start.astimezone(SYDNEY).date().isoformat() != target_date
+                    or game.get("date") != target_date or tag != game["away_abbr"] + "_" + game["home_abbr"]
+                    or not all(isinstance(game.get(k), str) and game[k] for k in ("away", "home", "away_abbr", "home_abbr", "event_id"))
+                    or side.get("away") != game["away"] or side.get("home") != game["home"]
+                    or str(side.get("sportsbet_event_id") or "") != game["event_id"]):
+                    continue
+                seal["games"][tag] = {"event_id": tag, "start_utc": start.astimezone(timezone.utc).isoformat()}
+                seal["no_trusted_start"].remove(tag)
+            except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError):
+                continue
+    except (OSError, ValueError, TypeError, UnicodeError):
+        pass
+    raw_seal = (json.dumps(seal, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+    name = "Tip_Off_Times.sealed.json"
+    (temp / name).write_bytes(raw_seal)
+    copied[name] = {"sha256": hashlib.sha256(raw_seal).hexdigest(), "bytes": len(raw_seal)}
+
+
 def create_prediction_snapshot(
     folder: Path,
     target_date: str,
@@ -728,6 +776,7 @@ def create_prediction_snapshot(
         copied[name] = {"sha256": _sha256(destination), "bytes": destination.stat().st_size}
 
     cutoff = datetime.now(SYDNEY)
+    _seal_tip_offs(folder, temp, target_date, tags, event_starts, cutoff, copied)
     research_status: dict[str, str] = {"status": "blocked"}
     try:
         if event_starts is None:

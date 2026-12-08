@@ -1121,3 +1121,34 @@ def test_espn_error_json_is_unknown(monkeypatch, payloads):
         responses.append(response)
     monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=responses))
     assert nba_schedule.load_espn_events('2026-12-07') == ({}, False)
+
+
+@pytest.mark.parametrize('day,start', [('2026-12-08', '2026-12-07T23:30:00+00:00'), ('2026-07-08', '2026-07-07T23:30:00+00:00')])
+def test_tip_seal_requires_official_start_and_matching_sidecar(tmp_path, day, start):
+    _complete_analysis(tmp_path, day)
+    tag = 'BOS_LAL'
+    game = {'date': day, 'away': 'Boston', 'home': 'Los Angeles', 'away_abbr': 'BOS', 'home_abbr': 'LAL', 'event_id': '123', 'start': start}
+    (tmp_path / 'NBA_Tip_Offs.json').write_text(json.dumps({'date': day, 'games': {tag: game}}))
+    side = {'game_date': start, 'away': 'Boston', 'home': 'Los Angeles', 'sportsbet_event_id': '123'}
+    (tmp_path / f'Game_{tag}_Full_Analysis.md.market_legs.json').write_text(json.dumps(side))
+    official = datetime.fromisoformat(start)
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts={tag: official})
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['games'][tag]['event_id'] == tag
+    assert seal['no_trusted_start'] == []
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts=None)
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert not seal['games'] and seal['no_trusted_start'] == [tag]
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts={tag: official + timedelta(days=1)})
+    assert json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())['no_trusted_start'] == [tag]
+
+
+@pytest.mark.parametrize('content', [None, '{bad'])
+def test_tip_source_unavailable_does_not_block_snapshot(tmp_path, content):
+    _complete_analysis(tmp_path, '2026-10-21')
+    if content is not None:
+        (tmp_path / 'NBA_Tip_Offs.json').write_text(content)
+    snap = schedule.create_prediction_snapshot(tmp_path, '2026-10-21', ['BOS_LAL'])
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['status'] == 'unavailable'
+    assert any(f['name'] == 'Tip_Off_Times.sealed.json' for f in json.loads((snap / 'manifest.json').read_text())['files'])
