@@ -1,4 +1,5 @@
 import json
+import pytest
 import sys
 from pathlib import Path
 
@@ -84,6 +85,7 @@ def test_paper_arm_selection_and_write_once(tmp_path):
 
 def test_scheduler_ladbrokes_failure_is_isolated(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)   # 呢度測真 launch 路徑（Popen 已 mock）
     class Log:
         def __init__(self):
             self.calls = []
@@ -130,6 +132,7 @@ def test_paper_arm_quote_failure_writes_nothing(tmp_path):
 
 def test_scheduler_ladbrokes_runs_detached(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)   # 呢度測真 launch 路徑（Popen 已 mock）
     calls = []
     class Log:
         def step(self, *args, **kwargs):
@@ -201,3 +204,126 @@ def test_capture_isolates_parse_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(lb, 'parse_event_card', parse)
     result = lb.capture(tmp_path, '2026-12-07', ['A_B', 'C_D'], sleep=lambda _: None)
     assert 'A_B' in result['errors'] and result['written'] == ['C_D']
+
+
+def test_scheduler_ladbrokes_disabled_by_test_guard(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    calls = []
+
+    class Log:
+        def step(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    def popen(*a, **k):
+        raise AssertionError('測試唔准真係開 Ladbrokes 子程序')
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', popen)
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, Log())          # conftest 已設 WC_NBA_LADBROKES_DISABLED=1
+    assert calls[0][0] == ('ladbrokes', 'skipped')
+
+
+def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
+    """2026-12-09：RuntimeLimit 喺 playwright greenlet 被食咗，空轉 25 個鐘。第二段要硬殺。"""
+    import subprocess
+    import sys
+    import time
+    here = Path(__file__).resolve().parents[1]
+    pidfile = tmp_path / 'kid.pid'
+    code = (
+        "import sys, subprocess; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import nba_ladbrokes as L\n"
+        # 模擬 chromium：子孫喺另一個 process group
+        "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+        "open(%r, 'w').write(str(kid.pid))\n"
+        "L.install_runtime_limit(1, 1)\n"
+        "while True:\n"
+        "    try:\n"
+        "        sum(range(10000))\n"
+        "    except BaseException:\n"
+        "        pass\n"
+    ) % (str(here), str(here.parent), str(pidfile))
+    start = time.monotonic()
+    proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert proc.returncode == 124, proc.stderr
+    assert time.monotonic() - start < 20
+    import os
+    kid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(kid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(kid, 9)
+        raise AssertionError('另一個 process group 嘅子孫冇被殺')
+
+
+def test_runtime_limit_kills_reparented_browser_after_driver_exits(tmp_path):
+    """Sol r2：driver（node）喺寬限期先走、chromium 被重新收養，都要殺。"""
+    import os
+    import subprocess
+    import sys
+    import time
+    here = Path(__file__).resolve().parents[1]
+    pidfile = tmp_path / 'gc.pid'
+    driver = ("import subprocess, sys, time\n"
+              "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+              "open(%r, 'w').write(str(gc.pid))\n"
+              "time.sleep(1.6)\n") % str(pidfile)
+    code = (
+        "import sys, subprocess; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import nba_ladbrokes as L\n"
+        "subprocess.Popen([sys.executable, '-c', %r])\n"
+        "L.install_runtime_limit(1, 2)\n"
+        "while True:\n"
+        "    try:\n"
+        "        sum(range(10000))\n"
+        "    except BaseException:\n"
+        "        pass\n"
+    ) % (str(here), str(here.parent), driver)
+    proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert proc.returncode == 124, proc.stderr
+    gc = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(gc, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(gc, 9)
+        raise AssertionError('重新收養嘅 browser 冇被殺')
+
+
+def test_hard_kill_sends_no_signal_when_process_table_unavailable(monkeypatch):
+    """Sol r3：查唔到 ps 就唔用舊 PID 殺人（可能已重用），照 _exit(124)。"""
+    import nba_ladbrokes as mod
+    handlers, killed, exits = {}, [], []
+    monkeypatch.setattr(mod.signal, 'signal', lambda sig, fn: handlers.__setitem__(sig, fn))
+    monkeypatch.setattr(mod.signal, 'alarm', lambda n: None)
+    tables = iter([{4242: (mod.os.getpid(), 'Tue Dec  9 00:00:00 2026')}])
+
+    def table():
+        try:
+            return next(tables)
+        except StopIteration:
+            raise OSError('ps unavailable')
+    monkeypatch.setattr(mod, '_process_table', table)
+    monkeypatch.setattr(mod.os, 'kill', lambda pid, sig: killed.append(pid))
+
+    class Exit(BaseException):
+        pass
+
+    def fake_exit(code):
+        exits.append(code)
+        raise Exit
+    monkeypatch.setattr(mod.os, '_exit', fake_exit)
+    mod.install_runtime_limit(1, 1)
+    with pytest.raises(mod.RuntimeLimit):
+        handlers[mod.signal.SIGALRM](None, None)                    # 軟限時：記低 4242
+    with pytest.raises(Exit):
+        handlers[mod.signal.SIGALRM](None, None)                    # 硬限時：ps 失敗
+    assert killed == [] and exits == [124]
