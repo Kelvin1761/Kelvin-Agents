@@ -316,3 +316,32 @@ mock_launchctl() { print -r -- "$*" >> "$CALL_LOG"; return 0; }
     assert 'bootout gui/' in log.read_text()
     assert not any('bootout' in line and 'quarterly-screen' in line for line in log.read_text().splitlines())
     assert not lock.exists()
+
+
+def test_installer_rollback_keeps_plist_replaced_after_link(tmp_path):
+    # Sol r4：ln 成功之後有人換咗同名 plist，回滾唔可以刪人哋個檔（只刪仍係今次 inode 嘅檔）。
+    import os
+    import subprocess
+    source = Path(__file__).resolve().parents[2] / 'central_wong_choi/install_quarterly_screen.sh'
+    script = tmp_path / 'repo/.agents/skills/central_wong_choi/install.sh'
+    script.parent.mkdir(parents=True)
+    overrides = """
+plutil() { return 0; }
+mock_launchctl() {
+  print -r -- "$*" >> "$CALL_LOG"
+  if [[ "$1" = bootstrap && "$*" = *quarterly-seal* ]]; then
+    rm -f "$3"; print -r -- other > "$3"; return 1
+  fi
+  return 0
+}
+"""
+    body = source.read_text().replace('[ "$TZ_NAME" = "Australia/Sydney" ]', '[ 1 = 1 ]')
+    body = body.replace('set -eu', 'set -eu\n' + overrides).replace('"${WC_LAUNCHCTL_BIN:-launchctl}"', '"mock_launchctl"')
+    script.write_text(body)
+    agents = tmp_path / 'agents'
+    env = dict(os.environ, WC_LAUNCH_AGENTS_DIR=str(agents), CALL_LOG=str(tmp_path / 'calls'))
+    result = subprocess.run(['/bin/zsh', str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    other = agents / 'com.antigravity.central-wong-choi.quarterly-seal.plist'
+    assert other.read_text().strip() == 'other', result.stderr
+    assert not (agents / 'com.antigravity.central-wong-choi.quarterly-screen.plist').exists()

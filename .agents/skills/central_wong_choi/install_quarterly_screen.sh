@@ -21,8 +21,10 @@ cleanup() {
     for OLD in "${loaded[@]}"; do
       "$LAUNCHCTL" bootout "$DOMAIN/$OLD" 2>/dev/null || true
     done
+    # 只刪仍然係今次落盤嗰個 inode 嘅檔（同 stage 檔 hard link），人哋換咗就唔掂。
     for OLD in "${written[@]}"; do
-      rm -f "$AGENTS_DIR/$OLD.plist"
+      [[ "$AGENTS_DIR/com.antigravity.central-wong-choi.quarterly-$OLD.plist" -ef "$STAGE_DIR/$OLD.plist" ]] \
+        && rm -f "$AGENTS_DIR/com.antigravity.central-wong-choi.quarterly-$OLD.plist"
     done
   fi
   [[ -z "$STAGE_DIR" ]] || rm -rf "$STAGE_DIR"
@@ -60,8 +62,10 @@ for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   DEST="$AGENTS_DIR/$LABEL.plist"
   chmod 644 "$STAGE_DIR/$KIND.plist" || cleanup 1
+  [[ ! -e "$DEST" && ! -L "$DEST" ]] || cleanup 1
   ln "$STAGE_DIR/$KIND.plist" "$DEST" || cleanup 1
-  written+=("$LABEL")
+  [[ "$DEST" -ef "$STAGE_DIR/$KIND.plist" ]] || cleanup 1
+  written+=("$KIND")
   "$LAUNCHCTL" bootstrap "$DOMAIN" "$DEST" || cleanup 1
   loaded+=("$LABEL")
   "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null || cleanup 1
