@@ -665,3 +665,25 @@ def test_missing_split_never_reads_baseline_even_with_full_l3(tmp_path, monkeypa
     monkeypatch.setattr(Path, 'read_bytes', guarded)
     p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
     assert p['status'] == p['power']['status'] == 'power_profile_missing'
+
+
+@pytest.mark.parametrize('full_l3', [False, True])
+def test_empty_cutoff_window_is_retryable(tmp_path, full_l3):
+    base = prepare(tmp_path)
+    config = tmp_path / 'learning/power_config.json'
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    profile = json.loads(config.read_text())
+    profile['au']['window_end'] = '2026-05-31'
+    config.write_text(json.dumps(profile))
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW,
+                               runner=lambda *a: pytest.fail('empty corpus reached runner'))[0]
+    assert blocked['status'] == blocked['power']['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    profile['au']['window_end'] = '2026-06-30'
+    config.write_text(json.dumps(profile))
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').unlink()
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    actual = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert actual['status'] == 'power_ok' and actual['arm_id'] == blocked['arm_id']

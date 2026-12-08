@@ -206,7 +206,7 @@ def test_dev_symlink_rejected(tmp_path):
     path.symlink_to('au.json')
     with pytest.raises(OSError):
         split.read_dev(tmp_path, 'au')
-    with pytest.raises(OSError):
+    with pytest.raises(ValueError, match='empty dev'):
         split.export_dev(tmp_path, 'au', b'{"races": []}')
 
 
@@ -214,5 +214,16 @@ def test_dev_symlink_rejected(tmp_path):
 def test_au_export_rejects_mismatched_or_unsafe_meeting(tmp_path, meeting):
     split.freeze_split(tmp_path, 'au', ['2024-07-31'], 'test', {})
     raw = json.dumps({'races': [{'date': '2024-07-31', 'meeting': meeting}]}).encode()
-    split.export_dev(tmp_path, 'au', raw)
-    assert split.read_dev(tmp_path, 'au') == []
+    with pytest.raises(ValueError, match='empty dev'):
+        split.export_dev(tmp_path, 'au', raw)
+    assert not (tmp_path / 'learning/splits/au.dev.json').exists()
+
+
+def test_previously_sealed_empty_dev_rejected(tmp_path):
+    import hashlib
+    split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
+    path = tmp_path / 'learning/splits/au.dev.json'
+    path.write_bytes(b'[]')
+    path.with_suffix('.sha256').write_text(hashlib.sha256(b'[]').hexdigest())
+    with pytest.raises(ValueError, match='invalid dev corpus'):
+        split.read_dev(tmp_path, 'au')

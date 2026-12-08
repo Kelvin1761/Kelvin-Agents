@@ -93,6 +93,10 @@ def verify_snapshot_dir(folder: Path) -> str:
     Returns the manifest's own sha256 for the fit's source record (Sol r2)."""
     folder = Path(folder)
     manifest_path = folder / "manifest.json"
+    if folder.is_symlink() or manifest_path.is_symlink():
+        raise ValueError("snapshot or manifest symlink rejected")
+    if not manifest_path.resolve().is_relative_to(folder.resolve()):
+        raise ValueError("manifest outside snapshot")
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     listed = {}
@@ -115,9 +119,13 @@ class PinnedSnapshotCore:
     """Delegates to the reflector core, but select_prerace_snapshot always returns
     the one snapshot already verified against its manifest."""
 
-    def __init__(self, core, pinned):
+    def __init__(self, core, pinned, results=None):
         self._core = core
         self._pinned = pinned
+        self._results = results
+
+    def find_existing_results_file(self, *_args, **_kwargs):
+        return self._results
 
     def select_prerace_snapshot(self, *_args, **_kwargs):
         return self._pinned
@@ -146,11 +154,13 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
             raise ValueError(f"meeting symlink rejected: {name}")
         # The reflector reads manifests during selection, so validate all roots
         # and markers before giving it the meeting, not after it selects a file.
+        allowed_roots = []
         for snap_name in core.SNAPSHOT_DIRS:
             local = folder / snap_name
             marker = paths.snapshot_offload_marker(folder, snap_name)
             if local.is_symlink() or marker.is_symlink():
                 raise ValueError(f"snapshot path symlink rejected: {name}")
+            target = local
             if not local.is_dir() and marker.is_file():
                 try:
                     rel = json.loads(marker.read_text(encoding='utf-8'))['archive_relpath']
@@ -162,13 +172,32 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
                             raise ValueError('offload target symlink rejected')
                 except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
                     raise ValueError(f"invalid offload marker: {name}") from exc
+            if target.is_dir():
+                root = target.resolve()
+                allowed_roots.append(root)
+                for child in target.iterdir():
+                    if child.is_symlink():
+                        raise ValueError(f"snapshot directory symlink rejected: {name}")
+                    if child.is_dir():
+                        if not child.resolve().is_relative_to(root):
+                            raise ValueError("snapshot outside root")
+                        manifest = child / 'manifest.json'
+                        if manifest.is_symlink() or not manifest.resolve().is_relative_to(root):
+                            raise ValueError("snapshot manifest symlink or outside root")
         snapshot, created, cutoff = core.select_prerace_snapshot(folder, "au")
         if snapshot is None or created is None or cutoff is None or created >= cutoff:
             continue
+        if Path(snapshot).is_symlink() or not any(Path(snapshot).resolve().is_relative_to(root) for root in allowed_roots):
+            raise ValueError("selected snapshot outside meeting roots")
         manifest_sha = verify_snapshot_dir(Path(snapshot))
+        results = core.find_existing_results_file("au", folder)
+        if results is not None:
+            results = Path(results)
+            if results.is_symlink() or not results.resolve().is_relative_to(folder.resolve()):
+                raise ValueError("results symlink or outside meeting")
         # Hand the verified snapshot itself to the collector: no second selection
         # that could resolve a different folder with the same name (Sol r3).
-        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff)), zero)
+        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff), results), zero)
         if any(r.get("snapshot") != Path(snapshot).name for r in got):
             raise ValueError(f"collected rows not from the verified snapshot: {name}")
         if got and sources is not None:

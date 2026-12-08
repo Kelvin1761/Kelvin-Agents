@@ -291,3 +291,39 @@ def test_fit_rejects_unsafe_meeting_before_collector(meeting):
         fit_weights(compile_au_arm(manifest()), _json.dumps(raw).encode(), fit_cutoff='2026-12-01',
                     born='2026-12-02T00:00:00Z', direction='model_over',
                     collect_races=lambda *a: pytest.fail('collector called'))
+
+
+@pytest.mark.parametrize('case', ['snapshot', 'manifest', 'results', 'outside'])
+def test_collector_rejects_links_before_read(tmp_path, monkeypatch, case):
+    import corpus_paths
+    from types import SimpleNamespace
+    from datetime import datetime, timezone, timedelta
+    root = tmp_path / 'corpus'
+    folder = root / '2026-06-01_Test'
+    snaproot = folder / '_prediction_snapshots'
+    snaproot.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    _snapshot(outside, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    snap = snaproot / 's1'
+    if case == 'snapshot':
+        snap.symlink_to(outside, target_is_directory=True)
+    else:
+        _snapshot(snap, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    if case == 'manifest':
+        (snap / 'manifest.json').unlink()
+        (snap / 'manifest.json').symlink_to(outside / 'manifest.json')
+    result = folder / 'Race_Results_test.json'
+    if case == 'results':
+        result.symlink_to(outside / 'manifest.json')
+    else:
+        result.write_text('{}')
+    now = datetime.now(timezone.utc)
+    selected = outside if case == 'outside' else snap
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *a: (selected, now, now + timedelta(hours=1)),
+        find_existing_results_file=lambda *a: result)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: pytest.fail('unsafe input reached collector'))
+    with pytest.raises(ValueError):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [folder.name])

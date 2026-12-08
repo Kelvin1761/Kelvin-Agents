@@ -308,6 +308,8 @@ def export_dev(control_root, domain, raw_bytes):
         records = [json.loads(line) for line in raw_bytes.decode('utf-8').splitlines() if line.strip()]
     keys = set(manifest['keys'])
     selected = [row for row in records if _record_key(row, domain, manifest) in keys]
+    if not selected:
+        raise ValueError('empty dev corpus')
     raw = json.dumps(selected, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
     digest = hashlib.sha256(raw).hexdigest()
     target = _path(control_root, domain).with_name(domain + '.dev.json')
@@ -353,7 +355,7 @@ def read_dev(control_root, domain, *, with_digest=False):
             raise ValueError('dev corpus seal mismatch')
     records = json.loads(raw)
     keys = set(manifest['keys'])
-    if not isinstance(records, list) or any(not isinstance(r, dict) or _record_key(r, domain, manifest) not in keys for r in records):
+    if not isinstance(records, list) or not records or any(not isinstance(r, dict) or _record_key(r, domain, manifest) not in keys for r in records):
         raise ValueError('invalid dev corpus')
     return (records, hashlib.sha256(raw).hexdigest()) if with_digest else records
 

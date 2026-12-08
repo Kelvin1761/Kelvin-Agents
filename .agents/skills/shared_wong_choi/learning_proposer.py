@@ -211,6 +211,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         window = window_details(baseline_raw, domain, profile.get('window_end'), split=split) if domain in ('au', 'hkjc') else None
         if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
+        if window:
+            dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
         profile_error = None
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         baseline_raw = None
