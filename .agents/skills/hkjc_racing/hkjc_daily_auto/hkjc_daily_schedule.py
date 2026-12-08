@@ -448,11 +448,14 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
                         race_match.group(1) == race and venue_match.group(1) == venue and
                         card.name.startswith(meeting_day.strftime("%m-%d") + " ")):
                     raise RuntimeError("racecard identity mismatch")
-                time_match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", content, re.M)
-                if not time_match:
+                time_matches = re.findall(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})\s*$", content, re.M)
+                if not time_matches:
                     continue
+                if len(time_matches) != 1:
+                    raise RuntimeError("ambiguous racecard time")
+                time_match = time_matches[0]
                 start = datetime(meeting_day.year, meeting_day.month, meeting_day.day,
-                                 int(time_match.group(1)), int(time_match.group(2)),
+                                 int(time_match[0]), int(time_match[1]),
                                  tzinfo=ZoneInfo("Asia/Hong_Kong"))
                 races[race] = start.astimezone(timezone.utc).isoformat()
                 sources[race] = {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}
@@ -484,11 +487,28 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
     captured_at = at or now_local()
+    sealed = _sealed_race_start_times(meeting_dir, captured_at)
+    # Preserve the original decision clock when all timetable inputs are unchanged.
+    manifests = sorted((meeting_dir / "Prediction_Snapshots").glob("*/manifest.json"), reverse=True)
+    if manifests:
+        try:
+            previous = manifests[0].parent / "Race_Start_Times.sealed.json"
+            old_raw = previous.read_bytes()
+            old, new = json.loads(old_raw), json.loads(sealed)
+            manifest = json.loads(manifests[0].read_bytes())
+            entry = next(x for x in manifest["files"] if x["name"] == previous.name)
+            if (hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
+                    and old.get("decision_at") == manifest.get("created_at")
+                    and {k: v for k, v in old.items() if k != "decision_at"}
+                    == {k: v for k, v in new.items() if k != "decision_at"}):
+                sealed = old_raw
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            pass
     return create_immutable_snapshot(
         meeting_dir, domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
-        additional_files={"Race_Start_Times.sealed.json": _sealed_race_start_times(meeting_dir, captured_at)},
+        additional_files={"Race_Start_Times.sealed.json": sealed},
         reuse_latest_only=True,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),

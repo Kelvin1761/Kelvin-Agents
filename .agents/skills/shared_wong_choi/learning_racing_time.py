@@ -50,7 +50,11 @@ def sealed_race_times(raw, decision_at, race):
         races = doc['races']
         if not isinstance(races, dict):
             return None
-        start, first = _utc(races[str(race)]), _utc(races['1'])
+        missing = doc.get('missing')
+        if not isinstance(missing, list) or missing or not races:
+            return None
+        start = _utc(races[str(race)])
+        first = min(_utc(value) for value in races.values())
         return start, first
     except (KeyError, TypeError, ValueError, OverflowError, UnicodeError):
         return None

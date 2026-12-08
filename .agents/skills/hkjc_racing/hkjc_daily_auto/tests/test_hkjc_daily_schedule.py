@@ -597,3 +597,14 @@ def test_sealed_rejects_mismatched_identity_and_duplicate_cards(tmp_path):
     card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
     (meeting / 'copy Race 1 排位表.md').write_text(card.read_text())
     assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_timetable_rejects_two_times_and_reuses_unchanged_seal(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert first == second
+    card.write_text(card.read_text() + '開跑時間: 15:00\n')
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'

@@ -557,3 +557,18 @@ def test_nonfinite_bootstrap_cannot_make_other_arm_pass(monkeypatch):
     for invalid in (float("nan"), float("inf"), -1, 2):
         evs[ids[0]] = _ev(invalid, "FAIL")
         assert F.family_verdicts(evs)[ids[1]]["verdict"] == "FAIL"
+
+
+def test_registered_status_collection_uses_same_strict_candidates(monkeypatch, tmp_path):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', end_date='2027-12-01')
+    base = object()
+    monkeypatch.setattr(F.H1, '_core', lambda: base)
+    checked = []
+    def collect_meeting(_arm, _meeting, core, _weights):
+        checked.append(core)
+        return [], {'source': 'snapshot', 'skipped_races': 0}
+    monkeypatch.setattr(F, 'collect_meeting', collect_meeting)
+    F.collect(arm, [tmp_path], {})
+    assert len(checked) == 1 and isinstance(checked[0], F.StrictJudgeCore)
+    assert checked[0]._core is base

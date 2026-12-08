@@ -14,6 +14,13 @@ import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
 from learning_racing_time import valid_witness
 
+WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
+
+def _witness_root(root):
+    if root is not None and Path(root).resolve() != WITNESS_ROOT.resolve():
+        raise ValueError("untrusted witness root")
+    return WITNESS_ROOT
+
 def manifests(data_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
         raise ValueError('tests must inject data_root')
@@ -48,18 +55,17 @@ def manifests(data_root=None):
                         yield domain, path, relative.as_posix()
 
 def observe(*, root=None, data_root=None, now=None):
-    root = Path(root) if root is not None else hypothesis_judge.control_root()
+    root = _witness_root(root)
     chain = Chain(root, 'snapshot_observations')
     with chain.locked():
         rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
         count = 0
-        for domain, path, relative in manifests(data_root):
-            try:
-                sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            except FileNotFoundError:
-                continue
+        # Read the whole inventory before appending: an unreadable source is offline.
+        inventory = [(domain, relative, hashlib.sha256(path.read_bytes()).hexdigest())
+                     for domain, path, relative in manifests(data_root)]
+        for domain, relative, sha in inventory:
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
             key = (domain, relative, sha)
             if key in seen: continue
@@ -74,7 +80,7 @@ def observe(*, root=None, data_root=None, now=None):
 def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc
     try:
-        root = Path(root) if root is not None else hypothesis_judge.control_root()
+        root = _witness_root(root)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         chain = Chain(root, 'snapshot_observations')
         if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return None

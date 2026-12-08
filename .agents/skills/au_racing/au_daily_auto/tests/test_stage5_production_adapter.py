@@ -296,7 +296,7 @@ def test_prediction_snapshot_seals_timetable_and_hash(tmp_path, monkeypatch):
 
     folder = _prediction_meeting(tmp_path)
     start = datetime(2026, 9, 19, 12, tzinfo=ZoneInfo('Australia/Sydney'))
-    raw = json.dumps({'races': {'1': start.timestamp(), '2': None}}).encode()
+    raw = json.dumps({'venue': 'Test', 'races': {'1': start.timestamp()}}).encode()
     (folder / 'Race_Start_Times.json').write_bytes(raw)
     monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
     with mock.patch.object(schedule, 'record_prediction_decision_if_configured',
@@ -311,7 +311,7 @@ def test_prediction_snapshot_seals_timetable_and_hash(tmp_path, monkeypatch):
     assert sealed['source'] == {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(raw).hexdigest()}
     assert sealed['decision_at'] == datetime.fromisoformat(manifest['created_at']).astimezone(timezone.utc).isoformat()
     assert sealed['races']['1'] == start.astimezone(timezone.utc).isoformat()
-    assert sealed['missing'] == ['2']
+    assert sealed['missing'] == []
 
 
 def test_prediction_snapshot_missing_timetable_is_unavailable(tmp_path, monkeypatch):
@@ -327,7 +327,7 @@ def test_prediction_snapshot_missing_timetable_is_unavailable(tmp_path, monkeypa
 def test_sealed_naive_sydney_times_cross_daylight_saving(tmp_path):
     folder = tmp_path / '2026-10-04 Test Race 1-2'
     folder.mkdir()
-    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Test', 'races': {
         '1': '2026-10-04T01:30:00', '2': '2026-10-04T03:30:00'}}))
     result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
     assert result['races'] == {'1': '2026-10-03T15:30:00+00:00',
@@ -337,9 +337,18 @@ def test_sealed_naive_sydney_times_cross_daylight_saving(tmp_path):
 def test_sealed_timetable_rejects_wrong_day_and_abandoned_and_infers_gaps(tmp_path):
     folder = tmp_path / '2026-10-04 Test Race 1-4'
     folder.mkdir()
-    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Test', 'races': {
         '1': '2026-10-04T12:00:00+11:00', '2': '2026-10-05T12:00:00+11:00',
         '3': '2026-10-04T14:00:00+11:00'}, 'abandoned': [3]}))
     result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
     assert set(result['races']) == {'1'}
-    assert result['missing'] == ['2', '3', '4']
+    assert result['missing'] == ['2', '4']
+
+
+def test_sealed_timetable_rejects_wrong_venue_and_race_number(tmp_path):
+    folder = tmp_path / '2026-10-04 Test Race 1-2'; folder.mkdir()
+    path = folder / 'Race_Start_Times.json'
+    path.write_text(json.dumps({'venue': 'Other', 'races': {'1': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
+    path.write_text(json.dumps({'venue': 'Test', 'races': {'3': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'

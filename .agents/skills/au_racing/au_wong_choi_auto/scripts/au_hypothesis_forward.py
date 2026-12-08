@@ -531,7 +531,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
 
 
 def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], dict]:
-    core = core or H1._core()
+    core = core or (StrictJudgeCore(H1._core()) if arm.registered else H1._core())
     races, sources, skipped, offline = [], defaultdict(int), 0, []
     for m in meetings:
         got, info = collect_meeting(arm, Path(m), core, weights)

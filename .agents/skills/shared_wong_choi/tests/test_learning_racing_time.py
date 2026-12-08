@@ -27,7 +27,7 @@ def test_utc_order_across_midnight_and_daylight_saving():
 
 def test_sealed_times_require_matching_decision_and_first_race():
     decision = '2026-12-08T02:00:00Z'
-    doc = {'decision_at': decision, 'races': {'1': '2026-12-08T03:00:00Z',
+    doc = {'decision_at': decision, 'missing': [], 'races': {'1': '2026-12-08T03:00:00Z',
                                               '2': '2026-12-08T04:00:00Z'}}
     raw = json.dumps(doc).encode()
     start, cutoff = times.sealed_race_times(raw, decision, 2)
@@ -37,4 +37,14 @@ def test_sealed_times_require_matching_decision_and_first_race():
     assert times.sealed_race_times(b'{"status":"unavailable"}', decision, 2) is None
     assert times.sealed_race_times(b'{"races":{},"races":{}}', decision, 2) is None
     del doc['races']['1']
+    doc['missing'] = ['1']
     assert times.sealed_race_times(json.dumps(doc).encode(), decision, 2) is None
+
+
+def test_cutoff_is_earliest_and_incomplete_timetable_rejected():
+    doc = {'decision_at': '2026-12-08T01:00:00Z', 'missing': [],
+           'races': {'2': '2026-12-08T04:00:00Z', '3': '2026-12-08T03:00:00Z'}}
+    start, cutoff = times.sealed_race_times(json.dumps(doc).encode(), doc['decision_at'], 2)
+    assert cutoff.hour == 3 and start.hour == 4
+    doc['missing'] = ['1']
+    assert times.sealed_race_times(json.dumps(doc).encode(), doc['decision_at'], 2) is None

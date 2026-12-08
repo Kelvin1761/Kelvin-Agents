@@ -61,7 +61,7 @@ def _fixture(domain):
             sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'race_count': 1, 'races': {'1': 'scheduled'}})
         else:
             sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: 沙田\n時間: 14:00\n'.encode()
-        sources['Race_Start_Times.sealed.json'] = _raw({'decision_at': day + 'T02:00:00Z', 'races': {'1': day + ('T03:00:00Z' if domain == 'au' else 'T06:00:00Z')}})
+        sources['Race_Start_Times.sealed.json'] = _raw({'decision_at': day + 'T02:00:00Z', 'missing': [], 'races': {'1': day + ('T03:00:00Z' if domain == 'au' else 'T06:00:00Z')}})
         event = meeting
     else:
         key = {'date': day, 'game': 'A_B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
@@ -359,3 +359,21 @@ def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
         other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
         _replace_source(other_m, other_s, mutable, b'later start')
         assert batch([snapshot(other_m, other_s)])['samples'][0]['event_start'] == result['samples'][0]['event_start']
+
+
+def test_late_comparison_still_detects_reschedule(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    race_key = {'meeting': key['meeting'], 'race': 1}
+    first = {'entity_key': race_key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
+    other_m['created_at'] = '2026-12-08T04:00:00Z'
+    seal = json.loads(other_s['Race_Start_Times.sealed.json'])
+    seal['decision_at'] = other_m['created_at']
+    seal['races']['1'] = '2026-12-08T03:30:00Z'
+    _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    late = {'entity_key': race_key, 'manifest_bytes': _raw(other_m), 'sources': other_s, 'comparison_only': True}
+    result = sealed.extract_racing_samples('au', None, [first, late], registered_at='2026-12-08T01:00:00Z')
+    assert result['excluded']['conflict'] == 2 and not result['samples']

@@ -3075,11 +3075,16 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
         if not isinstance(races, dict):
             raise ValueError("races must be an object")
         meeting_day = date.fromisoformat(folder.name[:10])
-        folder_count = re.search(r" Race 1-(\d+)$", folder.name)
+        folder_count = re.fullmatch(r"\d{4}-\d{2}-\d{2} (.+) Race 1-([1-9]\d*)", folder.name)
+        if not folder_count or _venue_key(data.get("venue", "")) != _venue_key(folder_count.group(1)):
+            raise ValueError("timetable venue mismatch")
+        count = int(folder_count.group(2))
+        if any(not re.fullmatch(r"[1-9]\d*", str(k)) or int(k) > count for k in list(races) + data.get("abandoned", [])):
+            raise ValueError("invalid race number")
         known = {m.group(1) for p in folder.glob("Race_*_*")
                  if (m := re.fullmatch(r"Race_(\d+)_(?:Auto_Scoring\.csv|Logic\.json)", p.name))}
         if folder_count:
-            known.update(str(n) for n in range(1, int(folder_count.group(1)) + 1))
+            known.update(str(n) for n in range(1, int(folder_count.group(2)) + 1))
         known.update(str(k) for k in races)
         known.update(str(k) for k in data.get("abandoned", []))
         converted = {}
@@ -3105,7 +3110,7 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
                 continue
         result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
                   "source": {"name": path.name, "sha256": hashlib.sha256(raw).hexdigest()},
-                  "races": converted, "missing": sorted(known - converted.keys())}
+                  "races": converted, "missing": sorted(known - converted.keys() - abandoned)}
     except Exception as exc:  # timetable failure must never block a prediction snapshot
         result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
     return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")

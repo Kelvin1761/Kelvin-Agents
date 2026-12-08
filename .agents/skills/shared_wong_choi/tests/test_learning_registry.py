@@ -16,6 +16,10 @@ from learning_chain import Chain
 
 NOW = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)
 
+@pytest.fixture(autouse=True)
+def isolate_witness_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'control')
+
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
     arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2026Q3', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
@@ -362,14 +366,9 @@ def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
         if path.parent.name == 'vanished': raise FileNotFoundError(path)
         return original(path)
     monkeypatch.setattr(Path, 'read_bytes', disappearing)
-    assert observer.observe(root=root, data_root=data, now=NOW) == 1
-    rows = Chain(root, 'snapshot_observations').verify()
-    assert len(rows) == 1 and '/published/' in rows[0]['path']
-    status = root / 'learning' / 'snapshot_observer_status.json'
-    before = status.read_bytes()
-    monkeypatch.setattr(observer, 'manifests', lambda *_: (_ for _ in ()).throw(OSError('scan failed')))
-    with pytest.raises(OSError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
-    assert status.read_bytes() == before
+    with pytest.raises(FileNotFoundError):
+        observer.observe(root=root, data_root=data, now=NOW)
+    assert not Chain(root, 'snapshot_observations').log.exists()
 
 
 def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
@@ -485,3 +484,9 @@ def test_run_if_family_unchanged_checks_members_inside_lock(tmp_path):
     run(tmp_path, arm, package)
     assert not registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(2))
     assert ran == [1]
+
+
+def test_witness_root_cannot_be_overridden(tmp_path):
+    with pytest.raises(ValueError, match='untrusted'):
+        observer.observe(root=tmp_path / 'fake', data_root=tmp_path)
+    assert observer.first_observation('au', 'a' * 64, NOW, root=tmp_path / 'fake') is None

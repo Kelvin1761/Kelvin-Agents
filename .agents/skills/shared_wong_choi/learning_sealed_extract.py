@@ -169,7 +169,7 @@ def _fingerprint(domain):
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None):
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
     Digests are not authentication.
@@ -228,7 +228,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         else:
             extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
-        if not available <= decision < start or not decision < cutoff:
+        if not comparison_only and (not available <= decision < start or not decision < cutoff):
             raise ValueError('invalid_time_order')
         evidence = {**extracted, 'anchor': 'manifest', 'anchor_strength': 'file_consistency_only',
                     'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'source_sha256': digests,
@@ -265,18 +265,20 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         ok, reasons, evidence = validate_sealed_extract(
             domain, atom, key, manifest_bytes=snapshot['manifest_bytes'],
             sources=snapshot['sources'], extractor_id=domain + '-v1',
-            observation_root=observation_root)
+            observation_root=observation_root, comparison_only=snapshot.get('comparison_only') is True)
         reason = None if ok else reasons[0]
-        # Comparison-only snapshots created after their own sealed first race are not pre-race candidates.
-        if reason == 'invalid_time_order' and snapshot.get('comparison_only') is True:
-            continue
         if reason not in (None, 'no_seal', 'unavailable'):
             reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
-        groups.setdefault(race, []).append((reason, evidence))
+        groups.setdefault(race, []).append((reason, evidence, snapshot.get('comparison_only') is True))
     samples = []
     for entries in groups.values():
-        starts = {(_utc(ev['event_start']), _utc(ev['cutoff'])) for reason, ev in entries if reason is None}
-        reasons = {reason for reason, _ in entries if reason}
+        starts = {(_utc(ev['event_start']), _utc(ev['cutoff'])) for reason, ev, _ in entries if reason is None}
+        reasons = {reason for reason, _, _ in entries if reason}
+        if len(starts) <= 1:
+            entries = [(reason, ev) for reason, ev, comparison in entries
+                       if not (comparison and ev is not None and
+                               _utc(ev['decision_at']) >= min(_utc(ev['event_start']), _utc(ev['cutoff'])))]
+            reasons = {reason for reason, _ in entries if reason}
         if len(starts) > 1:
             reason = 'conflict'
         elif 'no_seal' in reasons:
