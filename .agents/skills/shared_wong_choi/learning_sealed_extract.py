@@ -1,6 +1,6 @@
 """Extract learning evidence from snapshot bytes, without claiming clock authenticity.
 
-The manifest is an integrity anchor only. Independent observed_at is deferred to PR2b.
+Manifest hashes establish file consistency; a verified observation may add a time anchor.
 decision_at is created_at: the published decision is this sealed snapshot.
 AU and NBA writers do not yet seal the required time files.
 """
@@ -275,6 +275,9 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                     'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'source_sha256': digests,
                     'extractor_id': extractor_id, 'extractor_code_sha256': _fingerprint(domain),
                     'available_at': available.isoformat(), 'observed_at': None}
+        from learning_snapshot_observer import observed_before
+        if observed_before(domain, evidence['manifest_sha256'], start):
+            evidence['anchor_strength'] = 'observed_before_start'
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'

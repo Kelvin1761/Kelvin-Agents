@@ -207,6 +207,7 @@ class HkjcOffloadTest(unittest.TestCase):
 # an empty folder once a meeting is offloaded and silently skip it.
 ALLOWED = {
     "wongchoi_paths.py": "the resolver",
+    ".agents/skills/shared_wong_choi/learning_snapshot_observer.py": "local observer resolves racing snapshots and skips offloaded markers",
     ".agents/scripts/offload_prediction_snapshots.py": "the mover",
     ".agents/skills/shared_wong_choi/immutable_snapshot.py": "writer; new snapshots are always local",
     ".agents/skills/shared_racing/race_reflector/scripts/unified_reflector_core.py": "names passed to the resolver",
