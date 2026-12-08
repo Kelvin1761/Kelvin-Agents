@@ -771,22 +771,99 @@ def seal_once(path: Path, payload: dict) -> None:
 
 
 def strict_catalog_meetings() -> list:
-    """WARM catalog 場次：catalog 根固定喺可信根（唔跟 WONGCHOI_CONTROL_STATE_ROOT），而且先完整 scandir
-    records 目錄，同 catalog 自己 glob 到嘅記錄逐個對；對唔上（glob 吞咗錯）就拋錯（Sol r5）。"""
+    """WARM catalog 場次（Sol r5–r6）：catalog 根固定喺可信根；records 用一次嚴格 scandir 列舉、逐個讀
+    （任何 I/O／JSON 錯即拋），再將呢一批交畀 resolver（唔再 glob）；resolved 目錄用 os.stat 嚴格確認。"""
+    import stat as _stat
+    if str(SKILLS) not in sys.path:
+        sys.path.insert(0, str(SKILLS))
+    from shared_wong_choi.corpus_catalog import MEETING_ARTIFACT_CLASSES, resolve_catalog_artifacts
     catalog_root = production_learning_root() / "storage" / "catalog"
     records = catalog_root / "records"
     try:
         with os.scandir(records) as it:
-            strict_names = sorted(e.name for e in it if e.name.endswith(".json"))
+            names = sorted(e.name for e in it if e.name.endswith(".json"))
     except FileNotFoundError:
         return []
-    globbed = sorted(p.name for p in records.glob("*.json"))
-    if globbed != strict_names:
-        raise OSError(f"catalog records 列舉唔一致：scandir {len(strict_names)} vs glob {len(globbed)}")
-    if str(SKILLS) not in sys.path:
-        sys.path.insert(0, str(SKILLS))
-    from shared_wong_choi.corpus_catalog import catalog_meeting_locations
-    return catalog_meeting_locations(catalog_root=catalog_root, domain="au")
+    loaded = []
+    for name in names:
+        path = records / name
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError(f"catalog record 唔係 object：{name}")
+        if payload.get("schema_version") == "wong-choi-artifact/v1":
+            loaded.append((path, payload))
+    report = resolve_catalog_artifacts(catalog_root=catalog_root, domain="au",
+                                       artifact_classes=MEETING_ARTIFACT_CLASSES, strict=True, loaded_records=loaded)
+    out = []
+    for item in report["artifacts"]:
+        path = Path(str(item["resolved"]))
+        if not _stat.S_ISDIR(os.stat(path).st_mode):
+            raise OSError(f"catalog 場次唔係目錄：{path}")
+        out.append((str(item.get("logical_name") or path.name), path))
+    return out
+
+
+class StrictJudgeCore:
+    """判決路徑專用（Sol r6）：賽果檔同賽前快照用嚴格列舉，揀中嘅快照要過 manifest 逐檔 SHA 驗證；
+    任何 I/O 錯誤都拋出（caller 當 offline，唔封），唔准將「讀唔到」當「缺數」。其他方法照舊委派。"""
+
+    def __init__(self, core):
+        self._core = core
+
+    def __getattr__(self, name):
+        return getattr(self._core, name)
+
+    @staticmethod
+    def _names(folder: Path) -> list[str]:
+        with os.scandir(folder) as it:
+            return sorted(e.name for e in it)
+
+    def find_existing_results_file(self, platform: str, meeting_dir: Path):
+        import fnmatch
+        names = self._names(Path(meeting_dir))
+        js = [n for n in names if fnmatch.fnmatchcase(n, "Race_Results_*.json")]
+        if js:
+            return Path(meeting_dir) / js[0]
+        return Path(meeting_dir) / "Race_Results_Reflector.md" if "Race_Results_Reflector.md" in names else None
+
+    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
+        import fnmatch
+        import au_registered_arm as R
+        from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
+        meeting_dir = Path(meeting_dir)
+        post = self._core.au_prerace_cutoff(meeting_dir)
+        if post is None:
+            return (None, None, None)
+        best = None
+        for name in self._core.SNAPSHOT_DIRS:
+            try:
+                os.stat(meeting_dir / name)
+            except FileNotFoundError:
+                try:
+                    os.stat(snapshot_offload_marker(meeting_dir, name))
+                except FileNotFoundError:
+                    continue                      # 真係冇快照
+            base = prediction_snapshot_dir(meeting_dir, name)     # 外置碟讀唔到 = SnapshotArchiveOffline
+            for sub in self._names(base):
+                folder = base / sub
+                try:
+                    raw = (folder / "manifest.json").read_text(encoding="utf-8")
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                try:
+                    created = datetime.fromisoformat(json.loads(raw)["created_at"])
+                except (ValueError, KeyError, TypeError):
+                    continue                      # 格式壞（唔係 I/O）同原版一樣跳過
+                if created.tzinfo is None or created >= post:
+                    continue
+                if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in self._names(folder)):
+                    continue
+                if best is None or created > best[1]:
+                    best = (folder, created)
+        if best is None:
+            return (None, None, post)
+        R.verify_snapshot_dir(best[0])            # 每個檔對 manifest SHA；之後讀取嘅都係已驗內容
+        return (best[0], best[1], post)
 
 
 def strict_meeting_list(root: Path, since: str) -> list[Path]:
@@ -830,7 +907,11 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
         if registered_expiry_path(arm).exists():
             per[arm.id] = None
             continue
-        races, sources = collect(arm, meetings, load_frozen(arm))
+        try:
+            races, sources = collect(arm, meetings, load_frozen(arm), core=StrictJudgeCore(H1._core()))
+        except (OSError, ValueError) as exc:          # 讀唔到 ≠ 缺數：擋住，唔封（Sol r6）
+            offline.append(f"io_error:{arm.id}:{type(exc).__name__}")
+            continue
         offline += sources["offline"]
         counts = forward_counts(arm, races)
         if counts["cutoff"] is not None:

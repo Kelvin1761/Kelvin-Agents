@@ -599,14 +599,24 @@ def test_catalog_uses_trusted_root_and_strict_listing(monkeypatch, tmp_path):
     assert F.strict_catalog_meetings() == []                  # 冇 records = 冇 catalog
     records = tmp_path / "trusted" / "storage" / "catalog" / "records"
     records.mkdir(parents=True)
-    (records / "a.json").write_text("{}")
+    (records / "a.json").write_text(json.dumps({"schema_version": "wong-choi-artifact/v1", "domain": "au"}))
+    (records / "b.json").write_text(json.dumps({"schema_version": "other"}))
     seen = {}
     import shared_wong_choi.corpus_catalog as C
-    monkeypatch.setattr(C, "catalog_meeting_locations", lambda **kw: seen.update(kw) or [])
-    assert F.strict_catalog_meetings() == [] and seen["catalog_root"] == tmp_path / "trusted" / "storage" / "catalog"
-    monkeypatch.setattr(type(records), "glob", lambda self, pat: iter([]))     # glob 吞錯 = 少咗
-    with pytest.raises(OSError, match="唔一致"):
-        F.strict_catalog_meetings()
+    monkeypatch.setattr(C, "resolve_catalog_artifacts", lambda **kw: seen.update(kw) or {"artifacts": []})
+    monkeypatch.setattr(C, "_load_records", lambda root: pytest.fail("唔准再 glob"))
+    assert F.strict_catalog_meetings() == []
+    assert seen["catalog_root"] == tmp_path / "trusted" / "storage" / "catalog"
+    assert [p.name for p, _ in seen["loaded_records"]] == ["a.json"]       # 用嚴格列舉嗰批
+    (records / "c.json").write_text("{bad")
+    with pytest.raises(ValueError):
+        F.strict_catalog_meetings()                                         # 壞記錄唔准吞
+
+
+def test_catalog_resolver_accepts_preloaded_records(tmp_path):
+    import shared_wong_choi.corpus_catalog as C
+    rep = C.resolve_catalog_artifacts(catalog_root=tmp_path, domain="au", loaded_records=[])
+    assert rep["known_artifacts"] == 0 and rep["status"] == "hot_only_unregistered"
 
 
 @pytest.mark.parametrize("verdict", ["", "PENDING", None, 1])
@@ -618,3 +628,68 @@ def test_tracker_accepts_only_final_verdicts(tmp_path, verdict):
     sent = []
     report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(t,))
     assert report["learn_x"]["error"] and sent == []
+
+
+# 10. Sol r6 追加：判決路徑讀唔到 ≠ 缺數
+
+def _snapshot(meeting, created="2026-12-11T09:00:00+11:00"):
+    import hashlib as h
+    snap = meeting / "_prediction_snapshots" / "s1"
+    snap.mkdir(parents=True)
+    files = {"Race_1_Auto_Scoring.csv": "x\n", "Race_1_Logic.json": "{}"}
+    for n, c in files.items():
+        (snap / n).write_text(c)
+    (snap / "manifest.json").write_text(json.dumps({"created_at": created, "files": [
+        {"name": n, "sha256": h.sha256(c.encode()).hexdigest()} for n, c in files.items()]}))
+    return snap
+
+
+def test_strict_core_matches_core_and_verifies_snapshot(tmp_path):
+    core = F.H1._core()
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    (meeting / "Race_Results_1.json").write_text("{}")
+    snap = _snapshot(meeting)
+    strict = F.StrictJudgeCore(core)
+    assert strict.find_existing_results_file("au", meeting) == core.find_existing_results_file("au", meeting)
+    assert strict.select_prerace_snapshot(meeting, "au") == core.select_prerace_snapshot(meeting, "au")
+    (snap / "Race_1_Logic.json").write_text("{ }")                         # 改一個 byte
+    with pytest.raises(ValueError, match="hash mismatch"):
+        strict.select_prerace_snapshot(meeting, "au")
+    empty = tmp_path / "2026-12-12 Flemington"
+    empty.mkdir()
+    assert strict.select_prerace_snapshot(empty, "au")[0] is None          # 真係冇快照 = 冇（唔係錯）
+
+
+def test_strict_core_raises_on_unreadable_listing(tmp_path, monkeypatch):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    _snapshot(meeting)
+    strict = F.StrictJudgeCore(F.H1._core())
+    real = F.os.scandir
+
+    def bad(path):
+        if str(path).endswith("_prediction_snapshots") or str(path).endswith("Randwick"):
+            raise PermissionError("denied")
+        return real(path)
+    monkeypatch.setattr(F.os, "scandir", bad)
+    with pytest.raises(PermissionError):
+        strict.find_existing_results_file("au", meeting)
+    with pytest.raises(PermissionError):
+        strict.select_prerace_snapshot(meeting, "au")
+
+
+def test_io_error_in_collection_blocks_instead_of_sealing(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+
+    def boom(arm, m, w, core=None):
+        assert isinstance(core, F.StrictJudgeCore)
+        raise PermissionError("results")
+    monkeypatch.setattr(F, "collect", boom)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "blocked_offline" and got["blocked"][0].startswith("io_error:L-au-1")
+    assert not F.registered_expiry_path(F.registered()[0]["L-au-1"]).exists()
