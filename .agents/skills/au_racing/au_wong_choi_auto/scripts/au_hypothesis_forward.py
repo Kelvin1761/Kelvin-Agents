@@ -54,6 +54,7 @@ for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_
         sys.path.insert(0, _p)
 
 import learning_sealed_extract  # noqa: E402
+from immutable_snapshot import bounded_regular_read  # noqa: E402
 
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
 
@@ -482,13 +483,13 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
             candidates = core.snapshot_candidates(meeting_dir)
         else:
             path = Path(snapshot)
-            manifest_bytes = (path / "manifest.json").read_bytes()
+            manifest_bytes = bounded_regular_read(path / "manifest.json")
             manifest = json.loads(manifest_bytes)
             names = {x.get("name") for x in manifest.get("files", [])}
             sources = {name: (path / name).read_bytes() for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in names}
             candidates = [(created, manifest_bytes, sources)]
     if arm.registered:
-        selected_sha = hashlib.sha256((Path(snapshot) / "manifest.json").read_bytes()).hexdigest()
+        selected_sha = hashlib.sha256(bounded_regular_read(Path(snapshot) / "manifest.json")).hexdigest()
     results = core.load_structured_results("au", Path(results_file))
     preds = core.load_prediction_rows(Path(snapshot), "au")
     date_s = meeting_dir.name[:10]
@@ -929,7 +930,7 @@ class StrictJudgeCore:
     def _verify(self, folder: Path) -> tuple[datetime, dict[str, str]]:
         """完整驗一個快照目錄 → (created_at, {檔名: sha})。任何唔啱即拋。"""
         import hashlib as _h
-        raw = (folder / "manifest.json").read_bytes()
+        raw = bounded_regular_read(folder / "manifest.json")
         digest = _h.sha256(raw).hexdigest()
         old = self._manifest_hashes.setdefault(str(folder), digest)
         if old != digest:
@@ -1010,7 +1011,7 @@ class StrictJudgeCore:
                 from learning_sealed_extract import validate_sealed_extract
                 seal_sources = {n: self.read_verified(folder, n) for n in
                                 ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if n in listed}
-                manifest_raw = (folder / "manifest.json").read_bytes()
+                manifest_raw = bounded_regular_read(folder / "manifest.json")
                 try:
                     seal_doc = json.loads(seal_sources["Race_Start_Times.sealed.json"])
                     race = min(int(n) for n in seal_doc["races"])
@@ -1032,7 +1033,7 @@ class StrictJudgeCore:
         result = []
         for folder, created in self._candidates.get(Path(meeting_dir).name, []):
             self._verify(folder)
-            manifest = (folder / "manifest.json").read_bytes()
+            manifest = bounded_regular_read(folder / "manifest.json")
             if hashlib.sha256(manifest).hexdigest() != self._manifest_hashes[str(folder)]:
                 raise ValueError("snapshot manifest changed")
             sources = {name: self.read_verified(folder, name) for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in self._verified[str(folder)]}
@@ -1322,14 +1323,18 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         if previous != st:
             H1._atomic_write(out_path, st)
         return st
-    weights = load_frozen(arm)
     since = arm.start if command == "status" else CALIBRATION_SINCE
     from learning_snapshot_observer import WitnessOffline
     try:
-        races, sources = collect(arm, H1.meeting_list(root, since), weights)
+        weights = load_frozen(arm)
+        meetings = strict_meeting_list(root, since) if arm.registered else H1.meeting_list(root, since)
+        races, sources = collect(arm, meetings, weights)
         st = status(arm, races, sources, weights)
-    except WitnessOffline as exc:
-        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False, "blocked": [f"witness_offline:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+    except (WitnessOffline, OSError, ValueError, KeyError, TypeError) as exc:
+        if not arm.registered and not isinstance(exc, WitnessOffline):
+            raise
+        reason = "witness_offline" if isinstance(exc, WitnessOffline) else "collection_offline"
+        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False, "blocked": [f"{reason}:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
         H1._atomic_write(out_path, st)
         return st
     st["verdict_file"] = str(verdict_storage_path(arm))

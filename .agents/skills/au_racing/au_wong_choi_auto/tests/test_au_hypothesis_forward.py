@@ -649,3 +649,36 @@ def test_run_arm_status_offline_clears_ready(monkeypatch, tmp_path):
     result = F.run_arm(H2, 'status', tmp_path / 'status.json', tmp_path)
     assert result['state'] == 'blocked_offline'
     assert result['ready'] is False and result['blocked'] == ['missing meeting']
+
+
+@pytest.mark.parametrize('failure_stage,error', [
+    ('enumerate', OSError('inaccessible')),
+    ('collect', OSError('unreadable')),
+    ('collect', ValueError('invalid manifest')),
+])
+def test_registered_collection_failure_replaces_stale_ready(monkeypatch, tmp_path, failure_stage, error):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', end_date='2027-12-01', family_id='test-family')
+    out = tmp_path / 'status.json'
+    out.write_text('{"ready": true, "state": "ready"}')
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    def enumerate_meetings(*args):
+        if failure_stage == 'enumerate': raise error
+        return [tmp_path]
+    def collect(*args):
+        raise error
+    monkeypatch.setattr(F, 'strict_meeting_list', enumerate_meetings)
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: pytest.fail('must use strict enumeration'))
+    monkeypatch.setattr(F, 'collect', collect)
+    result = F.run_arm(arm, 'status', out, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(out.read_text()) == result
+
+
+def test_strict_manifest_rejects_fifo(tmp_path):
+    import os
+    os.mkfifo(tmp_path / 'manifest.json')
+    with pytest.raises(ValueError):
+        F.StrictJudgeCore(object())._verify(tmp_path)

@@ -16,6 +16,7 @@ import wongchoi_paths as paths
 import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
 from learning_racing_time import valid_witness
+from immutable_snapshot import bounded_regular_read
 
 class WitnessChanged(Exception):
     """Witness changed during a decision; retry from scratch."""
@@ -75,7 +76,7 @@ def observe(*, root=None, data_root=None, now=None):
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
         count = 0
         # Read the whole inventory before appending: an unreadable source is offline.
-        inventory = [(domain, relative, hashlib.sha256(path.read_bytes()).hexdigest())
+        inventory = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
                      for domain, path, relative in manifests(data_root)]
         for domain, relative, sha in inventory:
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
@@ -95,7 +96,7 @@ def verified_observations(*, root=None):
         if not chain.head.is_file() or not chain.backup.is_file():
             raise WitnessOffline('witness chain unavailable')
         rows = chain.verify()
-        status = json.loads((chain.dir / "snapshot_observer_status.json").read_text())
+        status = json.loads(bounded_regular_read(chain.dir / "snapshot_observer_status.json"))
         completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
         now = datetime.now(timezone.utc)
         if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(minutes=30):

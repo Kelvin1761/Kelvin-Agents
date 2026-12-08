@@ -46,3 +46,15 @@ def test_polling_deadline_and_changed_chain(tmp_path, monkeypatch):
         with pytest.raises(observer.WitnessChanged):
             with observer.unchanged_observations():
                 pytest.fail('must not seal')
+
+
+def test_heartbeat_fifo_is_offline(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path)
+    monkeypatch.setattr(observer, 'manifests', lambda root: iter(()))
+    observer.observe(root=tmp_path, data_root=tmp_path)
+    heartbeat = tmp_path / 'learning' / 'snapshot_observer_status.json'
+    heartbeat.unlink()
+    os.mkfifo(heartbeat)
+    with pytest.raises(observer.WitnessOffline):
+        observer.verified_observations(root=tmp_path)
