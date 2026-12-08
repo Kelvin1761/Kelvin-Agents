@@ -26,6 +26,8 @@ import os
 import sys
 from pathlib import Path
 
+MIN_LOADED_RUNNERS = 4
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -186,7 +188,7 @@ def main():
                     "distance": race_analysis.get("distance"), "going": (res.get("race_context") or {}).get("going"),  # walk-forward 研究欄（EXP-20261012-32）
                     "style": (hd.get("_data") or {}).get("running_style_line"),  # walk-forward 研究欄（EXP-20261012-32）
                 })
-            if len(out_rows) >= 4:
+            if len(out_rows) >= MIN_LOADED_RUNNERS:
                 races_out.append({"meeting": meeting_dir.name, "date": date,
                                   "race": race_no, "field": len(out_rows),
                                   "rows": out_rows})

@@ -19,7 +19,7 @@ def test_fixed_id_must_still_be_eligible_on_export_and_read(tmp_path, domain):
             else {'id': 1, 'match_date': '2026-11-30', 'result_status': 'WON'})
     good['settled_at'] = '2026-12-01T00:00:00Z'
     bad_date = dict(good, **({'day': '2026-12-01'} if domain == 'nba' else {'match_date': '2026-12-01'}))
-    bad_settlement = dict(good, settled_at='2026-12-02T00:00:00Z')
+    bad_settlement = dict(good, settled_at='2026-12-02T00:00:01Z')
     raw = ''.join(json.dumps(r) + '\n' for r in (good, bad_date, bad_settlement)).encode()
     split.export_dev(tmp_path, domain, raw)
     assert split.read_dev(tmp_path, domain) == [good]
@@ -81,6 +81,7 @@ def test_freeze_inventory_only_sealed_existing_domain_proposals(tmp_path):
     manifest = split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
     new = proposal('2026Q2', 'au', 'new', b'new')
     assert manifest['exempt_proposals'] == [old]
+    assert split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {}) == manifest
     assert registry.validate_proposal_split({}, tmp_path, 'au', old) is None
     with pytest.raises(ValueError, match='split required'):
         registry.validate_proposal_split({}, tmp_path, 'au', new)
@@ -115,3 +116,150 @@ def test_nba_missing_ledger_does_not_stop_later_settlements(tmp_path, monkeypatc
     monkeypatch.setattr(tracking, '_firewall', lambda: None)
     monkeypatch.setattr(tracking, '_featured_records', lambda day, picks, actuals, sources: list(actuals.values()))
     assert split._nba_records() == [row]
+
+
+def test_au_dates_use_matched_races_not_other_venue(tmp_path):
+    root = tmp_path / 'au'
+    rows = ['Date,Track,Race,Pos,Horse']
+    for day, venue in [('2026-08-05', 'Alpha'), ('2026-08-06', 'Alpha'), ('2026-08-07', 'Other')]:
+        meeting = root / (day + ' Alpha Race 1-1')
+        meeting.mkdir(parents=True)
+        logic = {'race_analysis': {'race_number': 1, 'venue': 'Alpha'},
+                 'horses': {str(i): {'horse_name': 'Horse' + str(i)} for i in range(1, 5)}}
+        (meeting / 'Race_1_Logic.json').write_text(json.dumps(logic))
+        rows.extend(f'{day},{venue},1,{i},Horse{i}' for i in range(1, 5))
+    (root / 'AU_Historical_Raw_Race_Results.csv').write_text('\n'.join(rows))
+    keys, summary = split.contract_dates('au', root)
+    assert summary['date_index_sha256'] == split._keys_hash(keys)
+    assert keys == ['2026-08-05']
+
+
+def test_au_date_index_excludes_invalid_official_results(tmp_path):
+    from au_eval import date_partitions
+    root = tmp_path / 'au'
+    rows = ['Date,Track,Race,Pos,Horse']
+    dates = [f'2026-08-{day:02d}' for day in range(5, 12)]
+    races = []
+    for index, day in enumerate(dates):
+        meeting = root / (day + ' Alpha Race 1-1')
+        meeting.mkdir(parents=True)
+        horses = {str(i): {'horse_name': f'Horse{i}'} for i in range(1, 8)}
+        (meeting / 'Race_1_Logic.json').write_text(json.dumps({
+            'race_analysis': {'race_number': 1, 'venue': 'Alpha'}, 'horses': horses}))
+        positions = range(4, 8) if index == 0 else range(1, 8)
+        rows.extend(f'{day},Alpha,1,{i},Horse{i}' for i in positions)
+        if index:
+            races.append({'date': day})
+    (root / 'AU_Historical_Raw_Race_Results.csv').write_text('\n'.join(rows))
+    keys, summary = split.contract_dates('au', root)
+    indexes, _ = date_partitions(races)
+    assert keys == [races[i]['date'] for i in indexes]
+    assert 'eligible_dates' not in summary
+
+
+def test_au_four_days_last_only_one_matching_runner(tmp_path):
+    from au_eval import date_partitions
+    from au_archive_calibrator import load_historical_results, detect_meeting_track, choose_track_rows, normalize_horse_name, get_true_horse_name
+    from au_dump_engine_leaves import MIN_LOADED_RUNNERS
+    root = tmp_path / 'au'
+    rows = ['Date,Track,Race,Pos,Horse']
+    dates = [f'2026-08-{day:02d}' for day in range(5, 9)]
+    logics = []
+    for index, day in enumerate(dates):
+        meeting = root / (day + ' Alpha Race 1-1')
+        meeting.mkdir(parents=True)
+        horses = {str(i): {'horse_name': f'Horse{i}'} for i in range(1, 5)}
+        if index == 3:
+            horses = {str(i): {'horse_name': 'Horse1' if i == 1 else f'Other{i}'} for i in range(1, 5)}
+        logic = {'race_analysis': {'race_number': 1, 'venue': 'Alpha'}, 'horses': horses}
+        (meeting / 'Race_1_Logic.json').write_text(json.dumps(logic))
+        rows.extend(f'{day},Alpha,1,{i},Horse{i}' for i in range(1, 5))
+        logics.append((day, meeting, logic))
+    results_file = root / 'AU_Historical_Raw_Race_Results.csv'
+    results_file.write_text('\n'.join(rows))
+    official = load_historical_results(results_file)
+    races = []
+    for day, meeting, logic in logics:
+        matched = choose_track_rows(official.get((day, 1), []), detect_meeting_track(meeting, logic))
+        lookup = {normalize_horse_name(row['horse_slug']) for row in matched}
+        if sum(normalize_horse_name(get_true_horse_name(h)) in lookup for h in logic['horses'].values()) >= MIN_LOADED_RUNNERS:
+            races.append({'date': day})
+    indexes, _ = date_partitions(races)
+    keys, summary = split.contract_dates('au', root)
+    assert keys == [races[i]['date'] for i in indexes] == dates[:2]
+    assert summary['eligibility_read'] == 'minimal fields for official loader rule; holdout content not retained'
+    assert dates[2] not in json.dumps(summary) and dates[3] not in json.dumps(summary)
+
+
+def test_interrupted_publication_retries(tmp_path, monkeypatch):
+    original = split.os.replace
+    def interrupted(src, dst):
+        if str(dst).endswith('nba.sha256'):
+            raise OSError('interrupted')
+        return original(src, dst)
+    monkeypatch.setattr(split.os, 'replace', interrupted)
+    with pytest.raises(OSError, match='interrupted'):
+        split.freeze_split(tmp_path, 'nba', ['a'], 'r', {})
+    with pytest.raises(ValueError, match='seal missing'):
+        split.read_split(tmp_path, 'nba')
+    monkeypatch.setattr(split.os, 'replace', original)
+    split.freeze_split(tmp_path, 'nba', ['a'], 'r', {})
+    assert split.read_split(tmp_path, 'nba')['keys'] == ['a']
+
+
+def test_v1_proposal_remains_bound(tmp_path):
+    first = split.freeze_split(tmp_path, 'au', ['2026-08-05'], 'r', {})
+    for ref in ({'domain': 'au', 'version': 1, 'keys_sha256': first['keys_sha256'], 'manifest_sha256': first['manifest_sha256']},
+                {'domain': 'au', 'keys_sha256': first['keys_sha256']}):
+        assert registry.validate_proposal_split({'split': ref}, tmp_path, 'au') == first
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.freeze_split(tmp_path, 'au', ['2026-08-06'], 'r', {}, new_version=True)
+
+def test_hkjc_ignores_files_and_symlinked_directories(tmp_path):
+    (tmp_path / '2021-01-01_file').write_text('x')
+    (tmp_path / '2021-01-02_dir').mkdir()
+    (tmp_path / '2021-01-03_link').symlink_to(tmp_path / '2021-01-02_dir')
+    keys, _ = split.contract_dates('hkjc', tmp_path, win=('2020-09-01', '2024-07-31'))
+    assert keys == ['2021-01-02']
+
+
+def test_parallel_freezes_do_not_overwrite(tmp_path):
+    import multiprocessing
+    ctx = multiprocessing.get_context('fork')
+    start = ctx.Event()
+    queue = ctx.Queue()
+    def writer(key):
+        start.wait()
+        try:
+            value = split.freeze_split(tmp_path, 'nba', [key], 'r', {})
+            queue.put(('ok', value['keys']))
+        except FileExistsError:
+            queue.put(('rejected', [key]))
+    processes = [ctx.Process(target=writer, args=(key,)) for key in ('a', 'b')]
+    for process in processes:
+        process.start()
+    start.set()
+    results = [queue.get(timeout=15) for _ in processes]
+    for process in processes:
+        process.join(15)
+        assert process.exitcode == 0
+    assert sorted(status for status, _ in results) == ['ok', 'rejected']
+    assert split.read_split(tmp_path, 'nba')['keys'] == next(keys for status, keys in results if status == 'ok')
+
+
+def test_interrupted_dev_export_can_retry(tmp_path, monkeypatch):
+    split.freeze_split(tmp_path, 'au', ['2026-08-05'], 'r', {})
+    raw = json.dumps({'races': [{'date': '2026-08-05', 'meeting': '2026-08-05 A'}]}).encode()
+    original = split.os.replace
+    def interrupted(src, dst):
+        if str(dst).endswith('au.dev.sha256'):
+            raise OSError('interrupted')
+        return original(src, dst)
+    monkeypatch.setattr(split.os, 'replace', interrupted)
+    with pytest.raises(OSError, match='interrupted'):
+        split.export_dev(tmp_path, 'au', raw)
+    with pytest.raises(FileNotFoundError):
+        split.read_dev(tmp_path, 'au')
+    monkeypatch.setattr(split.os, 'replace', original)
+    split.export_dev(tmp_path, 'au', raw)
+    assert len(split.read_dev(tmp_path, 'au')) == 1

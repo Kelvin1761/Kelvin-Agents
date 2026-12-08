@@ -38,7 +38,7 @@ def test_symlink_refused(tmp_path):
 
 @pytest.mark.parametrize('count', [0, 1, 2, 7, 20, 100])
 def test_au_matches_date_partitions(count):
-    dates = [(date(2024, 1, 1) + timedelta(days=i)).isoformat() for i in range(count)]
+    dates = [(date(2026, 8, 5) + timedelta(days=i)).isoformat() for i in range(count)]
     indexes, _ = date_partitions([{'date': d} for d in dates])
     dirs = [Path('/unused') / (d + '_meeting') for d in reversed(dates)]
     assert split.au_dev_dates(dirs + dirs) == [dates[i] for i in indexes]
@@ -52,7 +52,7 @@ def test_hkjc_boundaries_and_no_file_reads(monkeypatch):
     monkeypatch.setattr(builtins, 'open', fail)
     monkeypatch.setattr(Path, 'read_bytes', fail)
     assert split.hkjc_dev_dates(dirs) == ['2020-09-01', '2024-07-31']
-    assert split.au_dev_dates(dirs) == ['2020-08-31', '2020-09-01', '2024-07-31']
+    assert split.au_dev_dates(dirs) == []
 
 
 def test_cli_dry_run_and_freeze(tmp_path):
@@ -110,11 +110,11 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
                                      '--control-root', str(control), '--dry-run'])
-    monkeypatch.setattr(split, '_nba_records', lambda: [{'id': 'x', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [{'id': 'x', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}])
     assert split.main() == 0
     assert '1 dev ids' in capsys.readouterr().out
     assert not control.exists()
-    monkeypatch.setattr(split, '_nba_records', lambda: [])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [])
     assert split.main() == 1
     assert 'power_profile_missing' in capsys.readouterr().err
     assert not control.exists()
@@ -122,18 +122,18 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
 
 def test_sports_freeze_manifest_and_missing_never_write(tmp_path, monkeypatch):
     row = {'id': 'nba:2026-11-30:X:featured', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}
-    monkeypatch.setattr(split, '_nba_records', lambda: [row])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [row])
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
-                                     '--control-root', str(control)])
+                                     '--control-root', str(control), '--cutoff-utc', '2026-12-02T00:00:00Z'])
     assert split.main() == 0
     manifest = split.read_split(control, 'nba')
     assert manifest['keys'] == [row['id']]
-    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row], datetime.now(timezone.utc)))
+    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row], datetime(2026, 12, 2, tzinfo=timezone.utc)))
     other = tmp_path / 'empty'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
-                                     '--control-root', str(other)])
-    monkeypatch.setattr(split, '_nba_records', lambda: [])
+                                     '--control-root', str(other), '--cutoff-utc', '2026-12-02T00:00:00Z'])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [])
     assert split.main() == 1
     assert not other.exists()
 
@@ -142,7 +142,7 @@ def test_settlement_cutoff_is_strict():
     cutoff = datetime(2026, 12, 2, tzinfo=timezone.utc)
     nba = {'id': 'x', 'day': '2026-11-30', 'state': 'won'}
     tennis = {'id': 1, 'match_date': '2026-11-30', 'result_status': 'WON'}
-    for time in (None, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', '2026-12-01T00:00:00'):
+    for time in (None, '2026-12-03T00:00:00Z', '2026-12-01T00:00:00'):
         assert split.nba_dev_ids([{**nba, 'settled_at': time}], cutoff) == []
         assert split.tennis_dev_ids([{**tennis, 'settled_at': time}], cutoff) == []
     assert split.nba_dev_ids([{**nba, 'settled_at': '2026-12-01T23:59:59Z'}], cutoff) == ['x']
@@ -170,10 +170,10 @@ def test_manifest_resealed_content_still_rejected(tmp_path):
 
 
 def test_au_population_includes_archive(tmp_path):
-    for name in ('2024-01-01_A', 'Archive/2024-01-02_B'):
+    for name in ('2026-08-05_A', 'Archive/2026-08-06_B'):
         (tmp_path / name).mkdir(parents=True)
     meetings = split.corpus_paths.meeting_dirs(tmp_path)
-    assert split.au_dev_dates(meetings) == ['2024-01-01']
+    assert split.au_dev_dates(meetings) == ['2026-08-05']
 
 
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
@@ -248,3 +248,63 @@ def test_parent_traversal_rejected_before_access(tmp_path, operation):
         else:
             split.read_dev(unsafe, 'au')
     assert not (tmp_path / 'elsewhere').exists()
+
+
+def test_cutoff_inclusive_and_versioned_write_once(tmp_path):
+    cutoff = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    rows = [{'id': 'same', 'day': '2026-11-30', 'state': 'won', 'settled_at': cutoff.isoformat()},
+            {'id': 'late', 'day': '2026-11-30', 'state': 'lost', 'settled_at': '2026-12-02T00:00:01Z'}]
+    ids = split.nba_dev_ids(rows, cutoff)
+    assert ids == ['same'] == split.nba_dev_ids(rows[::-1], cutoff)
+    first = split.freeze_split(tmp_path, 'nba', ids, 'rule', {'settlement_cutoff': cutoff.isoformat()})
+    assert split.freeze_split(tmp_path, 'nba', ids, 'rule', {'settlement_cutoff': cutoff.isoformat()}) == first
+    with pytest.raises(FileExistsError):
+        split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {})
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.freeze_split(tmp_path, 'nba', ids, 'rule', {}, new_version=True)
+    assert split.read_split(tmp_path, 'nba') == first
+
+
+def test_hkjc_replay_date_only_excludes_holdout(tmp_path, monkeypatch):
+    root = tmp_path / 'replay_all'
+    for name in ('2020-08-31_old', '2020-09-01_ShaTin', '2024-07-31_HappyValley',
+                 '2024-07-31_ShaTin', '2024-09-01_holdout', '2021-99-99_invalid', 'not-a-date'):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / 'secret').write_text('must not be opened')
+    def fail(*args, **kwargs):
+        pytest.fail('opened a file while enumerating HKJC')
+    monkeypatch.setattr(builtins, 'open', fail)
+    monkeypatch.setattr(Path, 'open', fail)
+    monkeypatch.setattr(Path, 'read_text', fail)
+    monkeypatch.setattr(Path, 'read_bytes', fail)
+    keys, summary = split.contract_dates('hkjc', root, win=('2020-09-01', '2024-07-31'))
+    assert keys == ['2020-09-01', '2024-07-31']
+    assert set(summary) == {'split_version', 'source_root', 'date_index_sha256',
+                            'source_function_sha256', 'dev_date_count'}
+    assert summary['date_index_sha256'] == split._keys_hash(keys)
+    assert summary['source_root'] == str(root)
+    assert summary['dev_date_count'] == 2
+    assert '2024-09-01' not in json.dumps([keys, summary])
+    # The narrower ruler also applies independently of the fixed safety window.
+    assert split.contract_dates('hkjc', root, win=('2021-01-01', '2024-07-30'))[0] == []
+
+
+def test_hkjc_missing_mount_fails(monkeypatch):
+    monkeypatch.setattr(split.os.path, 'ismount', lambda _: False)
+    with pytest.raises(OSError, match='external volume is not mounted'):
+        split.contract_dates('hkjc', split._HKJC_ROOT, win=('2020-09-01', '2024-07-31'))
+
+
+def test_hkjc_missing_root_fails(tmp_path):
+    with pytest.raises(OSError, match='cannot scan HKJC meeting root'):
+        split.contract_dates('hkjc', tmp_path / 'missing', win=('2020-09-01', '2024-07-31'))
+
+
+def test_rotation_rejected(tmp_path):
+    first = split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'one', {})
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.freeze_split(tmp_path, 'au', ['2024-01-02'], 'two', {}, new_version=True)
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.read_split(tmp_path, 'au', version=2)
+    assert split.optional_split(tmp_path, 'au') == first
