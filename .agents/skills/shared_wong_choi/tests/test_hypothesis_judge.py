@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -22,6 +23,43 @@ def _rows(days, per_day, hit_rate, p=0.3, cohort="tag:A", start="2026-12-01", se
 
 
 H = {"id": "H1", "domain": "au", "born": "2026-11-30", "cohort": ["tag:A"], "direction": "model_under", "state": "watching"}
+
+
+def test_extra_fields_do_not_change_judgement_with_synthetic_rows_fn():
+    def rows_fn(*args):
+        return _rows(40, 70, 0.45)
+    before = rows_fn('au', '2026-11-30', '2027-01-15')
+    after = [dict(row, event_id=f'event-{i}', p_mkt=.4) for i, row in enumerate(before)]
+    assert J.judge(H, before) == J.judge(H, after)
+
+
+def test_sports_existing_keys_and_market(monkeypatch):
+    import post_review_sports as S
+    row = {'date': '2026-12-01', 'key': 'game|player|pts|20.5|over',
+           'hit3': 1, 'p_top3': .6, 'm_top3': .55, 'cohorts': ['tag:A']}
+    monkeypatch.setattr(S, 'nba_rows', lambda *args: ([row], {}))
+    monkeypatch.setattr(S, 'tennis_rows', lambda *args: [dict(row, key=42, m_top3=None)])
+    nba = J.sports_rows('nba', '2026-11-30', '2026-12-01')[0]
+    tennis = J.sports_rows('tennis', '2026-11-30', '2026-12-01')[0]
+    assert nba['event_id'] == 'nba|2026-12-01|game|player|pts|20.5|over'
+    assert nba['p_mkt'] == .55 and tennis['event_id'] == 'tennis|42' and 'p_mkt' not in tennis
+    assert {k: nba[k] for k in ('date', 'y', 'p', 'cohorts')} == {
+        'date': row['date'], 'y': row['hit3'], 'p': row['p_top3'], 'cohorts': set(row['cohorts'])}
+
+
+def test_racing_existing_top3_market_and_identity(monkeypatch):
+    race = {'date': '2026-12-01', 'meeting': 'meeting', 'race': 2, 'published_at': 'yes'}
+    model = SimpleNamespace(default_root=lambda p: None, collect=lambda *a, **kw: ([race], None),
+                            walk_forward=lambda *a: {'2026-12-01': {}},
+                            meeting_list=lambda *a: [SimpleNamespace(name='meeting')])
+    review = SimpleNamespace(_core=lambda: None,
+                             meeting_detail=lambda *a: ({(2, 3): {'rank': 1, 'cohorts': ['tag:A']}}, None),
+                             race_probs=lambda *a: [{'n': 3, 'hit3': 1, 'p_top3': .6, 'm_top3': .5}])
+    monkeypatch.setitem(sys.modules, 'model_probability', model)
+    monkeypatch.setitem(sys.modules, 'post_review', review)
+    assert J.racing_rows('au', '2026-11-30', '2026-12-01') == [{
+        'date': '2026-12-01', 'y': 1, 'p': .6, 'cohorts': {'tag:A'},
+        'event_id': 'au|meeting|2|3', 'p_mkt': .5}]
 
 
 def test_not_enough_stays_blind():

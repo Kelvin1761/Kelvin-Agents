@@ -60,8 +60,9 @@ cohort 條件用 cohort 庫語法、方向、機制解釋）。提案唔會直�
 `<WongChoiControl>/learning/hypotheses.jsonl`，每條：`id、domain、cohort（機器可讀）、direction、born（日期）、source
 （cohort 庫自動／L2 提案／人手）、state`。
 - **篩選唔係每晚**（Astra【高】：逐晚試 = 遲早試到中）：**每季一次**對 cohort 庫全部組別篩；重疊組別先去重，
-  再連組合做 **Holm 校正（α = .05）**。
-- **出世條件**：定向模型殘差嘅校正 CI 下限 **> 3pp**（同 Holm 一齊用），而且同場 log-loss 差顯示市場喺組別入面好過模型。
+  再做 **Holm 校正（α = .05）**。（PR3a 只篩單一條件；DSL 未支援雙項組合，輸出標 `pairs: not_supported_by_dsl`。）
+- **出世條件**：Holm 拒絕 H0（效應 ≤ 3pp），而且同批去水市場 log-loss 嚴格低過模型；Bonferroni 下限只作參考。
+- **季篩安排**：最少有樣本日數 AU 30、HKJC 20、NBA 30、Tennis 30；季末月 20 號封印下一季 family，季後第 8 日篩選。
 - **出世之後**：按賽日整組抽樣（cluster bootstrap），**預先定**達 80% 功效所需場數，兼最少 30 個有樣本賽日；
   只用 `born` 之後嘅賽日，**夠數判一次**：
   - CI 全部 > 3pp → `supported`（交 L4）；CI 全部 < 3pp → `rejected`；跨 3pp → `undecided`（唔延長、唔重判，下季可以重新出世但要新樣本）。

@@ -41,6 +41,56 @@ class JobFreshnessTests(unittest.TestCase):
         self.tmp.cleanup()
 
 
+    def test_quarterly_sidecar_alone_is_not_fresh(self):
+        label = 'central-wong-choi.quarterly-screen'
+        self.assertTrue(self._reg[label][0][0].endswith('/manifest.json'))
+        jf.REGISTRY[label] = ([str(self.t / 'screens' / '*' / 'manifest.json')], 2400)
+        folder = self.t / 'screens' / '2026Q3'
+        folder.mkdir(parents=True)
+        (folder / 'au.ids-abc.json').write_text('[]')
+        self.assertFalse(jf.check(label)['fresh'])
+
+    def test_quarterly_expected_period_cannot_be_masked_by_old_rerun(self):
+        from zoneinfo import ZoneInfo
+        now = datetime(2026, 10, 8, 11, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+        for kind, expected, old in [('screen', '2026Q3', '2026Q2'), ('seal', '2026Q4', '2026Q3')]:
+            label = 'central-wong-choi.quarterly-' + kind
+            jf.REGISTRY[label] = ([str(self.t / kind / '*' / 'manifest.json')], 2400)
+            old_path = self.t / kind / old / 'manifest.json'
+            old_path.parent.mkdir(parents=True)
+            old_path.write_text(json.dumps({'quarter': old, 'status': 'ok', 'domains': {d: {'status': 'ok'} for d in ('au', 'hkjc', 'nba', 'tennis')}}))
+            os.utime(old_path, (now, now))
+            self.assertEqual(jf.classify(label, 0, now=now)[0], 'bad')
+            target = self.t / kind / expected / 'manifest.json'
+            target.parent.mkdir(parents=True)
+            target.write_text(old_path.read_text())  # wrong quarter inside correct path
+            os.utime(target, (now, now))
+            self.assertEqual(jf.classify(label, 0, now=now)[0], 'bad')
+            data = json.loads(target.read_text()); data['quarter'] = expected
+            target.write_text(json.dumps(data)); os.utime(target, (now, now))
+            self.assertEqual(jf.classify(label, 0, now=now)[0], 'ok')
+
+    def test_quarterly_invalid_manifest_and_first_slot(self):
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo('Australia/Sydney')
+        for kind, month, day, quarter in [('screen', 10, 8, '2026Q3'), ('seal', 12, 20, '2027Q1')]:
+            label = 'central-wong-choi.quarterly-' + kind
+            jf.REGISTRY[label] = ([str(self.t / kind / '*' / 'manifest.json')], 2400)
+            slot = datetime(2026, month, day, 10, tzinfo=tz).timestamp()
+            plist = jf.PLIST_DIR / f'com.antigravity.{label}.plist'
+            plist.touch()
+            os.utime(plist, (slot - 3600, slot - 3600))
+            self.assertTrue(jf.check(label, now=slot - 1)['pending_first_run'])
+            self.assertEqual(jf.classify(label, 0, now=slot - 1)[0], 'ok')
+            self.assertEqual(jf.classify(label, 0, now=slot)[0], 'bad')
+            manifest = self.t / kind / quarter / 'manifest.json'
+            manifest.parent.mkdir(parents=True)
+            for raw in ('{broken', '[]', '[1]'):
+                manifest.write_text(raw)
+                os.utime(manifest, (slot, slot))
+                self.assertEqual(jf.check(label, now=slot)['state'], 'failed')
+                self.assertEqual(jf.classify(label, 0, now=slot)[0], 'bad')
+
     def test_sleep_windows_adjust_freshness_and_darkwake_is_awake(self):
         log = ("2026-12-01 00:00:00 +0000 Sleep                \tEntering Sleep\n"
                "2026-12-01 03:00:00 +0000 DarkWake             \tMaintenance\n"
