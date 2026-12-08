@@ -775,3 +775,35 @@ def test_power_error_retry_does_not_reserve_proposal(tmp_path):
     runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
     retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_power_error_retry_with_changed_cutoff(tmp_path):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    base.write_text(json.dumps({'races': [
+        {'date': '2026-06-01', 'meeting': '2026-06-01_Test'},
+        {'date': '2026-06-15', 'meeting': '2026-06-15_Test'},
+    ]}))
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01', '2026-06-15'], 'test', {})
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = {'au': {'base': str(tmp_path / 'learning/splits/au.dev.json'),
+                     'sha256': digest, 'window_end': '2026-06-01'}}
+    config_path.write_text(json.dumps(config))
+    def fail(*args):
+        assert len(json.loads(Path(args[1]).read_text())['races']) == 1
+        raise OSError('transient failure')
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=fail)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('.power-*'))
+    config['au']['window_end'] = '2026-06-30'
+    config_path.write_text(json.dumps(config))
+    def success(*args):
+        assert len(json.loads(Path(args[1]).read_text())['races']) == 2
+        return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=success)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+    snapshot = Path(retried['power']['dev_corpus']['path'])
+    assert len(json.loads(snapshot.read_text())['races']) == 2
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == retried['power']['dev_corpus']['sha256']

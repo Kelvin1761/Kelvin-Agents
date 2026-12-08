@@ -266,16 +266,20 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                 if not snapshot.resolve().is_relative_to(proposal_root.resolve()):
                     raise OSError('dev snapshot outside proposal root')
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    with snapshot.open('xb') as f:
-                        f.write(dev_raw); f.flush(); os.fsync(f.fileno())
-                except FileExistsError:
-                    if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
                 dev_sha = hashlib.sha256(dev_raw).hexdigest()
-                if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
                 reports = []
-                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner, capture=reports)
+                # A failed run must not reserve the immutable snapshot name.
+                with tempfile.TemporaryDirectory(dir=snapshot.parent, prefix='.power-') as temp_dir:
+                    temporary_snapshot = Path(temp_dir) / 'devdata'
+                    temporary_snapshot.write_bytes(dev_raw)
+                    power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(temporary_snapshot), runner=runner, capture=reports)
                 if reports:
+                    try:
+                        with snapshot.open('xb') as f:
+                            f.write(dev_raw); f.flush(); os.fsync(f.fileno())
+                    except FileExistsError:
+                        if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
+                    if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
                     result_path = root / 'learning' / 'power' / arm_id / 'result.json'
                     # Bind the raw seed runs to the exact runner inputs (Sol r6):
                     # the same runs must not back a proposal with a different gap/coverage/corpus.
