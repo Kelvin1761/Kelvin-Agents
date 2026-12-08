@@ -19,6 +19,7 @@ import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_power
 import learning_quota
+import learning_split
 import quarterly_screen as screen
 from learning_chain import canonical
 
@@ -102,8 +103,14 @@ def au_contract_dev_end(dates):
     return unique[-holdout_count - 1].isoformat()
 
 
-def window_details(raw, domain, configured):
+def window_details(raw, domain, configured, *, split=None):
     configured_date = date.fromisoformat(configured) if configured is not None else None
+    if split is not None:
+        if configured_date is None:
+            if domain not in ('au', 'hkjc') or not split['keys']:
+                raise ValueError('window_end missing')
+            configured_date = date.fromisoformat(max(split['keys']))
+        return {'window_end': configured_date.isoformat()}
     if domain != 'au':
         if configured_date is None: raise ValueError('window_end missing')
         return {'window_end': configured_date.isoformat()}
@@ -115,12 +122,12 @@ def window_details(raw, domain, configured):
             'window_end_clamped': configured_date is None or configured_date > contract}
 
 
-def dev_snapshot(raw, domain, window_end):
+def dev_snapshot(raw, domain, window_end, *, split=None):
     """Filter race records before any runner sees the corpus."""
     if domain == 'au':
-        window_end = window_details(raw, domain, window_end)['window_end']
+        window_end = window_details(raw, domain, window_end, split=split)['window_end']
     cutoff = date.fromisoformat(window_end)
-    if domain == 'hkjc':
+    if domain == 'hkjc' and split is None:
         # Read the replay ruler's single authoritative window without importing it.
         ruler = Path(__file__).resolve().parents[1] / 'hkjc_racing' / 'hkjc_reflector' / 'scripts' / 'hkjc_replay_compare_v5.py'
         tree = ast.parse(ruler.read_text(encoding='utf-8'))
@@ -134,12 +141,23 @@ def dev_snapshot(raw, domain, window_end):
     else:
         records = [json.loads(line) for line in raw.decode('utf-8').splitlines() if line.strip()]
     kept, dates = [], []
+    keys = set(split['keys']) if split is not None else None
     for record in records:
+        if keys is not None:
+            if domain in ('au', 'hkjc'):
+                identity = record.get('date')
+            elif domain == 'nba' and record.get('id') in (None, ''):
+                ids = learning_split.nba_dev_ids([record])
+                identity = ids[0] if ids else None
+            else:
+                identity = str(record['id']) if record.get('id') is not None else None
+            if identity not in keys:
+                continue
         try:
-            day = date.fromisoformat(record['date'])
+            day = date.fromisoformat(record.get('date') or record.get('day') or record.get('match_date'))
         except (KeyError, TypeError, ValueError):
             continue
-        if day <= cutoff and (domain != 'hkjc' or day >= date(2020, 9, 1)):
+        if day <= cutoff and (split is not None or domain != 'hkjc' or day >= date(2020, 9, 1)):
             kept.append(record); dates.append(day)
     if not kept or max(dates) > cutoff:
         raise ValueError('empty or invalid dev corpus')
@@ -158,6 +176,10 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     today = now.astimezone(SYDNEY).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
+    try:
+        split = learning_split.read_split(root, domain)
+    except FileNotFoundError:
+        split = None
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()
@@ -192,7 +214,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     try:
         if not baseline_sha or baseline_sha != profile.get('sha256'):
             raise ValueError('baseline missing or sha256 mismatch')
-        window = window_details(baseline_raw, domain, profile.get('window_end')) if domain in ('au', 'hkjc') else None
+        window = window_details(baseline_raw, domain, profile.get('window_end'), split=split) if domain in ('au', 'hkjc') else None
         if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
         profile_error = None
@@ -232,7 +254,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             elif profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
-                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'])
+                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
                 snapshot = out.with_suffix('.devdata')
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -267,7 +289,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
-                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha}
+                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha,
+                    'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         created = _write_once(out, proposal)

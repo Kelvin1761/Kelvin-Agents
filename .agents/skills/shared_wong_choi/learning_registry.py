@@ -13,6 +13,7 @@ import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_quota
 import learning_proposer
+import learning_split
 import learning_power
 import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
@@ -20,6 +21,21 @@ from learning_chain import Chain, canonical, fsync_dir
 SHA = re.compile(r'^[0-9a-f]{64}$')
 SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
+
+def validate_proposal_split(candidate, root, domain):
+    split_ref = candidate.get('split')
+    split = None
+    if split_ref is not None:
+        if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
+            raise ValueError('invalid proposal split')
+        try:
+            split = learning_split.read_split(root, domain)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError('proposal split unavailable or invalid') from exc
+        if split['keys_sha256'] != split_ref['keys_sha256']:
+            raise ValueError('proposal split mismatch')
+    return split
+
 
 def formal_proposal_path(proposal, root):
     proposal_path = Path(proposal).absolute()
@@ -128,6 +144,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
                 raise ValueError('arm ID conflict')
+            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'])
             # A retry must not report success while the quota ledger is inconsistent (Sol r6).
             learning_quota.reconcile(root, rows)
             return sha
@@ -278,7 +295,9 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     quarter = candidate.get('quarter')
     start, end = screen.quarter_bounds(quarter)
     if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
-    if set(candidate) != {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}: raise ValueError('invalid proposer schema')
+    required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
+    if set(candidate) not in (required_candidate, required_candidate | {'split'}): raise ValueError('invalid proposer schema')
+    split = validate_proposal_split(candidate, root, obj['domain'])
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
     screen_raw = screen_path.read_bytes()
@@ -340,14 +359,14 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
             baseline['sha256'] != config['sha256'] or
             hashlib.sha256(raw_base).hexdigest() != baseline['sha256']):
             raise ValueError('baseline artifact mismatch')
-        expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'))
+        expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'), split=split)
         if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
             raise ValueError('baseline window mismatch')
         dev = power['dev_corpus']
         dev_path = proposal_path.with_suffix('.devdata')
         if dev_path.is_symlink() or Path(dev['path']).resolve() != dev_path.resolve(): raise ValueError('dev corpus path mismatch')
         raw_dev = dev_path.read_bytes()
-        expected, info = learning_proposer.dev_snapshot(raw_base, obj['domain'], baseline['window_end'])
+        expected, info = learning_proposer.dev_snapshot(raw_base, obj['domain'], baseline['window_end'], split=split)
         if (raw_dev != expected or hashlib.sha256(raw_dev).hexdigest() != dev['sha256'] or
             any(dev.get(k) != v for k, v in info.items())): raise ValueError('dev corpus mismatch')
     except (KeyError, TypeError, OSError) as exc:

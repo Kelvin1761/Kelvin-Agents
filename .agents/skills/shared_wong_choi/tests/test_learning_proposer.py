@@ -525,3 +525,48 @@ def test_retry_rejects_wrong_month_committed(tmp_path):
         db.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?)", ('2027-01', 'au', 'arm-1', sha, NOW.isoformat(), 'committed'))
     with pytest.raises(ValueError, match='inconsistency'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+
+@pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
+def test_sealed_split_filters_before_snapshot(tmp_path, domain):
+    import learning_split
+    rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    keys = ['2024-07-31'] if domain in ('au', 'hkjc') else ['1']
+    split = learning_split.freeze_split(tmp_path, domain, keys, 'test', {})
+    raw = (json.dumps({'races': rows}) if domain == 'au' else ''.join(json.dumps(r) + '\n' for r in rows)).encode()
+    snapshot, info = proposer.dev_snapshot(raw, domain, '2024-08-01', split=split)
+    kept = json.loads(snapshot)['races'] if domain == 'au' else [json.loads(line) for line in snapshot.splitlines()]
+    assert kept == rows[:1] and info['rows'] == 1
+
+
+def test_au_split_does_not_remove_another_15_percent(tmp_path):
+    import learning_split
+    base = prepare(tmp_path)
+    rows = [{'date': f'2026-06-{i:02}', 'id': i} for i in range(1, 8)]
+    base.write_text(json.dumps({'races': rows}))
+    config_path = tmp_path / 'learning' / 'power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au']['sha256'] = hashlib.sha256(base.read_bytes()).hexdigest()
+    config_path.write_text(json.dumps(config))
+    split = learning_split.freeze_split(tmp_path, 'au', [r['date'] for r in rows[:6]], 'test', {})
+    def runner(domain, snapshot, gap, coverage):
+        assert json.loads(Path(snapshot).read_text())['races'] == rows[:6]
+        return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert proposal['split'] == {'domain': 'au', 'keys_sha256': split['keys_sha256']}
+    assert proposal['power']['dev_corpus']['rows'] == 6
+
+
+def test_registry_rejects_changed_split(tmp_path):
+    import learning_split
+    prepare(tmp_path)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
+    arm = proposal['dsl']
+    (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
+    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
+    split_path = tmp_path / 'learning' / 'splits' / 'au.json'
+    split_path.unlink()
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01', '2026-07-01'], 'test', {})
+    with pytest.raises(ValueError, match='split mismatch'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
