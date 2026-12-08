@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -414,6 +414,44 @@ SNAPSHOT_PATTERNS = (
 )
 
 
+def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
+    """Seal each racecard's Hong Kong post time and its source bytes."""
+    try:
+        meeting_day = date.fromisoformat(meeting_dir.name[:10])
+        cards = sorted(meeting_dir.glob("* Race * 排位表.md"))
+        if not cards:
+            raise ValueError("no racecards")
+        known = {m.group(1) for path in meeting_dir.glob("Race_*_*")
+                 if (m := re.fullmatch(r"Race_(\d+)_(?:Logic\.json|Auto_Scoring\.csv)", path.name))}
+        races, sources = {}, {}
+        for card in cards:
+            match = re.search(r"Race\s+(\d+)\s+排位表\.md$", card.name, re.I)
+            if not match:
+                continue
+            race = match.group(1)
+            known.add(race)
+            try:
+                raw = card.read_bytes()
+                content = raw.decode("utf-8")
+                time_match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", content, re.M)
+                if not time_match:
+                    continue
+                start = datetime(meeting_day.year, meeting_day.month, meeting_day.day,
+                                 int(time_match.group(1)), int(time_match.group(2)),
+                                 tzinfo=ZoneInfo("Asia/Hong_Kong"))
+                races[race] = start.astimezone(timezone.utc).isoformat()
+                sources[race] = {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}
+            except (OSError, UnicodeError, ValueError):
+                continue
+        if not races:
+            raise ValueError("no readable race start times")
+        result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
+                  "source": sources, "races": races, "missing": sorted(known - races.keys())}
+    except Exception as exc:  # timetable failure must never block a prediction snapshot
+        result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+    return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
 def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None) -> Path:
     """Create an immutable pre-race snapshot; identical reruns reuse the last one."""
     if snapshot_offload_marker(meeting_dir, "Prediction_Snapshots").is_file():
@@ -430,10 +468,12 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     })
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
+    captured_at = at or now_local()
     return create_immutable_snapshot(
         meeting_dir, domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
-        at=at or now_local(), capture_file_metadata=True,
+        at=captured_at, capture_file_metadata=True,
+        additional_files={"Race_Start_Times.sealed.json": _sealed_race_start_times(meeting_dir, captured_at)},
         reuse_latest_only=True,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +104,46 @@ def test_prediction_snapshot_is_immutable_and_deduplicated(tmp_path: Path) -> No
     assert third != first
     assert (first / "Race_1_Logic.json").read_text() == '{"horses": {}}'
 
+
+
+def test_snapshot_seals_racecard_start_times_and_manifest(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    card = meeting / "12-08 Race 1 排位表.md"
+    raw = "時間: 18:35\n".encode()
+    card.write_bytes(raw)
+    (meeting / "12-08 Race 2 排位表.md").write_text("時間: 待定\n")
+    (meeting / "Race_3_Logic.json").write_text("{}")
+    at = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=at)
+    sealed_bytes = (snapshot / "Race_Start_Times.sealed.json").read_bytes()
+    sealed = json.loads(sealed_bytes)
+    assert sealed == {"decision_at": "2026-12-08T08:00:00+00:00",
+                      "source": {"1": {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}},
+                      "races": {"1": "2026-12-08T10:35:00+00:00"}, "missing": ["2", "3"]}
+    manifest = json.loads((snapshot / "manifest.json").read_text())
+    entry = next(item for item in manifest["files"] if item["name"] == "Race_Start_Times.sealed.json")
+    assert entry["sha256"] == hashlib.sha256(sealed_bytes).hexdigest()
+
+
+def test_snapshot_start_times_unavailable_does_not_block(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    (meeting / "Race_1_Logic.json").write_text("{}")
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / "Race_Start_Times.sealed.json").read_text())["status"] == "unavailable"
+
+
+def test_snapshot_uses_meeting_date_when_sydney_is_after_midnight(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    (meeting / "12-08 Race 1 排位表.md").write_text("開跑時間：23:30\n")
+    at = datetime(2026, 12, 9, 0, 15, tzinfo=ZoneInfo("Australia/Sydney"))
+    assert at.astimezone(ZoneInfo("Asia/Hong_Kong")).date() == date(2026, 12, 8)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=at)
+    sealed = json.loads((snapshot / "Race_Start_Times.sealed.json").read_text())
+    assert sealed["races"] == {"1": "2026-12-08T15:30:00+00:00"}
+    assert sealed["decision_at"] == "2026-12-08T13:15:00+00:00"
 
 def test_candidate_gate_creates_pr_without_merge(tmp_path: Path) -> None:
     body = tmp_path / "body.md"
