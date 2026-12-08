@@ -153,6 +153,8 @@ def test_strict_dsl_json_then_validate():
 
 @pytest.mark.parametrize('change', [
     {'sealed_at': 'not-a-date'}, {'sealed_at': '2026-12-08'},
+    {'sealed_at': '2099-01-01T00:00:00Z'},            # 登記之後先封印
+    {'sealed_at': '9999-12-31T23:59:59-23:59'},        # 轉 UTC 溢位要 reject 唔係 crash
     {'members': ['bad']}, {'members': [123]}, {'members': []},
     {'members': [['au', ['other'], 'model_over']]},
 ])
@@ -210,3 +212,20 @@ def test_actual_tennis_combination_key_and_gap_boundaries():
     assert at_least(0.05, 0.05) and not at_least(0.049, 0.05)
     assert gen.sports._gap_band_open(-0.05) == '模型低過模型時隱含 ≥5pp'
     assert 'probability_gap.__file__' in gen.source_hashes()
+
+
+def test_family_member_direction_whitelist(tmp_path):
+    a = arm('days_ind'); path = tmp_path / 'learning' / 'families' / (a['family'] + '.json')
+    payload = json.loads(path.read_text())
+    bad = list(payload['members'][0]); bad[2] = 'nonsense'
+    payload['members'].append(bad)
+    payload['sha256'] = dsl.family_digest(payload); path.write_text(json.dumps(payload))
+    assert not dsl.validate_dsl(a, date(2026, 12, 8))[0]
+
+
+def test_strict_json_rejects_overflowing_numbers():
+    with pytest.raises(ValueError):
+        dsl.load_dsl_json('{"x": 1e999}')
+    with pytest.raises(ValueError):
+        dsl.load_dsl_json('{"x": {"y": -1e999}}')
+

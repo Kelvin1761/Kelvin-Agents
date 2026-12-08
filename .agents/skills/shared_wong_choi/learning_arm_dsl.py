@@ -32,7 +32,13 @@ def _strict_json(text):
     def invalid_constant(value):
         raise ValueError('invalid JSON constant: ' + value)
 
-    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid_constant)
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):          # 例如 1e999 → inf
+            raise ValueError('non-finite JSON number: ' + value)
+        return number
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid_constant, parse_float=finite_float)
 
 
 def load_dsl_json(text):
@@ -74,7 +80,10 @@ def family_digest(payload):
     return hashlib.sha256(raw).hexdigest()
 
 
-def read_family(family_id, domain):
+DIRECTIONS = ('model_under', 'model_over')
+
+
+def read_family(family_id, domain, not_after=None):
     """Read a sealed family; its directory must be writable only by trusted systems.
 
     A digest verifies consistency, not authenticity; the PR3 writer must enforce
@@ -93,19 +102,21 @@ def read_family(family_id, domain):
                 or not isinstance(payload['sealed_at'], str) or not payload['sealed_at']
                 or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
             return None
-        _utc(payload['sealed_at'])
+        sealed = _utc(payload['sealed_at'])
+        if not_after is not None and sealed.date() > not_after:   # 登記之後先封印嘅 family 唔收
+            return None
         members = payload['members']
         if any(not isinstance(m, list) or len(m) != 3 or m[0] != domain
                or not isinstance(m[1], list) or not m[1]
                or any(not isinstance(c, str) or not c for c in m[1])
-               or not isinstance(m[2], str) or not m[2]
+               or m[2] not in DIRECTIONS
                or json.loads(json.dumps(mechanism_key(m[0], m[1], m[2]))) != m
                for m in members):
             return None
         if len({json.dumps(m, ensure_ascii=False) for m in members}) != len(members):
             return None
         return payload
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
 
 # Each branch accepts precisely one atom; no second term is silently discarded.
@@ -152,7 +163,7 @@ def validate_dsl(obj, registered_on, families=None):
     for k in ('domain', 'direction', 'ruler', 'N', 'min_days'):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
-    family = read_family(obj['family'], t['domain'])
+    family = read_family(obj['family'], t['domain'], registered_on if type(registered_on) is date else None)
     if family is None:
         errors.append('unknown family')
     elif json.loads(json.dumps(mechanism_key(t['domain'], [t['atom']], t['direction']))) not in family['members']:
