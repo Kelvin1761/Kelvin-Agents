@@ -55,6 +55,11 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
 
 from wongchoi_paths import AU_RACING, AU_RACING_MIRROR  # noqa: E402
 
+AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
+if str(AU_AUTO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(AU_AUTO_SCRIPTS))
+from au_venue_state import venue_state_exact  # noqa: E402
+
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
 if str(SHARED_WC) not in sys.path:
     sys.path.insert(0, str(SHARED_WC))
@@ -3078,6 +3083,14 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
         folder_count = re.fullmatch(r"\d{4}-\d{2}-\d{2} (.+) Race 1-([1-9]\d*)", folder.name)
         if not folder_count or _venue_key(data.get("venue", "")) != _venue_key(folder_count.group(1)):
             raise ValueError("timetable venue mismatch")
+        state = venue_state_exact(folder_count.group(1))
+        zone = {"NSW": "Australia/Sydney", "VIC": "Australia/Melbourne",
+                "QLD": "Australia/Brisbane", "SA": "Australia/Adelaide",
+                "WA": "Australia/Perth", "TAS": "Australia/Hobart",
+                "NT": "Australia/Darwin"}.get(state, "Australia/Sydney")
+        local_tz = ZoneInfo(zone)
+        tz_basis = {"timezone": zone, "state": state,
+                    "source": "venue_state_exact" if state != "?" else "sydney_fallback"}
         count = int(folder_count.group(2))
         if any(not re.fullmatch(r"[1-9]\d*", str(k)) or int(k) > count for k in list(races) + data.get("abandoned", [])):
             raise ValueError("invalid race number")
@@ -3100,16 +3113,17 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
                 elif isinstance(value, str):
                     start = datetime.fromisoformat(value.replace("Z", "+00:00"))
                     if start.tzinfo is None or start.utcoffset() is None:
-                        start = start.replace(tzinfo=ZoneInfo("Australia/Sydney"))
+                        start = start.replace(tzinfo=local_tz)
                 else:
                     raise ValueError("invalid timestamp")
-                if start.astimezone(ZoneInfo("Australia/Sydney")).date() != meeting_day:
+                if start.astimezone(local_tz).date() != meeting_day:
                     continue
                 converted[str(race)] = start.astimezone(timezone.utc).isoformat()
             except (ValueError, TypeError, OverflowError, OSError):
                 continue
         result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
                   "source": {"name": path.name, "sha256": hashlib.sha256(raw).hexdigest()},
+                  "tz_basis": tz_basis,
                   "races": converted, "missing": sorted(known - converted.keys() - abandoned)}
     except Exception as exc:  # timetable failure must never block a prediction snapshot
         result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}

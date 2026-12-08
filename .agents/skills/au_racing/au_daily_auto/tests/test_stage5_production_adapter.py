@@ -352,3 +352,23 @@ def test_sealed_timetable_rejects_wrong_venue_and_race_number(tmp_path):
     assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
     path.write_text(json.dumps({'venue': 'Test', 'races': {'3': '2026-10-04T12:00:00+11:00'}}))
     assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_sealed_perth_night_race_uses_venue_local_date(tmp_path):
+    folder = tmp_path / '2026-12-08 Ascot Race 1-2'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Ascot', 'races': {
+        '1': '2026-12-08T21:30:00+08:00', '2': '2026-12-09T00:30:00+08:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert result['races'] == {'1': '2026-12-08T13:30:00+00:00'}
+    assert result['missing'] == ['2']
+    assert result['tz_basis'] == {'timezone': 'Australia/Perth', 'state': 'WA', 'source': 'venue_state_exact'}
+
+
+def test_sealed_unknown_venue_records_sydney_fallback(tmp_path):
+    folder = tmp_path / '2026-12-08 Unknown Ascot Circuit Race 1-1'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Unknown Ascot Circuit', 'races': {'1': '2026-12-08T12:00:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert result['races'] == {'1': '2026-12-08T01:00:00+00:00'}
+    assert result['tz_basis'] == {'timezone': 'Australia/Sydney', 'state': '?', 'source': 'sydney_fallback'}

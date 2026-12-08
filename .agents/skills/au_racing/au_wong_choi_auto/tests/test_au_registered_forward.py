@@ -112,7 +112,7 @@ def _seal(row, raw):
 def _race(date, race, pub, meeting="M"):
     row = {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
            "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
-    return _seal(row, json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode())
+    return _seal(row, json.dumps({"decision_at": pub, "missing": [], "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode())
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -1101,7 +1101,7 @@ def test_registered_excludes_missing_seal_and_pre_registration_start(learn):
     missing = _race("2026-12-10", 1, "2026-12-10T04:00:00+00:00")
     _seal(missing, None)
     early = _race("2026-12-10", 2, "2026-12-10T04:00:00+00:00")
-    _seal(early, json.dumps({"decision_at": early["published_at"], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode())
+    _seal(early, json.dumps({"decision_at": early["published_at"], "missing": [], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode())
     counts = F.forward_counts(arm, [missing, early])
     assert counts["races"] == 0
     assert counts["excluded"] == {"no_seal": 1, "order": 1}
@@ -1199,7 +1199,7 @@ def test_rescheduled_old_snapshot_is_compared_past_live_cutoff(learn, tmp_path, 
     meeting.mkdir()
     def snapshot(name, published, first):
         row = _race("2026-12-11", 1, published)
-        _seal(row, json.dumps({"decision_at": published, "races": {"1": first}}).encode())
+        _seal(row, json.dumps({"decision_at": published, "missing": [], "races": {"1": first}}).encode())
         folder = meeting / "_prediction_snapshots" / name
         folder.mkdir(parents=True)
         sources = dict(row["sealed_sources"])
