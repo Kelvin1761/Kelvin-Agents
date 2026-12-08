@@ -1,3 +1,5 @@
+import hashlib
+
 import builtins
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -282,10 +284,24 @@ def test_contract_directory_names_only(tmp_path, monkeypatch):
     keys, summary = split.contract_dates('au', au)
     assert keys == ['2024-01-01', '2024-01-02']
     assert summary['date_count'] == 3 and len(summary['source_function_sha256']) == 64
-    keys, summary = split.contract_dates('hkjc', hk, win=('2020-09-01', '2024-07-31'))
-    assert keys == ['2020-09-01', '2024-07-31']
-    assert summary['date_count'] == 3
 
+
+
+def test_hkjc_replay_date_only_excludes_holdout(tmp_path):
+    baseline = tmp_path / 'baseline.jsonl'
+    rows = [
+        {'date': '2020-09-01', 'horses': [{'secret': 'dev'}]},
+        {'date': '2024-07-31', 'horses': [{'secret': 'dev'}]},
+        {'date': '2024-07-31', 'horses': []},
+        {'date': '2024-09-01', 'horses': [{'secret': 'holdout'}]},
+    ]
+    baseline.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    keys, summary = split.contract_dates('hkjc', baseline, win=('2020-09-01', '2024-07-31'))
+    assert keys == ['2020-09-01', '2024-07-31']
+    assert set(summary) == {'split_version', 'source_file', 'source_sha256', 'source_function_sha256', 'dev_date_count'}
+    assert summary['source_sha256'] == hashlib.sha256(baseline.read_bytes()).hexdigest()
+    assert '2024-09-01' not in json.dumps([keys, summary])
+    assert 'horses' not in json.dumps([keys, summary])
 
 def test_latest_chain_fails_closed_and_proposer_uses_latest(tmp_path):
     import learning_proposer as proposer

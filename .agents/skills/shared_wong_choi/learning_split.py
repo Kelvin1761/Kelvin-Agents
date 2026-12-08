@@ -49,35 +49,44 @@ def hkjc_dev_dates(meeting_dirs):
 
 
 def contract_dates(domain, root, *, win=None):
-    """Enumerate immediate directory names only; never inspect meeting contents."""
+    """Read HKJC replay dates or enumerate AU directory names."""
     root = Path(root)
-    roots = corpus_paths.corpus_roots(root) if domain == 'au' else [root]
-    names = []
-    for base in roots:
-        with os.scandir(base) as entries:
-            for entry in entries:
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-                if domain == 'au' or re.fullmatch(r'\d{4}-\d{2}-\d{2}_(?:ShaTin|HappyValley)', entry.name):
-                    names.append(entry.name)
-    dates = _dates(names)
-    if domain == 'au':
-        keys = au_dev_dates(dates)
-        source_fn = au_dev_dates
-    elif domain == 'hkjc':
+    if domain == 'hkjc':
         if win is None:
             path = _REPO / '.agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_replay_compare_v5.py'
             spec = importlib.util.spec_from_file_location('learning_hkjc_split_ruler', path)
             ruler = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ruler)
             win = ruler.WIN['dev']
-        keys = [d for d in hkjc_dev_dates(dates) if win[0] <= d <= win[1]]
-        source_fn = hkjc_dev_dates
-    else:
+        dates = set()
+        digest = hashlib.sha256()
+        with root.open('rb') as stream:
+            for line in stream:
+                digest.update(line)
+                if not line.strip():
+                    continue
+                day = json.loads(line).get('date')
+                if isinstance(day, str) and win[0] <= day <= win[1] and '2020-09-01' <= day <= '2024-07-31':
+                    try:
+                        if date.fromisoformat(day).isoformat() == day:
+                            dates.add(day)
+                    except ValueError:
+                        pass
+        keys = sorted(dates)
+        return keys, {'split_version': 'replay-date-v1', 'source_file': str(root.resolve()),
+                      'source_sha256': digest.hexdigest(), 'source_function_sha256': _SOURCE_HASHES[domain],
+                      'dev_date_count': len(keys)}
+    if domain != 'au':
         raise ValueError('unsupported racing domain')
-    source = _SOURCE_HASHES[domain]
+    roots = corpus_paths.corpus_roots(root)
+    names = []
+    for base in roots:
+        with os.scandir(base) as entries:
+            names.extend(entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
+    dates = _dates(names)
+    keys = au_dev_dates(dates)
     return keys, {'split_version': 'directory-date-v1', 'source_roots': [str(p) for p in roots],
-                  'source_function_sha256': source,
+                  'source_function_sha256': _SOURCE_HASHES[domain],
                   'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
                   'dev_date_count': len(keys)}
 
@@ -461,6 +470,7 @@ def main():
     source = freeze.add_mutually_exclusive_group()
     source.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
     source.add_argument('--from-contract', action='store_true')
+    freeze.add_argument('--replay-baseline', type=Path, help='HKJC replay baseline JSONL')
     freeze.add_argument('--cutoff-utc', help='explicit timezone-aware ISO settlement cutoff')
     freeze.add_argument('--new-version', action='store_true')
     freeze.add_argument('--dry-run', action='store_true')
@@ -492,16 +502,21 @@ def main():
         try:
             sys.path.insert(0, str(_REPO))
             import wongchoi_paths
-            root = wongchoi_paths.AU_RACING if args.domain == 'au' else wongchoi_paths.HK_RACING
+            root = wongchoi_paths.AU_RACING if args.domain == 'au' else args.replay_baseline
+            if root is None:
+                raise ValueError('HKJC --replay-baseline is required')
             keys, summary = contract_dates(args.domain, root)
             if not keys:
                 raise ValueError('no development dates')
         except (OSError, ValueError, ImportError) as exc:
             print(f'power_profile_missing: {exc}', file=sys.stderr)
             return 1
-        print(f'{args.domain}: {len(keys)} dev dates (index: {summary["date_count"]} dates)')
+        print(f'{args.domain}: {len(keys)} dev dates')
+        if args.domain == 'au' and not args.dry_run:
+            print('power_profile_missing: AU directory dates are not verified against the evaluation corpus', file=sys.stderr)
+            return 1
         if not args.dry_run:
-            freeze_split(args.control_root, args.domain, keys, 'directory-date-v1', summary,
+            freeze_split(args.control_root, args.domain, keys, summary['split_version'], summary,
                          new_version=args.new_version)
         return 0
     if args.source_control_root is None:
