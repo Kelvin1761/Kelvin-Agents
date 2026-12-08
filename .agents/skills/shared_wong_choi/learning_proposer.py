@@ -201,7 +201,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         if split is not None:
             records, baseline_sha = learning_split.read_dev(root, domain, with_digest=True)
             baseline_raw = learning_split.dev_baseline(records, domain)
-            if Path(base).resolve() != (root / 'learning' / 'splits' / (domain + '.dev.json')).resolve():
+            if Path(base).resolve() != learning_split.dev_path(root, domain, learning_split.split_version(root, domain, split)).resolve():
                 raise ValueError('baseline must be the sealed dev file')
         else:
             raise ValueError('split manifest missing')
@@ -311,7 +311,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
                     'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
-                    'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
+                    'split': {'domain': domain, 'keys_sha256': split['keys_sha256'], 'version': learning_split.split_version(root, domain, split), 'manifest_sha256': split['manifest_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
         if power['status'] in ('power_profile_missing', 'power_error'):
             # A transient missing prerequisite must never reserve the immutable arm ID.

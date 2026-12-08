@@ -598,7 +598,7 @@ def test_au_split_does_not_remove_another_15_percent(tmp_path):
         assert json.loads(Path(snapshot).read_text())['races'] == rows[:6]
         return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
-    assert proposal['split'] == {'domain': 'au', 'keys_sha256': split['keys_sha256']}
+    assert proposal['split'] == {'domain': 'au', 'keys_sha256': split['keys_sha256'], 'version': 1, 'manifest_sha256': split['manifest_sha256']}
     assert proposal['power']['dev_corpus']['rows'] == 6
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import date, datetime, timezone
 import hashlib
 import inspect
@@ -67,7 +68,7 @@ def contract_dates(domain, root, *, win=None):
         try:
             with os.scandir(root) as entries:
                 names = [entry.name for entry in entries
-                         if re.fullmatch(r'\d{4}-\d{2}-\d{2}_.+', entry.name)]
+                         if entry.is_dir(follow_symlinks=False) and re.fullmatch(r'\d{4}-\d{2}-\d{2}_.+', entry.name)]
         except OSError as exc:
             raise OSError(f'cannot scan HKJC meeting root {root}: {exc}') from exc
         keys = [day for day in hkjc_dev_dates(names) if win[0] <= day <= win[1]]
@@ -100,11 +101,16 @@ def contract_dates(domain, root, *, win=None):
             names.append(Path(source).name)
         excluded = corpus_paths._exclusions_for_root(root)
         names = [name for name in names if name not in excluded]
-    dates = [day for day in _dates(names) if day >= '2026-08-05']
+    with (root / 'AU_Historical_Raw_Race_Results.csv').open(newline='', encoding='utf-8-sig') as stream:
+        reader = csv.reader(stream)
+        header = next(reader)
+        column = header.index('Date')
+        result_dates = {row[column].strip() for row in reader if len(row) > column}
+    dates = [day for day in _dates(names) if day >= '2026-08-05' and day in result_dates]
     keys = au_dev_dates(dates)
     return keys, {'split_version': 'directory-date-v1', 'source_roots': [str(p) for p in roots],
                   'source_function_sha256': _SOURCE_HASHES[domain],
-                  'clean_from': '2026-08-05', 'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
+                  'clean_from': '2026-08-05', 'eligible_dates': dates, 'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
                   'dev_date_count': len(keys)}
 
 _SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_dates)
@@ -289,7 +295,7 @@ def optional_split(control_root, domain):
 def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None, new_version=False):
     target = _path(control_root, domain)
     sorted_keys = sorted(keys)
-    if os.path.lexists(target) or os.path.lexists(target.with_suffix('.sha256')):
+    if os.path.lexists(target.with_suffix('.sha256')):
         existing = read_split(control_root, domain)
         if (existing['keys'] == sorted_keys and existing['rule'] == rule
                 and existing['source_summary'] == source_summary
@@ -297,10 +303,25 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
             return existing
         if not new_version:
             raise FileExistsError('split differs; use --new-version')
+        if domain == 'au':
+            prior_version = 1
+            while os.path.exists(_path(control_root, domain, prior_version).with_suffix('.sha256')):
+                prior = read_split(control_root, domain, version=prior_version)
+                index = prior.get('source_summary', {}).get('eligible_dates')
+                if (not isinstance(index, list) or index != sorted(set(index)) or
+                        _keys_hash(index) != prior.get('source_summary', {}).get('date_index_sha256')):
+                    raise ValueError('old AU eligible date index unavailable')
+                if set(sorted_keys) & (set(index) - set(prior['keys'])):
+                    raise ValueError('new dev overlaps old holdout')
+                prior_version += 1
         version = 2
-        while os.path.lexists(_path(control_root, domain, version)) or os.path.lexists(_path(control_root, domain, version).with_suffix('.sha256')):
+        while os.path.lexists(_path(control_root, domain, version).with_suffix('.sha256')):
             version += 1
         target = _path(control_root, domain, version)
+    # A JSON without a seal is an interrupted publication, not a version.
+    if os.path.lexists(target) and not os.path.lexists(target.with_suffix('.sha256')):
+        _reject_symlinks(target)
+        target.unlink()
     manifest = {'domain': domain, 'rule': rule, 'keys': sorted_keys,
                 'keys_sha256': _keys_hash(sorted_keys),
                 'generator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -319,14 +340,27 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
             f.write('\n')
             f.flush()
             os.fsync(f.fileno())
-        os.link(tmp, target)
+        os.replace(tmp, target)
+        tmp = None
+        directory_fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
         seal = target.with_suffix('.sha256')
         _reject_symlinks(seal)
-        fd = os.open(seal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'w', encoding='ascii') as f:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='ascii', dir=target.parent, delete=False) as f:
+            tmp = f.name
             f.write(hashlib.sha256(target.read_bytes()).hexdigest() + '\n')
             f.flush()
             os.fsync(f.fileno())
+        os.replace(tmp, seal)
+        tmp = None
+        directory_fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
     finally:
         if tmp is not None:
             os.unlink(tmp)
@@ -341,7 +375,7 @@ def read_split(control_root, domain, *, version=None):
         if directory.exists():
             for entry in directory.iterdir():
                 match = re.fullmatch(re.escape(domain) + r'\.v(\d+)\.(?:json|sha256)', entry.name)
-                if match:
+                if match and entry.name.endswith('.sha256'):
                     versions.add(int(match.group(1)))
         if versions:
             if min(versions) < 2 or versions != set(range(2, max(versions) + 1)):
@@ -393,8 +427,15 @@ def _read_split_file(control_root, domain, version):
 
 
 
+def _valid_day(day):
+    try:
+        return date.fromisoformat(day).isoformat() == day
+    except (TypeError, ValueError):
+        return False
+
+
 def valid_au_meeting(name, day):
-    return (isinstance(name, str) and isinstance(day, str) and _dev_day(day)
+    return (isinstance(name, str) and isinstance(day, str) and _valid_day(day)
             and name.startswith(day) and '/' not in name and '\\' not in name
             and '..' not in name and name not in ('.', '..'))
 
@@ -411,6 +452,20 @@ def _record_key(record, domain, manifest):
     return ids[0] if ids else None
 
 
+def split_version(control_root, domain, manifest):
+    version = 1
+    while True:
+        current = read_split(control_root, domain, version=version)
+        if current['manifest_sha256'] == manifest['manifest_sha256']:
+            return version
+        version += 1
+
+
+def dev_path(control_root, domain, version):
+    suffix = '' if version == 1 else f'.v{version}'
+    return _path(control_root, domain).with_name(domain + suffix + '.dev.json')
+
+
 def export_dev(control_root, domain, raw_bytes):
     """Seal a write-once JSON array containing only frozen development keys."""
     manifest = read_split(control_root, domain)
@@ -424,7 +479,7 @@ def export_dev(control_root, domain, raw_bytes):
         raise ValueError('empty dev corpus')
     raw = json.dumps(selected, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
     digest = hashlib.sha256(raw).hexdigest()
-    target = _path(control_root, domain).with_name(domain + '.dev.json')
+    target = dev_path(control_root, domain, split_version(control_root, domain, manifest))
     seal = target.with_suffix('.sha256')
     _reject_symlinks(target)
     _reject_symlinks(seal)
@@ -453,10 +508,10 @@ def export_dev(control_root, domain, raw_bytes):
     return digest
 
 
-def read_dev(control_root, domain, *, with_digest=False):
+def read_dev(control_root, domain, *, with_digest=False, version=None):
     """Read and verify the sealed dev-only record array."""
-    manifest = read_split(control_root, domain)
-    target = _path(control_root, domain).with_name(domain + '.dev.json')
+    manifest = read_split(control_root, domain, version=version)
+    target = dev_path(control_root, domain, split_version(control_root, domain, manifest))
     seal = target.with_suffix('.sha256')
     _reject_symlinks(target)
     _reject_symlinks(seal)

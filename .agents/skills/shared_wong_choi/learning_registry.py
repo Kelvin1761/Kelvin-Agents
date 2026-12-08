@@ -32,10 +32,35 @@ def validate_proposal_split(candidate, root, domain, proposal_sha=None):
         if split is not None and proposal_sha in split.get('exempt_proposals', []):
             return None
         raise ValueError('proposal split required')
-    if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
+    if not isinstance(split_ref, dict) or split_ref.get('domain') != domain:
         raise ValueError('invalid proposal split')
-    if split is None:
-        raise ValueError('proposal split unavailable or invalid')
+    fields = set(split_ref)
+    if fields == {'domain', 'keys_sha256', 'version', 'manifest_sha256'}:
+        if type(split_ref['version']) is not int or split_ref['version'] < 1:
+            raise ValueError('invalid proposal split')
+        try:
+            split = learning_split.read_split(root, domain, version=split_ref['version'])
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError('proposal split unavailable or invalid') from exc
+        if split['manifest_sha256'] != split_ref['manifest_sha256']:
+            raise ValueError('proposal split mismatch')
+    elif fields == {'domain', 'keys_sha256'}:
+        # Legacy proposals bind to the unique sealed version with these keys.
+        matches = []
+        version = 1
+        while True:
+            try:
+                item = learning_split.read_split(root, domain, version=version)
+            except FileNotFoundError:
+                break
+            if item['keys_sha256'] == split_ref['keys_sha256']:
+                matches.append(item)
+            version += 1
+        if len(matches) != 1:
+            raise ValueError('proposal split mismatch')
+        split = matches[0]
+    else:
+        raise ValueError('invalid proposal split')
     if split['keys_sha256'] != split_ref['keys_sha256']:
         raise ValueError('proposal split mismatch')
     return split
@@ -359,18 +384,18 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
         base_path = Path(baseline['path'])
         if split is not None:
-            records, actual_sha = learning_split.read_dev(root, obj['domain'], with_digest=True)
+            version = learning_split.split_version(root, obj['domain'], split)
+            records, actual_sha = learning_split.read_dev(root, obj['domain'], with_digest=True, version=version)
             raw_base = learning_split.dev_baseline(records, obj['domain'])
-            if base_path.resolve() != (root / 'learning' / 'splits' / (obj['domain'] + '.dev.json')).resolve():
+            if base_path.resolve() != learning_split.dev_path(root, obj['domain'], version).resolve():
                 raise ValueError('baseline must be the sealed dev file')
         else:
             raw_base = base_path.read_bytes()
             actual_sha = hashlib.sha256(raw_base).hexdigest()
-        if (str(base_path.resolve()) != str(Path(config['base']).resolve()) or metadata['baseline'] != config['base'] or
-            baseline['sha256'] != config['sha256'] or
-            actual_sha != baseline['sha256']):
+        if (metadata['baseline'] != baseline['path'] or actual_sha != baseline['sha256'] or
+            (split is None and (str(base_path.resolve()) != str(Path(config['base']).resolve()) or baseline['sha256'] != config['sha256']))):
             raise ValueError('baseline artifact mismatch')
-        expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'), split=split)
+        expected_window = learning_proposer.window_details(raw_base, obj['domain'], baseline['window_end'] if split is not None else config.get('window_end'), split=split)
         if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
             raise ValueError('baseline window mismatch')
         dev = power['dev_corpus']

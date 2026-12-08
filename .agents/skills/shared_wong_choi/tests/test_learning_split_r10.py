@@ -115,3 +115,60 @@ def test_nba_missing_ledger_does_not_stop_later_settlements(tmp_path, monkeypatc
     monkeypatch.setattr(tracking, '_firewall', lambda: None)
     monkeypatch.setattr(tracking, '_featured_records', lambda day, picks, actuals, sources: list(actuals.values()))
     assert split._nba_records() == [row]
+
+
+def test_au_results_dates_exclude_empty_tail_and_old_holdout(tmp_path):
+    root = tmp_path / 'au'
+    for day in ('2026-08-05', '2026-08-06', '2026-08-07'):
+        (root / (day + '_meeting')).mkdir(parents=True)
+    (root / 'AU_Historical_Raw_Race_Results.csv').write_text('Date,Pos\n2026-08-05,1\n2026-08-06,1\n')
+    keys, summary = split.contract_dates('au', root)
+    assert keys == ['2026-08-05']
+    assert summary['eligible_dates'] == ['2026-08-05', '2026-08-06']
+    split.freeze_split(tmp_path, 'au', keys, 'r', summary)
+    before = {p.name: p.read_bytes() for p in (tmp_path / 'learning/splits').iterdir()}
+    with pytest.raises(ValueError, match='overlaps old holdout'):
+        split.freeze_split(tmp_path, 'au', ['2026-08-05', '2026-08-06'], 'r', summary, new_version=True)
+    assert before == {p.name: p.read_bytes() for p in (tmp_path / 'learning/splits').iterdir()}
+
+
+def test_versioned_corpus_and_proposal_survive_new_split(tmp_path):
+    dates = ['2026-12-01', '2026-12-02', '2026-12-03']
+    summary = {'eligible_dates': dates, 'date_index_sha256': split._keys_hash(dates)}
+    first = split.freeze_split(tmp_path, 'au', [dates[0]], 'r', summary)
+    row1 = {'date': dates[0], 'meeting': dates[0] + '_A'}
+    split.export_dev(tmp_path, 'au', json.dumps({'races': [row1]}).encode())
+    ref = {'domain': 'au', 'version': 1, 'keys_sha256': first['keys_sha256'], 'manifest_sha256': first['manifest_sha256']}
+    # New dates may be used only if they were not in any older holdout.
+    second = split.freeze_split(tmp_path, 'au', [dates[0], '2026-12-04'], 'r', summary, new_version=True)
+    row2 = {'date': '2026-12-04', 'meeting': '2026-12-04_A'}
+    split.export_dev(tmp_path, 'au', json.dumps({'races': [row1, row2]}).encode())
+    assert split.read_dev(tmp_path, 'au') == [row1, row2]
+    assert split.read_dev(tmp_path, 'au', version=1) == [row1]
+    assert registry.validate_proposal_split({'split': ref}, tmp_path, 'au') == first
+    assert registry.validate_proposal_split({'split': {'domain': 'au', 'keys_sha256': first['keys_sha256']}}, tmp_path, 'au') == first
+    assert second != first
+
+
+def test_interrupted_version_publication_retries(tmp_path, monkeypatch):
+    split.freeze_split(tmp_path, 'nba', ['a'], 'r', {})
+    original = split.os.replace
+    def interrupted(src, dst):
+        if str(dst).endswith('.v2.sha256'):
+            raise OSError('interrupted')
+        return original(src, dst)
+    monkeypatch.setattr(split.os, 'replace', interrupted)
+    with pytest.raises(OSError, match='interrupted'):
+        split.freeze_split(tmp_path, 'nba', ['b'], 'r', {}, new_version=True)
+    assert split.read_split(tmp_path, 'nba')['keys'] == ['a']
+    monkeypatch.setattr(split.os, 'replace', original)
+    split.freeze_split(tmp_path, 'nba', ['b'], 'r', {}, new_version=True)
+    assert split.read_split(tmp_path, 'nba')['keys'] == ['b']
+
+
+def test_hkjc_ignores_files_and_symlinked_directories(tmp_path):
+    (tmp_path / '2021-01-01_file').write_text('x')
+    (tmp_path / '2021-01-02_dir').mkdir()
+    (tmp_path / '2021-01-03_link').symlink_to(tmp_path / '2021-01-02_dir')
+    keys, _ = split.contract_dates('hkjc', tmp_path, win=('2020-09-01', '2024-07-31'))
+    assert keys == ['2021-01-02']
