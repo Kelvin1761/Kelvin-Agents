@@ -599,3 +599,56 @@ def test_nba_reschedule_across_sydney_dates_quarantined(monkeypatch, tmp_path):
     second = {'entity_key': new_key, 'manifest_bytes': _raw(other_m), 'sources': other_s}
     result = sealed.extract_nba_samples(atom, [first, second], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
     assert result['excluded']['conflict'] == 2 and not result['samples']
+
+
+@pytest.mark.parametrize('role,other_atom', [('warmup', False), ('production', True)])
+def test_nba_earliest_start_considers_other_role_or_atom(monkeypatch, tmp_path, role, other_atom):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('nba')
+    later_m, later_s = json.loads(_raw(manifest)), dict(sources)
+    later_m['created_at'] = '2026-12-08T04:15:00Z'
+    later_seal = json.loads(later_s['Tip_Off_Times.sealed.json'])
+    later_seal['decision_at'] = later_m['created_at']
+    later_seal['captured_at_utc'] = '2026-12-08T04:16:00Z'
+    _replace_source(later_m, later_s, 'Tip_Off_Times.sealed.json', _raw(later_seal))
+    early_m, early_s = json.loads(_raw(manifest)), dict(sources)
+    early_m['snapshot_role'] = role
+    tip = json.loads(early_s['NBA_Tip_Offs.json'])
+    tip['games']['A_B']['start'] = '2026-12-08T04:00:00Z'
+    _replace_source(early_m, early_s, 'NBA_Tip_Offs.json', _raw(tip))
+    side_name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(early_s[side_name]); side['game_date'] = '2026-12-08T04:00:00Z'
+    if other_atom:
+        side['legs'][0]['p_final'] = 0.01
+    _replace_source(early_m, early_s, side_name, _raw(side))
+    seal = json.loads(early_s['Tip_Off_Times.sealed.json'])
+    seal['source']['sha256'] = hashlib.sha256(early_s['NBA_Tip_Offs.json']).hexdigest()
+    seal['games']['A_B']['start_utc'] = '2026-12-08T04:00:00Z'
+    _replace_source(early_m, early_s, 'Tip_Off_Times.sealed.json', _raw(seal))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 4, 30, tzinfo=timezone.utc))
+    items = [{'entity_key': key, 'manifest_bytes': _raw(early_m), 'sources': early_s, 'comparison_only': True},
+             {'entity_key': key, 'manifest_bytes': _raw(later_m), 'sources': later_s}]
+    result = sealed.extract_nba_samples(atom, items, registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert not result['samples'] and result['excluded']['conflict'] == 1
+
+
+def test_nba_dual_source_seal_extraction_and_tampering():
+    atom, key, manifest, sources = _fixture('nba')
+    side_name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[side_name]); side.update(away='A', home='B')
+    _replace_source(manifest, sources, side_name, _raw(side))
+    espn_name, odds_name = 'nba_game_data_A_B.json', 'Sportsbet_Odds_A_B.json'
+    manifest['files'].extend({'name': name, 'sha256': '', 'bytes': 0} for name in (espn_name, odds_name))
+    _replace_source(manifest, sources, espn_name, _raw({'meta': {'date': '2026-12-08T05:00:00Z', 'away': {'abbr': 'A'}, 'home': {'abbr': 'B'}}}))
+    odds = {'target_analysis_date': key['date'], 'away_team': 'A', 'home_team': 'B', 'sportsbet_event_id': 123, 'event_start_time': '2026-12-08T05:10:00Z'}
+    _replace_source(manifest, sources, odds_name, _raw(odds))
+    seal = json.loads(sources['Tip_Off_Times.sealed.json']); seal.pop('source')
+    seal['sources'] = {'A_B': {n: hashlib.sha256(sources[n]).hexdigest() for n in (espn_name, odds_name)}}
+    _replace_source(manifest, sources, 'Tip_Off_Times.sealed.json', _raw(seal))
+    assert _check('nba', atom, key, manifest, sources)[0]
+    odds['event_start_time'] = '2026-12-08T05:16:00Z'
+    _replace_source(manifest, sources, odds_name, _raw(odds))
+    seal['sources']['A_B'][odds_name] = hashlib.sha256(sources[odds_name]).hexdigest()
+    _replace_source(manifest, sources, 'Tip_Off_Times.sealed.json', _raw(seal))
+    assert not _check('nba', atom, key, manifest, sources)[0]

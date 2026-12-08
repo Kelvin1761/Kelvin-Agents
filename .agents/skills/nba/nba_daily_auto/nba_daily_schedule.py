@@ -690,43 +690,30 @@ def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, c
     name = "NBA_Tip_Offs.json"
     seal = {"status": "unavailable", "decision_at": decision_at.isoformat(),
             "captured_at_utc": datetime.now(timezone.utc).isoformat(), "games": {}, "no_trusted_start": sorted(tags)}
-    try:
-        raw = (folder / name).read_bytes()
-        def unique(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError("duplicate key")
-                result[key] = value
-            return result
-        tips = json.loads(raw, object_pairs_hook=unique)
-        if not isinstance(tips, dict) or tips.get("date") != target_date or not isinstance(tips.get("games"), dict):
-            raise ValueError("invalid timetable")
-        (temp / name).write_bytes(raw)
-        digest = hashlib.sha256(raw).hexdigest()
-        copied[name] = {"sha256": digest, "bytes": len(raw)}
-        seal.update(status="ok", source={"name": name, "sha256": digest})
-        for tag in tags:
-            try:
-                game = tips["games"][tag]
-                side = json.loads((temp / f"Game_{tag}_Full_Analysis.md{market_ledger.SIDECAR_SUFFIX}").read_bytes(), object_pairs_hook=unique)
-                start = datetime.fromisoformat(game["start"].replace("Z", "+00:00"))
-                side_start = datetime.fromisoformat(side["game_date"].replace("Z", "+00:00"))
-                official = (event_starts or {})[tag]
-                if (start.tzinfo is None or start.utcoffset() is None or side_start.tzinfo is None or side_start.utcoffset() is None
-                    or official.tzinfo is None or official.utcoffset() is None
-                    or start != official or start != side_start or start.astimezone(SYDNEY).date().isoformat() != target_date
-                    or game.get("date") != target_date or tag != game["away_abbr"] + "_" + game["home_abbr"]
-                    or not all(isinstance(game.get(k), str) and game[k] for k in ("away", "home", "away_abbr", "home_abbr", "event_id"))
-                    or side.get("away") != game["away"] or side.get("home") != game["home"]
-                    or str(side.get("sportsbet_event_id") or "") != game["event_id"]):
-                    continue
-                seal["games"][tag] = {"event_id": tag, "start_utc": start.astimezone(timezone.utc).isoformat()}
-                seal["no_trusted_start"].remove(tag)
-            except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError):
+    from shared_wong_choi.nba_start_time import trusted_game
+    seal["status"] = "ok"
+    seal["sources"] = {}
+    for tag in tags:
+        try:
+            espn_name = f"nba_game_data_{tag}.json"
+            odds_name = f"Sportsbet_Odds_{tag}.json"
+            espn_raw = (temp / espn_name).read_bytes()
+            odds_raw = (temp / odds_name).read_bytes()
+            game = trusted_game(espn_raw, odds_raw, tag, target_date)
+            side = json.loads((temp / f"Game_{tag}_Full_Analysis.md{market_ledger.SIDECAR_SUFFIX}").read_bytes())
+            start = datetime.fromisoformat(game['start'])
+            side_start = datetime.fromisoformat(side['game_date'].replace('Z', '+00:00'))
+            if (side_start != start or side.get('away') != game['away'] or side.get('home') != game['home']
+                    or str(side.get('sportsbet_event_id') or '') != game['event_id']):
                 continue
-    except (OSError, ValueError, TypeError, UnicodeError):
-        pass
+            seal['games'][tag] = {'event_id': tag, 'start_utc': game['start']}
+            seal['sources'][tag] = {n: hashlib.sha256(raw).hexdigest() for n, raw in
+                                     ((espn_name, espn_raw), (odds_name, odds_raw))}
+            seal['no_trusted_start'].remove(tag)
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, UnicodeError, RecursionError):
+            continue
+    if not seal['games']:
+        seal['status'] = 'unavailable'
     raw_seal = (json.dumps(seal, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
     name = "Tip_Off_Times.sealed.json"
     (temp / name).write_bytes(raw_seal)
