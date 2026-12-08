@@ -270,3 +270,10 @@ def validate_time_evidence(domain, atom, expected_key, versions, trusted_hashes)
     if len({(x[2], x[3]) for x in valid}) != 1 or len({x[0] for x in valid}) != len(valid):
         return False, ['inconsistent decision/start or colliding versions'], None
     return True, [], max(valid, key=lambda x: x[0])[1].isoformat()
+
+
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id):
+    """Validate a snapshot through the registered, byte-bound extractors."""
+    from learning_sealed_extract import validate_sealed_extract as validate
+    return validate(domain, atom, entity_key, manifest_bytes=manifest_bytes,
+                    sources=sources, extractor_id=extractor_id)
