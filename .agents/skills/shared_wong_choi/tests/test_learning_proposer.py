@@ -33,6 +33,8 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
 
 @pytest.fixture(autouse=True)
 def _stub_au_fit(monkeypatch, request):
+    if request.node.originalname not in ('test_zero_eligible_races_is_retryable', 'test_power_eligibility_uses_ruler_rules'):
+        monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
     if 'real_fit' not in request.keywords:
         monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
 
@@ -687,3 +689,54 @@ def test_empty_cutoff_window_is_retryable(tmp_path, full_l3):
     runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
     actual = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert actual['status'] == 'power_ok' and actual['arm_id'] == blocked['arm_id']
+
+
+@pytest.mark.parametrize('full_l3', [False, True])
+def test_zero_eligible_races_is_retryable(tmp_path, full_l3, monkeypatch):
+    prepare(tmp_path)
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
+    assert blocked['status'] == blocked['power']['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    assert list((tmp_path / 'learning/proposal_blocked').glob('*.json'))
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').unlink()
+    monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_devdata_symlink_rejected_before_read(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    real_open = Path.read_bytes
+    outside = tmp_path / 'outside'
+    outside.write_text('secret')
+    def guarded(path):
+        if path == outside or path.is_symlink():
+            pytest.fail('symlink target read')
+        return real_open(path)
+    t = dsl.TEMPLATES['days_ind']
+    member = json.loads(json.dumps(dsl.mechanism_key('au', [t['atom']], t['direction'])))
+    arm_id = 'au-' + hashlib.sha256(screen.canonical(['au', '2026Q3', member[1], member[2]]).encode()).hexdigest()[:16]
+    folder = tmp_path / 'learning/proposals/2026Q3/au'
+    folder.mkdir(parents=True)
+    (folder / (arm_id + '.devdata')).symlink_to(outside)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    with pytest.raises(OSError, match="symlink"):
+        proposer.propose("2026Q3", "au", root=tmp_path, now=NOW)
+
+
+def test_power_eligibility_uses_ruler_rules():
+    import learning_power
+    au = {'races': [
+        {'date': '2026-08-05', 'meeting': 'm', 'race': 1, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]},
+        {'date': '2026-08-04', 'meeting': 'm', 'race': 2, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]},
+        {'date': '2026-08-05', 'meeting': 'm', 'race': 3, 'rows': [{'pos': p} for p in (2, 3, 4, 5)]},
+    ]}
+    assert learning_power.eligible_count('au', json.dumps(au).encode()) == 1
+    hkjc = [{'date': '2024-07-31', 'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
+            {'date': '2024-08-01', 'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
+            {'date': '2024-07-31', 'horses': [{'pos': p} for p in (1, 2, 3)]}]
+    assert learning_power.eligible_count('hkjc', ''.join(json.dumps(r) + '\n' for r in hkjc).encode()) == 1

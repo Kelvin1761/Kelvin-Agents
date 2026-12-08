@@ -100,6 +100,13 @@ def run_au(path, gap, coverage, seeds, nnull):
 
 # ---------------------------------------------------------------- HKJC
 
+def hkjc_slope_races(lines):
+    """The exact development races used to calibrate the HKJC power ruler."""
+    return [x for x in lines if "horses" in x
+            and "2019-09-01" <= x["date"] <= "2024-07-31"
+            and len([h for h in x["horses"] if h.get("pos")]) >= 4]
+
+
 def run_hkjc(path, gap, coverage, seeds, nnull, window):
     lines = [json.loads(l) for l in open(path, encoding="utf-8")]
     races = [x for x in lines if "horses" in x]
@@ -107,12 +114,8 @@ def run_hkjc(path, gap, coverage, seeds, nnull, window):
     rate = float(np.mean([h["pos"] <= 3 for h in hs]))
     # 校準斜率：場內 raw − 場均 對 入頭三（同 v5 一樣形狀，簡化：唔加 logit(3/N)，只攞斜率量級）
     X, Y = [], []
-    for x in races:
-        if not ("2019-09-01" <= x["date"] <= "2024-07-31"):   # 斜率只用 v5 dev 窗，唔掂 holdout（Sol 覆核）
-            continue
+    for x in hkjc_slope_races(lines):
         h2 = [h for h in x["horses"] if h.get("pos")]
-        if len(h2) < 4:
-            continue
         r = np.array([h["raw"] for h in h2])
         X.extend(r - r.mean())
         Y.extend(h["pos"] <= 3 for h in h2)

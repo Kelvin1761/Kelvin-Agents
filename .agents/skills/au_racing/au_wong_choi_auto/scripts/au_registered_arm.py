@@ -134,6 +134,17 @@ class PinnedSnapshotCore:
         return getattr(self._core, name)
 
 
+def _safe_path(path, trusted_root):
+    """Reject links in every component before resolving or reading a path."""
+    path, trusted_root = Path(os.path.abspath(path)), Path(os.path.abspath(trusted_root))
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            raise ValueError(f"symlink rejected: {part}")
+    if not path.resolve().is_relative_to(trusted_root.resolve()):
+        raise ValueError(f"path outside trusted root: {path}")
+    return path
+
+
 def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     """Production collector: whitelisted meetings only, located by exact name under
     the AU corpus roots (no catalog scan, so nothing outside the dev window is read),
@@ -142,11 +153,20 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     sys.path.insert(0, str(F.SKILLS / "shared_racing" / "scripts"))
     from corpus_paths import corpus_roots
     import wongchoi_paths as paths
-    roots = corpus_roots(Path(paths.AU_RACING))
+    au_root = Path(paths.AU_RACING)
+    _safe_path(au_root, au_root)
+    # corpus_roots probes Archive, so check it before that probe can follow a link.
+    for dirname in ("Archive",):
+        _safe_path(au_root / dirname, au_root)
+    roots = corpus_roots(au_root)
+    for base in roots:
+        _safe_path(base, au_root)
     core = F.H1._core()
     zero = {t.key: 0.0 for t in arm.terms}
     races = []
     for name in meeting_names:
+        for base in roots:
+            _safe_path(base / name, au_root)
         folder = next((base / name for base in roots if (base / name).is_symlink() or (base / name).is_dir()), None)
         if folder is None:
             continue
@@ -156,6 +176,8 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
         # and markers before giving it the meeting, not after it selects a file.
         allowed_roots = []
         for snap_name in core.SNAPSHOT_DIRS:
+            _safe_path(folder / snap_name, au_root)
+            _safe_path(paths.snapshot_offload_marker(folder, snap_name), au_root)
             local = folder / snap_name
             marker = paths.snapshot_offload_marker(folder, snap_name)
             if local.is_symlink() or marker.is_symlink():
@@ -166,10 +188,10 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
                     rel = json.loads(marker.read_text(encoding='utf-8'))['archive_relpath']
                     if rel != (Path('au') / name / snap_name).as_posix():
                         raise ValueError('offload target does not match meeting')
+                    archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
+                    target = _safe_path(archive_root / rel, archive_root)
                     target = paths.prediction_snapshot_dir(folder, snap_name)
-                    for part in (target, target.parent, target.parent.parent):
-                        if part.is_symlink():
-                            raise ValueError('offload target symlink rejected')
+                    _safe_path(target, archive_root)
                 except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
                     raise ValueError(f"invalid offload marker: {name}") from exc
             if target.is_dir():

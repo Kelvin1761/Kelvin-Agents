@@ -21,6 +21,23 @@ def _runner(domain, base, gap_pp, coverage):
     return module.run_au(*args) if domain == 'au' else module.run_hkjc(*args, 'dev')
 
 
+def eligible_count(domain, raw):
+    """Use the power ruler's own eligibility rules on the dev-only bytes."""
+    import json
+    import sys
+    if domain == 'au':
+        scripts = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import au_logloss_ruler
+        return len(au_logloss_ruler.eligible(json.loads(raw)['races']))
+    path = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts' / 'power_precheck.py'
+    spec = importlib.util.spec_from_file_location('learning_power_precheck', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return len(module.hkjc_slope_races([json.loads(line) for line in raw.decode().splitlines() if line.strip()]))
+
+
 def summarize_runs(report):
     runs = report['runs']
     if not isinstance(runs, list) or len(runs) < 100:

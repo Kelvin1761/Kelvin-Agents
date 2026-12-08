@@ -212,7 +212,9 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
         if window:
-            dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
+            checked_raw, _ = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
+            if not learning_power.eligible_count(domain, checked_raw):
+                raise ValueError('power ruler has no eligible development races')
         profile_error = None
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         baseline_raw = None
@@ -256,6 +258,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             else:
                 dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
                 snapshot = out.with_suffix('.devdata')
+                proposal_root = root / 'learning' / 'proposals'
+                for part in (snapshot, *snapshot.parents):
+                    if part.is_symlink():
+                        raise OSError('dev snapshot symlink rejected')
+                if not snapshot.resolve().is_relative_to(proposal_root.resolve()):
+                    raise OSError('dev snapshot outside proposal root')
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     with snapshot.open('xb') as f:

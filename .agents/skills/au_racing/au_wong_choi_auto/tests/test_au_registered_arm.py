@@ -77,6 +77,7 @@ def test_snapshot_collector_checks_identity_before_selection(tmp_path, monkeypat
         else:
             target.mkdir(parents=True)
         paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{target_name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
     monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
     monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
     called = []
@@ -322,8 +323,36 @@ def test_collector_rejects_links_before_read(tmp_path, monkeypatch, case):
     core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
         select_prerace_snapshot=lambda *a: (selected, now, now + timedelta(hours=1)),
         find_existing_results_file=lambda *a: result)
+    import wongchoi_paths as paths
+    monkeypatch.setattr(paths, 'AU_RACING', root)
     monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
     monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
     monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: pytest.fail('unsafe input reached collector'))
     with pytest.raises(ValueError):
         _ra.snapshot_races(_ra.as_arm(_compiled()), [folder.name])
+
+
+@pytest.mark.parametrize('case', ['archive_parent', 'offload_parent'])
+def test_collector_rejects_linked_ancestors_before_selection(tmp_path, monkeypatch, case):
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    root = tmp_path / 'corpus'
+    root.mkdir()
+    name = '2026-08-10_Test'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if case == 'archive_parent':
+        (outside / name).mkdir()
+        (root / 'Archive').symlink_to(outside, target_is_directory=True)
+    else:
+        folder = root / name
+        folder.mkdir()
+        (outside / 'au' / name / '_prediction_snapshots').mkdir(parents=True)
+        paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+        (tmp_path / 'linked').symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', tmp_path / 'linked')
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *a: pytest.fail('unsafe path reached selector')))
+    with pytest.raises(ValueError, match='symlink'):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [name])
