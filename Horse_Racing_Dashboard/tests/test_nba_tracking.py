@@ -735,3 +735,24 @@ def test_bet_return_export_reads_frozen_card_and_verified_settlement(tmp_path, m
     result = build(tmp_path)
     assert result['bet_return_days'][0]['picks'][0]['state'] == 'one_miss'
     assert result['records'] == [] or all(r.get('rule') != bonus.RULE for r in result['records'])
+
+
+def test_postponed_evidence_voids_pending_sgm_and_featured(tmp_path):
+    publication(tmp_path, 'sgm')
+    _featured(tmp_path)
+    for day in (DAY, FDAY):
+        folder = tmp_path / f'{day} NBA Analysis'
+        (folder / 'Postponed_Voids.json').write_text(json.dumps({TAG: {'void_reason': 'postponed_no_result'}}))
+    tracked = build(tmp_path)
+    for record in (tracked['records'][0], tracked['featured_records'][0]):
+        assert record['state'] == 'void'
+        assert record['profit'] is None
+        assert record['void_reason'] == 'postponed_no_result'
+
+
+def test_postponed_evidence_does_not_change_previously_settled_featured(tmp_path):
+    _featured(tmp_path)
+    _box(tmp_path, actual=22)
+    folder = tmp_path / f'{FDAY} NBA Analysis'
+    (folder / 'Postponed_Voids.json').write_text(json.dumps({TAG: {'void_reason': 'postponed_no_result'}}))
+    assert build(tmp_path)['featured_records'][0]['state'] == 'won'

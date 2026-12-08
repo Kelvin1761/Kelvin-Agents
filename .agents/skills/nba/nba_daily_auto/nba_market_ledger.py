@@ -729,7 +729,7 @@ def settle(
     now = now or datetime.now(timezone.utc)
     from nba_postponed_void import VOID_FILE, read_with_sha
     folder = Path(results_path).parent
-    voids, void_sha = read_with_sha(folder)
+    voids, void_shas = read_with_sha(folder)
     try:
         raw = Path(results_path).read_bytes()
     except FileNotFoundError:
@@ -771,7 +771,7 @@ def settle(
                 "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
                 "actual": None, "minutes": None, "outcome": "void", "y": None,
                 "void_reason": "postponed_no_result", "verify_status": "VOID_POSTPONED",
-                "results_path": VOID_FILE, "results_sha256": void_sha, "settled_at": _iso(now),
+                "results_path": VOID_FILE, "results_sha256": void_shas[tag], "settled_at": _iso(now),
             })
             continue
         game = _match_game(tag, games)

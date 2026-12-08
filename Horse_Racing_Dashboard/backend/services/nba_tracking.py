@@ -130,6 +130,17 @@ def _withdrawn(sources, *, legacy=False):
     return availability, availability.withdrawn(sources, filename='Featured_Availability_Legacy.json' if legacy else availability.FILE)
 
 
+def _postponed(sources):
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_postponed_void import read
+    out = {}
+    for source in sources:
+        out.update(read(source))
+    return out
+
+
 def _featured_records(day, day_picks, actuals, sources=()):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
@@ -139,6 +150,7 @@ def _featured_records(day, day_picks, actuals, sources=()):
     if day < FEATURED_START_DATE or not day_picks:
         return []
     availability, pulled = _withdrawn(sources)
+    postponed = _postponed(sources)
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -146,7 +158,8 @@ def _featured_records(day, day_picks, actuals, sources=()):
         _, report, odds, published = next(v for k, v in meta.items() if v[0] == tag)
         row = actuals.get((tag, pick['player'], pick['market']), {})
         gone = pulled.get(tag) if availability.matches(pulled.get(tag), pick) else None
-        if gone or row.get('outcome') == 'void':
+        delayed = tag in postponed and row.get('outcome') not in ('hit', 'miss')
+        if delayed or gone or row.get('outcome') == 'void':
             state, actual = 'void', 'void'
         elif _number(row.get('actual')):
             actual = row['actual']
@@ -163,7 +176,7 @@ def _featured_records(day, day_picks, actuals, sources=()):
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     'state': state, 'profit': profit,
-                    **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else {}),
+                    **({'void_reason': 'postponed_no_result'} if delayed or row.get('void_reason') == 'postponed_no_result' else {'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else {}),
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual,
@@ -309,6 +322,7 @@ def build_tracking(roots, ledger_root, firewall):
     ladbrokes_seen, ladbrokes_scanned_days = set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
+        postponed = _postponed(sources)
         path = ledger_root / 'ledger' / f'{day}.jsonl'
         try:
             # Stream large all-market ledgers; only small settlement rows survive.
@@ -516,6 +530,12 @@ def build_tracking(roots, ledger_root, firewall):
                 # as a record, never counted as a bet (no assumed refund, no repriced
                 # win) — Kelvin 2026-11-03.
                 state, profit = settle_sgm(card.get('odds'), states)
+                delayed = tag in postponed and state == 'pending'
+                if delayed:
+                    state, profit = 'void', None
+                    for leg in legs:
+                        if leg['state'] == 'pending':
+                            leg.update(state='void', actual=None)
                 records.append({'id':card['id'], 'day':day, 'event_name':card['event_name'], 'game_tag':tag,
                                 'start_time_utc':odds.get('event_start_time'), 'published_at':published,
                                 'sportsbet_event_id':odds.get('sportsbet_event_id'),
@@ -526,6 +546,7 @@ def build_tracking(roots, ledger_root, firewall):
                                 'strategy_profile': ('banker-steady-c-ms2-v1' if sidecar.get('sgm_rule') == 'banker-c-ms2-v1' else 'banker-steady-b2-v1') if sidecar.get('strategy_profile') in STEADY_POLICIES else sidecar.get('strategy_profile'),
                                 'model_probability':card.get('model_probability', card.get('metrics',{}).get('model_probability')),
                                 'state':state, 'profit':profit, 'legs':legs,
+                                **({'void_reason': 'postponed_no_result'} if delayed or any(settlements.get(_key(tag, leg), {}).get('void_reason') == 'postponed_no_result' for leg in card['legs']) else {}),
                                 'settled_at':max((l.get('settled_at') or '' for l in legs),default='') or None})
                 if prior is None:
                     selected[tag] = len(records) - 1

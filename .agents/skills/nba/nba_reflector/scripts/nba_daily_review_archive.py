@@ -64,14 +64,21 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
         return False, f"results_brief_unreadable:{exc}"
     if brief.get("_version") != "RESULTS_BRIEF_V1" or not games:
         return False, "results_brief_empty_or_unsupported"
+    sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
+    from nba_postponed_void import read as read_postponed
+    from nba_schedule import canonical_game_tag
+    postponed = read_postponed(path.parent)
+    def game_tag(game):
+        return canonical_game_tag(f"{(game.get('away') or {}).get('team', '')}_{(game.get('home') or {}).get('team', '')}")
     pending = [
         str(game.get("game_id") or "?")
         for game in games
-        if "final" not in str(game.get("status") or "").lower()
+        if game_tag(game) not in postponed and "final" not in str(game.get("status") or "").lower()
     ]
     if pending:
         return False, "games_not_final:" + ",".join(pending)
-    missing = [name for name in report_names if match_report_to_game(name, games) is None]
+    missing = [name for name in report_names if match_report_to_game(name, games) is None
+               and canonical_game_tag(Path(name).name.removeprefix("Game_").split("_Full_Analysis")[0]) not in postponed]
     if missing:
         return False, "games_missing_results:" + ",".join(missing)
     return True, "final"

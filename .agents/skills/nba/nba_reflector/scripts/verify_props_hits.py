@@ -286,6 +286,12 @@ def main():
     games = results_brief.get('games', [])
     print(f"📊 載入 {len(games)} 場賽果")
 
+    from pathlib import Path
+    nba_skill = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(nba_skill))
+    from nba_postponed_void import read as read_postponed
+    postponed = read_postponed(args.predictions)
+
     # Legs come from each report's bound sidecar.
     reports = sorted(glob.glob(os.path.join(args.predictions, 'Game_*_Full_Analysis.md')))
     print(f"📋 搵到 {len(reports)} 份分析報告")
@@ -312,9 +318,15 @@ def main():
 
         print(f"  📍 提取到 {len(legs)} 個 Legs")
 
-        # Match to game result
+        # Persisted void decisions take precedence over a later box score.
+        name = os.path.basename(report_path)
+        tag = name.removeprefix('Game_').removesuffix('_Full_Analysis.md')
         game = match_report_to_game(report_path, games)
-        if not game:
+        if tag in postponed:
+            verified = [{**leg, 'status': 'VOID_POSTPONED', 'outcome': 'void',
+                         'void_reason': 'postponed_no_result', 'actual': None,
+                         'margin': None, 'cleared': None} for leg in legs]
+        elif not game:
             print(f"  ⚠️ 無法配對到賽果")
             for leg in legs:
                 all_verified.append({**leg, 'status': '⚠️ NO_GAME_MATCH',
@@ -323,10 +335,9 @@ def main():
                 summary['total_legs'] += 1
             continue
 
-        print(f"  🏀 配對到: {game.get('final_score', '?')}")
-
-        # Verify each leg
-        verified = verify_legs(legs, game)
+        else:
+            print(f"  🏀 配對到: {game.get('final_score', '?')}")
+            verified = verify_legs(legs, game)
         all_verified.extend(verified)
 
         for v in verified:

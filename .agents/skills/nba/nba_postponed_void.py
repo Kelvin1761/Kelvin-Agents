@@ -33,8 +33,7 @@ VOID_FILE = 'Postponed_Voids.json'
 
 
 def read_with_sha(day_dir):
-    """Read and hash one consistent evidence snapshot; reject corrupt files."""
-    import hashlib
+    """Read evidence and return a per-game hash map."""
     import json
     from pathlib import Path
     path = Path(day_dir) / VOID_FILE
@@ -45,14 +44,21 @@ def read_with_sha(day_dir):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError(f'invalid postponed void evidence: {path}')
-    return data, hashlib.sha256(raw).hexdigest()
+    return data, {tag: entry_sha(entry) for tag, entry in data.items()}
+
+
+def entry_sha(entry):
+    import hashlib
+    import json
+    raw = json.dumps(entry, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
 
 
 def read(day_dir):
     return read_with_sha(day_dir)[0]
 
 
-def sweep(day_dir, now):
+def sweep(day_dir, now, *, schedule=None, tracking=()):
     """Persist 48h decisions from game odds and locally available final results.
 
     A missing or invalid tip is counted, never inferred. Existing decisions are
@@ -84,11 +90,27 @@ def sweep(day_dir, now):
                    and re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(g.get('status') or '').strip().lower())
                    for g in games)
 
-    candidates, missing = {}, 0
-    for path in sorted(folder.glob('Sportsbet_Odds_*.json')):
+    # Merge known tags from schedule, captured odds, frozen reports and tracking.
+    # Prefer the original captured start to a subsequently rescheduled ESPN time.
+    starts = {canonical_game_tag(tag): _utc(tip) for tag, tip in (schedule or {}).items()}
+    for row in tracking:
+        tag = canonical_game_tag(row.get('game_tag'))
+        if tag and '_' in tag:
+            starts.setdefault(tag, _utc(row.get('start_time_utc')))
+    for path in sorted(folder.rglob('Game_*_Full_Analysis*')):
+        match = re.match(r'Game_(.+?)_Full_Analysis', path.name)
+        if match:
+            starts.setdefault(canonical_game_tag(match.group(1)), None)
+    for path in sorted(folder.rglob('Sportsbet_Odds_*.json')):
         tag = canonical_game_tag(path.stem.removeprefix('Sportsbet_Odds_'))
         odds = json.loads(path.read_text(encoding='utf-8'))
         tip = _utc(odds.get('event_start_time'))
+        if tip is not None:
+            starts[tag] = min(tip, starts[tag]) if starts.get(tag) is not None else tip
+        else:
+            starts.setdefault(tag, None)
+    candidates, missing = {}, 0
+    for tag, tip in starts.items():
         if tip is None:
             missing += 1
         elif postponed_void(now, tip, final(tag)):

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time as _time
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -883,7 +883,8 @@ def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
     def call() -> dict[str, Any]:
         root = market_ledger.ledger_root()
         results = market_ledger.results_brief_for(archive, target_date)
-        if not results.is_file():
+        from nba_postponed_void import read as read_postponed
+        if not results.is_file() and not read_postponed(archive):
             return {"status": "results_brief_missing", "path": results.name}
         settled = market_ledger.settle(target_date, results, root=root)
         report = market_ledger.evaluate(root=root)
@@ -1926,12 +1927,29 @@ def _post_review(target_date: str, log: RunLog) -> None:
         log.step("post_review", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
+def _sweep_postponed(folder: Path, target_date: str, log: RunLog) -> None:
+    from nba_postponed_void import sweep
+    if not folder.is_dir():
+        return
+    try:
+        events, reachable = load_espn_events(target_date)
+    except (ValueError, TypeError):
+        events, reachable = {}, False
+    from services.nba_tracking import export_tracking
+    tracking = export_tracking(PROJECT_ROOT)
+    rows = [row for key in ("records", "featured_records", "ladbrokes_records")
+            for row in tracking.get(key, []) if row.get("day") == target_date]
+    result = sweep(folder, datetime.now(timezone.utc), schedule=events, tracking=rows)
+    log.step("postponed_void_sweep", "ok", schedule_reachable=reachable, **result)
+
+
 def run_postgame(target_date: str, log: RunLog) -> str:
     folder = live_dir(target_date)
     if not is_live(folder):
         archives = archived_dirs(target_date)
         if archives:
             if len(archives) == 1:
+                _sweep_postponed(archives[0], target_date, log)
                 written_off = no_prediction.scope(archives[0])
                 if no_prediction.covers_date(archives[0]):
                     log.step("settlement_evidence", "skipped", reason="no_prediction")
@@ -1966,6 +1984,10 @@ def run_postgame(target_date: str, log: RunLog) -> str:
             raise TemporaryFailure("live_analysis_has_no_prediction_snapshot")
         # Explicitly written off (mark-no-prediction): archive results only.
         log.step("prediction_snapshot", "no_prediction", **written_off.summary())
+    _sweep_postponed(folder, target_date, log)
+    _record_no_prediction_ledger(written_off, target_date, log)
+    if not date_written_off:
+        _settle_market_ledger(folder, target_date, log)
     result = _run([sys.executable, str(REVIEW_ARCHIVE), "--date", target_date], timeout=3600)
     summary = _last_json_line(result.stdout) or {}
     status = str(summary.get("status") or "unknown")

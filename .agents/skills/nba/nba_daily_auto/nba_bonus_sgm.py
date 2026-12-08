@@ -214,12 +214,27 @@ def verified_settlement(row):
                  and not isinstance(actual, bool) and math.isfinite(actual))))
 
 
+def _postponed_for_day(day):
+    import sys
+    repo = Path(__file__).resolve().parents[4]
+    sys.path.insert(0, str(repo / 'Horse_Racing_Dashboard' / 'backend'))
+    from services.nba_tracking import _tracking_roots, _postponed
+    folders = [folder for root in _tracking_roots(repo)
+               for folder in root.glob(f'{day} NBA Analysis*') if folder.is_dir()]
+    return _postponed(folders)
+
+
 def settled_records(path=RECORDS, ledger_root=None):
     out = []
     for day in records(path):
         rows = nba_market_ledger.read_rows(ledger_root or nba_market_ledger.read_root(), day['target_date'])
         rows = [row for row in rows if verified_settlement(row)]
-        out.extend({**p, 'state': settle_pick(p, rows)} for p in day.get('picks', []))
+        postponed = _postponed_for_day(day['target_date'])
+        for pick in day.get('picks', []):
+            state = settle_pick(pick, rows)
+            if state == 'pending' and pick.get('game_tag') in postponed:
+                state = 'void_refund'
+            out.append({**pick, 'state': state})
     return out
 
 

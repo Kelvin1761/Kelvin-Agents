@@ -633,7 +633,39 @@ def test_postponed_evidence_settles_missing_results_and_late_final_cannot_revive
     brief = tmp_path / 'Results_Brief_2026-10-21.json'
     assert ledger.settle(DAY, brief, now=TIP + timedelta(hours=48))['appended'] == 3
     rows = [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement']
-    assert all(r['outcome'] == 'void' and r['results_sha256'] == hashlib.sha256(evidence.read_bytes()).hexdigest() for r in rows)
+    assert all(r['outcome'] == 'void' and r['results_sha256'] == hashlib.sha256(json.dumps(json.loads(evidence.read_text())[TAG], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() for r in rows)
     _brief(brief)
     assert ledger.settle(DAY, brief, now=TIP + timedelta(hours=49))['appended'] == 0
     assert [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement'] == rows
+
+
+def test_two_games_postponed_and_final_roi_stays_void(root, tmp_path):
+    from nba_postponed_void import sweep, read
+    import nba_combo_roi
+    snap = _snapshot(tmp_path, role='production', created=TIP - timedelta(hours=12),
+                     extraction='2026-10-22 00:30:00', legs=LEGS)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=12))
+    rows = ledger.read_rows(root, DAY)
+    observations = [{**row, 'game_tag': 'NYK_GSW'} for row in rows
+                    if row.get('row_type') == 'model_obs']
+    ledger.append_rows(root, DAY, observations)
+    brief = tmp_path / 'Results_Brief_2026-10-21.json'
+    _brief(brief)
+    data = json.loads(brief.read_text())
+    data['games'][0]['away']['team'] = 'NYK'
+    data['games'][0]['home']['team'] = 'GSW'
+    brief.write_text(json.dumps(data))
+    assert sweep(tmp_path, TIP + timedelta(hours=48))['added'] == 1
+    assert TAG in read(tmp_path)
+    ledger.settle(DAY, brief, now=TIP + timedelta(hours=48), root=root)
+    settled = [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement']
+    assert all(r['outcome'] == 'void' for r in settled if r['game_tag'] == TAG)
+    assert any(r['outcome'] == 'hit' for r in settled if r['game_tag'] == 'NYK_GSW')
+    board = nba_combo_roi.tracking_days({'records': [
+        {'day': DAY, 'state': 'void', 'profit': None},
+        {'day': DAY, 'state': 'won', 'profit': 0.8}]})
+    assert board[DAY] == {'bets': 1, 'hits': 1, 'stake': 1.0, 'pnl': 0.8}
+    data['games'].append({**data['games'][0], 'away': {'team': 'BOS'}, 'home': {'team': 'LAL'}})
+    brief.write_text(json.dumps(data))
+    ledger.settle(DAY, brief, now=TIP + timedelta(hours=49), root=root)
+    assert [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement'] == settled
