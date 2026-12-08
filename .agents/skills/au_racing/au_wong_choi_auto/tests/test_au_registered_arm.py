@@ -368,3 +368,41 @@ def test_collector_rejects_linked_ancestors_before_selection(tmp_path, monkeypat
         select_prerace_snapshot=lambda *a: pytest.fail('unsafe path reached selector')))
     with pytest.raises(ValueError, match='symlink'):
         _ra.snapshot_races(_ra.as_arm(_compiled()), [name])
+
+
+@pytest.mark.parametrize('unstable', [False, True])
+def test_snapshot_relocation_during_selection_is_retried(tmp_path, monkeypatch, unstable):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    name = '2026-06-01_Test'
+    folder = root / name
+    local = folder / '_prediction_snapshots'
+    remote = archive / 'au' / name / '_prediction_snapshots'
+    _snapshot(local / 's1', {'Race_1_Auto_Scoring.csv': b'a,b'})
+    remote.parent.mkdir(parents=True)
+    paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    now = datetime.now(timezone.utc)
+    calls = []
+    def select(*_):
+        calls.append(1)
+        if len(calls) == 1 or unstable:
+            (local if local.exists() else remote).rename(remote if local.exists() else local)
+        return (local if local.exists() else remote) / 's1', now, now + timedelta(hours=1)
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',), select_prerace_snapshot=select,
+                           find_existing_results_file=lambda *a: None)
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: ([{'snapshot': 's1'}], {}))
+    sources = []
+    if unstable:
+        with pytest.raises(RuntimeError, match='relocation did not settle'):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+        assert len(calls) == 3 and sources == []
+    else:
+        assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
+        assert len(calls) == 2 and len(sources) == 1

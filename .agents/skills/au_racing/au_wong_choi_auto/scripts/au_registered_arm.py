@@ -165,14 +165,7 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     core = F.H1._core()
     zero = {t.key: 0.0 for t in arm.terms}
     races = []
-    for name in meeting_names:
-        for base in roots:
-            _safe_path(base / name, au_root)
-        folder = next((base / name for base in roots if (base / name).is_symlink() or (base / name).is_dir()), None)
-        if folder is None:
-            continue
-        if folder.is_symlink():
-            raise ValueError(f"meeting symlink rejected: {name}")
+    def collect_one(folder, name):
         # The reflector reads manifests during selection, so validate all roots
         # and markers before giving it the meeting, not after it selects a file.
         allowed_roots = []
@@ -210,7 +203,7 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
                             raise ValueError("snapshot manifest symlink or outside root")
         snapshot, created, cutoff = core.select_prerace_snapshot(folder, "au")
         if snapshot is None or created is None or cutoff is None or created >= cutoff:
-            continue
+            return [], []
         if Path(snapshot).is_symlink() or not any(Path(snapshot).resolve().is_relative_to(root) for root in allowed_roots):
             raise ValueError("selected snapshot outside meeting roots")
         manifest_sha = verify_snapshot_dir(Path(snapshot))
@@ -224,9 +217,40 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
         got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff), results), zero)
         if any(r.get("snapshot") != Path(snapshot).name for r in got):
             raise ValueError(f"collected rows not from the verified snapshot: {name}")
-        if got and sources is not None:
-            sources.append([name, Path(snapshot).name, manifest_sha])
-        races.extend(got)
+        return got, ([[name, Path(snapshot).name, manifest_sha]] if got else [])
+
+    for name in meeting_names:
+        for base in roots:
+            _safe_path(base / name, au_root)
+        folder = next((base / name for base in roots if (base / name).is_symlink() or (base / name).is_dir()), None)
+        if folder is None:
+            continue
+        if folder.is_symlink():
+            raise ValueError(f"meeting symlink rejected: {name}")
+        def location_state():
+            return tuple(( (folder / n).is_dir(), paths.snapshot_offload_marker(folder, n).is_file())
+                         for n in core.SNAPSHOT_DIRS)
+
+        for attempt in range(3):
+            before = location_state()
+            try:
+                got, meeting_sources = collect_one(folder, name)
+            except (ValueError, OSError) as exc:
+                # A disappearing local tree or a changed marker can be a normal
+                # offload/restore. Never turn an unresolved race into a verdict.
+                if before != location_state() or isinstance(exc, FileNotFoundError):
+                    if attempt == 2:
+                        raise RuntimeError(f"snapshot relocation did not settle: {name}") from exc
+                    continue
+                raise
+            if before != location_state():
+                if attempt == 2:
+                    raise RuntimeError(f"snapshot relocation did not settle: {name}")
+                continue
+            races.extend(got)
+            if sources is not None:
+                sources.extend(meeting_sources)
+            break
     return races
 
 

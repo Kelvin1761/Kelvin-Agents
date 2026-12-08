@@ -36,7 +36,7 @@ def _stub_au_fit(monkeypatch, request):
     if request.node.originalname not in ('test_zero_eligible_races_is_retryable', 'test_power_eligibility_uses_ruler_rules'):
         monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
         monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
-    if 'real_fit' not in request.keywords:
+    if 'real_fit' not in request.keywords and request.node.originalname != 'test_relocation_failure_does_not_seal_proposal_and_can_retry':
         monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
 
 
@@ -876,4 +876,19 @@ def test_archive_conflict_does_not_seal_proposal_and_can_retry(tmp_path, monkeyp
         snapshot.write_bytes(original)
     else:
         conflict.unlink()
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+def test_relocation_failure_does_not_seal_proposal_and_can_retry(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    # Exercise the real wrapper: relocation failure must not become fit_rejected.
+    au = proposer._au_registered_arm()
+    def interrupted(*args, **kwargs):
+        raise RuntimeError('snapshot relocation did not settle')
+    monkeypatch.setattr(au, 'freeze_once', interrupted)
+    with pytest.raises(RuntimeError, match='relocation did not settle'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
     assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
