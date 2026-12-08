@@ -1,0 +1,89 @@
+"""Observe local snapshot manifest bytes; never alter the snapshots."""
+from __future__ import annotations
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+import sys
+
+REPO = Path(__file__).resolve().parents[3]
+if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
+import wongchoi_paths as paths
+import hypothesis_judge
+from learning_chain import Chain, atomic_replace, canonical
+
+def manifests(data_root=None):
+    if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
+        raise ValueError('tests must inject data_root')
+    base = Path(data_root) if data_root is not None else paths.DATA_ROOT
+    homes = {'au': base / 'Wong Choi Horse Race Analysis' / 'AU_Racing',
+             'hkjc': base / 'Wong Choi Horse Race Analysis' / 'HK_Racing',
+             'nba': base / 'Wong Choi NBA Analysis'}
+    if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS}
+    for domain, home in homes.items():
+        if not home.is_dir(): raise FileNotFoundError('snapshot source root missing: ' + str(home))
+        names = ('_prediction_snapshots', 'Prediction_Snapshots') if domain != 'nba' else ('_prediction_snapshots',)
+        def scan_error(exc): raise exc
+        for parent, dirs, _ in os.walk(home, onerror=scan_error, followlinks=False):
+            candidates = [name for name in dirs if not name.startswith('.')
+                          and not name.endswith('.tmp') and not (Path(parent) / name).is_symlink()]
+            # Snapshot folders are handled below, never recursively traversed by walk.
+            dirs[:] = [name for name in candidates if name not in names]
+            for dirname in sorted(set(candidates) & set(names)):
+                folder = Path(parent) / dirname
+                if domain != 'nba':
+                    # Never follow an offload marker, even when the archive is online.
+                    if paths.snapshot_offload_marker(folder.parent, dirname).exists(): continue
+                    if paths.prediction_snapshot_dir(folder.parent, dirname) != folder: continue
+                with os.scandir(folder) as entries:
+                    snapshots = sorted((Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)), key=str)
+                for snapshot in snapshots:
+                    if snapshot.name.startswith('.') or snapshot.name.endswith('.tmp'): continue
+                    path = snapshot / 'manifest.json'
+                    if path.is_file() and not path.is_symlink():
+                        try: relative = path.relative_to(base)
+                        except ValueError: raise ValueError('snapshot outside data root: ' + str(path))
+                        yield domain, path, relative.as_posix()
+
+def observe(*, root=None, data_root=None, now=None):
+    root = Path(root) if root is not None else hypothesis_judge.control_root()
+    chain = Chain(root, 'snapshot_observations')
+    with chain.locked():
+        rows = chain.verify(repair_head=True)
+        seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
+        paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
+        count = 0
+        for domain, path, relative in manifests(data_root):
+            try:
+                sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                continue
+            at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+            key = (domain, relative, sha)
+            if key in seen: continue
+            event = 'conflict' if (domain, relative) in paths_seen else 'observe'
+            chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
+            seen.add(key); paths_seen.add((domain, relative)); count += 1
+        chain.checkpoint(rows)  # heartbeat even when nothing new
+        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
+        atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
+        return count
+
+def observed_before(domain, manifest_sha256, event_start, *, root=None):
+    from learning_arm_dsl import _utc
+    try:
+        root = Path(root) if root is not None else hypothesis_judge.control_root()
+        start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
+        chain = Chain(root, 'snapshot_observations')
+        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return False
+        rows = chain.verify()
+        # A modified manifest is never upgraded to independently observed evidence.
+        return any(r.get('event') == 'observe' and r.get('domain') == domain and r.get('manifest_sha256') == manifest_sha256 and _utc(r['observed_at']) < start for r in rows)
+    except Exception:
+        return False
+
+def main():
+    p = argparse.ArgumentParser(); p.add_argument('command', choices=['observe']); p.parse_args()
+    print(observe())
+if __name__ == '__main__': main()
