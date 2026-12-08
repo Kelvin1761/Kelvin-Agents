@@ -1,4 +1,5 @@
 import json
+import pytest
 import sys
 from pathlib import Path
 
@@ -295,3 +296,34 @@ def test_runtime_limit_kills_reparented_browser_after_driver_exits(tmp_path):
     else:
         os.kill(gc, 9)
         raise AssertionError('重新收養嘅 browser 冇被殺')
+
+
+def test_hard_kill_sends_no_signal_when_process_table_unavailable(monkeypatch):
+    """Sol r3：查唔到 ps 就唔用舊 PID 殺人（可能已重用），照 _exit(124)。"""
+    import nba_ladbrokes as mod
+    handlers, killed, exits = {}, [], []
+    monkeypatch.setattr(mod.signal, 'signal', lambda sig, fn: handlers.__setitem__(sig, fn))
+    monkeypatch.setattr(mod.signal, 'alarm', lambda n: None)
+    tables = iter([{4242: (mod.os.getpid(), 'Tue Dec  9 00:00:00 2026')}])
+
+    def table():
+        try:
+            return next(tables)
+        except StopIteration:
+            raise OSError('ps unavailable')
+    monkeypatch.setattr(mod, '_process_table', table)
+    monkeypatch.setattr(mod.os, 'kill', lambda pid, sig: killed.append(pid))
+
+    class Exit(BaseException):
+        pass
+
+    def fake_exit(code):
+        exits.append(code)
+        raise Exit
+    monkeypatch.setattr(mod.os, '_exit', fake_exit)
+    mod.install_runtime_limit(1, 1)
+    with pytest.raises(mod.RuntimeLimit):
+        handlers[mod.signal.SIGALRM](None, None)                    # 軟限時：記低 4242
+    with pytest.raises(Exit):
+        handlers[mod.signal.SIGALRM](None, None)                    # 硬限時：ps 失敗
+    assert killed == [] and exits == [124]

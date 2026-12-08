@@ -37,7 +37,8 @@ class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Ex
 def _process_table() -> dict[int, tuple[int, str]]:
     """{pid: (ppid, 啟動時間)}；啟動時間用嚟核身份（PID 重用唔會殺錯人）。"""
     import subprocess
-    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,lstart='], capture_output=True, text=True, timeout=10).stdout
+    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,lstart='], capture_output=True, text=True, timeout=10,
+                         check=True).stdout
     table = {}
     for line in out.splitlines():
         parts = line.split(None, 2)
@@ -83,8 +84,8 @@ def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_G
             for pid, started in recorded.items():
                 if pid in table and table[pid][1] == started:
                     targets.setdefault(pid, started)
-        except Exception:  # noqa: BLE001 — 搵唔到都要走
-            targets = dict(recorded)
+        except Exception:  # noqa: BLE001 — 核唔到身份就唔發 signal（PID 可能已重用），自己照走（Sol r3）
+            targets = {}
         for pid in targets:
             try:
                 os.kill(pid, signal.SIGKILL)
