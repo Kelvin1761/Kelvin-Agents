@@ -174,13 +174,13 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
 
     Digests are not authentication.
     """
-    if type(domain) is not str or type(atom) is not str or type(extractor_id) is not str:
+    if type(domain) is not str or (atom is not None and type(atom) is not str) or type(extractor_id) is not str:
         return False, ['invalid_input'], None
     if domain == 'tennis':
         return False, ['no_independent_seal'], None
     if domain == 'nba' and isinstance(atom, str) and atom.split(':', 1)[0] == 'picked':
         return False, ['atom_unsupported_no_seal'], None
-    if domain not in EXTRACTORS or atom not in atoms().get(domain, []):
+    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc')) or (atom is not None and atom not in atoms().get(domain, [])):
         return False, ['unknown_atom_or_domain'], None
     if extractor_id != domain + '-v1':
         return False, ['unknown_extractor'], None
@@ -213,7 +213,20 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                 raise ValueError('source_hash_mismatch')
             verified_sources[name] = raw
         available = _utc(manifest['created_at'])
-        extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
+        if atom is None:
+            if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
+                    or type(entity_key['race']) is not int or entity_key['race'] < 1):
+                raise ValueError('entity_key_mismatch')
+            raw = verified_sources.get('Race_Start_Times.sealed.json')
+            if raw is None:
+                raise ValueError('no_seal')
+            times = sealed_race_times(raw, manifest['created_at'], entity_key['race'])
+            if times is None:
+                raise ValueError('unavailable')
+            extracted = {'entity_key': entity_key, 'atom': None, 'decision_at': manifest['created_at'],
+                         'event_start': times[0].isoformat(), 'cutoff': times[1].isoformat()}
+        else:
+            extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
         if not available <= decision < start or not decision < cutoff:
             raise ValueError('invalid_time_order')
@@ -254,6 +267,9 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
             sources=snapshot['sources'], extractor_id=domain + '-v1',
             observation_root=observation_root)
         reason = None if ok else reasons[0]
+        # Comparison-only snapshots created after their own sealed first race are not pre-race candidates.
+        if reason == 'invalid_time_order' and snapshot.get('comparison_only') is True:
+            continue
         if reason not in (None, 'no_seal', 'unavailable'):
             reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
         groups.setdefault(race, []).append((reason, evidence))

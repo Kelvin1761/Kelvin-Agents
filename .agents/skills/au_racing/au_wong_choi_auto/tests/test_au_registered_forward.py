@@ -98,9 +98,21 @@ def learn(tmp_path, monkeypatch):
     return root, state, add
 
 
+def _seal(row, raw):
+    sources = {"Race_Start_Times.sealed.json": raw} if raw is not None else {}
+    manifest = {"domain": "au", "event_id": row["meeting"], "append_only": True,
+                "created_at": row["published_at"], "files": [
+                    {"name": name, "sha256": hashlib.sha256(data).hexdigest()} for name, data in sources.items()]}
+    row["sealed_sources"] = sources
+    row["manifest_bytes"] = json.dumps(manifest).encode()
+    row["manifest_sha256"] = hashlib.sha256(row["manifest_bytes"]).hexdigest()
+    return row
+
+
 def _race(date, race, pub, meeting="M"):
-    return {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
-            "manifest_sha256": "a" * 64, "published_at": pub, "sealed_start_times": json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode(), "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+    row = {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
+           "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+    return _seal(row, json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode())
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -1087,9 +1099,9 @@ def test_registered_excludes_missing_seal_and_pre_registration_start(learn):
     add("L-au-1")
     arm = F.registered()[0]["L-au-1"]
     missing = _race("2026-12-10", 1, "2026-12-10T04:00:00+00:00")
-    missing["sealed_start_times"] = None
+    _seal(missing, None)
     early = _race("2026-12-10", 2, "2026-12-10T04:00:00+00:00")
-    early["sealed_start_times"] = json.dumps({"decision_at": early["published_at"], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode()
+    _seal(early, json.dumps({"decision_at": early["published_at"], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode())
     counts = F.forward_counts(arm, [missing, early])
     assert counts["races"] == 0
     assert counts["excluded"] == {"no_seal": 1, "order": 1}
@@ -1151,7 +1163,69 @@ def test_registered_requires_witness_and_quarantines_both_time_conflicts(learn, 
     monkeypatch.setattr(observer, "first_observation", lambda *a, **k: None)
     assert F._registration_sample(arm, [row])[1] == {"no_witness": 1}
     other = dict(row)
-    doc = json.loads(row["sealed_start_times"])
+    doc = json.loads(row["sealed_sources"]["Race_Start_Times.sealed.json"])
     doc["races"]["1"] = "2026-12-11T22:00:00+00:00"
-    other["sealed_start_times"] = json.dumps(doc).encode()
+    _seal(other, json.dumps(doc).encode())
     assert F._registration_sample(arm, [row, other])[1] == {"conflict": 2}
+
+
+def test_forward_uses_batch_extractor_and_reports_exclusions(learn, monkeypatch):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    row = _race("2026-12-11", 1, "2026-12-11T01:00:00+00:00")
+    calls = []
+    def extract(domain, atom, snapshots, *, registered_at):
+        calls.append((domain, atom, snapshots, registered_at))
+        return {"samples": [], "excluded": {"conflict": 1}}
+    monkeypatch.setattr(F.learning_sealed_extract, "extract_racing_samples", extract)
+    status = F.status(arm, [row], {}, {})
+    assert status["excluded"] == {"conflict": 1}
+    import au_forward_tracker as tracker
+    test = tracker.ForwardTest("learn_x", "自學", "L-x", "status_file", 3, "場", "a", status_file="status.json", ready_from_status=True)
+    path = Path(learn[0]) / "status.json"
+    path.write_text(json.dumps(status))
+    assert tracker.progress(test, work_dir=path.parent)["excluded"] == {"conflict": 1}
+    assert calls and calls[0][0:2] == ("au", None)
+    assert calls[0][2][0]["manifest_bytes"] == row["manifest_bytes"]
+
+
+def test_rescheduled_old_snapshot_is_compared_past_live_cutoff(learn, tmp_path, monkeypatch):
+    from datetime import datetime
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    meeting = tmp_path / "2026-12-11 M"
+    meeting.mkdir()
+    def snapshot(name, published, first):
+        row = _race("2026-12-11", 1, published)
+        _seal(row, json.dumps({"decision_at": published, "races": {"1": first}}).encode())
+        folder = meeting / "_prediction_snapshots" / name
+        folder.mkdir(parents=True)
+        sources = dict(row["sealed_sources"])
+        sources["Race_1_Auto_Scoring.csv"] = b"x\n"
+        manifest = json.loads(row["manifest_bytes"])
+        manifest["files"] = [{"name": n, "sha256": hashlib.sha256(v).hexdigest()} for n, v in sources.items()]
+        for n, v in sources.items():
+            (folder / n).write_bytes(v)
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        return folder
+    chosen = snapshot("new", "2026-12-11T04:00:00+00:00", "2026-12-11T08:00:00+00:00")
+    old = snapshot("old", "2026-12-11T06:00:00+00:00", "2026-12-11T09:00:00+00:00")
+    (old / "Race_1_Auto_Scoring.csv").unlink()
+    manifest = json.loads((old / "manifest.json").read_text())
+    manifest["files"] = [x for x in manifest["files"] if x["name"] != "Race_1_Auto_Scoring.csv"]
+    (old / "manifest.json").write_text(json.dumps(manifest))
+    core = F.H1._core()
+    monkeypatch.setattr(core, "au_prerace_cutoff", lambda _: datetime.fromisoformat("2026-12-11T05:00:00+00:00"))
+    strict = F.StrictJudgeCore(core)
+    assert strict.select_prerace_snapshot(meeting)[0] == chosen
+    candidates = strict.snapshot_candidates(meeting)
+    assert len(candidates) == 2
+    rows = []
+    for when, manifest, sources in candidates:
+        row = _race("2026-12-11", 1, when.isoformat())
+        row.update(manifest_bytes=manifest, sealed_sources=sources,
+                   manifest_sha256=hashlib.sha256(manifest).hexdigest(), selected=when.hour == 4)
+        rows.append(row)
+    assert F.status(arm, rows, {}, {})["excluded"] == {"conflict": 2}

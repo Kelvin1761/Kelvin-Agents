@@ -234,6 +234,8 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if not isinstance(status, dict):
             out["error"] = f"{path.name}: 唔係 object"
             return out
+        if isinstance(status.get("excluded"), dict):
+            out["excluded"] = status["excluded"]
         out["count"] = int(status.get("races_collected") or 0)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
