@@ -1,5 +1,8 @@
 #!/bin/zsh
 # Install only after release approval. Do not run from the screen.
+# 剩餘風險（Opus 2026-12-08 接受，Sol r5）：如果有程序唔理 installer lock、喺 `-ef` 同 `rm` 之間
+# 或者存在檢查同 `ln` 之間改同名 plist／變成目錄，仍有極窄嘅 TOCTOU 窗口。呢個腳本只係發佈後人手跑一次，
+# ~/Library/LaunchAgents 冇其他寫入者，所以唔再加複雜度；如果將來要自動重裝，要改成精確路徑 linkat 加 inode 鎖。
 set -eu
 SKILL_DIR="${0:A:h}"
 REPO_ROOT="${SKILL_DIR:h:h:h}"
