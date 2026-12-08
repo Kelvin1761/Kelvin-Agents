@@ -84,6 +84,7 @@ def test_paper_arm_selection_and_write_once(tmp_path):
 
 def test_scheduler_ladbrokes_failure_is_isolated(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)   # 呢度測真 launch 路徑（Popen 已 mock）
     class Log:
         def __init__(self):
             self.calls = []
@@ -130,6 +131,7 @@ def test_paper_arm_quote_failure_writes_nothing(tmp_path):
 
 def test_scheduler_ladbrokes_runs_detached(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)   # 呢度測真 launch 路徑（Popen 已 mock）
     calls = []
     class Log:
         def step(self, *args, **kwargs):
@@ -201,3 +203,42 @@ def test_capture_isolates_parse_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(lb, 'parse_event_card', parse)
     result = lb.capture(tmp_path, '2026-12-07', ['A_B', 'C_D'], sleep=lambda _: None)
     assert 'A_B' in result['errors'] and result['written'] == ['C_D']
+
+
+def test_scheduler_ladbrokes_disabled_by_test_guard(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    calls = []
+
+    class Log:
+        def step(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    def popen(*a, **k):
+        raise AssertionError('測試唔准真係開 Ladbrokes 子程序')
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', popen)
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, Log())          # conftest 已設 WC_NBA_LADBROKES_DISABLED=1
+    assert calls[0][0] == ('ladbrokes', 'skipped')
+
+
+def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
+    """2026-12-09：RuntimeLimit 喺 playwright greenlet 被食咗，空轉 25 個鐘。第二段要硬殺。"""
+    import subprocess
+    import sys
+    import time
+    here = Path(__file__).resolve().parents[1]
+    code = (
+        "import sys; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import nba_ladbrokes as L\n"
+        "L.install_runtime_limit(1, 1)\n"
+        "while True:\n"
+        "    try:\n"
+        "        sum(range(10000))\n"
+        "    except BaseException:\n"
+        "        pass\n"
+    ) % (str(here), str(here.parent))
+    start = time.monotonic()
+    proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert proc.returncode in (124, -9), proc.stderr
+    assert time.monotonic() - start < 20

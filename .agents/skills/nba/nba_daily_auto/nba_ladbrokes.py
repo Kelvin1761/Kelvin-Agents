@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -26,6 +27,38 @@ HEADERS = {'User-Agent': 'WongChoi-research/1.0 (personal, read-only)',
            'Accept': 'application/json', 'Content-Type': 'application/json'}
 PAGE = 'https://www.ladbrokes.com.au/sports/basketball/usa/nba'
 MAX_RUNTIME_S = 300
+HARD_KILL_GRACE_S = 60
+
+
+class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Exception／OSError 食咗（Sol 第二輪）
+    pass
+
+
+def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_GRACE_S) -> None:
+    """兩段限時：夠鐘先拋 RuntimeLimit（俾 playwright 嘅 with 關瀏覽器）；再過 grace 秒仲未走就硬殺。
+
+    2026-12-09 發現：RuntimeLimit 喺 playwright sync greenlet 入面被食咗，個進程 100% CPU 空轉咗 25 個鐘
+    （連 node driver 同 chrome-headless）。第二段 handler 唔拋例外，直接 SIGKILL 自己個 process group
+    （scheduler 用 start_new_session 開，所以 group 只得自己同 driver）再 os._exit —— 冇嘢食得咗。"""
+    def _hard_kill(_signum, _frame):
+        try:
+            sys.stderr.write(f'nba_ladbrokes still alive {grace}s after RuntimeLimit; hard kill\n')
+            sys.stderr.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        if os.getpgrp() == os.getpid():          # 只喺自己係 group leader 先殺成個 group（手動喺 shell 跑唔會誤殺）
+            try:
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+            except OSError:
+                pass
+        os._exit(124)
+
+    def _timeout(_signum, _frame):
+        signal.signal(signal.SIGALRM, _hard_kill)
+        signal.alarm(grace)
+        raise RuntimeLimit(f'nba_ladbrokes exceeded {seconds}s')
+    signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(seconds)
 STATS = {'Points': 'points', 'Rebounds': 'rebounds', 'Assists': 'assists',
          'Three Point FG': 'threes_made', 'Threes': 'threes_made'}
 
@@ -319,15 +352,7 @@ def main(argv=None):
     parser.add_argument('--snapshot', required=True)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
-    import signal
-
-    class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Exception／OSError 食咗（Sol 第二輪）
-        pass
-
-    def _timeout(_signum, _frame):
-        raise RuntimeLimit(f'nba_ladbrokes exceeded {MAX_RUNTIME_S}s')
-    signal.signal(signal.SIGALRM, _timeout)   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器
-    signal.alarm(MAX_RUNTIME_S)
+    install_runtime_limit()   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器，關唔到就硬殺
     snapshot = Path(args.snapshot)
     if json.loads((snapshot / 'manifest.json').read_text()).get('snapshot_role') != 'production':
         raise ValueError('production snapshot required')
