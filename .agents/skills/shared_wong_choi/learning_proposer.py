@@ -215,6 +215,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             checked_raw, _ = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
             if not learning_power.eligible_count(domain, checked_raw):
                 raise ValueError('power ruler has no eligible development races')
+            learning_power.validate_calibration(domain, checked_raw)
         profile_error = None
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         baseline_raw = None
@@ -301,7 +302,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                     'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
-        if power['status'] == 'power_profile_missing':
+        if power['status'] in ('power_profile_missing', 'power_error'):
             # A transient missing prerequisite must never reserve the immutable arm ID.
             blocked_id = content_digest(proposal)
             _write_once(root / 'learning' / 'proposal_blocked' / (blocked_id + '.json'), proposal)

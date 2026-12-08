@@ -35,6 +35,7 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
 def _stub_au_fit(monkeypatch, request):
     if request.node.originalname not in ('test_zero_eligible_races_is_retryable', 'test_power_eligibility_uses_ruler_rules'):
         monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
+        monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
     if 'real_fit' not in request.keywords:
         monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
 
@@ -703,6 +704,7 @@ def test_zero_eligible_races_is_retryable(tmp_path, full_l3, monkeypatch):
     if full_l3:
         (tmp_path / 'learning/hypotheses.jsonl').unlink()
     monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
     runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
     retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
@@ -746,3 +748,30 @@ def test_power_eligibility_uses_ruler_rules():
     count_hk = lambda rows: learning_power.eligible_count('hkjc', ''.join(json.dumps(r) + '\n' for r in rows).encode())
     assert count_hk(hkjc[:1]) == 0
     assert count_hk(hkjc) == 1
+
+
+def test_calibration_failure_does_not_reserve_proposal(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    def fail(*args):
+        raise ValueError('power calibration failed')
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', fail)
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
+    assert blocked['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_power_error_retry_does_not_reserve_proposal(tmp_path):
+    prepare(tmp_path)
+    def fail(*args):
+        raise OSError('transient failure')
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=fail)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']

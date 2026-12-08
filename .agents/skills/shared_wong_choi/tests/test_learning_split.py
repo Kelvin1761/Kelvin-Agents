@@ -227,3 +227,24 @@ def test_previously_sealed_empty_dev_rejected(tmp_path):
     path.with_suffix('.sha256').write_text(hashlib.sha256(b'[]').hexdigest())
     with pytest.raises(ValueError, match='invalid dev corpus'):
         split.read_dev(tmp_path, 'au')
+
+
+@pytest.mark.parametrize('operation', ['freeze', 'read', 'optional', 'export', 'dev'])
+def test_parent_traversal_rejected_before_access(tmp_path, operation):
+    real = tmp_path / 'real'
+    real.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(real, target_is_directory=True)
+    unsafe = link / '..' / 'elsewhere'
+    with pytest.raises(OSError, match='traversal'):
+        if operation == 'freeze':
+            split.freeze_split(unsafe, 'au', ['2024-01-01'], 'test', {})
+        elif operation == 'read':
+            split.read_split(unsafe, 'au')
+        elif operation == 'optional':
+            split.optional_split(unsafe, 'au')
+        elif operation == 'export':
+            split.export_dev(unsafe, 'au', b'{}')
+        else:
+            split.read_dev(unsafe, 'au')
+    assert not (tmp_path / 'elsewhere').exists()

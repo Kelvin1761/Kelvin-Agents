@@ -47,6 +47,52 @@ def eligible_count(domain, raw):
     return len(ruler.dev_scored_keys(races, sorted(races)))
 
 
+def validate_calibration(domain, raw):
+    """Run the baseline calibrations used by the power runner and its ruler."""
+    import json
+    import sys
+    import numpy as np
+    path = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts' / 'power_precheck.py'
+    spec = importlib.util.spec_from_file_location('learning_power_precheck', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        if domain == 'au':
+            if str(module.AU_SCRIPTS) not in sys.path:
+                sys.path.insert(0, str(module.AU_SCRIPTS))
+            import au_logloss_ruler as ruler
+            races = ruler.eligible(json.loads(raw)['races'])
+            xy = [ruler._xy(r, version='v2') for r in races]
+            alpha = ruler._fit(np.concatenate([x for x, _ in xy]),
+                               np.concatenate([y for _, y in xy]))[1]
+            params = ruler.calibrations(races, version='v2')
+            values = [alpha, *(v for fit in params.values() for v in fit)]
+        elif domain == 'hkjc':
+            lines = [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
+            X, Y = [], []
+            for race in module.hkjc_slope_races(lines):
+                horses = [h for h in race['horses'] if h.get('pos')]
+                scores = np.array([h['raw'] for h in horses])
+                X.extend(scores - scores.mean())
+                Y.extend(h['pos'] <= 3 for h in horses)
+            alpha = module._slope(np.array(X), np.array(Y, float))
+            spec = importlib.util.spec_from_file_location('learning_hkjc_ruler', module.HKJC_V5)
+            ruler = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ruler)
+            races = {(x['meeting'], x['race']): x for x in lines if 'horses' in x}
+            lo, hi = ruler.WIN['dev']
+            dev = [races[k] for k in sorted(races) if lo <= races[k]['date'] <= hi]
+            fits = [ruler.fit([r for r in dev if ruler.season(r['date']) < ts])
+                    for ts in (2021, 2022, 2023)]
+            values = [alpha, *(v for fit in fits for v in fit)]
+        else:
+            raise ValueError('unsupported calibration domain')
+        if not all(math.isfinite(v) for v in values) or alpha == 0:
+            raise ValueError('nonfinite or zero calibration')
+    except Exception as exc:
+        raise ValueError(f'power calibration failed: {type(exc).__name__}: {exc}') from exc
+
+
 def summarize_runs(report):
     runs = report['runs']
     if not isinstance(runs, list) or len(runs) < 100:

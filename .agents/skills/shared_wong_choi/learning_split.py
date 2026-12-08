@@ -157,7 +157,7 @@ def _tennis_db():
 def _path(control_root, domain):
     if domain not in ('au', 'hkjc', 'nba', 'tennis'):
         raise ValueError('unsupported domain')
-    return Path(control_root) / 'learning' / 'splits' / f'{domain}.json'
+    return _reject_symlinks(Path(control_root) / 'learning' / 'splits' / f'{domain}.json')
 
 
 def _keys_hash(keys):
@@ -170,16 +170,19 @@ def _manifest_hash(manifest):
 
 
 def _reject_symlinks(path):
+    path = Path(path)
+    if ".." in path.parts:
+        raise OSError("split path traversal rejected")
     path = Path(os.path.abspath(path))
     for part in reversed((path, *path.parents)):
         if part.is_symlink():
             raise OSError("split path symlink rejected")
+    return path
 
 
 def _exempt_proposals(control_root, domain):
     """Inventory valid sealed proposals already present at split freeze."""
-    root = Path(control_root) / 'learning' / 'proposals'
-    _reject_symlinks(root)
+    root = _reject_symlinks(Path(control_root) / 'learning' / 'proposals')
     digests = set()
     for path in root.glob('*/' + domain + '/*.json'):
         _reject_symlinks(path)
