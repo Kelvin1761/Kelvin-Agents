@@ -98,17 +98,16 @@ def test_failed_second_index_full_day_preserves_brief_incremental_settles(tmp_pa
         assert exc.value.code == 1 and path.read_text() == 'original'
 
 @pytest.mark.parametrize('missing', [False, True])
-@pytest.mark.parametrize('in_snapshot', [False, True])
-def test_partial_index_requires_all_frozen_games_final(tmp_path, monkeypatch, missing, in_snapshot):
+def test_partial_index_requires_all_frozen_games_final(tmp_path, monkeypatch, missing):
     event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
     event['date'] = '2026-10-20T19:00Z'
     snapshot = tmp_path / '_prediction_snapshots' / 'frozen'
     snapshot.mkdir(parents=True)
-    (snapshot / 'manifest.json').write_text('{}')
-    source = snapshot if in_snapshot else tmp_path
-    (source / 'Game_BOS_DET_Full_Analysis.md').write_text('frozen')
-    if missing:
-        (source / 'Game_LAL_GS_Full_Analysis.md').write_text('frozen')
+    manifest = {'target_date': '2026-10-21', 'game_tags': ['BOS_DET'],
+                'blocked_game_tags': ['LAL_GS'] if missing else [],
+                'completeness': 'partial' if missing else 'complete',
+                'files': [{'name': 'Game_BOS_DET_Full_Analysis.md'}]}
+    (snapshot / 'manifest.json').write_text(json.dumps(manifest))
     path = tmp_path / 'Results_Brief_2026-10-20.json'
     path.write_text('original')
     monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-20' else ([], False))
@@ -124,3 +123,37 @@ def test_partial_index_requires_all_frozen_games_final(tmp_path, monkeypatch, mi
         assert brief['index_partial'] is True and brief['failed_index_dates'] == ['2026-10-21']
         assert brief['games'][0]['sydney_date'] == '2026-10-21'
         assert brief['games'][0]['espn_event_id'] == event['id']
+
+
+def test_partial_incremental_prunes_unverified_and_cross_day_before_settlement(tmp_path, monkeypatch):
+    event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-20T19:00Z'
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-10-20', 'games': [
+        {'game_id': 'old', 'sydney_date': '2026-10-20', 'away': {'team': 'LAL'}, 'home': {'team': 'GSW'}},
+        {'game_id': 'unknown', 'away': {'team': 'NYK'}, 'home': {'team': 'MIA'}},
+        {'game_id': 'verified', 'sydney_date': '2026-10-21', 'away': {'team': 'CHI'}, 'home': {'team': 'WAS'}}]}))
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-20' else ([], False))
+    monkeypatch.setattr(fetch, 'process_game', lambda game, **kw: {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False})
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path), '--games', 'BOS_DET'])
+    fetch.main()
+    brief = json.loads(path.read_text())
+    assert {row['game_id'] for row in brief['games']} == {'verified', 'espn:' + event['id']}
+    sys.path.insert(0, str(HERE.parents[4] / 'Horse_Racing_Dashboard' / 'backend'))
+    from services.settlement_exporter import _find_nba_game
+    assert _find_nba_game(brief, 'LAL @ GSW') is None
+
+
+@pytest.mark.parametrize('manifest', [None, {}, {'target_date': '2026-10-21', 'game_tags': ['BOS_DET'], 'blocked_game_tags': [], 'files': [], 'completeness': 'complete'}])
+def test_partial_missing_or_incomplete_manifest_preserves_brief(tmp_path, monkeypatch, manifest):
+    snapshot = tmp_path / '_prediction_snapshots' / 'frozen'
+    snapshot.mkdir(parents=True)
+    if manifest is not None:
+        (snapshot / 'manifest.json').write_text(json.dumps(manifest))
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    path.write_text('original')
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([], day == '2026-10-20'))
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        fetch.main()
+    assert exc.value.code == 1 and path.read_text() == 'original'

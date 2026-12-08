@@ -469,6 +469,42 @@ def _matchup(row):
             canonical_team_abbr((row.get('home') or {}).get('team')))
 
 
+def _frozen_schedule(folder, target_date):
+    """Read the latest archived manifest, failing closed on incomplete lists."""
+    from pathlib import Path
+    snapshots = sorted(p for p in (Path(folder) / '_prediction_snapshots').glob('*')
+                       if p.is_dir() and not p.name.startswith('.'))
+    if not snapshots:
+        return None
+    try:
+        manifest = json.loads((snapshots[-1] / 'manifest.json').read_text(encoding='utf-8'))
+        if manifest.get('target_date') != target_date:
+            return None
+        reports, blocked, files = (manifest['game_tags'], manifest['blocked_game_tags'], manifest['files'])
+        if not all(isinstance(value, list) for value in (reports, blocked, files)):
+            return None
+        def tags(values):
+            if any(not isinstance(v, str) or not re.fullmatch(r'[A-Z]{2,4}_[A-Z]{2,4}', canonical_game_tag(v)) for v in values):
+                raise ValueError('invalid game tag')
+            return {canonical_game_tag(v) for v in values}
+        report_tags, blocked_tags = tags(reports), tags(blocked)
+        file_tags = set()
+        for entry in files:
+            name = entry['name']
+            if not isinstance(name, str):
+                return None
+            match = re.fullmatch(r'Game_([A-Za-z]+_[A-Za-z]+)_Full_Analysis\.md', name)
+            if match:
+                file_tags.add(canonical_game_tag(match.group(1)))
+        if not report_tags or report_tags != file_tags or report_tags & blocked_tags:
+            return None
+        if manifest.get('completeness') != ('partial' if blocked_tags else 'complete'):
+            return None
+        return report_tags | blocked_tags
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description='NBA Reflector Results Fetcher')
     parser.add_argument('--date', required=True, 
@@ -511,16 +547,7 @@ def main():
         boards = [fetch_espn_events(day) for day in dates]
         failed_dates = [day for day, (_, ok) in zip(dates, boards) if not ok]
         if failed_dates and not requested:
-            # Analysis files and frozen snapshots form the independent schedule.
-            from pathlib import Path
-            folder = Path(target_dir)
-            snapshots = [p for p in (folder / '_prediction_snapshots').glob('*')
-                         if (p / 'manifest.json').is_file()]
-            for source in [folder, *snapshots]:
-                for path in source.glob('Game_*_Full_Analysis*'):
-                    match = re.fullmatch(r'Game_(.+?)_Full_Analysis.*', path.name)
-                    if match:
-                        frozen_tags.add(canonical_game_tag(match.group(1)))
+            frozen_tags = _frozen_schedule(target_dir, args.sydney_date)
             if not frozen_tags:
                 print(f"❌ 索引失敗 {failed_dates}，搵唔到凍結賽程")
                 sys.exit(1)
@@ -629,6 +656,9 @@ def main():
                            and _matchup(row) not in matchups] + results
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+
+    if failed_dates:
+        results = [row for row in results if row.get('sydney_date') == args.sydney_date]
 
     # Build final brief
     brief = {

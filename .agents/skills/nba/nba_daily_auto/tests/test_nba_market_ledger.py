@@ -640,6 +640,9 @@ def test_partial_index_does_not_settle_old_cross_day_game(root, tmp_path, monkey
     monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-21', '--sydney-date', DAY, '--dir', str(tmp_path), '--games', 'BOS_DET'])
     fetch.main()
     data = json.loads(brief.read_text())
-    assert len(data['games']) == 2 and data['index_partial'] is True
+    assert len(data['games']) == 1 and data['index_partial'] is True
+    # Exercise the ledger's independent guard even if an old brief contains a stale row.
+    data['games'].append(previous['games'][0])
+    brief.write_text(json.dumps(data))
     assert ledger.settle(DAY, brief, root=root)['appended'] == 0
     assert not [row for row in ledger.read_rows(root, DAY) if row['row_type'] == 'settlement']
