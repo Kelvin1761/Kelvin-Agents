@@ -572,3 +572,46 @@ def test_registered_status_collection_uses_same_strict_candidates(monkeypatch, t
     F.collect(arm, [tmp_path], {})
     assert len(checked) == 1 and isinstance(checked[0], F.StrictJudgeCore)
     assert checked[0]._core is base
+
+
+def test_strict_snapshot_uses_sealed_clock_after_old_1130_cutoff(tmp_path, monkeypatch):
+    import hashlib
+    import learning_snapshot_observer as observer
+    meeting = tmp_path / '2026-12-08 Randwick Race 1-1'
+    folder = meeting / '_prediction_snapshots' / '001'
+    folder.mkdir(parents=True)
+    timetable = json.dumps({'venue': 'Randwick', 'races': {'1': '2026-12-08T14:00:00+11:00'}}).encode()
+    seal = json.dumps({'decision_at': '2026-12-08T01:00:00+00:00', 'missing': [],
+                       'source': {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(timetable).hexdigest()},
+                       'tz_basis': {'state': 'NSW', 'timezone': 'Australia/Sydney', 'source': 'venue_state_exact'},
+                       'races': {'1': '2026-12-08T03:00:00Z'}}).encode()
+    files = {'Race_Start_Times.json': timetable, 'Race_Start_Times.sealed.json': seal,
+             'Race_1_Auto_Scoring.csv': b'horse_no\n1\n'}
+    for name, raw in files.items():
+        (folder / name).write_bytes(raw)
+    manifest = {'domain': 'au', 'event_id': meeting.name, 'append_only': True,
+                'created_at': '2026-12-08T01:00:00+00:00',
+                'files': [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in files.items()]}
+    (folder / 'manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: None)
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+        def au_prerace_cutoff(self, _):
+            raise AssertionError('live fallback clock must not be used')
+    selected, _, cutoff = F.StrictJudgeCore(Core()).select_prerace_snapshot(meeting)
+    assert selected == folder and cutoff == datetime(2026, 12, 8, 3, tzinfo=timezone.utc)
+
+
+def test_registered_family_offline_clears_ready(monkeypatch, tmp_path):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', family_id='test')
+    monkeypatch.setattr(F, 'registered_family_lock_path', lambda _: tmp_path / 'locks' / 'family.json')
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': []}))
+    monkeypatch.setattr(F, 'status', lambda *a: {'ready': True, 'state': 'ready'})
+    monkeypatch.setattr(F, 'judge_registered_family', lambda *a: {'state': 'blocked_offline', 'blocked': ['offline']})
+    result = F.run_arm(arm, 'evaluate', tmp_path / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False

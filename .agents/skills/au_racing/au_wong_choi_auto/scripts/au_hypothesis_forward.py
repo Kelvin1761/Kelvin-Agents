@@ -483,7 +483,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
             manifest_bytes = (path / "manifest.json").read_bytes()
             manifest = json.loads(manifest_bytes)
             names = {x.get("name") for x in manifest.get("files", [])}
-            sources = {name: (path / name).read_bytes() for name in ("Race_Start_Times.sealed.json",) if name in names}
+            sources = {name: (path / name).read_bytes() for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in names}
             candidates = [(created, manifest_bytes, sources)]
     if arm.registered:
         selected_sha = hashlib.sha256((Path(snapshot) / "manifest.json").read_bytes()).hexdigest()
@@ -976,9 +976,7 @@ class StrictJudgeCore:
     def _select_prerace_snapshot(self, meeting_dir: Path):
         import fnmatch
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
-        post = self._core.au_prerace_cutoff(meeting_dir)
-        if post is None:
-            return (None, None, None)
+        post = None
         best = None
         candidates = []
         for name in self._core.SNAPSHOT_DIRS:
@@ -1002,13 +1000,25 @@ class StrictJudgeCore:
                 candidates.append((folder, created))
                 if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
                     continue                      # 可比較封存時間，但唔可選作評分快照
-                if created < post and (best is None or created > best[1]):
-                    best = (folder, created, listed)
+                from learning_sealed_extract import validate_sealed_extract
+                seal_sources = {n: self.read_verified(folder, n) for n in
+                                ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if n in listed}
+                manifest_raw = (folder / "manifest.json").read_bytes()
+                try:
+                    seal_doc = json.loads(seal_sources["Race_Start_Times.sealed.json"])
+                    race = min(int(n) for n in seal_doc["races"])
+                    ok, _, evidence = validate_sealed_extract(
+                        "au", None, {"meeting": meeting_dir.name, "race": race},
+                        manifest_bytes=manifest_raw, sources=seal_sources, extractor_id="au-v1")
+                except (KeyError, ValueError, TypeError):
+                    ok = False
+                if ok and (best is None or created > best[1]):
+                    best = (folder, created, listed, datetime.fromisoformat(evidence["cutoff"]))
         if best is None:
             return (None, None, post)
         self._candidates[meeting_dir.name] = candidates
         self._verified[str(best[0])] = best[2]
-        return (best[0], best[1], post)
+        return (best[0], best[1], best[3])
 
     def snapshot_candidates(self, meeting_dir):
         result = []
@@ -1017,8 +1027,8 @@ class StrictJudgeCore:
             manifest = (folder / "manifest.json").read_bytes()
             if hashlib.sha256(manifest).hexdigest() != self._manifest_hashes[str(folder)]:
                 raise ValueError("snapshot manifest changed")
-            raw = self.read_verified(folder, "Race_Start_Times.sealed.json")
-            result.append((created, manifest, {"Race_Start_Times.sealed.json": raw} if raw is not None else {}))
+            sources = {name: self.read_verified(folder, name) for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in self._verified[str(folder)]}
+            result.append((created, manifest, sources))
         return result
 
     def read_verified(self, snapshot: Path, name: str) -> bytes | None:
@@ -1323,6 +1333,8 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
             st["state"] = "evaluated"
         else:
             st["state"] = fam["state"] if fam["state"] != "waiting_family" or st["ready"] else "expired"
+            if fam["state"] == "blocked_offline":
+                st["ready"] = False
             st.update({k: v for k, v in fam.items() if k != "state"})
     elif command == "evaluate" and arm.registered:
         pass
@@ -1334,12 +1346,15 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
             st["state"] = "evaluated"
         else:
             st["state"] = fam["state"]
+            if fam["state"] == "blocked_offline":
+                st["ready"] = False
             st.update({k: v for k, v in fam.items() if k != "state"})
     elif command == "evaluate" and st["ready"]:
         if production_root is None or Path(root).resolve() != Path(production_root).resolve():
             raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
         if sources["offline"]:
             st["state"] = "blocked_offline"
+            st["ready"] = False
             st["blocked"] = sources["offline"][:20]
         else:
             st["evaluation"] = judge_once(arm, races)

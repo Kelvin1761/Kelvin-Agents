@@ -58,15 +58,21 @@ def _fixture(domain):
         atom = 'days:隔 36–89 日'
         sources = {'Race_1_Logic.json': logic}
         if domain == 'au':
-            sources['Race_Start_Times.json'] = _raw({'meeting': meeting, 'races': {'1': day + 'T14:00:00+11:00'}})
+            sources['Race_Start_Times.json'] = _raw({'venue': 'Randwick', 'races': {'1': day + 'T14:00:00+11:00'}})
             sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'race_count': 1, 'races': {'1': 'scheduled'}})
         else:
             sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: 沙田\n時間: 14:00\n'.encode()
         sources['Race_Start_Times.sealed.json'] = _raw({'decision_at': day + 'T02:00:00Z', 'missing': [], 'races': {'1': day + ('T03:00:00Z' if domain == 'au' else 'T06:00:00Z')}})
         if domain == 'hkjc':
+            sources['Extraction_Readiness.json'] = _raw({'meeting_date': day, 'expected_races': 1, 'races': [{'race': 1}]})
             seal = json.loads(sources['Race_Start_Times.sealed.json'])
             card = sources['Race 1 排位表.md']
             seal['source'] = {'1': {'name': 'Race 1 排位表.md', 'sha256': hashlib.sha256(card).hexdigest()}}
+            sources['Race_Start_Times.sealed.json'] = _raw(seal)
+        else:
+            seal = json.loads(sources['Race_Start_Times.sealed.json'])
+            seal['source'] = {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(sources['Race_Start_Times.json']).hexdigest()}
+            seal['tz_basis'] = {'timezone': 'Australia/Sydney', 'state': 'NSW', 'source': 'venue_state_exact'}
             sources['Race_Start_Times.sealed.json'] = _raw(seal)
         event = meeting
     else:
@@ -355,6 +361,11 @@ def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
         other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
         seal = json.loads(other_s['Race_Start_Times.sealed.json'])
         seal['races']['1'] = '2026-12-08T07:00:00Z'
+        if domain == 'au':
+            table = json.loads(other_s['Race_Start_Times.json'])
+            table['races']['1'] = '2026-12-08T18:00:00+11:00'
+            _replace_source(other_m, other_s, 'Race_Start_Times.json', _raw(table))
+            seal['source']['sha256'] = hashlib.sha256(other_s['Race_Start_Times.json']).hexdigest()
         if domain == 'hkjc':
             name = seal['source']['1']['name']
             _replace_source(other_m, other_s, name, other_s[name].replace(b'14:00', b'15:00'))
@@ -368,10 +379,7 @@ def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
         other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
         _replace_source(other_m, other_s, mutable, b'later start')
         changed = batch([snapshot(other_m, other_s)])
-        if domain == 'hkjc':
-            assert changed['excluded']['unavailable'] == 1
-        else:
-            assert changed['samples'][0]['event_start'] == result['samples'][0]['event_start']
+        assert changed['excluded']['unavailable'] == 1
 
 
 def test_late_comparison_still_detects_reschedule(monkeypatch):
@@ -386,6 +394,10 @@ def test_late_comparison_still_detects_reschedule(monkeypatch):
     seal = json.loads(other_s['Race_Start_Times.sealed.json'])
     seal['decision_at'] = other_m['created_at']
     seal['races']['1'] = '2026-12-08T03:30:00Z'
+    table = json.loads(other_s['Race_Start_Times.json'])
+    table['races']['1'] = '2026-12-08T14:30:00+11:00'
+    _replace_source(other_m, other_s, 'Race_Start_Times.json', _raw(table))
+    seal['source']['sha256'] = hashlib.sha256(other_s['Race_Start_Times.json']).hexdigest()
     _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw(seal))
     late = {'entity_key': race_key, 'manifest_bytes': _raw(other_m), 'sources': other_s, 'comparison_only': True}
     result = sealed.extract_racing_samples('au', None, [first, late], registered_at='2026-12-08T01:00:00Z')
@@ -417,3 +429,18 @@ def test_hkjc_seal_requires_card_and_matching_clock():
     seal['races']['1'] = '2026-12-08T07:00:00Z'
     _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
     assert _check('hkjc', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']
+
+
+def test_hkjc_cannot_omit_first_race_from_complete_inventory():
+    atom, key, manifest, sources = _fixture('hkjc')
+    readiness = {'meeting_date': '2026-12-08', 'expected_races': 2, 'races': [{'race': 1}, {'race': 2}]}
+    _replace_source(manifest, sources, 'Extraction_Readiness.json', _raw(readiness))
+    assert not _check('hkjc', atom, key, manifest, sources)[0]
+
+
+def test_au_sealed_clock_must_match_original_timetable():
+    atom, key, manifest, sources = _fixture('au')
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal['races']['1'] = '2026-12-08T04:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    assert _check('au', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']

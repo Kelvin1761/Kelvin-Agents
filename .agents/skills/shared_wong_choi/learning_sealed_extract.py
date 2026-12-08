@@ -165,8 +165,82 @@ def _fingerprint(domain):
              base + 'shared_wong_choi/resources/learning_cohort_atoms.json']
     paths += ([base + 'shared_racing/scripts/cohort_defs.py', base + 'shared_wong_choi/learning_racing_time.py'] if domain in ('au', 'hkjc') else
               [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py'])
+    if domain == 'au':
+        paths.append(base + 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py')
     material = ''.join(f'{p} {hashlib.sha256((root / p).read_bytes()).hexdigest()}\n' for p in sorted(paths))
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+
+def _verify_racing_timetable(domain, manifest, sources, recorded):
+    raw = sources.get('Race_Start_Times.sealed.json')
+    if raw is None:
+        return
+    seal = _json(raw)
+    if seal.get('status') == 'unavailable':
+        return
+    races = seal['races']
+    if not isinstance(races, dict) or not races:
+        raise ValueError('unavailable')
+    if domain == 'hkjc':
+        readiness = _json(sources['Extraction_Readiness.json'])
+        official = [str(row['race']) for row in readiness['races']]
+        expected = readiness['expected_races']
+        if (type(expected) is not int or expected < 1 or len(official) != expected
+                or set(official) != {str(i) for i in range(1, expected + 1)}
+                or readiness['meeting_date'].replace('/', '-') != manifest['event_id'][:10]
+                or set(races) != set(official)):
+            raise ValueError('unavailable')
+        source = seal['source']
+        if not isinstance(source, dict) or set(source) != set(official):
+            raise ValueError('unavailable')
+        for race, entry in source.items():
+            if (not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256')
+                    or entry.get('name') not in sources):
+                raise ValueError('source_hash_mismatch')
+            if parse_hkjc_card(sources[entry['name']], manifest['event_id'], int(race)) != _utc(races[race]):
+                raise ValueError('racecard_time_mismatch')
+    else:
+        from datetime import datetime, date, timezone
+        import importlib.util
+        source = seal['source']
+        name = 'Race_Start_Times.json'
+        if source != {'name': name, 'sha256': recorded.get(name)} or name not in sources:
+            raise ValueError('source_hash_mismatch')
+        table = _json(sources[name])
+        match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) (.+) Race 1-([1-9]\d*)', manifest['event_id'])
+        if not match:
+            raise ValueError('unavailable')
+        path = Path(__file__).resolve().parents[1] / 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py'
+        spec = importlib.util.spec_from_file_location('_learning_au_venue_state', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        state = module.venue_state_exact(match[2])
+        zones = {'NSW':'Australia/Sydney', 'VIC':'Australia/Melbourne', 'QLD':'Australia/Brisbane', 'SA':'Australia/Adelaide', 'WA':'Australia/Perth', 'TAS':'Australia/Hobart', 'NT':'Australia/Darwin'}
+        zone = zones.get(state)
+        if not zone or seal.get('tz_basis') != {'timezone': zone, 'state': state, 'source': 'venue_state_exact'}:
+            raise ValueError('unavailable')
+        if module.venue_state_exact(table.get('venue', '')) != state or module._norm_venue(table.get('venue', '')) != module._norm_venue(match[2]):
+            raise ValueError('unavailable')
+        original = table['races']
+        abandoned = {str(n) for n in table.get('abandoned', [])}
+        expected = {str(i) for i in range(1, int(match[3]) + 1)}
+        if not isinstance(original, dict) or not abandoned <= expected or set(original) - expected or set(races) != expected - abandoned or (set(original) - abandoned) != set(races):
+            raise ValueError('unavailable')
+        tz = ZoneInfo(zone)
+        for race in races:
+            value = original[race]
+            if isinstance(value, bool):
+                raise ValueError('unavailable')
+            if isinstance(value, (int, float)):
+                start = datetime.fromtimestamp(value, timezone.utc)
+            elif isinstance(value, str):
+                start = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if start.tzinfo is None or start.utcoffset() is None:
+                    start = start.replace(tzinfo=tz)
+            else:
+                raise ValueError('unavailable')
+            if start.astimezone(tz).date() != date.fromisoformat(match[1]) or start.astimezone(timezone.utc) != _utc(races[race]):
+                raise ValueError('racecard_time_mismatch')
 
 
 def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False):
@@ -212,20 +286,8 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             if digests[name] != recorded[name]:
                 raise ValueError('source_hash_mismatch')
             verified_sources[name] = raw
-        if domain == 'hkjc' and 'Race_Start_Times.sealed.json' in verified_sources:
-            seal = _json(verified_sources['Race_Start_Times.sealed.json'])
-            if seal.get('status') != 'unavailable':
-                source = seal.get('source')
-                races = seal.get('races')
-                if not isinstance(source, dict) or not isinstance(races, dict) or set(source) != set(races):
-                    raise ValueError('source_hash_mismatch')
-                for race, entry in source.items():
-                    if (not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256')
-                            or entry.get('name') not in verified_sources):
-                        raise ValueError('source_hash_mismatch')
-                    if (not race.isdigit() or int(race) < 1
-                            or parse_hkjc_card(verified_sources[entry['name']], manifest['event_id'], int(race)) != _utc(races[race])):
-                        raise ValueError('racecard_time_mismatch')
+        if domain in ('au', 'hkjc'):
+            _verify_racing_timetable(domain, manifest, verified_sources, recorded)
         available = _utc(manifest['created_at'])
         if atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')

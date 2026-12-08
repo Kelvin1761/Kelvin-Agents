@@ -23,6 +23,29 @@ def _source_identity(value) -> tuple:
             value.st_ctime_ns, value.st_mode)
 
 
+def bounded_regular_read(path: Path, limit: int = MAX_SOURCE_BYTES) -> bytes:
+    """Read a bounded, stable regular file without following links."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
+            raise ValueError("expected bounded regular file")
+        chunks, count = [], 0
+        while True:
+            chunk = os.read(fd, min(1024 * 1024, limit - count + 1))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            count += len(chunk)
+            if count > limit:
+                raise ValueError("file exceeds read bound")
+        if _source_identity(before) != _source_identity(os.fstat(fd)) or count != before.st_size:
+            raise ValueError("file changed during read")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _source_record(path: Path, *, max_bytes: int = MAX_SOURCE_BYTES) -> tuple[dict, tuple]:
     """Observe original filesystem metadata; it is NOT availability evidence."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

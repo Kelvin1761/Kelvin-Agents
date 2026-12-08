@@ -76,7 +76,7 @@ from shared_wong_choi.domain_evidence import (  # noqa: E402
     scoring_recommendations,
 )
 from shared_wong_choi.evidence import DecisionState, SettlementState  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, bounded_regular_read  # noqa: E402
 from au_research_evidence import (  # noqa: E402
     PROJECTION_NAME,
     SETTLEMENT_STATUS_NAME,
@@ -3070,11 +3070,11 @@ AU_EVIDENCE_PATTERNS = (
 )
 
 
-def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
+def _sealed_race_start_times(folder: Path, captured_at: datetime, raw: bytes | None = None) -> bytes:
     """Capture the timetable bytes and convert each known race to UTC."""
     path = folder / RACE_START_TIMES_FILE
     try:
-        raw = path.read_bytes()
+        raw = raw if raw is not None else path.read_bytes()
         data = json.loads(raw)
         races = data["races"]
         if not isinstance(races, dict):
@@ -3153,6 +3153,10 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 else datetime.now().astimezone()
             )
             projection = build_feature_projection(folder, captured_at=captured_at)
+            try:
+                timetable_raw = bounded_regular_read(folder / RACE_START_TIMES_FILE)
+            except (OSError, ValueError):
+                timetable_raw = None
             snapshot = create_immutable_snapshot(
                 folder,
                 domain="au",
@@ -3160,7 +3164,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 patterns=AU_EVIDENCE_PATTERNS,
                 recommendations=recommendations,
                 additional_files={PROJECTION_NAME: projection,
-                                  "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at)},
+                                  "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
+                                  **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {})},
                 at=captured_at,
                 capture_file_metadata=True,
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS

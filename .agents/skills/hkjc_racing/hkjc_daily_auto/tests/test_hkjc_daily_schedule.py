@@ -707,3 +707,16 @@ def test_snapshot_source_read_is_bounded(tmp_path, monkeypatch):
     assert schedule._bounded_card_read(path, 5) == b'12345'
     with pytest.raises(ValueError):
         schedule._bounded_card_read(path, 4)
+
+
+def test_bounded_snapshot_reader_rejects_symlink_and_fifo(tmp_path):
+    import os
+    target = tmp_path / 'target'
+    target.write_bytes(b'{}')
+    link = tmp_path / 'link'
+    link.symlink_to(target)
+    fifo = tmp_path / 'fifo'
+    os.mkfifo(fifo)
+    for path in (link, fifo):
+        with pytest.raises((OSError, ValueError)):
+            schedule._bounded_card_read(path)

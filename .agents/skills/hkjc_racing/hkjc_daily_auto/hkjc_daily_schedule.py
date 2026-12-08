@@ -56,7 +56,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -405,6 +405,7 @@ SNAPSHOT_SOURCE_PATTERNS = (
 )
 SNAPSHOT_PATTERNS = (
     *SNAPSHOT_SOURCE_PATTERNS,
+    "Extraction_Readiness.json",
     "Race_*_Logic.json",
     "Race_*_Auto_Analysis.md",
     "Race_*_Auto_Scoring.csv",
@@ -415,15 +416,10 @@ SNAPSHOT_PATTERNS = (
 
 
 def _bounded_card_read(path: Path, limit: int = MAX_SOURCE_BYTES) -> bytes:
-    # Read one byte past the bound to detect growth without allocating the file.
-    with path.open('rb') as stream:
-        raw = stream.read(limit + 1)
-    if not raw or len(raw) > limit:
-        raise ValueError('snapshot source exceeds read bound')
-    return raw
+    return bounded_regular_read(path, limit)
 
 
-def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_bytes=None) -> bytes:
+def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_bytes=None, readiness_raw=None) -> bytes:
     """Seal each racecard's Hong Kong post time and its source bytes."""
     try:
         meeting_day = date.fromisoformat(meeting_dir.name[:10])
@@ -432,7 +428,7 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
             raise ValueError("no racecards")
         known = {m.group(1) for path in meeting_dir.glob("Race_*_*")
                  if (m := re.fullmatch(r"Race_(\d+)_(?:Logic\.json|Auto_Scoring\.csv)", path.name))}
-        readiness = json.loads((meeting_dir / "Extraction_Readiness.json").read_text())
+        readiness = json.loads(readiness_raw if readiness_raw is not None else _bounded_card_read(meeting_dir / "Extraction_Readiness.json"))
         official = {str(row["race"]) for row in readiness["races"]}
         if (readiness.get("meeting_date", "").replace("/", "-") != meeting_day.isoformat()
                 or not official or len(official) != readiness["expected_races"]
@@ -495,7 +491,11 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         if re.search(r" Race \d+ 排位表\.md$", p.name):
             remaining = MAX_TOTAL_SOURCE_BYTES - sum(map(len, card_bytes.values()))
             card_bytes[p.name] = _bounded_card_read(p, min(MAX_SOURCE_BYTES, remaining))
-    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes)
+    try:
+        readiness_raw = _bounded_card_read(meeting_dir / "Extraction_Readiness.json")
+    except (OSError, ValueError):
+        readiness_raw = None
+    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes, readiness_raw)
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
     reuse_signature = None
@@ -503,16 +503,16 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     if manifests:
         try:
             previous = manifests[0].parent / "Race_Start_Times.sealed.json"
-            old_raw = previous.read_bytes()
+            old_raw = bounded_regular_read(previous)
             old, new = json.loads(old_raw), json.loads(sealed)
-            manifest = json.loads(manifests[0].read_bytes())
+            manifest = json.loads(bounded_regular_read(manifests[0]))
             entry = next(x for x in manifest["files"] if x["name"] == previous.name)
             previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
                                 if x["name"] not in {previous.name, "Research_Source_File_Metadata.json"}}
             current_sources = {p.name: _source_record(p)[0]["sha256"] for p in files}
-            metadata = json.loads((manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes())
+            metadata_raw = bounded_regular_read(manifests[0].parent / "Research_Source_File_Metadata.json")
+            metadata = json.loads(metadata_raw)
             metadata_entry = next(x for x in manifest["files"] if x["name"] == "Research_Source_File_Metadata.json")
-            metadata_raw = (manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes()
             metadata_names = sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
                                      for path in meeting_dir.glob(pattern) if path in files})
             current_metadata = [_source_record(meeting_dir / name)[0] for name in metadata_names]
@@ -533,7 +533,8 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         meeting_dir, domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
-        expected_source_hashes={name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
+        expected_source_hashes={**{name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
+                                **({"Extraction_Readiness.json": hashlib.sha256(readiness_raw).hexdigest()} if readiness_raw else {})},
         additional_files={"Race_Start_Times.sealed.json": sealed},
         reuse_latest_only=True, reuse_additional_files=reuse_files, reuse_signature=reuse_signature,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
