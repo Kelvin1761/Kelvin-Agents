@@ -27,7 +27,7 @@ from wongchoi_paths import NBA_ANALYSIS  # noqa: E402
 
 sys.path.insert(0, str(SCRIPT_DIR.parents[1] / "nba_daily_auto"))
 import nba_no_prediction  # noqa: E402
-from nba_reflector_orchestrator import verified_no_combo_reports  # noqa: E402
+from nba_reflector_orchestrator import analysis_to_us_date, verified_no_combo_reports  # noqa: E402
 from verify_props_hits import match_report_to_game  # noqa: E402
 
 DASHBOARD_BACKEND = WORKSPACE_ROOT / "Horse_Racing_Dashboard" / "backend"
@@ -57,17 +57,24 @@ def verification_is_complete(path: Path, *, allow_empty: bool = False) -> tuple[
 
 def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
     """A no_prediction day archives on results alone, so they must be final."""
-    try:
-        brief = json.loads(path.read_text(encoding="utf-8"))
-        games = brief["games"]
-    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        return False, f"results_brief_unreadable:{exc}"
-    if brief.get("_version") != "RESULTS_BRIEF_V1" or not games:
-        return False, "results_brief_empty_or_unsupported"
     sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
     from nba_postponed_void import read as read_postponed
     from nba_schedule import canonical_game_tag
     postponed = read_postponed(path.parent)
+    tags = [canonical_game_tag(Path(name).name.removeprefix("Game_").split("_Full_Analysis")[0])
+            for name in report_names]
+    all_void = bool(tags) and all(tag in postponed for tag in tags)
+    try:
+        brief = json.loads(path.read_text(encoding="utf-8"))
+        games = brief["games"]
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        if all_void and not path.exists():
+            return True, "all_games_postponed_void"
+        return False, f"results_brief_unreadable:{exc}"
+    if brief.get("_version") != "RESULTS_BRIEF_V1" or not isinstance(games, list):
+        return False, "results_brief_empty_or_unsupported"
+    if not games:
+        return (True, "all_games_postponed_void") if all_void else (False, "results_brief_empty_or_unsupported")
     def game_tag(game):
         return canonical_game_tag(f"{(game.get('away') or {}).get('team', '')}_{(game.get('home') or {}).get('team', '')}")
     pending = [
@@ -121,10 +128,27 @@ def main() -> int:
     elif written_off.game_tags:
         command.extend(["--exclude-games", ",".join(sorted(written_off.game_tags))])
 
+    report_names = [p.name for pattern in ("Game_*_Full_Analysis.md", "Game_*_Full_Analysis.txt")
+                    for p in source.glob(pattern)]
     try:
-        subprocess.run(command, cwd=WORKSPACE_ROOT, check=True)
+        subprocess.run(command, cwd=WORKSPACE_ROOT, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
-        return emit("review_failed", analysis_date, f"Reflector exited with code {exc.returncode}.")
+        results_path = source / f"Results_Brief_{analysis_to_us_date(analysis_date)}.json"
+        ready, reason = results_are_final(results_path, report_names=report_names)
+        # The extractor uses this exact message for an empty scoreboard or an
+        # unreachable ESPN. The durable per-game voids independently cover all reports.
+        if "該日期冇 NBA 賽事，或 ESPN 呼叫失敗" not in (exc.stdout or "") or not ready or reason != "all_games_postponed_void":
+            return emit("review_failed", analysis_date, f"Reflector exited with code {exc.returncode}.")
+        if not results_path.exists():
+            results_path.write_text(json.dumps({"_version": "RESULTS_BRIEF_V1", "games": []}), encoding="utf-8")
+        verification_path = source / f"Props_Verification_{analysis_to_us_date(analysis_date)}.json"
+        try:
+            subprocess.run([sys.executable, str(SCRIPT_DIR / "verify_props_hits.py"), "--results", str(results_path),
+                            "--predictions", str(source), "--output", str(verification_path)],
+                           cwd=WORKSPACE_ROOT, check=True, capture_output=True, text=True)
+            subprocess.run(command + ["--skip-fetch"], cwd=WORKSPACE_ROOT, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as retry_exc:
+            return emit("review_failed", analysis_date, f"All-void reflector retry exited with code {retry_exc.returncode}.")
 
     summary_path = source / f"Reflector_Run_Summary_{analysis_date}.json"
     if not summary_path.is_file():
@@ -142,6 +166,8 @@ def main() -> int:
     if whole_date:
         # Results are the only thing a no_prediction day contributes.
         results_ready, results_reason = results_are_final(results_path)
+        if not results_ready:
+            results_ready, results_reason = results_are_final(results_path, report_names=report_names)
         if not results_ready:
             return emit(
                 "archive_skipped",

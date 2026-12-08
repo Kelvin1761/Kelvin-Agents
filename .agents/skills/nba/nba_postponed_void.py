@@ -58,7 +58,7 @@ def read(day_dir):
     return read_with_sha(day_dir)[0]
 
 
-def sweep(day_dir, now, *, schedule=None, tracking=()):
+def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None):
     """Persist 48h decisions from game odds and locally available final results.
 
     A missing or invalid tip is counted, never inferred. Existing decisions are
@@ -109,10 +109,13 @@ def sweep(day_dir, now, *, schedule=None, tracking=()):
             starts[tag] = min(tip, starts[tag]) if starts.get(tag) is not None else tip
         else:
             starts.setdefault(tag, None)
-    candidates, missing = {}, 0
+    candidates, missing, espn_final_local_missing = {}, 0, 0
     for tag, tip in starts.items():
         if tip is None:
             missing += 1
+        elif (espn_status or {}).get(tag, {}).get('completed') or (espn_status or {}).get(tag, {}).get('status_name') == 'STATUS_FINAL':
+            if not final(tag):
+                espn_final_local_missing += 1
         elif postponed_void(now, tip, final(tag)):
             candidates[tag] = {'void_reason': 'postponed_no_result', 'tip_utc': tip.isoformat(),
                                'decided_at_utc': now.isoformat(), 'rule': '48h'}
@@ -137,4 +140,7 @@ def sweep(day_dir, now, *, schedule=None, tracking=()):
             finally:
                 if temp_name and os.path.exists(temp_name):
                     os.unlink(temp_name)
-    return {'added': added, 'missing_tip': missing}
+    result = {'added': added, 'missing_tip': missing}
+    if espn_status is not None:
+        result['espn_final_local_missing'] = espn_final_local_missing
+    return result

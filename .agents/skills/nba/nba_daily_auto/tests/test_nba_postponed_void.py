@@ -67,3 +67,37 @@ def test_sweep_enumerates_schedule_sidecars_tracking_and_entry_hash_is_stable(tm
     assert sweep(tmp_path, tip + timedelta(hours=49))['added'] == 1
     assert read_with_sha(tmp_path)[1]['LAL_BOS'] == before
     assert len(data) == 2
+
+
+def test_espn_final_protects_and_persisted_void_never_revives(tmp_path):
+    import json
+    from nba_postponed_void import read, sweep
+    tip = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    (tmp_path / 'Sportsbet_Odds_BOS_NYK.json').write_text(json.dumps({'event_start_time': tip.isoformat()}))
+    final = {'BOS_NYK': {'status_name': 'STATUS_FINAL', 'completed': True}}
+    result = sweep(tmp_path, tip + timedelta(hours=48), espn_status=final)
+    assert result['added'] == 0 and result['espn_final_local_missing'] == 1
+    assert sweep(tmp_path, tip + timedelta(hours=48), espn_status={'BOS_NYK': {'status_name': 'STATUS_POSTPONED'}})['added'] == 1
+    assert sweep(tmp_path, tip + timedelta(hours=49), espn_status=final)['added'] == 0
+    assert 'BOS_NYK' in read(tmp_path)
+
+
+def test_rescheduled_missing_espn_event_is_void(tmp_path):
+    import json
+    from nba_postponed_void import sweep
+    tip = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    (tmp_path / 'Sportsbet_Odds_BOS_NYK.json').write_text(json.dumps({'event_start_time': tip.isoformat()}))
+    assert sweep(tmp_path, tip + timedelta(hours=48), espn_status={})['added'] == 1
+
+
+def test_sweep_skips_unreachable_without_writing(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    class Log:
+        def step(self, *args, **kwargs):
+            self.args, self.kwargs = args, kwargs
+    log = Log()
+    monkeypatch.setattr(schedule, 'load_espn_event_status', lambda day: ({}, False))
+    schedule._sweep_postponed(tmp_path, '2026-12-01', log)
+    assert log.args == ('postponed_void_sweep', 'skipped')
+    assert log.kwargs['reason'] == 'espn_unreachable'
+    assert not list(tmp_path.iterdir())

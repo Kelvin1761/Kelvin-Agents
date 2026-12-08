@@ -669,3 +669,20 @@ def test_two_games_postponed_and_final_roi_stays_void(root, tmp_path):
     brief.write_text(json.dumps(data))
     ledger.settle(DAY, brief, now=TIP + timedelta(hours=49), root=root)
     assert [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement'] == settled
+
+
+def test_void_only_does_not_settle_results_before_archive(root, tmp_path):
+    rows = [dict(row_type='model_obs', target_date=DAY, game_tag=TAG, player='Jayson Tatum', market='pts', line=20.0, side='over'),
+            dict(row_type='model_obs', target_date=DAY, game_tag='MIA_CHI', player='Other', market='pts', line=10.0, side='over')]
+    ledger.append_rows(root, DAY, rows)
+    (tmp_path / 'Postponed_Voids.json').write_text(json.dumps({'MIA_CHI': {'void_reason': 'postponed_no_result'}}))
+    brief = _brief(tmp_path / 'results.json')
+    data = json.loads(brief.read_text())
+    data['games'][0]['status'] = 'In Progress'
+    brief.write_text(json.dumps(data))
+    assert ledger.settle(DAY, brief, root=root, void_only=True)['appended'] == 1
+    settlements = [row for row in ledger.read_rows(root, DAY) if row.get('row_type') == 'settlement']
+    assert [(row['game_tag'], row['outcome']) for row in settlements] == [('MIA_CHI', 'void')]
+    data['games'][0]['status'] = 'Final'
+    brief.write_text(json.dumps(data))
+    assert ledger.settle(DAY, brief, root=root, void_only=True)['appended'] == 0

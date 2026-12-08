@@ -37,7 +37,7 @@ TEMPORARY_FAILURE = 75
 
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(NBA_SKILL))
-from nba_schedule import canonical_game_tag, load_espn_events, load_espn_schedule  # noqa: E402
+from nba_schedule import canonical_game_tag, load_espn_event_status, load_espn_events, load_espn_schedule  # noqa: E402
 from nba_season import classify_nba_season  # noqa: E402
 from wongchoi_paths import NBA_ANALYSIS  # noqa: E402
 from nba_research_evidence import (  # noqa: E402
@@ -879,14 +879,14 @@ def _forward_tracker(log: Any) -> None:
         log.step("forward_tracker", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
-def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
+def _settle_market_ledger(archive: Path, target_date: str, log: Any, *, void_only: bool = False) -> None:
     def call() -> dict[str, Any]:
         root = market_ledger.ledger_root()
         results = market_ledger.results_brief_for(archive, target_date)
         from nba_postponed_void import read as read_postponed
         if not results.is_file() and not read_postponed(archive):
             return {"status": "results_brief_missing", "path": results.name}
-        settled = market_ledger.settle(target_date, results, root=root)
+        settled = market_ledger.settle(target_date, results, root=root, void_only=void_only)
         report = market_ledger.evaluate(root=root)
         market_ledger.write_evaluation(report, root=root)
         return {**settled, "verdict_status": report.get("verdict_status")}
@@ -1932,14 +1932,17 @@ def _sweep_postponed(folder: Path, target_date: str, log: RunLog) -> None:
     if not folder.is_dir():
         return
     try:
-        events, reachable = load_espn_events(target_date)
+        statuses, reachable = load_espn_event_status(target_date)
     except (ValueError, TypeError):
-        events, reachable = {}, False
+        statuses, reachable = {}, False
+    if not reachable:
+        log.step("postponed_void_sweep", "skipped", reason="espn_unreachable")
+        return
     from services.nba_tracking import export_tracking
     tracking = export_tracking(PROJECT_ROOT)
     rows = [row for key in ("records", "featured_records", "ladbrokes_records")
             for row in tracking.get(key, []) if row.get("day") == target_date]
-    result = sweep(folder, datetime.now(timezone.utc), schedule=events, tracking=rows)
+    result = sweep(folder, datetime.now(timezone.utc), schedule={tag: event["start"] for tag, event in statuses.items()}, tracking=rows, espn_status=statuses)
     log.step("postponed_void_sweep", "ok", schedule_reachable=reachable, **result)
 
 
@@ -1987,7 +1990,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
     _sweep_postponed(folder, target_date, log)
     _record_no_prediction_ledger(written_off, target_date, log)
     if not date_written_off:
-        _settle_market_ledger(folder, target_date, log)
+        _settle_market_ledger(folder, target_date, log, void_only=True)
     result = _run([sys.executable, str(REVIEW_ARCHIVE), "--date", target_date], timeout=3600)
     summary = _last_json_line(result.stdout) or {}
     status = str(summary.get("status") or "unknown")

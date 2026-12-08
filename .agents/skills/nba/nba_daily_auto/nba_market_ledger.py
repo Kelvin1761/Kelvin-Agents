@@ -720,6 +720,7 @@ def settle(
     *,
     now: datetime | None = None,
     root: Path | None = None,
+    void_only: bool = False,
 ) -> dict:
     """Settle every leg the ledger knows about from the reflector's box scores."""
     sys.path.insert(0, str(NBA_SKILL))
@@ -731,7 +732,7 @@ def settle(
     folder = Path(results_path).parent
     voids, void_shas = read_with_sha(folder)
     try:
-        raw = Path(results_path).read_bytes()
+        raw = None if void_only else Path(results_path).read_bytes()
     except FileNotFoundError:
         if not voids:
             raise
@@ -773,6 +774,8 @@ def settle(
                 "void_reason": "postponed_no_result", "verify_status": "VOID_POSTPONED",
                 "results_path": VOID_FILE, "results_sha256": void_shas[tag], "settled_at": _iso(now),
             })
+            continue
+        if void_only:
             continue
         game = _match_game(tag, games)
         if game is None:

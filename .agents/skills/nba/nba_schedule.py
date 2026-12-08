@@ -86,28 +86,15 @@ def tags_for_sydney_date(payload: dict, target_date: str) -> set[str]:
     return set(events_for_sydney_date(payload, target_date))
 
 
-def load_espn_events(
-    target_date: str, *, timeout: int = 10
-) -> tuple[dict[str, datetime], bool]:
-    """Return exact Australia/Sydney game starts and source reachability.
-
-    ESPN indexes by US date, so two adjacent indexes are queried. Every event
-    is converted from its UTC start time and retained only when its Sydney date
-    exactly matches ``target_date``.
-    """
+def load_espn_event_status(target_date: str, *, timeout: int = 10) -> tuple[dict[str, dict], bool]:
+    """Fetch both US-date indexes and retain status for Sydney-date events."""
     target = date.fromisoformat(target_date)
-    events: dict[str, datetime] = {}
+    events: dict[str, dict] = {}
     successful_queries = 0
     for query_date in (target - timedelta(days=1), target):
         url = f"{ESPN_SCOREBOARD}?dates={query_date:%Y%m%d}"
         try:
-            req = request.Request(
-                url,
-                headers={
-                    "User-Agent": "curl/8.7.1",
-                    "Accept": "application/json",
-                },
-            )
+            req = request.Request(url, headers={"User-Agent": "curl/8.7.1", "Accept": "application/json"})
             with request.urlopen(req, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception:
@@ -115,11 +102,25 @@ def load_espn_events(
         if not isinstance(payload, dict) or "error" in payload or not isinstance(payload.get("events"), list):
             continue
         successful_queries += 1
-        for tag, starts_at in events_for_sydney_date(payload, target_date).items():
-            current = events.get(tag)
-            if current is None or starts_at < current:
-                events[tag] = starts_at
+        for event in payload["events"]:
+            if not isinstance(event, dict):
+                continue
+            matches = events_for_sydney_date({"events": [event]}, target_date)
+            for tag, starts_at in matches.items():
+                competition = (event.get("competitions") or [{}])[0]
+                status = (competition.get("status") or {}).get("type") or (event.get("status") or {}).get("type") or {}
+                candidate = {"start": starts_at, "state": status.get("state"),
+                             "status_name": status.get("name"), "completed": status.get("completed") is True}
+                current = events.get(tag)
+                if current is None or starts_at < current["start"]:
+                    events[tag] = candidate
     return events, successful_queries == 2
+
+
+def load_espn_events(target_date: str, *, timeout: int = 10) -> tuple[dict[str, datetime], bool]:
+    """Return Sydney game starts, preserving the original interface."""
+    events, reachable = load_espn_event_status(target_date, timeout=timeout)
+    return {tag: event["start"] for tag, event in events.items()}, reachable
 
 
 def load_espn_schedule(target_date: str, *, timeout: int = 10) -> tuple[set[str], bool]:

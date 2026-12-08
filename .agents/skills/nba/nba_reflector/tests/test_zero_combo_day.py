@@ -105,3 +105,42 @@ def test_postponed_or_cancelled_results_block_archive(tmp_path, status):
         {'game_id': '123', 'status': status,
          'away': {'team': 'BKN'}, 'home': {'team': 'CLE'}}]}))
     assert archive.results_are_final(path) == (False, 'games_not_final:123')
+
+
+def test_all_void_missing_or_empty_results_are_final(tmp_path):
+    names = ['Game_BKN_CLE_Full_Analysis.md']
+    (tmp_path / 'Postponed_Voids.json').write_text(json.dumps({'BKN_CLE': {}}))
+    path = tmp_path / 'results.json'
+    assert archive.results_are_final(path, report_names=names) == (True, 'all_games_postponed_void')
+    path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': []}))
+    assert archive.results_are_final(path, report_names=names) == (True, 'all_games_postponed_void')
+    assert not archive.results_are_final(path, report_names=names + ['Game_MIA_CHA_Full_Analysis.md'])[0]
+
+
+def test_all_void_extractor_empty_retries_and_archives(tmp_path, monkeypatch):
+    import subprocess
+    source = tmp_path / f'{DAY} NBA Analysis'
+    report(source)
+    (source / 'Postponed_Voids.json').write_text(json.dumps({'BKN_CLE': {}}))
+    monkeypatch.setattr(archive, 'WORKSPACE_ROOT', tmp_path)
+    monkeypatch.setattr(archive, 'NBA_ANALYSIS', tmp_path / 'archive')
+    monkeypatch.setattr(archive, 'is_valid_no_bet', lambda day: True)
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, command, output='該日期冇 NBA 賽事，或 ESPN 呼叫失敗')
+        if '--skip-fetch' in command:
+            results = source / 'Results_Brief_2026-10-24.json'
+            verification = source / 'Props_Verification_2026-10-24.json'
+            verification.write_text(json.dumps({'summary': {'total_legs': 0}}))
+            training = source / 'training.csv'
+            training.write_text('header\n')
+            (source / f'Reflector_Run_Summary_{DAY}.json').write_text(json.dumps({
+                'training_snapshot': str(training), 'results_path': str(results),
+                'verification_path': str(verification), 'rows_recorded': 0}))
+    monkeypatch.setattr(archive.subprocess, 'run', run)
+    monkeypatch.setattr(sys, 'argv', ['review', '--date', DAY])
+    assert archive.main() == 0
+    assert (tmp_path / 'archive' / source.name).exists()
+    assert any('--skip-fetch' in command for command in calls)

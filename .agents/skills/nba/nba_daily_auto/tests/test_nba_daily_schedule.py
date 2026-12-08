@@ -1121,3 +1121,19 @@ def test_espn_error_json_is_unknown(monkeypatch, payloads):
         responses.append(response)
     monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=responses))
     assert nba_schedule.load_espn_events('2026-12-07') == ({}, False)
+
+
+@pytest.mark.parametrize('location', ['event', 'competition'])
+def test_espn_status_loader_reads_final_from_both_locations(monkeypatch, location):
+    import nba_schedule
+    event = {'date': '2026-12-06T08:00:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {'abbreviation': 'NY'}}]}]}
+    status = {'type': {'name': 'STATUS_FINAL', 'state': 'post', 'completed': True}}
+    (event if location == 'event' else event['competitions'][0])['status'] = status
+    response = mock.MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps({'events': [event]}).encode()
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *args, **kwargs: response)
+    events, reachable = nba_schedule.load_espn_event_status('2026-12-06')
+    assert reachable and events['BOS_NYK']['status_name'] == 'STATUS_FINAL'
+    assert events['BOS_NYK']['completed'] is True and events['BOS_NYK']['state'] == 'post'
