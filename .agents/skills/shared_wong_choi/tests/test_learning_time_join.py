@@ -461,6 +461,17 @@ def test_au_partial_timetable_compares_verified_times_but_never_admits(monkeypat
     assert not result['samples'] and result['excluded']['conflict'] == 2
     result = batch([old_r2, dict(partial, comparison_only=True)])
     assert not result['samples']
+    # R2 was created before the revised R1 start, but first seen after it.
+    early_m = json.loads(json.dumps(manifest)); early_s = dict(sources)
+    early_m['created_at'] = '2026-12-08T02:30:00Z'
+    early_seal = json.loads(early_s['Race_Start_Times.sealed.json'])
+    early_seal['decision_at'] = early_m['created_at']
+    _replace_source(early_m, early_s, 'Race_Start_Times.sealed.json', _raw(early_seal))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 3, 30, tzinfo=timezone.utc))
+    early_r2 = {'entity_key': race2, 'manifest_bytes': _raw(early_m), 'sources': early_s}
+    assert len(batch([early_r2])['samples']) == 1
+    result = batch([early_r2, dict(partial, comparison_only=True)])
+    assert not result['samples'] and result['excluded']['order'] == 1
     assert not batch([dict(partial_r2, comparison_only=False)])['samples']
     # A seal whose claimed time differs from its source cannot establish a conflict.
     seal['races']['1'] = '2026-12-08T02:00:00Z'
@@ -493,3 +504,25 @@ def test_au_sealed_clock_must_match_original_timetable():
     seal['races']['1'] = '2026-12-08T04:00:00Z'
     _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
     assert _check('au', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']
+
+
+def test_racing_witness_must_precede_revised_meeting_start(monkeypatch):
+    # R1 alone supplies the revised start; R2 was created before it but witnessed after it.
+    def validate(domain, atom, key, *, manifest_bytes, **kwargs):
+        if manifest_bytes == b'revised-r1':
+            return True, [], {'decision_at': '2026-12-08T04:30:00Z',
+                              'observed_at': None, 'event_start': '2026-12-08T03:00:00Z',
+                              'cutoff': '2026-12-08T03:00:00Z'}
+        return True, [], {'decision_at': '2026-12-08T02:30:00Z',
+                          'observed_at': '2026-12-08T03:30:00Z',
+                          'event_start': '2026-12-08T05:00:00Z',
+                          'cutoff': '2026-12-08T04:00:00Z'}
+    monkeypatch.setattr(sealed, 'validate_sealed_extract', validate)
+    items = [
+        {'entity_key': {'meeting': 'meeting', 'race': 2}, 'manifest_bytes': b'r2', 'sources': {}},
+        {'entity_key': {'meeting': 'meeting', 'race': 1}, 'manifest_bytes': b'revised-r1',
+         'sources': {}, 'comparison_only': True},
+    ]
+    result = sealed.extract_racing_samples('au', None, items, registered_at='2026-12-08T01:00:00Z')
+    assert not result['samples']
+    assert result['excluded']['order'] == 1

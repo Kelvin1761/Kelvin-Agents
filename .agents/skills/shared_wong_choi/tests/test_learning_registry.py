@@ -367,11 +367,11 @@ def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
     for name in ('published', '.hidden', '.stamp.tmp', 'stamp.tmp', 'vanished'):
         p = snapshots / name / 'manifest.json'; p.parent.mkdir(parents=True); p.write_text(name)
     (snapshots / 'link').symlink_to(snapshots / 'published', target_is_directory=True)
-    original = Path.read_bytes
-    def disappearing(path):
+    original = observer.bounded_regular_read
+    def disappearing(path, *args, **kwargs):
         if path.parent.name == 'vanished': raise FileNotFoundError(path)
-        return original(path)
-    monkeypatch.setattr(Path, 'read_bytes', disappearing)
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(observer, 'bounded_regular_read', disappearing)
     with pytest.raises(FileNotFoundError):
         observer.observe(root=root, data_root=data, now=NOW)
     assert not Chain(root, 'snapshot_observations').log.exists()

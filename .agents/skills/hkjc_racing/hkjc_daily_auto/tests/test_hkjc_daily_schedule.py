@@ -787,3 +787,25 @@ def test_snapshot_retries_refresh_during_capture(tmp_path, monkeypatch, stage):
     import hashlib
     assert sealed['source']['1']['sha256'] == hashlib.sha256((snapshot / card.name).read_bytes()).hexdigest()
     assert (snapshot / card.name).read_bytes() == card.read_bytes()
+
+
+def test_readiness_bypasses_normal_scan_and_is_read_once(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text('{}')
+    (meeting / 'Extraction_Readiness.json').write_text('{}')
+    scanned = []
+    original_scan = schedule.is_materialized_file
+    def scan(path):
+        scanned.append(path.name)
+        return original_scan(path)
+    reads = []
+    original_read = schedule._bounded_card_read
+    def read(path, *args):
+        if path.name == 'Extraction_Readiness.json':
+            reads.append(path)
+        return original_read(path, *args)
+    monkeypatch.setattr(schedule, 'is_materialized_file', scan)
+    monkeypatch.setattr(schedule, '_bounded_card_read', read)
+    schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert 'Extraction_Readiness.json' not in scanned
+    assert len(reads) == 1

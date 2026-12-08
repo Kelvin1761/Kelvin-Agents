@@ -405,7 +405,6 @@ SNAPSHOT_SOURCE_PATTERNS = (
 )
 SNAPSHOT_PATTERNS = (
     *SNAPSHOT_SOURCE_PATTERNS,
-    "Extraction_Readiness.json",
     "Race_*_Logic.json",
     "Race_*_Auto_Analysis.md",
     "Race_*_Auto_Scoring.csv",
@@ -499,7 +498,6 @@ def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None =
     })
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
-    files = [p for p in files if p.name != "Extraction_Readiness.json"]
     captured_at = at or now_local()
     card_bytes = {}
     for p in files:

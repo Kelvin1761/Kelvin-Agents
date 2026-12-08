@@ -392,7 +392,7 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         elif 'order' in reasons or any(
                 registered_at is None or not valid_witness(
                     ev['decision_at'], ev['observed_at'], ev['event_start'],
-                    registered_at=registered_at, cutoff=ev['cutoff'])
+                    registered_at=registered_at, cutoff=meeting_cutoffs[meeting])
                 for _, ev in entries):
             reason = 'order'
         else:
