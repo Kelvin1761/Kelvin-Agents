@@ -36,6 +36,12 @@ def test_original_seal_does_not_authenticate_derived_metadata(domain, template, 
 import learning_sealed_extract as sealed
 
 
+@pytest.fixture(autouse=True)
+def isolate_observation_root(monkeypatch, tmp_path):
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: tmp_path / 'control')
+
+
 def _raw(obj):
     return json.dumps(obj, ensure_ascii=False).encode()
 
@@ -71,8 +77,8 @@ def _fixture(domain):
     return atom, key, manifest, sources
 
 
-def _check(domain, atom, key, manifest, sources):
-    return sealed.validate_sealed_extract(domain, atom, key, manifest_bytes=manifest if isinstance(manifest, bytes) else _raw(manifest), sources=sources, extractor_id=domain + '-v1')
+def _check(domain, atom, key, manifest, sources, observation_root=None):
+    return sealed.validate_sealed_extract(domain, atom, key, manifest_bytes=manifest if isinstance(manifest, bytes) else _raw(manifest), sources=sources, extractor_id=domain + '-v1', observation_root=observation_root or Path('/nonexistent-learning-test-root'))
 
 
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba'])
@@ -384,3 +390,13 @@ def test_exact_venue_lookup_matches_known_venues_and_rejects_fuzzy():
     for bad in ('Unknown Ascot Circuit', 'grange', 'kembla', ''):
         assert v.venue_state_exact(bad) == '?'
     assert v.venue_state('Unknown Ascot Circuit') == 'WA'   # 覆盤用嘅近似版行為不變
+
+
+def test_observation_failure_does_not_change_acceptance(monkeypatch, tmp_path):
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'observed_before', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
+    atom, key, manifest, sources = _fixture('nba')
+    accepted, reasons, evidence = _check('nba', atom, key, manifest, sources, tmp_path)
+    assert accepted, reasons
+    assert evidence['anchor_strength'] == 'file_consistency_only'
+    assert not list(tmp_path.iterdir())

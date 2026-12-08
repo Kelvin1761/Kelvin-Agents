@@ -41,11 +41,13 @@ class Chain:
     @contextmanager
     def locked(self):
         self.dir.mkdir(parents=True, exist_ok=True)
+        # Repeat sync on retries: a prior mkdir may have succeeded before fsync failed.
+        for directory in (self.dir, self.dir.parent, self.dir.parent.parent): fsync_dir(directory)
         with self.lock.open('a') as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             yield self
 
-    def verify(self):
+    def verify(self, *, repair_head=False):
         rows = []
         prev = ZERO
         if self.log.exists():
@@ -65,14 +67,21 @@ class Chain:
                 except (KeyError, TypeError, json.JSONDecodeError) as exc:
                     raise ValueError('invalid chain event') from exc
         expected = {'seq': len(rows), 'hash': prev}
+        heads = []
         for head in (self.head, self.backup):
             if not head.exists():
-                if rows or self.head.exists() or self.backup.exists(): raise ValueError('missing chain head')
+                heads.append(None)
             else:
                 try:
-                    if json.loads(head.read_text()) != expected: raise ValueError('chain head mismatch')
+                    heads.append(json.loads(head.read_text()))
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError('invalid chain head') from exc
+        if heads != [expected, expected]:
+            previous = {'seq': len(rows) - 1, 'hash': rows[-2]['hash'] if len(rows) > 1 else ZERO}
+            if repair_head and rows and heads == [previous, expected]:
+                atomic_replace(self.head, (canonical(expected) + '\n').encode())
+            elif heads != [None, None] or rows:
+                raise ValueError('chain head mismatch')
         return rows
 
     def checkpoint(self, rows):

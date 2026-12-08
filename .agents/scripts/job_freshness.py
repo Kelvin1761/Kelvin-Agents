@@ -87,7 +87,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.model-probe": ([f"{HOME}/WongChoiData/WongChoiControl/model_probe/latest.json"], 28),
     "central-wong-choi.astra-audit": ([f"{HOME}/WongChoiData/WongChoiControl/astra_audit/latest.json"], 172),
     # 每週 AI 覆盤總結（2026-11-26）：review_ai.py weekly 寫 reviews/weekly/<日>.json
-    "central-wong-choi.snapshot-observer": ([f"{control_root()}/learning/snapshot_observations.head.json"], 2),
+    "central-wong-choi.snapshot-observer": ([f"{control_root()}/learning/snapshot_observer_status.json"], 2),
     "central-wong-choi.quarterly-screen": ([f"{control_root()}/learning/screens/*/manifest.json"], 2400),
     "central-wong-choi.quarterly-seal": ([f"{control_root()}/learning/seal_runs/*/manifest.json"], 2400),
     "central-wong-choi.review-weekly": ([f"{HOME}/WongChoiData/WongChoiControl/reviews/weekly/*.json"], 172),

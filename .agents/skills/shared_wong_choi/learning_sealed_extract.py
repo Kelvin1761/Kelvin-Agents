@@ -223,7 +223,7 @@ def _fingerprint(domain):
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id):
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
     AU/NBA writers do not yet seal the required time files. Digests are not authentication.
@@ -275,9 +275,12 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                     'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'source_sha256': digests,
                     'extractor_id': extractor_id, 'extractor_code_sha256': _fingerprint(domain),
                     'available_at': available.isoformat(), 'observed_at': None}
-        from learning_snapshot_observer import observed_before
-        if observed_before(domain, evidence['manifest_sha256'], start):
-            evidence['anchor_strength'] = 'observed_before_start'
+        try:
+            from learning_snapshot_observer import observed_before
+            if observed_before(domain, evidence['manifest_sha256'], start, root=observation_root):
+                evidence['anchor_strength'] = 'observed_before_start'
+        except Exception:
+            pass
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'

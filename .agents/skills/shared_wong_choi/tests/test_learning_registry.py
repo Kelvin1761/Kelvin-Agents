@@ -79,7 +79,7 @@ def test_observations_and_strict_boundary(tmp_path):
     manifest = data / 'Wong Choi NBA Analysis' / '2026-12-08' / '_prediction_snapshots' / 'one' / 'manifest.json'
     manifest.parent.mkdir(parents=True); manifest.write_bytes(b'first')
     for domain in ('AU_Racing', 'HK_Racing'):
-        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True) 
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
     sha = hashlib.sha256(b'first').hexdigest()
     assert observer.observe(root=root, data_root=data, now=NOW) == 1
     assert observer.observe(root=root, data_root=data, now=NOW) == 0
@@ -91,3 +91,78 @@ def test_observations_and_strict_boundary(tmp_path):
     with chain.locked(): rows = chain.verify()
     assert [x['event'] for x in rows] == ['observe', 'conflict']
     assert not observer.observed_before('nba', hashlib.sha256(b'second').hexdigest(), NOW + timedelta(seconds=1), root=root)
+
+@pytest.mark.parametrize('replacement', ['missing', 'different'])
+def test_registered_id_cannot_be_replaced(tmp_path, replacement):
+    arm, package = setup(tmp_path)
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW)
+    path = tmp_path / 'learning' / 'arms' / 'arm-1' / (sha + '.json')
+    data = json.loads(path.read_bytes()); path.unlink()
+    if replacement == 'different':
+        data['baseline'] = 'changed'
+        raw = registry.canonical(data).encode()
+        (path.parent / (hashlib.sha256(raw).hexdigest() + '.json')).write_bytes(raw)
+    with pytest.raises(ValueError): run(tmp_path, arm, package)
+    assert len(Chain(tmp_path, 'registrations').verify()) == 1
+
+
+def test_orphan_retries_sync_before_append(tmp_path, monkeypatch):
+    arm, package = setup(tmp_path)
+    original = registry.fsync_dir
+    def fail(path): raise OSError('sync failure')
+    monkeypatch.setattr(registry, 'fsync_dir', fail)
+    with pytest.raises(OSError): run(tmp_path, arm, package)
+    assert not Chain(tmp_path, 'registrations').log.exists()
+    seen = []
+    def track(path): seen.append(path); original(path)
+    monkeypatch.setattr(registry, 'fsync_dir', track)
+    run(tmp_path, arm, package)
+    folder = tmp_path / 'learning' / 'arms' / 'arm-1'
+    assert seen[:4] == [folder, folder.parent, folder.parent.parent, tmp_path]
+
+
+def test_head_repair_only_exact_known_interruption(tmp_path):
+    chain = Chain(tmp_path, 'test')
+    with chain.locked():
+        rows = chain.verify(); chain.append(rows, {'event': 'one'})
+        previous = chain.head.read_bytes()
+        chain.append(rows, {'event': 'two'})
+        tail = chain.head.read_bytes()
+        chain.head.write_bytes(previous)
+        assert len(chain.verify(repair_head=True)) == 2
+        assert chain.head.read_bytes() == tail
+        chain.head.write_bytes(previous); chain.backup.write_bytes(previous)
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+        chain.backup.write_bytes(tail); chain.head.write_text('{"seq":99,"hash":"bad"}')
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+
+
+def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    for domain in ('AU_Racing', 'HK_Racing'):
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
+    snapshots = data / 'Wong Choi NBA Analysis' / '_prediction_snapshots'
+    for name in ('published', '.hidden', '.stamp.tmp', 'stamp.tmp', 'vanished'):
+        p = snapshots / name / 'manifest.json'; p.parent.mkdir(parents=True); p.write_text(name)
+    (snapshots / 'link').symlink_to(snapshots / 'published', target_is_directory=True)
+    original = Path.read_bytes
+    def disappearing(path):
+        if path.parent.name == 'vanished': raise FileNotFoundError(path)
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', disappearing)
+    assert observer.observe(root=root, data_root=data, now=NOW) == 1
+    rows = Chain(root, 'snapshot_observations').verify()
+    assert len(rows) == 1 and '/published/' in rows[0]['path']
+    status = root / 'learning' / 'snapshot_observer_status.json'
+    before = status.read_bytes()
+    monkeypatch.setattr(observer, 'manifests', lambda *_: (_ for _ in ()).throw(OSError('scan failed')))
+    with pytest.raises(OSError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
+    assert status.read_bytes() == before
+
+
+def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
+    root = tmp_path / 'absent'
+    assert not observer.observed_before('nba', 'a' * 64, NOW, root=root)
+    assert not root.exists()
+    monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: (_ for _ in ()).throw(FileNotFoundError()))
+    assert not observer.observed_before('nba', 'a' * 64, NOW)

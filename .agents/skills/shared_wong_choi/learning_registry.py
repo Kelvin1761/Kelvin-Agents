@@ -52,21 +52,29 @@ def register(obj, hypothesis_id, package, *, root=None, now=None):
     content = {'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': None, 'signoff': signoff, 'arm_id': arm_id}
     chain = Chain(root, 'registrations')
     with chain.locked():
-        rows = chain.verify()
+        rows = chain.verify(repair_head=True)
+        registered = [r for r in rows if r.get('arm_id') == arm_id]
+        if len(registered) > 1: raise ValueError('duplicate arm ID')
         folder = root / 'learning' / 'arms' / arm_id
+        if registered and not folder.is_dir(): raise ValueError('registered manifest missing')
         folder.mkdir(parents=True, exist_ok=True)
         existing = list(folder.glob('*.json'))
         if existing:
             if len(existing) != 1: raise ValueError('conflicting arm manifests')
+            if registered and existing[0].stem != registered[0].get('manifest_sha256'):
+                raise ValueError('arm ID conflict with registered manifest')
             raw = existing[0].read_bytes()
             if hashlib.sha256(raw).hexdigest() != existing[0].stem: raise ValueError('manifest hash mismatch')
             prior = dsl.load_dsl_json(raw.decode())
             registered_at = prior.pop('registered_at', None)
             if prior != content or not registered_at: raise ValueError('arm ID conflict')
             sha = existing[0].stem
-            if not any(r.get('arm_id') == arm_id and r.get('manifest_sha256') == sha for r in rows):
+            if not registered:
+                # Synchronize every directory entry, including a link left by a failed attempt.
+                for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
                 chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at})
             return sha
+        if registered: raise ValueError('registered manifest missing')
         content['registered_at'] = now.astimezone(timezone.utc).isoformat()
         raw = canonical(content).encode()
         sha = hashlib.sha256(raw).hexdigest()
@@ -75,7 +83,7 @@ def register(obj, hypothesis_id, package, *, root=None, now=None):
             with os.fdopen(fd, 'wb') as f:
                 f.write(raw); f.flush(); os.fsync(f.fileno())
             os.link(tmp, folder / (sha + '.json'))
-            fsync_dir(folder)
+            for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
         chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': content['registered_at']})

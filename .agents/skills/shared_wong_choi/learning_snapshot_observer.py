@@ -11,7 +11,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
 import wongchoi_paths as paths
 import hypothesis_judge
-from learning_chain import Chain
+from learning_chain import Chain, atomic_replace, canonical
 
 def manifests(data_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
@@ -31,6 +31,8 @@ def manifests(data_root=None):
                     if paths.snapshot_offload_marker(folder.parent, dirname).exists(): continue
                     if paths.prediction_snapshot_dir(folder.parent, dirname) != folder: continue
                 for path in sorted(folder.glob('*/manifest.json')):
+                    snapshot = path.parent
+                    if snapshot.name.startswith('.') or snapshot.name.endswith('.tmp') or snapshot.is_symlink(): continue
                     if path.is_file() and not path.is_symlink():
                         try: relative = path.relative_to(base)
                         except ValueError: raise ValueError('snapshot outside data root: ' + str(path))
@@ -40,12 +42,15 @@ def observe(*, root=None, data_root=None, now=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     chain = Chain(root, 'snapshot_observations')
     with chain.locked():
-        rows = chain.verify()
+        rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
         count = 0
         for domain, path, relative in manifests(data_root):
-            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            try:
+                sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            except FileNotFoundError:
+                continue
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
             key = (domain, relative, sha)
             if key in seen: continue
@@ -53,18 +58,21 @@ def observe(*, root=None, data_root=None, now=None):
             chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
             seen.add(key); paths_seen.add((domain, relative)); count += 1
         chain.checkpoint(rows)  # heartbeat even when nothing new
+        status = {'state': 'success', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
+        atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
 def observed_before(domain, manifest_sha256, event_start, *, root=None):
     from learning_arm_dsl import _utc
-    root = Path(root) if root is not None else hypothesis_judge.control_root()
     try:
+        root = Path(root) if root is not None else hypothesis_judge.control_root()
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         chain = Chain(root, 'snapshot_observations')
-        with chain.locked(): rows = chain.verify()
+        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return False
+        rows = chain.verify()
         # A modified manifest is never upgraded to independently observed evidence.
         return any(r.get('event') == 'observe' and r.get('domain') == domain and r.get('manifest_sha256') == manifest_sha256 and _utc(r['observed_at']) < start for r in rows)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except Exception:
         return False
 
 def main():
