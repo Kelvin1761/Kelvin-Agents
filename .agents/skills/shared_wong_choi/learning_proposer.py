@@ -23,7 +23,7 @@ import quarterly_screen as screen
 from learning_chain import canonical
 
 RULES = {
-    'au': {'sample_unit': 'horse: meeting|race|horse_no'},
+    'au': {'sample_unit': 'race: meeting|race'},
     'hkjc': {'sample_unit': 'horse: meeting|race|horse_no'},
     'nba': {'sample_unit': 'leg'},
     'tennis': {'sample_unit': 'bet'},

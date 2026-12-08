@@ -24,7 +24,7 @@ def setup(root):
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (arm['family'] + '.json')).write_text(json.dumps(family))
     (root / 'learning' / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2026-12-01', domain='au', cohort=arm['cohort'], direction=arm['direction'])) + '\n')
-    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': 'horse', 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
+    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': proposer.RULES['au']['sample_unit'], 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
     screen = {'generated_at': '2026-11-30T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
@@ -50,6 +50,12 @@ def setup(root):
 
 def run(root, arm, package):
     registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
+
+def test_au_horse_unit_requires_new_signoff(tmp_path):
+    arm, package = setup(tmp_path)
+    package['metadata']['sample_unit'] = 'horse: meeting|race|horse_no'
+    with pytest.raises(ValueError, match='re-sign'):
+        run(tmp_path, arm, package)
 
 def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     arm, package = setup(tmp_path)

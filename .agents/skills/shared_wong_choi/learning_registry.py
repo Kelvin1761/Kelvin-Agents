@@ -37,6 +37,10 @@ def formal_proposal_path(proposal, root):
 
 
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
+    if obj.get('domain') == 'au' and (not isinstance(package, dict) or
+            not isinstance(package.get('metadata'), dict) or
+            package['metadata'].get('sample_unit') != learning_proposer.RULES['au']['sample_unit']):
+        raise ValueError('AU sample unit must be race; re-sign the proposal')
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     proposal_path, relative = formal_proposal_path(proposal, root)
     chain = Chain(root, 'registrations')
