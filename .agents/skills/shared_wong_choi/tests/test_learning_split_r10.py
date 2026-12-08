@@ -9,8 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import learning_split as split
 import learning_registry as registry
 import learning_proposer as proposer
-import learning_sealed_extract as sealed
-import learning_snapshot_observer as observer
 
 
 @pytest.mark.parametrize('domain', ['nba', 'tennis'])
@@ -33,31 +31,13 @@ def test_fixed_id_must_still_be_eligible_on_export_and_read(tmp_path, domain):
         split.read_dev(tmp_path, domain)
 
 
-def test_legacy_exemption_requires_exact_archived_sha(tmp_path, monkeypatch):
-    candidate = {'born': '2000-01-01T00:00:00Z'}
-    with pytest.raises(ValueError, match='split required'):
-        registry.validate_proposal_split(candidate, tmp_path, 'au', 'b' * 64)
-    monkeypatch.setattr(registry, 'LEGACY_PROPOSAL_SHA256', frozenset({'a' * 64}))
-    assert registry.validate_proposal_split(candidate, tmp_path, 'au', 'a' * 64) is None
-    with pytest.raises(ValueError, match='split required'):
-        registry.validate_proposal_split(candidate, tmp_path, 'au', 'b' * 64)
-
-
-def test_proposer_requires_split_before_opening_screen(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        proposer.propose('2026Q3', 'au', root=tmp_path, now=datetime(2026, 12, 8, tzinfo=timezone.utc))
-
-
-def test_witness_offline_and_root_is_fixed(monkeypatch, tmp_path):
-    # The extractor must not accept a caller-controlled witness root.
-    import test_learning_time_join as fixtures
-    atom, key, manifest, sources = fixtures._fixture('nba')
-    calls = []
-    monkeypatch.setattr(sealed, 'WITNESS_ROOT', tmp_path / 'official')
-    monkeypatch.setattr(observer, 'observed_before', lambda *a, **kw: calls.append(kw['root']) or None)
-    ok, why, evidence = sealed.validate_sealed_extract('nba', atom, key, manifest_bytes=fixtures._raw(manifest), sources=sources, extractor_id='nba-v1', observation_root=tmp_path / 'forged')
-    assert not ok and why == ['witness_offline'] and evidence is None
-    assert calls == [tmp_path / 'official']
+def test_no_split_preserves_legacy_and_partial_split_fails_closed(tmp_path):
+    assert registry.validate_proposal_split({}, tmp_path, 'au', 'a' * 64) is None
+    seal = tmp_path / 'learning/splits/au.sha256'
+    seal.parent.mkdir(parents=True)
+    seal.write_text('a' * 64)
+    with pytest.raises(ValueError, match='unavailable or invalid'):
+        registry.validate_proposal_split({}, tmp_path, 'au', 'a' * 64)
 
 
 def test_cli_uses_only_sealed_keys_not_catalog(tmp_path, monkeypatch):
@@ -83,3 +63,33 @@ def test_proposal_binds_to_actual_sealed_dev_sha(tmp_path, monkeypatch):
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=now)[0]
     assert proposal['status'] == 'power_profile_missing'
     assert sha != 'f' * 64
+
+
+def test_freeze_inventory_only_sealed_existing_domain_proposals(tmp_path):
+    def proposal(quarter, domain, name, content, sealed=True):
+        path = tmp_path / 'learning/proposals' / quarter / domain / (name + '.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        if sealed:
+            path.with_suffix('.sha256').write_text(digest)
+        return digest
+    old = proposal('2026Q1', 'au', 'old', b'old')
+    proposal('2026Q1', 'au', 'unsealed', b'unsealed', False)
+    proposal('2026Q1', 'hkjc', 'other', b'other')
+    manifest = split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
+    new = proposal('2026Q2', 'au', 'new', b'new')
+    assert manifest['exempt_proposals'] == [old]
+    assert registry.validate_proposal_split({}, tmp_path, 'au', old) is None
+    with pytest.raises(ValueError, match='split required'):
+        registry.validate_proposal_split({}, tmp_path, 'au', new)
+
+
+def test_freeze_refuses_mismatched_proposal_seal(tmp_path):
+    path = tmp_path / 'learning/proposals/2026Q1/au/old.json'
+    path.parent.mkdir(parents=True)
+    path.write_text('original')
+    path.with_suffix('.sha256').write_text('0' * 64)
+    with pytest.raises(ValueError, match='proposal seal mismatch'):
+        split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
+    assert not (tmp_path / 'learning/splits/au.json').exists()

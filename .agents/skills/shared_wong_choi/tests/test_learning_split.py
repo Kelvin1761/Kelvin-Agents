@@ -56,13 +56,11 @@ def test_hkjc_boundaries_and_no_file_reads(monkeypatch):
 
 
 def test_cli_dry_run_and_freeze(tmp_path):
-    corpus = tmp_path / 'corpus'
-    corpus.mkdir()
-    for name in ('2024-01-01_A', '2024-01-02_B'):
-        (corpus / name).mkdir()
+    source = tmp_path / 'source'
+    split.freeze_split(source, 'au', ['2024-01-01'], 'official', {})
     control = tmp_path / 'control'
     cmd = [sys.executable, str(Path(split.__file__)), 'freeze', '--domain', 'au',
-           '--control-root', str(control), '--corpus-root', str(corpus)]
+           '--control-root', str(control), '--source-control-root', str(source)]
     result = subprocess.run(cmd + ['--dry-run'], check=True, capture_output=True, text=True)
     assert '1 dev dates' in result.stdout
     assert not control.exists()
@@ -181,6 +179,10 @@ def test_au_population_includes_archive(tmp_path):
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
 def test_export_dev_filters_seals_and_is_write_once(tmp_path, domain):
     rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    if domain == 'nba':
+        rows = [dict(r, day=r['date'], state='won', settled_at='2024-08-02T00:00:00Z') for r in rows]
+    elif domain == 'tennis':
+        rows = [dict(r, match_date=r['date'], result_status='WON', settled_at='2024-08-02T00:00:00Z') for r in rows]
     keys = ['2024-07-31'] if domain in ('au', 'hkjc') else ['1']
     split.freeze_split(tmp_path, domain, keys, 'test', {})
     raw = (json.dumps({'races': rows}) if domain == 'au' else ''.join(json.dumps(r) + '\n' for r in rows)).encode()

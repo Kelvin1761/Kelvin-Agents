@@ -530,6 +530,10 @@ def test_retry_rejects_wrong_month_committed(tmp_path):
 def test_sealed_split_filters_before_snapshot(tmp_path, domain):
     import learning_split
     rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    if domain == 'nba':
+        rows = [dict(r, day=r['date'], state='won', settled_at='2024-08-02T00:00:00Z') for r in rows]
+    elif domain == 'tennis':
+        rows = [dict(r, match_date=r['date'], result_status='WON', settled_at='2024-08-02T00:00:00Z') for r in rows]
     keys = ['2024-07-31'] if domain in ('au', 'hkjc') else ['1']
     split = learning_split.freeze_split(tmp_path, domain, keys, 'test', {})
     raw = (json.dumps({'races': rows}) if domain == 'au' else ''.join(json.dumps(r) + '\n' for r in rows)).encode()
@@ -548,7 +552,9 @@ def test_au_split_does_not_remove_another_15_percent(tmp_path):
     config['au']['sha256'] = hashlib.sha256(base.read_bytes()).hexdigest()
     config_path.write_text(json.dumps(config))
     split = learning_split.freeze_split(tmp_path, 'au', [r['date'] for r in rows[:6]], 'test', {})
-    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
     def runner(domain, snapshot, gap, coverage):
         assert json.loads(Path(snapshot).read_text())['races'] == rows[:6]
         return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
@@ -561,7 +567,11 @@ def test_registry_rejects_changed_split(tmp_path, monkeypatch):
     import learning_split
     base = prepare(tmp_path)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
-    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
@@ -586,7 +596,11 @@ def test_split_proposer_never_reads_baseline(tmp_path, monkeypatch):
     import learning_split
     base = prepare(tmp_path)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
-    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
     original = Path.read_bytes
     def guarded(path):
         if path == base:

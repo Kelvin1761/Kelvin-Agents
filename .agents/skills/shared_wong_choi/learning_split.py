@@ -176,6 +176,37 @@ def _reject_symlinks(path):
             raise OSError("split path symlink rejected")
 
 
+def _exempt_proposals(control_root, domain):
+    """Inventory valid sealed proposals already present at split freeze."""
+    root = Path(control_root) / 'learning' / 'proposals'
+    _reject_symlinks(root)
+    digests = set()
+    for path in root.glob('*/' + domain + '/*.json'):
+        _reject_symlinks(path)
+        seal = path.with_suffix('.sha256')
+        _reject_symlinks(seal)
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+                raw = f.read()
+            with os.fdopen(os.open(seal, os.O_RDONLY | os.O_NOFOLLOW), encoding='ascii') as f:
+                sealed = f.read().strip()
+        except FileNotFoundError:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if sealed != digest:
+            raise ValueError('proposal seal mismatch during freeze')
+        digests.add(digest)
+    return sorted(digests)
+
+
+def optional_split(control_root, domain):
+    target = _path(control_root, domain)
+    _reject_symlinks(target)
+    if not os.path.lexists(target) and not os.path.lexists(target.with_suffix('.sha256')):
+        return None
+    return read_split(control_root, domain)
+
+
 def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None):
     target = _path(control_root, domain)
     sorted_keys = sorted(keys)
@@ -183,7 +214,8 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
                 'keys_sha256': _keys_hash(sorted_keys),
                 'generator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 'generated_at': (generated_at or datetime.now(timezone.utc)).isoformat(),
-                'source_summary': source_summary}
+                'source_summary': source_summary,
+                'exempt_proposals': _exempt_proposals(control_root, domain)}
     _reject_symlinks(target)
     manifest['manifest_sha256'] = _manifest_hash(manifest)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -233,6 +265,10 @@ def read_split(control_root, domain):
             raise ValueError('missing split manifest field: ' + field)
     if manifest.get('manifest_sha256') != _manifest_hash(manifest):
         raise ValueError('split manifest digest mismatch')
+    exempt = manifest.get('exempt_proposals', [])
+    if (not isinstance(exempt, list) or exempt != sorted(set(exempt))
+            or any(not isinstance(x, str) or len(x) != 64 or any(c not in '0123456789abcdef' for c in x) for x in exempt)):
+        raise ValueError('invalid exempt proposals')
     keys = manifest['keys']
     if (manifest['domain'] != domain or not isinstance(keys, list)
             or not all(isinstance(key, str) for key in keys)

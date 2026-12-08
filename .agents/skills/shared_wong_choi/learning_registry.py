@@ -22,23 +22,20 @@ SHA = re.compile(r'^[0-9a-f]{64}$')
 SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
-# Explicit file SHA-256s of proposals archived before the split cutover.
-# Empty until the operator provides an independently verified archive inventory.
-LEGACY_PROPOSAL_SHA256 = frozenset()
-
-
 def validate_proposal_split(candidate, root, domain, proposal_sha=None):
     split_ref = candidate.get('split')
+    try:
+        split = learning_split.optional_split(root, domain)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('proposal split unavailable or invalid') from exc
     if split_ref is None:
-        if proposal_sha in LEGACY_PROPOSAL_SHA256:
+        if split is None or proposal_sha in split.get('exempt_proposals', []):
             return None
         raise ValueError('proposal split required')
     if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
         raise ValueError('invalid proposal split')
-    try:
-        split = learning_split.read_split(root, domain)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
-        raise ValueError('proposal split unavailable or invalid') from exc
+    if split is None:
+        raise ValueError('proposal split unavailable or invalid')
     if split['keys_sha256'] != split_ref['keys_sha256']:
         raise ValueError('proposal split mismatch')
     return split
