@@ -160,6 +160,7 @@ def registered_tests(work_dir: Path) -> tuple[tuple[ForwardTest, ...], str]:
         return (), ""
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
+        _validate_registered_list(doc)
         tests = tuple(ForwardTest(
             f"learn_{a['id']}_{a['frozen_sha256'][:12]}", a["title"], a["id"], "status_file", int(a["target_races"]), "場",
             f"要同時夠 {int(a['target_days'])} 個賽日同 {int(a['target_races'])} 場（{a['end_date']} 到期，缺數封「未定」）；"
@@ -167,8 +168,37 @@ def registered_tests(work_dir: Path) -> tuple[tuple[ForwardTest, ...], str]:
             status_file=a["status_file"], ready_from_status=True) for a in doc.get("arms") or [])
         error = doc.get("registry_error") or ""
         return tests, (f"登記鏈：{error}" if error else "")
-    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-        return (), f"{path.name}: {type(exc).__name__}"
+    except Exception as exc:  # noqa: BLE001 — 壞清單只停登記 arm，靜態 forward 照跑（Sol r1）
+        return (), f"{path.name}: {type(exc).__name__}: {exc}"
+
+
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _validate_registered_list(doc) -> None:
+    if not isinstance(doc, dict) or not isinstance(doc.get("arms"), list):
+        raise ValueError("清單唔係 {arms: [...]}")
+    if doc.get("registry_error") is not None and not isinstance(doc["registry_error"], str):
+        raise ValueError("registry_error 唔係字串")
+    seen = set()
+    for a in doc["arms"]:
+        if not isinstance(a, dict):
+            raise ValueError("arm 唔係 object")
+        aid, sha = a.get("id"), a.get("frozen_sha256")
+        if not (isinstance(aid, str) and _SAFE_ID.fullmatch(aid)) or not (isinstance(sha, str) and _SHA.fullmatch(sha)):
+            raise ValueError(f"arm id／sha 唔啱：{aid!r}")
+        if aid in seen or any(t.experiment == aid for t in FORWARD_TESTS):
+            raise ValueError(f"arm id 重複或者撞靜態：{aid}")
+        seen.add(aid)
+        if a.get("status_file") != f"au-hyp-forward-{aid}.json":
+            raise ValueError(f"status_file 唔啱：{a.get('status_file')!r}")
+        for k in ("target_races", "target_days"):
+            if type(a.get(k)) is not int or a[k] <= 0:
+                raise ValueError(f"{k} 唔係正整數")
+        for k in ("title", "end_date", "family_id"):
+            if not isinstance(a.get(k), str) or not a[k]:
+                raise ValueError(f"{k} 唔係字串")
 
 
 _S2_DAYS = re.compile(r"forward days with snapshot \+ results:\s*(\d+)\s*/\s*(\d+)")
@@ -205,6 +235,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
         out["done"] = bool(status.get("outcomes_visible") or status.get("evaluation"))
+        out["verdict"] = (status.get("evaluation") or {}).get("verdict") if isinstance(status.get("evaluation"), dict) else None
         enough = out["count"] >= out["minimum"]
         if test.ready_from_status:
             # 只限明確標咗嘅測試（EXP-20261125-11：要同時夠賽日同場數），而且一定要係真 boolean
@@ -249,7 +280,9 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
         item = progress(test, work_dir=work_dir, run=run)
         report[test.key] = item
         if item["ready"] and test.key not in notified:
-            delivered = push(f"🧪 Forward 測試夠數：{test.label}（{test.experiment}）\n"
+            head = ("🧪 Forward 測試到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
+                    else "🧪 Forward 測試已判" if item["done"] else "🧪 Forward 測試夠數")
+            delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n"
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")

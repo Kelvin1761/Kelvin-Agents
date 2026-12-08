@@ -412,3 +412,21 @@ def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
     signoff = dict(package['signoff'], frozen_sha256=new_sha)
     with pytest.raises(ValueError, match='window or provenance|not bound'):
         registry.verify_au_frozen(tmp_path, 'arm-1', arm, power, signoff, package['metadata'], date(2026, 12, 7))
+
+
+def test_family_closure_snapshots_members_and_blocks_new_registration(tmp_path):
+    arm, package = setup(tmp_path)
+    closure = registry.close_family(tmp_path, arm['family'])        # 截冊前冇人登記
+    assert closure['members'] == [] and registry.close_family(tmp_path, arm['family']) == closure   # 封一次
+    with pytest.raises(ValueError, match='family closed'):
+        run(tmp_path, arm, package)
+
+
+def test_family_closure_lists_registered_members(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    closure = registry.close_family(tmp_path, arm['family'])
+    assert closure['members'] == ['arm-1'] and closure['chain_seq'] == 1
+    run(tmp_path, arm, package)                                      # 已登記 arm 重試照得（唔係新登記）
+    with pytest.raises(ValueError, match='family id'):
+        registry.family_closed_path(tmp_path, '../x')

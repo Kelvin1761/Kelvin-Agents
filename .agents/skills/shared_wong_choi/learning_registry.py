@@ -133,7 +133,64 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             return sha
         return _register_locked(obj, hypothesis_id, package, proposal=proposal, root=root, now=now, chain=chain, rows=rows)
 
+def family_closed_path(root, family_id):
+    if not isinstance(family_id, str) or not dsl.FAMILY_PATTERN.fullmatch(family_id):
+        raise ValueError('invalid family id')
+    return Path(root) / 'learning' / 'family_closed' / (family_id + '.json')
+
+
+def read_family_closure(root, family_id):
+    path = family_closed_path(root, family_id)
+    if path.is_symlink():
+        raise ValueError('family closure symlink rejected')
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def close_family(root, family_id, now=None):
+    """截冊（SL-PR3c-2，Sol r1）：喺登記鏈同一把鎖入面封存一次「呢個家族唔再收新登記」，連埋截冊嗰刻
+    已登記嘅成員清單。判決只用呢份清單；之後 register() 一律拒收同家族新 arm。已封就原樣回。"""
+    import tempfile
+    root = Path(root)
+    path = family_closed_path(root, family_id)
+    chain = Chain(root, 'registrations')
+    with chain.locked():
+        rows = chain.verify()
+        existing = read_family_closure(root, family_id)
+        if existing is not None:
+            return existing
+        members = []
+        for row in rows:
+            if row.get('event') != 'register' or not isinstance(row.get('arm_id'), str):
+                continue
+            folder = root / 'learning' / 'arms' / row['arm_id']
+            manifest = folder / (str(row.get('manifest_sha256')) + '.json')
+            try:
+                fam = json.loads(manifest.read_text()).get('family_id')
+            except (OSError, ValueError):
+                fam = None      # 讀唔到嘅成員照記低（判決時會被隔離，計 p=1）
+                members.append(row['arm_id'])
+                continue
+            if fam == family_id:
+                members.append(row['arm_id'])
+        doc = {'family_id': family_id, 'closed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
+               'chain_seq': len(rows), 'members': sorted(members)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.closure-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(canonical(doc) + '\n')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.link(tmp, path)
+        finally:
+            os.unlink(tmp)
+        fsync_dir(path.parent)
+        return doc
+
+
 def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain, rows):
+    if read_family_closure(root, obj.get('family')) is not None:
+        raise ValueError('family closed: registration window ended')
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo('Australia/Sydney')).date()
     # read_family and validate_dsl currently obtain the root through this function.

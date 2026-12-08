@@ -2002,7 +2002,8 @@ def _hyp_registry_alert(runlog: RunLog, listing: dict) -> None:
     new = [x for x in problems if x not in sent]
     if not new:
         return
-    if alert_now(runlog, "🧪 AU 自學 forward（shadow，唔影響 live）\n" + "\n".join(new[:10])) is True:
+    # 全部一次過送（Telegram 會自己分段）；送達先記帳，冇一項會因為截斷而漏報（Sol r1）
+    if alert_now(runlog, "🧪 AU 自學 forward（shadow，唔影響 live）\n" + "\n".join(new)) is True:
         WORK_DIR.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"sent": sorted(sent | set(new))}, ensure_ascii=False, indent=1), encoding="utf-8")
 

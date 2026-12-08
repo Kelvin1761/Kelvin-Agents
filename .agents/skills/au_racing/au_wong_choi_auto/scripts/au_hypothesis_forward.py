@@ -207,9 +207,7 @@ def registered(root: Path | None = None) -> tuple[dict[str, Arm], list[dict], st
     from zoneinfo import ZoneInfo
     try:
         root = Path(root) if root is not None else learning_root()
-        if not (root / "learning" / "registrations.jsonl").exists():
-            return {}, [], None
-        import au_registered_arm as R
+        import au_registered_arm as R          # 鏈檔唔見咗都要驗雙頭（Chain.verify：頭在檔無 = 錯）
         good, rejected = R.registered_arms(root)
     except Exception as exc:  # noqa: BLE001 — 鏈／鎖／import 壞 = 停登記來源，唔拖死靜態 arm
         return {}, [], f"{type(exc).__name__}: {exc}"
@@ -250,6 +248,13 @@ def write_registered_list(work_dir: Path, arms: dict[str, Arm], rejected: list, 
            "generated_at": datetime.now(timezone.utc).isoformat()}
     H1._atomic_write(Path(work_dir) / REGISTERED_LIST_FILE, doc)
     return doc
+
+
+def forward_sample(arm: Arm, races: list[dict]) -> list[dict]:
+    """計數同判決共用嘅唯一樣本（Sol r1）：登記 arm = 登記後發佈、去重、forward 窗只到 end_date；靜態 arm 原樣。"""
+    if not arm.registered:
+        return races
+    return [r for r in _after_registration(arm, races) if r["date"] < arm.start or r["date"] <= arm.end_date]
 
 
 def _after_registration(arm: Arm, races: list[dict]) -> list[dict]:
@@ -503,8 +508,7 @@ def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], d
 # ---------------------------------------------------------------- 計數（盲）同判決
 
 def forward_counts(arm: Arm, races: list[dict]) -> dict:
-    fwd = [r for r in H1._eligible(_after_registration(arm, races)) if r["date"] >= arm.start
-           and (not arm.end_date or r["date"] <= arm.end_date)]   # 登記 arm：到期日之後嘅場唔計
+    fwd = [r for r in H1._eligible(forward_sample(arm, races)) if r["date"] >= arm.start]
     by_day = defaultdict(int)
     for r in fwd:
         by_day[r["date"]] += 1
@@ -545,6 +549,7 @@ def evaluate(arm: Arm, races: list[dict], *, nnull: int = 200) -> dict:
 
     if any(r.get("source") != SOURCE_TAG for r in races):
         raise ValueError("evaluate 只收賽前快照場次")
+    races = forward_sample(arm, races)
     c = forward_counts(arm, races)
     if c["cutoff"] is None:
         raise ValueError("未夠數，唔准判")
@@ -691,6 +696,30 @@ def registered_family_lock_path(family_id: str) -> Path:
     return Path(DATA_ROOT) / "WongChoiControl" / "forward_verdicts" / f"learning-{family_id}.json"
 
 
+def registered_expiry_path(arm: Arm) -> Path:
+    return registered_family_lock_path(arm.family_id).with_name(f"learning-expired-{arm.id}.json")
+
+
+def seal_expiry(arm: Arm, counts: dict) -> dict:
+    """盲封到期（Sol r1）：第一次見到過咗 end_date 仍未夠數就封，之後遲到嘅數據都唔可以翻案。已封 = 原樣回。"""
+    path = registered_expiry_path(arm)
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    doc = {"experiment": arm.id, "frozen_sha256": arm.sha256, "end_date": arm.end_date,
+           "races_at_expiry": counts.get("races"), "days_at_expiry": counts.get("days"),
+           "sealed_at": datetime.now(timezone.utc).isoformat()}
+    try:
+        seal_once(path, doc)
+    except AlreadyJudged:
+        return json.loads(path.read_text(encoding="utf-8"))
+    return doc
+
+
+def production_learning_root() -> Path:
+    from wongchoi_paths import DATA_ROOT
+    return Path(DATA_ROOT) / "WongChoiControl"
+
+
 def quarter_end(quarter: str) -> str:
     """'2026Q4' → 下一季第一日（悉尼），即呢季最後可以登記嘅日子之後。"""
     y, q = int(quarter[:4]), int(quarter[-1])
@@ -713,40 +742,75 @@ def seal_once(path: Path, payload: dict) -> None:
         os.unlink(tmp)
 
 
+def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, list, list]:
+    """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）。"""
+    per, waiting, offline = {}, [], []
+    for arm in members:
+        if registered_expiry_path(arm).exists():
+            per[arm.id] = None
+            continue
+        races, sources = collect(arm, H1.meeting_list(root, CALIBRATION_SINCE), load_frozen(arm))
+        offline += sources["offline"]
+        counts = forward_counts(arm, races)
+        if counts["cutoff"] is not None:
+            per[arm.id] = races
+        elif today > arm.end_date and not sources["offline"]:
+            seal_expiry(arm, counts)
+            per[arm.id] = None
+        else:
+            waiting.append(arm.id)
+    return per, waiting, offline
+
+
 def judge_registered_family(family_id: str, root: Path, production_root: Path | None = None, *,
-                            learning: Path | None = None, today: str | None = None, **kw) -> dict:
+                            learning: Path | None = None, production_learning: Path | None = None,
+                            today: str | None = None, **kw) -> dict:
     if production_root is None or Path(root).resolve() != Path(production_root).resolve():
         raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
+    learning = Path(learning) if learning is not None else learning_root()
+    production_learning = Path(production_learning) if production_learning is not None else production_learning_root()
+    if learning.resolve() != production_learning.resolve():      # 環境變數唔准換判決用嘅登記根（Sol r1）
+        raise NonProductionJudge(f"{learning} 唔係生產登記根 {production_learning}，唔准封判決")
     lock = registered_family_lock_path(family_id)
     if lock.exists():
         raise AlreadyJudged(f"{lock} 已經判過")
+    sys.path.insert(0, str(SKILLS / "shared_wong_choi"))
+    import learning_registry as registry
+    today = today or sydney_today()
+    closure = registry.read_family_closure(learning, family_id)
     arms, _rejected, error = registered(learning)
     if error:
         return {"state": "registry_error", "error": error}
     family = REGISTERED_FAMILIES.get(family_id)
-    members = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
-    if not family or not members:
+    if closure is None:
+        current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
+        if not family or not current:
+            return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
+        # 登記最早喺季尾＋7 日先開；截冊之前要所有現有成員都夠數或到期，先喺登記鎖入面截冊
+        if today < quarter_end(family["quarter"]):
+            return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
+        per, waiting, offline = _family_window(current, root, today)
+        if offline:
+            return {"state": "blocked_offline", "blocked": offline[:20]}
+        if waiting:
+            return {"state": "waiting_family", "waiting_for": waiting}
+        closure = registry.close_family(learning, family_id)
+        arms, _rejected, error = registered(learning)
+        if error:
+            return {"state": "registry_error", "error": error}
+        family = REGISTERED_FAMILIES.get(family_id) or family
+    if not family:
         return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
-    today = today or sydney_today()
-    if today < quarter_end(family["quarter"]):
-        return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
-    per, waiting, offline = {}, [], []
-    for arm in members:
-        races, sources = collect(arm, H1.meeting_list(root, CALIBRATION_SINCE), load_frozen(arm))
-        offline += sources["offline"]
-        if forward_counts(arm, races)["cutoff"] is not None:
-            per[arm.id] = races
-        elif today > arm.end_date:
-            per[arm.id] = None
-        else:
-            waiting.append(arm.id)
+    closed_ids = set(closure["members"])
+    members = sorted((a for a in arms.values() if a.family_id == family_id and a.id in closed_ids), key=lambda a: a.id)
+    per, waiting, offline = _family_window(members, root, today)
     if offline:
         return {"state": "blocked_offline", "blocked": offline[:20]}
     if waiting:
-        return {"state": "waiting_family", "waiting_for": waiting}
+        return {"state": "waiting_family", "waiting_for": waiting, "closed": True}
     m, alpha = len(family["members"]), float(family["alpha"])
-    if m < len(members):
-        raise ValueError(f"家族 {family_id} 成員數 {m} < 登記 arm {len(members)}")
+    if m < len(closed_ids):
+        raise ValueError(f"家族 {family_id} 成員數 {m} < 截冊 arm {len(closed_ids)}")
     evals, pv = {}, {}
     for arm in members:
         if per[arm.id] is None:
@@ -771,7 +835,7 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
                                    "p": h[arm.id]["p"], "p_holm": h[arm.id]["p_holm"], "holm_reject": h[arm.id]["reject"],
                                    "unregistered_members": m - len(members)},
                            rule="自學家族：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0；到期缺數 = 未定")
-    seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"),
+    seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
                      "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
     return {"state": "evaluated", "evaluations": out}
 

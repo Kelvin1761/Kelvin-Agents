@@ -13,6 +13,7 @@ SCRIPTS = HERE.parents[1] / "scripts"
 DAILY = HERE.parents[2] / "au_daily_auto"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(DAILY))
+sys.path.insert(0, str(HERE.parents[3] / "shared_wong_choi"))
 
 import au_hypothesis_forward as F  # noqa: E402
 import au_registered_arm as R  # noqa: E402
@@ -33,8 +34,7 @@ def learn(tmp_path, monkeypatch):
     """假 registry：每個 arm 一份 frozen 檔；registered_arms 回指定 good／rejected。"""
     root = tmp_path / "control"
     (root / "learning").mkdir(parents=True)
-    (root / "learning" / "registrations.jsonl").write_text("{}\n")
-    state = {"good": [], "rejected": [], "error": None}
+    state = {"good": [], "rejected": [], "error": None, "closures": []}
 
     def add(aid, **kw):
         m = _manifest(aid, **kw)
@@ -56,6 +56,21 @@ def learn(tmp_path, monkeypatch):
             raise ValueError(state["error"])
         return list(state["good"]), list(state["rejected"])
     monkeypatch.setattr(R, "registered_arms", fake)
+    import learning_registry as registry
+
+    def fake_close(r, fid, now=None):        # 真 close_family 喺 test_learning_registry 測；呢度用假 registry 嘅成員
+        existing = registry.read_family_closure(r, fid)
+        if existing:
+            return existing
+        doc = {"family_id": fid, "closed_at": "x", "chain_seq": 0,
+               "members": sorted(g["manifest"]["arm_id"] for g in state["good"] if g["manifest"]["family_id"] == fid)}
+        path = registry.family_closed_path(r, fid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc))
+        state["closures"].append(fid)
+        return doc
+    monkeypatch.setattr(registry, "close_family", fake_close)
+    monkeypatch.setattr(F, "production_learning_root", lambda: root)
     monkeypatch.setattr(F, "learning_root", lambda: root)
     monkeypatch.setattr(F, "registered_family_lock_path", lambda fid: tmp_path / "lock" / f"learning-{fid}.json")
     monkeypatch.setattr(F, "verdict_path", lambda arm: tmp_path / "lock" / f"{arm.id}.json")
@@ -275,3 +290,111 @@ def test_runner_parses_listing_and_alerts_once(tmp_path, monkeypatch):
     S._hyp_registry_alert(None, listing)          # 再試，成功
     S._hyp_registry_alert(None, listing)          # 已送達，唔再推
     assert len(sent) == 2 and "truncated chain" in sent[0]
+
+
+# 5. Sol r1 追加：截冊、生產登記根、到期唔翻案、壞清單、第 11 項通知
+
+def test_closure_freezes_members_late_arm_excluded(learn, tmp_path, monkeypatch):
+    _root, state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, {"L-au-1", "L-au-late"})
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.001, "PASS"))
+    # 截冊前：成員夠數 → 先截冊再判；之後登記嘅 arm 唔入呢個家族判決
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "evaluated" and state["closures"] == [FAMILY]
+    add("L-au-late")
+    with pytest.raises(F.AlreadyJudged):
+        F.judge_registered_family(FAMILY, prod, prod, today="2027-02-02")
+    assert set(got["evaluations"]) == {"L-au-1"}
+
+
+def test_closure_members_waiting_after_close_stays_closed(learn, tmp_path, monkeypatch):
+    import learning_registry as registry
+    root, state, add = learn
+    add("L-au-1")
+    registry.close_family(root, FAMILY)                 # 例如另一個 arm 之前已經觸發截冊
+    add("L-au-2")                                       # 截冊後先出現 = 唔計
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, set())
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-01-15")
+    assert got == {"state": "waiting_family", "waiting_for": ["L-au-1"], "closed": True}
+
+
+def test_judge_needs_production_learning_root(learn, tmp_path):
+    _root, _state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    with pytest.raises(F.NonProductionJudge, match="登記根"):
+        F.judge_registered_family(FAMILY, prod, prod, learning=tmp_path / "elsewhere", today="2027-02-01")
+
+
+def test_expiry_is_sealed_blind_and_cannot_flip(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10"); add("L-au-2")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    ready = set()
+    _patch_collect(monkeypatch, ready)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-01-20")
+    assert got == {"state": "waiting_family", "waiting_for": ["L-au-2"]}
+    arm = F.registered()[0]["L-au-1"]
+    assert F.registered_expiry_path(arm).exists()                     # 到期即刻盲封
+    ready |= {"L-au-1", "L-au-2"}                                     # 遲到數據令 L-au-1「夠數」
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.001, "PASS"))
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["evaluations"]["L-au-1"]["verdict"] == "UNDETERMINED"  # 唔准翻案
+    assert got["evaluations"]["L-au-2"]["verdict"] == "PASS"
+
+
+def test_evaluate_uses_same_sample_as_counts(learn, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    seen = {}
+    monkeypatch.setattr(F, "forward_counts", lambda a, rs: seen.setdefault("n", len(rs)) and {"cutoff": None})
+    races = [_race("2026-12-10", 1, "2026-12-10T02:00:00+00:00"), _race("2026-12-11", 1, "2026-12-11T01:00:00+00:00")]
+    with pytest.raises(ValueError, match="未夠數"):
+        F.evaluate(arm, races)
+    assert seen["n"] == 1                                             # 登記前嗰場喺判決樣本都唔見
+
+
+def test_tracker_bad_listing_keeps_static_running(tmp_path, monkeypatch):
+    import au_forward_tracker as T
+    work = tmp_path / "w"
+    work.mkdir()
+    for bad in ([1, 2], {"arms": [{"id": "../x"}]}, {"arms": "x"},
+                {"arms": [{"id": "EXP-20261201-07", "frozen_sha256": "a" * 64}]}):
+        (work / T.REGISTERED_LIST_FILE).write_text(json.dumps(bad))
+        tests, problem = T.registered_tests(work)
+        assert tests == () and problem
+    seen = []
+    monkeypatch.setattr(T, "progress", lambda t, **kw: seen.append(t.key) or
+                        {"count": 0, "minimum": t.minimum, "ready": False, "done": False, "error": ""})
+    T.check(work_dir=work, push=lambda text: True)
+    assert len(seen) == len(T.FORWARD_TESTS)
+
+
+def test_undetermined_is_not_announced_as_enough(tmp_path):
+    import au_forward_tracker as T
+    t = T.ForwardTest("k", "lbl", "L-1", "status_file", 3, "場", "act", status_file="s.json", ready_from_status=True)
+    (tmp_path / "s.json").write_text(json.dumps({"races_collected": 1, "ready": False, "outcomes_visible": True,
+                                                  "evaluation": {"verdict": "UNDETERMINED"}}))
+    sent = []
+    T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(t,))
+    assert len(sent) == 1 and "未定" in sent[0] and "夠數：" not in sent[0]
+
+
+def test_runner_reports_more_than_ten_problems(tmp_path, monkeypatch):
+    import au_daily_schedule as S
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    sent = []
+    monkeypatch.setattr(S, "alert_now", lambda runlog, text: sent.append(text) or True)
+    rejected = [{"arm_id": f"L-{i}", "reason": "bad"} for i in range(13)]
+    S._hyp_registry_alert(None, {"arms": [], "rejected": rejected})
+    assert all(f"L-{i} " in sent[0] for i in range(13))
+    S._hyp_registry_alert(None, {"arms": [], "rejected": rejected})
+    assert len(sent) == 1
