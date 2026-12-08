@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 import tempfile
 from contextlib import contextmanager
@@ -70,8 +71,15 @@ class Chain:
         expected = {'seq': len(rows), 'hash': prev}
         heads = []
         for head in (self.head, self.backup):
-            if not head.exists():
+            try:
+                mode = os.lstat(head).st_mode
+            except FileNotFoundError:
                 heads.append(None)
+                continue
+            except OSError as exc:
+                raise ValueError('invalid chain head') from exc
+            if not stat.S_ISREG(mode):
+                raise ValueError('invalid chain head')
             else:
                 try:
                     value = json.loads(head.read_text())

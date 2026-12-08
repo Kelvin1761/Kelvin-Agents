@@ -26,9 +26,12 @@ def manifests(data_root=None):
         names = ('_prediction_snapshots', 'Prediction_Snapshots') if domain != 'nba' else ('_prediction_snapshots',)
         def scan_error(exc): raise exc
         for parent, dirs, _ in os.walk(home, onerror=scan_error, followlinks=False):
-            for dirname in sorted(set(dirs) & set(names)):
+            candidates = [name for name in dirs if not name.startswith('.')
+                          and not name.endswith('.tmp') and not (Path(parent) / name).is_symlink()]
+            # Snapshot folders are handled below, never recursively traversed by walk.
+            dirs[:] = [name for name in candidates if name not in names]
+            for dirname in sorted(set(candidates) & set(names)):
                 folder = Path(parent) / dirname
-                if folder.is_symlink(): continue
                 if domain != 'nba':
                     # Never follow an offload marker, even when the archive is online.
                     if paths.snapshot_offload_marker(folder.parent, dirname).exists(): continue

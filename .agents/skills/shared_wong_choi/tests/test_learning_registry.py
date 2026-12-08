@@ -157,6 +157,21 @@ def test_first_append_interrupted_after_backup_recovers(tmp_path, monkeypatch):
         with pytest.raises(ValueError): chain.verify(repair_head=True)
 
 
+@pytest.mark.parametrize('kind', ['dangling_symlink', 'symlink', 'directory'])
+def test_first_append_head_nonfile_is_not_repaired(tmp_path, kind):
+    chain = Chain(tmp_path, 'test')
+    with chain.locked():
+        chain.append([], {'event': 'one'})
+        chain.head.unlink()
+        if kind == 'directory':
+            chain.head.mkdir()
+        else:
+            chain.head.symlink_to(chain.backup if kind == 'symlink' else chain.dir / 'missing')
+        with pytest.raises(ValueError, match='invalid chain head'):
+            chain.verify(repair_head=True)
+        assert chain.head.is_dir() if kind == 'directory' else chain.head.is_symlink()
+
+
 @pytest.mark.parametrize('bad', [None, {'seq': False, 'hash': '0' * 64},
                                {'seq': 0, 'hash': 'bad'}, {'seq': 0, 'hash': '0' * 64, 'extra': 1}])
 def test_invalid_heads_never_repaired(tmp_path, bad):
@@ -186,6 +201,51 @@ def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
     assert status.read_bytes() == before
+
+
+def test_observer_prunes_skipped_subtrees(tmp_path, monkeypatch):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    au = data / 'Wong Choi Horse Race Analysis' / 'AU_Racing'
+    hk = data / 'Wong Choi Horse Race Analysis' / 'HK_Racing'
+    nba = data / 'Wong Choi NBA Analysis'
+    for home in (au, hk, nba): home.mkdir(parents=True)
+    snapshots = nba / 'meeting' / '_prediction_snapshots'
+    published = snapshots / 'published' / 'manifest.json'
+    published.parent.mkdir(parents=True); published.write_text('published')
+    offloaded = au / 'meeting' / '_prediction_snapshots'
+    skipped = [snapshots / '.hidden', snapshots / 'unpublished.tmp',
+               nba / '.hidden', nba / 'unpublished.tmp', offloaded]
+    for folder in skipped:
+        nested = folder / '_prediction_snapshots' / 'nested' / 'manifest.json'
+        nested.parent.mkdir(parents=True); nested.write_text('must not observe')
+    marker = observer.paths.snapshot_offload_marker(offloaded.parent, offloaded.name)
+    marker.write_text('{}')
+    (nba / 'linked').symlink_to(skipped[2], target_is_directory=True)
+    original = observer.os.scandir
+    def denied(path):
+        if Path(path) in skipped or Path(path) == published.parent:
+            raise PermissionError('skipped subtree must not be scanned')
+        return original(path)
+    monkeypatch.setattr(observer.os, 'scandir', denied)
+    assert observer.observe(root=root, data_root=data, now=NOW) == 1
+    rows = Chain(root, 'snapshot_observations').verify()
+    assert len(rows) == 1 and rows[0]['path'].endswith('/published/manifest.json')
+    assert json.loads((root / 'learning' / 'snapshot_observer_status.json').read_text())['state'] == 'succeeded'
+
+
+def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    for domain in ('AU_Racing', 'HK_Racing'):
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
+    snapshots = data / 'Wong Choi NBA Analysis' / 'meeting' / '_prediction_snapshots'
+    snapshots.mkdir(parents=True)
+    original = observer.os.scandir
+    def denied(path):
+        if Path(path) == snapshots: raise PermissionError('denied')
+        return original(path)
+    monkeypatch.setattr(observer.os, 'scandir', denied)
+    with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW)
+    assert not (root / 'learning' / 'snapshot_observer_status.json').exists()
 
 
 def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
