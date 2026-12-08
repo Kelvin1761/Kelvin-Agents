@@ -63,3 +63,38 @@ def test_archive_resolver_is_used(tmp_path, monkeypatch):
     (snap / 'manifest.json').write_bytes(b'changed')
     with pytest.raises(ValueError):
         resolve_snapshot(meeting, 'v1', hashlib.sha256(raw).hexdigest())
+
+
+def test_report_counts_rejections_and_read_only(tmp_path):
+    from au_race_versions import report
+    meeting = tmp_path / '2026-12-08 Test'
+    snap = meeting / '_prediction_snapshots' / 'v1'
+    snap.mkdir(parents=True)
+    base = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    raw = json.dumps({'domain': 'au', 'event_id': meeting.name,
+                      'created_at': base.isoformat(),
+                      'files': [{'name': 'Race_1_Logic.json'}]}).encode()
+    (snap / 'manifest.json').write_bytes(raw)
+    path = tmp_path / 'index.sqlite'
+    index = RaceVersions(path)
+    args = (meeting, 1, 'v1', 'v1', hashlib.sha256(raw).hexdigest(), base)
+    index.write_candidate(*args, start_at=base + timedelta(minutes=10))
+    index.write_candidate(*args, start_at=base + timedelta(minutes=10))
+    with pytest.raises(ValueError, match='deadline'):
+        index.publish(meeting.name, 1, 'v1', expected_id=None,
+                      start_at=base + timedelta(minutes=10), now=base + timedelta(minutes=11))
+    assert report(path, '2026-12-08') == [{'meeting': meeting.name, 'race': 1,
+        'candidates': 1, 'published': None, 'rejected_after_start': 1, 'rejected_deadline': 1}]
+    with pytest.raises(Exception):
+        report(tmp_path / 'absent.sqlite', '2026-12-08')
+    assert not (tmp_path / 'absent.sqlite').exists()
+
+
+def test_locked_index_fails_immediately(tmp_path):
+    import sqlite3
+    path = tmp_path / 'locked.sqlite'
+    RaceVersions(path)
+    with sqlite3.connect(path) as db:
+        db.execute('BEGIN EXCLUSIVE')
+        with pytest.raises(sqlite3.OperationalError):
+            RaceVersions(path, timeout=0)

@@ -166,7 +166,7 @@ class ProgressivePublisher:
         self.queue["jobs"].append({"id": job_id, "meeting": folder.name,
                                    "folder": str(target), "digest": digest,
                                    "bytes": copied, "queued_at": time.time(),
-                                   "evidence_snapshot": str(snapshot)})
+                                   "evidence_snapshot": str(snapshot), "shadow_receipt": receipt})
         atomic_json(self.root / "queue.json", self.queue)
         self.seen.add(folder.name)
         self._start()
@@ -254,6 +254,8 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
                 schedule.reject_publication(log, folder, "frozen input digest changed")
             else:
                 valid.append(folder)
+        log.data["au_shadow_receipts"] = [job["shadow_receipt"] for job in jobs
+                                          if job.get("shadow_receipt") and Path(job["folder"]) in valid]
         ok = schedule.step_dashboard(
             log, valid, archived,
             recover_unpublished=False, isolate_failures=True, retain_intermediates=False,

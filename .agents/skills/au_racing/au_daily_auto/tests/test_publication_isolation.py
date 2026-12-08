@@ -169,3 +169,57 @@ def test_evening_uses_background_callbacks_or_explicit_batch_rollback(tmp_path, 
         factory.assert_not_called()
         dashboard.assert_called_once()
         assert dashboard.call_args.kwargs['isolate_failures']
+
+
+def test_shadow_index_failure_does_not_change_deploy(snapshot_fixture, tmp_path, monkeypatch):
+    import au_race_versions
+    log, _ = snapshot_fixture
+    candidates = folders(tmp_path, 'Alpha')
+    log.data['au_shadow_receipts'] = [{'meeting': candidates[0].name, 'races': []}]
+    deploy = Mock(return_value={'ok': True})
+    monkeypatch.setattr(S, 'deploy_dashboard', deploy)
+    monkeypatch.setattr(au_race_versions, 'RaceVersions', Mock(side_effect=RuntimeError('locked or corrupt')))
+    assert S.SHADOW_ONLY is True
+    assert S.step_dashboard(log, candidates, [], recover_unpublished=False, isolate_failures=True)
+    deploy.assert_called_once()
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert log.data['cloudflare_deployment']['verified']['ok'] is True
+
+
+def test_shadow_expired_race_does_not_stop_other_race(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import hashlib
+    import au_race_versions as versions
+    folder = folders(tmp_path, 'Alpha')[0]
+    now = datetime.now(timezone.utc)
+    index_path = tmp_path / 'versions.sqlite'
+    monkeypatch.setattr(versions, 'INDEX_PATH', index_path)
+    log = S.RunLog('test', now.date(), tmp_path / 'run.json', notify=False)
+    def candidate(name, captured):
+        snap = folder / '_prediction_snapshots' / name
+        snap.mkdir(parents=True)
+        raw = json.dumps({'domain': 'au', 'event_id': folder.name,
+                          'created_at': captured.isoformat(), 'files': [
+                              {'name': 'Race_1_Logic.json'}, {'name': 'Race_2_Logic.json'}]}).encode()
+        (snap / 'manifest.json').write_bytes(raw)
+        return {'meeting': folder.name, 'snapshot': str(snap), 'races': [
+            {'race': race, 'prediction_id': name, 'manifest_sha256': hashlib.sha256(raw).hexdigest()}
+            for race in (1, 2)]}
+    starts = {'1': (now - timedelta(minutes=1)).timestamp(),
+              '2': (now + timedelta(hours=1)).timestamp()}
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': starts}))
+    old = candidate('old', now - timedelta(minutes=10))
+    new = candidate('new', now - timedelta(minutes=5))
+    S._shadow_candidates(log, folder, old)
+    S._shadow_candidates(log, folder, new)
+    idx = versions.RaceVersions(index_path)
+    for race in (1, 2):
+        start = datetime.fromtimestamp(starts[str(race)], timezone.utc)
+        idx.publish(folder.name, race, 'old', expected_id=None, start_at=start,
+                    now=start - timedelta(minutes=3))
+    log.data['au_shadow_receipts'] = [new]
+    S._shadow_publish(log, [folder])
+    assert idx.get_published(folder.name, 1)['prediction_id'] == 'old'
+    assert idx.get_published(folder.name, 2)['prediction_id'] == 'new'
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert versions.report(index_path, '2026-10-24')[0]['rejected_after_start'] == 1

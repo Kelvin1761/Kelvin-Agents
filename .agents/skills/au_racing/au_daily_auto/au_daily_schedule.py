@@ -82,6 +82,74 @@ from au_research_evidence import (  # noqa: E402
     resolve_settlement_evidence,
 )
 
+# Observational only: these records are never consulted by publication gates.
+SHADOW_ONLY = True
+
+
+def _shadow_error(runlog, message):
+    try:
+        counts = runlog.data.setdefault("au_race_versions_shadow", {"errors": 0})
+        counts["errors"] += 1
+        runlog.warn("AU race versions shadow: " + message)
+    except Exception:  # logging itself must not affect the publishing path
+        pass
+
+
+def _shadow_candidates(runlog, folder, receipt):
+    if not SHADOW_ONLY:
+        return
+    try:
+        from au_race_versions import INDEX_PATH, RaceVersions
+        manifest = json.loads((Path(receipt["snapshot"]) / "manifest.json").read_text(encoding="utf-8"))
+        captured = datetime.fromisoformat(manifest["created_at"])
+        try:
+            starts = json.loads((folder / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
+        except (OSError, ValueError, KeyError) as exc:
+            starts = {}
+            _shadow_error(runlog, f"{folder.name}: timetable unavailable: {exc}")
+        index = RaceVersions(INDEX_PATH, timeout=0)
+        for item in receipt["races"]:
+            try:
+                raw_start = starts.get(str(item["race"]))
+                start = (datetime.fromtimestamp(float(raw_start), tz=captured.tzinfo)
+                         if raw_start is not None else None)
+                index.write_candidate(folder, item["race"], item["prediction_id"],
+                                      Path(receipt["snapshot"]).name, item["manifest_sha256"],
+                                      captured, start_at=start)
+                if start is not None:
+                    item["start_at"] = start.isoformat()
+                else:
+                    _shadow_error(runlog, f"{folder.name} R{item['race']}: start time missing")
+            except Exception as exc:  # noqa: BLE001
+                _shadow_error(runlog, f"{folder.name} R{item['race']}: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
+
+
+def _shadow_publish(runlog, meeting_dirs):
+    if not SHADOW_ONLY or not runlog.data.get("au_shadow_receipts"):
+        return
+    try:
+        from au_race_versions import INDEX_PATH, RaceVersions
+        index = RaceVersions(INDEX_PATH, timeout=0)
+        names = {Path(folder).name for folder in meeting_dirs}
+        for receipt in runlog.data.get("au_shadow_receipts", []):
+            if receipt["meeting"] not in names:
+                continue
+            for item in receipt["races"]:
+                if "start_at" not in item:
+                    continue
+                try:
+                    current = index.get_published(receipt["meeting"], item["race"])
+                    index.publish(receipt["meeting"], item["race"], item["prediction_id"],
+                                  expected_id=current["prediction_id"] if current else None,
+                                  start_at=datetime.fromisoformat(item["start_at"]),
+                                  now=datetime.now().astimezone())
+                except Exception as exc:  # noqa: BLE001
+                    _shadow_error(runlog, f"{receipt['meeting']} R{item['race']}: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"publish: {type(exc).__name__}: {exc}")
+
 ARCHIVE_ROOT = AU_RACING / "Archive"
 # 兩個 CSV 係歸檔之後改嘅歷史庫；鏡像要連佢哋一齊，Drive 邊先算真副本。
 MIRRORED_ROOT_FILES = ("AU_Historical_Raw_Race_Results.csv",
@@ -2965,6 +3033,9 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
             }
         )
     runlog.step("prediction-evidence", "ok", meetings=written)
+    for folder, receipt in zip(meeting_dirs, written):
+        _shadow_candidates(runlog, folder, receipt)
+    runlog.data.setdefault("au_shadow_receipts", []).extend(written)
     return True
 
 
@@ -4460,6 +4531,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
         runlog.error("dashboard", f"發佈失敗：{result.get('detail')}")
         return False
 
+    _shadow_publish(runlog, merged_meeting_dirs)
     expect_present = [f"{m['date']}|{m['venue']}" for m in
                       json.loads(snapshot.read_text(encoding="utf-8")).get("meetings") or []]
     verified = verify_live(runlog, expect_present, expect_absent,
