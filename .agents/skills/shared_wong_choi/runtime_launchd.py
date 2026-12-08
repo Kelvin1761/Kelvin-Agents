@@ -96,6 +96,29 @@ CENTRAL_LABELS = {
 }
 
 
+PAUSED_DIRNAME = "paused-launchd"
+OK_STATUSES = frozenset({"aligned", "paused"})
+
+
+def paused_launchd_labels(control_state_root: Path | None = None) -> frozenset[str]:
+    """Labels Kelvin paused by parking their plist in ``<control>/paused-launchd``.
+
+    A paused job must stay uninstalled; runtime checks report it as ``paused``
+    rather than ``missing`` (AGENTS.md research-review pause, 2026-11-25).
+    """
+    root = control_state_root or Path(
+        os.environ.get("WC_PAUSED_LAUNCHD_ROOT")
+        or os.environ.get("WONGCHOI_CONTROL_STATE_ROOT")
+        or Path.home() / "WongChoiData" / "WongChoiControl"
+    )
+    folder = Path(root).expanduser() / PAUSED_DIRNAME
+    try:
+        names = [entry.name for entry in folder.iterdir() if entry.is_file()]
+    except OSError:
+        return frozenset()
+    return frozenset(name[: -len(".plist")] for name in names if name.endswith(".plist"))
+
+
 def _load_plist(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
         with path.open("rb") as handle:
@@ -147,8 +170,19 @@ def _label_status(
     relative_paths: tuple[str, ...],
     probe_loaded: bool,
     allow_unloaded: bool,
+    paused: bool = False,
 ) -> dict[str, Any]:
     plist_path = launch_agents_root / f"{label}.plist"
+    if paused:
+        installed = plist_path.exists() or plist_path.is_symlink()
+        loaded = _loaded(label) if probe_loaded else None
+        return {
+            "label": label,
+            "status": "paused_but_installed" if installed or loaded else "paused",
+            "plist": str(plist_path),
+            "loaded": loaded,
+            "paused": True,
+        }
     payload, error = _load_plist(plist_path)
     if payload is None:
         return {
@@ -190,8 +224,10 @@ def collect_runtime_alignment(
     launch_agents_root: Path | None = None,
     probe_loaded: bool = True,
     allow_unloaded_labels: frozenset[str] = frozenset(),
+    paused_labels: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Compare installed launchd code paths with configured production roots."""
+    paused = paused_launchd_labels() if paused_labels is None else paused_labels
     agents = (
         launch_agents_root.expanduser().resolve()
         if launch_agents_root is not None
@@ -214,12 +250,13 @@ def collect_runtime_alignment(
                 relative_paths=relative,
                 probe_loaded=probe_loaded,
                 allow_unloaded=label in allow_unloaded_labels,
+                paused=label in paused,
             )
             for label, relative in labels.items()
         ]
         status = (
             "aligned"
-            if entries and all(item["status"] == "aligned" for item in entries)
+            if entries and all(item["status"] in OK_STATUSES for item in entries)
             else "attention"
         )
         domains[domain] = {
@@ -239,13 +276,14 @@ def collect_runtime_alignment(
             relative_paths=relative,
             probe_loaded=probe_loaded,
             allow_unloaded=label in allow_unloaded_labels,
+            paused=label in paused,
         )
         for label, relative in CENTRAL_LABELS.items()
     ]
     central_status = (
         "aligned"
         if central_entries
-        and all(item["status"] == "aligned" for item in central_entries)
+        and all(item["status"] in OK_STATUSES for item in central_entries)
         else "attention"
     )
     if central_status != "aligned":

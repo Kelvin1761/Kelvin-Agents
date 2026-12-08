@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import plistlib
 import sys
 from pathlib import Path
@@ -14,6 +16,13 @@ from shared_wong_choi.runtime_launchd import (  # noqa: E402
     collect_runtime_alignment,
 )
 
+
+
+@pytest.fixture(autouse=True)
+def _isolated_pause_folder(tmp_path, monkeypatch):
+    # paused_launchd_labels() defaults to the real control root; keep tests hermetic.
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "no-control"))
+    monkeypatch.delenv("WC_PAUSED_LAUNCHD_ROOT", raising=False)
 
 def _write_plist(path: Path, arguments: list[str], working: str | None = None) -> None:
     payload = {"Label": path.stem, "ProgramArguments": arguments}
@@ -142,3 +151,47 @@ def test_only_explicit_handoff_bot_may_be_transiently_unloaded(
     )
     assert entry["loaded"] is False
     assert entry["unloaded_allowed"] is True
+
+
+RESEARCH = "com.antigravity.central-wong-choi.research-review"
+
+
+def test_paused_label_is_ok_only_while_uninstalled(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "production"
+    agents = tmp_path / "LaunchAgents"
+    _aligned_fixture(agents, root)
+    control = tmp_path / "control"
+    (control / "paused-launchd").mkdir(parents=True)
+    (control / "paused-launchd" / f"{RESEARCH}.plist").write_bytes(b"parked")
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(control))
+    assert runtime_launchd.paused_launchd_labels() == frozenset({RESEARCH})
+
+    def run():
+        return collect_runtime_alignment(
+            {name: root for name in DOMAIN_LABELS},
+            control_root=root, launch_agents_root=agents, probe_loaded=False,
+        )
+
+    installed = run()
+    entry = next(i for i in installed["central"]["labels"] if i["label"] == RESEARCH)
+    assert entry["status"] == "paused_but_installed"
+    assert installed["status"] == "attention"
+
+    (agents / f"{RESEARCH}.plist").unlink()
+    parked = run()
+    entry = next(i for i in parked["central"]["labels"] if i["label"] == RESEARCH)
+    assert entry["status"] == "paused"
+    assert parked["status"] == "aligned"
+
+
+def test_missing_unpaused_label_still_needs_attention(tmp_path: Path) -> None:
+    root = tmp_path / "production"
+    agents = tmp_path / "LaunchAgents"
+    _aligned_fixture(agents, root)
+    (agents / f"{RESEARCH}.plist").unlink()
+    result = collect_runtime_alignment(
+        {name: root for name in DOMAIN_LABELS},
+        control_root=root, launch_agents_root=agents, probe_loaded=False,
+        paused_labels=frozenset(),
+    )
+    assert result["central"]["status"] == "attention"

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import json
 import subprocess
 import sys
@@ -13,6 +15,13 @@ sys.path.insert(0, str(PACKAGE_ROOT.parent))
 from shared_wong_choi import central_status  # noqa: E402
 from shared_wong_choi.central_status import collect_status, render_telegram  # noqa: E402
 
+
+
+@pytest.fixture(autouse=True)
+def _isolated_pause_folder(tmp_path, monkeypatch):
+    # paused_launchd_labels() defaults to the real control root; keep tests hermetic.
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "no-control"))
+    monkeypatch.delenv("WC_PAUSED_LAUNCHD_ROOT", raising=False)
 
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -251,3 +260,25 @@ def test_latest_partial_run_is_visible_even_with_passing_slo(tmp_path: Path) -> 
     result = collect_status(repo, state, now=datetime(2026, 10, 16, 2, tzinfo=timezone.utc), probe_launchd=False)
     for domain in ("au", "hkjc", "tennis", "nba"):
         assert f"run_unhealthy:{domain}:partial" in result["attention"]
+
+
+def test_runtime_pause_markers_come_from_explicit_state_root(tmp_path: Path, monkeypatch) -> None:
+    import shared_wong_choi.central_status as central_status
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    initialise_repo(repo)
+    state = tmp_path / "state"
+    (state / "paused-launchd").mkdir(parents=True)
+    label = "com.antigravity.central-wong-choi.research-review"
+    (state / "paused-launchd" / f"{label}.plist").write_text("parked")
+    seen = {}
+
+    def fake_alignment(*_args, **kwargs):
+        seen.update(kwargs)
+        return {"status": "aligned", "domains": {}, "central": {"status": "aligned", "labels": []}, "attention": []}
+
+    monkeypatch.setattr(central_status, "collect_runtime_alignment", fake_alignment)
+    collect_status(repo, state, production_roots={"au": repo},
+                   now=datetime(2026, 10, 16, 2, tzinfo=timezone.utc), probe_launchd=False)
+    assert seen["paused_labels"] == frozenset({label})

@@ -147,7 +147,9 @@ class System:
 
     def paused_labels(self) -> set[str]:
         folder = CONTROL / "paused-launchd"
-        return {p.name[len(PREFIX):].split(".plist")[0] for p in folder.glob(f"{PREFIX}*")} if folder.is_dir() else set()
+        # 只認 "<label>.plist"；".plist.reinstalled-…"／".plist.bak" 係存檔，唔係暫停標記
+        return ({p.name[len(PREFIX):-len(".plist")] for p in folder.glob(f"{PREFIX}*.plist") if p.is_file()}
+                if folder.is_dir() else set())
 
     def bootstrap(self, plist: Path) -> tuple[int, str]:
         return self._run(["launchctl", "bootstrap", f"gui/{self.uid}", str(plist)])
