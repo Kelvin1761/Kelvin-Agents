@@ -104,6 +104,7 @@ def test_morning_keeps_one_batch_and_never_starts_background_publisher(tmp_path,
     monkeypatch.setattr(S, 'step_prediction_evidence', lambda *a: True)
     publish = Mock(return_value=True)
     monkeypatch.setattr(S, 'step_dashboard', publish)
+    monkeypatch.setattr(S, 'dashboard_au_meetings', lambda *a: [])
     monkeypatch.setattr(S, 'step_mirror_reports', lambda *a: None)
     monkeypatch.setattr(S, 'push_run_summary', lambda *a: None)
     args = SimpleNamespace(skip_review=True, skip_refresh=True, skip_analysis=True,

@@ -366,6 +366,9 @@ def score_meeting_d(work: Path, future: frozenset, *, people_empty: bool = False
 
     _reset_engine_caches()
     env = {k: v for k, v in os.environ.items() if not k.startswith("WC_")}
+    # This test deliberately clears WC_* overrides; keep the time bundle local
+    # so an unrelated live bundle cannot change the synthetic baseline.
+    env["WC_AU_TIME_BUNDLE"] = str(work / "no-time-bundle.json")
     patches = [
         mock.patch.dict(os.environ, env, clear=True),
         mock.patch.object(engine_core, "JOCKEY_TRAINER_COMBO_STATS_PATH", res / "combo.csv"),
