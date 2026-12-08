@@ -189,6 +189,32 @@ def snapshot_offload_marker(meeting_dir: Path, name: str = "_prediction_snapshot
     return Path(meeting_dir) / f"{name}{SNAPSHOT_OFFLOAD_SUFFIX}"
 
 
+def _validate_offload_marker_path(marker: Path) -> Path:
+    marker = Path(marker).absolute()
+    try:
+        mode = marker.lstat().st_mode
+    except FileNotFoundError:
+        return marker
+    if stat_module.S_ISLNK(mode):
+        raise ValueError(f"symlink rejected: {marker}")
+    return marker
+
+
+def read_snapshot_offload_marker(marker: Path) -> dict:
+    """Read a regular marker without following a final-component symlink."""
+    marker = _validate_offload_marker_path(marker)
+    fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if not stat_module.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"marker is not a regular file: {marker}")
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            fd = -1
+            return json.load(stream)
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def prediction_snapshot_dir(
     meeting_dir: Path,
     name: str = "_prediction_snapshots",
@@ -204,10 +230,11 @@ def prediction_snapshot_dir(
     """
     local = Path(meeting_dir) / name
     marker = snapshot_offload_marker(meeting_dir, name)
+    _validate_offload_marker_path(marker)
     if local.is_dir() or not marker.is_file():
         return local
     try:
-        relpath = json.loads(marker.read_text(encoding="utf-8"))["archive_relpath"]
+        relpath = read_snapshot_offload_marker(marker)["archive_relpath"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SnapshotArchiveOffline(f"unreadable offload marker {marker}: {exc}") from exc
     rel = Path(relpath)

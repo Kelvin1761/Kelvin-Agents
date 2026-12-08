@@ -19,6 +19,7 @@ import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_power
 import learning_quota
+import learning_split
 import quarterly_screen as screen
 from learning_chain import canonical
 
@@ -102,8 +103,14 @@ def au_contract_dev_end(dates):
     return unique[-holdout_count - 1].isoformat()
 
 
-def window_details(raw, domain, configured):
+def window_details(raw, domain, configured, *, split=None):
     configured_date = date.fromisoformat(configured) if configured is not None else None
+    if split is not None:
+        if configured_date is None:
+            if domain not in ('au', 'hkjc') or not split['keys']:
+                raise ValueError('window_end missing')
+            configured_date = date.fromisoformat(max(split['keys']))
+        return {'window_end': configured_date.isoformat()}
     if domain != 'au':
         if configured_date is None: raise ValueError('window_end missing')
         return {'window_end': configured_date.isoformat()}
@@ -115,12 +122,12 @@ def window_details(raw, domain, configured):
             'window_end_clamped': configured_date is None or configured_date > contract}
 
 
-def dev_snapshot(raw, domain, window_end):
+def dev_snapshot(raw, domain, window_end, *, split=None):
     """Filter race records before any runner sees the corpus."""
     if domain == 'au':
-        window_end = window_details(raw, domain, window_end)['window_end']
+        window_end = window_details(raw, domain, window_end, split=split)['window_end']
     cutoff = date.fromisoformat(window_end)
-    if domain == 'hkjc':
+    if domain == 'hkjc' and split is None:
         # Read the replay ruler's single authoritative window without importing it.
         ruler = Path(__file__).resolve().parents[1] / 'hkjc_racing' / 'hkjc_reflector' / 'scripts' / 'hkjc_replay_compare_v5.py'
         tree = ast.parse(ruler.read_text(encoding='utf-8'))
@@ -134,12 +141,17 @@ def dev_snapshot(raw, domain, window_end):
     else:
         records = [json.loads(line) for line in raw.decode('utf-8').splitlines() if line.strip()]
     kept, dates = [], []
+    keys = set(split['keys']) if split is not None else None
     for record in records:
+        if keys is not None:
+            identity = learning_split._record_key(record, domain, split)
+            if identity not in keys:
+                continue
         try:
-            day = date.fromisoformat(record['date'])
+            day = date.fromisoformat(record.get('date') or record.get('day') or record.get('match_date'))
         except (KeyError, TypeError, ValueError):
             continue
-        if day <= cutoff and (domain != 'hkjc' or day >= date(2020, 9, 1)):
+        if day <= cutoff and (split is not None or domain != 'hkjc' or day >= date(2020, 9, 1)):
             kept.append(record); dates.append(day)
     if not kept or max(dates) > cutoff:
         raise ValueError('empty or invalid dev corpus')
@@ -158,6 +170,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     today = now.astimezone(SYDNEY).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
+    split = learning_split.optional_split(root, domain)
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()
@@ -185,18 +198,28 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:
-        baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
-        baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None
-    except OSError:
-        baseline_sha = None
-    try:
-        if not baseline_sha or baseline_sha != profile.get('sha256'):
+        if split is not None:
+            records, baseline_sha = learning_split.read_dev(root, domain, with_digest=True)
+            baseline_raw = learning_split.dev_baseline(records, domain)
+            if Path(base).resolve() != (root / 'learning' / 'splits' / (domain + '.dev.json')).resolve():
+                raise ValueError('baseline must be the sealed dev file')
+        else:
+            raise ValueError('split manifest missing')
+        if (not isinstance(base, str) or not isinstance(baseline_sha, str) or len(baseline_sha) != 64
+                or any(c not in '0123456789abcdef' for c in baseline_sha) or baseline_sha != profile.get('sha256')):
             raise ValueError('baseline missing or sha256 mismatch')
-        window = window_details(baseline_raw, domain, profile.get('window_end')) if domain in ('au', 'hkjc') else None
+        window = window_details(baseline_raw, domain, profile.get('window_end'), split=split) if domain in ('au', 'hkjc') else None
         if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
+        if window:
+            checked_raw, _ = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
+            if not learning_power.eligible_count(domain, checked_raw):
+                raise ValueError('power ruler has no eligible development races')
+            learning_power.validate_calibration(domain, checked_raw)
         profile_error = None
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        baseline_raw = None
+        baseline_sha = None
         profile_error = str(exc)
     result = []
     for nomination in data.get('nominations', []):
@@ -223,7 +246,14 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             inputs = {'effect_pp': effect * 100, 'coverage': coverage, 'gap_pp': gap_pp, 'seeds': 100, 'window': 'dev', 'base': base, 'baseline_sha256': baseline_sha}
             if not math.isfinite(coverage) or not math.isfinite(gap_pp):
                 raise ValueError('nonfinite inputs')
-            if watching >= 10:
+        except (TypeError, ValueError, ZeroDivisionError):
+            inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
+            power = ({'status': 'power_profile_missing', 'error': profile_error}
+                     if profile_error else {'status': 'power_inputs_out_of_range'})
+        else:
+            if profile_error:
+                power = {'status': 'power_profile_missing', 'error': profile_error}
+            elif watching >= 10:
                 power = {'status': 'l3_full'}
             elif domain in ('nba', 'tennis'):
                 power = {'status': 'power_profile_missing'}
@@ -232,19 +262,35 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             elif profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
-                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'])
+                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'], split=split)
                 snapshot = out.with_suffix('.devdata')
+                proposal_root = root / 'learning' / 'proposals'
+                for part in (snapshot, *snapshot.parents):
+                    if part.is_symlink():
+                        raise OSError('dev snapshot symlink rejected')
+                if not snapshot.resolve().is_relative_to(proposal_root.resolve()):
+                    raise OSError('dev snapshot outside proposal root')
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    with snapshot.open('xb') as f:
-                        f.write(dev_raw); f.flush(); os.fsync(f.fileno())
-                except FileExistsError:
-                    if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
                 dev_sha = hashlib.sha256(dev_raw).hexdigest()
-                if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
                 reports = []
-                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner, capture=reports)
+                # A failed run must not reserve the immutable snapshot name.
+                with tempfile.TemporaryDirectory(dir=snapshot.parent, prefix='.power-') as temp_dir:
+                    temporary_snapshot = Path(temp_dir) / 'devdata'
+                    with temporary_snapshot.open('xb') as f:
+                        f.write(dev_raw); f.flush(); os.fsync(f.fileno())
+                    power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(temporary_snapshot), runner=runner, capture=reports)
+                    if reports:
+                        try:
+                            os.link(temporary_snapshot, snapshot)
+                        except FileExistsError:
+                            if snapshot.is_symlink() or snapshot.read_bytes() != dev_raw:
+                                raise ValueError('dev snapshot conflict')
+                        fd_dir = os.open(snapshot.parent, os.O_RDONLY)
+                        try: os.fsync(fd_dir)
+                        finally: os.close(fd_dir)
                 if reports:
+                    if snapshot.is_symlink() or hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha:
+                        raise ValueError('dev snapshot hash mismatch')
                     result_path = root / 'learning' / 'power' / arm_id / 'result.json'
                     # Bind the raw seed runs to the exact runner inputs (Sol r6):
                     # the same runs must not back a proposal with a different gap/coverage/corpus.
@@ -261,14 +307,18 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                                                         born=now.isoformat(), fit_rows=fit_rows)
                     power['frozen'] = frozen
                     if blocked: power['status'] = blocked
-        except (TypeError, ValueError, ZeroDivisionError):
-            inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
-            power = {'status': 'power_inputs_out_of_range'}
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
-                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha}
+                    'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
+                    'split': {'domain': domain, 'keys_sha256': split['keys_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
+        if power['status'] in ('power_profile_missing', 'power_error'):
+            # A transient missing prerequisite must never reserve the immutable arm ID.
+            blocked_id = content_digest(proposal)
+            _write_once(root / 'learning' / 'proposal_blocked' / (blocked_id + '.json'), proposal)
+            result.append(proposal)
+            continue
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         created = _write_once(out, proposal)
         if created:

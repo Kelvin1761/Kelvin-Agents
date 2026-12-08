@@ -54,6 +54,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -93,6 +94,10 @@ def verify_snapshot_dir(folder: Path) -> str:
     Returns the manifest's own sha256 for the fit's source record (Sol r2)."""
     folder = Path(folder)
     manifest_path = folder / "manifest.json"
+    if folder.is_symlink() or manifest_path.is_symlink():
+        raise ValueError("snapshot or manifest symlink rejected")
+    if not manifest_path.resolve().is_relative_to(folder.resolve()):
+        raise ValueError("manifest outside snapshot")
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     listed = {}
@@ -115,15 +120,37 @@ class PinnedSnapshotCore:
     """Delegates to the reflector core, but select_prerace_snapshot always returns
     the one snapshot already verified against its manifest."""
 
-    def __init__(self, core, pinned):
+    def __init__(self, core, pinned, results=None):
         self._core = core
         self._pinned = pinned
+        self._results = results
+
+    def find_existing_results_file(self, *_args, **_kwargs):
+        return self._results
 
     def select_prerace_snapshot(self, *_args, **_kwargs):
         return self._pinned
 
     def __getattr__(self, name):
         return getattr(self._core, name)
+
+
+def _safe_path(path, trusted_root):
+    """Reject links in every component before resolving or reading a path."""
+    path, trusted_root = Path(path), Path(trusted_root)
+    if '..' in path.parts or '..' in trusted_root.parts:
+        raise ValueError('parent traversal rejected')
+    path, trusted_root = path.absolute(), trusted_root.absolute()
+    for part in (path, *path.parents):
+        try:
+            mode = part.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            raise ValueError(f"symlink rejected: {part}")
+    if not path.resolve().is_relative_to(trusted_root.resolve()):
+        raise ValueError(f"path outside trusted root: {path}")
+    return path
 
 
 def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
@@ -133,27 +160,124 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     import sys
     sys.path.insert(0, str(F.SKILLS / "shared_racing" / "scripts"))
     from corpus_paths import corpus_roots
-    from wongchoi_paths import AU_RACING
-    roots = corpus_roots(Path(AU_RACING))
+    import wongchoi_paths as paths
+    au_root = _safe_path(paths.AU_RACING, paths.AU_RACING)
+    # corpus_roots probes Archive, so check it before that probe can follow a link.
+    for dirname in ("Archive",):
+        _safe_path(au_root / dirname, au_root)
+    roots = corpus_roots(au_root)
+    roots = [_safe_path(base, au_root) for base in roots]
     core = F.H1._core()
     zero = {t.key: 0.0 for t in arm.terms}
     races = []
-    for name in meeting_names:
-        folder = next((base / name for base in roots if (base / name).is_dir()), None)
-        if folder is None:
-            continue
+    def collect_one(folder, name):
+        # The reflector reads manifests during selection, so validate all roots
+        # and markers before giving it the meeting, not after it selects a file.
+        allowed_roots = []
+        for snap_name in core.SNAPSHOT_DIRS:
+            _safe_path(folder / snap_name, au_root)
+            _safe_path(paths.snapshot_offload_marker(folder, snap_name), au_root)
+            local = folder / snap_name
+            marker = paths.snapshot_offload_marker(folder, snap_name)
+            if local.is_symlink() or marker.is_symlink():
+                raise ValueError(f"snapshot path symlink rejected: {name}")
+            target = local
+            if not local.is_dir() and marker.is_file():
+                try:
+                    rel = paths.read_snapshot_offload_marker(marker)['archive_relpath']
+                    if rel != (Path('au') / name / snap_name).as_posix():
+                        raise ValueError('offload target does not match meeting')
+                    archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
+                    target = _safe_path(archive_root / rel, archive_root)
+                    resolved_target = _safe_path(paths.prediction_snapshot_dir(folder, snap_name), archive_root)
+                    if resolved_target != target:
+                        raise ValueError('offload target differs from verified path')
+                except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                    raise ValueError(f"invalid offload marker: {name}") from exc
+            if target.is_dir():
+                root = target.resolve()
+                allowed_roots.append(root)
+                for child in target.iterdir():
+                    if child.is_symlink():
+                        raise ValueError(f"snapshot directory symlink rejected: {name}")
+                    if child.is_dir():
+                        if not child.resolve().is_relative_to(root):
+                            raise ValueError("snapshot outside root")
+                        manifest = child / 'manifest.json'
+                        if manifest.is_symlink() or not manifest.resolve().is_relative_to(root):
+                            raise ValueError("snapshot manifest symlink or outside root")
         snapshot, created, cutoff = core.select_prerace_snapshot(folder, "au")
         if snapshot is None or created is None or cutoff is None or created >= cutoff:
-            continue
+            return [], []
+        if Path(snapshot).is_symlink() or not any(Path(snapshot).resolve().is_relative_to(root) for root in allowed_roots):
+            raise ValueError("selected snapshot outside meeting roots")
         manifest_sha = verify_snapshot_dir(Path(snapshot))
+        results = core.find_existing_results_file("au", folder)
+        if results is not None:
+            results = Path(results)
+            if results.is_symlink() or not results.resolve().is_relative_to(folder.resolve()):
+                raise ValueError("results symlink or outside meeting")
         # Hand the verified snapshot itself to the collector: no second selection
         # that could resolve a different folder with the same name (Sol r3).
-        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff)), zero)
+        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff), results), zero)
         if any(r.get("snapshot") != Path(snapshot).name for r in got):
             raise ValueError(f"collected rows not from the verified snapshot: {name}")
-        if got and sources is not None:
-            sources.append([name, Path(snapshot).name, manifest_sha])
-        races.extend(got)
+        return got, ([[name, Path(snapshot).name, manifest_sha]] if got else [])
+
+    for name in meeting_names:
+        for base in roots:
+            _safe_path(base / name, au_root)
+        folder = next((base / name for base in roots if (base / name).is_symlink() or (base / name).is_dir()), None)
+        if folder is None:
+            continue
+        if folder.is_symlink():
+            raise ValueError(f"meeting symlink rejected: {name}")
+        def location_state():
+            state = []
+            for n in core.SNAPSHOT_DIRS:
+                local = folder / n
+                marker = paths.snapshot_offload_marker(folder, n)
+                _safe_path(local, au_root)
+                _safe_path(marker, au_root)
+                local_exists, marker_exists = local.is_dir(), marker.is_file()
+                remote_available = None
+                if not local_exists and marker_exists:
+                    try:
+                        rel = paths.read_snapshot_offload_marker(marker)["archive_relpath"]
+                        if rel == (Path("au") / name / n).as_posix():
+                            archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
+                            remote_available = _safe_path(archive_root / rel, archive_root).is_dir()
+                    except OSError:
+                        remote_available = False
+                    except (KeyError, TypeError, json.JSONDecodeError):
+                        pass  # collect_one rejects malformed markers
+                state.append((local_exists, marker_exists, remote_available))
+            return tuple(state)
+
+        for attempt in range(3):
+            before = location_state()
+            if any(remote is False for _, _, remote in before):
+                if attempt == 2:
+                    raise RuntimeError(f"snapshot relocation did not settle: {name}")
+                continue
+            try:
+                got, meeting_sources = collect_one(folder, name)
+            except (ValueError, OSError) as exc:
+                # A disappearing local tree or a changed marker can be a normal
+                # offload/restore. Never turn an unresolved race into a verdict.
+                if before != location_state() or isinstance(exc, FileNotFoundError):
+                    if attempt == 2:
+                        raise RuntimeError(f"snapshot relocation did not settle: {name}") from exc
+                    continue
+                raise
+            if before != location_state():
+                if attempt == 2:
+                    raise RuntimeError(f"snapshot relocation did not settle: {name}")
+                continue
+            races.extend(got)
+            if sources is not None:
+                sources.extend(meeting_sources)
+            break
     return races
 
 
@@ -172,6 +296,11 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
     late = [r["date"] for r in dev if date.fromisoformat(r["date"]) >= limit]
     if late:
         raise ValueError(f"fit corpus has dates on/after {limit.isoformat()}: {min(late)}")
+    import sys
+    sys.path.insert(0, str(F.SKILLS / "shared_wong_choi"))
+    import learning_split
+    if any(not learning_split.valid_au_meeting(r.get("meeting"), r.get("date")) for r in dev):
+        raise ValueError("invalid AU dev meeting name")
     allowed = {(r["meeting"], int(r["race"]), r["date"]) for r in dev}
     meetings = sorted({r["meeting"] for r in dev})
     arm = as_arm(compiled)

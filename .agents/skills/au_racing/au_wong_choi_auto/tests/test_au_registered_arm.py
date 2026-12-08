@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from au_registered_arm import compile_au_arm, mappable_templates
+from au_registered_arm import compile_au_arm, mappable_templates, fit_weights
 from au_hypothesis_forward import ARMS
 
 
@@ -52,6 +52,59 @@ import pytest as _pytest
 import au_registered_arm as _ra
 
 
+def test_safe_path_rejects_parent_traversal_before_collapsing_link(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (root / 'link').symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match='parent traversal'):
+        _ra._safe_path(root / 'link' / '..' / 'file', root)
+    with pytest.raises(ValueError, match='parent traversal'):
+        _ra._safe_path(root, root / 'link' / '..')
+
+
+@pytest.mark.parametrize('case', ['meeting_symlink', 'wrong_offload', 'offload_symlink', 'valid_offload'])
+def test_snapshot_collector_checks_identity_before_selection(tmp_path, monkeypatch, case):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    name = '2026-06-01_Test'
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    root.mkdir()
+    folder = root / name
+    if case == 'meeting_symlink':
+        target = root / '2026-07-01_Other'
+        target.mkdir()
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        folder.mkdir()
+        target_name = '2026-07-01_Other' if case == 'wrong_offload' else name
+        target = archive / 'au' / target_name / '_prediction_snapshots'
+        if case == 'offload_symlink':
+            other = archive / 'au' / '2026-07-01_Other' / '_prediction_snapshots'
+            other.mkdir(parents=True)
+            target.parent.mkdir(parents=True)
+            target.symlink_to(other, target_is_directory=True)
+        else:
+            target.mkdir(parents=True)
+        paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{target_name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    called = []
+    core = SimpleNamespace(SNAPSHOT_DIRS=('Prediction_Snapshots', '_prediction_snapshots'),
+                           select_prerace_snapshot=lambda *a: called.append(True) or (None, None, None))
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    if case == 'valid_offload':
+        assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name]) == []
+        assert called == [True]
+    else:
+        with pytest.raises(ValueError):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name])
+        assert not called
+
+
 def _corpus(effect, *, days=40, start="2026-08-10", seed=7):
     """Synthetic BASE-style corpus: horses with days 36–89 place less often than
     ability implies when effect < 0 (model overrates them)."""
@@ -71,7 +124,7 @@ def _corpus(effect, *, days=40, start="2026-08-10", seed=7):
             pos = _np.empty(n, int); pos[order] = _np.arange(1, n + 1)
             rows = [{"n": i + 1, "pos": int(pos[i]), "ability": float(ability[i]), "features": {},
                      "days_since_last": float(gap[i])} for i in range(n)]
-            races.append({"date": day, "meeting": f"M{d}", "race": r + 1, "rows": rows})
+            races.append({"date": day, "meeting": f"{day}_M{d}", "race": r + 1, "rows": rows})
     return _json.dumps({"races": races}).encode()
 
 
@@ -241,3 +294,185 @@ def test_pinned_core_returns_only_the_verified_snapshot():
     pinned = _ra.PinnedSnapshotCore(Core(), ("A", 1, 3))
     assert pinned.select_prerace_snapshot("anything", "au") == ("A", 1, 3)
     assert pinned.load_prediction_rows("A", "au") == {"path": "A"}
+
+
+@pytest.mark.parametrize('meeting', ['2026-08-11_Test', '../2026-08-10_Test', '2026-08-10_../x'])
+def test_fit_rejects_unsafe_meeting_before_collector(meeting):
+    raw = _json.loads(_corpus(-1))
+    raw['races'][0]['meeting'] = meeting
+    with pytest.raises(ValueError, match='invalid AU dev meeting'):
+        fit_weights(compile_au_arm(manifest()), _json.dumps(raw).encode(), fit_cutoff='2026-12-01',
+                    born='2026-12-02T00:00:00Z', direction='model_over',
+                    collect_races=lambda *a: pytest.fail('collector called'))
+
+
+@pytest.mark.parametrize('case', ['snapshot', 'manifest', 'results', 'outside'])
+def test_collector_rejects_links_before_read(tmp_path, monkeypatch, case):
+    import corpus_paths
+    from types import SimpleNamespace
+    from datetime import datetime, timezone, timedelta
+    root = tmp_path / 'corpus'
+    folder = root / '2026-06-01_Test'
+    snaproot = folder / '_prediction_snapshots'
+    snaproot.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    _snapshot(outside, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    snap = snaproot / 's1'
+    if case == 'snapshot':
+        snap.symlink_to(outside, target_is_directory=True)
+    else:
+        _snapshot(snap, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    if case == 'manifest':
+        (snap / 'manifest.json').unlink()
+        (snap / 'manifest.json').symlink_to(outside / 'manifest.json')
+    result = folder / 'Race_Results_test.json'
+    if case == 'results':
+        result.symlink_to(outside / 'manifest.json')
+    else:
+        result.write_text('{}')
+    now = datetime.now(timezone.utc)
+    selected = outside if case == 'outside' else snap
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *a: (selected, now, now + timedelta(hours=1)),
+        find_existing_results_file=lambda *a: result)
+    import wongchoi_paths as paths
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: pytest.fail('unsafe input reached collector'))
+    with pytest.raises(ValueError):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [folder.name])
+
+
+@pytest.mark.parametrize('case', ['archive_parent', 'offload_parent'])
+def test_collector_rejects_linked_ancestors_before_selection(tmp_path, monkeypatch, case):
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    root = tmp_path / 'corpus'
+    root.mkdir()
+    name = '2026-08-10_Test'
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if case == 'archive_parent':
+        (outside / name).mkdir()
+        (root / 'Archive').symlink_to(outside, target_is_directory=True)
+    else:
+        folder = root / name
+        folder.mkdir()
+        (outside / 'au' / name / '_prediction_snapshots').mkdir(parents=True)
+        paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+        (tmp_path / 'linked').symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', tmp_path / 'linked')
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *a: pytest.fail('unsafe path reached selector')))
+    with pytest.raises(ValueError, match='symlink'):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [name])
+
+
+@pytest.mark.parametrize('unstable', [False, True])
+def test_snapshot_relocation_during_selection_is_retried(tmp_path, monkeypatch, unstable):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    name = '2026-06-01_Test'
+    folder = root / name
+    local = folder / '_prediction_snapshots'
+    remote = archive / 'au' / name / '_prediction_snapshots'
+    _snapshot(local / 's1', {'Race_1_Auto_Scoring.csv': b'a,b'})
+    remote.parent.mkdir(parents=True)
+    paths.snapshot_offload_marker(folder).write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    now = datetime.now(timezone.utc)
+    calls = []
+    def select(*_):
+        calls.append(1)
+        if len(calls) == 1 or unstable:
+            (local if local.exists() else remote).rename(remote if local.exists() else local)
+        return (local if local.exists() else remote) / 's1', now, now + timedelta(hours=1)
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',), select_prerace_snapshot=select,
+                           find_existing_results_file=lambda *a: None)
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: ([{'snapshot': 's1'}], {}))
+    sources = []
+    if unstable:
+        with pytest.raises(RuntimeError, match='relocation did not settle'):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+        assert len(calls) == 3 and sources == []
+    else:
+        assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
+        assert len(calls) == 2 and len(sources) == 1
+
+
+@pytest.mark.parametrize('target_name', ['ordinary.json', 'simulated_holdout.json'])
+def test_relocation_probe_rejects_marker_symlink_without_opening(tmp_path, monkeypatch, target_name):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import corpus_paths
+    import wongchoi_paths as paths
+
+    root = tmp_path / 'corpus'
+    name = '2026-06-01_Test'
+    folder = root / name
+    folder.mkdir(parents=True)
+    target = tmp_path / target_name
+    target.write_text('{"archive_relpath":"au/secret/_prediction_snapshots"}')
+    marker = paths.snapshot_offload_marker(folder)
+    marker.symlink_to(target)
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: SimpleNamespace(
+        SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *_: (None, None, None)))
+    sources = []
+    with patch.object(paths.os, 'open') as mocked_open:
+        with pytest.raises(ValueError, match='symlink'):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+        mocked_open.assert_not_called()
+    assert sources == []
+    marker.unlink()
+    assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == []
+
+
+def test_offloaded_snapshot_disconnect_during_verification_remains_retryable(tmp_path, monkeypatch):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    name = '2026-06-01_Test'
+    folder = root / name
+    folder.mkdir(parents=True)
+    remote = archive / 'au' / name / '_prediction_snapshots'
+    snap = remote / 's1'
+    _snapshot(snap, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    marker = paths.snapshot_offload_marker(folder)
+    marker.write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    now = datetime.now(timezone.utc)
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+                           select_prerace_snapshot=lambda *_: (snap, now, now + timedelta(hours=1)),
+                           find_existing_results_file=lambda *_: None)
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: ([{'snapshot': 's1'}], {}))
+    original = _ra.verify_snapshot_dir
+    offline = tmp_path / 'offline'
+    def disconnect(path):
+        remote.rename(offline)
+        return original(path)
+    monkeypatch.setattr(_ra, 'verify_snapshot_dir', disconnect)
+    sources = []
+    with pytest.raises(RuntimeError, match='relocation did not settle'):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+    assert sources == [] and marker.is_file() and not (folder / '_prediction_snapshots').exists()
+    offline.rename(remote)
+    monkeypatch.setattr(_ra, 'verify_snapshot_dir', original)
+    assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
+    assert len(sources) == 1

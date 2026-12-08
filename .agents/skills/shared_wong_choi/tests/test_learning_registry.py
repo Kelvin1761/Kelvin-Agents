@@ -16,6 +16,22 @@ from learning_chain import Chain
 
 NOW = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)
 
+
+def test_legacy_proposal_must_be_in_freeze_inventory(tmp_path):
+    import learning_split
+    proposal = tmp_path / 'learning/proposals/2026Q3/au/old.json'
+    proposal.parent.mkdir(parents=True)
+    proposal.write_text('{"old": true}')
+    digest = hashlib.sha256(proposal.read_bytes()).hexdigest()
+    proposal.with_suffix('.sha256').write_text(digest)
+    manifest = learning_split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
+    assert manifest['exempt_proposals'] == [digest]
+    assert registry.validate_proposal_split({}, tmp_path, 'au', digest) is None
+    for other in (None, 'a' * 64):
+        with pytest.raises(ValueError, match='split required'):
+            registry.validate_proposal_split({'born': '2000-01-01T00:00:00Z'}, tmp_path, 'au', other)
+
+
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
     arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2026Q3', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
@@ -57,6 +73,8 @@ def setup(root):
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha,
                               frozen_sha256=frozen_sha)
+    import learning_split
+    learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
     return arm, package
 
 def run(root, arm, package):

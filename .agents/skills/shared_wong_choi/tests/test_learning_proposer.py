@@ -33,11 +33,14 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
 
 @pytest.fixture(autouse=True)
 def _stub_au_fit(monkeypatch, request):
-    if 'real_fit' not in request.keywords:
+    if request.node.originalname not in ('test_zero_eligible_races_is_retryable', 'test_power_eligibility_uses_ruler_rules'):
+        monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
+        monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
+    if 'real_fit' not in request.keywords and request.node.originalname != 'test_relocation_failure_does_not_seal_proposal_and_can_retry':
         monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
 
 
-def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
+def prepare(root, *, coverage=.2, effect=.04, exploratory=False, sealed=True):
     family = screen.make_family('au', '2026Q3', datetime(2026, 6, 1, tzinfo=timezone.utc))
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (family['family_id'] + '.json')).write_text(json.dumps(family))
@@ -46,10 +49,25 @@ def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
     data = {'generated_at': '2026-12-01T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': exploratory, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [nom]}
     folder = root / 'learning' / 'screens' / '2026Q3'; folder.mkdir(parents=True)
     (folder / 'au.json').write_text(json.dumps(data))
-    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'id': 'dev'}, {'date': '2026-07-01', 'id': 'later'}]}))
+    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'meeting': '2026-06-01_Test', 'id': 'dev'}, {'date': '2026-07-01', 'meeting': '2026-07-01_Test', 'id': 'later'}]}))
     (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': hashlib.sha256(base.read_bytes()).hexdigest(), 'window_end': '2026-06-30'}}))
+    if sealed:
+        import learning_split
+        learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
+        digest = learning_split.export_dev(root, 'au', base.read_bytes())
+        dev = root / 'learning/splits/au.dev.json'
+        (root / 'learning/power_config.json').write_text(json.dumps({'au': {'base': str(dev), 'sha256': digest, 'window_end': '2026-06-30'}}))
+        return dev
     return base
 
+
+
+def _refreeze_legacy_inventory(root):
+    import learning_split
+    path = root / 'learning/splits/au.json'
+    path.unlink()
+    path.with_suffix('.sha256').unlink()
+    learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
 
 def test_conversion_and_immutable_end_date(tmp_path):
     base = prepare(tmp_path); calls = []
@@ -113,6 +131,30 @@ def test_missing_config_and_baseline(tmp_path):
     prepare(tmp_path)
     (tmp_path / 'learning' / 'power_config.json').unlink()
     assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
+
+
+@pytest.mark.parametrize('missing', ['split', 'dev'])
+def test_missing_prerequisite_does_not_reserve_proposal(tmp_path, missing):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    if missing == 'dev':
+        learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW,
+                               runner=lambda *a: pytest.fail('runner read missing dev'))[0]
+    assert blocked['status'] == 'power_profile_missing'
+    assert len(list((tmp_path / 'learning/proposal_blocked').glob('*.json'))) == 1
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    if missing == 'split':
+        learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    sha = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config = tmp_path / 'learning/power_config.json'
+    config.write_text(json.dumps({'au': {'base': str(tmp_path / 'learning/splits/au.dev.json'),
+                                          'sha256': sha, 'window_end': '2026-06-30'}}))
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    actual = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert actual['status'] == 'power_ok'
+    assert actual['arm_id'] == blocked['arm_id']
+    assert (tmp_path / 'learning/proposals/2026Q3/au' / (actual['arm_id'] + '.json')).is_file()
 
 
 def test_crash_reservation_recovery(tmp_path):
@@ -185,6 +227,7 @@ def test_cross_month_retry_and_identity(tmp_path):
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     other['signoff']['power_result_sha256'] = candidate['power']['result_sha256']
     other['signoff']['proposal_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _refreeze_legacy_inventory(tmp_path)
     with pytest.raises(ValueError, match='identity'): registry.register(arm, 'H-1', other, root=tmp_path, now=first, proposal=path)
 
 
@@ -420,7 +463,7 @@ def test_au_cutoff_matches_contract_split(count):
     ('2026-06-05', '2026-06-05', False), ('2026-06-03', '2026-06-03', False),
 ])
 def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clamped):
-    base = prepare(tmp_path)
+    base = prepare(tmp_path, sealed=False)
     races = [{'date': f'2026-06-{i:02}', 'id': i} for i in range(1, 8)]
     base.write_text(json.dumps({'races': races}))
     path = tmp_path / 'learning' / 'power_config.json'
@@ -429,17 +472,10 @@ def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clam
     if configured is None: del config['au']['window_end']
     else: config['au']['window_end'] = configured
     path.write_text(json.dumps(config))
-    calls = []
-    def runner(domain, snapshot, gap, coverage):
-        calls.append(True)
-        copied = json.loads(Path(snapshot).read_text())['races']
-        assert copied == [row for row in races if row['date'] <= effective]
-        assert all(row['date'] < '2026-06-06' for row in copied)
-        return {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
-    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
-    assert calls and proposal['power']['status'] == 'power_ok'
-    baseline = proposal['power']['baseline']
+    baseline = proposer.window_details(base.read_bytes(), 'au', configured)
     assert (baseline['configured_window_end'], baseline['contract_dev_end'], baseline['window_end'], baseline['window_end_clamped']) == (configured, '2026-06-05', effective, clamped)
+    snapshot, _ = proposer.dev_snapshot(base.read_bytes(), 'au', effective)
+    assert json.loads(snapshot)['races'] == [row for row in races if row['date'] <= effective]
 
 
 def test_au_cutoff_requires_development_dates():
@@ -509,6 +545,7 @@ def test_power_result_bound_to_runner_inputs(tmp_path, field, value):
     candidate['proposal_sha256'] = proposer.content_digest(candidate)
     path.write_text(json.dumps(candidate)); path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    _refreeze_legacy_inventory(tmp_path)
     with pytest.raises(ValueError, match='not bound'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
     assert quota.slots(tmp_path) == []
@@ -525,3 +562,333 @@ def test_retry_rejects_wrong_month_committed(tmp_path):
         db.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?)", ('2027-01', 'au', 'arm-1', sha, NOW.isoformat(), 'committed'))
     with pytest.raises(ValueError, match='inconsistency'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+
+@pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
+def test_sealed_split_filters_before_snapshot(tmp_path, domain):
+    import learning_split
+    rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    if domain == 'au':
+        rows = [dict(r, meeting=r['date'] + '_Test') for r in rows]
+    if domain == 'nba':
+        rows = [dict(r, day=r['date'], state='won', settled_at='2024-08-02T00:00:00Z') for r in rows]
+    elif domain == 'tennis':
+        rows = [dict(r, match_date=r['date'], result_status='WON', settled_at='2024-08-02T00:00:00Z') for r in rows]
+    keys = ['2024-07-31'] if domain in ('au', 'hkjc') else ['1']
+    split = learning_split.freeze_split(tmp_path, domain, keys, 'test', {})
+    raw = (json.dumps({'races': rows}) if domain == 'au' else ''.join(json.dumps(r) + '\n' for r in rows)).encode()
+    snapshot, info = proposer.dev_snapshot(raw, domain, '2024-08-01', split=split)
+    kept = json.loads(snapshot)['races'] if domain == 'au' else [json.loads(line) for line in snapshot.splitlines()]
+    assert kept == rows[:1] and info['rows'] == 1
+
+
+def test_au_split_does_not_remove_another_15_percent(tmp_path):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    rows = [{'date': f'2026-06-{i:02}', 'meeting': f'2026-06-{i:02}_Test', 'id': i} for i in range(1, 8)]
+    base.write_text(json.dumps({'races': rows}))
+    config_path = tmp_path / 'learning' / 'power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au']['sha256'] = hashlib.sha256(base.read_bytes()).hexdigest()
+    config_path.write_text(json.dumps(config))
+    split = learning_split.freeze_split(tmp_path, 'au', [r['date'] for r in rows[:6]], 'test', {})
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
+    def runner(domain, snapshot, gap, coverage):
+        assert json.loads(Path(snapshot).read_text())['races'] == rows[:6]
+        return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert proposal['split'] == {'domain': 'au', 'keys_sha256': split['keys_sha256']}
+    assert proposal['power']['dev_corpus']['rows'] == 6
+
+
+def test_registry_rejects_changed_split(tmp_path, monkeypatch):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
+    arm = proposal['dsl']
+    (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
+    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('registry opened mixed baseline')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    split_path = tmp_path / 'learning' / 'splits' / 'au.json'
+    split_path.unlink()
+    split_path.with_suffix('.sha256').unlink()
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01', '2026-07-01'], 'test', {})
+    with pytest.raises(ValueError, match='split mismatch'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+
+
+def test_split_proposer_never_reads_baseline(tmp_path, monkeypatch):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = json.loads(config_path.read_text())
+    config['au'].update(base=str(tmp_path / 'learning/splits/au.dev.json'), sha256=digest)
+    config_path.write_text(json.dumps(config))
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('mixed baseline opened')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
+    assert proposal['power']['dev_corpus']['rows'] == 1
+
+
+def test_split_missing_dev_reports_missing(tmp_path):
+    import learning_split
+    prepare(tmp_path, sealed=False)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
+
+
+def test_missing_split_never_reads_baseline_even_with_full_l3(tmp_path, monkeypatch):
+    base = prepare(tmp_path, sealed=False)
+    (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('mixed baseline opened')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
+    assert p['status'] == p['power']['status'] == 'power_profile_missing'
+
+
+@pytest.mark.parametrize('full_l3', [False, True])
+def test_empty_cutoff_window_is_retryable(tmp_path, full_l3):
+    base = prepare(tmp_path)
+    config = tmp_path / 'learning/power_config.json'
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    profile = json.loads(config.read_text())
+    profile['au']['window_end'] = '2026-05-31'
+    config.write_text(json.dumps(profile))
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW,
+                               runner=lambda *a: pytest.fail('empty corpus reached runner'))[0]
+    assert blocked['status'] == blocked['power']['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    profile['au']['window_end'] = '2026-06-30'
+    config.write_text(json.dumps(profile))
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').unlink()
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    actual = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert actual['status'] == 'power_ok' and actual['arm_id'] == blocked['arm_id']
+
+
+@pytest.mark.parametrize('full_l3', [False, True])
+def test_zero_eligible_races_is_retryable(tmp_path, full_l3, monkeypatch):
+    prepare(tmp_path)
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
+    assert blocked['status'] == blocked['power']['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    assert list((tmp_path / 'learning/proposal_blocked').glob('*.json'))
+    if full_l3:
+        (tmp_path / 'learning/hypotheses.jsonl').unlink()
+    monkeypatch.setattr(proposer.learning_power, 'eligible_count', lambda *a: 1)
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_devdata_symlink_rejected_before_read(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    real_open = Path.read_bytes
+    outside = tmp_path / 'outside'
+    outside.write_text('secret')
+    def guarded(path):
+        if path == outside or path.is_symlink():
+            pytest.fail('symlink target read')
+        return real_open(path)
+    t = dsl.TEMPLATES['days_ind']
+    member = json.loads(json.dumps(dsl.mechanism_key('au', [t['atom']], t['direction'])))
+    arm_id = 'au-' + hashlib.sha256(screen.canonical(['au', '2026Q3', member[1], member[2]]).encode()).hexdigest()[:16]
+    folder = tmp_path / 'learning/proposals/2026Q3/au'
+    folder.mkdir(parents=True)
+    (folder / (arm_id + '.devdata')).symlink_to(outside)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    with pytest.raises(OSError, match="symlink"):
+        proposer.propose("2026Q3", "au", root=tmp_path, now=NOW)
+
+
+def test_power_eligibility_uses_ruler_rules():
+    import learning_power
+    from datetime import date, timedelta
+    races = [{'date': (date(2026, 8, 5) + timedelta(days=i)).isoformat(),
+              'meeting': 'm', 'race': i, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]}
+             for i in range(21)]
+    count = lambda rows: learning_power.eligible_count('au', json.dumps({'races': rows}).encode())
+    assert count(races[:20]) == 0
+    assert count(races) == 1
+    hkjc = [{'date': '2020-09-01', 'meeting': 'm', 'race': 1,
+             'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
+            {'date': '2021-09-01', 'meeting': 'm', 'race': 2,
+             'horses': [{'pos': p} for p in (1, 2, 3)]},
+            {'date': '2021-09-02', 'meeting': 'm', 'race': 3,
+             'horses': [{'pos': p} for p in (1, 2, 4, 5)]}]
+    count_hk = lambda rows: learning_power.eligible_count('hkjc', ''.join(json.dumps(r) + '\n' for r in rows).encode())
+    assert count_hk(hkjc[:1]) == 0
+    assert count_hk(hkjc) == 1
+
+
+def test_calibration_failure_does_not_reserve_proposal(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    def fail(*args):
+        raise ValueError('power calibration failed')
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', fail)
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
+    assert blocked['status'] == 'power_profile_missing'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer.learning_power, 'validate_calibration', lambda *a: None)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_power_error_retry_does_not_reserve_proposal(tmp_path):
+    prepare(tmp_path)
+    def fail(*args):
+        raise OSError('transient failure')
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=fail)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+def test_power_error_retry_with_changed_cutoff(tmp_path):
+    import learning_split
+    base = prepare(tmp_path, sealed=False)
+    base.write_text(json.dumps({'races': [
+        {'date': '2026-06-01', 'meeting': '2026-06-01_Test'},
+        {'date': '2026-06-15', 'meeting': '2026-06-15_Test'},
+    ]}))
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01', '2026-06-15'], 'test', {})
+    digest = learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    config_path = tmp_path / 'learning/power_config.json'
+    config = {'au': {'base': str(tmp_path / 'learning/splits/au.dev.json'),
+                     'sha256': digest, 'window_end': '2026-06-01'}}
+    config_path.write_text(json.dumps(config))
+    def fail(*args):
+        assert len(json.loads(Path(args[1]).read_text())['races']) == 1
+        raise OSError('transient failure')
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=fail)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('.power-*'))
+    config['au']['window_end'] = '2026-06-30'
+    config_path.write_text(json.dumps(config))
+    def success(*args):
+        assert len(json.loads(Path(args[1]).read_text())['races']) == 2
+        return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=success)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+    snapshot = Path(retried['power']['dev_corpus']['path'])
+    assert len(json.loads(snapshot.read_text())['races']) == 2
+    assert hashlib.sha256(snapshot.read_bytes()).hexdigest() == retried['power']['dev_corpus']['sha256']
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), object()])
+def test_unserializable_power_report_is_retryable(tmp_path, bad):
+    prepare(tmp_path)
+    def invalid(*args):
+        return {'runs': [{'seed': i, 'verdict': 'PASS', 'metric': bad} for i in range(100)]}
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=invalid)[0]
+    assert blocked['status'] == 'power_error'
+    assert not list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    assert not list((tmp_path / 'learning/power').rglob('result.json'))
+    success = lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    retried = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=success)[0]
+    assert retried['status'] == 'power_ok' and retried['arm_id'] == blocked['arm_id']
+
+
+@pytest.mark.parametrize('after_link', [False, True])
+def test_devdata_interrupted_publication_retries(tmp_path, monkeypatch, after_link):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    original_link = proposer.os.link
+    def interrupted(src, dst):
+        if str(dst).endswith('.devdata'):
+            if after_link:
+                original_link(src, dst)
+            raise OSError('interrupted publication')
+        return original_link(src, dst)
+    monkeypatch.setattr(proposer.os, 'link', interrupted)
+    with pytest.raises(OSError, match='interrupted publication'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    snapshots = list((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    assert len(snapshots) == int(after_link)
+    if snapshots:
+        assert json.loads(snapshots[0].read_bytes())['races']
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer.os, 'link', original_link)
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+@pytest.mark.parametrize('conflict_kind', ['devdata', 'result'])
+def test_archive_conflict_does_not_seal_proposal_and_can_retry(tmp_path, monkeypatch, conflict_kind):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    original_write = proposer._write_once
+    def interrupted(path, obj):
+        if path.name == 'result.json':
+            raise OSError('interrupted before result')
+        return original_write(path, obj)
+    monkeypatch.setattr(proposer, '_write_once', interrupted)
+    with pytest.raises(OSError, match='interrupted before result'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    snapshot = next((tmp_path / 'learning/proposals').rglob('*.devdata'))
+    if conflict_kind == 'devdata':
+        original = snapshot.read_bytes()
+        snapshot.write_bytes(b'conflicting archive')
+        conflict = snapshot
+    else:
+        conflict = tmp_path / 'learning/power' / snapshot.stem / 'result.json'
+        conflict.parent.mkdir(parents=True)
+        conflict.write_text('{}')
+    monkeypatch.setattr(proposer, '_write_once', original_write)
+    with pytest.raises(ValueError, match='conflict'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    if conflict_kind == 'devdata':
+        snapshot.write_bytes(original)
+    else:
+        conflict.unlink()
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+def test_relocation_failure_does_not_seal_proposal_and_can_retry(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
+    # Exercise the real wrapper: relocation failure must not become fit_rejected.
+    au = proposer._au_registered_arm()
+    def interrupted(*args, **kwargs):
+        raise RuntimeError('snapshot relocation did not settle')
+    monkeypatch.setattr(au, 'freeze_once', interrupted)
+    with pytest.raises(RuntimeError, match='relocation did not settle'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)
+    assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
+    monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
