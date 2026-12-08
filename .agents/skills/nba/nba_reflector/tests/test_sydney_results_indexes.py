@@ -96,3 +96,31 @@ def test_failed_second_index_full_day_preserves_brief_incremental_settles(tmp_pa
         with pytest.raises(SystemExit) as exc:
             fetch.main()
         assert exc.value.code == 1 and path.read_text() == 'original'
+
+@pytest.mark.parametrize('missing', [False, True])
+@pytest.mark.parametrize('in_snapshot', [False, True])
+def test_partial_index_requires_all_frozen_games_final(tmp_path, monkeypatch, missing, in_snapshot):
+    event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-20T19:00Z'
+    snapshot = tmp_path / '_prediction_snapshots' / 'frozen'
+    snapshot.mkdir(parents=True)
+    (snapshot / 'manifest.json').write_text('{}')
+    source = snapshot if in_snapshot else tmp_path
+    (source / 'Game_BOS_DET_Full_Analysis.md').write_text('frozen')
+    if missing:
+        (source / 'Game_LAL_GS_Full_Analysis.md').write_text('frozen')
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    path.write_text('original')
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-20' else ([], False))
+    monkeypatch.setattr(fetch, 'process_game', lambda game, **kw: {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False})
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path)])
+    if missing:
+        with pytest.raises(SystemExit) as exc:
+            fetch.main()
+        assert exc.value.code == 1 and path.read_text() == 'original'
+    else:
+        fetch.main()
+        brief = json.loads(path.read_text())
+        assert brief['index_partial'] is True and brief['failed_index_dates'] == ['2026-10-21']
+        assert brief['games'][0]['sydney_date'] == '2026-10-21'
+        assert brief['games'][0]['espn_event_id'] == event['id']

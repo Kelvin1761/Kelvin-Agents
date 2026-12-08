@@ -753,6 +753,8 @@ def settle(
             if key not in settled:
                 wanted[key] = leg
     games = brief.get("games") or []
+    if brief.get("index_partial") is True:
+        games = [game for game in games if game.get("sydney_date") == target_date]
     sha = hashlib.sha256(raw).hexdigest()
     out = []
     for key, _leg in sorted(wanted.items(), key=lambda item: tuple(str(v) for v in item[0])):

@@ -23,6 +23,7 @@ Usage:
 import argparse
 import json
 import io
+import re
 from datetime import date, datetime, timedelta, timezone
 
 if sys.stdout.encoding != 'utf-8':
@@ -38,7 +39,7 @@ if sys.stdout.encoding != 'utf-8':
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
-from nba_schedule import canonical_team_abbr, events_for_sydney_date, event_sydney_date  # noqa: E402
+from nba_schedule import canonical_team_abbr, canonical_game_tag, events_for_sydney_date, event_sydney_date  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 
@@ -453,7 +454,6 @@ def _parse_minutes(min_str):
     if isinstance(min_str, str):
         # Handle ISO duration format PT32M15.00S
         if min_str.startswith('PT'):
-            import re
             m = re.search(r'(\d+)M', min_str)
             return float(m.group(1)) if m else 0
         try:
@@ -503,12 +503,29 @@ def main():
     requested = {tag.strip() for tag in args.games.split(',') if tag.strip()}
     index_days = {}
     valid_ids = None
+    failed_dates = []
+    frozen_tags = set()
     if args.sydney_date:
         target = date.fromisoformat(args.sydney_date)
         dates = [(target - timedelta(days=1)).isoformat(), target.isoformat()]
         boards = [fetch_espn_events(day) for day in dates]
-        if not all(ok for _, ok in boards) and not requested:
-            sys.exit(1)
+        failed_dates = [day for day, (_, ok) in zip(dates, boards) if not ok]
+        if failed_dates and not requested:
+            # Analysis files and frozen snapshots form the independent schedule.
+            from pathlib import Path
+            folder = Path(target_dir)
+            snapshots = [p for p in (folder / '_prediction_snapshots').glob('*')
+                         if (p / 'manifest.json').is_file()]
+            for source in [folder, *snapshots]:
+                for path in source.glob('Game_*_Full_Analysis*'):
+                    match = re.fullmatch(r'Game_(.+?)_Full_Analysis.*', path.name)
+                    if match:
+                        frozen_tags.add(canonical_game_tag(match.group(1)))
+            if not frozen_tags:
+                print(f"❌ 索引失敗 {failed_dates}，搵唔到凍結賽程")
+                sys.exit(1)
+        if failed_dates:
+            print(f"⚠️ index_partial: true; failed index dates: {failed_dates}")
         by_tag = {}
         for index_day, (events, ok) in zip(dates, boards):
             if not ok:
@@ -559,6 +576,7 @@ def main():
 
     results = []
     seen_ids = set()
+    final_tags = set()
     for game in games:
         tag = canonical_team_abbr(game.get('awayTeam',{}).get('teamTricode',''))+'_'+canonical_team_abbr(game.get('homeTeam',{}).get('teamTricode',''))
         if requested and tag not in requested:
@@ -569,7 +587,15 @@ def main():
         game_day = _us_day(index_days.get(tag, game_date_file))
         may_settle = ((datetime.now(timezone.utc).date() - game_day).days >= 2) if game_day else boxscore_may_settle
         result = process_game(game, boxscore_may_settle=may_settle, espn=espn, day=game_day)
+        if str(game.get('gameId', '')).startswith(ESPN_ID_PREFIX):
+            event_id = str(game['gameId'])[len(ESPN_ID_PREFIX):]
+            result['espn_event_id'] = event_id
+            event = next((e for e in espn_events if str(e.get('id')) == event_id), None)
+            sydney_day = event_sydney_date(event) if event else None
+            result['sydney_date'] = sydney_day.isoformat() if sydney_day else args.sydney_date
         results.append(result)
+        if re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(result.get('status') or '').strip(), re.IGNORECASE):
+            final_tags.add(canonical_game_tag(tag))
         
         score = result['final_score']
         blowout = " 🔴 BLOWOUT" if result['blowout'] else ""
@@ -578,6 +604,11 @@ def main():
         if result.get('low_minutes_alert'):
             for alert in result['low_minutes_alert']:
                 print(f"    ⚠️ 低上場時間: {alert}")
+
+    if frozen_tags:
+        if not frozen_tags.issubset(final_tags):
+            print(f"❌ 凍結賽程未全部完場: {sorted(frozen_tags - final_tags)}")
+            sys.exit(1)
 
     if requested and not results:
         print("❌ 冇搵到指定賽事")
@@ -607,6 +638,10 @@ def main():
         'total_games': len(results),
         'games': results,
     }
+
+    if failed_dates:
+        brief['index_partial'] = True
+        brief['failed_index_dates'] = failed_dates
 
     # Save
     out_path = os.path.join(target_dir, f'Results_Brief_{game_date_file}.json')
