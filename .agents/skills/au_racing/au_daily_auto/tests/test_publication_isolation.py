@@ -9,6 +9,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import au_daily_schedule as S
+import au_race_versions
+
+SHADOW_LIVE_MATCHES = S._shadow_live_matches_deployment
+VERIFY_LIVE = S.verify_live
+
+
+@pytest.fixture(autouse=True)
+def isolate_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(au_race_versions, "INDEX_PATH", tmp_path / "versions.sqlite")
 
 
 @pytest.fixture
@@ -45,6 +54,7 @@ def snapshot_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(S, 'check_data_contract', lambda _l, fs: ['dead'] if any('Dead' in f.name for f in fs) else [])
     monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok':True})
     monkeypatch.setattr(S, 'verify_live', lambda *a, **k: {'ok':True})
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda: True)
     return log, work
 
 
@@ -154,6 +164,8 @@ def test_evening_uses_background_callbacks_or_explicit_batch_rollback(tmp_path, 
     monkeypatch.setattr(S, 'step_prediction_evidence', lambda *a: True)
     monkeypatch.setattr(S, 'step_mirror_reports', lambda *a: None)
     monkeypatch.setattr(S, 'push_run_summary', lambda *a: None)
+    monkeypatch.setattr(S, 'step_trainer_residual_table', lambda *a: None)
+    monkeypatch.setattr(S, 'step_trainer_residual_shadow', lambda *a: None)
     monkeypatch.setattr(S, 'close_browser', lambda *a: None)
     args = SimpleNamespace(skip_review=True, skip_results_ingest=True, skip_speed_shadow=True,
                            skip_deploy=False, skip_analysis=False, max_meetings=0,
@@ -169,3 +181,184 @@ def test_evening_uses_background_callbacks_or_explicit_batch_rollback(tmp_path, 
         factory.assert_not_called()
         dashboard.assert_called_once()
         assert dashboard.call_args.kwargs['isolate_failures']
+
+
+def test_shadow_index_failure_does_not_change_deploy(snapshot_fixture, tmp_path, monkeypatch):
+    import au_race_versions
+    log, _ = snapshot_fixture
+    candidates = folders(tmp_path, 'Alpha')
+    log.data['au_shadow_receipts'] = [{'meeting': candidates[0].name, 'races': []}]
+    deploy = Mock(return_value={'ok': True})
+    monkeypatch.setattr(S, 'deploy_dashboard', deploy)
+    monkeypatch.setattr(au_race_versions, 'RaceVersions', Mock(side_effect=RuntimeError('locked or corrupt')))
+    assert S.SHADOW_ONLY is True
+    assert S.step_dashboard(log, candidates, [], recover_unpublished=False, isolate_failures=True)
+    deploy.assert_called_once()
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert log.data['cloudflare_deployment']['verified']['ok'] is True
+
+
+def test_shadow_expired_race_does_not_stop_other_race(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import hashlib
+    import au_race_versions as versions
+    folder = folders(tmp_path, 'Alpha')[0]
+    now = datetime.now(timezone.utc)
+    index_path = tmp_path / 'versions.sqlite'
+    monkeypatch.setattr(versions, 'INDEX_PATH', index_path)
+    log = S.RunLog('test', now.date(), tmp_path / 'run.json', notify=False)
+    def candidate(name, captured):
+        snap = folder / '_prediction_snapshots' / name
+        snap.mkdir(parents=True)
+        raw = json.dumps({'domain': 'au', 'event_id': folder.name,
+                          'created_at': captured.isoformat(), 'files': [
+                              {'name': 'Race_1_Logic.json'}, {'name': 'Race_2_Logic.json'}]}).encode()
+        (snap / 'manifest.json').write_bytes(raw)
+        return {'meeting': folder.name, 'snapshot': str(snap), 'races': [
+            {'race': race, 'prediction_id': name, 'manifest_sha256': hashlib.sha256(raw).hexdigest()}
+            for race in (1, 2)]}
+    starts = {'1': (now - timedelta(minutes=1)).timestamp(),
+              '2': (now + timedelta(hours=1)).timestamp()}
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': starts}))
+    old = candidate('old', now - timedelta(minutes=10))
+    new = candidate('new', now - timedelta(minutes=5))
+    S._shadow_candidates(log, folder, old)
+    monkeypatch.setattr(S, "_shadow_input_matches", lambda *a: True)
+    idx = versions.RaceVersions(index_path)
+    for race in (1, 2):
+        start = datetime.fromtimestamp(starts[str(race)], timezone.utc)
+        monkeypatch.setattr(versions, '_now_utc', lambda: start - timedelta(minutes=3))
+        idx.publish(folder.name, race, 'old', expected_id=None, start_at=start)
+    monkeypatch.setattr(versions, '_now_utc', lambda: now)
+    S._shadow_candidates(log, folder, new)
+    log.data['au_shadow_receipts'] = [new]
+    payload = {'races': {S.archive_dashboard_key(folder.name): {'races_by_analyst': {'a': [{'race_number': 1}, {'race_number': 2}]}}}}
+    S._shadow_publish(log, [folder], payload)
+    assert idx.get_published(folder.name, 1)['prediction_id'] == 'old'
+    assert idx.get_published(folder.name, 2)['prediction_id'] == 'new'
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert versions.report(index_path, '2026-10-24')[0]['rejected_after_start'] == 1
+
+
+@pytest.mark.parametrize('mode', ['normal', 'progressive'])
+@pytest.mark.parametrize('failure', ['manifest', 'sqlite', 'receipt'])
+def test_shadow_faults_match_baseline_publication(snapshot_fixture, tmp_path, monkeypatch, mode, failure):
+    import au_progressive_publish as P
+    folder = folders(tmp_path, 'Alpha')[0]
+    for suffix, data in [('Logic.json', '{}'), ('Auto_Analysis.md', 'analysis'),
+                         ('Auto_Scoring.csv', 'horse,score\na,1\n')]:
+        (folder / f'Race_1_{suffix}').write_text(data)
+    (folder / 'manifest.json').write_text('{}')
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': 2000000000}}))
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *a: [])
+    monkeypatch.setattr(S, 'build_feature_projection', lambda *a, **k: {})
+    monkeypatch.setattr(S, 'create_immutable_snapshot', lambda *a, **k: folder)
+    monkeypatch.setattr(S, 'validate_snapshot_projection', lambda *a: [1])
+    monkeypatch.setattr(S, 'record_prediction_decision_if_configured', lambda **k: {'status': 'appended', 'prediction_id': 'p'})
+    monkeypatch.setattr(S, 'close_browser', lambda *a: None)
+    outputs = []
+    for baseline in (True, False):
+        with monkeypatch.context() as patch:
+            log = S.RunLog('test', S.date(2026, 10, 23), tmp_path / f'{baseline}.json', notify=False)
+            patch.setattr(S, 'SHADOW_ONLY', not baseline)
+            if not baseline and failure == 'receipt':
+                patch.setattr(S, '_shadow_receipt', Mock(side_effect=OSError('receipt')))
+            if not baseline and failure == 'sqlite':
+                patch.setattr(au_race_versions, 'RaceVersions', Mock(side_effect=OSError('sqlite')))
+            if not baseline and failure == 'manifest':
+                original = Path.read_bytes
+                failed = [False]
+                def read(path):
+                    if path.name == 'manifest.json' and not failed[0]:
+                        failed[0] = True
+                        raise OSError('manifest')
+                    return original(path)
+                patch.setattr(Path, 'read_bytes', read)
+            if mode == 'normal':
+                assert S.step_prediction_evidence(log, [folder])
+                published_folder = folder
+            else:
+                publisher = P.ProgressivePublisher(S, log, [])
+                patch.setattr(publisher, '_start', lambda: None)
+                publisher.submit(folder)
+                assert len(publisher.queue['jobs']) == 1
+                published_folder = Path(publisher.queue['jobs'][0]['folder'])
+            deployed = []
+            patch.setattr(S, 'deploy_dashboard', lambda log, path: deployed.append(json.loads(path.read_text())) or {'ok': True})
+            ok = S.step_dashboard(log, [published_folder], [], recover_unpublished=False, isolate_failures=True)
+            # The synthetic fixture has no runners or odds; remove that unrelated quality issue.
+            log.data['dashboard_validation']['quality_issues'] = []
+            exit_code = S.finish_run(log, ok, False)
+            outputs.append((ok, exit_code, log.data['status'], deployed))
+    assert outputs[0] == outputs[1]
+    assert outputs[1][:3] == (True, S.EXIT_OK, 'ok')
+
+
+def test_failed_verification_never_advances_shadow(snapshot_fixture, tmp_path, monkeypatch):
+    log, _ = snapshot_fixture
+    advance = Mock()
+    monkeypatch.setattr(S, '_shadow_publish', advance)
+    monkeypatch.setattr(S, 'verify_live', lambda *a, **k: {'ok': False})
+    assert not S.step_dashboard(log, folders(tmp_path, 'Alpha'), [], recover_unpublished=False)
+    advance.assert_not_called()
+
+
+def test_recovered_meeting_without_evidence_is_reported(snapshot_fixture, tmp_path, monkeypatch):
+    log, _ = snapshot_fixture
+    recovered = folders(tmp_path, 'Alpha')
+    monkeypatch.setattr(S, 'unpublished_local_meetings', lambda *a: recovered)
+    assert S.step_dashboard(log, [], [], recover_unpublished=True)
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert any('matching evidence missing' in str(w) for w in log.data['warnings'])
+
+
+def test_shadow_rejects_changed_publication_inputs(tmp_path):
+    import hashlib
+    folder = folders(tmp_path, 'Alpha')[0]
+    hashes = {}
+    for suffix in ('Logic.json', 'Auto_Analysis.md', 'Auto_Scoring.csv'):
+        name = f'Race_1_{suffix}'
+        content = suffix.encode()
+        (folder / name).write_bytes(content)
+        hashes[name] = hashlib.sha256(content).hexdigest()
+    assert S._shadow_input_matches(folder, {'input_hashes': hashes})
+    (folder / 'Race_1_Logic.json').write_text('changed')
+    assert not S._shadow_input_matches(folder, {'input_hashes': hashes})
+
+
+def test_shadow_surrogate_exception_does_not_break_runlog_flush(tmp_path, monkeypatch):
+    log = S.RunLog('test', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'validate_snapshot_projection', Mock(side_effect=ValueError('bad \udcff')))
+    S._shadow_receipt(log, tmp_path, tmp_path, [], {})
+    log.flush()
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert r'\udcff' in log.data['warnings'][0]['message']
+
+
+def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixture, tmp_path, monkeypatch):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    deployed = {'meta': {'generated_at': '2026-10-24T12:00:00+00:00'},
+                'meetings': [{'date': '2026-10-24', 'venue': 'Alpha'},
+                             {'date': '2026-10-25', 'venue': 'ShaTin'}]}
+    old = {'meetings': deployed['meetings']}
+    dist = tmp_path / 'dashboard' / '.cloudflare_dist'
+    dist.mkdir(parents=True)
+    (dist / 'dashboard-data.json').write_text(json.dumps(deployed))
+    def download(log, target):
+        target.write_text(json.dumps(old))
+        return target
+
+    monkeypatch.setattr(S, 'DASHBOARD_DIR', dist.parent)
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
+    monkeypatch.setattr(S, 'verify_live', VERIFY_LIVE)
+    original_download = S.download_live_snapshot
+    monkeypatch.setattr(S, 'download_live_snapshot',
+                        lambda log, target: download(log, target) if target.name == 'verify-live.json'
+                        else original_download(log, target))
+    advance = Mock()
+    monkeypatch.setattr(S, '_shadow_publish', advance)
+    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    advance.assert_not_called()
+    assert log.data['cloudflare_deployment']['verified']['ok'] is True
+    assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])

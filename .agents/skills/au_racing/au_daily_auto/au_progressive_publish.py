@@ -135,7 +135,11 @@ class ProgressivePublisher:
         if folder.name in self.seen:
             return
         queue_started = time.monotonic()
-        evidence_ok = self.schedule.step_prediction_evidence(self.runlog, [folder])
+        self.runlog._au_defer_shadow_candidates = True
+        try:
+            evidence_ok = self.schedule.step_prediction_evidence(self.runlog, [folder])
+        finally:
+            self.runlog._au_defer_shadow_candidates = False
         self.evidence_seconds += time.monotonic() - queue_started
         if not evidence_ok:
             self.schedule.reject_publication(self.runlog, folder, "prediction evidence failed")
@@ -163,10 +167,20 @@ class ProgressivePublisher:
             live_extras=(folder / self.schedule.RACE_START_TIMES_FILE,))
         self.copy_seconds += time.monotonic() - started
         self.copy_bytes += copied
+        shadow_receipt = None
+        try:
+            shadow_receipt = next((r for r in reversed(self.runlog.data.get("au_shadow_receipts", []))
+                                   if r.get("meeting") == folder.name and r.get("snapshot") == str(snapshot)), None)
+            if shadow_receipt:
+                self.schedule._shadow_candidates(self.runlog, folder, shadow_receipt, start_folder=target)
+            json.dumps(shadow_receipt)
+        except Exception as exc:  # noqa: BLE001
+            self.schedule._shadow_error(self.runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
+            shadow_receipt = None
         self.queue["jobs"].append({"id": job_id, "meeting": folder.name,
                                    "folder": str(target), "digest": digest,
                                    "bytes": copied, "queued_at": time.time(),
-                                   "evidence_snapshot": str(snapshot)})
+                                   "evidence_snapshot": str(snapshot), "shadow_receipt": shadow_receipt})
         atomic_json(self.root / "queue.json", self.queue)
         self.seen.add(folder.name)
         self._start()
@@ -254,6 +268,8 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
                 schedule.reject_publication(log, folder, "frozen input digest changed")
             else:
                 valid.append(folder)
+        log.data["au_shadow_receipts"] = [job["shadow_receipt"] for job in jobs
+                                          if job.get("shadow_receipt") and Path(job["folder"]) in valid]
         ok = schedule.step_dashboard(
             log, valid, archived,
             recover_unpublished=False, isolate_failures=True, retain_intermediates=False,

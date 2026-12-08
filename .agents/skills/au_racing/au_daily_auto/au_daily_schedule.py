@@ -38,7 +38,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -77,9 +77,124 @@ from au_research_evidence import (  # noqa: E402
     SETTLEMENT_STATUS_NAME,
     SETTLEMENT_STATUS_SCHEMA,
     build_feature_projection,
+    validate_snapshot_projection,
     capture_settlement_evidence,
     resolve_settlement_evidence,
 )
+
+# Observational only: these records are never consulted by publication gates.
+SHADOW_ONLY = True
+
+
+def _shadow_error(runlog, message):
+    try:
+        counts = runlog.data.setdefault("au_race_versions_shadow", {"errors": 0})
+        counts["errors"] += 1
+        runlog.warn(("AU race versions shadow: " + message).encode(
+            "utf-8", errors="backslashreplace").decode("utf-8"))
+    except Exception:  # logging itself must not affect the publishing path
+        pass
+
+
+def _shadow_candidates(runlog, folder, receipt, *, start_folder=None):
+    if not SHADOW_ONLY:
+        return
+    try:
+        from au_race_versions import INDEX_PATH, RaceVersions
+        manifest = json.loads((Path(receipt["snapshot"]) / "manifest.json").read_text(encoding="utf-8"))
+        captured = datetime.fromisoformat(manifest["created_at"])
+        try:
+            starts = json.loads(((start_folder or folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
+        except (OSError, ValueError, KeyError) as exc:
+            starts = {}
+            _shadow_error(runlog, f"{folder.name}: timetable unavailable: {exc}")
+        index = RaceVersions(INDEX_PATH, timeout=0)
+        for item in receipt["races"]:
+            try:
+                names = [f"Race_{item['race']}_{suffix}" for suffix in
+                         ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")]
+                hashes = {row["name"]: row.get("sha256") for row in manifest["files"]}
+                item["input_hashes"] = {name: hashes.get(name) for name in names}
+                raw_start = starts.get(str(item["race"]))
+                start = (datetime.fromtimestamp(float(raw_start), tz=captured.tzinfo)
+                         if raw_start is not None else None)
+                current = index.get_published(folder.name, item["race"])
+                item["expected_id"] = current["prediction_id"] if current else None
+                index.write_candidate(folder, item["race"], item["prediction_id"],
+                                      Path(receipt["snapshot"]).name, item["manifest_sha256"],
+                                      captured, start_at=start)
+                if start is not None:
+                    item["start_at"] = start.isoformat()
+                else:
+                    _shadow_error(runlog, f"{folder.name} R{item['race']}: start time missing")
+            except Exception as exc:  # noqa: BLE001
+                _shadow_error(runlog, f"{folder.name} R{item['race']}: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
+
+
+def _shadow_input_matches(folder, item):
+    hashes = item.get("input_hashes", {})
+    if len(hashes) != 3 or not all(hashes.values()):
+        return False
+    return all(hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
+               for name, sha in hashes.items())
+
+
+def _shadow_live_matches_deployment():
+    """Match the actual deployed artifact to the payload read by verify_live."""
+    deployed = json.loads((DASHBOARD_DIR / ".cloudflare_dist" / "dashboard-data.json").read_text(encoding="utf-8"))
+    live = json.loads((WORK_DIR / "verify-live.json").read_text(encoding="utf-8"))
+    return bool((deployed.get("meta") or {}).get("generated_at")) and deployed == live
+
+
+def _shadow_publish(runlog, meeting_dirs, payload):
+    if not SHADOW_ONLY:
+        return
+    try:
+        from au_race_versions import INDEX_PATH, RaceVersions
+        receipts = {r["meeting"]: r for r in runlog.data.get("au_shadow_receipts", [])}
+        index = RaceVersions(INDEX_PATH, timeout=0)
+        for folder in meeting_dirs:
+            key = archive_dashboard_key(Path(folder).name)
+            races = race_numbers_in_snapshot((payload.get("races") or {}).get(key))
+            receipt = receipts.get(Path(folder).name)
+            items = {str(item["race"]): item for item in receipt["races"]} if receipt else {}
+            for race in races:
+                item = items.get(str(race))
+                if not item or "start_at" not in item or "expected_id" not in item:
+                    _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing")
+                    continue
+                try:
+                    if not _shadow_input_matches(folder, item):
+                        _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing or inputs changed")
+                        continue
+                    starts = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
+                    start = datetime.fromtimestamp(float(starts[str(race)]), tz=timezone.utc)
+                    index.publish(Path(folder).name, item["race"], item["prediction_id"],
+                                  expected_id=item["expected_id"], start_at=start)
+                except Exception as exc:  # noqa: BLE001
+                    _shadow_error(runlog, f"{Path(folder).name} R{race}: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"publish: {type(exc).__name__}: {exc}")
+
+
+def _shadow_receipt(runlog, folder, snapshot, recommendations, record):
+    """All optional shadow work is isolated from the legacy evidence receipt."""
+    if not SHADOW_ONLY:
+        return
+    try:
+        races = validate_snapshot_projection(snapshot, recommendations)
+        sha = hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest()
+        receipt = {"meeting": folder.name, "snapshot": str(snapshot),
+                   "races": [{"race": race, "prediction_id": record.get("prediction_id"),
+                              "manifest_sha256": sha} for race in races]}
+        json.dumps(receipt)  # optional data must never break a later runlog flush
+        if not getattr(runlog, "_au_defer_shadow_candidates", False):
+            _shadow_candidates(runlog, folder, receipt)
+        runlog.data.setdefault("au_shadow_receipts", []).append(receipt)
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
 
 ARCHIVE_ROOT = AU_RACING / "Archive"
 # 兩個 CSV 係歸檔之後改嘅歷史庫；鏡像要連佢哋一齊，Drive 邊先算真副本。
@@ -2954,14 +3069,12 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 f"{folder.name}: {type(exc).__name__}: {exc}",
             )
             return False
-        written.append(
-            {
-                "meeting": folder.name,
-                "snapshot": str(snapshot),
-                "status": record.get("status"),
-                "prediction_id": record.get("prediction_id"),
-            }
-        )
+        written.append({"meeting": folder.name, "snapshot": str(snapshot),
+                        "status": record.get("status"), "prediction_id": record.get("prediction_id")})
+        try:
+            _shadow_receipt(runlog, folder, snapshot, recommendations, record)
+        except Exception as exc:  # noqa: BLE001
+            _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
     runlog.step("prediction-evidence", "ok", meetings=written)
     return True
 
@@ -4458,10 +4571,18 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
         runlog.error("dashboard", f"發佈失敗：{result.get('detail')}")
         return False
 
-    expect_present = [f"{m['date']}|{m['venue']}" for m in
-                      json.loads(snapshot.read_text(encoding="utf-8")).get("meetings") or []]
+    payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    expect_present = [f"{m['date']}|{m['venue']}" for m in payload.get("meetings") or []]
     verified = verify_live(runlog, expect_present, expect_absent,
                            min_generated_at=runlog.data["started_at"])
+    if SHADOW_ONLY and verified.get("ok"):
+        try:
+            if _shadow_live_matches_deployment():
+                _shadow_publish(runlog, merged_meeting_dirs, payload)
+            else:
+                _shadow_error(runlog, "publish: live payload does not match deployment")
+        except Exception as exc:  # noqa: BLE001
+            _shadow_error(runlog, f"publish: {type(exc).__name__}: {exc}")
     runlog.data["cloudflare_deployment"]["verified"] = verified
     runlog.flush()
     return bool(verified.get("ok"))
