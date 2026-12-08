@@ -48,3 +48,51 @@ def test_both_callers_pass_sydney_date():
     schedule = (root / 'nba_daily_auto' / 'nba_daily_schedule.py').read_text()
     assert '"--date", us_game_date, "--sydney-date", analysis_date' in reflector
     assert '"--date", us_date, "--sydney-date", target_date' in schedule
+
+
+@pytest.mark.parametrize('payload', [{'error': 'unavailable'}, {}, {'events': None}, {'events': [], 'error': None}])
+def test_invalid_scoreboard_response(monkeypatch, payload):
+    monkeypatch.setattr(fetch.nba_espn_http, 'get_json', lambda *a, **kw: payload)
+    assert fetch.fetch_espn_events('2026-10-20') == ([], False)
+
+
+def test_incremental_prunes_cross_day_and_uses_second_index_day(tmp_path, monkeypatch):
+    event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-20T19:00Z'
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-10-20', 'games': [
+        {'game_id': 'espn:wrong', 'away': {'team': 'LAL'}, 'home': {'team': 'GSW'}}]}))
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event] if day == '2026-10-21' else [], True))
+    class FixedDateTime(fetch.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 22, tzinfo=tz)
+    monkeypatch.setattr(fetch, "datetime", FixedDateTime)
+    observed = []
+    def process(game, **kw):
+        observed.append((kw['day'], kw['boxscore_may_settle']))
+        return {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False}
+    monkeypatch.setattr(fetch, 'process_game', process)
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path), '--games', 'BOS_DET'])
+    fetch.main()
+    assert [(str(day), settled) for day, settled in observed] == [('2026-10-21', False)]
+    assert [g['game_id'] for g in json.loads(path.read_text())['games']] == ['espn:' + event['id']]
+
+
+@pytest.mark.parametrize('incremental', [False, True])
+def test_failed_second_index_full_day_preserves_brief_incremental_settles(tmp_path, monkeypatch, incremental):
+    event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-20T19:00Z'
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    path.write_text('original')
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-20' else ([], False))
+    monkeypatch.setattr(fetch, 'process_game', lambda game, **kw: {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False})
+    argv = ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path)]
+    monkeypatch.setattr(sys, 'argv', argv + (['--games', 'BOS_DET'] if incremental else []))
+    if incremental:
+        fetch.main()
+        assert json.loads(path.read_text())['games'][0]['status'] == 'Final'
+    else:
+        with pytest.raises(SystemExit) as exc:
+            fetch.main()
+        assert exc.value.code == 1 and path.read_text() == 'original'
