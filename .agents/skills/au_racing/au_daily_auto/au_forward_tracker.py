@@ -237,8 +237,17 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         out["count"] = int(status.get("races_collected") or 0)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
-        out["done"] = bool(status.get("outcomes_visible") or status.get("evaluation"))
-        out["verdict"] = status["evaluation"].get("verdict") if isinstance(status.get("evaluation"), dict) else None
+        evaluation = status.get("evaluation")
+        if test.key.startswith("learn_"):
+            # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
+            # au-speed-shadow 冇 verdict），保持舊行為。
+            if evaluation is not None and not (isinstance(evaluation, dict) and isinstance(evaluation.get("verdict"), str)):
+                out["error"] = f"{path.name}: evaluation 格式唔啱"
+                return out
+            out["done"] = bool(status.get("outcomes_visible") is True or evaluation)
+        else:
+            out["done"] = bool(status.get("outcomes_visible") or evaluation)
+        out["verdict"] = evaluation.get("verdict") if isinstance(evaluation, dict) else None
         enough = out["count"] >= out["minimum"]
         if test.ready_from_status:
             # 只限明確標咗嘅測試（EXP-20261125-11：要同時夠賽日同場數），而且一定要係真 boolean

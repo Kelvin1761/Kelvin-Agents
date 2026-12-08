@@ -527,8 +527,9 @@ def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
     c = forward_counts(arm, races)
     fwd = [r for r in races if r["date"] >= arm.start]
     shift = [abs(x["cand_ability"] - x["ability"]) for r in fwd for x in r["rows"] if "cand_ability" in x]
-    ready = c["cutoff"] is not None
-    expired = bool(arm.registered and not ready and sydney_today() > arm.end_date)
+    sealed_expiry = bool(arm.registered and registered_expiry_path(arm).exists())
+    ready = c["cutoff"] is not None and not sealed_expiry      # 盲封咗到期 = 永遠唔再報夠數（Sol r3）
+    expired = bool(arm.registered and not ready and (sealed_expiry or sydney_today() > arm.end_date))
     extra = {"registered_at": arm.registered_at, "end_date": arm.end_date, "family_id": arm.family_id,
              "expired": expired} if arm.registered else {}
     return {**extra, "experiment": arm.id, "title": arm.title, "source": arm.source, "start_date": arm.start,
@@ -690,10 +691,10 @@ def judge_family(root: Path, production_root: Path | None = None, **kw) -> dict:
 #   * PASS = Holm 成立 ∧ arm 層 PASS；家族判決原子封存一次；全程 shadow，永遠唔改 live。
 
 def registered_family_lock_path(family_id: str) -> Path:
-    from wongchoi_paths import DATA_ROOT
+    """自學家族判決／到期盲封／鎖檔：固定喺可信根（唔跟 DATA_ROOT 環境變數，換根都重判唔到；Sol r3）。"""
     if not family_id or "/" in family_id or family_id.startswith("."):
         raise ValueError(f"family id 唔安全：{family_id!r}")
-    return Path(DATA_ROOT) / "WongChoiControl" / "forward_verdicts" / f"learning-{family_id}.json"
+    return production_learning_root() / "forward_verdicts" / f"learning-{family_id}.json"
 
 
 def registered_expiry_path(arm: Arm) -> Path:
@@ -769,9 +770,27 @@ def seal_once(path: Path, payload: dict) -> None:
         os.unlink(tmp)
 
 
+def corpus_scan_ok(root: Path) -> bool:
+    """嚴格掃語料根：corpus_paths.meeting_dirs 會吞 OSError（少咗場次都照返），所以盲封到期前要另外核實
+    每個根都讀得到；讀唔到 = 唔可以將「睇唔到」當「缺數」永久封存（Sol r3）。"""
+    sys.path.insert(0, str(SKILLS / "shared_racing" / "scripts"))
+    from corpus_paths import corpus_roots
+    try:
+        bases = list(corpus_roots(Path(root)))
+        if not bases:
+            return False
+        for base in bases:
+            next(iter(os.scandir(base)), None)
+    except OSError:
+        return False
+    return True
+
+
 def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, list, list]:
-    """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）。"""
+    """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）；
+    語料根讀唔到就唔封，當等緊。"""
     per, waiting, offline = {}, [], []
+    scan_ok = None
     for arm in members:
         if registered_expiry_path(arm).exists():
             per[arm.id] = None
@@ -782,6 +801,11 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
         if counts["cutoff"] is not None:
             per[arm.id] = races
         elif today > arm.end_date and not sources["offline"]:
+            if scan_ok is None:
+                scan_ok = corpus_scan_ok(root)
+            if not scan_ok:
+                waiting.append(arm.id)
+                continue
             seal_expiry(arm, counts)
             per[arm.id] = None
         else:
@@ -894,8 +918,12 @@ class NonProductionJudge(RuntimeError):
 
 
 def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_root: Path | None = None) -> dict:
-    if Path(out_path).resolve().parent == verdict_path(arm).resolve().parent:
-        raise ValueError(f"--output 唔准寫入判決鎖目錄 {verdict_path(arm).parent}")
+    out_dir = Path(out_path).resolve().parent
+    locked_dirs = {verdict_path(arm).resolve().parent}
+    if arm.registered:
+        locked_dirs.add(registered_family_lock_path(arm.family_id).resolve().parent)
+    if out_dir in locked_dirs:
+        raise ValueError(f"--output 唔准寫入判決鎖目錄 {sorted(map(str, locked_dirs))}")
     locked = load_verdict(arm)
     if locked:
         previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}

@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE.parents[3] / "shared_wong_choi"))
 import au_hypothesis_forward as F  # noqa: E402
 import au_registered_arm as R  # noqa: E402
 
+_REAL_LOCK_PATH = F.registered_family_lock_path
 REG_AT = "2026-12-10T03:00:00+00:00"          # 悉尼 2026-12-10 14:00
 FAMILY = "au-L4-2026Q4"
 
@@ -468,3 +469,65 @@ def test_notify_hard_splits_long_block():
     assert all(f"L-{i} " in "".join(parts) for i in range(15))
     one = au_notify.split_blocks("y" * 9000)
     assert all(len(p) <= au_notify.LIMIT + 20 for p in one) and "".join(x.split("\n\n（")[0] for x in one) == "y" * 9000
+
+
+# 7. Sol r3 追加
+
+def test_lock_dir_is_trusted_root_not_data_root(monkeypatch, tmp_path):
+    monkeypatch.setenv("WONGCHOI_DATA_ROOT", str(tmp_path / "other"))
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "trusted")
+    assert _REAL_LOCK_PATH(FAMILY) == tmp_path / "trusted" / "forward_verdicts" / f"learning-{FAMILY}.json"
+
+
+def test_output_cannot_target_registered_lock_dir(learn, tmp_path):
+    _root, _state, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    lock_dir = F.registered_family_lock_path(FAMILY).parent
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match="判決鎖目錄"):
+        F.run_arm(arm, "status", lock_dir / "x.json", tmp_path)
+
+
+def test_scan_failure_never_seals_expiry(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, set())
+    monkeypatch.setattr(F, "corpus_scan_ok", lambda root: False)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got == {"state": "waiting_family", "waiting_for": ["L-au-1"]}
+    assert not F.registered_expiry_path(F.registered()[0]["L-au-1"]).exists()
+
+
+def test_corpus_scan_ok_detects_unreadable_root(tmp_path, monkeypatch):
+    import corpus_paths
+    monkeypatch.setattr(corpus_paths, "corpus_roots", lambda root: [tmp_path / "missing"])
+    assert F.corpus_scan_ok(tmp_path) is False
+    monkeypatch.setattr(corpus_paths, "corpus_roots", lambda root: [tmp_path])
+    assert F.corpus_scan_ok(tmp_path) is True
+
+
+def test_status_after_sealed_expiry_never_reports_ready(learn, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    arm = F.registered()[0]["L-au-1"]
+    F.seal_expiry(arm, {"races": 1, "days": 1})
+    monkeypatch.setattr(F, "forward_counts", lambda a, rs: {"races": 9, "days": 9, "cutoff": "2027-01-05",
+                                                             "races_at_cutoff": 9, "days_at_cutoff": 9})
+    monkeypatch.setattr(F, "sydney_today", lambda: "2027-01-05")
+    st = F.status(arm, [], {}, {"days36_89": -1.5})
+    assert st["ready"] is False and st["expired"] is True and st["state"] == "expired"
+
+
+def test_tracker_rejects_malformed_learned_evaluation_but_keeps_static(tmp_path):
+    import au_forward_tracker as T
+    learned = T.ForwardTest("learn_x", "自學", "L-x", "status_file", 3, "場", "a", status_file="l.json", ready_from_status=True)
+    static = T.ForwardTest("st", "靜態", "EXP-1", "status_file", 3, "場", "a", status_file="s.json")
+    (tmp_path / "l.json").write_text(json.dumps({"races_collected": 1, "ready": False, "evaluation": "bogus"}))
+    (tmp_path / "s.json").write_text(json.dumps({"races_collected": 1, "evaluation": {"delta": 0.1}}))  # 舊格式冇 verdict
+    sent = []
+    report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(learned, static))
+    assert report["learn_x"]["error"] and not report["learn_x"]["done"]
+    assert report["st"]["done"] and len(sent) == 1 and "靜態" in sent[0]
