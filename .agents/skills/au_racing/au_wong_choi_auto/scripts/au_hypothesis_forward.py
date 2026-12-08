@@ -471,7 +471,8 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         return [], dict(info, source="no_results")
     try:
         snapshot, created, cutoff = (core.select_prerace_snapshot(
-            meeting_dir, "au", calibration=meeting_dir.name[:10] < arm.start)
+            meeting_dir, "au", calibration=meeting_dir.name[:10] < arm.start,
+            registered_at=arm.registered_at if meeting_dir.name[:10] >= arm.start else None)
             if isinstance(core, StrictJudgeCore) else core.select_prerace_snapshot(meeting_dir, "au"))
     except SnapshotArchiveOffline:
         return [], dict(info, source="offline")
@@ -959,9 +960,9 @@ class StrictJudgeCore:
                 raise ValueError(f"snapshot file hash mismatch: {folder.name}/{name}")
         return created, listed
 
-    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", *, calibration: bool = False, **_kw):
+    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", *, calibration: bool = False, registered_at=None, **_kw):
         meeting_dir = Path(meeting_dir)
-        selection_key = (meeting_dir.name, calibration)
+        selection_key = (meeting_dir.name, calibration, registered_at)
         pinned = self._selected.get(selection_key)
         if pinned is not None:
             # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；同一路徑、仲要喺度、清單一樣先用，否則拋 = 擋住
@@ -973,11 +974,11 @@ class StrictJudgeCore:
                 if (created, listed) != (result[1], self._verified.get(str(folder))):
                     raise ValueError(f"已揀快照判決期間被改：{folder}")
             return result
-        result = self._select_prerace_snapshot(meeting_dir, calibration=calibration)
+        result = self._select_prerace_snapshot(meeting_dir, calibration=calibration, registered_at=registered_at)
         self._selected[selection_key] = (str(meeting_dir), result)
         return result
 
-    def _select_prerace_snapshot(self, meeting_dir: Path, *, calibration: bool = False):
+    def _select_prerace_snapshot(self, meeting_dir: Path, *, calibration: bool = False, registered_at=None):
         import fnmatch
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
         post = self._core.au_prerace_cutoff(meeting_dir) if calibration else None
@@ -1020,6 +1021,11 @@ class StrictJudgeCore:
                         manifest_bytes=manifest_raw, sources=seal_sources, extractor_id="au-v1")
                 except (KeyError, ValueError, TypeError):
                     ok = False
+                if ok and registered_at:
+                    from learning_racing_time import valid_witness
+                    ok = evidence["observed_at"] is not None and valid_witness(
+                        evidence["decision_at"], evidence["observed_at"], evidence["event_start"],
+                        registered_at=registered_at, cutoff=evidence["cutoff"])
                 if ok and (best is None or created > best[1]):
                     best = (folder, created, listed, datetime.fromisoformat(evidence["cutoff"]))
         if best is None:

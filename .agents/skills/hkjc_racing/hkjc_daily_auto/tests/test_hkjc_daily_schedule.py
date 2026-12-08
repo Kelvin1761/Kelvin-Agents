@@ -761,3 +761,29 @@ def test_invalid_readiness_inventory_does_not_block_snapshot(tmp_path, races):
     _official_races(meeting, races)
     snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
     assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['status'] == 'unavailable'
+
+
+@pytest.mark.parametrize('stage', ['preload', 'metadata', 'copy'])
+def test_snapshot_retries_refresh_during_capture(tmp_path, monkeypatch, stage):
+    import shared_wong_choi.immutable_snapshot as snapshots
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    _official_races(meeting, [1])
+    target, name = (schedule, '_bounded_card_read') if stage == 'preload' else (
+        snapshots, '_source_record' if stage == 'metadata' else '_copy_bound_source')
+    original = getattr(target, name)
+    calls = []
+    def refresh_once(*args, **kwargs):
+        if not calls:
+            calls.append(True)
+            card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 19:35\n')
+            raise RuntimeError('snapshot source changed during refresh') if stage != 'preload' else ValueError('file changed during read')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(target, name, refresh_once)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+    sealed = json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())
+    import hashlib
+    assert sealed['source']['1']['sha256'] == hashlib.sha256((snapshot / card.name).read_bytes()).hexdigest()
+    assert (snapshot / card.name).read_bytes() == card.read_bytes()

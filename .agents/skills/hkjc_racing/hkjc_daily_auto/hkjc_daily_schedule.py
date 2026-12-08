@@ -474,6 +474,16 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
 
 
 def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None) -> Path:
+    """Retry a bounded number of times if a source refresh interrupts capture."""
+    for attempt in range(3):
+        try:
+            return _create_prediction_snapshot_once(meeting_dir, at=at)
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 2:
+                raise
+
+
+def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None = None) -> Path:
     """Create an immutable pre-race snapshot; identical reruns reuse the last one."""
     if snapshot_offload_marker(meeting_dir, "Prediction_Snapshots").is_file():
         # A new local folder would hide the offloaded one from every reader.

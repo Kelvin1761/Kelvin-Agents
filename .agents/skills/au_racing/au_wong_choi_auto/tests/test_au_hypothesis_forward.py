@@ -682,3 +682,31 @@ def test_strict_manifest_rejects_fifo(tmp_path):
     os.mkfifo(tmp_path / 'manifest.json')
     with pytest.raises(ValueError):
         F.StrictJudgeCore(object())._verify(tmp_path)
+
+
+def test_registered_selection_prefers_latest_witnessed_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    import learning_sealed_extract as extract
+    meeting = tmp_path / '2026-12-08 Randwick Race 1-1'
+    for name, hour in [('old', 1), ('new', 2)]:
+        folder = meeting / '_prediction_snapshots' / name
+        folder.mkdir(parents=True)
+        files = {'Race_1_Auto_Scoring.csv': b'horse_no\n1\n',
+                 'Race_Start_Times.sealed.json': b'{"races":{"1":"x"}}'}
+        for filename, raw in files.items():
+            (folder / filename).write_bytes(raw)
+        manifest = {'created_at': f'2026-12-08T0{hour}:00:00+00:00',
+                    'files': [{'name': n, 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+    def validate(*args, manifest_bytes, **kwargs):
+        decision = json.loads(manifest_bytes)['created_at']
+        return True, [], {'decision_at': decision, 'event_start': '2026-12-08T04:00:00+00:00',
+                          'cutoff': '2026-12-08T04:00:00+00:00',
+                          'observed_at': '2026-12-08T01:10:00+00:00' if 'T01:' in decision else None}
+    monkeypatch.setattr(extract, 'validate_sealed_extract', validate)
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+    core = F.StrictJudgeCore(Core())
+    selected, _, _ = core.select_prerace_snapshot(meeting, registered_at='2026-12-01T00:00:00+00:00')
+    assert selected.name == 'old'
+    assert len(core.snapshot_candidates(meeting)) == 2
