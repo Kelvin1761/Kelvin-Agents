@@ -219,6 +219,7 @@ ALLOWED = {
     # Not offloaded: the mover only walks AU Archive/ and HKJC meetings. Wire these first if that changes.
     ".agents/skills/nba/nba_daily_auto/nba_daily_schedule.py": "NBA",
     ".agents/skills/nba/nba_daily_auto/nba_no_prediction.py": "NBA",
+    ".agents/skills/nba/nba_reflector/scripts/fetch_nba_results.py": "NBA: reads the sealed live-folder manifest to fail closed on missing results (NBA snapshots are not offloaded)",
     ".agents/skills/nba/nba_reflector/scripts/nba_daily_review_archive.py": "NBA: archive copies snapshots, leaves the evidence path (EXP-20261125-03)",
     ".agents/scripts/evidence_integrity.py": "read-only checker; resolves through wongchoi_paths (offload marker) like the reviewer",
     ".agents/scripts/nba_ml/nba_ml_pit.py": "NBA",
