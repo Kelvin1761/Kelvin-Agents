@@ -201,10 +201,12 @@ def test_analyse_bets_only_on_a_valid_quote_at_or_above_two():
 
 def test_report_and_sidecar_are_bound_and_the_sidecar_carries_what_the_dashboard_shows(tmp_path):
     odds, package = game()
+    odds["captured_at_utc"] = "2026-12-08T01:00:00+00:00"
     ok = lambda o, legs: Quoted({"status": "ok", "decimal_odds": 2.1})  # noqa: E731
     legs, combo, quote, diag = analyse(odds, package, quote=ok, valid=lambda q, o, l: True)
     text = report.render(odds, package, legs, combo, quote, diag)
     payload = report.sidecar(text, odds, package, legs, combo, quote, diag)
+    assert payload["captured_at_utc"] == odds["captured_at_utc"]
     assert payload["report_sha256"] == hashlib.sha256(text.encode()).hexdigest()
     (combo_row,) = payload["combos"]
     assert combo_row["heading"].endswith("組合賠率 @2.1") and f"### {combo_row['heading']}" in text
