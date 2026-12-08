@@ -121,7 +121,18 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
         if tips.get('date') != key['date'] or key['game'] not in tips.get('games', {}):
             raise ValueError('no_event_start')
         game = tips['games'][key['game']]
-    start = _utc(game['start'])
+    source_start = _utc(game['start'])
+    start = source_start
+    if 'sources' in seal and 'espn_event_id' in entry:
+        if entry['espn_event_id'] != game['espn_event_id']:
+            raise ValueError('entity_key_mismatch')
+        starts = [source_start, _utc(game['book_start'])]
+        if 'schedule_start_utc' in entry:
+            live = _utc(entry['schedule_start_utc'])
+            if any(abs((live - t).total_seconds()) > 900 for t in starts):
+                raise ValueError('no_trusted_start')
+            starts.append(live)
+        start = min(starts)
     if (start != _utc(entry['start_utc']) or game.get('date') != key['date']
             or key['game'] != game['away_abbr'] + '_' + game['home_abbr']
             or start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date']):
@@ -129,7 +140,7 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
     if time_only:
         return {'entity_key': key, 'atom': None, 'decision_at': manifest['created_at'],
                 'event_start': start.isoformat(), 'cutoff': start.isoformat(),
-                'sportsbet_event_id': game['event_id']}
+                'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
     payload = _json(sources[name])
     try:
         sidecar_start = _utc(payload.get('game_date'))
@@ -149,8 +160,7 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
             or payload.get('away') != game['away'] or payload.get('home') != game['home']
             or str(payload.get('sportsbet_event_id') or '') != game['event_id']):
         raise ValueError('entity_key_mismatch')
-    start = _utc(game['start'])
-    if start != _utc(entry['start_utc']) or start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date'] or start != sidecar_start:
+    if start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date'] or source_start != sidecar_start:
         raise ValueError('entity_key_mismatch')
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('invalid_snapshot_role')
@@ -177,7 +187,7 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
         raise ValueError('atom_mismatch')
     reconstructed = {'date': manifest['target_date'], 'game': name[len('Game_'):-len('_Full_Analysis.md.market_legs.json')],
                      'player': leg['player'], 'market': leg['market'], 'line': leg['line'], 'side': leg.get('side') or 'over'}
-    return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id']}
+    return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
 
 
 EXTRACTORS = {
@@ -454,10 +464,11 @@ def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None
         if time_ok:
             groups.setdefault(game, []).append((None, time_ev, True))
         groups.setdefault(game, []).append((reason, ev, comparison))
-    # Join different Sydney dates only when a verified Sportsbet ID links them.
+    # Prefer the official event ID; older seals can only use the bookmaker ID.
     clusters = []
     for entries in groups.values():
-        ids = {ev['sportsbet_event_id'] for _, ev, _ in entries if ev is not None}
+        ids = {('espn', ev['espn_event_id']) if ev.get('espn_event_id') else
+               ('sportsbet', ev['sportsbet_event_id']) for _, ev, _ in entries if ev is not None}
         matching = [cluster for cluster in clusters if cluster[0] & ids]
         for cluster in matching:
             ids.update(cluster[0]); entries.extend(cluster[1]); clusters.remove(cluster)

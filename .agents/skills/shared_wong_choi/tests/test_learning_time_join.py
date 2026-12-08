@@ -652,3 +652,31 @@ def test_nba_dual_source_seal_extraction_and_tampering():
     seal['sources']['A_B'][odds_name] = hashlib.sha256(sources[odds_name]).hexdigest()
     _replace_source(manifest, sources, 'Tip_Off_Times.sealed.json', _raw(seal))
     assert not _check('nba', atom, key, manifest, sources)[0]
+
+
+def test_nba_espn_id_joins_changed_bookmaker_ids_across_dates(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('nba')
+    def version(day, start, book_id, created):
+        m, s = json.loads(_raw(manifest)), dict(sources)
+        m['event_id'] = m['target_date'] = day
+        m['created_at'] = created
+        side_name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+        side = json.loads(s[side_name]); side.update(game_date=start, away='A', home='B', sportsbet_event_id=book_id)
+        _replace_source(m, s, side_name, _raw(side))
+        names = ('nba_game_data_A_B.json', 'Sportsbet_Odds_A_B.json')
+        m['files'].extend({'name': n, 'sha256': '', 'bytes': 0} for n in names)
+        _replace_source(m, s, names[0], _raw({'meta': {'game_id': 'same-espn', 'date': start, 'away': {'abbr': 'A'}, 'home': {'abbr': 'B'}}}))
+        _replace_source(m, s, names[1], _raw({'target_analysis_date': day, 'away_team': 'A', 'home_team': 'B', 'sportsbet_event_id': book_id, 'event_start_time': start}))
+        seal = {'status': 'ok', 'decision_at': created, 'captured_at_utc': created,
+                'games': {'A_B': {'event_id': 'A_B', 'espn_event_id': 'same-espn', 'start_utc': start}},
+                'sources': {'A_B': {n: hashlib.sha256(s[n]).hexdigest() for n in names}}}
+        _replace_source(m, s, 'Tip_Off_Times.sealed.json', _raw(seal))
+        return {'entity_key': dict(key, date=day), 'manifest_bytes': _raw(m), 'sources': s}
+    early = version('2026-12-08', '2026-12-08T04:00:00Z', '123', '2026-12-08T02:00:00Z')
+    early['comparison_only'] = True
+    later = version('2026-12-09', '2026-12-09T05:00:00Z', '456', '2026-12-08T04:15:00Z')
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 4, 30, tzinfo=timezone.utc))
+    result = sealed.extract_nba_samples(atom, [early, later], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert not result['samples'] and result['excluded']['conflict'] == 1

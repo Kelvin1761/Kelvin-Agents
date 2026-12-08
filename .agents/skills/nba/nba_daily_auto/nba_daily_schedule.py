@@ -706,7 +706,17 @@ def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, c
             if (side_start != start or side.get('away') != game['away'] or side.get('home') != game['home']
                     or str(side.get('sportsbet_event_id') or '') != game['event_id']):
                 continue
-            seal['games'][tag] = {'event_id': tag, 'start_utc': game['start']}
+            starts = [start, datetime.fromisoformat(game['book_start'])]
+            live = (event_starts or {}).get(tag)
+            if live is not None:
+                if live.utcoffset() is None or any(abs((live - t).total_seconds()) > 900 for t in starts):
+                    continue
+                starts.append(live)
+            entry = {'event_id': tag, 'start_utc': min(starts).astimezone(timezone.utc).isoformat(),
+                     'espn_event_id': game['espn_event_id']}
+            if live is not None:
+                entry['schedule_start_utc'] = live.astimezone(timezone.utc).isoformat()
+            seal['games'][tag] = entry
             seal['sources'][tag] = {n: hashlib.sha256(raw).hexdigest() for n, raw in
                                      ((espn_name, espn_raw), (odds_name, odds_raw))}
             seal['no_trusted_start'].remove(tag)

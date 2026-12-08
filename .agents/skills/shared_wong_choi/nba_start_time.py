@@ -30,4 +30,6 @@ def trusted_game(espn_raw, odds_raw, tag, day):
         raise ValueError('no_trusted_start')
     return {'date': day, 'away': away, 'home': home, 'away_abbr': away,
             'home_abbr': home, 'event_id': str(odds['sportsbet_event_id']),
+            'espn_event_id': str(espn.get('game_id') or ''),
+            'book_start': book.astimezone(timezone.utc).isoformat(),
             'start': start.astimezone(timezone.utc).isoformat()}
