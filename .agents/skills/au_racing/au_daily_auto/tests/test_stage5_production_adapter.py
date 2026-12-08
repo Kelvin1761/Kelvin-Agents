@@ -375,3 +375,11 @@ def test_sealed_unknown_venue_is_unavailable(tmp_path):
     (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Unknown Ascot Circuit', 'races': {'1': '2026-12-08T12:00:00'}}))
     result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
     assert result == {'status': 'unavailable', 'reason': 'unknown_venue'}
+
+
+def test_sealed_rejects_excessive_legacy_folder_count(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    folder = tmp_path / '2026-10-04 Test Race 1-1000000000'; folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps(
+        {'venue': 'Test', 'races': {'1': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'

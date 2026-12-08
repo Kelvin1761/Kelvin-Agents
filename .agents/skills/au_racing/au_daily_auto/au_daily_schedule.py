@@ -3094,6 +3094,8 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime, raw: bytes | N
         tz_basis = {"timezone": zone, "state": state,
                     "source": "venue_state_exact"}
         count = int(folder_count.group(2))
+        if count > 12:
+            raise ValueError("invalid race count")
         if any(not re.fullmatch(r"[1-9]\d*", str(k)) or int(k) > count for k in list(races) + data.get("abandoned", [])):
             raise ValueError("invalid race number")
         known = {m.group(1) for p in folder.glob("Race_*_*")

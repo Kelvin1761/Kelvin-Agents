@@ -697,8 +697,10 @@ def test_snapshot_rejects_card_replaced_after_timetable(tmp_path, monkeypatch):
         card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 19:35\n')
         return original(*args, **kwargs)
     monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace_before_capture)
-    with pytest.raises(RuntimeError, match='changed after timetable'):
-        schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text()) == {
+        'status': 'unavailable', 'reason': 'racecard_changed'}
+    assert (snapshot / card.name).read_bytes() == card.read_bytes()
 
 
 def test_snapshot_source_read_is_bounded(tmp_path, monkeypatch):
@@ -749,3 +751,13 @@ def test_optional_readiness_replacement_uses_captured_copy(tmp_path, monkeypatch
     snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
     assert (snapshot / 'Extraction_Readiness.json').read_bytes() == original_bytes
     assert '1' in json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['races']
+
+
+@pytest.mark.parametrize("races", [[1, 3], [1, 15], [1, 1000000000], [1, 1]])
+def test_invalid_readiness_inventory_does_not_block_snapshot(tmp_path, races):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / '12-08 Race 1 排位表.md').write_text(
+        '場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, races)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['status'] == 'unavailable'

@@ -431,8 +431,10 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
         readiness = json.loads(readiness_raw if readiness_raw is not None else _bounded_card_read(meeting_dir / "Extraction_Readiness.json"))
         official = {str(row["race"]) for row in readiness["races"]}
         if (readiness.get("meeting_date", "").replace("/", "-") != meeting_day.isoformat()
-                or not official or len(official) != readiness["expected_races"]
-                or any(not n.isdigit() or int(n) < 1 for n in official)):
+                or not official or len(official) != len(readiness["races"])
+                or len(official) != readiness["expected_races"]
+                or any(not re.fullmatch(r"[1-9]\d?", n) or int(n) > 14 for n in official)
+                or official != {str(n) for n in range(1, len(official) + 1)}):
             raise ValueError("invalid official race inventory")
         known.update(official)
         races, sources = {}, {}
@@ -461,6 +463,8 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
                 continue
         if not races:
             raise ValueError("no readable race start times")
+        if any(not re.fullmatch(r"[1-9]\d?", n) or int(n) > 14 for n in known):
+            raise ValueError("invalid race number")
         known.update(str(n) for n in range(1, max(map(int, known)) + 1))
         result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
                   "source": sources, "races": races, "missing": sorted(known - races.keys())}
@@ -535,8 +539,8 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
                 reuse_signature = manifest["signature"]
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             pass
-    return create_immutable_snapshot(
-        meeting_dir, domain="hkjc", event_id=meeting_dir.name,
+    snapshot_args = dict(
+        domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
         expected_source_hashes={name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
@@ -545,6 +549,20 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),
     )
+    try:
+        return create_immutable_snapshot(meeting_dir, **snapshot_args)
+    except RuntimeError as exc:
+        if str(exc) != "snapshot source changed after timetable capture":
+            raise
+        # The captured timetable no longer describes the source being archived.
+        # Preserve the snapshot, but never publish an unverified timetable.
+        snapshot_args["additional_files"] = dict(additional, **{
+            "Race_Start_Times.sealed.json": b'{"status": "unavailable", "reason": "racecard_changed"}\n',
+        })
+        snapshot_args["expected_source_hashes"] = None
+        snapshot_args["reuse_additional_files"] = None
+        snapshot_args["reuse_signature"] = None
+        return create_immutable_snapshot(meeting_dir, **snapshot_args)
 
 
 ODDS_ALERT_EVERY = 6
