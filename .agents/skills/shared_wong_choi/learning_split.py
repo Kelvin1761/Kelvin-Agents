@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -40,8 +41,109 @@ def hkjc_dev_dates(meeting_dirs):
     return [d for d in _dates(meeting_dirs) if '2020-09-01' <= d <= '2024-07-31']
 
 
+_CUTOFF = '2026-12-01'
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def _dev_day(value):
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value and value < _CUTOFF
+    except ValueError:
+        return False
+
+
+def nba_dev_ids(records):
+    keys = set()
+    for row in records:
+        day = row.get('day')
+        if not _dev_day(day) or row.get('state') not in ('won', 'lost'):
+            continue
+        identity = row.get('id')
+        if identity is None or identity == '':
+            legs = row.get('legs') or []
+            leg = legs[0] if len(legs) == 1 else row
+            fields = (day, row.get('game_tag'), leg.get('player'), leg.get('market'),
+                      leg.get('ou_line', leg.get('line')), leg.get('side'))
+            if any(v is None or v == '' or '|' in str(v) for v in fields):
+                raise ValueError('missing or ambiguous NBA identity')
+            identity = '|'.join(map(str, fields))
+        keys.add(str(identity))
+    return sorted(keys)
+
+
+def tennis_dev_ids(rows):
+    return sorted({str(row['id']) for row in rows
+                   if _dev_day(row.get('match_date'))
+                   and row.get('result_status') in ('WON', 'LOST')
+                   and row.get('id') is not None})
+
+
+def _tennis_rows(path):
+    # SQL restricts the returned data to development dates before it leaves SQLite.
+    uri = Path(path).resolve().as_uri() + '?mode=ro'
+    with sqlite3.connect(uri, uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            "SELECT f.id, f.match_date, p.result_status FROM featured_picks f "
+            "JOIN prop_tracker p ON p.id = f.prop_id "
+            "WHERE f.match_date < ? AND p.result_status IN ('WON', 'LOST')", (_CUTOFF,))]
+
+
+def _nba_records():
+    # Reuse tracking's publication/settlement rules, restricted before opening a day.
+    sys.path.insert(0, str(_REPO / 'Horse_Racing_Dashboard'))
+    from backend.services import nba_tracking as tracking
+    from backend.services.multisport_exporter import nba_report_sidecar
+    folders = {}
+    for root in tracking._tracking_roots(_REPO):
+        for folder in Path(root).glob('????-??-?? NBA Analysis*'):
+            day = folder.name[:10]
+            if _dev_day(day) and day >= tracking.FEATURED_START_DATE:
+                folders.setdefault(day, []).append(folder)
+    ledger = Path(os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT') or
+                  Path.home() / 'WongChoiData' / 'NBA_Market_Eval')
+    records = []
+    for day, sources in sorted(folders.items()):
+        actuals, excluded = {}, set()
+        with (ledger / 'ledger' / f'{day}.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                row = json.loads(line)
+                if row.get('target_date') != day:
+                    continue
+                if row.get('row_type') == 'no_prediction':
+                    excluded.add(row.get('game_tag'))
+                elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit', 'miss', 'void'}
+                      and tracking._verified_settlement(row)):
+                    actuals.setdefault(tracking._key(row.get('game_tag'), row)[:3], row)
+        if None in excluded:
+            continue
+        publications = []
+        for folder in sources:
+            publications.extend(tracking.verified_published_reports(folder, day, tracking._firewall(), all_publications=True))
+        seen, picks = set(), []
+        for tag, report, odds_path, published in sorted(
+                publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
+            if tag in excluded or tag in seen:
+                continue
+            sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+            odds = json.loads(odds_path.read_text())
+            if nba_report_sidecar(report):
+                seen.add(tag)
+                picks.extend((pick, tag, report, odds, published) for pick in sidecar.get('featured') or []
+                             if tracking._valid_pick(pick))
+        records.extend(tracking._featured_records(day, picks, actuals, sources))
+    return records
+
+
+def _tennis_db():
+    pointer = Path.home() / '.wongchoi_tennis_db'
+    if pointer.exists():
+        return Path(pointer.read_text(encoding='utf-8').strip()).expanduser()
+    return _REPO / 'tennis-wong-choi' / 'tennis_wc.db'
+
+
 def _path(control_root, domain):
-    if domain not in ('au', 'hkjc'):
+    if domain not in ('au', 'hkjc', 'nba', 'tennis'):
         raise ValueError('unsupported domain')
     return Path(control_root) / 'learning' / 'splits' / f'{domain}.json'
 
@@ -99,11 +201,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     freeze = sub.add_parser('freeze')
-    freeze.add_argument('--domain', choices=('au', 'hkjc'), required=True)
+    freeze.add_argument('--domain', choices=('au', 'hkjc', 'nba', 'tennis'), required=True)
     freeze.add_argument('--control-root', type=Path, required=True)
-    freeze.add_argument('--corpus-root', type=Path, required=True)
+    freeze.add_argument('--corpus-root', type=Path)
     freeze.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    if args.domain in ('nba', 'tennis'):
+        try:
+            rows = _nba_records() if args.domain == 'nba' else _tennis_rows(_tennis_db())
+            keys = (nba_dev_ids if args.domain == 'nba' else tennis_dev_ids)(rows)
+            if not keys:
+                raise ValueError('no eligible records')
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ImportError) as exc:
+            print(f'power_profile_missing: {exc}', file=sys.stderr)
+            return 1
+        print(f'{args.domain}: {len(keys)} dev ids')
+        if not args.dry_run:
+            freeze_split(args.control_root, args.domain, keys,
+                         'settled non-void picks; date before 2026-12-01',
+                         {'source': 'nba_tracking' if args.domain == 'nba' else 'featured_picks'})
+        return 0
+    if args.corpus_root is None:
+        parser.error('--corpus-root is required for au and hkjc')
     meetings = [p for p in args.corpus_root.iterdir() if p.is_dir()]
     keys = (au_dev_dates if args.domain == 'au' else hkjc_dev_dates)(meetings)
     print(f'{args.domain}: {len(keys)} dev dates')
@@ -112,7 +231,8 @@ def main():
                 else '2020-09-01 through 2024-07-31 inclusive')
         freeze_split(args.control_root, args.domain, keys, rule,
                      {'corpus_root': str(args.corpus_root), 'meeting_directories': len(meetings)})
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -68,3 +68,73 @@ def test_cli_dry_run_and_freeze(tmp_path):
     assert not control.exists()
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     assert split.read_split(control, 'au')['keys'] == ['2024-01-01']
+
+
+def test_sports_ids_boundaries_and_stability(tmp_path):
+    leg = {'player': 'A', 'market': 'pts', 'ou_line': 21.5, 'side': 'over'}
+    base = {'day': '2026-11-30', 'game_tag': 'X_Y', 'state': 'won', 'legs': [leg]}
+    nba = [base, {**base, 'id': 'fixed', 'state': 'lost'},
+           {**base, 'state': 'void'}, {**base, 'state': 'pending'},
+           {**base, 'day': '2026-12-01'}, {**base, 'day': 'invalid'}]
+    keys = split.nba_dev_ids(nba)
+    assert keys == ['2026-11-30|X_Y|A|pts|21.5|over', 'fixed']
+    assert split._keys_hash(keys) == split._keys_hash(split.nba_dev_ids(list(reversed(nba))))
+    rows = [{'id': i, 'match_date': day, 'result_status': status} for i, day, status in [
+        (1, '2026-11-30', 'WON'), (2, '2026-11-30', 'LOST'),
+        (3, '2026-11-30', 'VOID'), (4, '2026-11-30', 'PENDING'),
+        (5, '2026-12-01', 'WON')]]
+    assert split.tennis_dev_ids(rows) == ['1', '2']
+    assert split._keys_hash(split.tennis_dev_ids(rows)) == split._keys_hash(split.tennis_dev_ids(rows[::-1]))
+
+
+def test_tennis_sql_readonly_and_cli_dry_run(tmp_path, monkeypatch, capsys):
+    import sqlite3
+    db = tmp_path / 'tennis.db'
+    with sqlite3.connect(db) as conn:
+        conn.executescript('CREATE TABLE featured_picks (id INTEGER, prop_id INTEGER, match_date TEXT);'
+                           'CREATE TABLE prop_tracker (id INTEGER, result_status TEXT);'
+                           "INSERT INTO featured_picks VALUES (1, 11, '2026-11-30'), (2, 12, '2026-12-01');"
+                           "INSERT INTO prop_tracker VALUES (11, 'WON'), (12, 'WON');")
+    monkeypatch.setattr(split, '_tennis_db', lambda: db)
+    control = tmp_path / 'control'
+    monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'tennis',
+                                     '--control-root', str(control), '--dry-run'])
+    assert split.main() == 0
+    assert '1 dev ids' in capsys.readouterr().out
+    assert not control.exists()
+    monkeypatch.setattr(split, '_tennis_db', lambda: tmp_path / 'missing.db')
+    assert split.main() == 1
+    assert 'power_profile_missing' in capsys.readouterr().err
+    assert not control.exists()
+
+
+def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
+    control = tmp_path / 'control'
+    monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
+                                     '--control-root', str(control), '--dry-run'])
+    monkeypatch.setattr(split, '_nba_records', lambda: [{'id': 'x', 'day': '2026-11-30', 'state': 'won'}])
+    assert split.main() == 0
+    assert '1 dev ids' in capsys.readouterr().out
+    assert not control.exists()
+    monkeypatch.setattr(split, '_nba_records', lambda: [])
+    assert split.main() == 1
+    assert 'power_profile_missing' in capsys.readouterr().err
+    assert not control.exists()
+
+
+def test_sports_freeze_manifest_and_missing_never_write(tmp_path, monkeypatch):
+    row = {'id': 'nba:2026-11-30:X:featured', 'day': '2026-11-30', 'state': 'won'}
+    monkeypatch.setattr(split, '_nba_records', lambda: [row])
+    control = tmp_path / 'control'
+    monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
+                                     '--control-root', str(control)])
+    assert split.main() == 0
+    manifest = split.read_split(control, 'nba')
+    assert manifest['keys'] == [row['id']]
+    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row]))
+    other = tmp_path / 'empty'
+    monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
+                                     '--control-root', str(other)])
+    monkeypatch.setattr(split, '_nba_records', lambda: [])
+    assert split.main() == 1
+    assert not other.exists()
