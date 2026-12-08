@@ -40,6 +40,14 @@ def season(d):
     return int(d[:4]) if int(d[5:7]) >= 9 else int(d[:4]) - 1
 
 
+def dev_scored_keys(baseline, keys):
+    """Keys the development evaluator scores after season calibration."""
+    lo, hi = WIN['dev']
+    return [k for k in keys if lo <= baseline[k]['date'] <= hi
+            and season(baseline[k]['date']) in (2021, 2022, 2023)
+            and sum(1 for h in baseline[k]['horses'] if h['pos'] and h['pos'] <= 3) >= 3]
+
+
 def load(p):
     return {(x["meeting"], x["race"]): x for x in map(json.loads, open(p)) if "horses" in x}
 
@@ -146,7 +154,7 @@ def main():
         for ts in (2021, 2022, 2023):
             tr = [k for k in devk if season(B[k]["date"]) < ts]
             params[ts] = (fit([B[k] for k in tr]), fit([CC[k] for k in tr if k in CC]))
-        test = [k for k in test if season(B[k]["date"]) in params]
+        test = dev_scored_keys(B, keys)
         par = lambda k: params[season(B[k]["date"])]
         t2par = {ts: (fit_top2(B, CC, [k for k in devk if season(B[k]["date"]) < ts], False),
                       fit_top2(B, CC, [k for k in devk if season(B[k]["date"]) < ts], True)) for ts in params}

@@ -730,13 +730,19 @@ def test_devdata_symlink_rejected_before_read(tmp_path, monkeypatch):
 
 def test_power_eligibility_uses_ruler_rules():
     import learning_power
-    au = {'races': [
-        {'date': '2026-08-05', 'meeting': 'm', 'race': 1, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]},
-        {'date': '2026-08-04', 'meeting': 'm', 'race': 2, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]},
-        {'date': '2026-08-05', 'meeting': 'm', 'race': 3, 'rows': [{'pos': p} for p in (2, 3, 4, 5)]},
-    ]}
-    assert learning_power.eligible_count('au', json.dumps(au).encode()) == 1
-    hkjc = [{'date': '2024-07-31', 'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
-            {'date': '2024-08-01', 'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
-            {'date': '2024-07-31', 'horses': [{'pos': p} for p in (1, 2, 3)]}]
-    assert learning_power.eligible_count('hkjc', ''.join(json.dumps(r) + '\n' for r in hkjc).encode()) == 1
+    from datetime import date, timedelta
+    races = [{'date': (date(2026, 8, 5) + timedelta(days=i)).isoformat(),
+              'meeting': 'm', 'race': i, 'rows': [{'pos': p} for p in (1, 2, 3, 4)]}
+             for i in range(21)]
+    count = lambda rows: learning_power.eligible_count('au', json.dumps({'races': rows}).encode())
+    assert count(races[:20]) == 0
+    assert count(races) == 1
+    hkjc = [{'date': '2020-09-01', 'meeting': 'm', 'race': 1,
+             'horses': [{'pos': p} for p in (1, 2, 3, 4)]},
+            {'date': '2021-09-01', 'meeting': 'm', 'race': 2,
+             'horses': [{'pos': p} for p in (1, 2, 3)]},
+            {'date': '2021-09-02', 'meeting': 'm', 'race': 3,
+             'horses': [{'pos': p} for p in (1, 2, 4, 5)]}]
+    count_hk = lambda rows: learning_power.eligible_count('hkjc', ''.join(json.dumps(r) + '\n' for r in rows).encode())
+    assert count_hk(hkjc[:1]) == 0
+    assert count_hk(hkjc) == 1

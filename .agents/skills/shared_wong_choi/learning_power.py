@@ -30,12 +30,21 @@ def eligible_count(domain, raw):
         if str(scripts) not in sys.path:
             sys.path.insert(0, str(scripts))
         import au_logloss_ruler
-        return len(au_logloss_ruler.eligible(json.loads(raw)['races']))
+        races = au_logloss_ruler.eligible(json.loads(raw)['races'])
+        days = au_logloss_ruler.scored_days(races)
+        return sum(r['date'] in days for r in races)
     path = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts' / 'power_precheck.py'
     spec = importlib.util.spec_from_file_location('learning_power_precheck', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return len(module.hkjc_slope_races([json.loads(line) for line in raw.decode().splitlines() if line.strip()]))
+    lines = [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
+    if not module.hkjc_slope_races(lines):
+        return 0
+    spec = importlib.util.spec_from_file_location('learning_hkjc_ruler', module.HKJC_V5)
+    ruler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ruler)
+    races = {(x['meeting'], x['race']): x for x in lines if 'horses' in x}
+    return len(ruler.dev_scored_keys(races, sorted(races)))
 
 
 def summarize_runs(report):

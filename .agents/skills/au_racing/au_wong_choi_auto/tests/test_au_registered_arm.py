@@ -52,6 +52,18 @@ import pytest as _pytest
 import au_registered_arm as _ra
 
 
+def test_safe_path_rejects_parent_traversal_before_collapsing_link(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (root / 'link').symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match='parent traversal'):
+        _ra._safe_path(root / 'link' / '..' / 'file', root)
+    with pytest.raises(ValueError, match='parent traversal'):
+        _ra._safe_path(root, root / 'link' / '..')
+
+
 @pytest.mark.parametrize('case', ['meeting_symlink', 'wrong_offload', 'offload_symlink', 'valid_offload'])
 def test_snapshot_collector_checks_identity_before_selection(tmp_path, monkeypatch, case):
     import corpus_paths

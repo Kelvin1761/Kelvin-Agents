@@ -52,6 +52,11 @@ def eligible(races):
     return sorted(out, key=lambda r: (r["date"], r["meeting"], r["race"]))
 
 
+def scored_days(races):
+    """Days scored after the walk-forward warmup, for eligible races."""
+    return set(sorted({r['date'] for r in races})[WARMUP_DAYS:])
+
+
 def _xy(race, raws=None, version="v1"):
     """→ (X, y)。v1：X = raw − 場均（一欄）；v2：再加 logit(3/N) 一欄。"""
     r = np.array([x["ability"] for x in race["rows"]], float) if raws is None else raws
@@ -80,12 +85,13 @@ def calibrations(races, version="v1"):
 
     預設 v1：`au_trainer_residual_table`（live 表）用緊 (a, α)，唔好靜靜改佢。"""
     days = sorted({r["date"] for r in races})
+    scored_days_set = scored_days(races)
     by = defaultdict(list)
     for r in races:
         by[r["date"]].append(r)
     out, X, Y, cur = {}, [], [], None
     for i, d in enumerate(days):
-        if i >= WARMUP_DAYS:
+        if d in scored_days_set:
             if cur is None or (i - WARMUP_DAYS) % REFIT_EVERY == 0:
                 cur = _fit(np.concatenate(X), np.concatenate(Y))
             out[d] = cur

@@ -136,7 +136,10 @@ class PinnedSnapshotCore:
 
 def _safe_path(path, trusted_root):
     """Reject links in every component before resolving or reading a path."""
-    path, trusted_root = Path(os.path.abspath(path)), Path(os.path.abspath(trusted_root))
+    path, trusted_root = Path(path), Path(trusted_root)
+    if '..' in path.parts or '..' in trusted_root.parts:
+        raise ValueError('parent traversal rejected')
+    path, trusted_root = path.absolute(), trusted_root.absolute()
     for part in (path, *path.parents):
         if part.is_symlink():
             raise ValueError(f"symlink rejected: {part}")
@@ -153,14 +156,12 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     sys.path.insert(0, str(F.SKILLS / "shared_racing" / "scripts"))
     from corpus_paths import corpus_roots
     import wongchoi_paths as paths
-    au_root = Path(paths.AU_RACING)
-    _safe_path(au_root, au_root)
+    au_root = _safe_path(paths.AU_RACING, paths.AU_RACING)
     # corpus_roots probes Archive, so check it before that probe can follow a link.
     for dirname in ("Archive",):
         _safe_path(au_root / dirname, au_root)
     roots = corpus_roots(au_root)
-    for base in roots:
-        _safe_path(base, au_root)
+    roots = [_safe_path(base, au_root) for base in roots]
     core = F.H1._core()
     zero = {t.key: 0.0 for t in arm.terms}
     races = []
@@ -190,8 +191,9 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
                         raise ValueError('offload target does not match meeting')
                     archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
                     target = _safe_path(archive_root / rel, archive_root)
-                    target = paths.prediction_snapshot_dir(folder, snap_name)
-                    _safe_path(target, archive_root)
+                    resolved_target = _safe_path(paths.prediction_snapshot_dir(folder, snap_name), archive_root)
+                    if resolved_target != target:
+                        raise ValueError('offload target differs from verified path')
                 except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
                     raise ValueError(f"invalid offload marker: {name}") from exc
             if target.is_dir():
