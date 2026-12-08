@@ -24,26 +24,34 @@ def setup(root):
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (arm['family'] + '.json')).write_text(json.dumps(family))
     (root / 'learning' / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2026-12-01', domain='au', cohort=arm['cohort'], direction=arm['direction'])) + '\n')
-    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': 'original', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': 'horse', 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
-    screen = {'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
+    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': 'horse', 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
+    screen = {'generated_at': '2026-11-30T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
-    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01', 'status': 'power_ok', 'power': {'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'baseline': {'sha256': 'b'*64, 'window_end': '2026-06-30'}}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01'}]}))
+    base_sha = hashlib.sha256(base.read_bytes()).hexdigest()
+    (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': base_sha, 'window_end': '2026-06-30'}}))
+    path = root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    path.parent.mkdir(parents=True)
+    dev_raw, dev_info = proposer.dev_snapshot(base.read_bytes(), 'au', '2026-06-30')
+    dev_path = path.with_suffix('.devdata'); dev_path.write_bytes(dev_raw)
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': {'path': str(base), 'sha256': base_sha, 'window_end': '2026-06-30'}, 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
     proposal['proposal_sha256'] = proposer.content_digest(proposal)
-    (root / 'proposal.json').write_text(json.dumps(proposal))
-    (root / 'proposal.sha256').write_text(hashlib.sha256((root / 'proposal.json').read_bytes()).hexdigest())
+    path.write_text(json.dumps(proposal))
+    path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     return arm, package
 
 def run(root, arm, package):
-    registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'proposal.json')
+    registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
 
 def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     arm, package = setup(tmp_path)
-    first = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
-    assert registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=1), proposal=tmp_path / 'proposal.json') == first
+    first = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
+    assert registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=1), proposal=tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json') == first
     assert len(registry.verify(tmp_path)) == 1
     changed = copy.deepcopy(package); changed['metadata']['baseline'] = 'different'
-    assert registry.register(arm, 'H-1', changed, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json') == first
+    with pytest.raises(ValueError, match='conflict'):
+        registry.register(arm, 'H-1', changed, root=tmp_path, now=NOW, proposal=tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
     manifest = tmp_path / 'learning' / 'arms' / 'arm-1' / (first + '.json')
     manifest.write_bytes(manifest.read_bytes() + b' ')
     with pytest.raises(ValueError, match='manifest'): registry.verify(tmp_path)
@@ -103,7 +111,7 @@ def test_observations_and_strict_boundary(tmp_path):
 @pytest.mark.parametrize('replacement', ['missing', 'different'])
 def test_registered_id_cannot_be_replaced(tmp_path, replacement):
     arm, package = setup(tmp_path)
-    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
     path = tmp_path / 'learning' / 'arms' / 'arm-1' / (sha + '.json')
     data = json.loads(path.read_bytes()); path.unlink()
     if replacement == 'different':

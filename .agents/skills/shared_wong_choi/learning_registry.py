@@ -17,6 +17,7 @@ import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
 SHA = re.compile(r'^[0-9a-f]{64}$')
+SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
@@ -35,6 +36,14 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             files = list(folder.glob('*.json'))
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
                 raise ValueError('registered manifest missing or hash mismatch')
+            prior = dsl.load_dsl_json(files[0].read_text())
+            meta = package.get('metadata', {})
+            if (prior.get('dsl') != obj or prior.get('hypothesis_id') != hypothesis_id or
+                prior.get('signoff') != package.get('signoff') or
+                any(prior.get(k) != v for k, v in meta.items()) or
+                set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
+                prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
+                raise ValueError('arm ID conflict')
             return sha
         return _register_locked(obj, hypothesis_id, package, proposal=proposal, root=root, now=now, chain=chain, rows=rows)
 
@@ -69,15 +78,29 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     arm_id = metadata['arm_id']
     if not SAFE.fullmatch(arm_id) or not SHA.fullmatch(metadata['source_atomic_sha256']): raise ValueError('invalid arm ID or source hash')
     if metadata['source_atomic_sha256'] != hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(): raise ValueError('atomic catalogue hash mismatch')
-    raw_proposal = Path(proposal).read_bytes()
+    proposal_path = Path(proposal).absolute()
+    proposal_root = (root / 'learning' / 'proposals').absolute()
+    try:
+        relative = proposal_path.relative_to(proposal_root)
+    except ValueError as exc:
+        raise ValueError('proposal outside formal directory') from exc
+    if any(part in ('.', '..') for part in relative.parts) or len(relative.parts) != 3:
+        raise ValueError('invalid formal proposal path')
+    for path in (proposal_root, proposal_root / relative.parts[0], proposal_root / relative.parts[0] / relative.parts[1], proposal_path, proposal_path.with_suffix('.sha256')):
+        if path.is_symlink(): raise ValueError('proposal symlink rejected')
+    if not proposal_path.resolve().is_relative_to(proposal_root.resolve()): raise ValueError('proposal outside formal directory')
+    raw_proposal = proposal_path.read_bytes()
     proposal_sha = learning_proposer.proposal_digest(proposal)
     if hashlib.sha256(raw_proposal).hexdigest() != proposal_sha: raise ValueError('proposal changed while reading')
     candidate = dsl.load_dsl_json(raw_proposal.decode('utf-8'))
     if candidate.get('proposal_sha256') != learning_proposer.content_digest(candidate): raise ValueError('proposal content digest mismatch')
-    proposal_born = date.fromisoformat(candidate['born'])
+    proposal_time = dsl._utc(candidate['born'])
+    proposal_born = proposal_time.astimezone(SYDNEY).date()
     if proposal_born > today or date.fromisoformat(metadata['fit_cutoff']) != proposal_born - timedelta(days=1): raise ValueError('invalid proposal fit cutoff')
     quarter = candidate.get('quarter')
     start, end = screen.quarter_bounds(quarter)
+    if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
+    if set(candidate) != {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}: raise ValueError('invalid proposer schema')
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
     screen_raw = screen_path.read_bytes()
@@ -86,6 +109,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         screened.get('exploratory') is not False or screened.get('presealed') is not True or
         screened.get('domain') != obj['domain'] or screened.get('quarter') != quarter or screened.get('family') != family):
         raise ValueError('screen digest or identity mismatch')
+    if not dsl._utc(screened['generated_at']) <= proposal_time <= now.astimezone(timezone.utc): raise ValueError('invalid proposal chronology')
     member = json.loads(json.dumps(dsl.mechanism_key(obj['domain'], obj['cohort'], obj['direction'])))
     if not any(n.get('member') == member and n.get('nomination') == 'candidate' for n in screened.get('nominations', [])):
         raise ValueError('screen candidate missing')
@@ -99,12 +123,29 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
         type(power.get('coverage')) not in (int, float) or not math.isfinite(power['coverage']) or not 0 < power['coverage'] < .5 or
         type(power.get('gap_pp')) not in (int, float) or not math.isfinite(power['gap_pp']) or not 0 < power['gap_pp'] < 50 or
-        type(power.get('seeds')) is not int or power['seeds'] <= 0 or not isinstance(baseline, dict) or
+        type(power.get('seeds')) is not int or power['seeds'] < 100 or power.get('window') != 'dev' or not isinstance(baseline, dict) or
         not isinstance(baseline.get('sha256'), str) or not SHA.fullmatch(baseline['sha256'])):
         raise ValueError('incomplete power evidence')
     try:
         if date.fromisoformat(baseline['window_end']) >= start: raise ValueError('baseline window not prequarter')
     except (KeyError, TypeError) as exc: raise ValueError('incomplete power baseline') from exc
+    try:
+        config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
+        base_path = Path(baseline['path'])
+        raw_base = base_path.read_bytes()
+        if (str(base_path.resolve()) != str(Path(config['base']).resolve()) or metadata['baseline'] != config['base'] or
+            baseline['window_end'] != config['window_end'] or baseline['sha256'] != config['sha256'] or
+            hashlib.sha256(raw_base).hexdigest() != baseline['sha256']):
+            raise ValueError('baseline artifact mismatch')
+        dev = power['dev_corpus']
+        dev_path = proposal_path.with_suffix('.devdata')
+        if dev_path.is_symlink() or Path(dev['path']).resolve() != dev_path.resolve(): raise ValueError('dev corpus path mismatch')
+        raw_dev = dev_path.read_bytes()
+        expected, info = learning_proposer.dev_snapshot(raw_base, obj['domain'], baseline['window_end'])
+        if (raw_dev != expected or hashlib.sha256(raw_dev).hexdigest() != dev['sha256'] or
+            any(dev.get(k) != v for k, v in info.items())): raise ValueError('dev corpus mismatch')
+    except (KeyError, TypeError, OSError) as exc:
+        raise ValueError('incomplete power evidence') from exc
     identity = (obj['domain'], obj['cohort'], obj['direction'], quarter)
     content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'arm_id': arm_id}
     learning_quota.reconcile(root, rows)
@@ -195,6 +236,22 @@ def verify(root=None):
             files = list(folder.glob('*.json'))
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha: raise ValueError('manifest hash mismatch or conflict')
         return rows
+
+def lookup(arm_id, root=None):
+    """Find a sealed registration without writing or repairing state."""
+    root = Path(root) if root is not None else hypothesis_judge.control_root()
+    if not isinstance(arm_id, str) or not SAFE.fullmatch(arm_id): raise ValueError('invalid arm ID')
+    rows = Chain(root, 'registrations').verify()
+    matches = [row for row in rows if row.get('arm_id') == arm_id]
+    if not matches: return None
+    if len(matches) != 1: raise ValueError('duplicate arm ID')
+    sha = matches[0].get('manifest_sha256')
+    if not isinstance(sha, str) or not SHA.fullmatch(sha): raise ValueError('invalid manifest hash')
+    folder = root / 'learning' / 'arms' / arm_id
+    files = list(folder.glob('*.json'))
+    if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
+        raise ValueError('manifest hash mismatch or conflict')
+    return sha
 
 def orphan_reservations(root=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()

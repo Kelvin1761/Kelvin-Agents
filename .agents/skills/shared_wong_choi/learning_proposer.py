@@ -5,6 +5,7 @@ Gap approximates abs(group residual) / (1 - coverage), assuming overall
 calibration; it is not a directly observed difference in placement rates.
 """
 import argparse
+import ast
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -64,10 +65,45 @@ def proposal_digest(path):
     return digest
 
 
+def dev_snapshot(raw, domain, window_end):
+    """Filter race records before any runner sees the corpus."""
+    cutoff = date.fromisoformat(window_end)
+    if domain == 'hkjc':
+        # Read the replay ruler's single authoritative window without importing it.
+        ruler = Path(__file__).resolve().parents[1] / 'hkjc_racing' / 'hkjc_reflector' / 'scripts' / 'hkjc_replay_compare_v5.py'
+        tree = ast.parse(ruler.read_text(encoding='utf-8'))
+        definitions = [n.value for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'WIN' for t in n.targets)]
+        if len(definitions) != 1: raise ValueError('HKJC dev window unavailable')
+        limit = date.fromisoformat(ast.literal_eval(definitions[0])['dev'][1])
+        if cutoff > limit: raise ValueError('window_end exceeds HKJC dev window')
+    if domain == 'au':
+        corpus = json.loads(raw)
+        records = corpus['races']
+    else:
+        records = [json.loads(line) for line in raw.decode('utf-8').splitlines() if line.strip()]
+    kept, dates = [], []
+    for record in records:
+        try:
+            day = date.fromisoformat(record['date'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if day <= cutoff:
+            kept.append(record); dates.append(day)
+    if not kept or max(dates) > cutoff:
+        raise ValueError('empty or invalid dev corpus')
+    if domain == 'au':
+        corpus['races'] = kept
+        output = (json.dumps(corpus, ensure_ascii=False, sort_keys=True) + '\n').encode()
+    else:
+        output = ''.join(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n' for row in kept).encode()
+    return output, {'rows': len(kept), 'min_date': min(dates).isoformat(), 'max_date': max(dates).isoformat()}
+
+
 def propose(quarter, domain, *, root=None, now=None, runner=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     start, end = screen.quarter_bounds(quarter)
-    today = (now or datetime.now(timezone.utc)).astimezone(SYDNEY).date()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    today = now.astimezone(SYDNEY).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
@@ -143,17 +179,24 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
             elif profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
-                with tempfile.TemporaryDirectory(prefix='learning-power-') as temp_dir:
-                    snapshot = Path(temp_dir) / Path(base).name
-                    snapshot.write_bytes(baseline_raw)
-                    if hashlib.sha256(snapshot.read_bytes()).hexdigest() != baseline_sha: raise ValueError('baseline snapshot hash mismatch')
-                    power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner)
-                power['baseline'] = {'sha256': baseline_sha, 'window_end': profile['window_end']}
+                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, profile['window_end'])
+                snapshot = out.with_suffix('.devdata')
+                snapshot.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    with snapshot.open('xb') as f:
+                        f.write(dev_raw); f.flush(); os.fsync(f.fileno())
+                except FileExistsError:
+                    if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
+                dev_sha = hashlib.sha256(dev_raw).hexdigest()
+                if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
+                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner)
+                power['baseline'] = {'path': str(Path(base).resolve()), 'sha256': baseline_sha, 'window_end': profile['window_end']}
+                power['dev_corpus'] = dict(dev_info, path=str(snapshot.resolve()), sha256=dev_sha)
         except (TypeError, ValueError, ZeroDivisionError):
             inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
             power = {'status': 'power_inputs_out_of_range'}
         power['inputs'] = inputs
-        proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': today.isoformat(), 'dsl': obj,
+        proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
                     'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha}
         proposal['proposal_sha256'] = content_digest(proposal)

@@ -49,7 +49,6 @@ def slots(root):
         return [dict(zip(('month', 'domain', 'arm_id', 'manifest_sha256', 'registered_at', 'status'), row)) for row in db.execute(f'SELECT month, domain, arm_id, manifest_sha256, registered_at, {status} FROM slots ORDER BY month, domain')]
 
 def reconcile(root, rows):
-    evidence = {(r.get('arm_id'), r.get('manifest_sha256')) for r in rows}
     committed = []
     for row in rows:
         arm, sha = row['arm_id'], row['manifest_sha256']
@@ -62,14 +61,19 @@ def reconcile(root, rows):
         dt = datetime.fromisoformat(at.replace('Z', '+00:00'))
         if dt.tzinfo is None or manifest['arm_id'] != arm or row.get('at') != at: raise ValueError('invalid manifest registration')
         committed.append((dt.astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m'), manifest['dsl']['domain'], arm, sha, at))
+    evidence = {(month, domain, arm, sha) for month, domain, arm, sha, _ in committed}
+    identities = {(arm, sha) for _, _, arm, sha in evidence}
     with connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
+        for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
+            if (arm, sha) in identities and (month, domain, arm, sha) not in evidence:
+                raise ValueError('quota ledger inconsistency: pending slot identity mismatch')
         for month, domain, arm, sha, at in committed:
             existing = db.execute('SELECT arm_id, manifest_sha256, registered_at FROM slots WHERE month=? AND domain=?', (month, domain)).fetchone()
             if existing and existing != (arm, sha, at): raise ValueError('quota ledger conflict')
             db.execute("INSERT OR REPLACE INTO slots (month, domain, arm_id, manifest_sha256, registered_at, status) VALUES (?, ?, ?, ?, ?, 'committed')", (month, domain, arm, sha, at))
         for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
-            if (arm, sha) in evidence:
+            if (month, domain, arm, sha) in evidence:
                 db.execute("UPDATE slots SET status='committed' WHERE month=? AND domain=?", (month, domain))
             else:
                 db.execute("DELETE FROM slots WHERE month=? AND domain=?", (month, domain))
