@@ -310,7 +310,8 @@ def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
         return original(path)
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
-    assert status.read_bytes() == before
+    assert json.loads(status.read_text())['state'] == 'in_progress'
+    with pytest.raises(observer.WitnessOffline): observer.verified_observations(root=root)
 
 
 def test_observer_prunes_skipped_subtrees(tmp_path, monkeypatch):
@@ -355,7 +356,7 @@ def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
         return original(path)
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW)
-    assert not (root / 'learning' / 'snapshot_observer_status.json').exists()
+    assert json.loads((root / 'learning' / 'snapshot_observer_status.json').read_text())['state'] == 'in_progress'
 
 
 def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):

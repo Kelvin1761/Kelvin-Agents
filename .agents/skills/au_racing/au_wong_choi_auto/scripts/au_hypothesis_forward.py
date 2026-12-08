@@ -1309,11 +1309,11 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     from learning_snapshot_observer import WitnessOffline
     try:
         races, sources = collect(arm, H1.meeting_list(root, since), weights)
+        st = status(arm, races, sources, weights)
     except WitnessOffline as exc:
-        st = {"experiment": arm.id, "state": "blocked_offline", "blocked": [f"witness_offline:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False, "blocked": [f"witness_offline:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
         H1._atomic_write(out_path, st)
         return st
-    st = status(arm, races, sources, weights)
     st["verdict_file"] = str(verdict_storage_path(arm))
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
         fam = judge_registered_family(arm.family_id, root)     # 可信根寫死，唔用環境推導嘅 production_root

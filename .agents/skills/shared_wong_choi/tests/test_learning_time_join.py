@@ -355,6 +355,10 @@ def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
         other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
         seal = json.loads(other_s['Race_Start_Times.sealed.json'])
         seal['races']['1'] = '2026-12-08T07:00:00Z'
+        if domain == 'hkjc':
+            name = seal['source']['1']['name']
+            _replace_source(other_m, other_s, name, other_s[name].replace(b'14:00', b'15:00'))
+            seal['source']['1']['sha256'] = hashlib.sha256(other_s[name]).hexdigest()
         _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw(seal))
         assert batch([good, snapshot(other_m, other_s)])['excluded']['conflict'] == 2
         _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw({'status': 'unavailable'}))
@@ -402,3 +406,14 @@ def test_pre_registration_comparison_only_checks_reschedule(monkeypatch):
     comparison = {'entity_key': race_key, 'manifest_bytes': _raw(old_m), 'sources': old_s, 'comparison_only': True}
     result = sealed.extract_racing_samples('au', None, [first, comparison], registered_at='2026-12-08T01:30:00Z')
     assert len(result['samples']) == 1 and not any(result['excluded'].values())
+
+
+def test_hkjc_seal_requires_card_and_matching_clock():
+    atom, key, manifest, sources = _fixture('hkjc')
+    missing = dict(sources)
+    del missing['Race 1 排位表.md']
+    assert not _check('hkjc', atom, key, manifest, missing)[0]
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal['races']['1'] = '2026-12-08T07:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    assert _check('hkjc', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']

@@ -56,7 +56,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -414,6 +414,15 @@ SNAPSHOT_PATTERNS = (
 )
 
 
+def _bounded_card_read(path: Path, limit: int = MAX_SOURCE_BYTES) -> bytes:
+    # Read one byte past the bound to detect growth without allocating the file.
+    with path.open('rb') as stream:
+        raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit:
+        raise ValueError('snapshot source exceeds read bound')
+    return raw
+
+
 def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_bytes=None) -> bytes:
     """Seal each racecard's Hong Kong post time and its source bytes."""
     try:
@@ -445,28 +454,11 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
             seen.add(race)
             known.add(race)
             try:
-                raw = card_bytes[card.name] if card_bytes is not None else card.read_bytes()
-                content = raw.decode("utf-8")
-                day_match = re.search(r"^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$", content, re.M)
-                race_match = re.search(r"^場次[:：]\s*第\s*(\d+)\s*場\s*$", content, re.M)
-                venue_match = re.search(r"^地點[:：]\s*(\S+)\s*$", content, re.M)
-                if not (day_match and race_match and venue_match and
-                        day_match.group(1) == meeting_day.isoformat() and
-                        race_match.group(1) == race and venue_match.group(1) == venue and
-                        card.name.startswith(meeting_day.strftime("%m-%d") + " ")):
-                    raise RuntimeError("racecard identity mismatch")
-                time_fields = re.findall(r"^(?:開跑)?時間[:：][^\r\n]*", content, re.M)
-                if len(time_fields) > 1:
-                    raise RuntimeError("ambiguous racecard time")
-                time_matches = re.findall(r"^(?:開跑)?時間[:：][ \t]*(\d{1,2}):(\d{2})[ \t]*$", content, re.M)
-                if not time_matches:
-                    continue
-                if len(time_matches) != 1:
-                    raise RuntimeError("ambiguous racecard time")
-                time_match = time_matches[0]
-                start = datetime(meeting_day.year, meeting_day.month, meeting_day.day,
-                                 int(time_match[0]), int(time_match[1]),
-                                 tzinfo=ZoneInfo("Asia/Hong_Kong"))
+                raw = card_bytes[card.name] if card_bytes is not None else _bounded_card_read(card)
+                from shared_wong_choi.learning_racing_time import parse_hkjc_card
+                if not card.name.startswith(meeting_day.strftime("%m-%d") + " "):
+                    raise ValueError("racecard identity mismatch")
+                start = parse_hkjc_card(raw, meeting_dir.name, int(race))
                 races[race] = start.astimezone(timezone.utc).isoformat()
                 sources[race] = {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}
             except (OSError, UnicodeError, ValueError):
@@ -498,7 +490,11 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
     captured_at = at or now_local()
-    card_bytes = {p.name: p.read_bytes() for p in files if re.search(r" Race \d+ 排位表\.md$", p.name)}
+    card_bytes = {}
+    for p in files:
+        if re.search(r" Race \d+ 排位表\.md$", p.name):
+            remaining = MAX_TOTAL_SOURCE_BYTES - sum(map(len, card_bytes.values()))
+            card_bytes[p.name] = _bounded_card_read(p, min(MAX_SOURCE_BYTES, remaining))
     sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes)
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
@@ -513,7 +509,7 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
             entry = next(x for x in manifest["files"] if x["name"] == previous.name)
             previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
                                 if x["name"] not in {previous.name, "Research_Source_File_Metadata.json"}}
-            current_sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+            current_sources = {p.name: _source_record(p)[0]["sha256"] for p in files}
             metadata = json.loads((manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes())
             metadata_entry = next(x for x in manifest["files"] if x["name"] == "Research_Source_File_Metadata.json")
             metadata_raw = (manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes()

@@ -69,6 +69,7 @@ def observe(*, root=None, data_root=None, now=None):
     root = _witness_root(root)
     chain = Chain(root, 'snapshot_observations')
     with chain.locked():
+        atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical({'state': 'in_progress'}) + '\n').encode())
         rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}

@@ -1291,3 +1291,19 @@ def test_changed_witness_prevents_family_closure(learn, tmp_path, monkeypatch):
     assert result == {'state': 'waiting_family', 'waiting_for': ['witness_changed']}
     assert not state['closures']
     assert not F.registered_family_lock_path(FAMILY).exists()
+
+
+def test_run_arm_status_witness_failure_is_blocked(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {}))
+    def offline(*args):
+        raise observer.WitnessOffline('down')
+    monkeypatch.setattr(F, 'status', offline)
+    path = tmp_path / 'work' / 'status.json'
+    result = F.run_arm(arm, 'status', path, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(path.read_text()) == result

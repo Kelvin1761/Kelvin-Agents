@@ -14,7 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from learning_arm_dsl import _strict_json, _utc, atoms
-from learning_racing_time import sealed_race_times, valid_witness
+from learning_racing_time import sealed_race_times, valid_witness, parse_hkjc_card
 
 _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
@@ -219,9 +219,13 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                 races = seal.get('races')
                 if not isinstance(source, dict) or not isinstance(races, dict) or set(source) != set(races):
                     raise ValueError('source_hash_mismatch')
-                for entry in source.values():
-                    if not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256') or entry.get('name') not in recorded:
+                for race, entry in source.items():
+                    if (not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256')
+                            or entry.get('name') not in verified_sources):
                         raise ValueError('source_hash_mismatch')
+                    if (not race.isdigit() or int(race) < 1
+                            or parse_hkjc_card(verified_sources[entry['name']], manifest['event_id'], int(race)) != _utc(races[race])):
+                        raise ValueError('racecard_time_mismatch')
         available = _utc(manifest['created_at'])
         if atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')

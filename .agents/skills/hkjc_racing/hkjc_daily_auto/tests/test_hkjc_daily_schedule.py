@@ -699,3 +699,11 @@ def test_snapshot_rejects_card_replaced_after_timetable(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace_before_capture)
     with pytest.raises(RuntimeError, match='changed after timetable'):
         schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+
+
+def test_snapshot_source_read_is_bounded(tmp_path, monkeypatch):
+    path = tmp_path / 'card'
+    path.write_bytes(b'12345')
+    assert schedule._bounded_card_read(path, 5) == b'12345'
+    with pytest.raises(ValueError):
+        schedule._bounded_card_read(path, 4)

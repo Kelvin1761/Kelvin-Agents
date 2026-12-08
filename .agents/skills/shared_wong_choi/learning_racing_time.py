@@ -58,3 +58,32 @@ def sealed_race_times(raw, decision_at, race):
         return start, first
     except (KeyError, TypeError, ValueError, OverflowError, UnicodeError):
         return None
+
+
+def parse_hkjc_card(raw, meeting, race):
+    """Parse the identity and scheduled start from sealed racecard bytes."""
+    import re
+    from datetime import date
+    from zoneinfo import ZoneInfo
+    day = date.fromisoformat(meeting[:10])
+    venues = {'ShaTin': '沙田', 'HappyValley': '跑馬地', '沙田': '沙田', '跑馬地': '跑馬地'}
+    venue = venues.get(meeting[11:])
+    if venue is None:
+        raise ValueError('invalid racecard venue')
+    content = raw.decode('utf-8')
+    def field(pattern):
+        matches = re.findall(pattern, content, re.M)
+        if len(matches) != 1:
+            raise ValueError('invalid racecard field')
+        return matches[0]
+    if (field(r'^日期[:：][ \t]*(\d{4}-\d{2}-\d{2})[ \t]*$') != day.isoformat()
+            or field(r'^場次[:：][ \t]*第[ \t]*(\d+)[ \t]*場[ \t]*$') != str(race)
+            or field(r'^地點[:：][ \t]*(\S+)[ \t]*$') != venue):
+        raise ValueError('racecard identity mismatch')
+    time_fields = re.findall(r'^(?:開跑)?時間[:：][^\r\n]*', content, re.M)
+    if len(time_fields) != 1:
+        raise ValueError('invalid racecard time')
+    hm = re.fullmatch(r'(?:開跑)?時間[:：][ \t]*(\d{1,2}):(\d{2})[ \t]*', time_fields[0])
+    if hm is None:
+        raise ValueError('invalid racecard time')
+    return datetime(day.year, day.month, day.day, int(hm[1]), int(hm[2]), tzinfo=ZoneInfo('Asia/Hong_Kong')).astimezone(timezone.utc)
