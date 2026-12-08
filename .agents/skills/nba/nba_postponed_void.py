@@ -81,7 +81,18 @@ def verified_game_tags(rows, now):
             and math.isfinite(row['actual'])}
 
 
-def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlements=()):
+def resolve(day_dir, tag, settled_rows):
+    """Resolve one game; verified game-level settlements always win conflicts."""
+    from nba_schedule import canonical_game_tag
+    tag = canonical_game_tag(tag)
+    if tag not in read(day_dir):
+        return "normal"
+    if tag in verified_game_tags(settled_rows, datetime.now(timezone.utc)):
+        return "conflict"
+    return "void"
+
+
+def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlements=(), results_dir=None):
     """Persist 48h decisions from game odds and locally available final results.
 
     A missing or invalid tip is counted, never inferred. Existing decisions are
@@ -100,7 +111,7 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlem
     if now is None:
         raise ValueError('now must be timezone-aware')
     games = []
-    for path in folder.glob('Results_Brief_*.json'):
+    for path in Path(results_dir or folder).glob('Results_Brief_*.json'):
         brief = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(brief, dict) or brief.get('_version') != 'RESULTS_BRIEF_V1' or not isinstance(brief.get('games'), list):
             raise ValueError(f'invalid results brief: {path}')
@@ -134,6 +145,7 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlem
             starts.setdefault(tag, None)
     verified = verified_game_tags(settlements, now)
     candidates, missing, espn_final_local_missing, blocked = {}, 0, 0, set()
+    unconfirmed = []
     for tag, tip in starts.items():
         if tip is None:
             missing += 1
@@ -143,11 +155,19 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlem
         elif (espn_status or {}).get(tag, {}).get('state') == 'in':
             continue
         elif postponed_void(now, tip, final(tag)):
+            evidence = (espn_status or {}).get(tag, {})
+            status = evidence.get('status_name')
+            moved = evidence.get('moved_sydney_day') is True
+            if not evidence.get('event_id') or not (status in {'STATUS_POSTPONED', 'STATUS_CANCELED', 'STATUS_SUSPENDED'} or moved):
+                unconfirmed.append(tag)
+                continue
             if tag in verified:
                 blocked.add(tag)
             else:
                 candidates[tag] = {'void_reason': 'postponed_no_result', 'tip_utc': tip.isoformat(),
-                                   'decided_at_utc': now.isoformat(), 'rule': '48h'}
+                                   'decided_at_utc': now.isoformat(), 'rule': '48h',
+                                   'espn_event_id': str(evidence['event_id']), 'espn_status': status,
+                                   'moved_sydney_day': moved}
     added = 0
     with (folder / (VOID_FILE + '.lock')).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -173,4 +193,5 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlem
     result = {'added': added, 'missing_tip': missing, 'conflicts': conflicts}
     if espn_status is not None:
         result['espn_final_local_missing'] = espn_final_local_missing
+        result['unconfirmed'] = sorted(unconfirmed)
     return result

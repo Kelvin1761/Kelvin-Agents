@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time as _time
+import tempfile
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -1940,15 +1941,20 @@ def _sweep_postponed(folder: Path, target_date: str, log: RunLog) -> None:
         return
     fetcher = NBA_SKILL / "nba_reflector" / "scripts" / "fetch_nba_results.py"
     us_date = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
-    result = _run([sys.executable, str(fetcher), "--date", us_date, "--sydney-date", target_date, "--dir", str(folder)], timeout=600)
-    log.step("postponed_results_fetch", "ok" if result.returncode == 0 else "skipped", returncode=result.returncode)
-    from services.nba_tracking import export_tracking
-    tracking = export_tracking(PROJECT_ROOT)
-    rows = [row for key in ("records", "featured_records", "ladbrokes_records")
-            for row in tracking.get(key, []) if row.get("day") == target_date]
-    settlements = market_ledger.read_rows(market_ledger.read_root(), target_date)
-    result = sweep(folder, datetime.now(timezone.utc), schedule={tag: event["start"] for tag, event in statuses.items()}, tracking=rows, espn_status=statuses, settlements=settlements)
-    log.step("postponed_void_sweep", "ok", schedule_reachable=reachable, **result)
+    # Never refresh a sealed Results_Brief in place.
+    with tempfile.TemporaryDirectory(prefix="nba-postponed-") as temp_dir:
+        result = _run([sys.executable, str(fetcher), "--date", us_date, "--sydney-date", target_date, "--dir", temp_dir], timeout=600)
+        log.step("postponed_results_fetch", "ok" if result.returncode == 0 else "skipped", returncode=result.returncode)
+        if result.returncode != 0:
+            log.step("postponed_void_sweep", "skipped", reason="results_fetch_failed")
+            return
+        from services.nba_tracking import export_tracking
+        tracking = export_tracking(PROJECT_ROOT)
+        rows = [row for key in ("records", "featured_records", "ladbrokes_records")
+                for row in tracking.get(key, []) if row.get("day") == target_date]
+        settlements = market_ledger.read_rows(market_ledger.read_root(), target_date)
+        result = sweep(folder, datetime.now(timezone.utc), schedule={tag: event["start"] for tag, event in statuses.items()}, tracking=rows, espn_status=statuses, settlements=settlements, results_dir=temp_dir)
+        log.step("postponed_void_sweep", "ok", schedule_reachable=reachable, **result)
 
 
 def run_postgame(target_date: str, log: RunLog) -> str:

@@ -152,8 +152,6 @@ def _build_report(*, root: Path, as_of: datetime,
     units, candidates = [], []
     for candidate in settlements["candidates"]:
         checkpoint()
-        if candidate["status"] == "all_games_postponed_void":
-            continue
         blockers = []
         prediction = evidence[candidate["prediction_id"]]
         feature = feature_records.get(candidate["prediction_id"])

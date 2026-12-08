@@ -385,23 +385,15 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
     nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
     if str(nba) not in sys.path:
         sys.path.insert(0, str(nba))
-    from nba_postponed_void import verdict_for, verified_game_tags
+    from nba_postponed_void import resolve
     from nba_daily_auto import nba_market_ledger
     from nba_schedule import canonical_game_tag
     ledger_rows = nba_market_ledger.read_rows(nba_market_ledger.read_root(), date_match.group(1))
-    verified = verified_game_tags(ledger_rows, datetime.now(timezone.utc))
     for recommendation in snapshot.get("recommendations") or []:
         tag = canonical_game_tag(recommendation.get('event_name') or '')
-        decision = verdict_for(analysis_dir, tag)
-        if decision:
-            if tag in verified:
-                warnings.append(f"nba_postponed_settlement_conflict:{tag}")
-                continue
-            settlements.append({"source_id": recommendation["id"], "sport": "nba", "status": "void", "legs": [],
-                                "source": "nba_postponed_void", "source_ref": decision['evidence_file'],
-                                "reason": "postponed_no_result", "evidence_sha256": decision['sha256'],
-                                "settled_at": _utc_now(),
-                                "idempotency_key": f"nba:{date_match.group(1)}:{recommendation['id']}:void"})
+        decision = resolve(analysis_dir, tag, ledger_rows)
+        if decision in {"void", "conflict"}:
+            warnings.append(f"nba_postponed_{decision}_manual_review:{tag}")
             continue
         game = _find_nba_game(results, recommendation.get("event_name") or "")
         if not game:

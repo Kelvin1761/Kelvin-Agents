@@ -13,7 +13,7 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -63,18 +63,37 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
     postponed = read_postponed(path.parent)
     tags = [canonical_game_tag(Path(name).name.removeprefix("Game_").split("_Full_Analysis")[0])
             for name in report_names]
-    all_void = bool(tags) and all(tag in postponed for tag in tags)
     try:
         brief = json.loads(path.read_text(encoding="utf-8"))
         games = brief["games"]
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
-        if all_void and not path.exists():
-            return True, "all_games_postponed_void"
         return False, f"results_brief_unreadable:{exc}"
     if brief.get("_version") != "RESULTS_BRIEF_V1" or not isinstance(games, list):
         return False, "results_brief_empty_or_unsupported"
+    all_void = bool(tags) and all(tag in postponed for tag in tags)
+    if all_void and any("final" in str(g.get("status") or "").lower() for g in games if isinstance(g, dict)):
+        all_void = False
+    if all_void:
+        expected_date = path.stem.removeprefix("Results_Brief_")
+        try:
+            valid_entries = all(
+                postponed[tag].get("rule") == "48h"
+                and postponed[tag].get("void_reason") == "postponed_no_result"
+                and datetime.fromisoformat(postponed[tag]["decided_at_utc"].replace("Z", "+00:00"))
+                    >= datetime.fromisoformat(postponed[tag]["tip_utc"].replace("Z", "+00:00")) + timedelta(hours=48)
+                for tag in tags
+            )
+        except (KeyError, TypeError, ValueError):
+            valid_entries = False
+        game_tags = {canonical_game_tag(f"{(g.get('away') or {}).get('team', '')}_{(g.get('home') or {}).get('team', '')}") for g in games if isinstance(g, dict)}
+        valid_brief = (brief.get("date") == expected_date and type(brief.get("total_games")) is int
+                       and brief["total_games"] == len(games) and game_tags.issubset(set(tags))
+                       and all(isinstance(g, dict) and str(g.get("status") or "").strip().lower() == "postponed" for g in games))
+        if valid_entries and valid_brief:
+            return True, "all_games_postponed_void"
+        return False, "invalid_all_void_evidence"
     if not games:
-        return (True, "all_games_postponed_void") if all_void else (False, "results_brief_empty_or_unsupported")
+        return False, "results_brief_empty_or_unsupported"
     def game_tag(game):
         return canonical_game_tag(f"{(game.get('away') or {}).get('team', '')}_{(game.get('home') or {}).get('team', '')}")
     pending = [

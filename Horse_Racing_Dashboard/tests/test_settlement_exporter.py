@@ -180,7 +180,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_postponed_verdict_overrides_rescheduled_final(tmp_path, monkeypatch):
+def test_postponed_verdict_suppresses_rescheduled_final_proposal(tmp_path, monkeypatch):
     from services import settlement_exporter
     folder = tmp_path / '2026-04-15 NBA Analysis'
     folder.mkdir()
@@ -193,7 +193,5 @@ def test_postponed_verdict_overrides_rescheduled_final(tmp_path, monkeypatch):
     monkeypatch.setattr(settlement_exporter, 'export_nba_snapshot', lambda *a, **kw: {
         'recommendations': [{'id': 'nba:test', 'event_name': 'CHI @ WAS', 'bet_type': 'single'}]})
     result = settlement_exporter.export_nba_settlements(folder)
-    proposal = result['settlements'][0]
-    assert proposal['status'] == 'void'
-    assert proposal['source_ref'] == 'Postponed_Voids.json'
-    assert len(proposal['evidence_sha256']) == 64
+    assert result['settlements'] == []
+    assert any('nba_postponed_void_manual_review:CHI_WAS' in warning for warning in result['warnings'])
