@@ -137,6 +137,57 @@ def test_head_repair_only_exact_known_interruption(tmp_path):
         with pytest.raises(ValueError): chain.verify(repair_head=True)
 
 
+def test_first_append_interrupted_after_backup_recovers(tmp_path, monkeypatch):
+    import learning_chain
+    chain = Chain(tmp_path, 'test')
+    original = learning_chain.atomic_replace
+    def interrupt(path, raw):
+        if path == chain.head: raise OSError('power loss')
+        original(path, raw)
+    with chain.locked():
+        monkeypatch.setattr(learning_chain, 'atomic_replace', interrupt)
+        with pytest.raises(OSError): chain.append([], {'event': 'one'})
+        monkeypatch.setattr(learning_chain, 'atomic_replace', original)
+        with pytest.raises(ValueError): chain.verify()
+        assert len(chain.verify(repair_head=True)) == 1
+        assert chain.head.read_bytes() == chain.backup.read_bytes()
+        chain.backup.unlink()
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+        chain.head.unlink()
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+
+
+@pytest.mark.parametrize('bad', [None, {'seq': False, 'hash': '0' * 64},
+                               {'seq': 0, 'hash': 'bad'}, {'seq': 0, 'hash': '0' * 64, 'extra': 1}])
+def test_invalid_heads_never_repaired(tmp_path, bad):
+    chain = Chain(tmp_path, 'test')
+    with chain.locked():
+        for head in (chain.head, chain.backup): head.write_text(json.dumps(bad))
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+        chain.head.unlink(); chain.backup.unlink()
+        chain.append([], {'event': 'one'})
+        chain.head.write_text(json.dumps(bad))
+        with pytest.raises(ValueError): chain.verify(repair_head=True)
+
+
+def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    for domain in ('AU_Racing', 'HK_Racing'):
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
+    nba = data / 'Wong Choi NBA Analysis'; nba.mkdir(parents=True)
+    observer.observe(root=root, data_root=data, now=NOW)
+    status = root / 'learning' / 'snapshot_observer_status.json'
+    before = status.read_bytes()
+    assert json.loads(before)['state'] == 'succeeded'
+    original = observer.os.scandir
+    def denied(path):
+        if Path(path) == nba: raise PermissionError('denied')
+        return original(path)
+    monkeypatch.setattr(observer.os, 'scandir', denied)
+    with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
+    assert status.read_bytes() == before
+
+
 def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
     data = tmp_path / 'data'; root = tmp_path / 'control'
     for domain in ('AU_Racing', 'HK_Racing'):

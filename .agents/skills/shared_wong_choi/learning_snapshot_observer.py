@@ -23,16 +23,21 @@ def manifests(data_root=None):
     if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS}
     for domain, home in homes.items():
         if not home.is_dir(): raise FileNotFoundError('snapshot source root missing: ' + str(home))
-        for dirname in (('_prediction_snapshots', 'Prediction_Snapshots') if domain != 'nba' else ('_prediction_snapshots',)):
-            for folder in home.rglob(dirname):
-                if not folder.is_dir() or folder.is_symlink(): continue
+        names = ('_prediction_snapshots', 'Prediction_Snapshots') if domain != 'nba' else ('_prediction_snapshots',)
+        def scan_error(exc): raise exc
+        for parent, dirs, _ in os.walk(home, onerror=scan_error, followlinks=False):
+            for dirname in sorted(set(dirs) & set(names)):
+                folder = Path(parent) / dirname
+                if folder.is_symlink(): continue
                 if domain != 'nba':
                     # Never follow an offload marker, even when the archive is online.
                     if paths.snapshot_offload_marker(folder.parent, dirname).exists(): continue
                     if paths.prediction_snapshot_dir(folder.parent, dirname) != folder: continue
-                for path in sorted(folder.glob('*/manifest.json')):
-                    snapshot = path.parent
-                    if snapshot.name.startswith('.') or snapshot.name.endswith('.tmp') or snapshot.is_symlink(): continue
+                with os.scandir(folder) as entries:
+                    snapshots = sorted((Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)), key=str)
+                for snapshot in snapshots:
+                    if snapshot.name.startswith('.') or snapshot.name.endswith('.tmp'): continue
+                    path = snapshot / 'manifest.json'
                     if path.is_file() and not path.is_symlink():
                         try: relative = path.relative_to(base)
                         except ValueError: raise ValueError('snapshot outside data root: ' + str(path))
@@ -58,7 +63,7 @@ def observe(*, root=None, data_root=None, now=None):
             chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
             seen.add(key); paths_seen.add((domain, relative)); count += 1
         chain.checkpoint(rows)  # heartbeat even when nothing new
-        status = {'state': 'success', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
+        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 

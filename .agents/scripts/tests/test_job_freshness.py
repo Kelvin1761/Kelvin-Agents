@@ -40,6 +40,15 @@ class JobFreshnessTests(unittest.TestCase):
         jf.PLIST_DIR = self._plist_dir
         self.tmp.cleanup()
 
+    def test_snapshot_observer_succeeded_recovers_old_exit_code(self):
+        label = 'central-wong-choi.snapshot-observer'
+        status = self.t / 'snapshot_observer_status.json'
+        jf.REGISTRY[label] = ([str(status)], 2)
+        status.write_text(json.dumps({'state': 'succeeded', 'count': 0}))
+        self.assertEqual(jf.classify(label, 1)[0], 'ok')
+        status.write_text(json.dumps({'state': 'success', 'count': 0}))
+        self.assertEqual(jf.classify(label, 1)[0], 'warn')
+
 
     def test_quarterly_sidecar_alone_is_not_fresh(self):
         label = 'central-wong-choi.quarterly-screen'

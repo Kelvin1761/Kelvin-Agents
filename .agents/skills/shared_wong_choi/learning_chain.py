@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from contextlib import contextmanager
@@ -73,12 +74,19 @@ class Chain:
                 heads.append(None)
             else:
                 try:
-                    heads.append(json.loads(head.read_text()))
+                    value = json.loads(head.read_text())
+                    if (not isinstance(value, dict) or set(value) != {'seq', 'hash'}
+                            or type(value['seq']) is not int or value['seq'] < 0
+                            or not isinstance(value['hash'], str)
+                            or not re.fullmatch(r'[0-9a-f]{64}', value['hash'])):
+                        raise ValueError('invalid chain head')
+                    heads.append(value)
                 except (OSError, json.JSONDecodeError) as exc:
                     raise ValueError('invalid chain head') from exc
         if heads != [expected, expected]:
             previous = {'seq': len(rows) - 1, 'hash': rows[-2]['hash'] if len(rows) > 1 else ZERO}
-            if repair_head and rows and heads == [previous, expected]:
+            if repair_head and rows and (heads == [previous, expected] or
+                                         (len(rows) == 1 and heads == [None, expected])):
                 atomic_replace(self.head, (canonical(expected) + '\n').encode())
             elif heads != [None, None] or rows:
                 raise ValueError('chain head mismatch')
