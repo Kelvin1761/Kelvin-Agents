@@ -825,6 +825,7 @@ class StrictJudgeCore:
         self._core = core
         self._verified: dict[str, dict[str, str]] = {}
         self._checked: dict[str, tuple] = {}      # 同一次判決內每個快照目錄只驗一次（讀檔照逐 byte 核 SHA）
+        self._selected: dict[str, tuple] = {}     # 每場第一次揀中嘅快照，成次判決（跨截冊）固定用佢（Sol r9）
 
     def __getattr__(self, name):
         return getattr(self._core, name)
@@ -869,9 +870,23 @@ class StrictJudgeCore:
         return created, listed
 
     def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
+        meeting_dir = Path(meeting_dir)
+        pinned = self._selected.get(str(meeting_dir))
+        if pinned is not None:
+            # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；仲要喺度、清單一樣先用，否則拋 = 擋住
+            folder = pinned[0]
+            if folder is not None:
+                created, listed = self._verify(folder)
+                if (created, listed) != (pinned[1], self._verified.get(str(folder))):
+                    raise ValueError(f"已揀快照判決期間被改：{folder}")
+            return pinned
+        result = self._select_prerace_snapshot(meeting_dir)
+        self._selected[str(meeting_dir)] = result
+        return result
+
+    def _select_prerace_snapshot(self, meeting_dir: Path):
         import fnmatch
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
-        meeting_dir = Path(meeting_dir)
         post = self._core.au_prerace_cutoff(meeting_dir)
         if post is None:
             return (None, None, None)
@@ -970,11 +985,15 @@ def strict_meeting_list(root: Path, since: str) -> list[Path]:
     return [out[k] for k in sorted(out, reverse=True) if k not in exclusions and k[:10] >= since]
 
 
-def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, list, list]:
-    """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）；
-    場次列舉有任何錯 = 成個家族擋住（offline），一樣都唔封。"""
+def _family_window(members: list[Arm], root: Path, today: str,
+                   strict_core: "StrictJudgeCore | None" = None) -> tuple[dict, list, list]:
+    """→ (per {id: races｜None=到期未定}, waiting, offline)。到期盲封（之後唔准翻案），但要成個家族
+    都冇 offline 先封（Sol r9）；場次列舉有任何錯 = 成個家族擋住，一樣都唔封。
+    strict_core 由 caller 傳入就跨截冊共用（每場快照揀一次、固定用到判完）。"""
     per, waiting, offline = {}, [], []
-    strict_core = StrictJudgeCore(H1._core())       # 全家族共用：每個快照只驗一次
+    if strict_core is None:
+        strict_core = StrictJudgeCore(H1._core())
+    pending: list[tuple[Arm, dict]] = []
     try:
         meetings = strict_meeting_list(root, CALIBRATION_SINCE)
     except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
@@ -993,10 +1012,15 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
         if counts["cutoff"] is not None:
             per[arm.id] = races
         elif today > arm.end_date and not sources["offline"]:
-            seal_expiry(arm, counts)
-            per[arm.id] = None
+            pending.append((arm, counts))           # 暫存：全家族確認冇 offline 先封
         else:
             waiting.append(arm.id)
+    if not offline:
+        for arm, counts in pending:
+            seal_expiry(arm, counts)
+            per[arm.id] = None
+    else:
+        waiting += [arm.id for arm, _ in pending]
     return per, waiting, offline
 
 
@@ -1028,6 +1052,7 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
     if error:
         return {"state": "registry_error", "error": error}
     family = REGISTERED_FAMILIES.get(family_id)
+    strict_core = StrictJudgeCore(H1._core())       # 成次判決共用：截冊前後用同一批快照
     if closure is None:
         current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
         if not family or not current:
@@ -1035,7 +1060,7 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         # 登記最早喺季尾＋7 日先開；截冊之前要所有現有成員都夠數或到期，先喺登記鎖入面截冊
         if today < quarter_end(family["quarter"]):
             return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
-        per, waiting, offline = _family_window(current, root, today)
+        per, waiting, offline = _family_window(current, root, today, strict_core)
         if offline:
             return {"state": "blocked_offline", "blocked": offline[:20]}
         if waiting:
@@ -1051,7 +1076,7 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
     closed_ids = set(closure["members"])
     members = sorted((a for a in arms.values() if a.family_id == family_id and a.id in closed_ids), key=lambda a: a.id)
-    per, waiting, offline = _family_window(members, root, today)
+    per, waiting, offline = _family_window(members, root, today, strict_core)
     if offline:
         return {"state": "blocked_offline", "blocked": offline[:20]}
     if waiting:

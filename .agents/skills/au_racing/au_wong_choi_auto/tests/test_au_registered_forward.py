@@ -632,9 +632,9 @@ def test_tracker_accepts_only_final_verdicts(tmp_path, verdict):
 
 # 10. Sol r6 追加：判決路徑讀唔到 ≠ 缺數
 
-def _snapshot(meeting, created="2026-12-11T09:00:00+11:00"):
+def _snapshot(meeting, created="2026-12-11T09:00:00+11:00", name="s1"):
     import hashlib as h
-    snap = meeting / "_prediction_snapshots" / "s1"
+    snap = meeting / "_prediction_snapshots" / name
     snap.mkdir(parents=True)
     files = {"Race_1_Auto_Scoring.csv": "x\n", "Race_1_Logic.json": "{}"}
     for n, c in files.items():
@@ -780,3 +780,76 @@ def test_logic_read_through_verified_bytes(tmp_path):
         F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified)
     with pytest.raises(ValueError, match="唔支援"):
         F.load_logic_fields(snap, 1, ("trip_cut",), meeting, reader=strict.read_verified)
+
+
+# 13. Sol r9 追加：每場快照判決期間固定；全家族冇離線先封到期
+
+def test_pinned_snapshot_never_falls_back_when_newest_vanishes(tmp_path):
+    import shutil
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    _snapshot(meeting, created="2026-12-11T08:00:00+11:00", name="s1")
+    newest = _snapshot(meeting, created="2026-12-11T09:00:00+11:00", name="s2")
+    strict = F.StrictJudgeCore(F.H1._core())
+    first = strict.select_prerace_snapshot(meeting, "au")
+    assert first[0] == newest
+    assert strict.select_prerace_snapshot(meeting, "au") == first          # 重用同一個選擇
+    shutil.rmtree(newest)
+    assert F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")[0].name == "s1"  # 新核心會回退
+    with pytest.raises(OSError):
+        strict.select_prerace_snapshot(meeting, "au")                      # 同一判決：擋住，唔回退
+
+
+def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
+    import hashlib as h
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    snap = _snapshot(meeting)
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict.select_prerace_snapshot(meeting, "au")
+    (snap / "Race_1_Logic.json").write_text("[]")
+    m = json.loads((snap / "manifest.json").read_text())
+    for item in m["files"]:
+        if item["name"] == "Race_1_Logic.json":
+            item["sha256"] = h.sha256(b"[]").hexdigest()
+    (snap / "manifest.json").write_text(json.dumps(m))                     # 連 manifest 一齊換
+    with pytest.raises(ValueError, match="判決期間被改"):
+        strict.select_prerace_snapshot(meeting, "au")
+
+
+def test_judgement_shares_one_strict_core_across_closure(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    cores = []
+    real = F._family_window
+
+    def spy(members, root, today, strict_core=None):
+        cores.append(strict_core)
+        return real(members, root, today, strict_core)
+    monkeypatch.setattr(F, "_family_window", spy)
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+    monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([], {"offline": []}))
+    F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert len(cores) == 2 and cores[0] is cores[1] and isinstance(cores[0], F.StrictJudgeCore)
+
+
+def test_expiry_not_sealed_if_another_member_offline(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    add("L-au-2", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+
+    def collect(arm, m, w, core=None):
+        if arm.id == "L-au-2":
+            raise PermissionError("results")
+        return [], {"offline": []}                                         # L-au-1：到期缺數
+    monkeypatch.setattr(F, "collect", collect)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "blocked_offline"
+    arms = F.registered()[0]
+    assert not F.registered_expiry_path(arms["L-au-1"]).exists()           # 唔准先封
+    assert not F.registered_expiry_path(arms["L-au-2"]).exists()
