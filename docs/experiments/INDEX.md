@@ -702,3 +702,4 @@
 - [EXP-20261203-02](EXP-20261203-02-hkjc-performance-figure-official-distance.md) HKJC 表現數字改用官方路程（Astra #4；預先登記，待 dev 判決）
 - [EXP-20261203-41](EXP-20261203-41-nba-ladbrokes-cross-book-forward.md) — NBA Ladbrokes 對 Sportsbet：Ladbrokes SGM 紙上追蹤（LS）＋揀較高價（BP）、價差訊號（GAP）、模型喺 Ladbrokes／Sportsbet 有冇 edge（LBE／SBE，12-04 加 SBE）預先登記 forward（12-04 起）：進行中。
 - [EXP-20261203-01](EXP-20261203-01-nba-absence-return-scenario-study.md) — NBA 主力傷退／復出情境矩陣歷史量化（M3 第 1–2 步）：進行中。
+- [EXP-20261208-03](EXP-20261208-03-tennis-tml-wta-serve.md) — TML WTA 發球資料 flag 長窗量度；REJECT（log-loss +0.00056 CI 跨零、同市場差距擴大；code 留分支）。
