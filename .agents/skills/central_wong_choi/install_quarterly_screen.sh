@@ -15,7 +15,20 @@ for KIND in seal screen; do
   [ ! -e "$DEST" ] || { print -u2 -- "already installed: $DEST"; exit 1; }
 done
 STAGE_DIR="$(mktemp -d "$AGENTS_DIR/.quarterly.XXXXXX")"
-trap 'rm -rf "$STAGE_DIR"' EXIT
+installed=()
+cleanup() {
+  local result=$1
+  trap - EXIT
+  if (( result != 0 )); then
+    for OLD in "${installed[@]}"; do
+      "$LAUNCHCTL" bootout "$DOMAIN/$OLD" 2>/dev/null || true
+      rm -f "$AGENTS_DIR/$OLD.plist"
+    done
+  fi
+  rm -rf "$STAGE_DIR"
+  exit $result
+}
+trap 'cleanup $?' EXIT
 for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   /usr/bin/python3 - "$STAGE_DIR/$KIND.plist" "$REPO_ROOT" "$SKILL_DIR" "$LABEL" "$KIND" <<'PY'
@@ -36,21 +49,13 @@ with open(path, 'wb') as f:
 PY
   plutil -lint "$STAGE_DIR/$KIND.plist"
 done
-installed=()
 for KIND in seal screen; do
   LABEL="com.antigravity.central-wong-choi.quarterly-$KIND"
   DEST="$AGENTS_DIR/$LABEL.plist"
-  chmod 644 "$STAGE_DIR/$KIND.plist"
-  mv "$STAGE_DIR/$KIND.plist" "$DEST"
-  if ! "$LAUNCHCTL" bootstrap "$DOMAIN" "$DEST" || ! "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null; then
-    "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-    rm -f "$DEST"
-    for OLD in "${installed[@]}"; do
-      "$LAUNCHCTL" bootout "$DOMAIN/$OLD" 2>/dev/null || true
-      rm -f "$AGENTS_DIR/$OLD.plist"
-    done
-    exit 1
-  fi
+  chmod 644 "$STAGE_DIR/$KIND.plist" || cleanup 1
   installed+=("$LABEL")
+  mv "$STAGE_DIR/$KIND.plist" "$DEST" || cleanup 1
+  "$LAUNCHCTL" bootstrap "$DOMAIN" "$DEST" || cleanup 1
+  "$LAUNCHCTL" print "$DOMAIN/$LABEL" >/dev/null || cleanup 1
 done
 print -r -- 'quarterly seal and screen installed'

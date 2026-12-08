@@ -46,7 +46,7 @@ def test_nomination_threshold_and_market():
 
 
 def test_screen_idempotent_force_and_late_seal(tmp_path):
-    now = datetime(2026, 10, 2, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 8, tzinfo=timezone.utc)
     calls = []
     def rows(domain, since, until):
         calls.append((domain, since, until))
@@ -64,7 +64,7 @@ def test_screen_idempotent_force_and_late_seal(tmp_path):
     assert path.read_bytes() == original and len(calls) == 1
     assert q.screen('au', '2026Q3', tmp_path, rows, now, force=True) == 'written'
     assert path.read_bytes() == original
-    exploratory = list(path.parent.glob('au.explore-*.json'))
+    exploratory = list((path.parent / 'exploratory').glob('au.explore-*.json'))
     assert len(exploratory) == 1 and json.loads(exploratory[0].read_text())['exploratory']
 
 
@@ -87,7 +87,7 @@ def test_market_same_sample_and_cluster(monkeypatch):
 
 
 def test_screen_records_sorted_ids_and_missing_rows(tmp_path):
-    now = datetime(2026, 10, 2, tzinfo=timezone.utc)
+    now = datetime(2026, 10, 8, tzinfo=timezone.utc)
     rows = [{'date': '2026-07-01', 'y': 1, 'p': .4, 'cohorts': set(), **extra}
             for extra in ({'event_id': 'z'}, {}, {'event_id': 'a'})]
     q.screen('au', '2026Q3', tmp_path, lambda *args: rows, now)
@@ -182,3 +182,92 @@ def test_atomic_failure_keeps_old(monkeypatch, tmp_path):
 def test_late_seal_marked(tmp_path):
     family = q.seal('au', '2026Q3', tmp_path, datetime(2026, 7, 2, tzinfo=timezone.utc))
     assert family['sealed_late'] is True
+
+
+def test_formal_date_gate_force_isolates_ids_and_invalid_family(tmp_path, monkeypatch):
+    early = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    rows = lambda *args: [{'date': '2026-07-01', 'p': .4, 'y': 1, 'event_id': 'x'}]
+    with pytest.raises(ValueError, match='eighth day'):
+        q.screen('au', '2026Q3', tmp_path, rows, early)
+    class EarlyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 1, tzinfo=timezone.utc)
+    with monkeypatch.context() as ctx:
+        ctx.setattr(q, 'datetime', EarlyClock)
+        ctx.setattr(q.judge, 'control_root', lambda: tmp_path)
+        with pytest.raises(SystemExit):
+            q.main(['run', '--quarter', '2026Q3'])
+    assert not (tmp_path / 'learning/screens/2026Q3/manifest.json').exists()
+    q.screen('au', '2026Q3', tmp_path, rows, early, force=True)
+    folder = tmp_path / 'learning/screens/2026Q3'
+    assert not list(folder.glob('*.json'))
+    report = next((folder / 'exploratory').glob('au.explore-*.json'))
+    assert (report.parent / json.loads(report.read_text())['sample']['ids_file']).exists()
+    family = tmp_path / 'learning/families/au-L4-2026Q3.json'
+    family.parent.mkdir(parents=True)
+    family.write_text('{broken')
+    with pytest.raises(ValueError, match='invalid sealed family'):
+        q.screen('au', '2026Q3', tmp_path, rows, datetime(2026, 10, 8, tzinfo=timezone.utc))
+    assert not (folder / 'au.json').exists()
+
+
+def test_invalid_dates_removed_before_ids_and_grouping(tmp_path):
+    rows = [dict(date=d, p=.4, y=1, event_id=str(i), cohorts=[]) for i, d in enumerate(
+        ['2026-07-01', None, '2026-02-30', '2026-06-30', '2026-10-01', '2026-7-01'])]
+    q.screen('au', '2026Q3', tmp_path, lambda *a: rows, datetime(2026, 10, 8, tzinfo=timezone.utc))
+    folder = tmp_path / 'learning/screens/2026Q3'
+    data = json.loads((folder / 'au.json').read_text())
+    assert data['sample']['row_count'] == 1 and data['sample']['invalid_rows_removed'] == 5
+    assert json.loads((folder / data['sample']['ids_file']).read_text()) == ['0']
+
+
+def test_late_family_reader_flag_and_quarterly_paths(monkeypatch, tmp_path):
+    now = datetime(2026, 6, 30, 14, tzinfo=timezone.utc)  # Sydney midnight July 1
+    family = q.seal('au', '2026Q3', tmp_path, now)
+    monkeypatch.setattr(dsl, 'control_root', lambda: tmp_path)
+    assert dsl.read_family(family['family_id'], 'au') is None
+    assert dsl.read_family(family['family_id'], 'au', allow_exploratory=True) == family
+    path = tmp_path / 'learning/families/au-L4-2026Q3.json'
+    del family['sealed_late']
+    family['sha256'] = dsl.family_digest(family)
+    path.write_text(json.dumps(family))
+    assert dsl.read_family(family['family_id'], 'au') is None
+    q.screen('au', '2026Q3', tmp_path, lambda *a: [], datetime(2026, 10, 8, tzinfo=timezone.utc))
+    assert json.loads((tmp_path / 'learning/screens/2026Q3/au.json').read_text())['exploratory']
+    for flag in (False, 'true', 1):
+        family['sealed_late'] = flag
+        family['sha256'] = dsl.family_digest(family)
+        path.write_text(json.dumps(family))
+        assert dsl.read_family(family['family_id'], 'au', allow_exploratory=True) is None
+
+
+@pytest.mark.parametrize('failure', ['chmod', 'mv', 'bootstrap', 'print'])
+def test_installer_rolls_back_all_on_second_job_failure(tmp_path, failure):
+    import os
+    import subprocess
+    source = Path(__file__).resolve().parents[2] / 'central_wong_choi/install_quarterly_screen.sh'
+    script = tmp_path / 'repo/.agents/skills/central_wong_choi/install.sh'
+    script.parent.mkdir(parents=True)
+    body = source.read_text().replace('[ "$TZ_NAME" = "Australia/Sydney" ]', '[ 1 = 1 ]')
+    # Simulate launchctl and failure points entirely in a temporary directory.
+    overrides = '''
+chmod() { if [[ "$FAIL_POINT" = chmod && "$2" = */screen.plist ]]; then return 1; fi; command chmod "$@"; }
+mv() { if [[ "$FAIL_POINT" = mv && "$1" = */screen.plist ]]; then return 1; fi; command mv "$@"; }
+plutil() { return 0; }
+mock_launchctl() {
+  print -r -- "$*" >> "$CALL_LOG"
+  if [[ "$1" = "$FAIL_POINT" && "$*" = *quarterly-screen* ]]; then return 1; fi
+  return 0
+}
+'''
+    body = body.replace('set -eu', 'set -eu\n' + overrides).replace('"${WC_LAUNCHCTL_BIN:-launchctl}"', '"mock_launchctl"')
+    script.write_text(body)
+    agents = tmp_path / 'launch_agents'
+    log = tmp_path / 'calls'
+    env = dict(os.environ, WC_LAUNCH_AGENTS_DIR=str(agents), FAIL_POINT=failure, CALL_LOG=str(log))
+    result = subprocess.run(['/bin/zsh', str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode != 0, result.stderr
+    assert not list(agents.glob('*.plist')), result.stderr
+    calls = log.read_text()
+    assert 'bootout' in calls and 'quarterly-seal' in calls

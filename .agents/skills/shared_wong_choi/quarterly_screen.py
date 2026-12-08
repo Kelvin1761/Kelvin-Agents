@@ -124,7 +124,7 @@ def seal(domain, quarter, root, now):
         original = dsl.control_root
         try:
             dsl.control_root = lambda: root
-            family = dsl.read_family(f'{domain}-L4-{quarter}', domain)
+            family = dsl.read_family(f'{domain}-L4-{quarter}', domain, allow_exploratory=True)
         finally:
             dsl.control_root = original
         if family is None:
@@ -221,26 +221,37 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     start, end = quarter_bounds(quarter)
     if end > now.astimezone(SYDNEY).date():
         raise ValueError('quarter has not ended')
+    if not force and now.astimezone(SYDNEY).date() < end + timedelta(days=7):
+        raise ValueError('screen is due on the eighth day after quarter end')
     formal_path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    path = formal_path.with_name(f'{domain}.explore-{stamp}.json') if force else formal_path
+    path = formal_path.parent / 'exploratory' / f'{domain}.explore-{stamp}.json' if force else formal_path
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / f'.{domain}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists() and not force:
-            return 'skipped'
         original = dsl.control_root
         try:
             dsl.control_root = lambda: root
-            family = dsl.read_family(f'{domain}-L4-{quarter}', domain)
+            family = dsl.read_family(f'{domain}-L4-{quarter}', domain, allow_exploratory=True)
         finally:
             dsl.control_root = original
         if family is None:
+            family_path = root / 'learning' / 'families' / f'{domain}-L4-{quarter}.json'
+            if family_path.exists():
+                raise ValueError(f'invalid sealed family: {family_path}')
             family = make_family(domain, quarter, now)
+        if path.exists() and not force:
+            return 'skipped'
         presealed = (not family.get('sealed_late', False) and
                      datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY))
         raw_rows = rows_fn(domain, (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat())
-        rows = [r for r in raw_rows if valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
+        def valid_date(row):
+            try:
+                value = row.get('date')
+                return isinstance(value, str) and bool(re.fullmatch(r'\d{4}-\d{2}-\d{2}', value)) and start <= date.fromisoformat(value) < end
+            except (ValueError, TypeError):
+                return False
+        rows = [r for r in raw_rows if valid_date(r) and valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
         invalid_market = sum(not valid_probability(r.get('p_mkt')) for r in rows)
         rows = [dict(r, p_mkt=r.get('p_mkt') if valid_probability(r.get('p_mkt')) else None) for r in rows]
         normalized = [clean_json(dict(r, cohorts=sorted(r.get('cohorts') or []))) for r in rows]
@@ -302,7 +313,7 @@ def main(argv=None):
     start, end = quarter_bounds(quarter)
     if args.command == 'seal' and quarter < quarter_of(today):
         parser.error('cannot seal a past quarter')
-    if args.command == 'run' and args.due and (today < start or today < end + timedelta(days=7)):
+    if args.command == 'run' and not args.force and today < end + timedelta(days=7):
         parser.error('screen is due on the eighth day after quarter end')
     root = judge.control_root()
     statuses = {}

@@ -31,6 +31,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
 from hypothesis_judge import control_root
@@ -497,11 +498,32 @@ def sleep_hours_between(start: float, end: float, windows: list[tuple[float, flo
     return sum(max(0.0, min(end, stop) - max(start, begin)) for begin, stop in windows) / 3600
 
 
+def quarterly_due_quarter(label: str, now: float) -> str:
+    local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    q = (local.month - 1) // 3 + 1
+    quarter_index = local.year * 4 + q - 1
+    if label.endswith("quarterly-screen"):
+        # The scheduled run is at 10:00 on day 8 of the first month.
+        if local.month == 3 * q - 2 and (local.day < 8 or (local.day == 8 and local.hour < 10)):
+            quarter_index -= 1
+        quarter_index -= 1
+    else:
+        # Seal the coming quarter at 10:00 on day 20 of the last month.
+        if local.month == 3 * q and (local.day > 20 or (local.day == 20 and local.hour >= 10)):
+            quarter_index += 1
+    year, index = divmod(quarter_index, 4)
+    return f"{year}Q{index + 1}"
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
         return {"label": label, "registered": False, "reason": UNREGISTERED_REASON.get(label, "未登記")}
     patterns, max_age = REGISTRY[label]
+    quarterly = label in ("central-wong-choi.quarterly-screen", "central-wong-choi.quarterly-seal")
+    expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
+    if quarterly:
+        patterns = [p.replace("/*/manifest.json", f"/{expected_quarter}/manifest.json") for p in patterns]
     hit = newest(patterns)
     age = None if hit is None else (now - hit[0]) / 3600
     # 唔需要扣睡眠就唔呼叫 pmset；未知資料時保留原本牆鐘時間判斷。
@@ -512,12 +534,16 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     pending = False
     if hit is None:
         installed = plist_age_hours(label, now, plist_dir)
-        pending = installed is not None and installed <= max_age
+        pending = not quarterly and installed is not None and installed <= max_age
     # 有 stdout 又有 manifest 嘅 job（NBA production）：run 資料一定讀 manifest，唔好俾較新嘅 stdout 遮住
     mhit = hit
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = _read_json(mhit[1]) if mhit else None
+    invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
+        or not isinstance(data.get("domains"), dict) or set(data["domains"]) != {"au", "hkjc", "nba", "tennis"}
+        or any(not isinstance(v, dict) or v.get("status") not in ("ok", "insufficient") for v in data["domains"].values())
+        or data.get("status") != "ok")
     manifest_age = None if mhit is None else (now - mhit[0]) / 3600
     # 輸出新鮮度（任何輸出嘅 mtime）同狀態證據（manifest）分開：stdout 新鮮唔可以借俾已過期 manifest 嘅狀態
     # （Sol round 5）。manifest 自己過咗 max_age 就當狀態未知。
@@ -554,7 +580,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_hours": round(deducted, 2),
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": run_state(mhit[1]) if (mhit and sdata is not None) else None,
+            "state": ("failed" if invalid_quarterly else run_state(mhit[1])) if (mhit and sdata is not None) else None,
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,

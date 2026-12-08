@@ -12,6 +12,7 @@ import math
 import re
 
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from hypothesis_judge import control_root
 from review_ai import mechanism_key
@@ -83,7 +84,7 @@ def family_digest(payload):
 DIRECTIONS = ('model_under', 'model_over')
 
 
-def read_family(family_id, domain, not_after=None):
+def read_family(family_id, domain, not_after=None, *, allow_exploratory=False):
     """Read a sealed family; its directory must be writable only by trusted systems.
 
     A digest verifies consistency, not authenticity; the PR3 writer must enforce
@@ -103,6 +104,11 @@ def read_family(family_id, domain, not_after=None):
                 or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
             return None
         sealed = _utc(payload['sealed_at'])
+        quarter = match.group(2)
+        start = datetime(int(quarter[:4]), 3 * int(quarter[-1]) - 2, 1, tzinfo=ZoneInfo('Australia/Sydney'))
+        late = sealed >= start
+        if ('sealed_late' in payload and (type(payload['sealed_late']) is not bool or payload['sealed_late'] != late)) or (late and not allow_exploratory):
+            return None
         if not_after is not None and sealed.date() > not_after:   # 登記之後先封印嘅 family 唔收
             return None
         members = payload['members']
