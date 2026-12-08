@@ -114,6 +114,10 @@ class System:
 
     uid = os.getuid()
 
+    def worktree_unremovable(self, wt: Path) -> str | None:
+        import self_repair_triage as triage
+        return triage.removable_self_repair_worktree(wt)
+
     def _run(self, cmd: list[str], timeout: float = 30) -> tuple[int, str]:
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -464,8 +468,11 @@ class Report:
 class SelfRepair:
     def __init__(self, system: System | None = None, *, dry_run: bool = True, now: float | None = None,
                  control: Path = CONTROL, freshness=job_freshness.check,
-                 allow_llm: bool = False, holder_records=None, summary_hour: int = SUMMARY_HOUR):
+                 allow_llm: bool = False, holder_records=None, summary_hour: int = SUMMARY_HOUR,
+                 worktree_root: Path | None = None):
         self.sys = system or System()
+        # 只有生產 control root 先預設掃真 worktree；測試用臨時 control 唔會郁真 repo。
+        self.worktree_root = worktree_root or (MAIN_REPO / ".claude" / "worktrees" if control == CONTROL else None)
         self.dry_run = dry_run
         self.now = time.time() if now is None else now
         self.today = datetime.fromtimestamp(self.now).date().isoformat()
@@ -786,6 +793,47 @@ class SelfRepair:
                 "reason": (f"holder 紀錄 pid {pid} 已死、{lock.name} 冇人開住。佢只係 advisory，唔會擋 flock；"
                            f"要清就人手：lsof -- '{lock}' 冇輸出，再 rm -- '{record}'")})
 
+    # ── 舊診斷 worktree（E1b）──
+    STALE_WORKTREE_DAYS = 2
+
+    def check_stale_worktrees(self, root: Path | None = None) -> None:
+        """剷走 2 日以上嘅 self-repair-* detached worktree（診斷 process 自己清唔到嗰啲，例如中途死咗）。
+
+        要同時：git 登記為 detached（self_repair_triage.removable_self_repair_worktree）、
+        攞到逐樹鎖（triage 用緊就揸住）。掛住 branch／攞唔到鎖嘅一律唔郁。
+        """
+        root = root or self.worktree_root
+        if root is None or not root.is_dir():
+            return
+        cutoff = self.now - self.STALE_WORKTREE_DAYS * 86400
+        stale = [p for p in sorted(root.glob("self-repair-*"))
+                 if p.is_dir() and not p.is_symlink() and p.stat().st_mtime < cutoff]
+        if not stale:
+            return
+        if self.dry_run:
+            self.report.notes.append(f"會清 {len(stale)} 個舊診斷 worktree（dry-run 唔郁）")
+            return
+        import self_repair_triage as triage
+        removed = 0
+        for wt in stale:
+            with triage.worktree_lock_path(wt).open("a") as lock:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue                                   # 診斷仲用緊
+                reason = self.sys.worktree_unremovable(wt)
+                if reason:
+                    self.report.notes.append(f"舊診斷 worktree 唔清 {wt.name}：{reason}")
+                    continue
+                rc, out = self.sys._run(["git", "-C", str(root.parent.parent), "worktree", "remove", "--force", str(wt)])
+            if rc == 0:
+                removed += 1
+                triage.worktree_owner_path(wt).unlink(missing_ok=True)   # 鎖檔唔刪：等緊鎖嘅人可能揸住舊 inode
+            else:
+                self.report.notes.append(f"清舊診斷 worktree 失敗 {wt.name}：{out.strip()[-200:]}")
+        if removed:
+            self.report.notes.append(f"清咗 {removed} 個舊診斷 worktree")
+
     # ── 磁碟 ──
     def check_disk(self) -> None:
         free = self.sys.disk_free_gb()
@@ -874,7 +922,8 @@ class SelfRepair:
 
     def worktree_for(self, label: str) -> Path:
         name = f"self-repair-{label.replace('.', '-')}-{self.today.replace('-', '')}"
-        return MAIN_REPO / ".claude" / "worktrees" / name
+        # 生產 = 主 repo 嘅 .claude/worktrees；測試（臨時 control）= control 底下，唔會寫入真 repo。
+        return (self.worktree_root or (self.control / "worktrees")) / name
 
     def _git_fetch(self, args: list[str], timeout: float) -> bool:
         rc, out = self.sys._run(["git", "-C", str(MAIN_REPO), *args], timeout=timeout)
@@ -1183,7 +1232,11 @@ class SelfRepair:
             self.report.notes.append("LLM 診斷今日已達上限")
             return
         wt = self.worktree_for(item["label"])
-        if not wt.exists():
+        if wt.exists():
+            # 重用舊樹：刷新 mtime，同一輪稍後嘅舊樹清理唔會揀中佢（self_repair.lock 令兩輪唔會並行）。
+            # 唔補寫 ownership —— 冇紀錄嘅樹只報唔刪。
+            os.utime(wt)
+        else:
             if not self._git_fetch(["fetch", "origin"], 120):    # 舊 origin/main 開 worktree 會診斷錯 code
                 self.report.notes.append("LLM 診斷延後：fetch 失敗，下輪再試")
                 return
@@ -1191,6 +1244,11 @@ class SelfRepair:
             if rc != 0:
                 self.report.notes.append(f"開 worktree 失敗：{out.strip()[-200:]}")
                 return
+            try:
+                import self_repair_triage as triage
+                triage.write_owner_record(wt, item["label"], self.now)
+            except OSError as exc:
+                self.report.notes.append(f"寫 worktree ownership 失敗（呢棵樹之後只報唔刪）：{exc}")
         diagnosed[fingerprint] = self.now
         by_label = self.state.setdefault("llm_by_label", {})
         fps = by_label.get(item["label"])
@@ -1213,7 +1271,7 @@ class SelfRepair:
                 self.report.notes.append("另一個 self_repair 跑緊，今輪唔做")
                 return self.report
             for step in (self.check_release_activity, self.check_jobs, self.check_holders,
-                         self.check_disk, self.check_verifications):
+                         self.check_disk, self.check_verifications, self.check_stale_worktrees):
                 try:
                     step()
                 except Exception as exc:  # noqa: BLE001 — 一步壞唔好令其他步唔做

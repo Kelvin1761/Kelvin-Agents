@@ -366,6 +366,98 @@ def render_md(label: str, data: dict | None, err: str, who: str, ok_ev, bad_ev, 
     return "\n".join(L) + "\n"
 
 
+def worktree_lock_path(wt: Path) -> Path:
+    """逐棵診斷 worktree 嘅鎖（放喺 worktree 外面）：triage 用緊就揸住，清理要攞到先刪。"""
+    wt = Path(wt)
+    return wt.parent / f".{wt.name}.lock"
+
+
+def worktree_owner_path(wt: Path) -> Path:
+    """self_repair 開樹成功後喺樹外寫低嘅 ownership 紀錄；冇呢個檔嘅樹一律只報唔刪。"""
+    wt = Path(wt)
+    return wt.parent / f".{wt.name}.owner.json"
+
+
+TOKEN_NAME = "wongchoi-self-repair-token"
+
+
+def _admin_dir(wt: Path) -> Path | None:
+    """worktree 喺主 repo `.git/worktrees/<id>` 嘅管理目錄；樹一剷，呢個目錄連 token 一齊冇。"""
+    try:
+        gitfile = (Path(wt) / ".git").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not gitfile.startswith("gitdir:"):
+        return None
+    admin = Path(gitfile.split(":", 1)[1].strip())
+    if not admin.is_absolute():
+        admin = (Path(wt) / admin).resolve()
+    return admin if admin.is_dir() else None
+
+
+def write_owner_record(wt: Path, label: str, now: float) -> None:
+    """開樹成功後：喺 git 管理目錄寫隨機 token，樹外原子寫 ownership 紀錄（同一 token）。
+
+    同名重開嘅新樹有新管理目錄、冇 token，舊紀錄對唔上 → 唔刪。
+    """
+    import os
+    import secrets
+    admin = _admin_dir(wt)
+    if admin is None:
+        raise OSError(f"cannot find git admin dir for {wt}")
+    token = secrets.token_hex(16)
+    (admin / TOKEN_NAME).write_text(token, encoding="utf-8")
+    target = worktree_owner_path(wt)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps({"created_by": "self_repair", "label": label, "created_at": now, "token": token}),
+                   encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def owner_matches(wt: Path) -> bool:
+    try:
+        rec = json.loads(worktree_owner_path(wt).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    admin = _admin_dir(wt)
+    if not (isinstance(rec, dict) and rec.get("created_by") == "self_repair" and rec.get("token") and admin):
+        return False
+    try:
+        return (admin / TOKEN_NAME).read_text(encoding="utf-8").strip() == rec["token"]
+    except OSError:
+        return False
+
+
+def removable_self_repair_worktree(wt: Path) -> str | None:
+    """→ None = 可以刪；否則係唔刪嘅原因。
+
+    只接受 `<repo>/.claude/worktrees/self-repair-*`、唔係 symlink、git 有登記而且係 detached
+    （self_repair 一律用 `worktree add --detach` 開）。掛住 branch 嘅一律唔郁 —— 可能係人哋嘅工作。
+    """
+    wt = Path(wt)
+    if not (wt.name.startswith("self-repair-") and wt.parent.name == "worktrees"
+            and wt.parent.parent.name == ".claude"):
+        return "not_self_repair_path"
+    if wt.is_symlink() or not wt.is_dir():
+        return "absent_or_symlink"
+    if not owner_matches(wt):
+        return "no_matching_owner_record"
+    repo = wt.parent.parent.parent
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"git_list_failed:{type(exc).__name__}"
+    if proc.returncode != 0:
+        return "git_list_failed"
+    target = str(wt.resolve())
+    for block in proc.stdout.split("\n\n"):
+        lines = block.strip().splitlines()
+        if lines and lines[0] == f"worktree {target}":
+            return None if "detached" in lines else "not_detached"
+    return "not_registered"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bundle", required=True)
@@ -374,8 +466,21 @@ def main(argv=None) -> int:
     ap.add_argument("--no-telegram", action="store_true")
     a = ap.parse_args(argv)
     bundle, wt = Path(a.bundle), Path(a.worktree)
+    import fcntl
+    try:
+        lock = worktree_lock_path(wt).open("a")
+    except OSError:
+        print(f"{a.label}: cannot open worktree lock → skip", file=sys.stderr)
+        return 2
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)        # 揸住到用完；self_repair 舊樹清理攞唔到就唔刪
+    if not wt.is_dir():                              # 等鎖期間畀清理剷咗 → 唔好喺一棵唔存在嘅樹度診斷
+        print(f"{a.label}: worktree gone while waiting for lock → skip", file=sys.stderr)
+        lock.close()
+        return 2
     data, err, who = ask_ai(a.label, bundle, wt)
     ok_ev, bad_ev = check_evidence((data or {}).get("evidence"), wt)
+    # 唔喺度刪樹：AI worker timeout 後未必全部退出。舊樹由 self_repair 過期清理（要攞到同一把鎖＋ownership）。
+    lock.close()
     decision = route(data, ok_ev, bad_ev)
     out_md = bundle.with_suffix(".diagnosis.md")
     out_md.write_text(render_md(a.label, data, err, who, ok_ev, bad_ev, decision), encoding="utf-8")

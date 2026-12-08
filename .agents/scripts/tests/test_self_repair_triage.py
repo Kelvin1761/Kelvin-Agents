@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
@@ -547,3 +549,56 @@ def test_triage_order_stops_on_success(monkeypatch, tmp_path):
     bundle = tmp_path / 'bundle'; bundle.write_text('{}')
     data, err, who = T.ask_ai('x', bundle, tmp_path)
     assert data['cause'] == 'ok' and not err and who == 'agy_sonnet' and calls == ['agy_sonnet']
+
+
+class RemovableWorktreeTest(unittest.TestCase):
+    def _repo(self, tmp):
+        import subprocess
+        repo = Path(tmp) / "repo"
+        repo.mkdir()
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env)
+        run("init", "-q"); (repo / "f").write_text("x"); run("add", "f"); run("commit", "-qm", "x")
+        return repo, run
+
+    def test_wrong_path_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "repo" / ".claude" / "worktrees" / "someone-else"
+            other.mkdir(parents=True)
+            self.assertEqual(T.removable_self_repair_worktree(other), "not_self_repair_path")
+
+    def test_detached_without_owner_record_kept(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run = self._repo(tmp)
+            wt = repo / ".claude" / "worktrees" / "self-repair-job-1"
+            run("worktree", "add", "-q", "--detach", str(wt), "HEAD")
+            self.assertEqual(T.removable_self_repair_worktree(wt), "no_matching_owner_record")
+            T.worktree_owner_path(wt).write_text("{}")
+            self.assertEqual(T.removable_self_repair_worktree(wt), "no_matching_owner_record")
+            T.write_owner_record(wt, "job", 0)
+            self.assertIsNone(T.removable_self_repair_worktree(wt))
+            # 舊紀錄留低、同一路徑重開新樹（git 可能重用同一個管理目錄名）→ 冇 token，唔刪
+            run("worktree", "remove", "--force", str(wt))
+            run("worktree", "add", "-q", "--detach", str(wt), "HEAD")
+            self.assertEqual(T.removable_self_repair_worktree(wt), "no_matching_owner_record")
+
+    def test_branch_worktree_kept_even_with_owner_record(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, run = self._repo(tmp)
+            wt = repo / ".claude" / "worktrees" / "self-repair-someone"
+            run("worktree", "add", "-q", "-b", "work", str(wt), "HEAD")
+            T.write_owner_record(wt, "job", 0)
+            self.assertEqual(T.removable_self_repair_worktree(wt), "not_detached")
+
+
+def test_main_skips_when_worktree_parent_missing(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(T, "ask_ai", lambda *a, **k: called.append(1) or (None, "", ""))
+    bundle = tmp_path / "job.json"
+    bundle.write_text("{}", encoding="utf-8")
+    wt = tmp_path / "gone" / "self-repair-x"
+    assert T.main(["--bundle", str(bundle), "--label", "x.job", "--worktree", str(wt), "--no-telegram"]) == 2
+    assert not called

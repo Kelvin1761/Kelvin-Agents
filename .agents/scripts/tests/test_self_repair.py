@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import plistlib
 import sys
 import tempfile
@@ -1221,6 +1222,56 @@ class Round5Tests(Round3Tests):
         if "zz_large" in text:
             self.assertLess(text.index("auth failed"), text.index("zz_large"))
         self.assertLess(len(text.splitlines()), 220)
+
+
+
+
+class StaleWorktreeTests(unittest.TestCase):
+    def test_only_old_self_repair_dirs_removed_and_dry_run_untouched(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = tmp / "repo" / ".claude" / "worktrees"
+            old, new, other = root / "self-repair-a-20261201", root / "self-repair-b-20261208", root / "keep-me"
+            for p in (old, new, other):
+                p.mkdir(parents=True)
+            os.utime(old, (NOW - 3 * 86400, NOW - 3 * 86400))
+            os.utime(other, (NOW - 9 * 86400, NOW - 9 * 86400))
+            os.utime(new, (NOW - 3600, NOW - 3600))
+            control = tmp / "control"
+            fake = FakeSystem(tmp, {})
+            fake.worktree_unremovable = lambda wt: None
+            sr.SelfRepair(fake, dry_run=True, now=NOW, control=control, worktree_root=root).check_stale_worktrees()
+            self.assertFalse([c for c in fake.calls if c[0] == "run"])
+            sr.SelfRepair(fake, dry_run=False, now=NOW, control=control, worktree_root=root).check_stale_worktrees()
+            runs = [c[1] for c in fake.calls if c[0] == "run"]
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0][-1], str(old))
+
+    def test_test_control_root_never_scans_real_repo(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            r = sr.SelfRepair(FakeSystem(Path(tmp), {}), dry_run=False, now=NOW, control=Path(tmp) / "c")
+            self.assertIsNone(r.worktree_root)
+
+    def test_locked_or_branch_worktree_is_kept(self):
+        import fcntl, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = tmp / "repo" / ".claude" / "worktrees"
+            busy, branch = root / "self-repair-busy-1", root / "self-repair-branch-1"
+            for p in (busy, branch):
+                p.mkdir(parents=True)
+                os.utime(p, (NOW - 5 * 86400, NOW - 5 * 86400))
+            fake = FakeSystem(tmp, {})
+            fake.worktree_unremovable = lambda wt: "not_detached" if wt == branch else None
+            import self_repair_triage as triage
+            with triage.worktree_lock_path(busy).open("a") as held:
+                fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                r = sr.SelfRepair(fake, dry_run=False, now=NOW, control=tmp / "c", worktree_root=root)
+                r.check_stale_worktrees()
+            self.assertFalse([c for c in fake.calls if c[0] == "run"])
+            self.assertTrue(any("not_detached" in n for n in r.report.notes))
 
 
 if __name__ == "__main__":
