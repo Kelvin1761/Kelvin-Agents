@@ -201,10 +201,13 @@ def test_postgame_reviews_a_partial_snapshot(tmp_path) -> None:
     folder.mkdir()
     _run_pregame(folder, _orchestrator_blocks_nyk)
     review = subprocess.CompletedProcess([], 0, '{"status":"archive_skipped","message":"results not ready"}\n', "")
+    # 延期 sweep 有自己嘅測試；呢度唔好打真 ESPN／讀真 ledger。
     with mock.patch.object(schedule, "live_dir", return_value=folder), \
+            mock.patch.object(schedule, "_sweep_postponed") as sweep, \
             mock.patch.object(schedule, "_run", return_value=review) as run:
         with pytest.raises(schedule.TemporaryFailure, match="results not ready"):
             schedule.run_postgame(DATE, _Log())
+    sweep.assert_called_once()
     run.assert_called_once()
 
 
