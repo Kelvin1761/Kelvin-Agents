@@ -377,3 +377,19 @@ def test_late_comparison_still_detects_reschedule(monkeypatch):
     late = {'entity_key': race_key, 'manifest_bytes': _raw(other_m), 'sources': other_s, 'comparison_only': True}
     result = sealed.extract_racing_samples('au', None, [first, late], registered_at='2026-12-08T01:00:00Z')
     assert result['excluded']['conflict'] == 2 and not result['samples']
+
+
+def test_pre_registration_comparison_only_checks_reschedule(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    race_key = {'meeting': key['meeting'], 'race': 1}
+    first = {'entity_key': race_key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    old_m = json.loads(json.dumps(manifest)); old_s = dict(sources)
+    old_m['created_at'] = '2026-12-08T01:00:00Z'
+    seal = json.loads(old_s['Race_Start_Times.sealed.json']); seal['decision_at'] = old_m['created_at']
+    _replace_source(old_m, old_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    comparison = {'entity_key': race_key, 'manifest_bytes': _raw(old_m), 'sources': old_s, 'comparison_only': True}
+    result = sealed.extract_racing_samples('au', None, [first, comparison], registered_at='2026-12-08T01:30:00Z')
+    assert len(result['samples']) == 1 and not any(result['excluded'].values())

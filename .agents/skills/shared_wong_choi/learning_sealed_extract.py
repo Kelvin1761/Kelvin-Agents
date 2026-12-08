@@ -275,11 +275,9 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
     for entries in groups.values():
         starts = {(_utc(ev['event_start']), _utc(ev['cutoff'])) for reason, ev, _ in entries if reason is None}
         reasons = {reason for reason, _, _ in entries if reason}
-        if len(starts) <= 1:
-            entries = [(reason, ev) for reason, ev, comparison in entries
-                       if not (comparison and ev is not None and
-                               _utc(ev['decision_at']) >= min(_utc(ev['event_start']), _utc(ev['cutoff'])))]
-            reasons = {reason for reason, _ in entries if reason}
+        input_count = len(entries)
+        entries = [(reason, ev) for reason, ev, comparison in entries if not comparison]
+        reasons = {reason for reason, _ in entries if reason}
         if len(starts) > 1:
             reason = 'conflict'
         elif 'no_seal' in reasons:
@@ -297,5 +295,5 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         else:
             samples.extend(ev for _, ev in entries)
             continue
-        excluded[reason] += len(entries)
+        excluded[reason] += input_count if reason == 'conflict' else len(entries)
     return {'samples': samples, 'excluded': excluded}

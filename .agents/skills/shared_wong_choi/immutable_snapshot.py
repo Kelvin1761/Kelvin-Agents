@@ -111,6 +111,8 @@ def create_immutable_snapshot(
     capture_file_metadata: bool = False,
     metadata_source_names: Iterable[str] | None = None,
     reuse_latest_only: bool = False,
+    reuse_additional_files: Mapping[str, bytes] | None = None,
+    reuse_signature: str | None = None,
 ) -> Path:
     if type(capture_file_metadata) is not bool:
         raise ValueError("boolean metadata capture flag required")
@@ -187,6 +189,26 @@ def create_immutable_snapshot(
         for name, payload in generated.items()
     )
     file_manifest.sort(key=lambda item: item["name"])
+    # Only reuse old clock-bearing bytes when the complete captured signature
+    # matches; source metadata may have changed since the caller's preflight.
+    fresh_generated, fresh_manifest = dict(generated), list(file_manifest)
+    reused_clock = False
+    if reuse_additional_files is not None and reuse_signature is not None:
+        if set(reuse_additional_files) != set(additional_files or {}):
+            raise ValueError("reuse additional files must match generated names")
+        candidate = [dict(item) for item in file_manifest]
+        for item in candidate:
+            if item["name"] in reuse_additional_files:
+                payload = reuse_additional_files[item["name"]]
+                item.update(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        candidate_signature = hashlib.sha256(json.dumps(
+            {"files": candidate, "recommendations": selected}, ensure_ascii=False,
+            sort_keys=True, separators=(",", ":"), allow_nan=not capture_file_metadata,
+        ).encode("utf-8")).hexdigest()
+        if candidate_signature == reuse_signature:
+            generated.update(reuse_additional_files)
+            file_manifest = candidate
+            reused_clock = True
     signature = hashlib.sha256(
         json.dumps(
             {"files": file_manifest, "recommendations": selected},
@@ -242,6 +264,12 @@ def create_immutable_snapshot(
                             raise RuntimeError("existing metadata snapshot source metadata differs")
                 return manifest_path.parent
 
+    if reused_clock:
+        generated, file_manifest = fresh_generated, fresh_manifest
+        signature = hashlib.sha256(json.dumps(
+            {"files": file_manifest, "recommendations": selected}, ensure_ascii=False,
+            sort_keys=True, separators=(",", ":"), allow_nan=not capture_file_metadata,
+        ).encode("utf-8")).hexdigest()
     clock = at or datetime.now(timezone.utc)
     if clock.tzinfo is None or clock.utcoffset() is None:
         raise ValueError("snapshot timestamp must be timezone-aware")

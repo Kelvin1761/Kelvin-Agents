@@ -1126,6 +1126,11 @@ def _family_window(members: list[Arm], root: Path, today: str,
         else:
             waiting.append(arm.id)
     if not offline:
+        try:
+            verified_observations()
+        except OSError as exc:
+            offline.append(f"witness_offline:{type(exc).__name__}")
+    if not offline:
         for arm, counts in pending:
             if seal:
                 seal_expiry(arm, counts)
@@ -1143,9 +1148,13 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
     production_root = Path(production_root) if production_root is not None else production_au_root()
     if Path(root).resolve() != production_root.resolve():
         raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
-    with registered_family_lock(family_id):
-        return _judge_registered_family_locked(family_id, root, learning=learning,
-                                               production_learning=production_learning, today=today, **kw)
+    from learning_snapshot_observer import fixed_observations, WitnessOffline
+    try:
+        with registered_family_lock(family_id), fixed_observations():
+            return _judge_registered_family_locked(family_id, root, learning=learning,
+                                                   production_learning=production_learning, today=today, **kw)
+    except WitnessOffline as exc:
+        return {"state": "blocked_offline", "blocked": [f"witness_offline:{type(exc).__name__}"]}
 
 
 def _judge_registered_family_locked(family_id: str, root: Path, *, learning, production_learning, today, **kw) -> dict:
@@ -1247,6 +1256,8 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                                    "p": h[arm.id]["p"], "p_holm": h[arm.id]["p_holm"], "holm_reject": h[arm.id]["reject"],
                                    "unregistered_members": m - len(members)},
                            rule="自學家族：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0；到期缺數 = 未定")
+    from learning_snapshot_observer import verified_observations
+    verified_observations()
     seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
                      "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
     return {"state": "evaluated", "evaluations": out}

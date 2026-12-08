@@ -56,7 +56,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -423,6 +423,13 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
             raise ValueError("no racecards")
         known = {m.group(1) for path in meeting_dir.glob("Race_*_*")
                  if (m := re.fullmatch(r"Race_(\d+)_(?:Logic\.json|Auto_Scoring\.csv)", path.name))}
+        readiness = json.loads((meeting_dir / "Extraction_Readiness.json").read_text())
+        official = {str(row["race"]) for row in readiness["races"]}
+        if (readiness.get("meeting_date", "").replace("/", "-") != meeting_day.isoformat()
+                or not official or len(official) != readiness["expected_races"]
+                or any(not n.isdigit() or int(n) < 1 for n in official)):
+            raise ValueError("invalid official race inventory")
+        known.update(official)
         races, sources = {}, {}
         seen = set()
         venue = {"ShaTin": "沙田", "HappyValley": "跑馬地", "沙田": "沙田", "跑馬地": "跑馬地"}.get(meeting_dir.name[11:])
@@ -451,7 +458,7 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
                 time_fields = re.findall(r"^(?:開跑)?時間[:：][^\r\n]*", content, re.M)
                 if len(time_fields) > 1:
                     raise RuntimeError("ambiguous racecard time")
-                time_matches = re.findall(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})\s*$", content, re.M)
+                time_matches = re.findall(r"^(?:開跑)?時間[:：][ \t]*(\d{1,2}):(\d{2})[ \t]*$", content, re.M)
                 if not time_matches:
                     continue
                 if len(time_matches) != 1:
@@ -493,6 +500,8 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     captured_at = at or now_local()
     sealed = _sealed_race_start_times(meeting_dir, captured_at)
     # Preserve the original decision clock when all timetable inputs are unchanged.
+    reuse_files = None
+    reuse_signature = None
     manifests = sorted((meeting_dir / "Prediction_Snapshots").glob("*/manifest.json"), reverse=True)
     if manifests:
         try:
@@ -504,14 +513,23 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
             previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
                                 if x["name"] not in {previous.name, "Research_Source_File_Metadata.json"}}
             current_sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+            metadata = json.loads((manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes())
+            metadata_entry = next(x for x in manifest["files"] if x["name"] == "Research_Source_File_Metadata.json")
+            metadata_raw = (manifests[0].parent / "Research_Source_File_Metadata.json").read_bytes()
+            metadata_names = sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
+                                     for path in meeting_dir.glob(pattern) if path in files})
+            current_metadata = [_source_record(meeting_dir / name)[0] for name in metadata_names]
             old_at = datetime.fromisoformat(old["decision_at"].replace("Z", "+00:00"))
             manifest_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
             if (old_at.utcoffset() is not None and manifest_at.utcoffset() is not None
                     and hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
                     and old_at == manifest_at and previous_sources == current_sources
+                    and hashlib.sha256(metadata_raw).hexdigest() == metadata_entry["sha256"]
+                    and metadata["files"] == current_metadata
                     and {k: v for k, v in old.items() if k != "decision_at"}
                     == {k: v for k, v in new.items() if k != "decision_at"}):
-                sealed = old_raw
+                reuse_files = {"Race_Start_Times.sealed.json": old_raw}
+                reuse_signature = manifest["signature"]
         except (OSError, ValueError, KeyError, TypeError, StopIteration):
             pass
     return create_immutable_snapshot(
@@ -519,7 +537,7 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
         at=captured_at, capture_file_metadata=True,
         additional_files={"Race_Start_Times.sealed.json": sealed},
-        reuse_latest_only=True,
+        reuse_latest_only=True, reuse_additional_files=reuse_files, reuse_signature=reuse_signature,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),
     )

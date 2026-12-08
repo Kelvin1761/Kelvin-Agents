@@ -1,7 +1,10 @@
 """Observe local snapshot manifest bytes; never alter the snapshots."""
 from __future__ import annotations
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from contextvars import ContextVar
+from contextlib import contextmanager
+import json
 import hashlib
 import os
 from pathlib import Path
@@ -16,6 +19,8 @@ from learning_racing_time import valid_witness
 
 class WitnessOffline(OSError):
     """Witness chain cannot be verified; do not treat it as an absent observation."""
+
+_FIXED_ROWS = ContextVar("fixed_witness_rows", default=None)
 
 WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
 
@@ -85,9 +90,24 @@ def verified_observations(*, root=None):
         chain = Chain(_witness_root(root), 'snapshot_observations')
         if not chain.head.is_file() or not chain.backup.is_file():
             raise WitnessOffline('witness chain unavailable')
-        return chain.verify()
+        rows = chain.verify()
+        status = json.loads((chain.dir / "snapshot_observer_status.json").read_text())
+        completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(hours=26):
+            raise WitnessOffline("witness heartbeat stale")
+        return rows
     except Exception as exc:
         raise WitnessOffline('witness chain unavailable') from exc
+
+@contextmanager
+def fixed_observations():
+    rows = verified_observations()
+    token = _FIXED_ROWS.set(rows)
+    try:
+        yield
+    finally:
+        _FIXED_ROWS.reset(token)
 
 def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc
@@ -95,6 +115,8 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
         root = _witness_root(root)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = verified_observations(root=root)
+        if _FIXED_ROWS.get() is not None:
+            rows = _FIXED_ROWS.get()
         matches = [r for r in rows if r.get('event') == 'observe' and r.get('domain') == domain
                    and r.get('manifest_sha256') == manifest_sha256]
         # A conflicting path quarantines both versions, including the original.

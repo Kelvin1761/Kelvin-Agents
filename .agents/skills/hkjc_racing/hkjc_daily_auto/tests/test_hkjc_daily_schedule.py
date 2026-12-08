@@ -106,6 +106,12 @@ def test_prediction_snapshot_is_immutable_and_deduplicated(tmp_path: Path) -> No
 
 
 
+def _official_races(meeting, numbers):
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({
+        'meeting_date': meeting.name[:10], 'expected_races': len(numbers),
+        'races': [{'race': n} for n in numbers]}))
+
+
 def test_snapshot_seals_racecard_start_times_and_manifest(tmp_path: Path) -> None:
     meeting = tmp_path / "2026-12-08_HappyValley"
     meeting.mkdir()
@@ -114,6 +120,7 @@ def test_snapshot_seals_racecard_start_times_and_manifest(tmp_path: Path) -> Non
     card.write_bytes(raw)
     (meeting / "12-08 Race 2 排位表.md").write_text("場次: 第2場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 待定\n")
     (meeting / "Race_3_Logic.json").write_text("{}")
+    _official_races(meeting, [1, 2, 3])
     at = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
     snapshot = schedule.create_prediction_snapshot(meeting, at=at)
     sealed_bytes = (snapshot / "Race_Start_Times.sealed.json").read_bytes()
@@ -138,6 +145,7 @@ def test_snapshot_uses_meeting_date_when_sydney_is_after_midnight(tmp_path: Path
     meeting = tmp_path / "2026-12-08_HappyValley"
     meeting.mkdir()
     (meeting / "12-08 Race 1 排位表.md").write_text("場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n開跑時間：23:30\n")
+    _official_races(meeting, [1])
     at = datetime(2026, 12, 9, 0, 15, tzinfo=ZoneInfo("Australia/Sydney"))
     assert at.astimezone(ZoneInfo("Asia/Hong_Kong")).date() == date(2026, 12, 8)
     snapshot = schedule.create_prediction_snapshot(meeting, at=at)
@@ -614,6 +622,7 @@ def test_missing_first_race_and_malformed_duplicate_time(tmp_path):
     meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
     card = meeting / '12-08 Race 2 排位表.md'
     card.write_text('場次: 第2場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1, 2])
     result = json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))
     assert result['missing'] == ['1']
     card.write_text(card.read_text() + '開跑時間: 待定\n')
@@ -623,6 +632,7 @@ def test_missing_first_race_and_malformed_duplicate_time(tmp_path):
 def test_snapshot_clock_only_reused_for_identical_inputs(tmp_path):
     meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
     (meeting / '12-08 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1])
     logic = meeting / 'Race_1_Logic.json'; logic.write_text('{}')
     first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 12, tzinfo=ZoneInfo('Australia/Sydney')))
     second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
@@ -631,3 +641,45 @@ def test_snapshot_clock_only_reused_for_identical_inputs(tmp_path):
     third = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 3, tzinfo=timezone.utc))
     assert third != first
     assert json.loads((third / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T03:00:00+00:00'
+
+
+def test_timetable_missing_official_final_and_cross_line_clock(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1, 2])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    result = json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))
+    assert result['missing'] == ['2']
+    card.write_text(card.read_text().replace('時間: 14:00', '時間:\n14:00'))
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_snapshot_mtime_change_gets_new_clock(tmp_path):
+    import os
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    st = card.stat(); os.utime(card, ns=(st.st_atime_ns, st.st_mtime_ns + 1000000000))
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert first != second
+    assert json.loads((second / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T02:00:00+00:00'
+
+
+def test_snapshot_mtime_change_after_precheck_gets_new_clock(tmp_path, monkeypatch):
+    import os
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    original = schedule._source_record
+    def changed(path):
+        result = original(path)
+        st = path.stat(); os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1000000000))
+        return result
+    monkeypatch.setattr(schedule, '_source_record', changed)
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert second != first
+    assert json.loads((second / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T02:00:00+00:00'

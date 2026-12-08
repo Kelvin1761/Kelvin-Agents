@@ -1243,3 +1243,17 @@ def test_broken_witness_blocks_empty_family_before_expiry(learn, tmp_path, monke
     monkeypatch.setattr(F, "seal_expiry", lambda *a: pytest.fail("must not seal"))
     per, waiting, offline = F._family_window([arm], tmp_path, "2028-01-01")
     assert not per and waiting == [arm.id] and offline[0].startswith("witness_offline:")
+
+
+def test_judge_returns_blocked_when_witness_goes_offline(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import learning_snapshot_observer as observer
+    @contextmanager
+    def fixed():
+        yield
+    monkeypatch.setattr(observer, 'fixed_observations', fixed)
+    monkeypatch.setattr(F, '_judge_registered_family_locked', lambda *a, **k: (_ for _ in ()).throw(observer.WitnessOffline('lost')))
+    from contextlib import nullcontext
+    monkeypatch.setattr(F, 'registered_family_lock', lambda *a: nullcontext())
+    result = F.judge_registered_family('family', tmp_path, production_root=tmp_path)
+    assert result['state'] == 'blocked_offline'
