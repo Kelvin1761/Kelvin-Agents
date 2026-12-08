@@ -22,30 +22,25 @@ SHA = re.compile(r'^[0-9a-f]{64}$')
 SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
-def validate_proposal_split(candidate, root, domain):
+# Explicit file SHA-256s of proposals archived before the split cutover.
+# Empty until the operator provides an independently verified archive inventory.
+LEGACY_PROPOSAL_SHA256 = frozenset()
+
+
+def validate_proposal_split(candidate, root, domain, proposal_sha=None):
     split_ref = candidate.get('split')
-    split = None
     if split_ref is None:
-        try:
-            frozen = learning_split.read_split(root, domain)
-        except FileNotFoundError:
-            pass
-        else:
-            try:
-                if dsl._utc(candidate['born']) < dsl._utc(frozen['generated_at']):
-                    return None
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError('invalid proposal or split timestamp') from exc
-            raise ValueError('proposal split required')
-    if split_ref is not None:
-        if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
-            raise ValueError('invalid proposal split')
-        try:
-            split = learning_split.read_split(root, domain)
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            raise ValueError('proposal split unavailable or invalid') from exc
-        if split['keys_sha256'] != split_ref['keys_sha256']:
-            raise ValueError('proposal split mismatch')
+        if proposal_sha in LEGACY_PROPOSAL_SHA256:
+            return None
+        raise ValueError('proposal split required')
+    if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
+        raise ValueError('invalid proposal split')
+    try:
+        split = learning_split.read_split(root, domain)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('proposal split unavailable or invalid') from exc
+    if split['keys_sha256'] != split_ref['keys_sha256']:
+        raise ValueError('proposal split mismatch')
     return split
 
 
@@ -156,7 +151,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
                 raise ValueError('arm ID conflict')
-            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'])
+            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'], learning_proposer.proposal_digest(proposal_path))
             # A retry must not report success while the quota ledger is inconsistent (Sol r6).
             learning_quota.reconcile(root, rows)
             return sha
@@ -309,7 +304,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
     required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
     if set(candidate) not in (required_candidate, required_candidate | {'split'}): raise ValueError('invalid proposer schema')
-    split = validate_proposal_split(candidate, root, obj['domain'])
+    split = validate_proposal_split(candidate, root, obj['domain'], proposal_sha)
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
     screen_raw = screen_path.read_bytes()
@@ -366,11 +361,17 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     try:
         config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
         base_path = Path(baseline['path'])
-        raw_base = (learning_split.dev_baseline(learning_split.read_dev(root, obj['domain']), obj['domain'])
-                    if split is not None else base_path.read_bytes())
+        if split is not None:
+            records, actual_sha = learning_split.read_dev(root, obj['domain'], with_digest=True)
+            raw_base = learning_split.dev_baseline(records, obj['domain'])
+            if base_path.resolve() != (root / 'learning' / 'splits' / (obj['domain'] + '.dev.json')).resolve():
+                raise ValueError('baseline must be the sealed dev file')
+        else:
+            raw_base = base_path.read_bytes()
+            actual_sha = hashlib.sha256(raw_base).hexdigest()
         if (str(base_path.resolve()) != str(Path(config['base']).resolve()) or metadata['baseline'] != config['base'] or
             baseline['sha256'] != config['sha256'] or
-            (split is None and hashlib.sha256(raw_base).hexdigest() != baseline['sha256'])):
+            actual_sha != baseline['sha256']):
             raise ValueError('baseline artifact mismatch')
         expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'), split=split)
         if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):

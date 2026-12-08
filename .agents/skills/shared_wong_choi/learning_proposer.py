@@ -144,13 +144,7 @@ def dev_snapshot(raw, domain, window_end, *, split=None):
     keys = set(split['keys']) if split is not None else None
     for record in records:
         if keys is not None:
-            if domain in ('au', 'hkjc'):
-                identity = record.get('date')
-            elif domain == 'nba' and record.get('id') in (None, ''):
-                ids = learning_split.nba_dev_ids([record], datetime.fromisoformat(split['generated_at']))
-                identity = ids[0] if ids else None
-            else:
-                identity = str(record['id']) if record.get('id') is not None else None
+            identity = learning_split._record_key(record, domain, split)
             if identity not in keys:
                 continue
         try:
@@ -176,10 +170,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     today = now.astimezone(SYDNEY).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
-    try:
-        split = learning_split.read_split(root, domain)
-    except FileNotFoundError:
-        split = None
+    split = learning_split.read_split(root, domain)
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()
@@ -208,8 +199,10 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     base = profile.get('base')
     try:
         if split is not None:
-            baseline_raw = learning_split.dev_baseline(learning_split.read_dev(root, domain), domain)
-            baseline_sha = profile.get('sha256')
+            records, baseline_sha = learning_split.read_dev(root, domain, with_digest=True)
+            baseline_raw = learning_split.dev_baseline(records, domain)
+            if Path(base).resolve() != (root / 'learning' / 'splits' / (domain + '.dev.json')).resolve():
+                raise ValueError('baseline must be the sealed dev file')
         else:
             baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
             baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None

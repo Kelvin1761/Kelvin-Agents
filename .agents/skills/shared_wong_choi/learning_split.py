@@ -248,10 +248,11 @@ def read_split(control_root, domain):
 def _record_key(record, domain, manifest):
     if domain in ('au', 'hkjc'):
         return record.get('date')
-    if domain == 'nba' and record.get('id') in (None, ''):
-        ids = nba_dev_ids([record], datetime.fromisoformat(manifest['generated_at']))
-        return ids[0] if ids else None
-    return str(record['id']) if record.get('id') is not None else None
+    cutoff = datetime.fromisoformat(manifest.get('source_summary', {}).get('settlement_cutoff', manifest['generated_at']).replace('Z', '+00:00'))
+    if cutoff.tzinfo is None:
+        raise ValueError('invalid settlement cutoff')
+    ids = (nba_dev_ids if domain == 'nba' else tennis_dev_ids)([record], cutoff)
+    return ids[0] if ids else None
 
 
 def export_dev(control_root, domain, raw_bytes):
@@ -294,7 +295,7 @@ def export_dev(control_root, domain, raw_bytes):
     return digest
 
 
-def read_dev(control_root, domain):
+def read_dev(control_root, domain, *, with_digest=False):
     """Read and verify the sealed dev-only record array."""
     manifest = read_split(control_root, domain)
     target = _path(control_root, domain).with_name(domain + '.dev.json')
@@ -310,7 +311,7 @@ def read_dev(control_root, domain):
     keys = set(manifest['keys'])
     if not isinstance(records, list) or any(not isinstance(r, dict) or _record_key(r, domain, manifest) not in keys for r in records):
         raise ValueError('invalid dev corpus')
-    return records
+    return (records, hashlib.sha256(raw).hexdigest()) if with_digest else records
 
 
 def dev_baseline(records, domain):
@@ -325,7 +326,7 @@ def main():
     freeze = sub.add_parser('freeze')
     freeze.add_argument('--domain', choices=('au', 'hkjc', 'nba', 'tennis'), required=True)
     freeze.add_argument('--control-root', type=Path, required=True)
-    freeze.add_argument('--corpus-root', type=Path)
+    freeze.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
     freeze.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.domain in ('nba', 'tennis'):
@@ -345,17 +346,22 @@ def main():
                          {'source': 'nba_tracking' if args.domain == 'nba' else 'featured_picks',
                           'settlement_cutoff': cutoff.isoformat()}, generated_at=cutoff)
         return 0
-    if args.corpus_root is None:
-        parser.error('--corpus-root is required for au and hkjc')
-    meetings = (corpus_paths.meeting_dirs(args.corpus_root) if args.domain == 'au'
-                else [p for p in args.corpus_root.iterdir() if p.is_dir()])
-    keys = (au_dev_dates if args.domain == 'au' else hkjc_dev_dates)(meetings)
+    if args.source_control_root is None:
+        parser.error('--source-control-root is required for au and hkjc')
+    official = read_split(args.source_control_root, args.domain)
+    keys = official['keys']
+    try:
+        valid_dates = all(date.fromisoformat(k).isoformat() == k for k in keys)
+    except (TypeError, ValueError):
+        valid_dates = False
+    if not keys or not valid_dates:
+        raise ValueError('invalid official development date index')
+    if args.domain == 'hkjc' and any(not '2020-09-01' <= k <= '2024-07-31' for k in keys):
+        raise ValueError('HKJC key outside development window')
     print(f'{args.domain}: {len(keys)} dev dates')
     if not args.dry_run:
-        rule = (f'whole dates; last {HOLDOUT:.0%} holdout, rounded up' if args.domain == 'au'
-                else '2020-09-01 through 2024-07-31 inclusive')
-        freeze_split(args.control_root, args.domain, keys, rule,
-                     {'corpus_root': str(args.corpus_root), 'meeting_directories': len(meetings)})
+        freeze_split(args.control_root, args.domain, keys, 'official sealed split keys',
+                     {'source_manifest_sha256': official['manifest_sha256']})
     return 0
 
 
