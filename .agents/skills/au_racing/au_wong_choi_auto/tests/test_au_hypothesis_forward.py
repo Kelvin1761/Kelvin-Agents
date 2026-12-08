@@ -615,3 +615,37 @@ def test_registered_family_offline_clears_ready(monkeypatch, tmp_path):
     monkeypatch.setattr(F, 'judge_registered_family', lambda *a: {'state': 'blocked_offline', 'blocked': ['offline']})
     result = F.run_arm(arm, 'evaluate', tmp_path / 'status.json', tmp_path)
     assert result['state'] == 'blocked_offline' and result['ready'] is False
+
+
+def test_strict_calibration_selects_latest_before_legacy_cutoff(tmp_path):
+    import hashlib
+    meeting = tmp_path / '2026-11-30 Randwick Race 1-1'
+    for name, hour in [('early', 0), ('latest', 0), ('late', 2)]:
+        folder = meeting / '_prediction_snapshots' / name
+        folder.mkdir(parents=True)
+        raw = b'horse_no\n1\n'
+        (folder / 'Race_1_Auto_Scoring.csv').write_bytes(raw)
+        minute = 20 if name == 'latest' else 0
+        manifest = {'created_at': datetime(2026, 11, 30, hour, minute, tzinfo=timezone.utc).isoformat(),
+                    'files': [{'name': 'Race_1_Auto_Scoring.csv', 'sha256': hashlib.sha256(raw).hexdigest()}]}
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+        def au_prerace_cutoff(self, _):
+            return datetime(2026, 11, 30, 1, tzinfo=timezone.utc)
+    core = F.StrictJudgeCore(Core())
+    selected, _, _ = core.select_prerace_snapshot(meeting, calibration=True)
+    assert selected.name == 'latest'
+    assert core.select_prerace_snapshot(meeting)[0] is None
+
+
+def test_run_arm_status_offline_clears_ready(monkeypatch, tmp_path):
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': ['missing meeting']}))
+    monkeypatch.setattr(F, 'status', lambda *a: {'ready': True, 'state': 'ready'})
+    result = F.run_arm(H2, 'status', tmp_path / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline'
+    assert result['ready'] is False and result['blocked'] == ['missing meeting']

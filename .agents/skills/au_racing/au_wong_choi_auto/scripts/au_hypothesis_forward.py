@@ -469,13 +469,15 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
     if not results_file:
         return [], dict(info, source="no_results")
     try:
-        snapshot, created, cutoff = core.select_prerace_snapshot(meeting_dir, "au")
+        snapshot, created, cutoff = (core.select_prerace_snapshot(
+            meeting_dir, "au", calibration=meeting_dir.name[:10] < arm.start)
+            if isinstance(core, StrictJudgeCore) else core.select_prerace_snapshot(meeting_dir, "au"))
     except SnapshotArchiveOffline:
         return [], dict(info, source="offline")
     if snapshot is None or created is None or cutoff is None or created >= cutoff:
         return [], dict(info, source="no_snapshot")
     candidates = []
-    if arm.registered:
+    if arm.registered and meeting_dir.name[:10] >= arm.start:
         if isinstance(core, StrictJudgeCore):
             candidates = core.snapshot_candidates(meeting_dir)
         else:
@@ -956,9 +958,10 @@ class StrictJudgeCore:
                 raise ValueError(f"snapshot file hash mismatch: {folder.name}/{name}")
         return created, listed
 
-    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
+    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", *, calibration: bool = False, **_kw):
         meeting_dir = Path(meeting_dir)
-        pinned = self._selected.get(meeting_dir.name)
+        selection_key = (meeting_dir.name, calibration)
+        pinned = self._selected.get(selection_key)
         if pinned is not None:
             # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；同一路徑、仲要喺度、清單一樣先用，否則拋 = 擋住
             self._same_meeting(pinned[0], meeting_dir)
@@ -969,14 +972,14 @@ class StrictJudgeCore:
                 if (created, listed) != (result[1], self._verified.get(str(folder))):
                     raise ValueError(f"已揀快照判決期間被改：{folder}")
             return result
-        result = self._select_prerace_snapshot(meeting_dir)
-        self._selected[meeting_dir.name] = (str(meeting_dir), result)
+        result = self._select_prerace_snapshot(meeting_dir, calibration=calibration)
+        self._selected[selection_key] = (str(meeting_dir), result)
         return result
 
-    def _select_prerace_snapshot(self, meeting_dir: Path):
+    def _select_prerace_snapshot(self, meeting_dir: Path, *, calibration: bool = False):
         import fnmatch
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
-        post = None
+        post = self._core.au_prerace_cutoff(meeting_dir) if calibration else None
         best = None
         candidates = []
         for name in self._core.SNAPSHOT_DIRS:
@@ -1000,6 +1003,10 @@ class StrictJudgeCore:
                 candidates.append((folder, created))
                 if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
                     continue                      # 可比較封存時間，但唔可選作評分快照
+                if calibration:
+                    if post is not None and created < post and (best is None or created > best[1]):
+                        best = (folder, created, listed, post)
+                    continue
                 from learning_sealed_extract import validate_sealed_extract
                 seal_sources = {n: self.read_verified(folder, n) for n in
                                 ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if n in listed}
@@ -1016,7 +1023,8 @@ class StrictJudgeCore:
                     best = (folder, created, listed, datetime.fromisoformat(evidence["cutoff"]))
         if best is None:
             return (None, None, post)
-        self._candidates[meeting_dir.name] = candidates
+        if not calibration:
+            self._candidates[meeting_dir.name] = candidates
         self._verified[str(best[0])] = best[2]
         return (best[0], best[1], best[3])
 
@@ -1325,6 +1333,10 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         H1._atomic_write(out_path, st)
         return st
     st["verdict_file"] = str(verdict_storage_path(arm))
+    if sources["offline"]:
+        st.update(state="blocked_offline", ready=False, blocked=sources["offline"][:20])
+        H1._atomic_write(out_path, st)
+        return st
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
         fam = judge_registered_family(arm.family_id, root)     # 可信根寫死，唔用環境推導嘅 production_root
         if fam["state"] == "evaluated":

@@ -260,7 +260,7 @@ def create_immutable_snapshot(
             if capture_file_metadata and (manifest_path.is_symlink() or manifest_path.parent.is_symlink()):
                 raise ValueError("symlinked snapshot cannot bind source metadata")
             try:
-                existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+                existing = json.loads(bounded_regular_read(manifest_path))
             except (OSError, ValueError):
                 continue
             if existing.get("signature") == signature:
