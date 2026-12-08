@@ -451,6 +451,17 @@ def test_au_partial_timetable_compares_verified_times_but_never_admits(monkeypat
     partial['comparison_only'] = False
     assert batch([partial])['excluded']['unavailable'] == 1 and not batch([partial])['samples']
     assert not _check('au', None, key, new_m, new_s)[0]
+    # R2 is missing in the revised table, but its verified R1 time still
+    # invalidates an R2 snapshot taken after the meeting began.
+    race2 = {'meeting': meeting, 'race': 2}
+    old_r2 = dict(old, entity_key=race2)
+    partial_r2 = dict(partial, entity_key=race2, comparison_only=True)
+    assert len(batch([old_r2])['samples']) == 1
+    result = batch([old_r2, partial_r2])
+    assert not result['samples'] and result['excluded']['conflict'] == 2
+    result = batch([old_r2, dict(partial, comparison_only=True)])
+    assert not result['samples']
+    assert not batch([dict(partial_r2, comparison_only=False)])['samples']
     # A seal whose claimed time differs from its source cannot establish a conflict.
     seal['races']['1'] = '2026-12-08T02:00:00Z'
     _replace_source(new_m, new_s, 'Race_Start_Times.sealed.json', _raw(seal))

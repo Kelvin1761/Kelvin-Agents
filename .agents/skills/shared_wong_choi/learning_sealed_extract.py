@@ -297,9 +297,11 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                 if (entity_key.get('meeting') != manifest.get('event_id') or type(entity_key.get('race')) is not int
                         or entity_key['race'] < 1 or _utc(seal['decision_at']) != _utc(manifest['created_at'])):
                     raise ValueError('unavailable')
-                start = _utc(seal['races'][str(entity_key['race'])])
                 earliest = min(_utc(value) for value in seal['races'].values())
-                return False, ['unavailable'], {'event_start': start.isoformat(), 'partial_earliest': earliest.isoformat()}
+                partial = {'partial_earliest': earliest.isoformat()}
+                if str(entity_key['race']) in seal['races']:
+                    partial['event_start'] = _utc(seal['races'][str(entity_key['race'])]).isoformat()
+                return False, ['unavailable'], partial
         available = _utc(manifest['created_at'])
         if atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
@@ -360,16 +362,26 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         if reason not in (None, 'no_seal', 'unavailable'):
             reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
         groups.setdefault(race, []).append((reason, evidence, snapshot.get('comparison_only') is True))
+    meeting_cutoffs = {}
+    for (meeting, _), entries in groups.items():
+        for _, ev, _ in entries:
+            if ev is not None:
+                value = ev.get('partial_earliest', ev.get('cutoff'))
+                if value is not None:
+                    cutoff = _utc(value)
+                    meeting_cutoffs[meeting] = min(meeting_cutoffs.get(meeting, cutoff), cutoff)
     samples = []
-    for entries in groups.values():
-        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None}
+    for (meeting, _), entries in groups.items():
+        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None and 'event_start' in ev}
         cutoffs = {_utc(ev['cutoff']) for reason, ev, _ in entries if reason is None}
         partial_earliest = [_utc(ev['partial_earliest']) for _, ev, _ in entries if ev is not None and 'partial_earliest' in ev]
         reasons = {reason for reason, _, _ in entries if reason}
         input_count = len(entries)
         entries = [(reason, ev) for reason, ev, comparison in entries if not comparison]
         reasons = {reason for reason, _ in entries if reason}
-        if len(starts) > 1 or len(cutoffs) > 1 or any(t < cutoff for t in partial_earliest for cutoff in cutoffs):
+        if (len(starts) > 1 or len(cutoffs) > 1
+                or any(t < cutoff for t in partial_earliest for cutoff in cutoffs)
+                or any(reason is None and _utc(ev['decision_at']) >= meeting_cutoffs[meeting] for reason, ev in entries)):
             reason = 'conflict'
         elif 'no_seal' in reasons:
             reason = 'no_seal'
