@@ -106,6 +106,8 @@ def settle_combos(rows: list[dict], view: str = "latest") -> list[dict]:
         if row.get("row_type") == "settlement":
             outcomes.setdefault(_leg_key(row.get("game_tag"), row), str(row.get("outcome")))
     out = []
+    from nba_bonus_sgm import _postponed_for_day
+    decisions = {}
     for combo in _combo_rows(rows, view):
         results = [outcomes.get(_leg_key(combo.get("game_tag"), leg), "unresolved")
                    for leg in combo.get("legs") or []]
@@ -115,7 +117,13 @@ def settle_combos(rows: list[dict], view: str = "latest") -> list[dict]:
         # Checking void first dropped known losses from ROI (bias upward). This
         # assumes void legs are resettled on the remaining legs, not that one void
         # refunds the whole SGM (Sportsbet's exact SGM void wording not yet verified).
-        if any(r == "miss" for r in results):
+        day, tag = combo.get('target_date'), combo.get('game_tag')
+        if day and day not in decisions:
+            decisions[day] = _postponed_for_day(day)
+        postponed = bool(day and tag in decisions[day])
+        if postponed:
+            state = "void"
+        elif any(r == "miss" for r in results):
             state = "loss"
         elif any(r == "void" for r in results):
             state = "void"

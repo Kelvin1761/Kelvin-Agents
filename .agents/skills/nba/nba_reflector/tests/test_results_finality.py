@@ -187,3 +187,21 @@ def test_incremental_cli_fetches_only_due_game_and_preserves_other_cached_finals
     assert calls==['due']
     assert {g['game_id'] for g in saved['games']}=={'cached','due'}
     assert saved['total_games']==2 and not Path(str(brief)+'.tmp').exists()
+
+
+def test_sydney_fetch_uses_second_us_index(tmp_path, monkeypatch):
+    final = {'state': 'post', 'name': 'STATUS_FINAL', 'completed': True, 'detail': 'Final'}
+    event = {'id': '22', 'date': '2026-10-25T00:30:00Z', 'status': {'type': final},
+             'competitions': [{'competitors': [
+                 {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}, 'score': '100'},
+                 {'homeAway': 'home', 'team': {'abbreviation': 'NYK'}, 'score': '90'}]}]}
+    monkeypatch.setattr(f, 'fetch_espn_events', lambda day: (([event] if day == '2026-10-25' else []), True))
+    monkeypatch.setattr(f, 'process_game', lambda game, **kw: {
+        'game_id': game['gameId'], 'status': 'Final', 'final_score': '100-90', 'blowout': False,
+        'away': {'team': 'BOS'}, 'home': {'team': 'NYK'}})
+    monkeypatch.setattr(sys, 'argv', ['fetch_nba_results.py', '--date', '2026-10-24',
+        '--sydney-date', '2026-10-25', '--dir', str(tmp_path)])
+    f.main()
+    saved = json.loads((tmp_path / 'Results_Brief_2026-10-24.json').read_text())
+    assert saved['games'][0]['game_id'] == 'espn:22'
+    assert saved['games'][0]['status'] == 'Final'

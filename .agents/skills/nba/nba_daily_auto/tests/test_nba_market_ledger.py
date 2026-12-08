@@ -686,3 +686,17 @@ def test_void_only_does_not_settle_results_before_archive(root, tmp_path):
     data['games'][0]['status'] = 'Final'
     brief.write_text(json.dumps(data))
     assert ledger.settle(DAY, brief, root=root, void_only=True)['appended'] == 0
+
+
+def test_existing_conflict_does_not_append_other_void_legs(root, tmp_path):
+    old = {'row_type': 'settlement', 'target_date': DAY, 'game_tag': TAG, 'player': 'A',
+           'market': 'pts', 'line': 10.0, 'side': 'over', 'outcome': 'hit', 'actual': 12,
+           'settled_at': TIP.isoformat(), 'results_sha256': 'a' * 64}
+    wanted = {'row_type': 'model_obs', 'target_date': DAY, 'game_tag': TAG, 'player': 'B',
+              'market': 'pts', 'line': 10.0, 'side': 'over'}
+    ledger.append_rows(root, DAY, [old, wanted])
+    (tmp_path / 'Postponed_Voids.json').write_text(json.dumps({TAG: {'void_reason': 'postponed_no_result'}}))
+    before = ledger.read_rows(root, DAY)
+    out = ledger.settle(DAY, tmp_path / 'missing.json', root=root, now=TIP + timedelta(hours=49), void_only=True)
+    assert out['appended'] == 0 and out['conflicts'] == [TAG]
+    assert ledger.read_rows(root, DAY) == before

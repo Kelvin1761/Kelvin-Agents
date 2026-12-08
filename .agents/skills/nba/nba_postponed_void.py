@@ -58,7 +58,30 @@ def read(day_dir):
     return read_with_sha(day_dir)[0]
 
 
-def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None):
+def verdict_for(day_dir, tag):
+    """Return the durable decision and its exact entry digest, if present."""
+    from nba_schedule import canonical_game_tag
+    tag = canonical_game_tag(tag)
+    entries, hashes = read_with_sha(day_dir)
+    if tag not in entries:
+        return None
+    return {**entries[tag], 'game_tag': tag, 'evidence_file': VOID_FILE, 'sha256': hashes[tag]}
+
+
+def verified_game_tags(rows, now):
+    import math
+    import re
+    from nba_schedule import canonical_game_tag
+    now = _utc(now)
+    return {canonical_game_tag(row.get('game_tag')) for row in rows
+            if row.get('row_type') == 'settlement' and row.get('outcome') in ('hit', 'miss')
+            and _utc(row.get('settled_at')) is not None and _utc(row.get('settled_at')) <= now
+            and re.fullmatch(r'[0-9a-f]{64}', str(row.get('results_sha256') or ''))
+            and isinstance(row.get('actual'), (int, float)) and not isinstance(row.get('actual'), bool)
+            and math.isfinite(row['actual'])}
+
+
+def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None, settlements=()):
     """Persist 48h decisions from game odds and locally available final results.
 
     A missing or invalid tip is counted, never inferred. Existing decisions are
@@ -109,16 +132,22 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None):
             starts[tag] = min(tip, starts[tag]) if starts.get(tag) is not None else tip
         else:
             starts.setdefault(tag, None)
-    candidates, missing, espn_final_local_missing = {}, 0, 0
+    verified = verified_game_tags(settlements, now)
+    candidates, missing, espn_final_local_missing, blocked = {}, 0, 0, set()
     for tag, tip in starts.items():
         if tip is None:
             missing += 1
         elif (espn_status or {}).get(tag, {}).get('completed') or (espn_status or {}).get(tag, {}).get('status_name') == 'STATUS_FINAL':
             if not final(tag):
                 espn_final_local_missing += 1
+        elif (espn_status or {}).get(tag, {}).get('state') == 'in':
+            continue
         elif postponed_void(now, tip, final(tag)):
-            candidates[tag] = {'void_reason': 'postponed_no_result', 'tip_utc': tip.isoformat(),
-                               'decided_at_utc': now.isoformat(), 'rule': '48h'}
+            if tag in verified:
+                blocked.add(tag)
+            else:
+                candidates[tag] = {'void_reason': 'postponed_no_result', 'tip_utc': tip.isoformat(),
+                                   'decided_at_utc': now.isoformat(), 'rule': '48h'}
     added = 0
     with (folder / (VOID_FILE + '.lock')).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -140,7 +169,8 @@ def sweep(day_dir, now, *, schedule=None, tracking=(), espn_status=None):
             finally:
                 if temp_name and os.path.exists(temp_name):
                     os.unlink(temp_name)
-    result = {'added': added, 'missing_tip': missing}
+    conflicts = sorted(blocked | verified.intersection(decisions))
+    result = {'added': added, 'missing_tip': missing, 'conflicts': conflicts}
     if espn_status is not None:
         result['espn_final_local_missing'] = espn_final_local_missing
     return result

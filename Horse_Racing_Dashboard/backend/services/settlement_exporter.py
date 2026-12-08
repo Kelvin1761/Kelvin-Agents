@@ -11,6 +11,7 @@ import json
 import re
 import unicodedata
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -359,7 +360,7 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
             "warnings": ["nba_analysis_directory_not_found"],
         }
     result_paths = sorted(analysis_dir.glob("Results_Brief_*.json"))
-    if not result_paths:
+    if not result_paths and not (analysis_dir / 'Postponed_Voids.json').is_file():
         return {
             "sport": "nba",
             "generated_at": _utc_now(),
@@ -367,7 +368,7 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
             "settlements": [],
             "warnings": ["nba_results_brief_not_found"],
         }
-    result_path = result_paths[-1]
+    result_path = result_paths[-1] if result_paths else analysis_dir / 'Results_Brief_missing.json'
     try:
         results = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -381,7 +382,27 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
     )
     settlements: List[Dict[str, Any]] = []
     warnings: List[str] = []
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_postponed_void import verdict_for, verified_game_tags
+    from nba_daily_auto import nba_market_ledger
+    from nba_schedule import canonical_game_tag
+    ledger_rows = nba_market_ledger.read_rows(nba_market_ledger.read_root(), date_match.group(1))
+    verified = verified_game_tags(ledger_rows, datetime.now(timezone.utc))
     for recommendation in snapshot.get("recommendations") or []:
+        tag = canonical_game_tag(recommendation.get('event_name') or '')
+        decision = verdict_for(analysis_dir, tag)
+        if decision:
+            if tag in verified:
+                warnings.append(f"nba_postponed_settlement_conflict:{tag}")
+                continue
+            settlements.append({"source_id": recommendation["id"], "sport": "nba", "status": "void", "legs": [],
+                                "source": "nba_postponed_void", "source_ref": decision['evidence_file'],
+                                "reason": "postponed_no_result", "evidence_sha256": decision['sha256'],
+                                "settled_at": _utc_now(),
+                                "idempotency_key": f"nba:{date_match.group(1)}:{recommendation['id']}:void"})
+            continue
         game = _find_nba_game(results, recommendation.get("event_name") or "")
         if not game:
             warnings.append(f"nba_result_game_unmatched:{recommendation.get('id')}")
@@ -437,5 +458,5 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
         "validation_status": "valid" if settlements else "unavailable",
         "settlements": settlements,
         "warnings": warnings,
-        "source_files": [result_path.name],
+        "source_files": ([result_path.name] if result_path.is_file() else []) + (['Postponed_Voids.json'] if (analysis_dir / 'Postponed_Voids.json').is_file() else []),
     }

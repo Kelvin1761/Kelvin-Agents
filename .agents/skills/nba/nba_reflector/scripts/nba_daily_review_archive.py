@@ -88,7 +88,16 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
                and canonical_game_tag(Path(name).name.removeprefix("Game_").split("_Full_Analysis")[0]) not in postponed]
     if missing:
         return False, "games_missing_results:" + ",".join(missing)
-    return True, "final"
+    return True, "all_games_postponed_void" if all_void else "final"
+
+
+def all_reports_postponed(source: Path, report_names) -> bool:
+    sys.path.insert(0, str(SCRIPT_DIR.parents[1]))
+    from nba_postponed_void import verdict_for
+    from nba_schedule import canonical_game_tag
+    tags = [canonical_game_tag(Path(name).name.removeprefix('Game_').split('_Full_Analysis')[0])
+            for name in report_names]
+    return bool(tags) and all(verdict_for(source, tag) for tag in tags)
 
 
 def is_valid_no_bet(analysis_date: str) -> bool:
@@ -137,7 +146,7 @@ def main() -> int:
         ready, reason = results_are_final(results_path, report_names=report_names)
         # The extractor uses this exact message for an empty scoreboard or an
         # unreachable ESPN. The durable per-game voids independently cover all reports.
-        if "該日期冇 NBA 賽事，或 ESPN 呼叫失敗" not in (exc.stdout or "") or not ready or reason != "all_games_postponed_void":
+        if "該日期冇 NBA 賽事，或 ESPN 呼叫失敗" not in (exc.stdout or "") or not ready or not all_reports_postponed(source, report_names):
             return emit("review_failed", analysis_date, f"Reflector exited with code {exc.returncode}.")
         if not results_path.exists():
             results_path.write_text(json.dumps({"_version": "RESULTS_BRIEF_V1", "games": []}), encoding="utf-8")

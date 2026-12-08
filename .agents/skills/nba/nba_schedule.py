@@ -101,19 +101,32 @@ def load_espn_event_status(target_date: str, *, timeout: int = 10) -> tuple[dict
             continue
         if not isinstance(payload, dict) or "error" in payload or not isinstance(payload.get("events"), list):
             continue
-        successful_queries += 1
+        valid_query = True
         for event in payload["events"]:
             if not isinstance(event, dict):
+                valid_query = False
                 continue
             matches = events_for_sydney_date({"events": [event]}, target_date)
+            if event_sydney_start(event) is None or not matches and event_sydney_date(event) == target:
+                valid_query = False
             for tag, starts_at in matches.items():
                 competition = (event.get("competitions") or [{}])[0]
-                status = (competition.get("status") or {}).get("type") or (event.get("status") or {}).get("type") or {}
+                statuses = [(item.get("status") or {}).get("type") or {} for item in (event, competition)]
+                status = next((s for s in statuses if s.get("completed") is True or s.get("name") == "STATUS_FINAL"), None)
+                status = status or next((s for s in statuses if s.get("state") == "in"), None) or next((s for s in statuses if s.get("state") and s.get("name")), {})
+                if not status:
+                    valid_query = False
                 candidate = {"start": starts_at, "state": status.get("state"),
                              "status_name": status.get("name"), "completed": status.get("completed") is True}
                 current = events.get(tag)
-                if current is None or starts_at < current["start"]:
+                if current is None:
                     events[tag] = candidate
+                else:
+                    current["start"] = min(current["start"], starts_at)
+                    final = lambda s: s.get("completed") or s.get("status_name") == "STATUS_FINAL"
+                    if final(candidate) or not final(current) and candidate.get("state") == "in":
+                        current.update({k: candidate[k] for k in ("state", "status_name", "completed")})
+        successful_queries += int(valid_query)
     return events, successful_queries == 2
 
 

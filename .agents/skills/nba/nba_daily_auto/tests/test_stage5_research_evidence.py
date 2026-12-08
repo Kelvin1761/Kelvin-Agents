@@ -493,3 +493,25 @@ def test_an_empty_day_still_needs_the_reflector_to_have_verified_it(tmp_path: Pa
         _empty_day(folder, legs=[{"outcome": "hit", "cleared": True, "actual": 21.0, "line": 20.5}])
     with pytest.raises(ValueError, match="incomplete NBA settlement result chain"):
         settlement_artifacts(folder=folder, event_id=EVENT)
+
+
+def test_all_void_evidence_requires_independent_complete_decisions(tmp_path):
+    folder = tmp_path / f'{EVENT} NBA Analysis'
+    folder.mkdir()
+    results, verification, _summary = _settlement_sources(folder)
+    results.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': []}))
+    verification.write_text(json.dumps({'_version': 'PROPS_VERIFICATION_V1',
+        'summary': {'total_legs': 1, 'hits': 0, 'misses': 0, 'voids': 1, 'unverified': 0},
+        'legs': [{'outcome': 'void', 'void_reason': 'postponed_no_result', 'cleared': None}]}))
+    (folder / 'Game_BOS_NYK_Full_Analysis.md').write_text('report')
+    void_path = folder / 'Postponed_Voids.json'
+    entry = {'void_reason': 'postponed_no_result', 'rule': '48h',
+             'tip_utc': '2026-04-01T00:00:00Z', 'decided_at_utc': '2026-04-03T00:00:00Z'}
+    void_path.write_text(json.dumps({'BOS_NYK': entry}))
+    selected = settlement_artifacts(folder=folder, event_id=EVENT)
+    assert {'Postponed_Voids.json', 'Game_BOS_NYK_Full_Analysis.md'} <= {p.name for p in selected}
+    freeze_settlement_artifacts(folder=folder, event_id=EVENT)
+    entry['decided_at_utc'] = '2026-04-02T23:59:59Z'
+    void_path.write_text(json.dumps({'BOS_NYK': entry}))
+    with pytest.raises(ValueError, match='incomplete NBA settlement'):
+        settlement_artifacts(folder=folder, event_id=EVENT)

@@ -728,7 +728,7 @@ def settle(
 
     root = root or ledger_root()
     now = now or datetime.now(timezone.utc)
-    from nba_postponed_void import VOID_FILE, read_with_sha
+    from nba_postponed_void import VOID_FILE, read_with_sha, verdict_for, verified_game_tags
     folder = Path(results_path).parent
     voids, void_shas = read_with_sha(folder)
     try:
@@ -741,6 +741,7 @@ def settle(
     if brief.get("_version") != "RESULTS_BRIEF_V1":
         raise ValueError("unsupported NBA results brief")
     rows = read_rows(root, target_date)
+    conflicts = verified_game_tags(rows, now).intersection(voids)
     exclusions = no_prediction_exclusions(rows)
     if (target_date, None) in exclusions:
         return {"status": "no_prediction", "candidates": 0, "appended": 0}
@@ -766,7 +767,9 @@ def settle(
     out = []
     for key, _leg in sorted(wanted.items(), key=lambda item: tuple(str(v) for v in item[0])):
         tag, player, market, line, side = key
-        if tag in voids:
+        if tag in conflicts:
+            continue
+        if verdict_for(folder, tag):
             out.append({
                 "row_type": "settlement", "schema": SCHEMA, "target_date": target_date,
                 "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
@@ -809,7 +812,8 @@ def settle(
             "results_path": Path(results_path).name, "results_sha256": sha,
             "settled_at": _iso(now),
         })
-    return {"candidates": len(wanted), "appended": append_rows(root, target_date, out)}
+    return {"candidates": len(wanted), "appended": append_rows(root, target_date, out),
+            **({"conflicts": sorted(conflicts)} if conflicts else {})}
 
 
 # ── metrics ─────────────────────────────────────────────────────────────────

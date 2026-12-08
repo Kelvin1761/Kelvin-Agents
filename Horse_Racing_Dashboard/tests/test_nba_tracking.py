@@ -756,3 +756,14 @@ def test_postponed_evidence_does_not_change_previously_settled_featured(tmp_path
     folder = tmp_path / f'{FDAY} NBA Analysis'
     (folder / 'Postponed_Voids.json').write_text(json.dumps({TAG: {'void_reason': 'postponed_no_result'}}))
     assert build(tmp_path)['featured_records'][0]['state'] == 'won'
+
+
+def test_bet_return_postponed_without_ledger_settlement(tmp_path, monkeypatch):
+    from services import nba_tracking as nt
+    from nba_daily_auto import nba_bonus_sgm as bonus
+    pick = {'target_date': DAY, 'game_tag': TAG, 'legs': [{'player': 'First', 'market': 'pts', 'line': 10}]}
+    monkeypatch.setattr(bonus, 'records', lambda: [{'target_date': DAY, 'picks': [pick]}])
+    monkeypatch.setattr(bonus, '_postponed_for_day', lambda day: {TAG: {'void_reason': 'postponed_no_result'}})
+    row = nt._bet_return_days(tmp_path)[0]['picks'][0]
+    assert row['state'] == 'void_refund'
+    assert row['void_reason'] == 'postponed_no_result'

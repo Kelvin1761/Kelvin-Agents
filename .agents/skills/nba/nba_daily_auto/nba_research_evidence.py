@@ -353,14 +353,16 @@ def settlement_artifacts(*, folder: Path, event_id: str) -> tuple[Path, ...]:
         paths.append(path)
         loaded[name] = value
     summary, results, verification = (loaded[name] for name in names)
-    if (
+    identity_valid = (
         summary.get("analysis_date") != event_id
         or summary.get("us_game_date") != us_date
         or Path(str(summary.get("results_path") or "")).name != names[1]
         or Path(str(summary.get("verification_path") or "")).name != names[2]
         or type(summary.get("rows_recorded")) is not int
         or summary["rows_recorded"] < 0
-        or results.get("_version") != "RESULTS_BRIEF_V1"
+    )
+    normal_invalid = (
+        results.get("_version") != "RESULTS_BRIEF_V1"
         or results.get("date") != us_date
         or type(results.get("total_games")) is not int
         or results["total_games"] <= 0
@@ -368,8 +370,40 @@ def settlement_artifacts(*, folder: Path, event_id: str) -> tuple[Path, ...]:
         or len(results["games"]) != results["total_games"]
         or not (_verification_complete(verification)
                 if summary["rows_recorded"] > 0 else _verified_empty_day(summary, verification))
-    ):
+    )
+    if identity_valid:
         raise ValueError("incomplete NBA settlement result chain")
+    all_void_valid = False
+    reports = sorted(root.glob('Game_*_Full_Analysis.md'))
+    void_path = root / 'Postponed_Voids.json'
+    if normal_invalid and reports and void_path.is_file():
+        _path, _raw, voids = _read(root, void_path.name)
+        tags = [p.name.removeprefix('Game_').removesuffix('_Full_Analysis.md') for p in reports]
+        try:
+            entries_valid = all(
+                GAME_TAG.fullmatch(tag) and isinstance(voids.get(tag), dict)
+                and voids[tag].get('void_reason') == 'postponed_no_result'
+                and voids[tag].get('rule') == '48h'
+                and _at(voids[tag].get('decided_at_utc')) >= _at(voids[tag].get('tip_utc')) + timedelta(hours=48)
+                for tag in tags
+            )
+        except ValueError:
+            entries_valid = False
+        legs = verification.get('legs') or []
+        all_void_valid = (results.get('_version') == 'RESULTS_BRIEF_V1'
+                          and isinstance(results.get('games'), list)
+                          and entries_valid and _verification_complete(verification)
+                          and bool(legs) and all(leg.get('outcome') == 'void'
+                          and leg.get('void_reason') == 'postponed_no_result' for leg in legs))
+        if all_void_valid:
+            paths.extend(reports)
+    if normal_invalid and not all_void_valid:
+        raise ValueError("incomplete NBA settlement result chain")
+    if (root / "Postponed_Voids.json").exists():
+        path, _raw, voids = _read(root, "Postponed_Voids.json")
+        if not voids:
+            raise ValueError("empty NBA postponed void evidence")
+        paths.append(path)
     return tuple(sorted(paths, key=lambda path: path.name))
 
 

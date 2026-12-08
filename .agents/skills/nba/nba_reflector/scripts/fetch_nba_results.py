@@ -23,7 +23,7 @@ Usage:
 import argparse
 import json
 import io
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 if sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
@@ -38,7 +38,7 @@ if sys.stdout.encoding != 'utf-8':
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
-from nba_schedule import canonical_team_abbr  # noqa: E402
+from nba_schedule import canonical_team_abbr, events_for_sydney_date, event_sydney_date  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 
@@ -63,7 +63,10 @@ def fetch_espn_events(game_date_file, timeout=15):
         fresh = closes if datetime.now(nba_espn_lineups.US_EASTERN) >= closes else None
     try:
         url = f"{SITE}/scoreboard?dates={game_date_file.replace('-', '')}&limit=50"
-        return nba_espn_http.get_json(url, timeout=timeout, fresh_after=fresh).get("events") or [], True
+        payload = nba_espn_http.get_json(url, timeout=timeout, fresh_after=fresh)
+        if not isinstance(payload, dict) or 'error' in payload or not isinstance(payload.get('events'), list):
+            raise ValueError('invalid ESPN scoreboard response')
+        return payload['events'], True
     except Exception as exc:
         print(f"  ❌ ESPN scoreboard 擷取失敗: {exc}")
         return [], False
@@ -465,6 +468,7 @@ def main():
     parser.add_argument('--date', required=True, 
                        help='US game date (YYYY-MM-DD or MM/DD/YYYY)')
     parser.add_argument('--games', default='', help='Only fetch these canonical AWAY_HOME tags (comma separated); merge other cached games')
+    parser.add_argument('--sydney-date', help='Filter both US scoreboard indexes to this Sydney date')
     parser.add_argument('--dir', required=True, 
                        help='Output directory for Results Brief JSON')
     args = parser.parse_args()
@@ -490,7 +494,38 @@ def main():
     print(f"📅 擷取日期: {game_date_api}")
     print("=" * 60)
 
-    espn_events, espn_ok = fetch_espn_events(game_date_file)
+    if args.sydney_date:
+        target = date.fromisoformat(args.sydney_date)
+        boards = [fetch_espn_events((target - timedelta(days=1)).isoformat()), fetch_espn_events(target.isoformat())]
+        if not all(ok for _, ok in boards):
+            sys.exit(1)
+        by_tag = {}
+        for events, _ in boards:
+            for event in events:
+                if not isinstance(event, dict):
+                    sys.exit(1)
+                day = event_sydney_date(event)
+                if day is None:
+                    sys.exit(1)
+                matches = events_for_sydney_date({'events': [event]}, args.sydney_date)
+                if day == target and not matches:
+                    sys.exit(1)
+                for tag in matches:
+                    status = ((event.get('status') or {}).get('type') or {})
+                    competition = (event.get('competitions') or [{}])[0]
+                    competition_status = ((competition.get('status') or {}).get('type') or {})
+                    if competition_status.get('name') == 'STATUS_FINAL' and competition_status.get('completed') is True:
+                        status = competition_status
+                        event = {**event, 'status': {**(event.get('status') or {}), 'type': status}}
+                    if not status.get('name') or not status.get('state'):
+                        sys.exit(1)
+                    previous = by_tag.get(tag)
+                    old_status = ((previous or {}).get('status') or {}).get('type') or {}
+                    if previous is None or (status.get('name') == 'STATUS_FINAL' and old_status.get('name') != 'STATUS_FINAL'):
+                        by_tag[tag] = event
+        espn_events, espn_ok = list(by_tag.values()), True
+    else:
+        espn_events, espn_ok = fetch_espn_events(game_date_file)
     espn = espn_index(espn_events) if espn_ok else None
     games = fetch_scoreboard(game_date_file, espn_events)
 
@@ -530,16 +565,16 @@ def main():
 
     # Incremental polls preserve other games, including previously verified Finals.
     out_path = os.path.join(target_dir, f'Results_Brief_{game_date_file}.json')
-    if requested and os.path.isfile(out_path):
+    if os.path.isfile(out_path):
         try:
             with open(out_path, encoding='utf-8') as existing:
                 previous = json.load(existing)
             if previous.get('date') == game_date_file and previous.get('_version') == 'RESULTS_BRIEF_V1':
-                fetched = {row.get('game_id') for row in results}
+                old_games = previous.get('games', [])
+                finals = {_matchup(row): row for row in old_games if str(row.get('status') or '').lower().startswith('final')}
+                results = [finals.get(_matchup(row), row) if not str(row.get('status') or '').lower().startswith('final') else row for row in results]
                 matchups = {_matchup(row) for row in results}
-                results = [row for row in previous.get('games', [])
-                           if row.get('game_id') not in fetched
-                           and _matchup(row) not in matchups] + results
+                results = [row for row in old_games if _matchup(row) not in matchups and (requested or _matchup(row) in finals)] + results
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 

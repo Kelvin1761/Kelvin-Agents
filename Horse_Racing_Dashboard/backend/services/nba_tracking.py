@@ -134,10 +134,10 @@ def _postponed(sources):
     nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
     if str(nba) not in sys.path:
         sys.path.insert(0, str(nba))
-    from nba_postponed_void import read
+    from nba_postponed_void import read, verdict_for
     out = {}
     for source in sources:
-        out.update(read(source))
+        out.update({tag: verdict_for(source, tag) for tag in read(source)})
     return out
 
 
@@ -299,8 +299,14 @@ def _bet_return_days(ledger_root):
         rows = nba_market_ledger.read_rows(Path(ledger_root), day['target_date'])
         # Match the dashboard's verified-settlement policy.
         rows = [r for r in rows if nba_bonus_sgm.verified_settlement(r)]
-        result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows)}
-                                        for p in day.get('picks', [])]})
+        postponed = nba_bonus_sgm._postponed_for_day(day['target_date'])
+        picks = []
+        for p in day.get('picks', []):
+            state = nba_bonus_sgm.settle_pick(p, rows)
+            if state == 'pending' and p.get('game_tag') in postponed:
+                state = 'void_refund'
+            picks.append({**p, 'state': state, **({'void_reason': 'postponed_no_result'} if state == 'void_refund' and p.get('game_tag') in postponed else {})})
+        result.append({**day, 'picks': picks})
     return result
 
 
@@ -410,7 +416,14 @@ def build_tracking(roots, ledger_root, firewall):
                                          'why': why,
                                          'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
                                          'actual': result.get('actual')})
+                        delayed = tag in postponed and not any(leg['state'] in ('won', 'lost') for leg in legs)
+                        if delayed:
+                            for leg in legs:
+                                if leg['state'] == 'pending':
+                                    leg.update(state='void', actual=None)
                         state, profit = settle_sgm(odds, [leg['state'] for leg in legs])
+                        if delayed:
+                            state, profit = 'void', None
                         event_name = tag.replace('_', ' @ ')   # 標題同其他 NBA 卡一致；Ladbrokes 名只用嚟砌連結
                         try:
                             lb_name = json.loads((folder / f'Ladbrokes_Odds_{tag}.json').read_text()).get('event_name')
@@ -422,7 +435,7 @@ def build_tracking(roots, ledger_root, firewall):
                             'ladbrokes_event_name': lb_name,
                             'start_time_utc': data.get('event_start_time'), 'odds': odds, 'stake': 1, 'rule': data.get('rule'),
                             'model_probability': _ladbrokes_joint(data['legs']),
-                            'state': state, 'profit': profit, 'legs': legs, 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
+                            'state': state, 'profit': profit, 'legs': legs, **({'void_reason': 'postponed_no_result'} if delayed else {}), 'sb_combo_lb_odds': combo.get('lb_sgm_odds'),
                             'sb_combo_sb_odds': combo.get('sb_sgm_odds')})
                         ladbrokes_seen.add(identity)
                         ladbrokes_activity[identity] = activity_row
@@ -530,7 +543,7 @@ def build_tracking(roots, ledger_root, firewall):
                 # as a record, never counted as a bet (no assumed refund, no repriced
                 # win) — Kelvin 2026-11-03.
                 state, profit = settle_sgm(card.get('odds'), states)
-                delayed = tag in postponed and state == 'pending'
+                delayed = tag in postponed and not any(leg['state'] in ('won', 'lost') for leg in legs)
                 if delayed:
                     state, profit = 'void', None
                     for leg in legs:

@@ -122,3 +122,12 @@ def test_known_miss_beats_void_and_pending():
     ]
     out = {c["combo_id"]: c["state"] for c in roi.settle_combos(rows)}
     assert out == {"1": "loss", "2": "loss", "3": "void"}
+
+
+def test_postponed_void_precedes_miss_but_dnp_rule_unchanged(monkeypatch):
+    import nba_bonus_sgm
+    monkeypatch.setattr(nba_bonus_sgm, '_postponed_for_day', lambda day: {'AAA_BBB': {'void_reason': 'postponed_no_result'}})
+    rows = [sgm('1', [leg('A'), leg('B')], 2.25), settle('A', 'miss'), settle('B', 'void')]
+    assert roi.settle_combos(rows)[0]['state'] == 'void'
+    monkeypatch.setattr(nba_bonus_sgm, '_postponed_for_day', lambda day: {})
+    assert roi.settle_combos(rows)[0]['state'] == 'loss'

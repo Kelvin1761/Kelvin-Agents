@@ -144,3 +144,14 @@ def test_all_void_extractor_empty_retries_and_archives(tmp_path, monkeypatch):
     assert archive.main() == 0
     assert (tmp_path / 'archive' / source.name).exists()
     assert any('--skip-fetch' in command for command in calls)
+
+
+def test_old_postponed_brief_still_has_all_void_coverage(tmp_path):
+    names = ['Game_BKN_CLE_Full_Analysis.md']
+    (tmp_path / 'Postponed_Voids.json').write_text(json.dumps({'BKN_CLE': {'void_reason': 'postponed_no_result'}}))
+    path = tmp_path / 'results.json'
+    path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': [{
+        'game_id': '123', 'status': 'Postponed', 'away': {'team': 'BKN'}, 'home': {'team': 'CLE'}}]}))
+    assert archive.results_are_final(path, report_names=names) == (True, 'all_games_postponed_void')
+    assert archive.all_reports_postponed(tmp_path, names)
+    assert not archive.all_reports_postponed(tmp_path, names + ['Game_MIA_CHA_Full_Analysis.md'])

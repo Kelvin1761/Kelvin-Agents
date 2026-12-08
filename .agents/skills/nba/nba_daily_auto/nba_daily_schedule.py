@@ -1880,7 +1880,7 @@ def run_results_refresh(target_date: str, log: RunLog) -> str:
     _write_json(state_path, attempts)
     fetcher = NBA_SKILL / "nba_reflector" / "scripts" / "fetch_nba_results.py"
     us_date = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
-    result = _run([sys.executable, str(fetcher), "--date", us_date, "--dir", str(folder), "--games", ",".join(due)], timeout=600)
+    result = _run([sys.executable, str(fetcher), "--date", us_date, "--sydney-date", target_date, "--dir", str(folder), "--games", ",".join(due)], timeout=600)
     if result.returncode != 0:
         raise TemporaryFailure("incremental_results_fetch_failed")
     results = market_ledger.results_brief_for(folder, target_date)
@@ -1938,11 +1938,16 @@ def _sweep_postponed(folder: Path, target_date: str, log: RunLog) -> None:
     if not reachable:
         log.step("postponed_void_sweep", "skipped", reason="espn_unreachable")
         return
+    fetcher = NBA_SKILL / "nba_reflector" / "scripts" / "fetch_nba_results.py"
+    us_date = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
+    result = _run([sys.executable, str(fetcher), "--date", us_date, "--sydney-date", target_date, "--dir", str(folder)], timeout=600)
+    log.step("postponed_results_fetch", "ok" if result.returncode == 0 else "skipped", returncode=result.returncode)
     from services.nba_tracking import export_tracking
     tracking = export_tracking(PROJECT_ROOT)
     rows = [row for key in ("records", "featured_records", "ladbrokes_records")
             for row in tracking.get(key, []) if row.get("day") == target_date]
-    result = sweep(folder, datetime.now(timezone.utc), schedule={tag: event["start"] for tag, event in statuses.items()}, tracking=rows, espn_status=statuses)
+    settlements = market_ledger.read_rows(market_ledger.read_root(), target_date)
+    result = sweep(folder, datetime.now(timezone.utc), schedule={tag: event["start"] for tag, event in statuses.items()}, tracking=rows, espn_status=statuses, settlements=settlements)
     log.step("postponed_void_sweep", "ok", schedule_reachable=reachable, **result)
 
 

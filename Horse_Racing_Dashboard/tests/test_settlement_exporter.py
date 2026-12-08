@@ -178,3 +178,22 @@ class NbaNameMatchingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_postponed_verdict_overrides_rescheduled_final(tmp_path, monkeypatch):
+    from services import settlement_exporter
+    folder = tmp_path / '2026-04-15 NBA Analysis'
+    folder.mkdir()
+    (folder / 'Postponed_Voids.json').write_text(json.dumps({'CHI_WAS': {
+        'void_reason': 'postponed_no_result', 'rule': '48h',
+        'tip_utc': '2026-04-14T00:00:00+00:00', 'decided_at_utc': '2026-04-16T00:00:00+00:00'}}))
+    (folder / 'Results_Brief_2026-04-14.json').write_text(json.dumps({'games': [{
+        'status': 'Final', 'away': {'team': 'CHI'}, 'home': {'team': 'WAS'},
+        'players': [{'name': 'A', 'pts': 30}]}]}))
+    monkeypatch.setattr(settlement_exporter, 'export_nba_snapshot', lambda *a, **kw: {
+        'recommendations': [{'id': 'nba:test', 'event_name': 'CHI @ WAS', 'bet_type': 'single'}]})
+    result = settlement_exporter.export_nba_settlements(folder)
+    proposal = result['settlements'][0]
+    assert proposal['status'] == 'void'
+    assert proposal['source_ref'] == 'Postponed_Voids.json'
+    assert len(proposal['evidence_sha256']) == 64
