@@ -227,18 +227,33 @@ def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
     import sys
     import time
     here = Path(__file__).resolve().parents[1]
+    pidfile = tmp_path / 'kid.pid'
     code = (
-        "import sys; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import sys, subprocess; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
         "import nba_ladbrokes as L\n"
+        # 模擬 chromium：子孫喺另一個 process group
+        "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+        "open(%r, 'w').write(str(kid.pid))\n"
         "L.install_runtime_limit(1, 1)\n"
         "while True:\n"
         "    try:\n"
         "        sum(range(10000))\n"
         "    except BaseException:\n"
         "        pass\n"
-    ) % (str(here), str(here.parent))
+    ) % (str(here), str(here.parent), str(pidfile))
     start = time.monotonic()
     proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30,
                           start_new_session=True)
-    assert proc.returncode in (124, -9), proc.stderr
+    assert proc.returncode == 124, proc.stderr
     assert time.monotonic() - start < 20
+    import os
+    kid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(kid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(kid, 9)
+        raise AssertionError('另一個 process group 嘅子孫冇被殺')

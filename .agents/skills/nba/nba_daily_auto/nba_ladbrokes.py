@@ -34,21 +34,44 @@ class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Ex
     pass
 
 
+def _descendant_pids(root: int) -> list[int]:
+    """用 `ps` 搵 root 嘅所有子孫（唔理 process group：playwright 將 chromium 放喺另一組）。深嘅排先。"""
+    import subprocess
+    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    found, stack = [], [root]
+    while stack:
+        for kid in children.get(stack.pop(), []):
+            if kid not in found and kid != root:
+                found.append(kid)
+                stack.append(kid)
+    return list(reversed(found))
+
+
 def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_GRACE_S) -> None:
     """兩段限時：夠鐘先拋 RuntimeLimit（俾 playwright 嘅 with 關瀏覽器）；再過 grace 秒仲未走就硬殺。
 
     2026-12-09 發現：RuntimeLimit 喺 playwright sync greenlet 入面被食咗，個進程 100% CPU 空轉咗 25 個鐘
     （連 node driver 同 chrome-headless）。第二段 handler 唔拋例外，直接 SIGKILL 自己個 process group
-    （scheduler 用 start_new_session 開，所以 group 只得自己同 driver）再 os._exit —— 冇嘢食得咗。"""
+    唔拋例外：先 SIGKILL 自己全部子孫（node driver、chrome-headless —— 後者喺另一個 process group，
+    Sol 2026-12-09），再 os._exit —— 冇嘢食得咗。"""
     def _hard_kill(_signum, _frame):
         try:
             sys.stderr.write(f'nba_ladbrokes still alive {grace}s after RuntimeLimit; hard kill\n')
             sys.stderr.flush()
         except Exception:  # noqa: BLE001
             pass
-        if os.getpgrp() == os.getpid():          # 只喺自己係 group leader 先殺成個 group（手動喺 shell 跑唔會誤殺）
+        try:
+            kids = _descendant_pids(os.getpid())
+        except Exception:  # noqa: BLE001 — 搵唔到都要走
+            kids = []
+        for pid in kids:
             try:
-                os.killpg(os.getpgrp(), signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         os._exit(124)
