@@ -11,6 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import au_daily_schedule as S
 import au_race_versions
 
+SHADOW_LIVE_MATCHES = S._shadow_live_matches_deployment
+VERIFY_LIVE = S.verify_live
+
 
 @pytest.fixture(autouse=True)
 def isolate_index(tmp_path, monkeypatch):
@@ -51,6 +54,7 @@ def snapshot_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(S, 'check_data_contract', lambda _l, fs: ['dead'] if any('Dead' in f.name for f in fs) else [])
     monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok':True})
     monkeypatch.setattr(S, 'verify_live', lambda *a, **k: {'ok':True})
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda: True)
     return log, work
 
 
@@ -320,3 +324,41 @@ def test_shadow_rejects_changed_publication_inputs(tmp_path):
     assert S._shadow_input_matches(folder, {'input_hashes': hashes})
     (folder / 'Race_1_Logic.json').write_text('changed')
     assert not S._shadow_input_matches(folder, {'input_hashes': hashes})
+
+
+def test_shadow_surrogate_exception_does_not_break_runlog_flush(tmp_path, monkeypatch):
+    log = S.RunLog('test', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'validate_snapshot_projection', Mock(side_effect=ValueError('bad \udcff')))
+    S._shadow_receipt(log, tmp_path, tmp_path, [], {})
+    log.flush()
+    assert log.data['au_race_versions_shadow']['errors'] == 1
+    assert r'\udcff' in log.data['warnings'][0]['message']
+
+
+def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixture, tmp_path, monkeypatch):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    deployed = {'meta': {'generated_at': '2026-10-24T12:00:00+00:00'},
+                'meetings': [{'date': '2026-10-24', 'venue': 'Alpha'},
+                             {'date': '2026-10-25', 'venue': 'ShaTin'}]}
+    old = {'meetings': deployed['meetings']}
+    dist = tmp_path / 'dashboard' / '.cloudflare_dist'
+    dist.mkdir(parents=True)
+    (dist / 'dashboard-data.json').write_text(json.dumps(deployed))
+    def download(log, target):
+        target.write_text(json.dumps(old))
+        return target
+
+    monkeypatch.setattr(S, 'DASHBOARD_DIR', dist.parent)
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
+    monkeypatch.setattr(S, 'verify_live', VERIFY_LIVE)
+    original_download = S.download_live_snapshot
+    monkeypatch.setattr(S, 'download_live_snapshot',
+                        lambda log, target: download(log, target) if target.name == 'verify-live.json'
+                        else original_download(log, target))
+    advance = Mock()
+    monkeypatch.setattr(S, '_shadow_publish', advance)
+    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    advance.assert_not_called()
+    assert log.data['cloudflare_deployment']['verified']['ok'] is True
+    assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])

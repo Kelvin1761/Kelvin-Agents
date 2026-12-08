@@ -90,7 +90,8 @@ def _shadow_error(runlog, message):
     try:
         counts = runlog.data.setdefault("au_race_versions_shadow", {"errors": 0})
         counts["errors"] += 1
-        runlog.warn("AU race versions shadow: " + message)
+        runlog.warn(("AU race versions shadow: " + message).encode(
+            "utf-8", errors="backslashreplace").decode("utf-8"))
     except Exception:  # logging itself must not affect the publishing path
         pass
 
@@ -138,6 +139,13 @@ def _shadow_input_matches(folder, item):
         return False
     return all(hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
                for name, sha in hashes.items())
+
+
+def _shadow_live_matches_deployment():
+    """Match the actual deployed artifact to the payload read by verify_live."""
+    deployed = json.loads((DASHBOARD_DIR / ".cloudflare_dist" / "dashboard-data.json").read_text(encoding="utf-8"))
+    live = json.loads((WORK_DIR / "verify-live.json").read_text(encoding="utf-8"))
+    return bool((deployed.get("meta") or {}).get("generated_at")) and deployed == live
 
 
 def _shadow_publish(runlog, meeting_dirs, payload):
@@ -4558,7 +4566,10 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                            min_generated_at=runlog.data["started_at"])
     if verified.get("ok"):
         try:
-            _shadow_publish(runlog, merged_meeting_dirs, payload)
+            if _shadow_live_matches_deployment():
+                _shadow_publish(runlog, merged_meeting_dirs, payload)
+            else:
+                _shadow_error(runlog, "publish: live payload does not match deployment")
         except Exception as exc:  # noqa: BLE001
             _shadow_error(runlog, f"publish: {type(exc).__name__}: {exc}")
     runlog.data["cloudflare_deployment"]["verified"] = verified
