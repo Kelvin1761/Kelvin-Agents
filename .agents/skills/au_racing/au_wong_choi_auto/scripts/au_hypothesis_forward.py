@@ -49,9 +49,11 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS = SCRIPT_DIR.parents[2]
 REPO = SKILLS.parents[1]
-for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_racing" / "scripts"), str(REPO)):
+for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_racing" / "scripts"), str(SKILLS / "shared_wong_choi"), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from learning_racing_time import sealed_race_times  # noqa: E402
 
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
 
@@ -257,28 +259,54 @@ def forward_sample(arm: Arm, races: list[dict]) -> list[dict]:
     return [r for r in _after_registration(arm, races) if r["date"] < arm.start or r["date"] <= arm.end_date]
 
 
+def _registration_sample(arm: Arm, races: list[dict]) -> tuple[list[dict], dict]:
+    excluded = defaultdict(int)
+    groups = defaultdict(list)
+    for r in races:
+        groups[(r["date"], r["meeting"], r["race"])].append(r)
+    out = []
+    at = datetime.fromisoformat(arm.registered_at)
+    for key, entries in sorted(groups.items()):
+        if key[0] < arm.start:
+            out.append(entries[0])
+            continue
+        if key[0] > arm.end_date:
+            continue
+        parsed = []
+        reasons = []
+        for r in entries:
+            raw = r.get("sealed_start_times")
+            if raw is None:
+                reasons.append("no_seal")
+                continue
+            times = sealed_race_times(raw, r.get("published_at"), r["race"])
+            if times is None:
+                reasons.append("unavailable")
+                continue
+            try:
+                published = datetime.fromisoformat(r.get("published_at") or "")
+                if published.tzinfo is None or not (at < published < times[0] and published < times[1] and at < times[0]):
+                    reasons.append("order")
+                    continue
+            except (TypeError, ValueError):
+                reasons.append("order")
+                continue
+            parsed.append((r, times))
+        if len({times[0] for _, times in parsed}) > 1:
+            reason = "conflict"
+        else:
+            reason = next((x for x in ("no_seal", "unavailable", "order") if x in reasons), None)
+        if reason:
+            excluded[reason] += len(entries)
+        elif parsed:
+            out.append(parsed[0][0])
+    return out, dict(excluded)
+
+
 def _after_registration(arm: Arm, races: list[dict]) -> list[dict]:
-    """登記 arm：forward 窗（日期 ≥ start）只收登記之後發佈嘅賽前快照；start 之前嘅場只做 walk-forward
-    校準（evaluate 唔計分），照留。按 (日期, 場次, 場號) 去重（同一場兩個根目錄只計一次）。
-    ordering：PR5 未封開賽時間之前，用 (日期, 場次, 場號) 做穩定次序。"""
     if not arm.registered:
         return races
-    at = datetime.fromisoformat(arm.registered_at)
-    seen, out = set(), []
-    for r in sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])):
-        key = (r["date"], r["meeting"], r["race"])
-        if key in seen:
-            continue
-        if r["date"] >= arm.start:
-            try:
-                pub = datetime.fromisoformat(r.get("published_at") or "")
-            except ValueError:
-                continue
-            if pub.tzinfo is None or pub <= at:
-                continue
-        seen.add(key)
-        out.append(r)
-    return out
+    return _registration_sample(arm, races)[0]
 
 
 def sydney_today() -> str:
@@ -463,6 +491,17 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         return [], dict(info, source="offline")
     if snapshot is None or created is None or cutoff is None or created >= cutoff:
         return [], dict(info, source="no_snapshot")
+    sealed = None
+    if arm.registered:
+        if isinstance(core, StrictJudgeCore):
+            sealed = core.read_verified(Path(snapshot), "Race_Start_Times.sealed.json")
+        else:
+            manifest = json.loads((Path(snapshot) / "manifest.json").read_bytes())
+            entries = [x for x in manifest.get("files", []) if x.get("name") == "Race_Start_Times.sealed.json"]
+            if len(entries) == 1:
+                sealed = (Path(snapshot) / entries[0]["name"]).read_bytes()
+                if hashlib.sha256(sealed).hexdigest() != entries[0].get("sha256"):
+                    raise ValueError("sealed race times hash mismatch")
     results = core.load_structured_results("au", Path(results_file))
     preds = core.load_prediction_rows(Path(snapshot), "au")
     date_s = meeting_dir.name[:10]
@@ -496,7 +535,8 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
             info["skipped_races"] += 1
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
-                      "source": SOURCE_TAG, "snapshot": Path(snapshot).name, "published_at": created.isoformat()})
+                      "source": SOURCE_TAG, "snapshot": Path(snapshot).name, "published_at": created.isoformat(),
+                      "sealed_start_times": sealed})
     return races, info
 
 
@@ -510,7 +550,7 @@ def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], d
         if info["source"] == "offline":
             offline.append(Path(m).name)
         races.extend(got)
-    races = _after_registration(arm, [r for r in races if r.get("source") == SOURCE_TAG])
+    races = [r for r in races if r.get("source") == SOURCE_TAG]
     return sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])), \
         {"meetings": dict(sources), "skipped_races": skipped, "offline": offline}
 
@@ -529,13 +569,14 @@ def forward_counts(arm: Arm, races: list[dict]) -> dict:
         if days >= arm.target_days and total >= arm.target_races:
             cutoff = d
             break
-    return {"races": len(fwd), "days": len(by_day), "cutoff": cutoff,
+    excluded = _registration_sample(arm, races)[1] if arm.registered else {}
+    return {"excluded": excluded, "races": len(fwd), "days": len(by_day), "cutoff": cutoff,
             "races_at_cutoff": total if cutoff else None, "days_at_cutoff": days if cutoff else None}
 
 
 def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
     c = forward_counts(arm, races)
-    fwd = [r for r in races if r["date"] >= arm.start]
+    fwd = [r for r in forward_sample(arm, races) if r["date"] >= arm.start]
     shift = [abs(x["cand_ability"] - x["ability"]) for r in fwd for x in r["rows"] if "cand_ability" in x]
     sealed_expiry = bool(arm.registered and registered_expiry_path(arm).exists())
     ready = c["cutoff"] is not None and not sealed_expiry      # 盲封咗到期 = 永遠唔再報夠數（Sol r3）
@@ -547,7 +588,7 @@ def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
             "races_collected": c["races"], "race_days": c["days"], "ready": ready,
             "cutoff_date": c["cutoff"], "frozen_sha256": arm.sha256, "weights": weights,
             "data_source": "賽前快照 select_prerace_snapshot：Race_*_Auto_Scoring.csv＋Race_N_Logic.json",
-            "sources": sources,
+            "sources": sources, "excluded": c.get("excluded", {}),
             "interim": {"mean_abs_shift": float(np.mean(shift)) if shift else None,
                         "note": "盲測：未判之前只報數量（shift 唔睇賽果）"},
             "outcomes_visible": False, "state": "ready" if ready else "expired" if expired else "collecting",
@@ -909,6 +950,8 @@ class StrictJudgeCore:
                 raise ValueError(f"快照 manifest 項目唔啱：{folder}")
             listed[name] = sha
         present = {n for n in self._names(folder) if n != "manifest.json"}
+        if "Race_Start_Times.sealed.json" not in listed:
+            present.discard("Race_Start_Times.sealed.json")  # 未列明嘅 sealed 唔算封存
         if present != set(listed):
             raise ValueError(f"快照實際檔案同 manifest 唔一致：{folder}")
         for name, sha in listed.items():

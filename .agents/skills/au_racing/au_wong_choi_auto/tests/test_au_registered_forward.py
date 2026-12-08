@@ -98,7 +98,7 @@ def learn(tmp_path, monkeypatch):
 
 def _race(date, race, pub, meeting="M"):
     return {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
-            "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+            "published_at": pub, "sealed_start_times": json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode(), "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -1078,3 +1078,63 @@ def test_waiting_branch_rechecks_new_member_before_sealing(learn, tmp_path, monk
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-01-20")
     assert got["state"] == "blocked_offline" and got["blocked"][0].startswith("io_error:L-au-3")
     assert not F.registered_expiry_path(real_registered()[0]["L-au-1"]).exists()   # 舊 arm 冇被盲封
+
+
+def test_registered_excludes_missing_seal_and_pre_registration_start(learn):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    missing = _race("2026-12-10", 1, "2026-12-10T04:00:00+00:00")
+    missing["sealed_start_times"] = None
+    early = _race("2026-12-10", 2, "2026-12-10T04:00:00+00:00")
+    early["sealed_start_times"] = json.dumps({"decision_at": early["published_at"], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode()
+    counts = F.forward_counts(arm, [missing, early])
+    assert counts["races"] == 0
+    assert counts["excluded"] == {"no_seal": 1, "order": 1}
+    assert F.status(arm, [missing, early], {}, {})["excluded"] == counts["excluded"]
+
+
+def test_sealed_start_file_changed_after_verification_fails(tmp_path):
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    path = snap / "Race_Start_Times.sealed.json"
+    path.write_bytes(b"original")
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict._verified[str(snap)] = {path.name: hashlib.sha256(b"original").hexdigest()}
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="驗證後被改"):
+        strict.read_verified(snap, path.name)
+
+
+def test_changed_seal_blocks_family_without_expiry(learn, tmp_path, monkeypatch):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    path = snap / "Race_Start_Times.sealed.json"
+    path.write_bytes(b"changed")
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict._verified[str(snap)] = {path.name: hashlib.sha256(b"original").hexdigest()}
+    monkeypatch.setattr(strict, "meetings", lambda *a: [])
+    def collect(*args, **kwargs):
+        strict.read_verified(snap, path.name)
+        raise AssertionError("unreachable")
+    monkeypatch.setattr(F, "collect", collect)
+    monkeypatch.setattr(F, "registered_expiry_path", lambda a: tmp_path / "expiry")
+    monkeypatch.setattr(F, "seal_expiry", lambda *a: pytest.fail("must not seal"))
+    per, waiting, offline = F._family_window([arm], tmp_path, "2028-01-01", strict)
+    assert not per and offline and not (tmp_path / "expiry").exists()
+
+
+def test_unlisted_seal_is_missing_for_strict_reader(tmp_path):
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    (snap / "Race_1_Logic.json").write_bytes(b"{}")
+    (snap / "Race_Start_Times.sealed.json").write_bytes(b"unlisted")
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-12-10T04:00:00+00:00", "files": [
+        {"name": "Race_1_Logic.json", "sha256": hashlib.sha256(b"{}").hexdigest()}]}))
+    strict = F.StrictJudgeCore(F.H1._core())
+    _, listed = strict._verify(snap)
+    strict._verified[str(snap)] = listed
+    assert strict.read_verified(snap, "Race_Start_Times.sealed.json") is None
