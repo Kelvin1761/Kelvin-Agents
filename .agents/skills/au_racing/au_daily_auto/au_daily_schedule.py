@@ -4564,7 +4564,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
     expect_present = [f"{m['date']}|{m['venue']}" for m in payload.get("meetings") or []]
     verified = verify_live(runlog, expect_present, expect_absent,
                            min_generated_at=runlog.data["started_at"])
-    if verified.get("ok"):
+    if SHADOW_ONLY and verified.get("ok"):
         try:
             if _shadow_live_matches_deployment():
                 _shadow_publish(runlog, merged_meeting_dirs, payload)

@@ -213,6 +213,7 @@ ALLOWED = {
     ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/data_prep.py": "compares a folder name; same in either location (moved from engine_core, EXP-20261103-14)",
     ".agents/skills/shared_wong_choi/research_prediction_artifacts.py": "names passed to the resolver",
     ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_shadow_monitor.py": "name passed to the resolver",
+    ".agents/skills/au_racing/au_daily_auto/au_race_versions.py": "name passed to the resolver (C6 per-race version index)",
     ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_reverse_bias_shadow.py": "resolver for reads; writes refuse an offloaded meeting",
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_daily_schedule.py": "writer for today's meeting; refuses an offloaded one",
     # Not offloaded: the mover only walks AU Archive/ and HKJC meetings. Wire these first if that changes.
