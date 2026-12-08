@@ -42,22 +42,24 @@ def _raw(obj):
 
 def _fixture(domain):
     day = '2026-12-08'
-    meeting = day + ' Test'
-    logic = _raw({'race_analysis': {'race_number': 1, 'race_date': day}, 'horses': {'1': {'horse_number': 1, 'days_since_last': 40}}})
+    meeting = day + ('_ShaTin' if domain == 'hkjc' else ' Randwick Race 1-1')
+    info = {'race_number': 1, 'race_date': day, 'venue': '沙田'} if domain == 'hkjc' else {
+        'race_number': 1, 'meeting_intelligence': {'date': day, 'venue': 'Randwick'}}
+    logic = _raw({'race_analysis': info, 'horses': {'1': {'horse_number': 1, 'days_since_last': 40}}})
     if domain in ('au', 'hkjc'):
         key = {'meeting': meeting, 'race': 1, 'horse_no': 1}
         atom = 'days:隔 36–89 日'
         sources = {'Race_1_Logic.json': logic}
         if domain == 'au':
             sources['Race_Start_Times.json'] = _raw({'meeting': meeting, 'races': {'1': day + 'T14:00:00+11:00'}})
-            sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'races': {'1': 'scheduled'}})
+            sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'race_count': 1, 'races': {'1': 'scheduled'}})
         else:
-            sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: Test\n時間: 14:00\n'.encode()
+            sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: 沙田\n時間: 14:00\n'.encode()
         event = meeting
     else:
         key = {'date': day, 'game': 'A_B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
         atom = 'gap:模型低過模型時隱含 ≥5pp'
-        sources = {'Game_A_B_Full_Analysis.md.market_legs.json': _raw({'captured_at_utc': day + 'T01:00:00Z', 'game_date': day, 'away': 'Away', 'home': 'Home', 'sportsbet_event_id': '123', 'legs': [{'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over', 'p_final': 0.4, 'price': 2.0}]}),
+        sources = {'Game_A_B_Full_Analysis.md.market_legs.json': _raw({'captured_at_utc': day + 'T01:00:00Z', 'game_date': '2026-12-08T05:00Z', 'away': 'Away', 'home': 'Home', 'sportsbet_event_id': '123', 'legs': [{'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over', 'p_final': 0.4, 'price': 2.0}]}),
                    'NBA_Tip_Offs.json': _raw({'date': day, 'games': {'A_B': {'date': day, 'away': 'Away', 'home': 'Home', 'away_abbr': 'A', 'home_abbr': 'B', 'event_id': '123', 'start': day + 'T05:00:00Z'}}})}
         event = day
     manifest = {'schema_version': 1 if domain == 'nba' else 'wong-choi-prediction-snapshot/v1', 'domain': domain, 'event_id': event, 'created_at': day + 'T02:00:00Z', 'append_only': True, 'files': [{'name': n, 'sha256': hashlib.sha256(b).hexdigest(), 'bytes': len(b)} for n, b in sources.items()]}
@@ -206,8 +208,9 @@ def test_racing_logic_cross_race_and_duplicate_time():
 
 def test_au_schedule_completeness_and_cancellation():
     atom, key, manifest, sources = _fixture('au')
+    _au_count(key, manifest, sources, 2)
     name = 'Race_Schedule.json'
-    schedule = json.loads(sources[name]); schedule['races']['2'] = 'scheduled'
+    schedule = json.loads(sources[name]); schedule['race_count'] = 2; schedule['races']['2'] = 'scheduled'
     _replace_source(manifest, sources, name, _raw(schedule))
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
     schedule['races']['2'] = 'cancelled'
@@ -215,6 +218,80 @@ def test_au_schedule_completeness_and_cancellation():
     assert _check('au', atom, key, manifest, sources)[0]
     manifest['files'].append({'name': 'Race_3_Logic.json', 'sha256': '0' * 64})
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+
+
+def _au_count(key, manifest, sources, count):
+    meeting = f'2026-12-08 Randwick Race 1-{count}'
+    key['meeting'] = manifest['event_id'] = meeting
+    for name in ('Race_Start_Times.json', 'Race_Schedule.json'):
+        data = json.loads(sources[name]); data['meeting'] = meeting
+        _replace_source(manifest, sources, name, _raw(data))
+
+
+@pytest.mark.parametrize(('domain', 'field', 'bad'), [
+    ('au', 'date', '2026-12-09'), ('au', 'venue', 'Flemington'),
+    ('hkjc', 'race_date', '2026-12-09'), ('hkjc', 'venue', '跑馬地'),
+])
+def test_logic_meeting_identity(domain, field, bad):
+    atom, key, manifest, sources = _fixture(domain)
+    assert _check(domain, atom, key, manifest, sources)[0]
+    name = 'Race_1_Logic.json'
+    logic = json.loads(sources[name])
+    info = logic['race_analysis']
+    (info['meeting_intelligence'] if domain == 'au' else info)[field] = bad
+    _replace_source(manifest, sources, name, _raw(logic))
+    assert _check(domain, atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+
+
+def test_au_schedule_missing_middle_and_wrong_local_day():
+    atom, key, manifest, sources = _fixture('au')
+    _au_count(key, manifest, sources, 3)
+    schedule = {'meeting': key['meeting'], 'race_count': 3,
+                'races': {'1': 'scheduled', '2': 'cancelled', '3': 'scheduled'}}
+    starts = {'meeting': key['meeting'], 'races': {
+        '1': '2026-12-08T03:00:00Z', '3': '2026-12-08T04:00:00Z'}}
+    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
+    assert _check('au', atom, key, manifest, sources)[0]
+    del schedule['races']['2']
+    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    schedule['races']['2'] = 'cancelled'
+    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
+    starts['races']['3'] = '2026-12-09T03:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+
+
+def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
+    # Perth 夜賽：當地 12-08 22:00（+08）= UTC 14:00 = 悉尼 12-09 01:00，仍屬 12-08 賽日。
+    atom, key, manifest, sources = _fixture('au')
+    _au_count(key, manifest, sources, 3)
+    schedule = {'meeting': key['meeting'], 'race_count': 3,
+                'races': {'1': 'scheduled', '2': 'cancelled', '3': 'scheduled'}}
+    starts = {'meeting': key['meeting'], 'races': {
+        '1': '2026-12-08T03:00:00Z', '3': '2026-12-08T14:00:00Z'}}
+    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
+    assert _check('au', atom, key, manifest, sources)[0]
+    starts['races']['3'] = '2026-12-08T16:30:00Z'   # Perth 12-09 00:30 → 唔再係 12-08
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+
+
+def test_nba_producer_timestamp_uses_sydney_date():
+    atom, key, manifest, sources = _fixture('nba')
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name]); side['game_date'] = '2026-12-07T23:30Z'
+    side['captured_at_utc'] = '2026-12-07T21:00:00Z'
+    manifest['created_at'] = '2026-12-07T22:00:00Z'
+    tips = json.loads(sources['NBA_Tip_Offs.json']); tips['games']['A_B']['start'] = side['game_date']
+    _replace_source(manifest, sources, 'NBA_Tip_Offs.json', _raw(tips))
+    _replace_source(manifest, sources, name, _raw(side))
+    assert _check('nba', atom, key, manifest, sources)[0]
+    side['game_date'] = '2026-12-08T13:00:00Z'
+    _replace_source(manifest, sources, name, _raw(side))
+    assert _check('nba', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
 
 
 @pytest.mark.parametrize('field,value', [('game_date', '2026-12-07'), ('away', 'Other'), ('home', 'Other'), ('sportsbet_event_id', '999')])

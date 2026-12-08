@@ -12,6 +12,7 @@ import re
 import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from learning_arm_dsl import _strict_json, _utc, atoms
 
@@ -45,6 +46,21 @@ def _racing(manifest, sources, key, atom):
         raise ValueError('entity_key_mismatch')
     if info.get('race_date') is not None and info['race_date'] != key['meeting'][:10]:
         raise ValueError('entity_key_mismatch')
+    day, venue = key['meeting'][:10], key['meeting'][11:]
+    if manifest['domain'] == 'au':
+        # AU meeting folders are named "<date> <venue> Race 1-<count>".
+        folder = re.fullmatch(r'(.+?) Race 1-([1-9][0-9]*)', venue)
+        if not folder:
+            raise ValueError('entity_key_mismatch')
+        venue = folder.group(1)
+        meeting_info = info.get('meeting_intelligence') or {}
+        if meeting_info.get('date') != day or meeting_info.get('venue') != venue:
+            raise ValueError('entity_key_mismatch')
+    else:
+        # Folder names use English course names; Logic and racecards use Chinese.
+        venues = {'ShaTin': '沙田', '沙田': '沙田', 'HappyValley': '跑馬地', '跑馬地': '跑馬地'}
+        if info.get('race_date') != day or venues.get(venue) is None or venues.get(info.get('venue')) != venues[venue]:
+            raise ValueError('entity_key_mismatch')
     horses = logic['horses']
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
@@ -68,14 +84,25 @@ def _racing(manifest, sources, key, atom):
         if any(not re.fullmatch(r'[1-9][0-9]*', n) or status not in ('scheduled', 'cancelled')
                for n, status in races.items()):
             raise ValueError('no_event_start')
+        count = schedule.get('race_count')
+        if (type(count) is not int or not 1 <= count <= 100 or count != int(folder.group(2))
+                or set(races) != {str(n) for n in range(1, count + 1)}):
+            raise ValueError('no_event_start')
         active = {n for n, status in races.items() if status == 'scheduled'}
         logic_races = {m.group(1) for n in manifest['files']
                        if (m := re.fullmatch(r'Race_([1-9][0-9]*)_Logic.json', n['name']))}
         if (not active or str(key['race']) not in active or set(starts['races']) != active
                 or not logic_races <= set(races)):
             raise ValueError('no_event_start')
-        event = _utc(starts['races'][str(key['race'])])
-        first = min(_utc(v) for v in starts['races'].values())
+        times = {n: _utc(v) for n, v in starts['races'].items()}
+        # 澳洲任何場地嘅本地日期都喺 Perth（+08）同悉尼（+10/+11）日期之間；
+        # Perth 夜賽尾場（當地 22:00 = 悉尼翌日 01:00）唔可以因為用悉尼日期被拒。
+        if any(not (t.astimezone(ZoneInfo('Australia/Perth')).date().isoformat() <= day
+                    <= t.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat())
+               for t in times.values()):
+            raise ValueError('no_event_start')
+        event = times[str(key['race'])]
+        first = min(times.values())
     else:
         def card_time(race):
             cards = [(n, b) for n, b in sources.items() if re.search(rf'Race\s*{race}\b.*排位表\.md$', n, re.I)]
@@ -86,7 +113,7 @@ def _racing(manifest, sources, key, atom):
             number = field(r'^場次[:：]\s*第\s*(\d+)\s*場\s*$')
             day = field(r'^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$')
             venue = field(r'^地點[:：]\s*([^\r\n]+?)\s*$')
-            if int(number) != race or day != key['meeting'][:10] or venue != key['meeting'][11:]:
+            if int(number) != race or day != key['meeting'][:10] or venues.get(venue) != venues[key['meeting'][11:]]:
                 raise ValueError('entity_key_mismatch')
             value = _one(re.findall(r'^(?:開跑)?時間[:：][^\S\r\n]*([^\r\n]*)$', card, re.M), 'no_event_start')
             time_match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*', value)
@@ -118,6 +145,10 @@ def _nba(manifest, sources, key, atom):
         raise ValueError('no_event_start')
     game = tips['games'][key['game']]
     payload = _json(sources[name])
+    try:
+        game_day = _utc(payload.get('game_date')).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError('entity_key_mismatch') from None
     tags, blocked = manifest.get('game_tags'), manifest.get('blocked_game_tags')
     if (type(tags) is not list or type(blocked) is not list
             or any(type(t) is not str or not t for t in tags + blocked)
@@ -125,7 +156,7 @@ def _nba(manifest, sources, key, atom):
             or set(tags) & set(blocked) or key['game'] not in tags):
         raise ValueError('entity_key_mismatch')
     if (type(game) is not dict or game.get('date') != key['date']
-            or payload.get('game_date') != key['date']
+            or game_day != key['date']
             or not all(type(game.get(f)) is str and game[f] for f in ('away', 'home', 'away_abbr', 'home_abbr', 'event_id'))
             or key['game'] != game['away_abbr'] + '_' + game['home_abbr']
             or payload.get('away') != game['away'] or payload.get('home') != game['home']
