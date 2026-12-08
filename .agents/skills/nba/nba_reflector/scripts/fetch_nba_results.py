@@ -23,7 +23,7 @@ Usage:
 import argparse
 import json
 import io
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 if sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
@@ -38,7 +38,7 @@ if sys.stdout.encoding != 'utf-8':
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
-from nba_schedule import canonical_team_abbr  # noqa: E402
+from nba_schedule import canonical_team_abbr, events_for_sydney_date, event_sydney_date  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 
@@ -465,6 +465,7 @@ def main():
     parser.add_argument('--date', required=True, 
                        help='US game date (YYYY-MM-DD or MM/DD/YYYY)')
     parser.add_argument('--games', default='', help='Only fetch these canonical AWAY_HOME tags (comma separated); merge other cached games')
+    parser.add_argument('--sydney-date', help='Filter both US scoreboard indexes to this Sydney date')
     parser.add_argument('--dir', required=True, 
                        help='Output directory for Results Brief JSON')
     args = parser.parse_args()
@@ -490,7 +491,38 @@ def main():
     print(f"📅 擷取日期: {game_date_api}")
     print("=" * 60)
 
-    espn_events, espn_ok = fetch_espn_events(game_date_file)
+    if args.sydney_date:
+        target = date.fromisoformat(args.sydney_date)
+        boards = [fetch_espn_events((target - timedelta(days=1)).isoformat()), fetch_espn_events(target.isoformat())]
+        if not all(ok for _, ok in boards):
+            sys.exit(1)
+        by_tag = {}
+        for events, _ in boards:
+            for event in events:
+                if not isinstance(event, dict):
+                    sys.exit(1)
+                day = event_sydney_date(event)
+                if day is None:
+                    sys.exit(1)
+                matches = events_for_sydney_date({'events': [event]}, args.sydney_date)
+                if day == target and not matches:
+                    sys.exit(1)
+                for tag in matches:
+                    status = ((event.get('status') or {}).get('type') or {})
+                    competition = (event.get('competitions') or [{}])[0]
+                    competition_status = ((competition.get('status') or {}).get('type') or {})
+                    if competition_status.get('name') == 'STATUS_FINAL' and competition_status.get('completed') is True:
+                        status = competition_status
+                        event = {**event, 'status': {**(event.get('status') or {}), 'type': status}}
+                    if not status.get('name') or not status.get('state'):
+                        sys.exit(1)
+                    previous = by_tag.get(tag)
+                    old_status = ((previous or {}).get('status') or {}).get('type') or {}
+                    if previous is None or (status.get('name') == 'STATUS_FINAL' and old_status.get('name') != 'STATUS_FINAL'):
+                        by_tag[tag] = event
+        espn_events, espn_ok = list(by_tag.values()), True
+    else:
+        espn_events, espn_ok = fetch_espn_events(game_date_file)
     espn = espn_index(espn_events) if espn_ok else None
     games = fetch_scoreboard(game_date_file, espn_events)
 

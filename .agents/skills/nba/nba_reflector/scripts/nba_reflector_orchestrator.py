@@ -807,7 +807,7 @@ def main() -> None:
     print("=" * 60)
 
     if not args.skip_fetch or not os.path.exists(results_path):
-        run_script(FETCH_RESULTS, ["--date", us_game_date, "--dir", target_dir], "Fetch Results")
+        run_script(FETCH_RESULTS, ["--date", us_game_date, "--sydney-date", analysis_date, "--dir", target_dir], "Fetch Results")
     if not args.skip_fetch or not os.path.exists(verification_path):
         run_script(
             VERIFY_PROPS,

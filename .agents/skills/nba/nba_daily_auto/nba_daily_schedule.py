@@ -1879,7 +1879,7 @@ def run_results_refresh(target_date: str, log: RunLog) -> str:
     _write_json(state_path, attempts)
     fetcher = NBA_SKILL / "nba_reflector" / "scripts" / "fetch_nba_results.py"
     us_date = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
-    result = _run([sys.executable, str(fetcher), "--date", us_date, "--dir", str(folder), "--games", ",".join(due)], timeout=600)
+    result = _run([sys.executable, str(fetcher), "--date", us_date, "--sydney-date", target_date, "--dir", str(folder), "--games", ",".join(due)], timeout=600)
     if result.returncode != 0:
         raise TemporaryFailure("incremental_results_fetch_failed")
     results = market_ledger.results_brief_for(folder, target_date)
