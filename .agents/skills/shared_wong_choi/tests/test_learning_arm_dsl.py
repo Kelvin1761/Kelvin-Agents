@@ -21,7 +21,7 @@ def synthetic_families(tmp_path, monkeypatch):
     for domain in ('au', 'hkjc', 'nba', 'tennis'):
         family_id = domain + '-L4-2027Q1'
         obj = dict(family_id=family_id, domain=domain, quarter='2027Q1', alpha=0.05,
-                   correction='holm', members=[], sealed_at='2026-12-08T00:00:00Z')
+                   correction='holm', members=[json.loads(json.dumps(dsl.mechanism_key(domain, [t['atom']], t['direction']))) for t in dsl.TEMPLATES.values() if t['domain'] == domain], sealed_at='2026-12-08T00:00:00Z')
         obj['sha256'] = dsl.family_digest(obj)
         (directory / (family_id + '.json')).write_text(json.dumps(obj), encoding='utf-8')
 
@@ -49,7 +49,7 @@ def test_priced_tennis_families_only():
     catalogue = gen.generate()['atoms']['tennis']
     families = {x for x in catalogue if x.startswith('family:')}
     assert families == {'family:player_total_games', 'family:player_win_a_set',
-                        'family:首盤勝出', 'family:player_first_set_match',
+                        'family:首盤勝出',
                         'family:首盤局數讓分', 'family:局數讓分', 'family:盤數讓分'}
 
 
@@ -90,7 +90,7 @@ def test_valid_latest_dependency():
 @pytest.mark.parametrize('change', [
     {'odds_captured_at': '2026-12-08T11:00:00Z'}, {'event_start': '2026-12-08T09:00:00Z'},
     {'status': 'post_tip'}, {'status': 'late_write'}, {'status': 'tip_unknown'},
-    {'backfilled': True}, {'snapshot_id': 'other'}, {'version': ''},
+    {'backfilled': True}, {'snapshot_id': 'other'}, {'snapshot_id': 1, 'model_obs_snapshot_id': True}, {'version': ''},
     {'dependencies': ['2026-12-08T09:01:00Z']}, {'decision_at': '2026-12-08T09:00:00'},
 ])
 def test_reject_unsafe_time(change):
@@ -135,3 +135,78 @@ def test_missing_tampered_and_wrong_family(tmp_path):
     assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
     obj['family'] = '../au-L4-2027Q1'
     assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
+
+
+@pytest.mark.parametrize('text', [
+    '{"gap_pp":50,"gap_pp":5}',
+    '{"params":{"gap_pp":50,"gap_pp":5}}',
+    '{"x":NaN}', '{"x":Infinity}', '{"x":-Infinity}',
+])
+def test_strict_dsl_json_rejects_duplicates_and_constants(text):
+    with pytest.raises(ValueError):
+        dsl.load_dsl_json(text)
+
+
+def test_strict_dsl_json_then_validate():
+    assert dsl.validate_dsl(dsl.load_dsl_json(json.dumps(arm('hyp_gap'))), date(2026, 12, 8))[0]
+
+
+@pytest.mark.parametrize('change', [
+    {'sealed_at': 'not-a-date'}, {'sealed_at': '2026-12-08'},
+    {'members': ['bad']}, {'members': [123]}, {'members': []},
+    {'members': [['au', ['other'], 'model_over']]},
+])
+def test_family_rejects_invalid_sealed_content(tmp_path, change):
+    a = arm('days_ind'); path = tmp_path / 'learning' / 'families' / (a['family'] + '.json')
+    payload = json.loads(path.read_text()); payload.update(change)
+    payload['sha256'] = dsl.family_digest(payload); path.write_text(json.dumps(payload))
+    assert not dsl.validate_dsl(a, date(2026, 12, 8))[0]
+
+
+def test_family_duplicate_members_and_json_keys(tmp_path):
+    a = arm('days_ind'); path = tmp_path / 'learning' / 'families' / (a['family'] + '.json')
+    payload = json.loads(path.read_text()); payload['members'].append(payload['members'][0])
+    payload['sha256'] = dsl.family_digest(payload); path.write_text(json.dumps(payload))
+    assert not dsl.validate_dsl(a, date(2026, 12, 8))[0]
+    payload['members'].pop(); payload['sha256'] = dsl.family_digest(payload)
+    path.write_text(json.dumps(payload).replace('"alpha": 0.05', '"alpha": 0.9, "alpha": 0.05'))
+    assert not dsl.validate_dsl(a, date(2026, 12, 8))[0]
+
+
+@pytest.mark.parametrize('change', [
+    {'price_at_model': -2}, {'price_at_model': 1}, {'price_at_model': True},
+    {'price_at_model': float('inf')}, {'price_at_model': float('nan')},
+    {'odds_captured_at': '2026-12-08T08:45:00Z'}, {'late_write': True},
+    {'available_at': None}, {'snapshot_created_at': None}, {'odds_captured_at': None},
+])
+def test_sol_time_counterexamples(change):
+    m = nba_evidence(); m.update(change)
+    assert not check(m)[0]
+
+
+def test_type_sensitive_key_and_sealed_metadata():
+    m = nba_evidence(); m['entity_key']['line'] = 1
+    assert not check(m, dict(m['entity_key'], line=True))[0]
+    v, hashes = seal(m); v['entity_key']['line'] = True
+    assert not dsl.validate_time_evidence('nba', dsl.TEMPLATES['hyp_gap']['atom'], v['entity_key'], [v], hashes)[0]
+
+
+def test_latest_includes_actual_snapshot_time():
+    m = nba_evidence(); m['snapshot_created_at'] = '2026-12-08T08:45:00Z'
+    assert check(m) == (True, [], '2026-12-08T08:45:00+00:00')
+
+
+def test_blocked_hkjc_atom_rejected_by_time_helper():
+    assert not dsl.validate_time_evidence('hkjc', dsl.TEMPLATES['home_revert']['atom'], {}, [], {})[0]
+
+
+def test_actual_tennis_combination_key_and_gap_boundaries():
+    import generate_learning_cohort_atoms as gen
+    from probability_gap import at_least
+    key = 'player_first_set_match_42_win_first'
+    assert gen.sports._family(key) == key
+    assert 'family:' + gen.sports._family(key) not in gen.generate()['atoms']['tennis']
+    assert 'family:player_first_set_match' not in gen.generate()['atoms']['tennis']
+    assert at_least(0.05, 0.05) and not at_least(0.049, 0.05)
+    assert gen.sports._gap_band_open(-0.05) == '模型低過模型時隱含 ≥5pp'
+    assert 'probability_gap.__file__' in gen.source_hashes()

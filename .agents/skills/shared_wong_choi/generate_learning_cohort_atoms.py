@@ -14,6 +14,7 @@ import post_review_sports as sports
 OUTPUT = HERE / 'resources' / 'learning_cohort_atoms.json'
 SOURCES = {
     'post_review': (RACING / 'post_review.py', ['meeting_detail', '_cohort_key', '_generic', '_days_bin']),
+    'probability_gap': (HERE / 'probability_gap.py', ['at_least']),
     'cohort_defs': (RACING / 'cohort_defs.py', ['days_bin']),
     'post_review_sports': (HERE / 'post_review_sports.py', ['nba_rows', 'tennis_rows', '_band', '_gap_band', '_gap_band_open', '_family']),
     'tennis_props': (HERE.parents[2] / 'tennis-wong-choi/src/tennis_wc/pricing/props.py', ['tier_of']),
@@ -45,13 +46,13 @@ def generate():
     props_tree = ast.parse(SOURCES['tennis_props'][0].read_text(encoding='utf-8'))
     priced = next(ast.literal_eval(n.value) for n in props_tree.body
                   if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PRICED_FAMILIES' for t in n.targets))
-    tennis |= {'family:' + sports.FAMILY_ZH.get(fam, fam) for fam in priced}
+    tennis |= {'family:' + sports.FAMILY_ZH.get(fam, fam) for fam in priced if fam != 'player_first_set_match'}
     return {'version': 1, 'source_sha256': source_hashes(),
             'atoms': {'au': sorted(days), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
             'excluded_prefixes': {'au': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'hkjc': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'nba': {'market': 'unknown market is emitted unchanged'},
-                'tennis': {'family_other': 'families outside PRICED_FAMILIES are excluded'}}}
+                'tennis': {'family_other': 'families outside PRICED_FAMILIES are excluded', 'player_first_set_match_': 'combination keys are not normalized consistently by post-review'}}}
 
 
 def render():

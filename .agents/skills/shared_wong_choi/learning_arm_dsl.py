@@ -8,14 +8,52 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import hashlib
 import json
+import math
 import re
 
 from pathlib import Path
 
 from hypothesis_judge import control_root
+from review_ai import mechanism_key
 
 ATOMS_PATH = Path(__file__).resolve().parent / 'resources' / 'learning_cohort_atoms.json'
 FAMILY_PATTERN = re.compile(r'^(au|hkjc|nba|tennis)-L4-([0-9]{4}Q[1-4])$')
+
+
+def _strict_json(text):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError('duplicate JSON key: ' + key)
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError('invalid JSON constant: ' + value)
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid_constant)
+
+
+def load_dsl_json(text):
+    """Decode untrusted DSL JSON strictly; pass the result to validate_dsl."""
+    return _strict_json(text)
+
+
+def _enabled_atoms(domain):
+    return {t['atom'] for t in TEMPLATES.values()
+            if t['domain'] == domain and not t.get('template_status')
+            and t['atom'] in atoms().get(domain, [])}
+
+
+def _same_typed(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_typed(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same_typed(x, y) for x, y in zip(a, b))
+    return a == b
 
 
 def atoms():
@@ -37,19 +75,34 @@ def family_digest(payload):
 
 
 def read_family(family_id, domain):
-    """Read a sealed family, never trusting an ID supplied in the DSL alone."""
+    """Read a sealed family; its directory must be writable only by trusted systems.
+
+    A digest verifies consistency, not authenticity; the PR3 writer must enforce
+    this directory trust boundary.
+    """
     match = FAMILY_PATTERN.fullmatch(family_id) if isinstance(family_id, str) else None
     if not match or match.group(1) != domain:
         return None
     try:
         path = control_root() / 'learning' / 'families' / (family_id + '.json')
-        payload = json.loads(path.read_text(encoding='utf-8'))
+        payload = _strict_json(path.read_text(encoding='utf-8'))
         if (not isinstance(payload, dict) or set(payload) != {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}
                 or payload['family_id'] != family_id or payload['domain'] != domain or payload['quarter'] != match.group(2)
                 or type(payload['alpha']) not in (int, float) or payload['alpha'] != 0.05
                 or payload['correction'] != 'holm' or not isinstance(payload['members'], list)
                 or not isinstance(payload['sealed_at'], str) or not payload['sealed_at']
                 or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
+            return None
+        _utc(payload['sealed_at'])
+        members = payload['members']
+        if any(not isinstance(m, list) or len(m) != 3 or m[0] != domain
+               or not isinstance(m[1], list) or not m[1]
+               or any(not isinstance(c, str) or not c for c in m[1])
+               or not isinstance(m[2], str) or not m[2]
+               or json.loads(json.dumps(mechanism_key(m[0], m[1], m[2]))) != m
+               for m in members):
+            return None
+        if len({json.dumps(m, ensure_ascii=False) for m in members}) != len(members):
             return None
         return payload
     except (OSError, ValueError, TypeError, KeyError):
@@ -74,7 +127,7 @@ def schema(families=None):
     """Produce a structural schema; validation also checks the sealed catalogue."""
     branches = []
     for name, t in TEMPLATES.items():
-        if t.get('template_status') or t['atom'] not in atoms().get(t['domain'], []):
+        if t.get('template_status') or t['atom'] not in _enabled_atoms(t['domain']):
             continue
         props = {k: {'const': t[k]} for k in ('domain', 'direction', 'ruler', 'N', 'min_days')}
         props.update(template_id={'const': name}, family={'type': 'string', 'pattern': '^' + t['domain'] + r'-L4-[0-9]{4}Q[1-4]$'},
@@ -99,9 +152,12 @@ def validate_dsl(obj, registered_on, families=None):
     for k in ('domain', 'direction', 'ruler', 'N', 'min_days'):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
-    if read_family(obj['family'], t['domain']) is None:
+    family = read_family(obj['family'], t['domain'])
+    if family is None:
         errors.append('unknown family')
-    if obj['cohort'] != [t['atom']] or t['atom'] not in atoms().get(t['domain'], []):
+    elif json.loads(json.dumps(mechanism_key(t['domain'], [t['atom']], t['direction']))) not in family['members']:
+        errors.append('mechanism not in family')
+    if obj['cohort'] != [t['atom']] or t['atom'] not in _enabled_atoms(t['domain']):
         errors.append('unknown or unsupported cohort combination')
     if not isinstance(obj['params'], dict) or obj['params'] != t['params'] or any(type(x) is not int for x in obj['params'].values()):
         errors.append('invalid params')
@@ -117,6 +173,8 @@ def validate_dsl(obj, registered_on, families=None):
 
 
 def _utc(value):
+    if not isinstance(value, str):
+        raise ValueError('invalid timestamp')
     d = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if d.tzinfo is None or d.utcoffset() is None:
         raise ValueError('timezone required')
@@ -134,11 +192,11 @@ def validate_time_evidence(domain, atom, expected_key, versions, trusted_hashes)
     key_fields = {'au': ('meeting', 'race', 'horse_no'), 'hkjc': ('meeting', 'race', 'horse_no'),
                   'nba': ('date', 'game', 'player', 'market', 'line', 'side'), 'tennis': ('match_id', 'prop_id')}
     prefix = atom.split(':', 1)[0] if isinstance(atom, str) else ''
-    known = {t['atom'] for t in TEMPLATES.values() if t['domain'] == domain}
+    known = _enabled_atoms(domain)
     if atom not in known or domain not in key_fields:
         return False, ['unknown atom or domain'], None
     required_key = key_fields[domain]
-    if not isinstance(expected_key, dict) or set(expected_key) != set(required_key) or any(expected_key[k] in ('', None) for k in required_key):
+    if not isinstance(expected_key, dict) or set(expected_key) != set(required_key) or any(type(expected_key[k]) not in (str, int, float) or expected_key[k] == '' or (type(expected_key[k]) is float and not math.isfinite(expected_key[k])) for k in required_key):
         return False, ['incomplete entity key'], None
     if not isinstance(versions, list) or not versions:
         return False, ['missing versions'], None
@@ -146,7 +204,7 @@ def validate_time_evidence(domain, atom, expected_key, versions, trusted_hashes)
     valid = []
     for v in versions:
         try:
-            if not isinstance(v, dict) or v['entity_key'] != expected_key:
+            if not isinstance(v, dict) or not _same_typed(v['entity_key'], expected_key):
                 raise ValueError('entity key mismatch')
             if v['source_field'] != prefix:
                 raise ValueError('source field mismatch')
@@ -159,29 +217,38 @@ def validate_time_evidence(domain, atom, expected_key, versions, trusted_hashes)
             if digest != v['source_sha256'] or trusted_hashes.get(version) != digest:
                 raise ValueError('source hash mismatch or unsealed version')
             # Bind every asserted timestamp and join key to the sealed bytes.
-            if json.loads(raw) != {k: val for k, val in v.items() if k not in ('source_bytes', 'source_sha256')}:
+            if not _same_typed(_strict_json(raw), {k: val for k, val in v.items() if k not in ('source_bytes', 'source_sha256')}):
                 raise ValueError('metadata differs from sealed source')
             available, decision, start = (_utc(v[k]) for k in ('available_at', 'decision_at', 'event_start'))
             if not available <= decision < start:
                 raise ValueError('not available before decision and start')
-            if v.get('status') != 'prerace' or v.get('backfilled') is not False:
+            if v.get('status') != 'prerace' or v.get('backfilled') is not False or any(flag in v and v[flag] is not False for flag in ('late_write', 'post_tip', 'tip_unknown')):
                 raise ValueError('unsafe status or backfill')
+            source_times = [available]
             if domain == 'tennis' and v.get('is_point_in_time') is not True:
                 raise ValueError('missing point-in-time evidence')
             if domain in ('au', 'hkjc'):
                 if v.get('snapshot_selected') is not True or _utc(v['manifest_created_at']) != available or available >= _utc(v['first_race_cutoff']):
                     raise ValueError('invalid racing snapshot')
             elif domain == 'nba':
-                if not v.get('snapshot_id') or v.get('snapshot_id') != v.get('model_obs_snapshot_id') or _utc(v['snapshot_created_at']) > decision:
+                source_times.append(_utc(v['snapshot_created_at']))
+                if not isinstance(v.get('snapshot_id'), str) or not v['snapshot_id'] or not _same_typed(v['snapshot_id'], v.get('model_obs_snapshot_id')) or _utc(v['snapshot_created_at']) > decision:
                     raise ValueError('invalid model snapshot')
-                if prefix == 'gap' and (not v.get('price_at_model') or _utc(v['odds_captured_at']) > decision):
-                    raise ValueError('invalid price evidence')
-            elif domain == 'tennis' and _utc(v['priced_at']) > decision:
-                raise ValueError('price captured after decision')
+                if prefix == 'gap':
+                    price = v.get('price_at_model')
+                    captured = _utc(v['odds_captured_at'])
+                    if type(price) not in (int, float) or not math.isfinite(price) or price <= 1 or captured > _utc(v['snapshot_created_at']):
+                        raise ValueError('invalid price evidence')
+                    source_times.append(captured)
+            elif domain == 'tennis':
+                priced = _utc(v['priced_at'])
+                if priced > decision:
+                    raise ValueError('price captured after decision')
+                source_times.append(priced)
             deps = v.get('dependencies')
             if not isinstance(deps, list) or not deps:
                 raise ValueError('missing dependencies')
-            latest = max([available] + [_utc(x) for x in deps])
+            latest = max(source_times + [_utc(x) for x in deps])
             if latest > decision:
                 raise ValueError('dependency unavailable at decision')
             valid.append((available, latest, decision, start))
