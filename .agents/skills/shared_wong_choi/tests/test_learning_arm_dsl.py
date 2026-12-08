@@ -36,7 +36,21 @@ def arm(name):
 
 @pytest.mark.parametrize('name', dsl.TEMPLATES)
 def test_examples(name):
-    assert dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES)[0] == (name in ('days_ind', 'hyp_gap'))
+    accepted, reasons = dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES)
+    assert accepted == (name in ('days_ind', 'hyp_gap', 'exclude_game_hcp'))
+    if name == 'home_revert':
+        assert any('blocked_open_prefix' in reason for reason in reasons)
+    else:
+        assert reasons == []
+
+
+def test_priced_tennis_families_only():
+    import generate_learning_cohort_atoms as gen
+    catalogue = gen.generate()['atoms']['tennis']
+    families = {x for x in catalogue if x.startswith('family:')}
+    assert families == {'family:player_total_games', 'family:player_win_a_set',
+                        'family:首盤勝出', 'family:player_first_set_match',
+                        'family:首盤局數讓分', 'family:局數讓分', 'family:盤數讓分'}
 
 
 @pytest.mark.parametrize('change', [

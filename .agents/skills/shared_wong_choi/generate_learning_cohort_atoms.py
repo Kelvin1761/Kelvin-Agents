@@ -41,12 +41,17 @@ def generate():
     tennis |= {'fav:市場熱門（≥50%）', 'fav:市場冷門（<50%）', 'featured:精選'}
     tennis |= {'gap:' + sports._gap_band(n) for n in (-0.1, 0, 0.07, 0.2)}
     tennis |= {'dq:資料質素 ' + x for x in ('<50', '50–69', '≥70')}
+    # Parse the declarative constant without importing the pricing runtime.
+    props_tree = ast.parse(SOURCES['tennis_props'][0].read_text(encoding='utf-8'))
+    priced = next(ast.literal_eval(n.value) for n in props_tree.body
+                  if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PRICED_FAMILIES' for t in n.targets))
+    tennis |= {'family:' + sports.FAMILY_ZH.get(fam, fam) for fam in priced}
     return {'version': 1, 'source_sha256': source_hashes(),
             'atoms': {'au': sorted(days), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
             'excluded_prefixes': {'au': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'hkjc': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'nba': {'market': 'unknown market is emitted unchanged'},
-                'tennis': {'family': 'unknown market family is emitted unchanged'}}}
+                'tennis': {'family_other': 'families outside PRICED_FAMILIES are excluded'}}}
 
 
 def render():

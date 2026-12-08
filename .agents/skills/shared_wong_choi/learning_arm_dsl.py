@@ -60,6 +60,7 @@ TEMPLATES = {
     'days_ind': dict(domain='au', atom='days:隔 36–89 日', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60,
                      mapping='.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py:171; .agents/skills/au_racing/au_daily_auto/au_forward_tracker.py:124'),
     'home_revert': dict(domain='hkjc', atom='tag:大幅增程但返首本', direction='model_over', params={}, ruler='harness_ab', N=400, min_days=30,
+                        template_status='blocked_open_prefix',
                         mapping='.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py:124'),
     'hyp_gap': dict(domain='nba', atom='gap:模型低過模型時隱含 ≥5pp', direction='model_under', params={'gap_pp': 5}, ruler='residual_ci', N=3205, min_days=30,
                     mapping='.agents/skills/nba/nba_daily_auto/nba_forward_tracker.py:37'),
@@ -73,7 +74,7 @@ def schema(families=None):
     """Produce a structural schema; validation also checks the sealed catalogue."""
     branches = []
     for name, t in TEMPLATES.items():
-        if t['atom'] not in atoms().get(t['domain'], []):
+        if t.get('template_status') or t['atom'] not in atoms().get(t['domain'], []):
             continue
         props = {k: {'const': t[k]} for k in ('domain', 'direction', 'ruler', 'N', 'min_days')}
         props.update(template_id={'const': name}, family={'type': 'string', 'pattern': '^' + t['domain'] + r'-L4-[0-9]{4}Q[1-4]$'},
@@ -93,6 +94,8 @@ def validate_dsl(obj, registered_on, families=None):
     t = TEMPLATES.get(obj.get('template_id')) if isinstance(obj.get('template_id'), str) else None
     if t is None:
         return False, ['unknown template']
+    if t.get('template_status') == 'blocked_open_prefix':
+        errors.append('blocked_open_prefix: tag labels and keys are open input strings')
     for k in ('domain', 'direction', 'ruler', 'N', 'min_days'):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
