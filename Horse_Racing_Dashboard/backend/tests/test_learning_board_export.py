@@ -292,3 +292,16 @@ def test_hypothesis_status_export(tmp_path):
     h = export_learning_board(tmp_path)['hypotheses'][0]
     assert h['progress']['n'] == 3 and h['next_gate'] == 'L3 夠數判'
     assert '等數據' in h['blocked_reason'] and isinstance(h['prior_experiments'], list)
+
+
+def test_proposals_and_quota_export(tmp_path):
+    import sqlite3
+    folder = tmp_path / 'learning' / 'proposals' / '2027Q1' / 'au'
+    folder.mkdir(parents=True)
+    (folder / 'one.json').write_text(json.dumps({'quarter': '2027Q1', 'domain': 'au', 'arm_id': 'one', 'status': 'queued_power'}))
+    with sqlite3.connect(tmp_path / 'learning' / 'registrations.sqlite') as db:
+        db.execute('CREATE TABLE slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT)')
+        db.execute('INSERT INTO slots VALUES (?,?,?,?,?)', ('2026-12', 'au', 'one', 'a' * 64, 'now'))
+    summary = export_learning_board(tmp_path)['proposal_summary']
+    assert summary['proposals'][0]['status'] == 'queued_power'
+    assert summary['quota']['committed'][0]['arm_id'] == 'one'
