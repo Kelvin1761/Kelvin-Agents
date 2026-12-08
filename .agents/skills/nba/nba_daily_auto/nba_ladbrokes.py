@@ -34,31 +34,43 @@ class RuntimeLimit(BaseException):   # BaseException：唔會被任何 except Ex
     pass
 
 
-def _descendant_pids(root: int) -> list[int]:
-    """用 `ps` 搵 root 嘅所有子孫（唔理 process group：playwright 將 chromium 放喺另一組）。深嘅排先。"""
+def _process_table() -> dict[int, tuple[int, str]]:
+    """{pid: (ppid, 啟動時間)}；啟動時間用嚟核身份（PID 重用唔會殺錯人）。"""
     import subprocess
-    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True, timeout=10).stdout
-    children: dict[int, list[int]] = {}
+    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,lstart='], capture_output=True, text=True, timeout=10).stdout
+    table = {}
     for line in out.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-            children.setdefault(int(parts[1]), []).append(int(parts[0]))
-    found, stack = [], [root]
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2].strip())
+    return table
+
+
+def _descendants(table: dict[int, tuple[int, str]], root: int) -> dict[int, str]:
+    """root 嘅所有子孫（唔理 process group：playwright 將 chromium 放喺另一組）→ {pid: 啟動時間}。"""
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _start) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found: dict[int, str] = {}
+    stack = [root]
     while stack:
         for kid in children.get(stack.pop(), []):
             if kid not in found and kid != root:
-                found.append(kid)
+                found[kid] = table[kid][1]
                 stack.append(kid)
-    return list(reversed(found))
+    return found
 
 
 def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_GRACE_S) -> None:
     """兩段限時：夠鐘先拋 RuntimeLimit（俾 playwright 嘅 with 關瀏覽器）；再過 grace 秒仲未走就硬殺。
 
     2026-12-09 發現：RuntimeLimit 喺 playwright sync greenlet 入面被食咗，個進程 100% CPU 空轉咗 25 個鐘
-    （連 node driver 同 chrome-headless）。第二段 handler 唔拋例外，直接 SIGKILL 自己個 process group
-    唔拋例外：先 SIGKILL 自己全部子孫（node driver、chrome-headless —— 後者喺另一個 process group，
-    Sol 2026-12-09），再 os._exit —— 冇嘢食得咗。"""
+    （連 node driver 同 chrome-headless）。所以：
+    * 軟限時：記低當刻全部子孫 {pid: 啟動時間}（唔理 process group —— chromium 喺另一組）。
+    * 硬限時（唔拋例外）：合併「而家嘅子孫」同「軟限時記低、而家仲喺度兼啟動時間一樣」嘅（driver 先走、
+      chromium 被重新收養都捉到；PID 重用唔會殺錯），逐個 SIGKILL，再 os._exit(124) —— 冇嘢食得咗（Sol r1–r2）。"""
+    recorded: dict[int, str] = {}
+
     def _hard_kill(_signum, _frame):
         try:
             sys.stderr.write(f'nba_ladbrokes still alive {grace}s after RuntimeLimit; hard kill\n')
@@ -66,10 +78,14 @@ def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_G
         except Exception:  # noqa: BLE001
             pass
         try:
-            kids = _descendant_pids(os.getpid())
+            table = _process_table()
+            targets = _descendants(table, os.getpid())
+            for pid, started in recorded.items():
+                if pid in table and table[pid][1] == started:
+                    targets.setdefault(pid, started)
         except Exception:  # noqa: BLE001 — 搵唔到都要走
-            kids = []
-        for pid in kids:
+            targets = dict(recorded)
+        for pid in targets:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
@@ -77,11 +93,17 @@ def install_runtime_limit(seconds: int = MAX_RUNTIME_S, grace: int = HARD_KILL_G
         os._exit(124)
 
     def _timeout(_signum, _frame):
+        try:
+            recorded.update(_descendants(_process_table(), os.getpid()))
+        except Exception:  # noqa: BLE001
+            pass
         signal.signal(signal.SIGALRM, _hard_kill)
         signal.alarm(grace)
         raise RuntimeLimit(f'nba_ladbrokes exceeded {seconds}s')
     signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(seconds)
+
+
 STATS = {'Points': 'points', 'Rebounds': 'rebounds', 'Assists': 'assists',
          'Three Point FG': 'threes_made', 'Threes': 'threes_made'}
 

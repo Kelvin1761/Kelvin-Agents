@@ -257,3 +257,41 @@ def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
     else:
         os.kill(kid, 9)
         raise AssertionError('另一個 process group 嘅子孫冇被殺')
+
+
+def test_runtime_limit_kills_reparented_browser_after_driver_exits(tmp_path):
+    """Sol r2：driver（node）喺寬限期先走、chromium 被重新收養，都要殺。"""
+    import os
+    import subprocess
+    import sys
+    import time
+    here = Path(__file__).resolve().parents[1]
+    pidfile = tmp_path / 'gc.pid'
+    driver = ("import subprocess, sys, time\n"
+              "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], start_new_session=True)\n"
+              "open(%r, 'w').write(str(gc.pid))\n"
+              "time.sleep(1.6)\n") % str(pidfile)
+    code = (
+        "import sys, subprocess; sys.path.insert(0, %r); sys.path.insert(0, %r)\n"
+        "import nba_ladbrokes as L\n"
+        "subprocess.Popen([sys.executable, '-c', %r])\n"
+        "L.install_runtime_limit(1, 2)\n"
+        "while True:\n"
+        "    try:\n"
+        "        sum(range(10000))\n"
+        "    except BaseException:\n"
+        "        pass\n"
+    ) % (str(here), str(here.parent), driver)
+    proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30,
+                          start_new_session=True)
+    assert proc.returncode == 124, proc.stderr
+    gc = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(gc, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(gc, 9)
+        raise AssertionError('重新收養嘅 browser 冇被殺')
