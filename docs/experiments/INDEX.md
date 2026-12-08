@@ -4,8 +4,6 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
-| [EXP-20261208-01](EXP-20261208-01-nba-market-gap-hypothesis-forward.md) | 2026-12-08 | NBA | 模型低過模型時隱含 ≥5pp 嘅腿有否低估 | **預先登記**：12-09 起，30 日及 3,205 腿，紙上、只判一次 |
-| [EXP-20261208-02](EXP-20261208-02-au-fit-calibration-forward.md) | 2026-12-08 | AU | 人馬合拍組別校準 | **草案、未啟動**：接線及賽前機率口徑待確認 |
 | [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) | 2026-11-30 | Tennis | 停 EXP-20261116-23（Sportsbet 對 Betfair 紙上測試）；Betfair 價改做精選嘅 CLV／模型對比診斷 | **停測試**（71 場只 1 注，冇樣本）；新診斷只量度、唔准擇參 |
 | [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) | 2026-11-29 | NBA | SGM 揀腳改用 C（MS2 聯合機率最高）上線，B2 做 shadow，真報價比 ROI | **協議（上線前 commit）**：C 報價 ≥2.0 先出注、停損由零分開計；60 日＋C 150 注判一次；功效低，主要睇 C 會唔會明顯蝕多過 B2 |
 | [EXP-20261127-42](EXP-20261127-42-nba-sgm-ms2-selection-replay.md) | 2026-11-27 | NBA | SGM（B2）揀腳改用 MS2 會唔會好啲（事後回測） | **探索，冇改 code**：只換 edge 冇分別（1 對 2）；揀 MS2 聯合機率最高全中 44.7% 對 32.1%（12 對 2），但組合平啲（2.12 對 2.45），粗略兩個都蝕；冇真 SGM 報價唔判。B2 池單腳 MS2 log-loss −0.0047 [−0.0078,−0.0016] |
@@ -704,3 +702,4 @@
 - [EXP-20261203-02](EXP-20261203-02-hkjc-performance-figure-official-distance.md) HKJC 表現數字改用官方路程（Astra #4；預先登記，待 dev 判決）
 - [EXP-20261203-41](EXP-20261203-41-nba-ladbrokes-cross-book-forward.md) — NBA Ladbrokes 對 Sportsbet：Ladbrokes SGM 紙上追蹤（LS）＋揀較高價（BP）、價差訊號（GAP）、模型喺 Ladbrokes／Sportsbet 有冇 edge（LBE／SBE，12-04 加 SBE）預先登記 forward（12-04 起）：進行中。
 - [EXP-20261203-01](EXP-20261203-01-nba-absence-return-scenario-study.md) — NBA 主力傷退／復出情境矩陣歷史量化（M3 第 1–2 步）：進行中。
+- [EXP-20261208-03](EXP-20261208-03-tennis-tml-wta-serve.md) — TML WTA 發球資料 flag 長窗量度；REJECT（log-loss +0.00056 CI 跨零、同市場差距擴大；code 留分支）。
