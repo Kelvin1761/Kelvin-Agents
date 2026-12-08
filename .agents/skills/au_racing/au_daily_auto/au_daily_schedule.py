@@ -1974,7 +1974,7 @@ def step_hyp_forward(runlog: RunLog) -> bool:
     唔郁排名、永遠唔自動改模型。失敗只 log＋runlog.step，唔 runlog.warn（同 step_h1_forward）。"""
     try:
         rc, out = run_cmd([sys.executable, str(HYP_FORWARD), "list"], timeout=120)
-        arms = [x.strip() for x in (out or "").splitlines() if x.strip().startswith("EXP-")] if rc == 0 else []
+        arms = [x.strip() for x in (out or "").splitlines() if x.strip()] if rc == 0 else []
         if not arms:
             detail = error_excerpt(out, rc)
             log(f"⚠️  假設 forward 列唔到 arm（唔影響 live）：{detail}")
