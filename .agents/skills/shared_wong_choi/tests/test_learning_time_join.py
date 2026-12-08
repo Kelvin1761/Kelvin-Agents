@@ -17,7 +17,7 @@ import learning_arm_dsl as dsl
 @pytest.mark.parametrize(('domain', 'template', 'key', 'source'), [
     ('au', 'days_ind', {'meeting': '2026-12-08 Test', 'race': 1, 'horse_no': 1},
      {'horses': [{'horse_no': 1, 'days_since_last': 40}]}),
-    ('nba', 'hyp_gap', {'date': '2026-12-08', 'game': 'A-B', 'player': 'Lee',
+    ('nba', 'hyp_gap', {'date': '2026-12-08', 'game': 'A_B', 'player': 'Lee',
                         'market': 'pts', 'line': 20, 'side': 'over'},
      {'row_type': 'model_obs', 'snapshot_id': 's1', 'p_final': 0.4}),
     ('tennis', 'exclude_game_hcp', {'match_id': 1, 'prop_id': 2},
@@ -43,25 +43,28 @@ def _raw(obj):
 def _fixture(domain):
     day = '2026-12-08'
     meeting = day + ' Test'
-    logic = _raw({'horses': {'1': {'horse_number': 1, 'days_since_last': 40}}})
+    logic = _raw({'race_analysis': {'race_number': 1, 'race_date': day}, 'horses': {'1': {'horse_number': 1, 'days_since_last': 40}}})
     if domain in ('au', 'hkjc'):
         key = {'meeting': meeting, 'race': 1, 'horse_no': 1}
         atom = 'days:隔 36–89 日'
         sources = {'Race_1_Logic.json': logic}
         if domain == 'au':
             sources['Race_Start_Times.json'] = _raw({'meeting': meeting, 'races': {'1': day + 'T14:00:00+11:00'}})
+            sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'races': {'1': 'scheduled'}})
         else:
-            sources['Race 1 排位表.md'] = '時間: 14:00\n'.encode()
+            sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: Test\n時間: 14:00\n'.encode()
         event = meeting
     else:
-        key = {'date': day, 'game': 'A-B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
+        key = {'date': day, 'game': 'A_B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
         atom = 'gap:模型低過模型時隱含 ≥5pp'
-        sources = {'Game_A-B_Full_Analysis.md.market_legs.json': _raw({'odds_extraction_time': day + 'T01:00:00Z', 'legs': [{'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over', 'p_final': 0.4, 'price': 2.0}]}),
-                   'NBA_Tip_Offs.json': _raw({'date': day, 'games': {'A-B': day + 'T05:00:00Z'}})}
+        sources = {'Game_A_B_Full_Analysis.md.market_legs.json': _raw({'captured_at_utc': day + 'T01:00:00Z', 'game_date': day, 'away': 'Away', 'home': 'Home', 'sportsbet_event_id': '123', 'legs': [{'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over', 'p_final': 0.4, 'price': 2.0}]}),
+                   'NBA_Tip_Offs.json': _raw({'date': day, 'games': {'A_B': {'date': day, 'away': 'Away', 'home': 'Home', 'away_abbr': 'A', 'home_abbr': 'B', 'event_id': '123', 'start': day + 'T05:00:00Z'}}})}
         event = day
     manifest = {'schema_version': 1 if domain == 'nba' else 'wong-choi-prediction-snapshot/v1', 'domain': domain, 'event_id': event, 'created_at': day + 'T02:00:00Z', 'append_only': True, 'files': [{'name': n, 'sha256': hashlib.sha256(b).hexdigest(), 'bytes': len(b)} for n, b in sources.items()]}
     if domain == 'nba':
         manifest['target_date'] = day
+        manifest['game_tags'] = ['A_B']
+        manifest['blocked_game_tags'] = []
         manifest['snapshot_role'] = 'production'
     return atom, key, manifest, sources
 
@@ -79,7 +82,14 @@ def test_sealed_extract_accepts_consistent_snapshot(domain):
     assert ev['manifest_sha256'] == hashlib.sha256(_raw(manifest)).hexdigest()
     assert ev['source_sha256'] == {n: hashlib.sha256(b).hexdigest() for n, b in sources.items()}
     assert ev['extractor_id'] == domain + '-v1' and len(ev['extractor_code_sha256']) == 64
-    assert ev['observed_at'] is None and ev['available_at'] and ev['decision_at'] and ev['event_start']
+    assert ev['observed_at'] is None
+    assert ev['entity_key'] == key and ev['atom'] == atom
+    assert ev['available_at'] == '2026-12-08T02:00:00+00:00'
+    assert ev['decision_at'] == manifest['created_at']
+    expected = {'au': '2026-12-08T03:00:00+00:00', 'hkjc': '2026-12-08T06:00:00+00:00', 'nba': '2026-12-08T05:00:00+00:00'}
+    from datetime import datetime, timezone
+    assert datetime.fromisoformat(ev['event_start']).astimezone(timezone.utc).isoformat() == expected[domain]
+    assert datetime.fromisoformat(ev['cutoff']).astimezone(timezone.utc).isoformat() == expected[domain]
 
 
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba'])
@@ -99,7 +109,7 @@ def test_reject_tamper_and_unsealed_source(domain):
     ('hkjc', 'Race 1 排位表.md', 'missing_sealed_dependency:racecard'),
     ('nba', 'NBA_Tip_Offs.json', 'missing_sealed_dependency:tip_off'),
     ('au', 'Race_1_Logic.json', 'missing_sealed_dependency:logic'),
-    ('nba', 'Game_A-B_Full_Analysis.md.market_legs.json', 'missing_sealed_dependency:model_legs'),
+    ('nba', 'Game_A_B_Full_Analysis.md.market_legs.json', 'missing_sealed_dependency:model_legs'),
 ])
 def test_missing_dependencies(domain, file, reason):
     atom, key, manifest, sources = _fixture(domain)
@@ -115,7 +125,12 @@ def test_reject_other_cases():
     assert _check('nba', 'band:模型 ≥80%', key, manifest, sources)[1] == ['atom_mismatch']
     manifest['created_at'] = '2026-12-08T05:00:00Z'
     assert _check('nba', atom, key, manifest, sources)[1] == ['invalid_time_order']
-    assert _check('nba', atom, key, b'{"domain":"nba","domain":"nba"}', sources)[0] is False
+    manifest['created_at'] = '2026-12-08T02:00:00Z'
+    assert _check('nba', atom, key, manifest, sources)[0]
+    valid = _raw(manifest).decode()
+    duplicate = valid.replace('\"domain\": \"nba\"', '\"domain\": \"nba\", \"domain\": \"nba\"', 1).encode()
+    assert duplicate != _raw(manifest)
+    assert not _check('nba', atom, key, duplicate, sources)[0]
     assert sealed.validate_sealed_extract('nba', atom, key, manifest_bytes=_raw(manifest), sources=sources, extractor_id='bogus')[1] == ['unknown_extractor']
 
 
@@ -131,3 +146,121 @@ def test_reject_time_and_unsafe_status():
     assert _check('nba', atom, key, manifest, sources)[1] == ['odds_after_decision']
     manifest['created_at'] = '2026-12-08T02:00:00'
     assert not _check('nba', atom, key, manifest, sources)[0]
+
+
+def _replace_source(manifest, sources, name, raw):
+    sources[name] = raw
+    entry = next(e for e in manifest['files'] if e['name'] == name)
+    entry.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
+
+
+def test_strict_native_input_and_portable_names():
+    atom, key, manifest, sources = _fixture('hkjc')
+    class EvilDict(dict):
+        pass
+    class EvilBytes(bytes):
+        pass
+    class EvilStr(str):
+        pass
+    assert _check('hkjc', atom, key, manifest, EvilDict(sources))[1] == ['invalid_input']
+    assert sealed.validate_sealed_extract('hkjc', atom, key, manifest_bytes=EvilBytes(_raw(manifest)), sources=sources, extractor_id='hkjc-v1')[1] == ['invalid_input']
+    name = next(iter(sources))
+    assert _check('hkjc', atom, key, manifest, dict(sources, **{name: EvilBytes(sources[name])}))[1] == ['invalid_source_bytes']
+    bad = dict(sources); bad[EvilStr(name)] = bad.pop(name)
+    assert _check('hkjc', atom, key, manifest, bad)[1] == ['source_not_in_manifest']
+    for name in ('..', '.', '../x', 'a\\b', 'a\x00b', 'a:b', 'x.', 'x ', 'CON.txt'):
+        m = dict(manifest, files=manifest['files'] + [{'name': name, 'sha256': '0' * 64}])
+        assert _check('hkjc', atom, key, m, sources)[1] == ['invalid_manifest_files']
+
+
+def test_source_duplicate_json_key_rejected():
+    atom, key, manifest, sources = _fixture('hkjc')
+    name = 'Race_1_Logic.json'
+    original = sources[name]
+    duplicate = original.replace(b'"race_number": 1', b'"race_number": 1, "race_number": 1')
+    assert duplicate != original
+    _replace_source(manifest, sources, name, duplicate)
+    assert not _check('hkjc', atom, key, manifest, sources)[0]
+
+
+@pytest.mark.parametrize('field,value', [('場次', '第7場'), ('日期', '2026-12-07'), ('地點', 'Other')])
+def test_hkjc_card_identity(field, value):
+    atom, key, manifest, sources = _fixture('hkjc')
+    name = 'Race 1 排位表.md'
+    card = sources[name].decode()
+    card = __import__('re').sub(rf'^{field}: .*$', f'{field}: {value}', card, flags=__import__('re').M)
+    _replace_source(manifest, sources, name, card.encode())
+    assert _check('hkjc', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+
+
+def test_racing_logic_cross_race_and_duplicate_time():
+    atom, key, manifest, sources = _fixture('hkjc')
+    logic = json.loads(sources['Race_1_Logic.json']); logic['race_analysis']['race_number'] = 7
+    _replace_source(manifest, sources, 'Race_1_Logic.json', _raw(logic))
+    assert _check('hkjc', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+    atom, key, manifest, sources = _fixture('hkjc')
+    name = 'Race 1 排位表.md'
+    _replace_source(manifest, sources, name, sources[name] + '時間: unknown\n'.encode())
+    assert _check('hkjc', atom, key, manifest, sources)[1] == ['no_event_start']
+
+
+def test_au_schedule_completeness_and_cancellation():
+    atom, key, manifest, sources = _fixture('au')
+    name = 'Race_Schedule.json'
+    schedule = json.loads(sources[name]); schedule['races']['2'] = 'scheduled'
+    _replace_source(manifest, sources, name, _raw(schedule))
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    schedule['races']['2'] = 'cancelled'
+    _replace_source(manifest, sources, name, _raw(schedule))
+    assert _check('au', atom, key, manifest, sources)[0]
+    manifest['files'].append({'name': 'Race_3_Logic.json', 'sha256': '0' * 64})
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+
+
+@pytest.mark.parametrize('field,value', [('game_date', '2026-12-07'), ('away', 'Other'), ('home', 'Other'), ('sportsbet_event_id', '999')])
+def test_nba_sidecar_cross_game(field, value):
+    atom, key, manifest, sources = _fixture('nba')
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name]); side[field] = value
+    _replace_source(manifest, sources, name, _raw(side))
+    assert _check('nba', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+
+
+def test_nba_blocked_and_boolean_line():
+    atom, key, manifest, sources = _fixture('nba')
+    manifest['blocked_game_tags'] = ['A_B']
+    assert _check('nba', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+    manifest['blocked_game_tags'] = []
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name]); side['legs'][0]['line'] = True
+    _replace_source(manifest, sources, name, _raw(side))
+    assert _check('nba', atom, dict(key, line=1), manifest, sources)[1] == ['entity_key_mismatch']
+
+
+def test_equal_instants_with_different_offsets_and_producer_time():
+    atom, key, manifest, sources = _fixture('nba')
+    manifest['created_at'] = '2026-12-08T16:00:00+11:00'
+    assert _check('nba', atom, key, manifest, sources)[1] == ['invalid_time_order']
+    manifest['created_at'] = '2026-12-08T02:00:00Z'
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name]); side['odds_extraction_time'] = '2026-12-08 12:00:00'; del side['captured_at_utc']
+    _replace_source(manifest, sources, name, _raw(side))
+    assert not _check('nba', atom, key, manifest, sources)[0]
+    side['captured_at_utc'] = '2026-12-08T01:00:00+00:00'
+    _replace_source(manifest, sources, name, _raw(side))
+    assert _check('nba', atom, key, manifest, sources)[0]
+
+
+@pytest.mark.parametrize(('domain', 'suffix'), [
+    ('au', 'cohort_defs.py'), ('hkjc', 'learning_arm_dsl.py'),
+    ('nba', 'probability_gap.py'), ('nba', 'post_review_sports.py'),
+    ('nba', 'learning_cohort_atoms.json'), ('au', 'learning_sealed_extract.py'),
+])
+def test_fingerprint_tracks_dependencies(monkeypatch, domain, suffix):
+    original = Path.read_bytes
+    baseline = sealed._fingerprint(domain)
+    def changed(path):
+        data = original(path)
+        return data + b'changed' if path.name == suffix else data
+    monkeypatch.setattr(Path, 'read_bytes', changed)
+    assert sealed._fingerprint(domain) != baseline

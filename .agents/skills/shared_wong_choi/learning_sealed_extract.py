@@ -1,6 +1,8 @@
 """Extract learning evidence from snapshot bytes, without claiming clock authenticity.
 
 The manifest is an integrity anchor only. Independent observed_at is deferred to PR2b.
+decision_at is created_at: the published decision is this sealed snapshot.
+AU and NBA writers do not yet seal the required time files.
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ def _one(items, reason):
 
 
 def _racing(manifest, sources, key, atom):
-    if set(key) != {'meeting', 'race', 'horse_no'} or type(key['race']) is not int or type(key['horse_no']) is not int:
+    if set(key) != {'meeting', 'race', 'horse_no'} or type(key['meeting']) is not str or type(key['race']) is not int or type(key['horse_no']) is not int:
         raise ValueError('incomplete_entity_key')
     if key['meeting'] != manifest.get('event_id') or key['race'] < 1 or key['horse_no'] < 1:
         raise ValueError('entity_key_mismatch')
@@ -38,6 +40,11 @@ def _racing(manifest, sources, key, atom):
     if name not in sources:
         raise ValueError('missing_sealed_dependency:logic')
     logic = _json(sources[name])
+    info = logic['race_analysis']
+    if type(info.get('race_number')) is not int or info['race_number'] != key['race']:
+        raise ValueError('entity_key_mismatch')
+    if info.get('race_date') is not None and info['race_date'] != key['meeting'][:10]:
+        raise ValueError('entity_key_mismatch')
     horses = logic['horses']
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
@@ -49,28 +56,46 @@ def _racing(manifest, sources, key, atom):
     if label is None or 'days:' + label != atom:
         raise ValueError('atom_mismatch')
     if manifest['domain'] == 'au':
-        # Forward-only sidecar: all races, so the earliest post is known.
-        if 'Race_Start_Times.json' not in sources:
+        # The sealed schedule enumerates all races, including cancellations.
+        if 'Race_Start_Times.json' not in sources or 'Race_Schedule.json' not in sources:
             raise ValueError('no_event_start')
         starts = _json(sources['Race_Start_Times.json'])
-        if starts.get('meeting') != key['meeting'] or not isinstance(starts.get('races'), dict) or '1' not in starts['races'] or str(key['race']) not in starts['races']:
+        schedule = _json(sources['Race_Schedule.json'])
+        races = schedule.get('races')
+        if (starts.get('meeting') != key['meeting'] or schedule.get('meeting') != key['meeting']
+                or type(races) is not dict or not races or type(starts.get('races')) is not dict):
+            raise ValueError('no_event_start')
+        if any(not re.fullmatch(r'[1-9][0-9]*', n) or status not in ('scheduled', 'cancelled')
+               for n, status in races.items()):
+            raise ValueError('no_event_start')
+        active = {n for n, status in races.items() if status == 'scheduled'}
+        logic_races = {m.group(1) for n in manifest['files']
+                       if (m := re.fullmatch(r'Race_([1-9][0-9]*)_Logic.json', n['name']))}
+        if (not active or str(key['race']) not in active or set(starts['races']) != active
+                or not logic_races <= set(races)):
             raise ValueError('no_event_start')
         event = _utc(starts['races'][str(key['race'])])
         first = min(_utc(v) for v in starts['races'].values())
     else:
-        cards = [(n, b) for n, b in sources.items() if re.search(r'Race\s*1\b.*排位表\.md$', n, re.I)]
-        _, raw = _one(cards, 'missing_sealed_dependency:racecard')
-        match = re.search(r'^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})', raw.decode('utf-8'), re.M)
-        if not match:
-            raise ValueError('no_event_start')
-        day = key['meeting'][:10]
-        first = datetime.fromisoformat(f'{day}T{int(match[1]):02d}:{match[2]}:00').replace(tzinfo=timezone(timedelta(hours=8)))
-        event_cards = [(n, b) for n, b in sources.items() if re.search(rf'Race\s*{key["race"]}\b.*排位表\.md$', n, re.I)]
-        _, event_raw = _one(event_cards, 'missing_sealed_dependency:racecard')
-        event_match = re.search(r'^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})', event_raw.decode('utf-8'), re.M)
-        if not event_match:
-            raise ValueError('no_event_start')
-        event = datetime.fromisoformat(f'{day}T{int(event_match[1]):02d}:{event_match[2]}:00').replace(tzinfo=timezone(timedelta(hours=8)))
+        def card_time(race):
+            cards = [(n, b) for n, b in sources.items() if re.search(rf'Race\s*{race}\b.*排位表\.md$', n, re.I)]
+            _, raw = _one(cards, 'missing_sealed_dependency:racecard')
+            card = raw.decode('utf-8')
+            def field(pattern):
+                return _one(re.findall(pattern, card, re.M), 'entity_key_mismatch')
+            number = field(r'^場次[:：]\s*第\s*(\d+)\s*場\s*$')
+            day = field(r'^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$')
+            venue = field(r'^地點[:：]\s*([^\r\n]+?)\s*$')
+            if int(number) != race or day != key['meeting'][:10] or venue != key['meeting'][11:]:
+                raise ValueError('entity_key_mismatch')
+            value = _one(re.findall(r'^(?:開跑)?時間[:：][^\S\r\n]*([^\r\n]*)$', card, re.M), 'no_event_start')
+            time_match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*', value)
+            if not time_match:
+                raise ValueError('no_event_start')
+            hour, minute = time_match.groups()
+            return datetime.fromisoformat(f'{day}T{int(hour):02d}:{minute}:00').replace(tzinfo=timezone(timedelta(hours=8)))
+        first = card_time(1)
+        event = first if key['race'] == 1 else card_time(key['race'])
     reconstructed = {'meeting': manifest['event_id'], 'race': int(name.split('_')[1]),
                      'horse_no': int(horse.get('horse_number') or next(k for k, h in horses.items() if h is horse))}
     return {'entity_key': reconstructed, 'atom': 'days:' + label, 'decision_at': manifest['created_at'],
@@ -79,7 +104,7 @@ def _racing(manifest, sources, key, atom):
 
 def _nba(manifest, sources, key, atom):
     fields = {'date', 'game', 'player', 'market', 'line', 'side'}
-    if set(key) != fields or any(not isinstance(key[k], str) or not key[k] for k in fields - {'line'}) or type(key['line']) not in (int, float) or not math.isfinite(key['line']):
+    if set(key) != fields or any(type(key[k]) is not str or not key[k] for k in fields - {'line'}) or type(key['line']) not in (int, float) or not math.isfinite(key['line']):
         raise ValueError('incomplete_entity_key')
     if key['date'] != manifest.get('target_date') or key['date'] != manifest.get('event_id'):
         raise ValueError('entity_key_mismatch')
@@ -91,20 +116,36 @@ def _nba(manifest, sources, key, atom):
     tips = _json(sources['NBA_Tip_Offs.json'])
     if tips.get('date') != key['date'] or key['game'] not in tips.get('games', {}):
         raise ValueError('no_event_start')
-    start = _utc(tips['games'][key['game']])
+    game = tips['games'][key['game']]
     payload = _json(sources[name])
+    tags, blocked = manifest.get('game_tags'), manifest.get('blocked_game_tags')
+    if (type(tags) is not list or type(blocked) is not list
+            or any(type(t) is not str or not t for t in tags + blocked)
+            or len(tags) != len(set(tags)) or len(blocked) != len(set(blocked))
+            or set(tags) & set(blocked) or key['game'] not in tags):
+        raise ValueError('entity_key_mismatch')
+    if (type(game) is not dict or game.get('date') != key['date']
+            or payload.get('game_date') != key['date']
+            or not all(type(game.get(f)) is str and game[f] for f in ('away', 'home', 'away_abbr', 'home_abbr', 'event_id'))
+            or key['game'] != game['away_abbr'] + '_' + game['home_abbr']
+            or payload.get('away') != game['away'] or payload.get('home') != game['home']
+            or str(payload.get('sportsbet_event_id') or '') != game['event_id']):
+        raise ValueError('entity_key_mismatch')
+    start = _utc(game['start'])
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('invalid_snapshot_role')
     if any(payload.get(flag) is not False for flag in ('backfilled', 'late_write', 'post_tip', 'tip_unknown') if flag in payload):
         raise ValueError('unsafe_status')
     matches = [leg for leg in payload['legs'] if all(leg.get(k, 'over' if k == 'side' else None) == key[k] for k in ('player', 'market', 'line', 'side'))]
     leg = _one(matches, 'entity_key_mismatch')
+    if type(leg.get('line')) not in (int, float) or not math.isfinite(leg['line']):
+        raise ValueError('entity_key_mismatch')
     if any(leg.get(flag) is not False for flag in ('backfilled', 'late_write', 'post_tip', 'tip_unknown') if flag in leg):
         raise ValueError('unsafe_status')
     p, price = leg.get('p_final'), leg.get('price')
     if type(p) not in (int, float) or not math.isfinite(p) or not 0 <= p <= 1:
         raise ValueError('missing_atom_value')
-    if _utc(payload['odds_extraction_time']) > _utc(manifest['created_at']):
+    if _utc(payload['captured_at_utc']) > _utc(manifest['created_at']):
         raise ValueError('odds_after_decision')
     if key['side'] not in ('over', 'under'):
         raise ValueError('entity_key_mismatch')
@@ -126,8 +167,25 @@ EXTRACTORS = {
 }
 
 
+def _fingerprint(domain):
+    root = Path(__file__).resolve().parents[3]
+    base = '.agents/skills/'
+    paths = [base + 'shared_wong_choi/learning_sealed_extract.py',
+             base + 'shared_wong_choi/learning_arm_dsl.py',
+             base + 'shared_wong_choi/resources/learning_cohort_atoms.json']
+    paths += ([base + 'shared_racing/scripts/cohort_defs.py'] if domain in ('au', 'hkjc') else
+              [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py'])
+    material = ''.join(f'{p} {hashlib.sha256((root / p).read_bytes()).hexdigest()}\n' for p in sorted(paths))
+    return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+
 def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id):
-    """Return acceptance, reasons and evidence; never treat a digest as authentication."""
+    """Validate snapshot bytes; decision_at is created_at, not a later selection.
+
+    AU/NBA writers do not yet seal the required time files. Digests are not authentication.
+    """
+    if type(domain) is not str or type(atom) is not str or type(extractor_id) is not str:
+        return False, ['invalid_input'], None
     if domain == 'tennis':
         return False, ['no_independent_seal'], None
     if domain == 'nba' and isinstance(atom, str) and atom.split(':', 1)[0] == 'picked':
@@ -137,7 +195,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
     if extractor_id != domain + '-v1':
         return False, ['unknown_extractor'], None
     try:
-        if not isinstance(manifest_bytes, bytes) or not isinstance(sources, dict) or not isinstance(entity_key, dict):
+        if type(manifest_bytes) is not bytes or type(sources) is not dict or type(entity_key) is not dict:
             raise ValueError('invalid_input')
         manifest = _json(manifest_bytes)
         if not isinstance(manifest, dict) or manifest.get('domain') != domain or manifest.get('append_only') is not True:
@@ -150,26 +208,28 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         recorded = {}
         for entry in files:
             name, sha = entry['name'], entry['sha256']
-            if not isinstance(name, str) or not name or Path(name).name != name or name == 'manifest.json' or name in recorded or not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
+            if type(name) is not str or not name or name in ('.', '..') or any(c in name for c in '/\\<>:"|?*') or any(ord(c) < 32 or ord(c) == 127 for c in name) or name.endswith((' ', '.')) or re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?', name) or name == 'manifest.json' or name in recorded or not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
                 raise ValueError('invalid_manifest_files')
             recorded[name] = sha
         digests = {}
+        verified_sources = {}
         for name, raw in sources.items():
-            if not isinstance(name, str) or name not in recorded:
+            if type(name) is not str or name not in recorded:
                 raise ValueError('source_not_in_manifest')
-            if not isinstance(raw, bytes):
+            if type(raw) is not bytes:
                 raise ValueError('invalid_source_bytes')
             digests[name] = hashlib.sha256(raw).hexdigest()
             if digests[name] != recorded[name]:
                 raise ValueError('source_hash_mismatch')
+            verified_sources[name] = raw
         available = _utc(manifest['created_at'])
-        extracted = EXTRACTORS[domain][0](manifest, sources, entity_key, atom)
+        extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
         if not available <= decision < start or not decision < cutoff:
             raise ValueError('invalid_time_order')
         evidence = {**extracted, 'anchor': 'manifest', 'anchor_strength': 'file_consistency_only',
                     'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'source_sha256': digests,
-                    'extractor_id': extractor_id, 'extractor_code_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                    'extractor_id': extractor_id, 'extractor_code_sha256': _fingerprint(domain),
                     'available_at': available.isoformat(), 'observed_at': None}
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:

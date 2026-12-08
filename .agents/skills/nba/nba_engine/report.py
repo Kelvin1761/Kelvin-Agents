@@ -151,6 +151,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "schema_version": SCHEMA, "engine": ENGINE_ID,
         "report_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         "odds_extraction_time": odds.get("extraction_time"),
+        "captured_at_utc": odds.get("captured_at_utc"),
         "two_way_legs": [{"player": c["player"], "team": c["team"], "market": c["market"],
                           "line": c["ou_line"], "side": c["side"], "price": c["price"],
                           "p_final": c["p_model"], "engine": ENGINE_ID,
