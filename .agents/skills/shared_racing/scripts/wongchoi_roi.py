@@ -224,7 +224,7 @@ def render(*, updated: str | None = None, today: str | None = None,
         lines.append("")
         if key in TRACK_ONLY:
             label += "（只追蹤，唔計入合共）"
-        lines.append(label + (" 🆕" if updated and key.split("_")[0] == updated else ""))
+        lines.append(label + (" 🆕" if updated and (key == updated or (updated == "nba" and key == "nba_featured")) else ""))
         if not entry:
             lines.append("  未有紀錄")
             continue

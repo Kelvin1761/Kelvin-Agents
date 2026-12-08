@@ -1,5 +1,6 @@
 """EXP-20261109-04: the NBA forward tracker and the frozen evaluation script it drives."""
 import importlib.util
+from dataclasses import replace
 import json
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -51,11 +52,12 @@ def test_not_ready_never_evaluates_or_notifies(tmp_path):
 def test_ready_evaluates_once_and_notifies(tmp_path):
     fake, sent = FakeScript(True), []
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
-                           notify=lambda k, m: sent.append((k, m)), loader=lambda s: fake)
+                           notify=lambda k, m: sent.append((k, m)), loader=lambda s: fake,
+                           tests=tuple(replace(t, stopped=False) for t in tracker.FORWARD_TESTS))
     assert fake.evaluated == ["M"]
     assert [k for k, _ in sent] == ["forward-ready:minutes_risk"]
     assert "未過" in sent[0][1] and "上唔上線係你決定" in sent[0][1]
-    assert "21" in tracker.summary_line(report)
+    assert report["minutes_risk"]["checkpoint"]["days"] == 21
 
 
 def test_loader_failure_is_reported_not_raised(tmp_path):
@@ -63,7 +65,7 @@ def test_loader_failure_is_reported_not_raised(tmp_path):
         raise OSError("missing")
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
                            notify=lambda k, m: None, loader=boom)
-    assert all("error" in v for v in report.values())
+    assert all("error" in v for k, v in report.items() if k not in {"minutes_risk", "late_receivers"})
 
 
 def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypatch):
@@ -90,6 +92,28 @@ def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypat
     assert sent == [f'forward-ready:{tests[1].key}']
     assert len(published) == 2 and published[0]['status'] == 'error'
 
+
+
+def test_stopped_arms_only_read_frozen_results(tmp_path, monkeypatch):
+    tests = tuple(t for t in tracker.FORWARD_TESTS if t.test in ("M", "T"))
+    for t in tests:
+        (tmp_path / f"EXP-20261109-04-{t.test}-result.json").write_text(json.dumps({
+            "progress": {"days": 21, "events": 60, "checkpoint": {"days": 21, "events": 60}},
+            "pass": False}))
+    sent = []
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=tests,
+                           loader=lambda _: (_ for _ in ()).throw(AssertionError("loaded")),
+                           notify=lambda *args: sent.append(args))
+    assert not sent
+    assert all(report[t.key]["frozen_result"]["pass"] is False for t in tests)
+    for t in tests:
+        row = tracker._board_row(tracker._forward_board(), t, report[t.key])
+        assert row["status"] == "stop" and row["note"] == "REJECT，Kelvin 2026-12-08"
+    (tmp_path / "EXP-20261109-04-M-result.json").unlink()
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=tests,
+                           loader=lambda _: (_ for _ in ()).throw(AssertionError("loaded")),
+                           notify=lambda *args: sent.append(args))
+    assert "frozen_error" in report["minutes_risk"] and not sent
 
 def test_script_ignores_rows_before_forward_start(tmp_path):
     ev = _script()

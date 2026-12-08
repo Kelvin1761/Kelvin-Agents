@@ -96,3 +96,15 @@ def test_missing_or_corrupt_ledger_renders_empty_board(tmp_path):
     path.write_text("{not json")
     text = roi.render(today="2026-11-05", path=path)
     assert text.count("未有紀錄") == len(roi.DOMAINS)
+
+
+def test_updated_nba_featured_marks_only_featured(tmp_path):
+    text = roi.render(updated="nba_featured", today="2026-11-05", path=tmp_path / "roi.json")
+    assert "🏀 NBA 大細盤精選（紙上盤） 🆕\n" in text
+    assert "🏀 NBA SGM（只追蹤，唔計入合共） 🆕" not in text
+
+
+def test_updated_nba_marks_both_nba_rows(tmp_path):
+    text = roi.render(updated="nba", today="2026-11-05", path=tmp_path / "roi.json")
+    assert "🏀 NBA 大細盤精選（紙上盤） 🆕\n" in text
+    assert "🏀 NBA SGM（只追蹤，唔計入合共） 🆕\n" in text

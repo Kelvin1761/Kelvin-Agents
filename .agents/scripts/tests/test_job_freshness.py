@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +19,9 @@ import job_freshness as jf  # noqa: E402
 
 class JobFreshnessTests(unittest.TestCase):
     def setUp(self):
+        self.sleep_patch = patch.object(jf, "sleep_windows", return_value=None)
+        self.sleep_patch.start()
+        self.addCleanup(self.sleep_patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.t = Path(self.tmp.name)
         self._reg = dict(jf.REGISTRY)
@@ -35,6 +39,49 @@ class JobFreshnessTests(unittest.TestCase):
         jf.REGISTRY.update(self._reg)
         jf.PLIST_DIR = self._plist_dir
         self.tmp.cleanup()
+
+
+    def test_sleep_windows_adjust_freshness_and_darkwake_is_awake(self):
+        log = ("2026-12-01 00:00:00 +0000 Sleep                \tEntering Sleep\n"
+               "2026-12-01 03:00:00 +0000 DarkWake             \tMaintenance\n"
+               "2026-12-01 03:30:00 +0000 Sleep                \tEntering Sleep\n"
+               "2026-12-01 04:00:00 +0000 Wake                 \tWake\n")
+        windows = jf.parse_sleep_windows(log)
+        start = datetime.fromisoformat("2026-12-01T00:00:00+00:00").timestamp()
+        p = self.t / "x.log"
+        p.write_text("hi")
+        os.utime(p, (start, start))
+        with patch.object(jf, "sleep_windows", return_value=windows):
+            level, msg = jf.classify("x.log", 0, now=start + 5 * 3600)
+            self.assertEqual(level, "ok")
+            self.assertIn("扣除睡眠 3.5 小時", msg)
+            level, msg = jf.classify("x.log", 0, now=start + 7 * 3600)
+            self.assertEqual(level, "bad")
+            self.assertIn("過期 3.5 小時（扣除睡眠 3.5 小時）", msg)
+
+    def test_sleep_adjustment_does_not_hide_failed_manifest(self):
+        p = self.t / "runs" / "a" / "attempt-1.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"state": "failed"}))
+        now = time.time()
+        os.utime(p, (now - 4 * 3600,) * 2)
+        with patch.object(jf, "sleep_windows", return_value=[(now - 4 * 3600, now - 3600)]):
+            level, msg = jf.classify("x.manifest", 0, now=now)
+            self.assertEqual(level, "bad")
+            self.assertIn("failed", msg)
+
+    def test_bad_pmset_falls_back_to_wall_clock(self):
+        p = self.t / "x.log"
+        p.write_text("hi")
+        now = time.time()
+        os.utime(p, (now - 3 * 3600,) * 2)
+        self.sleep_patch.temp_original.cache_clear()
+        with patch.object(jf, "sleep_windows", wraps=self.sleep_patch.temp_original):
+            with patch.object(jf.subprocess, "run", return_value=type("R", (), {"stdout": "bad log"})()):
+                level, msg = jf.classify("x.log", 0, now=now)
+                self.assertEqual(level, "bad")
+                self.assertIn("冇睡眠資料", msg)
+                self.sleep_patch.temp_original.cache_clear()
 
     def test_registered_slots_include_drifted_latest_attempt(self):
         for label in ("hkjc-wong-choi.postrace", "nba-wong-choi.health"):

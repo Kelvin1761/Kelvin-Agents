@@ -47,6 +47,7 @@ for _p in (str(RACING), str(HERE), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from probability_gap import at_least  # noqa: E402
 import post_review as PR  # noqa: E402  （輸出位置、_cohorts、_atomic、_short、output_dir）
 
 VERSION = "post-review-sports-v1"
@@ -73,8 +74,8 @@ def _band(p: float) -> str:
 
 
 def _gap_band(d: float) -> str:
-    return "模型高過市場 ≥10pp" if d >= 0.10 else "模型高過市場 5–10pp" if d >= 0.05 else \
-        "模型低過市場 ≥5pp" if d <= -0.05 else "同市場 ±5pp"
+    return "模型高過市場 ≥10pp" if d >= 0.10 else "模型高過市場 5–10pp" if at_least(d, 0.05) else \
+        "模型低過市場 ≥5pp" if at_least(-d, 0.05) else "同市場 ±5pp"
 
 
 def _gap_band_open(d: float) -> str:
@@ -536,7 +537,7 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
         entry = {"event": f.get("event_name"), "pick": f"{leg.get('player')} {leg.get('stat') or leg.get('market')} "
                  f"{'大' if leg.get('side') == 'over' else '細'} {leg.get('ou_line')}", "odds": f.get("odds"),
                  "p_model": f.get("p_model"), "p_fair": f.get("p_fair"), "state": state, "profit": f.get("profit"),
-                 "actual": leg.get("actual"), "clv": clv.get("clv_pp") if isinstance(clv, dict) else None,
+                 "actual": leg.get("actual"), "clv": clv.get("pp") if isinstance(clv, dict) else None,
                  "minutes": led.get("minutes")}
         if state == "lost":
             entry["miss"] = nba_classify(led.get("minutes"), f.get("p_model"), f.get("p_fair"))

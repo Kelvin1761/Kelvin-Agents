@@ -140,18 +140,14 @@ def test_top_up_sends_only_when_new_picks_and_respects_the_switch(conn, monkeypa
     assert sent == [], "TENNIS_NOTIFY_BETS off: nothing is sent"
 
 
-def test_forward_milestone_is_sent_once(conn, monkeypatch, tmp_path):
+def test_stopped_forward_milestone_never_reads_or_sends(monkeypatch, tmp_path):
     from tennis_wc.publish import telegram
-    from tennis_wc.select import featured
+    from tennis_wc.store import db
 
-    sent = []
-    monkeypatch.setattr(telegram, "notify", lambda text, audience="primary": sent.append(audience) or True)
-    monkeypatch.setattr(featured, "picks_with_results", lambda c, **k: [])
-    monkeypatch.setattr(featured, "performance",
-                        lambda rows: {"settled": 251, "wins": 130, "roi": 0.05, "ci_low": -0.02, "ci_high": 0.12})
-    assert telegram.forward_milestone(tmp_path) == "CONTINUE_TO_600"
+    monkeypatch.setattr(db, "get_connection", lambda: (_ for _ in ()).throw(AssertionError("read")))
+    monkeypatch.setattr(telegram, "notify", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent")))
     assert telegram.forward_milestone(tmp_path) is None
-    assert sent == ["primary"]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_report_lists_featured_first_and_value_props(conn, monkeypatch, tmp_path):

@@ -202,32 +202,8 @@ def send_roi_board(match_date: str, today: str) -> bool:
 
 
 def forward_milestone(log_dir: Path) -> str | None:
-    """Telegram once when the 精選 forward test (old-rule series) first reaches 250, and again at 600."""
-    from tennis_wc.store.db import get_connection
-    from tennis_wc.select import featured, featured_shadow
-
-    with get_connection() as conn:
-        # EXP-20261105-10 舊規則序列：切換前 live ＋ 切換後 no_data_gate（Kelvin 2026-11-30 數據門檻決定）
-        perf = featured.performance(featured_shadow.old_rule_series(conn))
-    state_path = log_dir / FORWARD_STATE
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
-    settled = perf["settled"]
-    milestone = (featured.FORWARD_FINAL_VERDICT if settled >= featured.FORWARD_FINAL_VERDICT
-                 else featured.FORWARD_FIRST_VERDICT if settled >= featured.FORWARD_FIRST_VERDICT else None)
-    if milestone is None or str(milestone) in state:
-        return None
-    verdict = featured.forward_verdict(perf)
-    roi = f"{perf['roi']:+.1%}" if perf["roi"] is not None else "—"
-    ci = f"[{perf['ci_low']:+.1%}, {perf['ci_high']:+.1%}]" if perf["ci_low"] is not None else "—"
-    message = (f"🎾 Tennis 精選前向測試夠數（{milestone} 注）\n"
-               f"已結算 {settled} 注｜中 {perf['wins']}｜ROI {roi}｜95% CI {ci}\n"
-               f"預先登記判決：{verdict}\n"
-               "EXP-20261105-10。系統唔會自動改模型或者開真錢，由 Kelvin 決定。")
-    if notify(message, audience="primary"):
-        state[str(milestone)] = {"verdict": verdict, "settled": settled,
-                                 "sent_at": datetime.now().isoformat()}
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
-    return verdict
+    """EXP-20261105-10 已由 Kelvin 於 2026-12-08 判 REJECT，停止追蹤。"""
+    return None
 
 
 def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
@@ -356,12 +332,11 @@ def publish_forward_board(log_dir: Path) -> int:
 
     rows = []
     with get_connection() as conn:
-        perf = featured.performance(featured_shadow.old_rule_series(conn))
-        rows.append(fb.row("featured", "網球精選前向測試（舊規則序列）", "EXP-20261105-10", count=perf["settled"],
-                           minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
-                           status=status(perf["settled"], featured.FORWARD_FINAL_VERDICT,
-                                         str(featured.FORWARD_FINAL_VERDICT)),
-                           **perf_fields(perf, lambda p: featured.display_verdict(p, state))))
+        # 2026-12-08 停止時凍結；後續結算唔再改變呢個實驗嘅結果。
+        rows.append(fb.row("featured", "網球精選前向測試（舊規則序列）", "EXP-20261105-10",
+                           count=267, minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
+                           status="stop", note="REJECT，Kelvin 2026-12-08",
+                           roi=-0.20912734082397014, ci=(-0.3263483146067418, -0.08878277153558055)))
         gate_inputs = featured_shadow.gate_inputs(conn)
         gate_cmp = featured.gate_comparison(gate_inputs["live"], gate_inputs["shadow"], gate_inputs["paired_days"])
         settled_days = set(gate_cmp["settled_days"])

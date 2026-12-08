@@ -10,6 +10,7 @@ Kelvin 決定。
 from __future__ import annotations
 
 import importlib.util
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -27,17 +28,19 @@ class ForwardTest:
     action: str          # 夠數之後要做乜
     cohort: tuple[str, ...] = ()
     direction: str = ""
+    stopped: bool = False
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("hyp_gap", "模型低過市場隱含 ≥5pp 嘅腿（紙上、未入分）", "EXP-20261208-01", "docs/experiments/patches/nba_hyp_gap_forward/evaluate.py", "H_GAP", "紙上假設驗證；由 Kelvin 決定下一步", cohort=("gap:模型低過模型時隱含 ≥5pp",), direction="model_under"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
                 "EXP-20261109-04 M", "docs/experiments/patches/nba_forward_mt/evaluate.py", "M",
-                "結果已凍結；pass 只證明模型高估呢類腿，改揀腿規則要另外預先登記同過 model-regression-gate"),
+                "結果已凍結；pass 只證明模型高估呢類腿，改揀腿規則要另外預先登記同過 model-regression-gate", stopped=True),
     ForwardTest("late_receivers", "21:00 後主力臨場缺陣，接手出手／助攻嘅隊友係咪被低估",
                 "EXP-20261109-04 T", "docs/experiments/patches/nba_forward_mt/evaluate.py", "T",
-                "結果已凍結；pass 都只係研究訊號，唔會自動落注；點估 ≥+5pp 但 CI 跨零就按協議延長一次"),
+                "結果已凍結；pass 都只係研究訊號，唔會自動落注；點估 ≥+5pp 但 CI 跨零就按協議延長一次", stopped=True),
     ForwardTest("featured_250", "大細盤精選紙上盤：中期檢查（250 注）",
                 "EXP-20261110-01 F250", "docs/experiments/patches/nba_featured/evaluate.py", "F250",
                 "中期唔會判 PASS；STOP（CI 上限 < 0）就建議停 card，否則繼續到 1,000 注"),
@@ -138,7 +141,7 @@ def _load(script: str):
 def _verdict(result: dict) -> str:
     if result.get("status") == "not_ready":
         return "未夠數"
-    if result.get("test") in ("AST", "FG3"):
+    if result.get("test") in ("AST", "FG3", "H_GAP"):
         return {"supported": "SUPPORTED", "rejected": "REJECT", "undecided": "UNDECIDED"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("MP", "SC"):
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
@@ -196,6 +199,8 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         sci = sub.get("ci95") or [None, None]
         return (f"{result.get('n_legs')} 腿；log-loss 新−舊 {ll(result.get('delta_new_minus_old'))} [{ll(ci[0])}, {ll(ci[1])}]；"
                 f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
+    if test.test == "H_GAP":
+        return f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
         return (f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} "
@@ -249,6 +254,15 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     group_error = None
     disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
     for test in tests:
+        if test.stopped:
+            # 唯讀既有凍結結果；缺檔都唔重新評估或者推送。
+            path = reports / f"EXP-20261109-04-{test.test}-result.json"
+            try:
+                result = json.loads(path.read_text())
+                report[test.key] = {**result.get("progress", {}), "frozen_result": result, "stopped": True}
+            except (OSError, ValueError) as exc:
+                report[test.key] = {"stopped": True, "frozen_error": str(exc)}
+            continue
         try:
             if test.script == disagree_script and loader is _load:
                 if grouped is None and group_error is None:
@@ -329,6 +343,15 @@ def _board_verdict(text):
 
 def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     """NBA 進度嘅計數欄唔一樣（注／日／宗）：揀第一個有 checkpoint 嘅欄。"""
+    if test.stopped:
+        progress = item.get("frozen_result", {}).get("progress", {})
+        cp = progress.get("checkpoint", {})
+        field, unit = ("days", "日") if test.test == "M" else ("events", "宗")
+        note = "REJECT，Kelvin 2026-12-08"
+        if item.get("frozen_error"):
+            note += "；凍結結果讀取失敗"
+        return fb.row(test.key, test.label, test.experiment, count=progress.get(field),
+                      minimum=cp.get(field), unit=unit, status="stop", note=note)
     if item.get("error"):
         return fb.row(test.key, test.label, test.experiment, status="error", note=item["error"])
     verdict = _board_verdict(item.get("verdict"))
@@ -339,9 +362,9 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
         return fb.row(test.key, test.label, test.experiment, count=item.get("persist_player_games"),
                       minimum=cp.get("persist_player_games"), unit="場次", status=status,
                       note=f"{item.get('days', 0)}／{cp.get('days', 0)} 日；係數 {item.get('coefficient_version', '未知')}", verdict=verdict)
-    if test.test in ("AST", "FG3"):
+    if test.test in ("AST", "FG3", "H_GAP"):
         return fb.row(test.key, test.label, test.experiment, count=item.get("days"), minimum=cp.get("days"),
-                      unit="日", status="ready" if item.get("ready") else "collecting",
+                      unit="日", status=status,
                       note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
                       verdict=_board_verdict(item.get("verdict")))
     fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "場"), ("days", "日")) if test.test == "GAP" else (("bets", "腿"), ("days", "日")) if test.test in ("LBE", "SBE") else (("bets", "注"), ("days", "日"), ("events", "宗"))
@@ -358,7 +381,9 @@ def summary_line(report: dict) -> str:
     parts = []
     for test in FORWARD_TESTS:
         item = report.get(test.key) or {}
-        if item.get("error"):
+        if test.stopped:
+            parts.append(f"{test.experiment} 已停（REJECT，Kelvin 2026-12-08）")
+        elif item.get("error"):
             parts.append(f"{test.experiment} ⚠️")
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
@@ -379,7 +404,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("MP", "SC"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("M", "S2", "RC", "AST", "FG3"):
+        elif test.test in ("M", "S2", "RC", "AST", "FG3", "H_GAP"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"{item.get('flagged_legs')}/{item['checkpoint']['flagged_legs']} 腿"
                          + (" ✅" if item.get("ready") else ""))

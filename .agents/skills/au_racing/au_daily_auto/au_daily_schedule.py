@@ -2271,7 +2271,7 @@ def priority_order(planned: list[dict], first_starts: dict[str, int]) -> list[di
 ALERT_TITLE = "🏇 AU 分析"
 
 
-def alert_now(runlog: RunLog, text: str) -> None:
+def alert_now(runlog: RunLog, text: str) -> bool:
     """場次做唔成就**即刻**推，唔等成個 run 完先喺總結度講。
 
     2026-11-01 Kelvin：「唔好淨係 skip 咗，等晒全部完先話我知」—— 晚更可以
@@ -2285,15 +2285,18 @@ def alert_now(runlog: RunLog, text: str) -> None:
     if hasattr(runlog, "flush"):
         runlog.flush()
     if not getattr(runlog, "notify_enabled", True):
-        return
+        return False
     try:
         sys.path.insert(0, str(HERE))
         import au_notify
 
         sent = au_notify.push(f"{ALERT_TITLE}\n\n{text}")
         log(f"[alert] {'; '.join(sent) or '冇推送渠道'}")
+        telegram = [s for s in sent if s.startswith("telegram(")]
+        return bool(telegram) and all(s.endswith(": ok") for s in telegram)
     except Exception as exc:  # noqa: BLE001
         log(f"[alert] 送唔出（{type(exc).__name__}: {exc}）—— run 結果不受影響")
+        return False
 
 
 def step_analyse_next_day(runlog: RunLog, review_day: date, *,
