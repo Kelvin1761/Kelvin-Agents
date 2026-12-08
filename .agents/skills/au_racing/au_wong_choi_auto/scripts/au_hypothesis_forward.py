@@ -1128,9 +1128,18 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                 if offline:
                     return {"state": "blocked_offline", "blocked": offline[:20]}
                 if waiting:
-                    for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
-                        seal_expiry(arm, counts)
-                    return {"state": "waiting_family", "waiting_for": waiting}
+                    # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）—— 但要喺登記鎖內核對本家族
+                    # 冇新成員先封；有就重讀重驗（新成員可能讀唔到，Sol r14）
+                    def _seal(pending=pending):
+                        for arm, counts in pending:
+                            seal_expiry(arm, counts)
+                    if registry.run_if_family_unchanged(learning, family_id, chain_members, _seal):
+                        return {"state": "waiting_family", "waiting_for": waiting}
+                    chain_members = registry.family_members(learning, family_id)
+                    arms, rejected, error = registered(learning)
+                    if error:
+                        return {"state": "registry_error", "error": error}
+                    continue
                 # 鎖內只比對本家族全體（無關家族登記唔影響；Sol r11–r13）；變咗就用同一份已固定證據重驗
                 closure = registry.close_family(learning, family_id, expect_members=chain_members)
                 if closure is not None:

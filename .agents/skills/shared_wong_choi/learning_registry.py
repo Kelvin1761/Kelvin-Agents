@@ -183,6 +183,18 @@ def family_members(root, family_id):
         return _family_member_ids(root, chain.verify(), family_id)
 
 
+def run_if_family_unchanged(root, family_id, expect_members, fn):
+    """喺登記鏈鎖入面核對本家族全體 == expect_members，一樣先行 fn()（例如盲封到期），回 True；
+    唔一樣就乜都唔做、回 False，叫 caller 重讀重驗（Sol r14：封嘢之前唔准漏咗未檢查嘅新成員）。"""
+    root = Path(root)
+    chain = Chain(root, 'registrations')
+    with chain.locked():
+        if _family_member_ids(root, chain.verify(), family_id) != sorted(expect_members):
+            return False
+        fn()
+        return True
+
+
 def close_family(root, family_id, now=None, *, expect_seq=None, expect_members=None):
     """截冊（SL-PR3c-2）：喺登記鏈同一把鎖入面封存一次「呢個家族唔再收新登記」，連埋截冊嗰刻
     已登記嘅成員清單（家族由鏈紀錄讀，舊紀錄核 manifest SHA；任何一筆讀唔到就唔截，拋錯）。

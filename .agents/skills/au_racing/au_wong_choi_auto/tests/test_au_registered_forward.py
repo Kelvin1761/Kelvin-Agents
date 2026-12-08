@@ -64,6 +64,13 @@ def learn(tmp_path, monkeypatch):
                       + list(state["chain_extra"]))
     monkeypatch.setattr(registry, "family_members", chain_members)
 
+    def run_if_unchanged(r, fid, expect, fn):
+        if chain_members(r, fid) != sorted(expect):
+            return False
+        fn()
+        return True
+    monkeypatch.setattr(registry, "run_if_family_unchanged", run_if_unchanged)
+
     def fake_close(r, fid, now=None, expect_seq=None, expect_members=None):   # 真 close_family 喺 test_learning_registry 測
         existing = registry.read_family_closure(r, fid)
         if existing:
@@ -1041,3 +1048,33 @@ def test_arm_added_after_chain_read_forces_recheck(learn, tmp_path, monkeypatch)
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
     assert got["state"] == "waiting_family" and "L-au-new" in got["waiting_for"]
     assert registry.read_family_closure(_root, FAMILY) is None
+
+
+# 18. Sol r14 追加：唔截冊嗰次盲封前都要鎖內核對本家族
+
+def test_waiting_branch_rechecks_new_member_before_sealing(learn, tmp_path, monkeypatch):
+    _root, state, add = learn
+    add("L-au-1", end="2027-01-10")                                         # 到期缺數
+    add("L-au-2")                                                           # 仲等緊
+    prod = tmp_path / "au"
+    prod.mkdir()
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+
+    def collect(arm, m, w, core=None):
+        if arm.id == "L-au-3":
+            raise PermissionError("results")                                # 新 arm 讀唔到
+        return [], {"offline": []}
+    monkeypatch.setattr(F, "collect", collect)
+    real_registered = F.registered
+    fired = []
+
+    def registered_then_add(*a, **k):
+        out = real_registered(*a, **k)
+        if not fired:
+            fired.append(1)
+            add("L-au-3")
+        return out
+    monkeypatch.setattr(F, "registered", registered_then_add)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-01-20")
+    assert got["state"] == "blocked_offline" and got["blocked"][0].startswith("io_error:L-au-3")
+    assert not F.registered_expiry_path(real_registered()[0]["L-au-1"]).exists()   # 舊 arm 冇被盲封

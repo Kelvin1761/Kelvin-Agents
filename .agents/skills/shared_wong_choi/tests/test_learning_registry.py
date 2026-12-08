@@ -462,3 +462,12 @@ def test_family_members_matches_closure_definition(tmp_path):
     members = registry.family_members(tmp_path, arm['family'])
     assert members == ['arm-1'] and registry.family_members(tmp_path, 'other-family') == []
     assert registry.close_family(tmp_path, arm['family'], expect_members=members)['members'] == members
+
+
+def test_run_if_family_unchanged_checks_members_inside_lock(tmp_path):
+    arm, package = setup(tmp_path)
+    ran = []
+    assert registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(1)) and ran == [1]
+    run(tmp_path, arm, package)
+    assert not registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(2))
+    assert ran == [1]
