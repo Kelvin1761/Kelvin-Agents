@@ -12,6 +12,7 @@ if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
 import wongchoi_paths as paths
 import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
+from learning_racing_time import valid_witness
 
 def manifests(data_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
@@ -70,18 +71,31 @@ def observe(*, root=None, data_root=None, now=None):
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
-def observed_before(domain, manifest_sha256, event_start, *, root=None):
+def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc
     try:
         root = Path(root) if root is not None else hypothesis_judge.control_root()
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         chain = Chain(root, 'snapshot_observations')
-        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return False
+        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return None
         rows = chain.verify()
-        # A modified manifest is never upgraded to independently observed evidence.
-        return any(r.get('event') == 'observe' and r.get('domain') == domain and r.get('manifest_sha256') == manifest_sha256 and _utc(r['observed_at']) < start for r in rows)
+        matches = [r for r in rows if r.get('event') == 'observe' and r.get('domain') == domain
+                   and r.get('manifest_sha256') == manifest_sha256]
+        # A conflicting path quarantines both versions, including the original.
+        conflicts = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
+        matches = [r for r in matches if (domain, r.get('path')) not in conflicts]
+        if not matches: return None
+        observed = min(_utc(r['observed_at']) for r in matches)
+        decision = _utc(decision_at) if isinstance(decision_at, str) else decision_at
+        if decision is None:
+            if observed >= start: return None
+        elif not valid_witness(decision, observed, start): return None
+        return observed
     except Exception:
-        return False
+        return None
+
+def observed_before(domain, manifest_sha256, event_start, *, root=None):
+    return first_observation(domain, manifest_sha256, event_start, root=root) is not None
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument('command', choices=['observe']); p.parse_args()

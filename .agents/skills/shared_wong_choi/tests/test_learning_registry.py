@@ -177,7 +177,21 @@ def test_observations_and_strict_boundary(tmp_path):
     chain = Chain(root, 'snapshot_observations')
     with chain.locked(): rows = chain.verify()
     assert [x['event'] for x in rows] == ['observe', 'conflict']
+    assert not observer.observed_before('nba', sha, NOW + timedelta(seconds=1), root=root)
     assert not observer.observed_before('nba', hashlib.sha256(b'second').hexdigest(), NOW + timedelta(seconds=1), root=root)
+
+def test_first_observation_requires_decision_before_witness(tmp_path):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    manifest = data / 'Wong Choi NBA Analysis' / 'day' / '_prediction_snapshots' / 'one' / 'manifest.json'
+    manifest.parent.mkdir(parents=True); manifest.write_bytes(b'manifest')
+    for domain in ('AU_Racing', 'HK_Racing'):
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
+    sha = hashlib.sha256(b'manifest').hexdigest()
+    observer.observe(root=root, data_root=data, now=NOW)
+    start = NOW + timedelta(seconds=1)
+    assert observer.first_observation('nba', sha, start, decision_at=NOW, root=root) == NOW
+    assert observer.first_observation('nba', sha, start, decision_at=start, root=root) is None
+    assert observer.first_observation('nba', sha, NOW, decision_at=NOW, root=root) is None
 
 @pytest.mark.parametrize('replacement', ['missing', 'different'])
 def test_registered_id_cannot_be_replaced(tmp_path, replacement):

@@ -276,9 +276,12 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                     'extractor_id': extractor_id, 'extractor_code_sha256': _fingerprint(domain),
                     'available_at': available.isoformat(), 'observed_at': None}
         try:
-            from learning_snapshot_observer import observed_before
-            if observed_before(domain, evidence['manifest_sha256'], start, root=observation_root):
+            from learning_snapshot_observer import first_observation
+            observed = first_observation(domain, evidence['manifest_sha256'], min(start, cutoff),
+                                         decision_at=decision, root=observation_root)
+            if observed is not None:
                 evidence['anchor_strength'] = 'observed_before_start'
+                evidence['observed_at'] = observed.isoformat()
         except Exception:
             pass
         return True, [], evidence

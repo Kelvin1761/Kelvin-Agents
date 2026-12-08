@@ -394,9 +394,24 @@ def test_exact_venue_lookup_matches_known_venues_and_rejects_fuzzy():
 
 def test_observation_failure_does_not_change_acceptance(monkeypatch, tmp_path):
     import learning_snapshot_observer as observer
-    monkeypatch.setattr(observer, 'observed_before', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
     atom, key, manifest, sources = _fixture('nba')
     accepted, reasons, evidence = _check('nba', atom, key, manifest, sources, tmp_path)
     assert accepted, reasons
     assert evidence['anchor_strength'] == 'file_consistency_only'
     assert not list(tmp_path.iterdir())
+
+
+def test_extractor_retains_witness_and_racing_cutoff(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('hkjc')
+    observed = datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc)
+    def witness(domain, sha, start, *, decision_at, root):
+        assert start.isoformat() == '2026-12-08T06:00:00+00:00'
+        assert decision_at <= observed < start
+        return observed
+    monkeypatch.setattr(observer, 'first_observation', witness)
+    accepted, _, evidence = _check('hkjc', atom, key, manifest, sources, tmp_path)
+    assert accepted and evidence['observed_at'] == observed.isoformat()
+    assert evidence['anchor_strength'] == 'observed_before_start'

@@ -3065,6 +3065,43 @@ AU_EVIDENCE_PATTERNS = (
 )
 
 
+def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
+    """Capture the timetable bytes and convert each known race to UTC."""
+    path = folder / RACE_START_TIMES_FILE
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw)
+        races = data["races"]
+        if not isinstance(races, dict):
+            raise ValueError("races must be an object")
+        known = {m.group(1) for p in folder.glob("Race_*_*")
+                 if (m := re.fullmatch(r"Race_(\d+)_(?:Auto_Scoring\.csv|Logic\.json)", p.name))}
+        known.update(str(k) for k in races)
+        known.update(str(k) for k in data.get("abandoned", []))
+        converted = {}
+        for race, value in races.items():
+            try:
+                if isinstance(value, bool):
+                    raise ValueError("invalid timestamp")
+                if isinstance(value, (int, float)):
+                    start = datetime.fromtimestamp(value, timezone.utc)
+                elif isinstance(value, str):
+                    start = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if start.tzinfo is None or start.utcoffset() is None:
+                        start = start.replace(tzinfo=ZoneInfo("Australia/Sydney"))
+                else:
+                    raise ValueError("invalid timestamp")
+                converted[str(race)] = start.astimezone(timezone.utc).isoformat()
+            except (ValueError, TypeError, OverflowError, OSError):
+                continue
+        result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
+                  "source": {"name": path.name, "sha256": hashlib.sha256(raw).hexdigest()},
+                  "races": converted, "missing": sorted(known - converted.keys())}
+    except Exception as exc:  # timetable failure must never block a prediction snapshot
+        result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+    return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -3092,7 +3129,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 event_id=folder.name,
                 patterns=AU_EVIDENCE_PATTERNS,
                 recommendations=recommendations,
-                additional_files={PROJECTION_NAME: projection},
+                additional_files={PROJECTION_NAME: projection,
+                                  "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at)},
                 at=captured_at,
                 capture_file_metadata=True,
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS

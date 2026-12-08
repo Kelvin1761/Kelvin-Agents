@@ -288,3 +288,43 @@ def test_shadow_faults_preserve_evidence_and_queued_inputs(tmp_path, monkeypatch
     assert entry['meetings'][0]['prediction_id'] == 'p'
     assert not log.data['errors']
     assert log.data['au_race_versions_shadow']['errors'] >= 1
+
+
+def test_prediction_snapshot_seals_timetable_and_hash(tmp_path, monkeypatch):
+    import hashlib
+
+    folder = _prediction_meeting(tmp_path)
+    raw = json.dumps({'races': {'1': 1791000000, '2': None}}).encode()
+    (folder / 'Race_Start_Times.json').write_bytes(raw)
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    with mock.patch.object(schedule, 'record_prediction_decision_if_configured',
+                           return_value={'status': 'appended', 'prediction_id': 'p'}):
+        assert schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
+    manifest_path = next((folder / '_prediction_snapshots').glob('*/manifest.json'))
+    manifest = json.loads(manifest_path.read_text())
+    sealed_bytes = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
+    sealed = json.loads(sealed_bytes)
+    entry = next(e for e in manifest['files'] if e['name'] == 'Race_Start_Times.sealed.json')
+    assert entry['sha256'] == hashlib.sha256(sealed_bytes).hexdigest()
+    assert sealed['source'] == {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(raw).hexdigest()}
+    assert sealed['decision_at'] == datetime.fromisoformat(manifest['created_at']).astimezone(timezone.utc).isoformat()
+    assert sealed['races']['1'] == datetime.fromtimestamp(1791000000, timezone.utc).isoformat()
+    assert sealed['missing'] == ['2']
+
+
+def test_prediction_snapshot_missing_timetable_is_unavailable(tmp_path, monkeypatch):
+    folder = _prediction_meeting(tmp_path)
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    with mock.patch.object(schedule, 'record_prediction_decision_if_configured',
+                           return_value={'status': 'appended', 'prediction_id': 'p'}):
+        assert schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
+    sealed = next((folder / '_prediction_snapshots').glob('*/Race_Start_Times.sealed.json'))
+    assert json.loads(sealed.read_text())['status'] == 'unavailable'
+
+
+def test_sealed_naive_sydney_times_cross_daylight_saving(tmp_path):
+    (tmp_path / 'Race_Start_Times.json').write_text(json.dumps({'races': {
+        '1': '2026-10-04T01:30:00', '2': '2026-10-04T03:30:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(tmp_path, datetime.now(timezone.utc)))
+    assert result['races'] == {'1': '2026-10-03T15:30:00+00:00',
+                               '2': '2026-10-03T16:30:00+00:00'}
