@@ -31,7 +31,7 @@ def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
 
 def test_conversion_and_immutable_end_date(tmp_path):
     base = prepare(tmp_path); calls = []
-    runner = lambda *a: calls.append(a) or {'pass_rate': .8}
+    runner = lambda *a: calls.append(a) or {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
     p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert p['power']['inputs']['gap_pp'] == 5
     assert len(calls) == 1 and calls[0][0] == 'au' and calls[0][2:] == (5, .2) and calls[0][1] != str(base)
@@ -112,7 +112,7 @@ def test_screen_not_due_late_and_tamper(tmp_path):
     prepare(tmp_path)
     with pytest.raises(ValueError, match='not yet due'):
         proposer.propose('2026Q3', 'au', root=tmp_path, now=datetime(2026, 10, 7, tzinfo=timezone.utc))
-    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: {'pass_rate': .8})[0]
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]})[0]
     path = tmp_path / 'learning' / 'screens' / '2026Q3' / 'au.json'
     path.write_bytes(path.read_bytes() + b' ')
     with pytest.raises(ValueError, match='digest'):
@@ -150,6 +150,10 @@ def test_cross_month_retry_and_identity(tmp_path):
     candidate['power']['dev_corpus']['path'] = str(path.with_suffix('.devdata'))
     candidate['proposal_sha256'] = proposer.content_digest(candidate); path.write_text(json.dumps(candidate))
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    other_result = tmp_path / 'learning' / 'power' / 'other' / 'result.json'
+    other_result.parent.mkdir(parents=True)
+    other_result.write_bytes((tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json').read_bytes())
+    other['signoff']['proposal_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match='identity'): registry.register(arm, 'H-1', other, root=tmp_path, now=first, proposal=path)
 
 
@@ -207,11 +211,12 @@ def test_pending_with_chain_evidence_commits(tmp_path):
 
 def test_proposer_to_registry_and_missing_evidence(tmp_path):
     prepare(tmp_path)
-    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'pass_rate': .8})[0]
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]})[0]
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
     package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
+    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=proposal['power']['result_sha256'], signed_at=NOW.isoformat())
     bad = dict(proposal, power={'status': 'power_ok'})
     bad['proposal_sha256'] = proposer.content_digest(bad)
     fake = tmp_path / 'fake.json'; fake.write_text(json.dumps(bad))
@@ -226,7 +231,7 @@ def test_proposer_to_registry_and_missing_evidence(tmp_path):
 
 def test_screen_removed_nomination_is_rejected(tmp_path):
     prepare(tmp_path)
-    proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'pass_rate': .8})
+    proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]})
     path = tmp_path / 'learning' / 'screens' / '2026Q3' / 'au.json'
     data = json.loads(path.read_text()); data['nominations'] = []; path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match='screen digest'):
@@ -238,7 +243,7 @@ def test_runner_reads_verified_snapshot(tmp_path):
     def runner(domain, snapshot, gap, coverage):
         base.write_text('modified')
         assert json.loads(Path(snapshot).read_text())['races'] == [{'date': '2026-06-01', 'id': 'dev'}]
-        return {'pass_rate': .8}
+        return {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert proposal['power']['dev_corpus']['rows'] == 1
 
@@ -393,7 +398,7 @@ def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clam
         copied = json.loads(Path(snapshot).read_text())['races']
         assert copied == [row for row in races if row['date'] <= effective]
         assert all(row['date'] < '2026-06-06' for row in copied)
-        return {'pass_rate': .8}
+        return {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert calls and proposal['power']['status'] == 'power_ok'
     baseline = proposal['power']['baseline']
@@ -403,3 +408,52 @@ def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clam
 def test_au_cutoff_requires_development_dates():
     with pytest.raises(ValueError, match='no development'):
         proposer.au_contract_dev_end(['2026-01-01'])
+
+
+@pytest.mark.parametrize('failure', ['missing_result', 'short_result', 'early_signoff', 'wrong_proposal_sha', 'wrong_result_sha', 'forged_rate'])
+def test_power_artifact_and_signoff_fail_closed(tmp_path, failure):
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    result = tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json'
+    if failure == 'missing_result': result.unlink()
+    elif failure in ('short_result', 'forged_rate'):
+        report = json.loads(result.read_text())
+        report['runs'] = report['runs'][:99] if failure == 'short_result' else [dict(r, verdict='REJECT') for r in report['runs']]
+        result.write_text(json.dumps(report))
+        result_sha = hashlib.sha256(result.read_bytes()).hexdigest()
+        candidate = json.loads(path.read_text()); candidate['power']['result_sha256'] = result_sha
+        candidate['proposal_sha256'] = proposer.content_digest(candidate)
+        path.write_text(json.dumps(candidate)); path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+        package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    elif failure == 'early_signoff': package['signoff']['signed_at'] = '2026-11-30T23:59:59Z'
+    elif failure == 'wrong_proposal_sha': package['signoff']['proposal_sha256'] = 'b' * 64
+    else: package['signoff']['power_result_sha256'] = 'b' * 64
+    with pytest.raises(ValueError): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    assert not quota.slots(tmp_path)
+
+
+def test_retry_rejects_identical_outside_copy(tmp_path):
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    copy = tmp_path / 'copy.json'; copy.write_bytes(path.read_bytes())
+    copy.with_suffix('.sha256').write_bytes(path.with_suffix('.sha256').read_bytes())
+    with pytest.raises(ValueError, match='formal directory'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=copy)
+
+
+def test_duplicate_committed_month_rejected(tmp_path):
+    import sqlite3
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    with sqlite3.connect(tmp_path / 'learning' / 'registrations.sqlite') as db:
+        db.execute('INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?)', ('2027-01', 'au', 'arm-1', sha, NOW.isoformat(), 'committed'))
+    with pytest.raises(ValueError, match='inconsistency'): registry.verify(tmp_path)
+
+
+def test_hkjc_burn_in_excluded():
+    raw = b'{"date":"2019-09-01"}\n{"date":"2020-09-01"}\n'
+    snapshot, info = proposer.dev_snapshot(raw, 'hkjc', '2021-01-01')
+    assert [json.loads(line)['date'] for line in snapshot.splitlines()] == ['2020-09-01']
+    assert info['min_date'] == '2020-09-01'

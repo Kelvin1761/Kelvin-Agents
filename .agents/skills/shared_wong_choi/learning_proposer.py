@@ -111,7 +111,7 @@ def dev_snapshot(raw, domain, window_end):
             day = date.fromisoformat(record['date'])
         except (KeyError, TypeError, ValueError):
             continue
-        if day <= cutoff:
+        if day <= cutoff and (domain != 'hkjc' or day >= date(2020, 9, 1)):
             kept.append(record); dates.append(day)
     if not kept or max(dates) > cutoff:
         raise ValueError('empty or invalid dev corpus')
@@ -214,7 +214,14 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
                     if snapshot.read_bytes() != dev_raw: raise ValueError('dev snapshot conflict')
                 dev_sha = hashlib.sha256(dev_raw).hexdigest()
                 if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
-                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner)
+                reports = []
+                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner, capture=reports)
+                if reports:
+                    result_path = root / 'learning' / 'power' / arm_id / 'result.json'
+                    if not _write_once(result_path, reports[0]):
+                        if dsl.load_dsl_json(result_path.read_text()) != reports[0]:
+                            raise ValueError('power result conflict')
+                    power['result_sha256'] = hashlib.sha256(result_path.read_bytes()).hexdigest()
                 power['baseline'] = dict(window, path=str(Path(base).resolve()), sha256=baseline_sha)
                 power['dev_corpus'] = dict(dev_info, path=str(snapshot.resolve()), sha256=dev_sha)
         except (TypeError, ValueError, ZeroDivisionError):

@@ -13,7 +13,7 @@ def test_boundaries(rate, status):
     seen = []
     def runner(*args):
         seen.append(args)
-        return {'pass_rate': rate}
+        return {'runs': [{'seed': i, 'verdict': 'PASS' if i < round(rate * 1000) else 'REJECT'} for i in range(1000)]}
     result = power_check({'domain': 'au', 'gap_pp': 4, 'coverage': .2}, base='dev.json', runner=runner)
     assert result['status'] == status
     assert seen == [('au', 'dev.json', 4, .2)]

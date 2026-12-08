@@ -65,9 +65,9 @@ def reconcile(root, rows):
     identities = {(arm, sha) for _, _, arm, sha in evidence}
     with connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
-        for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
+        for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots").fetchall():
             if (arm, sha) in identities and (month, domain, arm, sha) not in evidence:
-                raise ValueError('quota ledger inconsistency: pending slot identity mismatch')
+                raise ValueError('quota ledger inconsistency: slot identity mismatch')
         for month, domain, arm, sha, at in committed:
             existing = db.execute('SELECT arm_id, manifest_sha256, registered_at FROM slots WHERE month=? AND domain=?', (month, domain)).fetchone()
             if existing and existing != (arm, sha, at): raise ValueError('quota ledger conflict')

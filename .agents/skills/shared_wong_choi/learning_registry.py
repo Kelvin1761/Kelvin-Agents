@@ -13,6 +13,7 @@ import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_quota
 import learning_proposer
+import learning_power
 import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
@@ -20,8 +21,24 @@ SHA = re.compile(r'^[0-9a-f]{64}$')
 SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
+def formal_proposal_path(proposal, root):
+    proposal_path = Path(proposal).absolute()
+    proposal_root = (root / 'learning' / 'proposals').absolute()
+    try:
+        relative = proposal_path.relative_to(proposal_root)
+    except ValueError as exc:
+        raise ValueError('proposal outside formal directory') from exc
+    if any(part in ('.', '..') for part in relative.parts) or len(relative.parts) != 3:
+        raise ValueError('invalid formal proposal path')
+    for path in (proposal_root, proposal_root / relative.parts[0], proposal_root / relative.parts[0] / relative.parts[1], proposal_path, proposal_path.with_suffix('.sha256')):
+        if path.is_symlink(): raise ValueError('proposal symlink rejected')
+    if not proposal_path.resolve().is_relative_to(proposal_root.resolve()): raise ValueError('proposal outside formal directory')
+    return proposal_path, relative
+
+
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
+    proposal_path, relative = formal_proposal_path(proposal, root)
     chain = Chain(root, 'registrations')
     with chain.locked():
         rows = chain.verify(repair_head=True)
@@ -37,6 +54,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
                 raise ValueError('registered manifest missing or hash mismatch')
             prior = dsl.load_dsl_json(files[0].read_text())
+            if relative.parts != (prior['quarter'], prior['dsl']['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
             meta = package.get('metadata', {})
             if (prior.get('dsl') != obj or prior.get('hypothesis_id') != hypothesis_id or
                 prior.get('signoff') != package.get('signoff') or
@@ -68,7 +86,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if born > today: raise ValueError('hypothesis born in future')
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
-    if not isinstance(signoff, dict) or set(signoff) != {'reviewer_model', 'review_sha256', 'verdict', 'signed_at'} or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
+    if not isinstance(signoff, dict) or set(signoff) != {'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'} or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')
     signed = dsl._utc(signoff['signed_at'])
     if signed > now.astimezone(timezone.utc): raise ValueError('future signoff')
@@ -78,23 +96,14 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     arm_id = metadata['arm_id']
     if not SAFE.fullmatch(arm_id) or not SHA.fullmatch(metadata['source_atomic_sha256']): raise ValueError('invalid arm ID or source hash')
     if metadata['source_atomic_sha256'] != hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(): raise ValueError('atomic catalogue hash mismatch')
-    proposal_path = Path(proposal).absolute()
-    proposal_root = (root / 'learning' / 'proposals').absolute()
-    try:
-        relative = proposal_path.relative_to(proposal_root)
-    except ValueError as exc:
-        raise ValueError('proposal outside formal directory') from exc
-    if any(part in ('.', '..') for part in relative.parts) or len(relative.parts) != 3:
-        raise ValueError('invalid formal proposal path')
-    for path in (proposal_root, proposal_root / relative.parts[0], proposal_root / relative.parts[0] / relative.parts[1], proposal_path, proposal_path.with_suffix('.sha256')):
-        if path.is_symlink(): raise ValueError('proposal symlink rejected')
-    if not proposal_path.resolve().is_relative_to(proposal_root.resolve()): raise ValueError('proposal outside formal directory')
+    proposal_path, relative = formal_proposal_path(proposal, root)
     raw_proposal = proposal_path.read_bytes()
     proposal_sha = learning_proposer.proposal_digest(proposal)
     if hashlib.sha256(raw_proposal).hexdigest() != proposal_sha: raise ValueError('proposal changed while reading')
     candidate = dsl.load_dsl_json(raw_proposal.decode('utf-8'))
     if candidate.get('proposal_sha256') != learning_proposer.content_digest(candidate): raise ValueError('proposal content digest mismatch')
     proposal_time = dsl._utc(candidate['born'])
+    if signed < proposal_time: raise ValueError('signoff before proposal born')
     proposal_born = proposal_time.astimezone(SYDNEY).date()
     if proposal_born > today or date.fromisoformat(metadata['fit_cutoff']) != proposal_born - timedelta(days=1): raise ValueError('invalid proposal fit cutoff')
     quarter = candidate.get('quarter')
@@ -118,6 +127,22 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         candidate.get('status') != 'power_ok' or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != 'power_ok'):
         raise ValueError('proposal mismatch or power not ok')
     power = candidate['power']
+    # Hashes and independent recomputation guard accidents and AI errors; a malicious
+    # actor with write access can forge all artifacts and is outside this threat model.
+    result_path = root / 'learning' / 'power' / arm_id / 'result.json'
+    try:
+        if any(p.is_symlink() for p in (result_path, result_path.parent, result_path.parent.parent)):
+            raise ValueError('power result symlink rejected')
+        result_raw = result_path.read_bytes()
+        result_sha = hashlib.sha256(result_raw).hexdigest()
+        count, rate = learning_power.summarize_runs(dsl.load_dsl_json(result_raw.decode('utf-8')))
+    except (OSError, KeyError, TypeError) as exc:
+        raise ValueError('missing or invalid power result') from exc
+    if (power.get('result_sha256') != result_sha or signoff.get('power_result_sha256') != result_sha
+            or signoff.get('proposal_sha256') != proposal_sha):
+        raise ValueError('signoff or power result digest mismatch')
+    if count != power.get('seeds') or rate != power.get('pass_rate') or rate < .8:
+        raise ValueError('power result mismatch')
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
@@ -258,8 +283,12 @@ def lookup(arm_id, root=None):
 
 def orphan_reservations(root=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
-    registered = {(r['arm_id'], r['manifest_sha256']) for r in verify(root)}
-    return [s for s in learning_quota.slots(root) if (s['arm_id'], s['manifest_sha256']) not in registered]
+    registered = set()
+    for row in verify(root):
+        manifest = dsl.load_dsl_json((root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')).read_text())
+        month = dsl._utc(manifest['registered_at']).astimezone(SYDNEY).strftime('%Y-%m')
+        registered.add((manifest['dsl']['domain'], month, row['arm_id'], row['manifest_sha256']))
+    return [s for s in learning_quota.slots(root) if (s['domain'], s['month'], s['arm_id'], s['manifest_sha256']) not in registered]
 
 def main():
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest='command', required=True)
