@@ -1103,39 +1103,45 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
     import learning_registry as registry
     today = today or sydney_today()
     closure = registry.read_family_closure(learning, family_id)
-    arms, _rejected, error = registered(learning)
+    # 次序要緊（Sol r13）：先讀鏈上本家族全體，再讀有效 arm（後讀嘅一定 ⊇ 先讀）。截冊用先讀嘅全體 ID 喺鎖內核對：
+    # 之後先登記嘅 arm 令鎖內名單唔同 → 唔截、重來；所以截冊名單入面每個 arm 都一定喺截冊前檢查過（或者係被隔離）。
+    chain_members = registry.family_members(learning, family_id) if closure is None else None
+    arms, rejected, error = registered(learning)
     if error:
         return {"state": "registry_error", "error": error}
     family = REGISTERED_FAMILIES.get(family_id)
     strict_core = StrictJudgeCore(H1._core())       # 成次判決共用：截冊前後用同一批快照
     if closure is None:
-        current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
-        if not family or not current:
+        if not family:
             return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
         # 登記最早喺季尾＋7 日先開；截冊之前要所有現有成員都夠數或到期，先喺登記鎖入面截冊
         if today < quarter_end(family["quarter"]):
             return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
         for _attempt in range(3):
-            chain_members = registry.family_members(learning, family_id)   # 鏈上全體（含被隔離；佢哋唔評、Holm 當 p=1）
-            pending: list = []
-            per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
-            if offline:
-                return {"state": "blocked_offline", "blocked": offline[:20]}
-            if waiting:
-                for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
-                    seal_expiry(arm, counts)
-                return {"state": "waiting_family", "waiting_for": waiting}
-            # 鎖內只比對本家族成員（無關家族登記唔影響；Sol r11）；本家族真有新成員就用同一份已固定證據重驗
-            closure = registry.close_family(learning, family_id, expect_members=chain_members)
-            if closure is not None:
-                break
-            arms, _rejected, error = registered(learning)
+            current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
+            if not current:
+                return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
+            seen = {a.id for a in current} | {r.get("arm_id") for r in rejected}
+            if set(chain_members) <= seen:              # 鏈上全體都睇過先驗；否則唔截、重讀
+                pending: list = []
+                per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
+                if offline:
+                    return {"state": "blocked_offline", "blocked": offline[:20]}
+                if waiting:
+                    for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
+                        seal_expiry(arm, counts)
+                    return {"state": "waiting_family", "waiting_for": waiting}
+                # 鎖內只比對本家族全體（無關家族登記唔影響；Sol r11–r13）；變咗就用同一份已固定證據重驗
+                closure = registry.close_family(learning, family_id, expect_members=chain_members)
+                if closure is not None:
+                    break
+            chain_members = registry.family_members(learning, family_id)
+            arms, rejected, error = registered(learning)
             if error:
                 return {"state": "registry_error", "error": error}
-            current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
         else:
             return {"state": "waiting_family", "waiting_for": ["registrations_changed"]}
-        arms, _rejected, error = registered(learning)
+        arms, rejected, error = registered(learning)
         if error:
             return {"state": "registry_error", "error": error}
         family = REGISTERED_FAMILIES.get(family_id) or family

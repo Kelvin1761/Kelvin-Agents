@@ -995,3 +995,49 @@ def test_family_with_quarantined_member_still_closes_and_judges(learn, tmp_path,
     assert got["state"] == "evaluated" and list(got["evaluations"]) == ["L-au-1"]
     fam = got["evaluations"]["L-au-1"]["family"]
     assert fam["m"] == 3 and fam["unregistered_members"] == 2                # 隔離 arm 唔評、Holm 照當 p=1
+
+
+# 17. Sol r13 追加：兩次讀取之間加入嘅未夠數 arm 唔准入截冊
+
+def test_arm_added_between_reads_cannot_be_closed_unchecked(learn, tmp_path, monkeypatch):
+    import learning_registry as registry
+    _root, state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, {"L-au-1"})                                 # L-au-new 未夠數
+    real_registered = F.registered
+    fired = []
+
+    def registered_then_add(*a, **k):
+        out = real_registered(*a, **k)
+        if not fired:                                                        # registered() 讀完先加入
+            fired.append(1)
+            add("L-au-new")
+        return out
+    monkeypatch.setattr(F, "registered", registered_then_add)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "waiting_family" and "L-au-new" in got["waiting_for"]
+    assert registry.read_family_closure(_root, FAMILY) is None               # 冇截冊
+
+
+def test_arm_added_after_chain_read_forces_recheck(learn, tmp_path, monkeypatch):
+    import learning_registry as registry
+    _root, state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, {"L-au-1"})
+    real_members = registry.family_members
+    fired = []
+
+    def members_then_add(r, fid):
+        out = real_members(r, fid)
+        if not fired:                                                        # 鏈讀完、registered() 之前加入
+            fired.append(1)
+            add("L-au-new")
+        return out
+    monkeypatch.setattr(registry, "family_members", members_then_add)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "waiting_family" and "L-au-new" in got["waiting_for"]
+    assert registry.read_family_closure(_root, FAMILY) is None
