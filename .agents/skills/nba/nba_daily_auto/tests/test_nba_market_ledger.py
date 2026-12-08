@@ -621,3 +621,28 @@ def test_evaluate_keeps_backward_compat_for_legacy_model_obs_rows(root):
     ])
     overall = ledger.evaluate(root=root)["overall"]
     assert overall["variants"]["p_ml"]["market_raw_close"]["n"] == 1
+
+@pytest.mark.parametrize('old_date', ['2026-10-21', None])
+def test_partial_index_does_not_settle_old_cross_day_game(root, tmp_path, monkeypatch, old_date):
+    from nba_reflector.scripts import fetch_nba_results as fetch
+    event = json.loads((AUTO_DIR.parent / 'nba_reflector/tests/fixtures/espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-21T19:00Z'
+    snap = _snapshot(tmp_path / 'live', role='production', created=TIP - timedelta(hours=12),
+                     extraction='2026-10-22 00:30:00', legs=LEGS)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=12))
+    brief = _brief(tmp_path / 'Results_Brief_2026-10-21.json')
+    previous = json.loads(brief.read_text())
+    if old_date:
+        previous['games'][0]['sydney_date'] = old_date
+    brief.write_text(json.dumps(previous))
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-21' else ([], False))
+    monkeypatch.setattr(fetch, 'process_game', lambda game, **kw: {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False, 'away': {'team': 'BOS'}, 'home': {'team': 'DET'}})
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-21', '--sydney-date', DAY, '--dir', str(tmp_path), '--games', 'BOS_DET'])
+    fetch.main()
+    data = json.loads(brief.read_text())
+    assert len(data['games']) == 1 and data['index_partial'] is True
+    # Exercise the ledger's independent guard even if an old brief contains a stale row.
+    data['games'].append(previous['games'][0])
+    brief.write_text(json.dumps(data))
+    assert ledger.settle(DAY, brief, root=root)['appended'] == 0
+    assert not [row for row in ledger.read_rows(root, DAY) if row['row_type'] == 'settlement']

@@ -187,3 +187,13 @@ def test_incremental_cli_fetches_only_due_game_and_preserves_other_cached_finals
     assert calls==['due']
     assert {g['game_id'] for g in saved['games']}=={'cached','due'}
     assert saved['total_games']==2 and not Path(str(brief)+'.tmp').exists()
+
+
+def test_final_text_with_missing_boxscore_is_unconfirmed(monkeypatch):
+    monkeypatch.setattr(f, 'fetch_boxscore', lambda *a, **kw: None)
+    monkeypatch.setattr(f, 'fetch_espn_summary', lambda *a, **kw: None)
+    game = copy.deepcopy(STALE_GAME)
+    game['gameStatusText'] = 'Final'
+    result = f.process_game(game, espn=ESPN)
+    assert 'final' not in result['status'].lower()
+    assert result['players'] == []
