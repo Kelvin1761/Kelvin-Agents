@@ -655,7 +655,9 @@ def test_strict_core_matches_core_and_verifies_snapshot(tmp_path):
     assert strict.select_prerace_snapshot(meeting, "au") == core.select_prerace_snapshot(meeting, "au")
     (snap / "Race_1_Logic.json").write_text("{ }")                         # 改一個 byte
     with pytest.raises(ValueError, match="hash mismatch"):
-        strict.select_prerace_snapshot(meeting, "au")
+        F.StrictJudgeCore(core).select_prerace_snapshot(meeting, "au")     # 新判決：揀嗰陣已拋
+    with pytest.raises(ValueError, match="驗證後被改"):
+        strict.read_verified(snap, "Race_1_Logic.json")                    # 同一判決（有緩存）：讀嗰陣拋
     empty = tmp_path / "2026-12-12 Flemington"
     empty.mkdir()
     assert strict.select_prerace_snapshot(empty, "au")[0] is None          # 真係冇快照 = 冇（唔係錯）
@@ -727,10 +729,54 @@ def test_strict_prediction_rows_use_verified_manifest_list(tmp_path, monkeypatch
     snap.mkdir()
     csv = "race_number,horse_number,ability_score\n1,1,60\n1,2,55\n"
     (snap / "Race_1_Auto_Scoring.csv").write_text(csv)
-    (snap / "manifest.json").write_text(json.dumps({"created_at": "x", "files": [
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-12-11T08:00:00+11:00", "files": [
         {"name": "Race_1_Auto_Scoring.csv", "sha256": h.sha256(csv.encode()).hexdigest()}]}))
     core = F.H1._core()
     strict = F.StrictJudgeCore(core)
+    with pytest.raises(ValueError, match="未經"):
+        strict.load_prediction_rows(snap, "au")                                  # 未驗唔准讀
+    strict._verified[str(snap)] = strict._verify(snap)[1]
     assert strict.load_prediction_rows(snap, "au") == core.load_prediction_rows(snap, "au")
     monkeypatch.setattr(type(snap), "glob", lambda self, pat: iter([]))          # glob 失靈都唔影響
     assert len(strict.load_prediction_rows(snap, "au")[1]) == 2
+    (snap / "Race_1_Auto_Scoring.csv").write_text(csv + "1,3,50\n")             # 驗完先換檔
+    with pytest.raises(ValueError, match="驗證後被改"):
+        strict.load_prediction_rows(snap, "au")
+
+
+# 12. Sol r8 追加
+
+@pytest.mark.parametrize("files", [[], "x", [{"name": "a"}], None])
+def test_newer_snapshot_with_bad_files_list_blocks(tmp_path, files):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    _snapshot(meeting, created="2026-12-11T08:00:00+11:00")
+    newer = meeting / "_prediction_snapshots" / "s2"
+    newer.mkdir()
+    (newer / "Race_1_Auto_Scoring.csv").write_text("x\n")
+    (newer / "manifest.json").write_text(json.dumps({"created_at": "2026-12-11T09:30:00+11:00", "files": files}))
+    with pytest.raises(ValueError):
+        F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")
+
+
+def test_unlisted_csv_in_snapshot_blocks(tmp_path):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    snap = _snapshot(meeting)
+    (snap / "Race_2_Auto_Scoring.csv").write_text("x\n")                      # 實際有、清單冇
+    with pytest.raises(ValueError, match="唔一致"):
+        F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")
+
+
+def test_logic_read_through_verified_bytes(tmp_path):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    snap = _snapshot(meeting)
+    strict = F.StrictJudgeCore(F.H1._core())
+    assert strict.select_prerace_snapshot(meeting, "au")[0] == snap
+    assert F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified) == {}
+    (snap / "Race_1_Logic.json").write_text('{"horses": {}}')                  # 驗完先換
+    with pytest.raises(ValueError, match="驗證後被改"):
+        F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified)
+    with pytest.raises(ValueError, match="唔支援"):
+        F.load_logic_fields(snap, 1, ("trip_cut",), meeting, reader=strict.read_verified)

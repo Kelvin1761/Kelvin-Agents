@@ -410,15 +410,24 @@ def _backfill_form_quality_runs(doc: dict, snapshot: Path, meeting_date: str, ra
             h["_data"] = {"form_quality_runs": ((fresh["horses"].get(key) or {}).get("_data") or {}).get("form_quality_runs") or []}
 
 
-def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], meeting_dir: Path | None = None) -> dict[int, dict]:
+def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], meeting_dir: Path | None = None,
+                      reader=None) -> dict[int, dict]:
     """→ {馬號: {field: 值或 None}}；冇 Logic 檔 = {}（之後成場唔要）。
     `meeting_dir` 有畀 + 該場有馬冇 `form_quality_runs` 欄 → 先喺記憶體補（歷史快照；live 新快照已存，唔會觸發）。"""
     if not fields:
         return {}
+    if reader is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields):
+        raise ValueError("判決路徑唔支援要由 Facts 補算嘅欄位（未驗證來源）")
     p = Path(snapshot) / f"Race_{race_num}_Logic.json"
-    if not p.exists():
-        return {}
-    doc = json.loads(p.read_text(encoding="utf-8"))
+    if reader is not None:                       # 判決路徑：只讀已驗 bytes（Sol r8）
+        raw = reader(Path(snapshot), p.name)
+        if raw is None:
+            return {}
+        doc = json.loads(raw.decode("utf-8"))
+    else:
+        if not p.exists():
+            return {}
+        doc = json.loads(p.read_text(encoding="utf-8"))
     horses = (doc.get("horses") or {})
     race = doc.get("race_analysis") if isinstance(doc.get("race_analysis"), dict) else {}
     if meeting_dir is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields) and any(
@@ -462,7 +471,8 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
-        logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir)
+        logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir,
+                                  reader=getattr(core, "read_verified", None) if isinstance(core, StrictJudgeCore) else None)
         field = []
         for p in sorted(preds.get(race_num, []), key=lambda q: q["horse_no"]):
             fs = p.get("factor_scores") or {}
@@ -804,11 +814,17 @@ def strict_catalog_meetings() -> list:
 
 
 class StrictJudgeCore:
-    """判決路徑專用（Sol r6）：賽果檔同賽前快照用嚴格列舉，揀中嘅快照要過 manifest 逐檔 SHA 驗證；
-    任何 I/O 錯誤都拋出（caller 當 offline，唔封），唔准將「讀唔到」當「缺數」。其他方法照舊委派。"""
+    """判決路徑專用（Sol r6–r8）：
+    * 賽果檔用嚴格 scandir 揀（同原版規則）。
+    * 每個賽前快照子目錄（唔計 . 開頭）都要過完整 manifest 驗證（格式、檔案清單 == 實際檔案、逐檔 SHA），
+      任何一個唔過即拋 —— 唔准跳去舊快照。候選由已驗清單判斷有冇評分 CSV。
+    * 揀中快照嘅 {檔名: SHA} 留喺記憶體；之後讀評分 CSV／Logic 一律讀 bytes、對返呢份 SHA 先解析
+      （驗完先換檔都會拋）。任何 I/O 錯誤都拋，caller 當 offline 唔封。"""
 
     def __init__(self, core):
         self._core = core
+        self._verified: dict[str, dict[str, str]] = {}
+        self._checked: dict[str, tuple] = {}      # 同一次判決內每個快照目錄只驗一次（讀檔照逐 byte 核 SHA）
 
     def __getattr__(self, name):
         return getattr(self._core, name)
@@ -826,11 +842,34 @@ class StrictJudgeCore:
             return Path(meeting_dir) / js[0]
         return Path(meeting_dir) / "Race_Results_Reflector.md" if "Race_Results_Reflector.md" in names else None
 
+    def _verify(self, folder: Path) -> tuple[datetime, dict[str, str]]:
+        """完整驗一個快照目錄 → (created_at, {檔名: sha})。任何唔啱即拋。"""
+        import hashlib as _h
+        raw = (folder / "manifest.json").read_bytes()
+        manifest = json.loads(raw)
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list) or not manifest["files"]:
+            raise ValueError(f"快照 manifest 冇有效 files 清單：{folder}")
+        created = datetime.fromisoformat(manifest["created_at"])
+        if created.tzinfo is None:
+            raise ValueError(f"快照 created_at 冇時區：{folder}")
+        listed: dict[str, str] = {}
+        for item in manifest["files"]:
+            name, sha = (item.get("name"), item.get("sha256")) if isinstance(item, dict) else (None, None)
+            if (not isinstance(name, str) or "/" in name or name == "manifest.json" or name in listed
+                    or not isinstance(sha, str) or len(sha) != 64):
+                raise ValueError(f"快照 manifest 項目唔啱：{folder}")
+            listed[name] = sha
+        present = {n for n in self._names(folder) if n != "manifest.json"}
+        if present != set(listed):
+            raise ValueError(f"快照實際檔案同 manifest 唔一致：{folder}")
+        for name, sha in listed.items():
+            path = folder / name
+            if path.is_symlink() or _h.sha256(path.read_bytes()).hexdigest() != sha:
+                raise ValueError(f"snapshot file hash mismatch: {folder.name}/{name}")
+        return created, listed
+
     def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
-        """嚴格揀快照（Sol r7）：每個快照子目錄（唔計 . 開頭暫存）都一定要有讀得到、格式啱嘅 manifest，
-        否則拋錯（唔准跳去舊快照）。候選 = 賽前發佈＋manifest 列明有評分 CSV；揀最新嗰個，驗唔過就拋，唔回退。"""
         import fnmatch
-        import au_registered_arm as R
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
         meeting_dir = Path(meeting_dir)
         post = self._core.au_prerace_cutoff(meeting_dir)
@@ -850,35 +889,56 @@ class StrictJudgeCore:
                 if sub.startswith("."):
                     continue
                 folder = base / sub
-                manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))   # 冇／壞 = 拋
-                created = datetime.fromisoformat(manifest["created_at"])
-                if created.tzinfo is None:
-                    raise ValueError(f"快照 created_at 冇時區：{folder}")
+                key = str(folder)
+                if key not in self._checked:
+                    self._checked[key] = self._verify(folder)     # 每個都驗，唔過即拋
+                created, listed = self._checked[key]
                 if created >= post:
                     continue
-                listed = [f.get("name") for f in manifest.get("files") or [] if isinstance(f, dict)]
-                if not any(isinstance(n, str) and fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
-                    continue                      # manifest 本身冇評分 CSV = 唔係候選（同原版規則）
+                if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
+                    continue                      # 已驗清單冇評分 CSV = 唔係候選（同原版規則）
                 if best is None or created > best[1]:
-                    best = (folder, created)
+                    best = (folder, created, listed)
         if best is None:
             return (None, None, post)
-        R.verify_snapshot_dir(best[0])            # 每個檔對 manifest SHA；驗唔過即拋，唔回退舊快照
+        self._verified[str(best[0])] = best[2]
         return (best[0], best[1], post)
 
+    def read_verified(self, snapshot: Path, name: str) -> bytes | None:
+        """讀已驗快照入面嘅一個檔：唔喺清單 = None；bytes SHA 對唔上（驗完先換檔）= 拋。"""
+        import hashlib as _h
+        listed = self._verified.get(str(Path(snapshot)))
+        if listed is None:
+            raise ValueError(f"快照未經 StrictJudgeCore 驗證：{snapshot}")
+        if name not in listed:
+            return None
+        raw = (Path(snapshot) / name).read_bytes()
+        if _h.sha256(raw).hexdigest() != listed[name]:
+            raise ValueError(f"快照檔驗證後被改：{Path(snapshot).name}/{name}")
+        return raw
+
     def load_prediction_rows(self, snapshot: Path, platform: str = "au"):
-        """直接用已驗 manifest 嘅檔案清單揀評分 CSV（唔再 glob；Sol r7）。"""
+        """用已驗清單揀評分 CSV，逐份讀 bytes 核 SHA 後喺記憶體解析（唔再 glob、唔再開檔讀第二次）。"""
         import fnmatch
-        snapshot = Path(snapshot)
-        manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
-        names = sorted(f["name"] for f in manifest.get("files") or [])
-        if "Meeting_Auto_Scoring.csv" in names:
-            chosen = ["Meeting_Auto_Scoring.csv"]
-        else:
-            chosen = [n for n in names if fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv")]
+        import io
+
+        class _Mem:
+            def __init__(self, text):
+                self._text = text
+
+            def open(self, *a, **k):
+                return io.StringIO(self._text, newline="")
+
+        listed = self._verified.get(str(Path(snapshot)))
+        if listed is None:
+            raise ValueError(f"快照未經 StrictJudgeCore 驗證：{snapshot}")
+        names = sorted(listed)
+        chosen = ["Meeting_Auto_Scoring.csv"] if "Meeting_Auto_Scoring.csv" in names else \
+            [n for n in names if fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv")]
         if not chosen:
             raise ValueError(f"已驗快照冇評分 CSV：{snapshot}")
-        return self._core.prediction_rows_from_csvs([snapshot / n for n in chosen])
+        return self._core.prediction_rows_from_csvs(
+            [_Mem(self.read_verified(snapshot, n).decode("utf-8-sig")) for n in chosen])
 
 
 def strict_meeting_list(root: Path, since: str) -> list[Path]:
@@ -914,6 +974,7 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
     """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）；
     場次列舉有任何錯 = 成個家族擋住（offline），一樣都唔封。"""
     per, waiting, offline = {}, [], []
+    strict_core = StrictJudgeCore(H1._core())       # 全家族共用：每個快照只驗一次
     try:
         meetings = strict_meeting_list(root, CALIBRATION_SINCE)
     except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
@@ -923,7 +984,7 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
             per[arm.id] = None
             continue
         try:
-            races, sources = collect(arm, meetings, load_frozen(arm), core=StrictJudgeCore(H1._core()))
+            races, sources = collect(arm, meetings, load_frozen(arm), core=strict_core)
         except (OSError, ValueError) as exc:          # 讀唔到 ≠ 缺數：擋住，唔封（Sol r6）
             offline.append(f"io_error:{arm.id}:{type(exc).__name__}")
             continue
