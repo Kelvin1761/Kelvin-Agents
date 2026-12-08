@@ -228,4 +228,3 @@ def test_strict_json_rejects_overflowing_numbers():
         dsl.load_dsl_json('{"x": 1e999}')
     with pytest.raises(ValueError):
         dsl.load_dsl_json('{"x": {"y": -1e999}}')
-
