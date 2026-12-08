@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import learning_arm_dsl as dsl
 import learning_registry as registry
+import learning_proposer as proposer
 import learning_snapshot_observer as observer
 from learning_chain import Chain
 
@@ -27,7 +28,8 @@ def setup(root):
     screen = {'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
-    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'status': 'power_ok', 'power': {'status': 'power_ok'}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01', 'status': 'power_ok', 'power': {'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'baseline': {'sha256': 'b'*64, 'window_end': '2026-06-30'}}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    proposal['proposal_sha256'] = proposer.content_digest(proposal)
     (root / 'proposal.json').write_text(json.dumps(proposal))
     (root / 'proposal.sha256').write_text(hashlib.sha256((root / 'proposal.json').read_bytes()).hexdigest())
     return arm, package
@@ -41,7 +43,7 @@ def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     assert registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=1), proposal=tmp_path / 'proposal.json') == first
     assert len(registry.verify(tmp_path)) == 1
     changed = copy.deepcopy(package); changed['metadata']['baseline'] = 'different'
-    with pytest.raises(ValueError, match='proposal'): run(tmp_path, arm, changed)
+    assert registry.register(arm, 'H-1', changed, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json') == first
     manifest = tmp_path / 'learning' / 'arms' / 'arm-1' / (first + '.json')
     manifest.write_bytes(manifest.read_bytes() + b' ')
     with pytest.raises(ValueError, match='manifest'): registry.verify(tmp_path)

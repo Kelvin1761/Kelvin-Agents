@@ -21,6 +21,24 @@ SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
+    chain = Chain(root, 'registrations')
+    with chain.locked():
+        rows = chain.verify(repair_head=True)
+        arm_id = package.get('metadata', {}).get('arm_id') if isinstance(package, dict) and isinstance(package.get('metadata'), dict) else None
+        registered = [r for r in rows if r.get('arm_id') == arm_id]
+        if registered:
+            if len(registered) != 1 or not isinstance(arm_id, str) or not SAFE.fullmatch(arm_id):
+                raise ValueError('duplicate or invalid arm ID')
+            sha = registered[0].get('manifest_sha256')
+            if not isinstance(sha, str) or not SHA.fullmatch(sha): raise ValueError('invalid manifest hash')
+            folder = root / 'learning' / 'arms' / arm_id
+            files = list(folder.glob('*.json'))
+            if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
+                raise ValueError('registered manifest missing or hash mismatch')
+            return sha
+        return _register_locked(obj, hypothesis_id, package, proposal=proposal, root=root, now=now, chain=chain, rows=rows)
+
+def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain, rows):
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo('Australia/Sydney')).date()
     # read_family and validate_dsl currently obtain the root through this function.
@@ -51,11 +69,13 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
     arm_id = metadata['arm_id']
     if not SAFE.fullmatch(arm_id) or not SHA.fullmatch(metadata['source_atomic_sha256']): raise ValueError('invalid arm ID or source hash')
     if metadata['source_atomic_sha256'] != hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(): raise ValueError('atomic catalogue hash mismatch')
-    if date.fromisoformat(metadata['fit_cutoff']) >= born: raise ValueError('fit cutoff must be before born')
     raw_proposal = Path(proposal).read_bytes()
     proposal_sha = learning_proposer.proposal_digest(proposal)
     if hashlib.sha256(raw_proposal).hexdigest() != proposal_sha: raise ValueError('proposal changed while reading')
     candidate = dsl.load_dsl_json(raw_proposal.decode('utf-8'))
+    if candidate.get('proposal_sha256') != learning_proposer.content_digest(candidate): raise ValueError('proposal content digest mismatch')
+    proposal_born = date.fromisoformat(candidate['born'])
+    if proposal_born > today or date.fromisoformat(metadata['fit_cutoff']) != proposal_born - timedelta(days=1): raise ValueError('invalid proposal fit cutoff')
     quarter = candidate.get('quarter')
     start, end = screen.quarter_bounds(quarter)
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
@@ -73,70 +93,79 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
         candidate.get('arm_id') != arm_id or candidate.get('metadata') != metadata or
         candidate.get('status') != 'power_ok' or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != 'power_ok'):
         raise ValueError('proposal mismatch or power not ok')
+    power = candidate['power']
+    baseline = power.get('baseline')
+    import math
+    if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
+        type(power.get('coverage')) not in (int, float) or not math.isfinite(power['coverage']) or not 0 < power['coverage'] < .5 or
+        type(power.get('gap_pp')) not in (int, float) or not math.isfinite(power['gap_pp']) or not 0 < power['gap_pp'] < 50 or
+        type(power.get('seeds')) is not int or power['seeds'] <= 0 or not isinstance(baseline, dict) or
+        not isinstance(baseline.get('sha256'), str) or not SHA.fullmatch(baseline['sha256'])):
+        raise ValueError('incomplete power evidence')
+    try:
+        if date.fromisoformat(baseline['window_end']) >= start: raise ValueError('baseline window not prequarter')
+    except (KeyError, TypeError) as exc: raise ValueError('incomplete power baseline') from exc
     identity = (obj['domain'], obj['cohort'], obj['direction'], quarter)
     content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'arm_id': arm_id}
-    chain = Chain(root, 'registrations')
-    with chain.locked():
-        rows = chain.verify(repair_head=True)
-        learning_quota.reconcile(root, rows)
-        registered = [r for r in rows if r.get('arm_id') == arm_id]
-        if len(registered) > 1: raise ValueError('duplicate arm ID')
-        folder = root / 'learning' / 'arms' / arm_id
-        # Compare actual sealed manifests, including older records, before reserving.
-        for row in rows:
-            path = root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')
-            try: raw_prior = path.read_bytes()
-            except FileNotFoundError as exc: raise ValueError('registered manifest missing') from exc
-            if hashlib.sha256(raw_prior).hexdigest() != row['manifest_sha256']: raise ValueError('manifest hash mismatch')
-            prior = dsl.load_dsl_json(raw_prior.decode())
-            prior_dsl = prior['dsl']
-            prior_quarter = prior.get('quarter') or prior_dsl['family'].rsplit('-', 1)[-1]
-            prior_identity = (prior_dsl['domain'], prior_dsl['cohort'], prior_dsl['direction'], prior_quarter)
-            if row['arm_id'] != arm_id and prior_identity == identity: raise ValueError('canonical identity already registered')
-        existing = list(folder.glob('*.json')) if folder.exists() else []
-        if registered and not existing: raise ValueError('registered manifest missing')
-        if existing:
-            if len(existing) != 1: raise ValueError('conflicting arm manifests')
-            raw = existing[0].read_bytes()
-            sha = hashlib.sha256(raw).hexdigest()
-            if sha != existing[0].stem: raise ValueError('manifest hash mismatch')
-            prior = dsl.load_dsl_json(raw.decode())
-            registered_at = prior.pop('registered_at', None)
-            if prior != content or not registered_at: raise ValueError('arm ID conflict')
-            if registered:
-                if registered[0].get('manifest_sha256') != sha: raise ValueError('arm ID conflict')
-                return sha
-        else:
-            registered_at = now.astimezone(timezone.utc).isoformat()
-            content['registered_at'] = registered_at
-            raw = canonical(content).encode()
-            sha = hashlib.sha256(raw).hexdigest()
-            content.pop('registered_at')
-        # Recheck the L3 ceiling at the point of granting a new registration.
-        current_entries = [dsl.load_dsl_json(line) for line in (root / 'learning' / 'hypotheses.jsonl').read_text().splitlines() if line.strip()]
-        watching = sum(1 for row in current_entries if row.get('domain') == obj['domain'] and hypothesis_judge._effective_state(row) == 'watching')
-        if watching >= 10: raise ValueError('l3_full')
-        folder.mkdir(parents=True, exist_ok=True)
-        month = today.strftime('%Y-%m')
-        learning_quota.reserve(root, month, obj['domain'], arm_id, sha, registered_at)
-        try:
-            if existing:
-                for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
-                chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at})
-            else:
-                content['registered_at'] = registered_at
-                _write_registration(folder, root, chain, rows, content, sha, raw)
-            learning_quota.commit(root, month, obj['domain'], arm_id, sha)
+    learning_quota.reconcile(root, rows)
+    registered = [r for r in rows if r.get('arm_id') == arm_id]
+    if len(registered) > 1: raise ValueError('duplicate arm ID')
+    folder = root / 'learning' / 'arms' / arm_id
+    # Compare actual sealed manifests, including older records, before reserving.
+    for row in rows:
+        path = root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')
+        try: raw_prior = path.read_bytes()
+        except FileNotFoundError as exc: raise ValueError('registered manifest missing') from exc
+        if hashlib.sha256(raw_prior).hexdigest() != row['manifest_sha256']: raise ValueError('manifest hash mismatch')
+        prior = dsl.load_dsl_json(raw_prior.decode())
+        prior_dsl = prior['dsl']
+        prior_quarter = prior.get('quarter') or prior_dsl['family'].rsplit('-', 1)[-1]
+        prior_identity = (prior_dsl['domain'], prior_dsl['cohort'], prior_dsl['direction'], prior_quarter)
+        if row['arm_id'] != arm_id and prior_identity == identity: raise ValueError('canonical identity already registered')
+    existing = list(folder.glob('*.json')) if folder.exists() else []
+    if registered and not existing: raise ValueError('registered manifest missing')
+    if existing:
+        if len(existing) != 1: raise ValueError('conflicting arm manifests')
+        raw = existing[0].read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        if sha != existing[0].stem: raise ValueError('manifest hash mismatch')
+        prior = dsl.load_dsl_json(raw.decode())
+        registered_at = prior.pop('registered_at', None)
+        if prior != content or not registered_at: raise ValueError('arm ID conflict')
+        if registered:
+            if registered[0].get('manifest_sha256') != sha: raise ValueError('arm ID conflict')
             return sha
-        except BaseException:
-            # Release only when verified chain evidence proves no registration.
-            # If verification/repair fails, retain pending for manual recovery.
-            try:
-                recovered = chain.verify(repair_head=True)
-            except Exception:
-                raise
-            learning_quota.reconcile(root, recovered)
+    else:
+        registered_at = now.astimezone(timezone.utc).isoformat()
+        content['registered_at'] = registered_at
+        raw = canonical(content).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        content.pop('registered_at')
+    # Recheck the L3 ceiling at the point of granting a new registration.
+    current_entries = [dsl.load_dsl_json(line) for line in (root / 'learning' / 'hypotheses.jsonl').read_text().splitlines() if line.strip()]
+    watching = sum(1 for row in current_entries if row.get('domain') == obj['domain'] and hypothesis_judge._effective_state(row) == 'watching')
+    if watching >= 10: raise ValueError('l3_full')
+    folder.mkdir(parents=True, exist_ok=True)
+    month = dsl._utc(registered_at).astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m')
+    learning_quota.reserve(root, month, obj['domain'], arm_id, sha, registered_at)
+    try:
+        if existing:
+            for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
+            chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at})
+        else:
+            content['registered_at'] = registered_at
+            _write_registration(folder, root, chain, rows, content, sha, raw)
+        learning_quota.commit(root, month, obj['domain'], arm_id, sha)
+        return sha
+    except BaseException:
+        # Release only when verified chain evidence proves no registration.
+        # If verification/repair fails, retain pending for manual recovery.
+        try:
+            recovered = chain.verify(repair_head=True)
+        except Exception:
             raise
+        learning_quota.reconcile(root, recovered)
+        raise
 
 def _write_registration(folder, root, chain, rows, content, sha, raw):
         arm_id = content['arm_id']

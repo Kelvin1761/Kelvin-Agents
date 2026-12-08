@@ -19,6 +19,7 @@ import learning_arm_dsl as dsl
 import learning_power
 import learning_quota
 import quarterly_screen as screen
+from learning_chain import canonical
 
 RULES = {
     'au': {'sample_unit': 'horse: meeting|race|horse_no'},
@@ -50,6 +51,10 @@ def _write_once(path, obj):
         os.unlink(tmp)
 
 
+def content_digest(proposal):
+    return hashlib.sha256(canonical({k: v for k, v in proposal.items() if k != 'proposal_sha256'}).encode()).hexdigest()
+
+
 def proposal_digest(path):
     path = Path(path)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -68,6 +73,10 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()
+    for existing in (root / 'learning' / 'proposals' / quarter / domain).glob('*.json'):
+        proposal_digest(existing)
+        prior = dsl.load_dsl_json(existing.read_text(encoding='utf-8'))
+        if prior.get('screen_sha256') != screen_sha: raise ValueError('screen digest mismatch')
     data = dsl.load_dsl_json(screen_raw.decode('utf-8'))
     if data.get('exploratory') is not False or data.get('presealed') is not True:
         return []
@@ -88,7 +97,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:
-        baseline_sha = hashlib.sha256(Path(base).read_bytes()).hexdigest() if isinstance(base, str) and Path(base).is_file() else None
+        baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
+        baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None
     except OSError:
         baseline_sha = None
     try:
@@ -133,7 +143,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
             elif profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
-                power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=base, runner=runner)
+                with tempfile.TemporaryDirectory(prefix='learning-power-') as temp_dir:
+                    snapshot = Path(temp_dir) / Path(base).name
+                    snapshot.write_bytes(baseline_raw)
+                    if hashlib.sha256(snapshot.read_bytes()).hexdigest() != baseline_sha: raise ValueError('baseline snapshot hash mismatch')
+                    power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner)
+                power['baseline'] = {'sha256': baseline_sha, 'window_end': profile['window_end']}
         except (TypeError, ValueError, ZeroDivisionError):
             inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}
             power = {'status': 'power_inputs_out_of_range'}
@@ -141,6 +156,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': today.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
                     'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha}
+        proposal['proposal_sha256'] = content_digest(proposal)
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         created = _write_once(out, proposal)
         if created:
