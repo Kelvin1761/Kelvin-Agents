@@ -32,9 +32,10 @@ Use alongside `horserace_game_developers` and `game-development` (`3d-games`, `w
   - `RailChaseCam`: low-angle dynamic follow cam behind selected horse.
   - `PhotoFinishCam`: locked orthographic/narrow-FOV camera on the winning post with slow-motion time-dilation trigger.
 
-## 3. Leveraging Google AI Pro `Flow` (1,000 Credits/Mo) & Audio
+## 3. Leveraging Google AI Pro `Flow` (1,000 Credits/Mo), Image API & Audio
 - Use Kelvin's **1,000 monthly Google Flow credits** (included in Google AI Pro) for:
   - HK night-racing stadium skyline concept art, atmospheric skyboxes, and promotional key visuals.
   - Reference sheets & tileable textures for jockey silks, turf wear patterns, and UI loading banners.
   - Race-day ambient audio, starting-gate bell/crowd roar SFX, and short promotional video teasers.
+- Use `.agents/skills/horserace_game_developers/scripts/gemini_game_asset.py` (installed dormant, shared AUD $12/mo hard cap) for Flow prompt templates (`flow-prompt`) or automated PNG texture/icon generation (`generate-image --model gemini-3-pro-image`).
 - Keep raw generated media/working files small or archived on external storage; commit only optimized web assets (`< 2 MB` per asset bundle) to the game repo.

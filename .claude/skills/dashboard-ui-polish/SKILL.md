@@ -34,6 +34,13 @@ Combine this skill with the `frontend-design` skill, `web-design-guidelines`, an
   - For `Horse_Racing_Dashboard/frontend/`: run `npm run lint` (Biome) and `npm run build` after UI edits.
   - For `Horse_Racing_Dashboard/static_template.html` & `generate_static.py`: keep inline CSS/JS lean, avoid blocking external fonts/assets when offline, and run `Horse_Racing_Dashboard/tests` + Node tests (`./檢查.sh`) after edits.
 
-## 5. Verification Checklist
+## 5. Gemini Web App (1M Context + Canvas) Prototyping (Zero API Credit)
+- Before spending Claude/Codex edits on big layout experiments, generate a structured prompt with:
+  ```bash
+  python3 .agents/skills/horserace_game_developers/scripts/gemini_game_asset.py canvas-prompt --target dashboard --desc "<目標改動>"
+  ```
+- Paste the prompt + relevant component/CSS into `gemini.google.com` (**Gemini 4 Neon + Canvas mode**) to iterate visually in real time, then port the approved design cleanly into `Horse_Racing_Dashboard/`.
+
+## 6. Verification Checklist
 - Run `python3 .agents/skills/frontend-design/scripts/ux_audit.py Horse_Racing_Dashboard` (when applicable) and `Horse_Racing_Dashboard` Python + Node test suites.
 - Visually inspect desktop (1440px) and mobile (390px) viewports in a browser (via the `browser` subagent or `webapp-testing` Playwright) before declaring UI polish done.

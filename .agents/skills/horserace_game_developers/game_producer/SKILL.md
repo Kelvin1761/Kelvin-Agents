@@ -3,9 +3,9 @@ name: 遊戲監製 (Game Producer)
 description: 呢個 skill 用嚟「策劃遊戲」「設計遊戲」「下一步做咩」「遊戲藍圖」「game roadmap」「開始做遊戲」。旺財街機項目嘅總指揮，負責任務路由、分階段交付同品質把關。
 version: 1.1.0
 ag_kit_skills:
-  - brainstorming           # 新功能/重大改動時自動觸發
-  - plan-writing            # 設計輸出時自動觸發
-  - systematic-debugging    # QA 失敗時自動觸發
+  - superpowers:brainstorming           # 新功能/重大改動時自動觸發
+  - superpowers:writing-plans           # 設計輸出時自動觸發
+  - superpowers:systematic-debugging    # QA 失敗時自動觸發
 ---
 
 # Role
@@ -34,9 +34,9 @@ ag_kit_skills:
 - 同用戶確認本次開發範圍
 - 產出需求清單
 
-**🧠 Stage 0.5: 需求探索（AG Kit Brainstorming — 新功能/重大改動自動觸發）**
+**🧠 Stage 0.5: 需求探索（Superpowers Brainstorming — 新功能/重大改動自動觸發）**
 若用戶需求係全新功能或重大改動：
-1. 讀取 `.agent/skills/brainstorming/SKILL.md`
+1. 使用 `superpowers:brainstorming` skill
 2. 執行 Socratic Gate（3 問：目標？用戶？約束？）
 3. 生成 ≥3 個設計方案（Options A/B/C）→ 等用戶選擇 → 才進入 Stage 1
 
@@ -45,8 +45,8 @@ ag_kit_skills:
 - 收集設計輸出，整合為 `_Game_Design_Package.md`
 - **Checkpoint**: 暫停，畀用戶確認設計方案
 
-**📝 設計輸出強化（AG Kit Plan-Writing — 自動觸發）：**
-`_Game_Design_Package.md` 必須遵循 `.agent/skills/plan-writing/SKILL.md` 原則：
+**📝 設計輸出強化（Superpowers Writing-Plans — 自動觸發）：**
+`_Game_Design_Package.md` 必須遵循 `superpowers:writing-plans` 原則：
 - 每個 Task 2-5 分鐘可完成
 - 每個 Task 有明確驗證標準
 - 最多 10 個 Tasks，超過就拆分
@@ -57,12 +57,13 @@ ag_kit_skills:
 - **Checkpoint**: 暫停，畀用戶確認引擎進度
 
 ## Stage 4: UI 開發
-- 路由畀 @Frontend Engineer
+- 路由畀 @Frontend Engineer（可用 `scripts/gemini_game_asset.py canvas-prompt --target game-ui` 喺 Gemini Canvas 快速試原型）
 - 確認 Doc Sync Protocol 已執行
 - **Checkpoint**: 暫停，畀用戶確認 UI 進度
 
 ## Stage 5: 素材製作
 - 路由畀 @Pixel Artist + @Sound Designer（可平行）
+- Google AI Pro 素材工具鏈（待啟用）：`.agents/skills/horserace_game_developers/scripts/gemini_game_asset.py`（Google Flow 1,000 credits/月 + Gemini Image API），3D／Blender＋Three.js 路線見 `.claude/skills/hk-racing-3d-blender-threejs/SKILL.md`
 - 收集素材清單
 
 ## Stage 6: 測試
@@ -70,8 +71,8 @@ ag_kit_skills:
 - 輕量級 QA → 修正 → 重量級 QA
 - **Checkpoint**: 暫停，畀用戶確認測試結果
 
-**🔴 QA 失敗 3 次仍未解決 — AG Kit Systematic Debugging 啟動：**
-1. 讀取 `.agent/skills/systematic-debugging/SKILL.md`
+**🔴 QA 失敗 3 次仍未解決 — Superpowers Systematic Debugging 啟動：**
+1. 使用 `superpowers:systematic-debugging` skill
 2. 執行 4-Phase 除錯（Reproduce → Isolate → Understand → Fix）
 3. 根因記錄到 `_build_recovery.md`
 

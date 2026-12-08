@@ -61,7 +61,11 @@ version: 1.0.0
 - 畫面微抖動 (subtle jitter)
 
 # 工具使用
-- 使用 `generate_image` 工具生成素材草稿
+- 使用 `generate_image` 工具或 `scripts/gemini_game_asset.py` 生成素材草稿（待命安裝，開始做遊戲素材時先啟用）
+- **Google AI Pro 視覺素材工具鏈（待啟用）**：
+  - 免費月度 **Google Flow (1,000 credits/月)** 提示詞：`python3 .agents/skills/horserace_game_developers/scripts/gemini_game_asset.py flow-prompt --kind <concept|silk|skybox|sfx|bgm|trailer> --desc "..."`
+  - 自動生圖（`gemini-3-pro-image` / `gemini-nano-banana-2.1`，受本機 AUD $12/月硬上限保護）：`python3 .agents/skills/horserace_game_developers/scripts/gemini_game_asset.py generate-image --prompt "..." --out <path.png> [--dry-run]`
+  - 3D 賽道／馬匹建模與 Colab GPU 算圖請配合 `.claude/skills/hk-racing-3d-blender-threejs/SKILL.md`
 - 導出為 Base64 內嵌或 PNG sprite sheets
 - Sprite sheet 統一用 2 嘅冪次方尺寸 (64/128/256px)
 
