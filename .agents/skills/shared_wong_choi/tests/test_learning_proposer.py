@@ -548,6 +548,7 @@ def test_au_split_does_not_remove_another_15_percent(tmp_path):
     config['au']['sha256'] = hashlib.sha256(base.read_bytes()).hexdigest()
     config_path.write_text(json.dumps(config))
     split = learning_split.freeze_split(tmp_path, 'au', [r['date'] for r in rows[:6]], 'test', {})
+    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
     def runner(domain, snapshot, gap, coverage):
         assert json.loads(Path(snapshot).read_text())['races'] == rows[:6]
         return {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]}
@@ -556,17 +557,48 @@ def test_au_split_does_not_remove_another_15_percent(tmp_path):
     assert proposal['power']['dev_corpus']['rows'] == 6
 
 
-def test_registry_rejects_changed_split(tmp_path):
+def test_registry_rejects_changed_split(tmp_path, monkeypatch):
     import learning_split
-    prepare(tmp_path)
+    base = prepare(tmp_path)
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
     package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('registry opened mixed baseline')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
     split_path = tmp_path / 'learning' / 'splits' / 'au.json'
     split_path.unlink()
+    split_path.with_suffix('.sha256').unlink()
     learning_split.freeze_split(tmp_path, 'au', ['2026-06-01', '2026-07-01'], 'test', {})
     with pytest.raises(ValueError, match='split mismatch'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+
+
+def test_split_proposer_never_reads_baseline(tmp_path, monkeypatch):
+    import learning_split
+    base = prepare(tmp_path)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    learning_split.export_dev(tmp_path, 'au', base.read_bytes())
+    original = Path.read_bytes
+    def guarded(path):
+        if path == base:
+            pytest.fail('mixed baseline opened')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', guarded)
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS'} for i in range(100)]})[0]
+    assert proposal['power']['dev_corpus']['rows'] == 1
+
+
+def test_split_missing_dev_reports_missing(tmp_path):
+    import learning_split
+    prepare(tmp_path)
+    learning_split.freeze_split(tmp_path, 'au', ['2026-06-01'], 'test', {})
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'

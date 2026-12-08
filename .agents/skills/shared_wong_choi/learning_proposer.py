@@ -180,8 +180,6 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         split = learning_split.read_split(root, domain)
     except FileNotFoundError:
         split = None
-    if split is not None:
-        raise ValueError('sealed dev corpus export not implemented; refusing mixed baseline')
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()
@@ -209,18 +207,22 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:
-        baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
-        baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None
-    except OSError:
-        baseline_sha = None
-    try:
-        if not baseline_sha or baseline_sha != profile.get('sha256'):
+        if split is not None:
+            baseline_raw = learning_split.dev_baseline(learning_split.read_dev(root, domain), domain)
+            baseline_sha = profile.get('sha256')
+        else:
+            baseline_raw = Path(base).read_bytes() if isinstance(base, str) and Path(base).is_file() else None
+            baseline_sha = hashlib.sha256(baseline_raw).hexdigest() if baseline_raw is not None else None
+        if (not isinstance(base, str) or not isinstance(baseline_sha, str) or len(baseline_sha) != 64
+                or any(c not in '0123456789abcdef' for c in baseline_sha) or baseline_sha != profile.get('sha256')):
             raise ValueError('baseline missing or sha256 mismatch')
         window = window_details(baseline_raw, domain, profile.get('window_end'), split=split) if domain in ('au', 'hkjc') else None
         if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
         profile_error = None
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        baseline_raw = None
+        baseline_sha = None
         profile_error = str(exc)
     result = []
     for nomination in data.get('nominations', []):
@@ -247,7 +249,9 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             inputs = {'effect_pp': effect * 100, 'coverage': coverage, 'gap_pp': gap_pp, 'seeds': 100, 'window': 'dev', 'base': base, 'baseline_sha256': baseline_sha}
             if not math.isfinite(coverage) or not math.isfinite(gap_pp):
                 raise ValueError('nonfinite inputs')
-            if watching >= 10:
+            if split is not None and profile_error:
+                power = {'status': 'power_profile_missing', 'error': profile_error}
+            elif watching >= 10:
                 power = {'status': 'l3_full'}
             elif domain in ('nba', 'tennis'):
                 power = {'status': 'power_profile_missing'}

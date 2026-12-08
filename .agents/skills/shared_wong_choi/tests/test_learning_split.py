@@ -176,3 +176,31 @@ def test_au_population_includes_archive(tmp_path):
         (tmp_path / name).mkdir(parents=True)
     meetings = split.corpus_paths.meeting_dirs(tmp_path)
     assert split.au_dev_dates(meetings) == ['2024-01-01']
+
+
+@pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
+def test_export_dev_filters_seals_and_is_write_once(tmp_path, domain):
+    rows = [{'date': '2024-07-31', 'id': 1}, {'date': '2024-08-01', 'id': 2}]
+    keys = ['2024-07-31'] if domain in ('au', 'hkjc') else ['1']
+    split.freeze_split(tmp_path, domain, keys, 'test', {})
+    raw = (json.dumps({'races': rows}) if domain == 'au' else ''.join(json.dumps(r) + '\n' for r in rows)).encode()
+    digest = split.export_dev(tmp_path, domain, raw)
+    path = tmp_path / 'learning' / 'splits' / (domain + '.dev.json')
+    import hashlib
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    assert split.read_dev(tmp_path, domain) == rows[:1]
+    with pytest.raises(FileExistsError):
+        split.export_dev(tmp_path, domain, raw)
+    path.write_text('[]')
+    with pytest.raises(ValueError, match='seal mismatch'):
+        split.read_dev(tmp_path, domain)
+
+
+def test_dev_symlink_rejected(tmp_path):
+    split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
+    path = tmp_path / 'learning/splits/au.dev.json'
+    path.symlink_to('au.json')
+    with pytest.raises(OSError):
+        split.read_dev(tmp_path, 'au')
+    with pytest.raises(OSError):
+        split.export_dev(tmp_path, 'au', b'{"races": []}')

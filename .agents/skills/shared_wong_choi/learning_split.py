@@ -244,6 +244,81 @@ def read_split(control_root, domain):
     return manifest
 
 
+
+def _record_key(record, domain, manifest):
+    if domain in ('au', 'hkjc'):
+        return record.get('date')
+    if domain == 'nba' and record.get('id') in (None, ''):
+        ids = nba_dev_ids([record], datetime.fromisoformat(manifest['generated_at']))
+        return ids[0] if ids else None
+    return str(record['id']) if record.get('id') is not None else None
+
+
+def export_dev(control_root, domain, raw_bytes):
+    """Seal a write-once JSON array containing only frozen development keys."""
+    manifest = read_split(control_root, domain)
+    if domain == 'au':
+        records = json.loads(raw_bytes)['races']
+    else:
+        records = [json.loads(line) for line in raw_bytes.decode('utf-8').splitlines() if line.strip()]
+    keys = set(manifest['keys'])
+    selected = [row for row in records if _record_key(row, domain, manifest) in keys]
+    raw = json.dumps(selected, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    digest = hashlib.sha256(raw).hexdigest()
+    target = _path(control_root, domain).with_name(domain + '.dev.json')
+    seal = target.with_suffix('.sha256')
+    _reject_symlinks(target)
+    _reject_symlinks(seal)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb', dir=target.parent, delete=False) as f:
+            tmp = f.name
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        # Reserve the seal first: neither an existing data file nor seal is overwritten.
+        fd = os.open(seal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'w', encoding='ascii') as f:
+                f.write(digest + '\n')
+                f.flush()
+                os.fsync(f.fileno())
+            os.link(tmp, target)
+        except BaseException:
+            os.unlink(seal)
+            raise
+    finally:
+        if tmp is not None:
+            os.unlink(tmp)
+    return digest
+
+
+def read_dev(control_root, domain):
+    """Read and verify the sealed dev-only record array."""
+    manifest = read_split(control_root, domain)
+    target = _path(control_root, domain).with_name(domain + '.dev.json')
+    seal = target.with_suffix('.sha256')
+    _reject_symlinks(target)
+    _reject_symlinks(seal)
+    with os.fdopen(os.open(target, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+        raw = f.read()
+    with os.fdopen(os.open(seal, os.O_RDONLY | os.O_NOFOLLOW), encoding='ascii') as f:
+        if f.read().strip() != hashlib.sha256(raw).hexdigest():
+            raise ValueError('dev corpus seal mismatch')
+    records = json.loads(raw)
+    keys = set(manifest['keys'])
+    if not isinstance(records, list) or any(not isinstance(r, dict) or _record_key(r, domain, manifest) not in keys for r in records):
+        raise ValueError('invalid dev corpus')
+    return records
+
+
+def dev_baseline(records, domain):
+    """Encode dev records in the baseline format consumed by existing runners."""
+    if domain == 'au':
+        return json.dumps({'races': records}, ensure_ascii=False, sort_keys=True).encode()
+    return ''.join(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n' for row in records).encode()
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)

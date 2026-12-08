@@ -352,10 +352,6 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         raise ValueError('power result not bound to proposal inputs')
     if obj['domain'] == 'au':
         verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
-    if split is not None:
-        raise ValueError('sealed dev corpus export not implemented; refusing mixed baseline')
-    if (root / 'learning' / 'splits' / (obj['domain'] + '.json')).exists():
-        raise ValueError('legacy baseline cannot be verified without reading mixed corpus')
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
@@ -370,10 +366,11 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     try:
         config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
         base_path = Path(baseline['path'])
-        raw_base = base_path.read_bytes()
+        raw_base = (learning_split.dev_baseline(learning_split.read_dev(root, obj['domain']), obj['domain'])
+                    if split is not None else base_path.read_bytes())
         if (str(base_path.resolve()) != str(Path(config['base']).resolve()) or metadata['baseline'] != config['base'] or
             baseline['sha256'] != config['sha256'] or
-            hashlib.sha256(raw_base).hexdigest() != baseline['sha256']):
+            (split is None and hashlib.sha256(raw_base).hexdigest() != baseline['sha256'])):
             raise ValueError('baseline artifact mismatch')
         expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'), split=split)
         if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
