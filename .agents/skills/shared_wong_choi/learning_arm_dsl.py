@@ -1,8 +1,7 @@
 """PR2a: closed, non-executing arm descriptions and conservative PIT checks.
 
-This module does not register arms. Family catalogues and trusted source hashes
-must be supplied by a trusted caller; neither is established by this module.
-The catalogue is deliberately restricted to the four specified examples.
+This module does not register arms. Family catalogues are read from the
+control root; trusted evidence source hashes remain the caller’s responsibility.
 """
 from __future__ import annotations
 
@@ -11,24 +10,51 @@ import hashlib
 import json
 import re
 
-# Version 1 is a conservative subset of the review outputs, not an exhaustive
-# enumeration of dynamic racing tags. Expanding it requires source review.
-ATOMS_VERSION = 1
-SOURCE_FILES_SHA256 = {
-    'shared_racing/scripts/post_review.py': '8a740c8a696dc10590a5ac53526c521d52776f33277f16444e6acbb6e3f328bc',
-    'shared_racing/scripts/cohort_defs.py': '86e6fd07f9f17cba72ab9190072dfd4ffe4a803505f204a4ddf51e31eb3e2118',
-    'shared_wong_choi/post_review_sports.py': '7fa35248fe135f1276205c90cefb353ac77093bbf28dc8a00425480bd916385d',
-}
-# SHA256 of the exact function source segment (UTF-8, as parsed by ast).
-SOURCE_FUNCTION_SHA256 = {
-    'post_review._cohort_key': '1be4fcd059acec38c7eb96de819160eeed9ab34b931fa13f63cc06e6a9ca6dab',
-    'post_review._generic': '5e11fd19ca32374b2288b7d030d77a932b2b3c059bbb38a30336f1c7635eb7bd',
-    'cohort_defs.days_bin': 'be3b7ad0a19ef4c4780bd63d9cd9022ecf01374edda8ea2dc614784adb0703c5',
-    'post_review_sports.nba_rows': 'fd0f3e3b0ae7370c30db90d463d7ecabbb6a3cd35347f70c8b8c54bbd6824039',
-    'post_review_sports._gap_band_open': '841f13469f4bc088eb3cf503e1bb755cb6d3e19acfa898b8cf5cfb47054bf288',
-    'post_review_sports.tennis_rows': '37d0788f9de054caac5ad41c674787a9b0cbe41a87822ba96dbd53a528e3ea2b',
-    'post_review_sports._family': 'd8dd11aa34b592bd2ce0e8d00338eb66553402956072ebbacc376870e9e84a1c',
-}
+from pathlib import Path
+
+from hypothesis_judge import control_root
+
+ATOMS_PATH = Path(__file__).resolve().parent / 'resources' / 'learning_cohort_atoms.json'
+FAMILY_PATTERN = re.compile(r'^(au|hkjc|nba|tennis)-L4-([0-9]{4}Q[1-4])$')
+
+
+def atoms():
+    """Read the generated, versioned catalogue, failing closed on errors."""
+    try:
+        data = json.loads(ATOMS_PATH.read_text(encoding='utf-8'))
+        if data['version'] != 1 or not isinstance(data['atoms'], dict):
+            return {}
+        return data['atoms']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def family_digest(payload):
+    """SHA-256 of canonical UTF-8 JSON excluding the sha256 field."""
+    body = {k: v for k, v in payload.items() if k != 'sha256'}
+    raw = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read_family(family_id, domain):
+    """Read a sealed family, never trusting an ID supplied in the DSL alone."""
+    match = FAMILY_PATTERN.fullmatch(family_id) if isinstance(family_id, str) else None
+    if not match or match.group(1) != domain:
+        return None
+    try:
+        path = control_root() / 'learning' / 'families' / (family_id + '.json')
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        if (not isinstance(payload, dict) or set(payload) != {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}
+                or payload['family_id'] != family_id or payload['domain'] != domain or payload['quarter'] != match.group(2)
+                or type(payload['alpha']) not in (int, float) or payload['alpha'] != 0.05
+                or payload['correction'] != 'holm' or not isinstance(payload['members'], list)
+                or not isinstance(payload['sealed_at'], str) or not payload['sealed_at']
+                or not isinstance(payload['sha256'], str) or payload['sha256'] != family_digest(payload)):
+            return None
+        return payload
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
 # Each branch accepts precisely one atom; no second term is silently discarded.
 TEMPLATES = {
     'days_ind': dict(domain='au', atom='days:隔 36–89 日', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60,
@@ -43,13 +69,15 @@ TEMPLATES = {
 FIELDS = ('domain', 'template_id', 'direction', 'ruler', 'family', 'cohort', 'params', 'N', 'min_days', 'end_date')
 
 
-def schema(families):
-    """Produce a JSON Schema from a trusted, already sealed domain -> IDs map."""
+def schema(families=None):
+    """Produce a structural schema; validation also checks the sealed catalogue."""
     branches = []
     for name, t in TEMPLATES.items():
+        if t['atom'] not in atoms().get(t['domain'], []):
+            continue
         props = {k: {'const': t[k]} for k in ('domain', 'direction', 'ruler', 'N', 'min_days')}
-        props.update(template_id={'const': name}, family={'type': 'string', 'enum': sorted(families.get(t['domain'], ()))},
-                     cohort={'type': 'array', 'minItems': 1, 'maxItems': 1, 'uniqueItems': True, 'items': {'enum': [t['atom']]}},
+        props.update(template_id={'const': name}, family={'type': 'string', 'pattern': '^' + t['domain'] + r'-L4-[0-9]{4}Q[1-4]$'},
+                     cohort={'type': 'array', 'minItems': 1, 'maxItems': 1, 'uniqueItems': True, 'items': {'enum': [t['atom']]} },
                      params={'type': 'object', 'properties': {k: {'const': v, 'type': 'integer'} for k, v in t['params'].items()},
                              'required': list(t['params']), 'additionalProperties': False},
                      end_date={'type': 'string', 'format': 'date', 'pattern': r'^\d{4}-\d{2}-\d{2}$'})
@@ -57,8 +85,8 @@ def schema(families):
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'oneOf': branches}
 
 
-def validate_dsl(obj, registered_on, families):
-    """Return (accepted, reasons). families is trusted configuration, not DSL."""
+def validate_dsl(obj, registered_on, families=None):
+    """Return (accepted, reasons), checking the generated atoms and sealed family."""
     errors = []
     if not isinstance(obj, dict) or set(obj) != set(FIELDS):
         return False, ['DSL fields must match the closed schema']
@@ -68,9 +96,9 @@ def validate_dsl(obj, registered_on, families):
     for k in ('domain', 'direction', 'ruler', 'N', 'min_days'):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
-    if not isinstance(obj['family'], str) or obj['family'] not in families.get(t['domain'], ()):
+    if read_family(obj['family'], t['domain']) is None:
         errors.append('unknown family')
-    if obj['cohort'] != [t['atom']]:
+    if obj['cohort'] != [t['atom']] or t['atom'] not in atoms().get(t['domain'], []):
         errors.append('unknown or unsupported cohort combination')
     if not isinstance(obj['params'], dict) or obj['params'] != t['params'] or any(type(x) is not int for x in obj['params'].values()):
         errors.append('invalid params')

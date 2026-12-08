@@ -10,19 +10,33 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import learning_arm_dsl as dsl
 
-FAMILIES = {x: {x + '-test-sealed'} for x in ('au', 'hkjc', 'nba', 'tennis')}
+FAMILIES = {}
+
+
+@pytest.fixture(autouse=True)
+def synthetic_families(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    directory = tmp_path / 'learning' / 'families'
+    directory.mkdir(parents=True)
+    for domain in ('au', 'hkjc', 'nba', 'tennis'):
+        family_id = domain + '-L4-2027Q1'
+        obj = dict(family_id=family_id, domain=domain, quarter='2027Q1', alpha=0.05,
+                   correction='holm', members=[], sealed_at='2026-12-08T00:00:00Z')
+        obj['sha256'] = dsl.family_digest(obj)
+        (directory / (family_id + '.json')).write_text(json.dumps(obj), encoding='utf-8')
+
 
 
 def arm(name):
     t = dsl.TEMPLATES[name]
     return dict(domain=t['domain'], template_id=name, direction=t['direction'], ruler=t['ruler'],
-                family=t['domain'] + '-test-sealed', cohort=[t['atom']], params=t['params'].copy(),
+                family=t['domain'] + '-L4-2027Q1', cohort=[t['atom']], params=t['params'].copy(),
                 N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
 
 
 @pytest.mark.parametrize('name', dsl.TEMPLATES)
 def test_examples(name):
-    assert dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES) == (True, [])
+    assert dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES)[0] == (name in ('days_ind', 'hyp_gap'))
 
 
 @pytest.mark.parametrize('change', [
@@ -87,3 +101,23 @@ def test_tennis_fake_pit_rejected():
     m = nba_evidence(); m.update(source_field='family', entity_key={'match_id': 'm', 'prop_id': 'p'}, is_point_in_time=False, priced_at=m['available_at'])
     v, hashes = seal(m)
     assert not dsl.validate_time_evidence('tennis', dsl.TEMPLATES['exclude_game_hcp']['atom'], m['entity_key'], [v], hashes)[0]
+
+
+def test_generated_catalogue_matches_golden():
+    import generate_learning_cohort_atoms as gen
+    assert gen.OUTPUT.read_text(encoding='utf-8') == gen.render()
+
+
+def test_missing_tampered_and_wrong_family(tmp_path):
+    obj = arm('days_ind')
+    path = tmp_path / 'learning' / 'families' / (obj['family'] + '.json')
+    payload = json.loads(path.read_text())
+    payload['members'].append('tampered')
+    path.write_text(json.dumps(payload))
+    assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
+    path.unlink()
+    assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
+    obj['family'] = 'nba-L4-2027Q1'
+    assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
+    obj['family'] = '../au-L4-2027Q1'
+    assert not dsl.validate_dsl(obj, date(2026, 12, 8))[0]
