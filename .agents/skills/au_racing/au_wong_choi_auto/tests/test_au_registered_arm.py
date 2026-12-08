@@ -408,6 +408,36 @@ def test_snapshot_relocation_during_selection_is_retried(tmp_path, monkeypatch, 
         assert len(calls) == 2 and len(sources) == 1
 
 
+@pytest.mark.parametrize('target_name', ['ordinary.json', 'simulated_holdout.json'])
+def test_relocation_probe_rejects_marker_symlink_without_opening(tmp_path, monkeypatch, target_name):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import corpus_paths
+    import wongchoi_paths as paths
+
+    root = tmp_path / 'corpus'
+    name = '2026-06-01_Test'
+    folder = root / name
+    folder.mkdir(parents=True)
+    target = tmp_path / target_name
+    target.write_text('{"archive_relpath":"au/secret/_prediction_snapshots"}')
+    marker = paths.snapshot_offload_marker(folder)
+    marker.symlink_to(target)
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: SimpleNamespace(
+        SNAPSHOT_DIRS=('_prediction_snapshots',),
+        select_prerace_snapshot=lambda *_: (None, None, None)))
+    sources = []
+    with patch.object(paths.os, 'open') as mocked_open:
+        with pytest.raises(ValueError, match='symlink'):
+            _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+        mocked_open.assert_not_called()
+    assert sources == []
+    marker.unlink()
+    assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == []
+
+
 def test_offloaded_snapshot_disconnect_during_verification_remains_retryable(tmp_path, monkeypatch):
     import corpus_paths
     import wongchoi_paths as paths

@@ -54,6 +54,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -141,7 +142,11 @@ def _safe_path(path, trusted_root):
         raise ValueError('parent traversal rejected')
     path, trusted_root = path.absolute(), trusted_root.absolute()
     for part in (path, *path.parents):
-        if part.is_symlink():
+        try:
+            mode = part.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
             raise ValueError(f"symlink rejected: {part}")
     if not path.resolve().is_relative_to(trusted_root.resolve()):
         raise ValueError(f"path outside trusted root: {path}")
@@ -179,7 +184,7 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
             target = local
             if not local.is_dir() and marker.is_file():
                 try:
-                    rel = json.loads(marker.read_text(encoding='utf-8'))['archive_relpath']
+                    rel = paths.read_snapshot_offload_marker(marker)['archive_relpath']
                     if rel != (Path('au') / name / snap_name).as_posix():
                         raise ValueError('offload target does not match meeting')
                     archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
@@ -232,13 +237,16 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
             for n in core.SNAPSHOT_DIRS:
                 local = folder / n
                 marker = paths.snapshot_offload_marker(folder, n)
+                _safe_path(local, au_root)
+                _safe_path(marker, au_root)
                 local_exists, marker_exists = local.is_dir(), marker.is_file()
                 remote_available = None
                 if not local_exists and marker_exists:
                     try:
-                        rel = json.loads(marker.read_text(encoding="utf-8"))["archive_relpath"]
+                        rel = paths.read_snapshot_offload_marker(marker)["archive_relpath"]
                         if rel == (Path("au") / name / n).as_posix():
-                            remote_available = (Path(paths.SNAPSHOT_ARCHIVE_ROOT) / rel).is_dir()
+                            archive_root = Path(paths.SNAPSHOT_ARCHIVE_ROOT)
+                            remote_available = _safe_path(archive_root / rel, archive_root).is_dir()
                     except OSError:
                         remote_available = False
                     except (KeyError, TypeError, json.JSONDecodeError):
