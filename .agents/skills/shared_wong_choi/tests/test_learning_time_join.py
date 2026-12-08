@@ -220,8 +220,11 @@ def test_au_schedule_completeness_and_cancellation():
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
 
 
-def _au_count(key, manifest, sources, count):
-    meeting = f'2026-12-08 Randwick Race 1-{count}'
+def _au_count(key, manifest, sources, count, venue='Randwick'):
+    meeting = f'2026-12-08 {venue} Race 1-{count}'
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['race_analysis']['meeting_intelligence']['venue'] = venue
+    _replace_source(manifest, sources, 'Race_1_Logic.json', _raw(logic))
     key['meeting'] = manifest['event_id'] = meeting
     for name in ('Race_Start_Times.json', 'Race_Schedule.json'):
         data = json.loads(sources[name]); data['meeting'] = meeting
@@ -266,7 +269,7 @@ def test_au_schedule_missing_middle_and_wrong_local_day():
 def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
     # Perth 夜賽：當地 12-08 22:00（+08）= UTC 14:00 = 悉尼 12-09 01:00，仍屬 12-08 賽日。
     atom, key, manifest, sources = _fixture('au')
-    _au_count(key, manifest, sources, 3)
+    _au_count(key, manifest, sources, 3, 'Ascot')
     schedule = {'meeting': key['meeting'], 'race_count': 3,
                 'races': {'1': 'scheduled', '2': 'cancelled', '3': 'scheduled'}}
     starts = {'meeting': key['meeting'], 'races': {
@@ -274,6 +277,11 @@ def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
     _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
     _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
     assert _check('au', atom, key, manifest, sources)[0]
+    _au_count(key, manifest, sources, 3, 'Randwick')
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    _au_count(key, manifest, sources, 3, 'Unknown Circuit')
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    _au_count(key, manifest, sources, 3, 'Ascot')
     starts['races']['3'] = '2026-12-08T16:30:00Z'   # Perth 12-09 00:30 → 唔再係 12-08
     _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
@@ -341,3 +349,14 @@ def test_fingerprint_tracks_dependencies(monkeypatch, domain, suffix):
         return data + b'changed' if path.name == suffix else data
     monkeypatch.setattr(Path, 'read_bytes', changed)
     assert sealed._fingerprint(domain) != baseline
+
+
+def test_nba_rejects_conflicting_start_even_if_later_cutoff_would_allow_decision():
+    atom, key, manifest, sources = _fixture('nba')
+    manifest['created_at'] = '2026-12-08T06:00:00Z'
+    name = 'NBA_Tip_Offs.json'
+    tips = json.loads(sources[name])
+    for start in ('2026-12-08T13:00:00Z', '2026-12-08T07:00:00Z'):
+        tips['games']['A_B']['start'] = start
+        _replace_source(manifest, sources, name, _raw(tips))
+        assert _check('nba', atom, key, manifest, sources)[1] == ['entity_key_mismatch']

@@ -21,6 +21,16 @@ if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
 from cohort_defs import days_bin
 
+_AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
+if str(_AU_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_AU_SCRIPTS))
+from au_venue_state import venue_state
+
+_AU_TIMEZONES = {'NSW': 'Australia/Sydney', 'ACT': 'Australia/Sydney',
+                 'VIC': 'Australia/Melbourne', 'TAS': 'Australia/Hobart',
+                 'QLD': 'Australia/Brisbane', 'SA': 'Australia/Adelaide',
+                 'NT': 'Australia/Darwin', 'WA': 'Australia/Perth'}
+
 
 def _json(raw):
     return _strict_json(raw.decode('utf-8'))
@@ -95,11 +105,9 @@ def _racing(manifest, sources, key, atom):
                 or not logic_races <= set(races)):
             raise ValueError('no_event_start')
         times = {n: _utc(v) for n, v in starts['races'].items()}
-        # 澳洲任何場地嘅本地日期都喺 Perth（+08）同悉尼（+10/+11）日期之間；
-        # Perth 夜賽尾場（當地 22:00 = 悉尼翌日 01:00）唔可以因為用悉尼日期被拒。
-        if any(not (t.astimezone(ZoneInfo('Australia/Perth')).date().isoformat() <= day
-                    <= t.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat())
-               for t in times.values()):
+        zone_name = _AU_TIMEZONES.get(venue_state(venue))
+        if not zone_name or any(t.astimezone(ZoneInfo(zone_name)).date().isoformat() != day
+                                for t in times.values()):
             raise ValueError('no_event_start')
         event = times[str(key['race'])]
         first = min(times.values())
@@ -146,7 +154,8 @@ def _nba(manifest, sources, key, atom):
     game = tips['games'][key['game']]
     payload = _json(sources[name])
     try:
-        game_day = _utc(payload.get('game_date')).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat()
+        sidecar_start = _utc(payload.get('game_date'))
+        game_day = sidecar_start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat()
     except (TypeError, ValueError, OverflowError):
         raise ValueError('entity_key_mismatch') from None
     tags, blocked = manifest.get('game_tags'), manifest.get('blocked_game_tags')
@@ -163,6 +172,8 @@ def _nba(manifest, sources, key, atom):
             or str(payload.get('sportsbet_event_id') or '') != game['event_id']):
         raise ValueError('entity_key_mismatch')
     start = _utc(game['start'])
+    if start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date'] or start != sidecar_start:
+        raise ValueError('entity_key_mismatch')
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('invalid_snapshot_role')
     if any(payload.get(flag) is not False for flag in ('backfilled', 'late_write', 'post_tip', 'tip_unknown') if flag in payload):
@@ -206,6 +217,8 @@ def _fingerprint(domain):
              base + 'shared_wong_choi/resources/learning_cohort_atoms.json']
     paths += ([base + 'shared_racing/scripts/cohort_defs.py'] if domain in ('au', 'hkjc') else
               [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py'])
+    if domain == 'au':
+        paths.append(base + 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py')
     material = ''.join(f'{p} {hashlib.sha256((root / p).read_bytes()).hexdigest()}\n' for p in sorted(paths))
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
