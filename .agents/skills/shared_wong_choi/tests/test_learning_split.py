@@ -261,5 +261,39 @@ def test_cutoff_inclusive_and_versioned_write_once(tmp_path):
     with pytest.raises(FileExistsError):
         split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {})
     second = split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {}, new_version=True)
-    assert split.read_split(tmp_path, 'nba') == first
+    assert split.read_split(tmp_path, 'nba') == second
+    assert split.read_split(tmp_path, 'nba', version=1) == first
     assert split.read_split(tmp_path, 'nba', version=2) == second
+
+
+def test_contract_directory_names_only(tmp_path, monkeypatch):
+    au = tmp_path / 'au'
+    hk = tmp_path / 'hk'
+    for root, names in ((au, ['2024-01-01_A', '2024-01-02_B', 'Archive/2024-01-03_C']),
+                        (hk, ['2020-09-01_ShaTin', '2024-07-31_HappyValley',
+                              '2024-09-01_ShaTin', '2021-01-01_other'])):
+        for name in names:
+            (root / name).mkdir(parents=True, exist_ok=True)
+    def fail(*args, **kwargs):
+        pytest.fail('opened a file while enumerating')
+    monkeypatch.setattr(builtins, 'open', fail)
+    monkeypatch.setattr(Path, 'read_text', fail)
+    monkeypatch.setattr(Path, 'read_bytes', fail)
+    keys, summary = split.contract_dates('au', au)
+    assert keys == ['2024-01-01', '2024-01-02']
+    assert summary['date_count'] == 3 and len(summary['source_function_sha256']) == 64
+    keys, summary = split.contract_dates('hkjc', hk, win=('2020-09-01', '2024-07-31'))
+    assert keys == ['2020-09-01', '2024-07-31']
+    assert summary['date_count'] == 3
+
+
+def test_latest_chain_fails_closed_and_proposer_uses_latest(tmp_path):
+    import learning_proposer as proposer
+    split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'one', {})
+    second = split.freeze_split(tmp_path, 'au', ['2024-01-02'], 'two', {}, new_version=True)
+    latest = split.optional_split(tmp_path, 'au')
+    assert latest == second
+    assert proposer.window_details(b'', 'au', None, split=latest)['window_end'] == '2024-01-02'
+    (tmp_path / 'learning/splits/au.v2.sha256').unlink()
+    with pytest.raises(ValueError, match='seal missing'):
+        split.read_split(tmp_path, 'au')

@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timezone
 import hashlib
+import inspect
+import importlib.util
+import re
 import json
 import os
 import sqlite3
@@ -43,6 +46,44 @@ def au_dev_dates(meeting_dirs):
 def hkjc_dev_dates(meeting_dirs):
     return [d for d in _dates(meeting_dirs) if '2020-09-01' <= d <= '2024-07-31']
 
+
+
+def contract_dates(domain, root, *, win=None):
+    """Enumerate immediate directory names only; never inspect meeting contents."""
+    root = Path(root)
+    roots = corpus_paths.corpus_roots(root) if domain == 'au' else [root]
+    names = []
+    for base in roots:
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if domain == 'au' or re.fullmatch(r'\d{4}-\d{2}-\d{2}_(?:ShaTin|HappyValley)', entry.name):
+                    names.append(entry.name)
+    dates = _dates(names)
+    if domain == 'au':
+        keys = au_dev_dates(dates)
+        source_fn = au_dev_dates
+    elif domain == 'hkjc':
+        if win is None:
+            path = _REPO / '.agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_replay_compare_v5.py'
+            spec = importlib.util.spec_from_file_location('learning_hkjc_split_ruler', path)
+            ruler = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ruler)
+            win = ruler.WIN['dev']
+        keys = [d for d in hkjc_dev_dates(dates) if win[0] <= d <= win[1]]
+        source_fn = hkjc_dev_dates
+    else:
+        raise ValueError('unsupported racing domain')
+    source = _SOURCE_HASHES[domain]
+    return keys, {'split_version': 'directory-date-v1', 'source_roots': [str(p) for p in roots],
+                  'source_function_sha256': source,
+                  'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
+                  'dev_date_count': len(keys)}
+
+_SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_dates)
+    + inspect.getsource(fn) + (inspect.getsource(date_partitions) if domain == 'au' else '')).encode()).hexdigest()
+    for domain, fn in (('au', au_dev_dates), ('hkjc', hkjc_dev_dates))}
 
 _CUTOFF = '2026-12-01'
 _REPO = Path(__file__).resolve().parents[3]
@@ -161,8 +202,8 @@ def _tennis_db():
 def _path(control_root, domain, version=None):
     if domain not in ('au', 'hkjc', 'nba', 'tennis'):
         raise ValueError('unsupported domain')
-    suffix = '' if version is None else f'.v{version}'
-    if version is not None and (not isinstance(version, int) or version < 2):
+    suffix = '' if version in (None, 1) else f'.v{version}'
+    if version is not None and (type(version) is not int or version < 1):
         raise ValueError('invalid split version')
     return _reject_symlinks(Path(control_root) / 'learning' / 'splits' / f'{domain}{suffix}.json')
 
@@ -212,7 +253,9 @@ def _exempt_proposals(control_root, domain):
 def optional_split(control_root, domain):
     target = _path(control_root, domain)
     _reject_symlinks(target)
-    if not os.path.lexists(target) and not os.path.lexists(target.with_suffix('.sha256')):
+    if (not os.path.lexists(target) and not os.path.lexists(target.with_suffix('.sha256'))
+            and not any(target.parent.glob(domain + '.v*.json'))
+            and not any(target.parent.glob(domain + '.v*.sha256'))):
         return None
     return read_split(control_root, domain)
 
@@ -230,11 +273,6 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
             raise FileExistsError('split differs; use --new-version')
         version = 2
         while os.path.lexists(_path(control_root, domain, version)) or os.path.lexists(_path(control_root, domain, version).with_suffix('.sha256')):
-            previous = read_split(control_root, domain, version=version)
-            if (previous['keys'] == sorted_keys and previous['rule'] == rule
-                    and previous['source_summary'] == source_summary
-                    and previous.get('exempt_proposals', []) == _exempt_proposals(control_root, domain)):
-                return previous
             version += 1
         target = _path(control_root, domain, version)
     manifest = {'domain': domain, 'rule': rule, 'keys': sorted_keys,
@@ -270,6 +308,27 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
 
 
 def read_split(control_root, domain, *, version=None):
+    if version is None:
+        base = _path(control_root, domain)
+        directory = base.parent
+        versions = set()
+        if directory.exists():
+            for entry in directory.iterdir():
+                match = re.fullmatch(re.escape(domain) + r'\.v(\d+)\.(?:json|sha256)', entry.name)
+                if match:
+                    versions.add(int(match.group(1)))
+        if versions:
+            if min(versions) < 2 or versions != set(range(2, max(versions) + 1)):
+                raise ValueError('split version chain has a gap')
+            # Validate the complete chain; never silently fall back to an older seal.
+            _read_split_file(control_root, domain, None)
+            for current in range(2, max(versions) + 1):
+                manifest = _read_split_file(control_root, domain, current)
+            return manifest
+    return _read_split_file(control_root, domain, version)
+
+
+def _read_split_file(control_root, domain, version):
     target = _path(control_root, domain, version)
     _reject_symlinks(target)
     fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
@@ -430,8 +489,21 @@ def main():
                           'settlement_cutoff': cutoff.isoformat()}, generated_at=cutoff, new_version=args.new_version)
         return 0
     if args.from_contract:
-        print('power_profile_missing: date-only official index unavailable; refusing to inspect corpus content', file=sys.stderr)
-        return 1
+        try:
+            sys.path.insert(0, str(_REPO))
+            import wongchoi_paths
+            root = wongchoi_paths.AU_RACING if args.domain == 'au' else wongchoi_paths.HK_RACING
+            keys, summary = contract_dates(args.domain, root)
+            if not keys:
+                raise ValueError('no development dates')
+        except (OSError, ValueError, ImportError) as exc:
+            print(f'power_profile_missing: {exc}', file=sys.stderr)
+            return 1
+        print(f'{args.domain}: {len(keys)} dev dates (index: {summary["date_count"]} dates)')
+        if not args.dry_run:
+            freeze_split(args.control_root, args.domain, keys, 'directory-date-v1', summary,
+                         new_version=args.new_version)
+        return 0
     if args.source_control_root is None:
         parser.error('--source-control-root is required for au and hkjc')
     official = read_split(args.source_control_root, args.domain)
