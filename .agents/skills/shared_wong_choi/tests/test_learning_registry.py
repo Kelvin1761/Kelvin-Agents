@@ -45,7 +45,8 @@ def setup(root):
     compiled = au.compile_au_arm({'arm_id': 'arm-1', 'dsl': arm})
     frozen_doc = {'arm_id': 'arm-1', 'same_mechanism_as': compiled.same_mechanism_as, 'terms': [compiled.term.__dict__],
                   'weights': {compiled.term.key: -0.25},
-                  'fit': {'fit_cutoff': '2026-11-30', 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest()},
+                  'fit': {'fit_cutoff': '2026-11-30', 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest(),
+                          'limit_exclusive': '2026-11-30', 'max_date': dev_info['max_date'], 'source': 'prerace_snapshot'},
                   'program_sha256': au.program_sha256()}
     frozen_sha = au.seal_frozen(root, frozen_doc)
     frozen = {'status': 'sealed', 'sha256': frozen_sha, 'weights': frozen_doc['weights'], 'program_sha256': frozen_doc['program_sha256']}
@@ -337,3 +338,29 @@ def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
     assert not root.exists()
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: (_ for _ in ()).throw(FileNotFoundError()))
     assert not observer.observed_before('nba', 'a' * 64, NOW)
+
+
+def test_au_frozen_fit_must_predate_hypothesis_birth(tmp_path):
+    """Sol PR3c-1 r1: no fitted or dev date may be on/after the hypothesis' birth."""
+    from datetime import date
+    arm, package = setup(tmp_path)
+    proposal = json.loads((tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json').read_text())
+    args = (tmp_path, 'arm-1', arm, proposal['power'], package['signoff'], package['metadata'])
+    registry.verify_au_frozen(*args, date(2026, 12, 1))          # dev data ends 2026-06-01
+    with pytest.raises(ValueError, match='window or provenance'):
+        registry.verify_au_frozen(*args, date(2026, 6, 1))
+    stale = json.loads(json.dumps(proposal['power'])); stale['frozen']['program_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='window or provenance'):
+        registry.verify_au_frozen(tmp_path, 'arm-1', arm, stale, package['signoff'], package['metadata'], date(2026, 12, 1))
+
+
+def test_verify_rechecks_registered_frozen_file(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    registry.verify(tmp_path)
+    frozen = next((tmp_path / 'learning' / 'frozen' / 'arm-1').glob('*.json'))
+    frozen.write_bytes(frozen.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='hash'):
+        registry.verify(tmp_path)
+    with pytest.raises(ValueError, match='hash'):
+        registry.lookup('arm-1', tmp_path)

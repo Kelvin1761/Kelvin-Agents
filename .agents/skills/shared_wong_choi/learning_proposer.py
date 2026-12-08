@@ -42,12 +42,12 @@ def freeze_au_weights(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=
         compiled = module.compile_au_arm({'arm_id': arm_id, 'dsl': obj})
     except ValueError as exc:
         return 'template_unmapped', {'status': 'template_unmapped', 'reason': str(exc)}
-    kwargs = {} if fit_rows is None else {'field_rows': fit_rows}
+    kwargs = {} if fit_rows is None else {'collect_races': fit_rows}
     try:
-        doc = module.fit_weights(compiled, dev_raw, fit_cutoff=fit_cutoff, born=born, direction=obj['direction'], **kwargs)
+        sha, doc = module.freeze_once(root, compiled, lambda: module.fit_weights(
+            compiled, dev_raw, fit_cutoff=fit_cutoff, born=born, direction=obj['direction'], **kwargs))
     except (ValueError, KeyError, ZeroDivisionError) as exc:
         return 'fit_rejected', {'status': 'fit_rejected', 'reason': str(exc)}
-    sha = module.seal_frozen(root, doc)
     return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}
 
 RULES = {

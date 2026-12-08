@@ -36,29 +36,35 @@ def compile_au_arm(manifest):
     if obj.get('direction') != 'model_over' or obj.get('params') != {}:
         raise ValueError('days_ind requires model_over and empty params')
     arm_id = manifest.get('arm_id')
-    if not isinstance(arm_id, str) or not arm_id or arm_id == 'EXP-20261201-07':
-        raise ValueError('new arm ID required; old arm and verdict cannot be reused')
+    from au_hypothesis_forward import ARMS
+    if not isinstance(arm_id, str) or not arm_id or arm_id in ARMS:
+        raise ValueError('new arm ID required; existing arms and verdicts cannot be reused')
     return CompiledArm(arm_id, Term('days36_89', 'ind', 'days_since_last', bin='隔 36–89 日'),
                        'EXP-20261201-07')
 
 
 # ---------------------------------------------------------------- frozen weights (SL-PR3c-1)
-# Same shape as docs/experiments/patches/au_hyp_forward/fit_frozen.py, but pure:
-# the sealed dev-only corpus in, one weight dict out. Fit once, seal write-once,
-# never refit. Threat model: accidents and AI errors, not a writer forging files.
+# Fit once on prerace data only, seal write-once, never refit.
+# The sealed dev-only corpus (.devdata) is used only as the meeting whitelist and
+# date window; every fitted row (ability, term field, result) comes from the same
+# prerace-snapshot path the shadow forward uses (F.collect_meeting), so fit and
+# forward share one definition and no post-race rescoring enters the fit (Sol r1).
+# Threat model: accidents and AI errors, not a writer forging files.
 import hashlib
 import json
 import math
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 import au_hypothesis_forward as F
 import au_logloss_ruler as L
 
-FIT_PROGRAM_FILES = (Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve())
+FIT_PROGRAM_FILES = (Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve(),
+                     Path(F.H1.__file__).resolve())
 FIT_SHAPE = "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k"
 
 
@@ -79,49 +85,55 @@ def as_arm(compiled: CompiledArm) -> F.Arm:
                  (compiled.term,))
 
 
-def snapshot_rows(race: dict, arm: F.Arm):
-    """Production row provider: the prerace snapshot fields, exactly as fit_frozen
-    does for EXP-20261201+ arms. None = no valid snapshot, race not used."""
-    import importlib.util
-    path = F.REPO / "docs/experiments/patches/au_hyp_forward/fit_frozen.py"
-    spec = importlib.util.spec_from_file_location("au_hyp_fit_frozen", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    logic = module._snapshot_logic(race, arm)
-    if logic is None:
-        return None
-    return [dict(row["features"], **logic.get(row["n"], {f: None for f in arm.logic_fields})) for row in race["rows"]]
+def snapshot_races(arm: F.Arm, meeting_names: list[str]) -> list[dict]:
+    """Production collector: whitelisted meetings only, located by exact name under
+    the AU corpus roots (no catalog scan, so nothing outside the dev window is read),
+    each through F.collect_meeting (prerace snapshot created before cutoff)."""
+    import sys
+    sys.path.insert(0, str(F.SKILLS / "shared_racing" / "scripts"))
+    from corpus_paths import corpus_roots
+    from wongchoi_paths import AU_RACING
+    roots = corpus_roots(Path(AU_RACING))
+    core = F.H1._core()
+    zero = {t.key: 0.0 for t in arm.terms}
+    races = []
+    for name in meeting_names:
+        folder = next((base / name for base in roots if (base / name).is_dir()), None)
+        if folder is None:
+            continue
+        got, _info = F.collect_meeting(arm, folder, core, zero)
+        races.extend(got)
+    return races
+
+
+def _born_day(born: str) -> date:
+    return datetime.fromisoformat(born.replace("Z", "+00:00")).astimezone(ZoneInfo("Australia/Sydney")).date()
 
 
 def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, born: str,
-                direction: str, field_rows=snapshot_rows) -> dict:
-    """Fit w = β/α once on the sealed dev-only corpus. Fail closed on any date at or
-    after the earlier of fit_cutoff and born (Sydney date), non-finite fits, or a
+                direction: str, collect_races=snapshot_races) -> dict:
+    """Fit w = β/α once. Fail closed on any whitelisted date at or after the earlier
+    of fit_cutoff and born (Sydney date), non-finite fits, an empty cohort, or a
     weight whose sign contradicts the registered direction."""
-    from zoneinfo import ZoneInfo
-    from datetime import datetime
-    born_day = datetime.fromisoformat(born.replace("Z", "+00:00")).astimezone(ZoneInfo("Australia/Sydney")).date()
-    limit = min(date.fromisoformat(fit_cutoff), born_day)
+    limit = min(date.fromisoformat(fit_cutoff), _born_day(born))
     corpus = json.loads(devdata_raw)
-    all_races = corpus["races"]
-    late = [r["date"] for r in all_races if date.fromisoformat(r["date"]) >= limit]
+    dev = corpus["races"]
+    late = [r["date"] for r in dev if date.fromisoformat(r["date"]) >= limit]
     if late:
         raise ValueError(f"fit corpus has dates on/after {limit.isoformat()}: {min(late)}")
+    allowed = {(r["meeting"], int(r["race"]), r["date"]) for r in dev}
+    meetings = sorted({r["meeting"] for r in dev})
     arm = as_arm(compiled)
-    races, rows_by_race = [], []
-    for race in L.eligible(all_races):
-        rows = field_rows(race, arm)
-        if rows is None:
-            continue
-        races.append(race)
-        rows_by_race.append(rows)
+    collected = [r for r in collect_races(arm, meetings)
+                 if (r["meeting"], int(r["race"]), r["date"]) in allowed and date.fromisoformat(r["date"]) < limit]
+    races = L.eligible(collected)
     if not races:
-        raise ValueError("no eligible races with prerace fields")
+        raise ValueError("no eligible prerace-snapshot races in the dev whitelist")
     key = compiled.term.key
     Xs, Ys, cover = [], [], 0.0
-    for race, rows in zip(races, rows_by_race):
+    for race in races:
         x, y = L._xy(race, version="v2")
-        vals = F.term_values(arm, rows)[key]
+        vals = F.term_values(arm, race["rows"])[key]
         cover += float(np.abs(vals).sum())
         Xs.append(np.column_stack([x, vals - vals.mean()]))
         Ys.append(y)
@@ -141,8 +153,10 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
         "same_mechanism_as": compiled.same_mechanism_as,
         "terms": [compiled.term.__dict__],
         "weights": {key: weight},
-        "fit": {"shape": FIT_SHAPE, "fit_cutoff": fit_cutoff, "born": born, "limit_exclusive": limit.isoformat(),
+        "fit": {"shape": FIT_SHAPE, "source": "prerace_snapshot", "fit_cutoff": fit_cutoff, "born": born,
+                "limit_exclusive": limit.isoformat(),
                 "devdata_sha256": hashlib.sha256(devdata_raw).hexdigest(),
+                "max_date": max(r["date"] for r in races),
                 "races": len(races), "runners": int(len(Y)), "days": len({r["date"] for r in races}),
                 "a": a0, "alpha": alpha, "gamma": gamma, "beta": {key: b},
                 "indicator_coverage": cover / len(Y)},
@@ -180,6 +194,36 @@ def seal_frozen(root, doc: dict) -> str:
     finally:
         os.close(fd_dir)
     return sha
+
+
+def existing_frozen(root, arm_id: str):
+    folder = Path(root) / "learning" / "frozen" / arm_id
+    files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    if len(files) > 1:
+        raise ValueError("arm has more than one frozen weights file")
+    return files[0].stem if files else None
+
+
+def freeze_once(root, compiled: CompiledArm, fit):
+    """Per-arm exclusive lock around look-up, fit and publish (Sol r1): two
+    concurrent proposers can never seal two different weight files for one arm.
+    An already sealed file is returned as is, never refit."""
+    import fcntl
+    lock_dir = Path(root) / "learning" / "frozen"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / (compiled.arm_id + ".lock")
+    if lock_path.is_symlink():
+        raise ValueError("frozen lock symlink rejected")
+    with open(lock_path, "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            sha = existing_frozen(root, compiled.arm_id)
+            if sha is not None:
+                return sha, load_frozen(root, compiled.arm_id, sha)
+            doc = fit()
+            return seal_frozen(root, doc), doc
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def load_frozen(root, arm_id: str, sha: str) -> dict:

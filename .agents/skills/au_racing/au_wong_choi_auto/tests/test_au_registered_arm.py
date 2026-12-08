@@ -75,8 +75,14 @@ def _corpus(effect, *, days=40, start="2026-08-10", seed=7):
     return _json.dumps({"races": races}).encode()
 
 
-def _rows(race, arm):
-    return [{"days_since_last": x["days_since_last"]} for x in race["rows"]]
+def _collector(raw):
+    """Stands in for the prerace-snapshot collector: returns the synthetic races
+    (ability, pos, days_since_last per row) for the whitelisted meetings."""
+    races = _json.loads(raw)["races"]
+    def collect(arm, meetings):
+        wanted = set(meetings)
+        return [r for r in races if r["meeting"] in wanted]
+    return collect
 
 
 def _compiled():
@@ -88,7 +94,7 @@ def _compiled():
 def test_fit_recovers_negative_weight_and_seals_once(tmp_path):
     raw = _corpus(-0.8)
     doc = _ra.fit_weights(_compiled(), raw, fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
-                          direction="model_over", field_rows=_rows)
+                          direction="model_over", collect_races=_collector(raw))
     w = doc["weights"]["days36_89"]
     assert w < 0 and doc["fit"]["devdata_sha256"] == _hashlib.sha256(raw).hexdigest()
     sha = _ra.seal_frozen(tmp_path, doc)
@@ -105,15 +111,16 @@ def test_fit_recovers_negative_weight_and_seals_once(tmp_path):
 
 def test_fit_rejects_wrong_direction_and_late_dates():
     with _pytest.raises(ValueError, match="contradicts"):
-        _ra.fit_weights(_compiled(), _corpus(+0.8), fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
-                        direction="model_over", field_rows=_rows)
+        raw = _corpus(+0.8)
+        _ra.fit_weights(_compiled(), raw, fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
+                        direction="model_over", collect_races=_collector(raw))
     with _pytest.raises(ValueError, match="on/after"):
         _ra.fit_weights(_compiled(), _corpus(-0.8), fit_cutoff="2026-09-01", born="2026-12-01T00:00:00+00:00",
-                        direction="model_over", field_rows=_rows)
+                        direction="model_over", collect_races=_collector(raw))
     # born (Sydney date) also caps the window even when fit_cutoff is later.
     with _pytest.raises(ValueError, match="on/after"):
         _ra.fit_weights(_compiled(), _corpus(-0.8), fit_cutoff="2026-12-31", born="2026-09-01T00:00:00+00:00",
-                        direction="model_over", field_rows=_rows)
+                        direction="model_over", collect_races=_collector(raw))
 
 
 def test_fit_rejects_empty_cohort():
@@ -123,4 +130,66 @@ def test_fit_rejects_empty_cohort():
             x["days_since_last"] = 10.0
     with _pytest.raises(ValueError):
         _ra.fit_weights(_compiled(), _json.dumps(raw).encode(), fit_cutoff="2026-11-30",
-                        born="2026-12-01T00:00:00+00:00", direction="model_over", field_rows=_rows)
+                        born="2026-12-01T00:00:00+00:00", direction="model_over",
+                        collect_races=_collector(_json.dumps(raw).encode()))
+
+
+
+def test_fit_uses_only_whitelisted_prerace_races():
+    raw = _corpus(-0.8, days=30)
+    dev = _json.loads(raw)
+    # The collector also returns a late meeting and an extra race not in the dev whitelist.
+    extra = _json.loads(_corpus(+3.0, days=5, start="2026-11-20", seed=9))["races"]
+    for r in extra:
+        r["meeting"] = dev["races"][0]["meeting"] if r is extra[0] else r["meeting"]
+    seen = []
+    def collect(arm, meetings):
+        seen.extend(meetings)
+        return dev["races"] + extra
+    doc = _ra.fit_weights(_compiled(), raw, fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
+                          direction="model_over", collect_races=collect)
+    assert set(seen) == {r["meeting"] for r in dev["races"]}
+    assert doc["fit"]["races"] == len(dev["races"]) and doc["fit"]["max_date"] < "2026-11-20"
+    assert doc["fit"]["source"] == "prerace_snapshot"
+
+
+def test_freeze_once_never_refits(tmp_path):
+    raw = _corpus(-0.8)
+    calls = []
+    def fit():
+        calls.append(1)
+        return _ra.fit_weights(_compiled(), raw, fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
+                               direction="model_over", collect_races=_collector(raw))
+    sha1, _ = _ra.freeze_once(tmp_path, _compiled(), fit)
+    sha2, doc = _ra.freeze_once(tmp_path, _compiled(), fit)
+    assert sha1 == sha2 and len(calls) == 1 and doc["weights"]
+
+
+def test_freeze_once_is_exclusive_across_processes(tmp_path):
+    import multiprocessing
+    ctx = multiprocessing.get_context("fork")
+    raw = _corpus(-0.8)
+    def worker(q, scale):
+        def fit():
+            import time
+            doc = _ra.fit_weights(_compiled(), raw, fit_cutoff="2026-11-30", born="2026-12-01T00:00:00+00:00",
+                                  direction="model_over", collect_races=_collector(raw))
+            time.sleep(0.3)
+            doc["weights"] = {k: v * scale for k, v in doc["weights"].items()}
+            return doc
+        q.put(_ra.freeze_once(tmp_path, _compiled(), fit)[0])
+    q = ctx.Queue()
+    ps = [ctx.Process(target=worker, args=(q, s)) for s in (1.0, 2.0)]
+    for p in ps: p.start()
+    for p in ps: p.join(30)
+    got = {q.get(timeout=5), q.get(timeout=5)}
+    assert len(got) == 1
+    assert len(list((tmp_path / "learning" / "frozen" / "au-new").glob("*.json"))) == 1
+
+
+@_pytest.mark.parametrize("old", ["EXP-20261126-01", "EXP-20261201-05", "EXP-20261201-07"])
+def test_existing_arm_ids_cannot_be_reused(old):
+    from au_registered_arm import compile_au_arm
+    with _pytest.raises(ValueError, match="existing arms"):
+        compile_au_arm({"arm_id": old, "dsl": {"domain": "au", "template_id": "days_ind",
+                        "cohort": ["days:隔 36–89 日"], "direction": "model_over", "params": {}}})

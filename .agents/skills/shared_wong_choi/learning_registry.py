@@ -36,7 +36,7 @@ def formal_proposal_path(proposal, root):
     return proposal_path, relative
 
 
-def verify_au_frozen(root, arm_id, obj, power, signoff, metadata):
+def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_born):
     """AU arms must carry write-once frozen weights fitted on this proposal's dev copy,
     for exactly the compiled term, before the fit cutoff, signed by Sol (SL-PR3c-1)."""
     frozen = power.get('frozen')
@@ -61,6 +61,29 @@ def verify_au_frozen(root, arm_id, obj, power, signoff, metadata):
             or fit.get('fit_cutoff') != metadata.get('fit_cutoff')
             or weights[key] * {'model_over': -1, 'model_under': 1}.get(obj['direction'], 0) <= 0):
         raise ValueError('AU frozen weights not bound to proposal')
+    # Hypothesis born caps every fitted date (Sol r1): the hypothesis can only be
+    # tested on data it has not seen, so no fitted race may be on/after its birth.
+    try:
+        limit = date.fromisoformat(fit['limit_exclusive'])
+        fit_max = date.fromisoformat(fit['max_date'])
+        dev_max = date.fromisoformat(power['dev_corpus']['max_date'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('AU frozen fit window incomplete') from exc
+    if (fit_max >= limit or fit_max >= hypothesis_born or dev_max >= hypothesis_born
+            or fit.get('source') != 'prerace_snapshot'
+            or doc.get('program_sha256') != frozen.get('program_sha256')):
+        raise ValueError('AU frozen fit window or provenance invalid')
+
+
+def verify_registered_frozen(root, manifest):
+    """Re-check a registered AU manifest's frozen file on verify/retry/lookup."""
+    if (manifest.get('dsl') or {}).get('domain') != 'au':
+        return
+    frozen = (manifest.get('power_report') or {}).get('frozen') or {}
+    sha = frozen.get('sha256')
+    if not isinstance(sha, str) or not SHA.fullmatch(sha) or (manifest.get('signoff') or {}).get('frozen_sha256') != sha:
+        raise ValueError('registered AU arm lacks bound frozen weights')
+    learning_proposer._au_registered_arm().load_frozen(root, manifest['arm_id'], sha)
 
 
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
@@ -85,6 +108,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
                 raise ValueError('registered manifest missing or hash mismatch')
             prior = dsl.load_dsl_json(files[0].read_text())
+            verify_registered_frozen(root, prior)
             learning_quota.validate_manifest_unit(prior)
             if relative.parts != (prior['quarter'], prior['dsl']['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
             meta = package.get('metadata', {})
@@ -187,7 +211,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
             not isinstance(power.get('dev_corpus'), dict) or result_doc['dev_corpus_sha256'] != power['dev_corpus'].get('sha256')):
         raise ValueError('power result not bound to proposal inputs')
     if obj['domain'] == 'au':
-        verify_au_frozen(root, arm_id, obj, power, signoff, metadata)
+        verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
@@ -310,7 +334,9 @@ def verify(root=None):
             folder = root / 'learning' / 'arms' / arm
             files = list(folder.glob('*.json'))
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha: raise ValueError('manifest hash mismatch or conflict')
-            learning_quota.validate_manifest_unit(dsl.load_dsl_json(files[0].read_text()))
+            manifest = dsl.load_dsl_json(files[0].read_text())
+            learning_quota.validate_manifest_unit(manifest)
+            verify_registered_frozen(root, manifest)
         return rows
 
 def lookup(arm_id, root=None):
@@ -327,7 +353,9 @@ def lookup(arm_id, root=None):
     files = list(folder.glob('*.json'))
     if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
         raise ValueError('manifest hash mismatch or conflict')
-    learning_quota.validate_manifest_unit(dsl.load_dsl_json(files[0].read_text()))
+    manifest = dsl.load_dsl_json(files[0].read_text())
+    learning_quota.validate_manifest_unit(manifest)
+    verify_registered_frozen(root, manifest)
     return sha
 
 def orphan_reservations(root=None):
