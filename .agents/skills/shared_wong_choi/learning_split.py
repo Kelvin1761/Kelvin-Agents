@@ -38,7 +38,7 @@ def _dates(meeting_dirs):
 
 
 def au_dev_dates(meeting_dirs):
-    dates = _dates(meeting_dirs)
+    dates = [day for day in _dates(meeting_dirs) if day >= '2026-08-05']
     indexes, _ = date_partitions([{'date': day} for day in dates])
     return [dates[i] for i in indexes]
 
@@ -48,7 +48,7 @@ def hkjc_dev_dates(meeting_dirs):
 
 
 
-def contract_dates(domain, root, *, win=None):
+def contract_dates(domain, root, *, win=None, experiment_record=None):
     """Read HKJC replay dates or enumerate AU directory names."""
     root = Path(root)
     if domain == 'hkjc':
@@ -75,6 +75,7 @@ def contract_dates(domain, root, *, win=None):
         keys = sorted(dates)
         return keys, {'split_version': 'replay-date-v1', 'source_file': str(root.resolve()),
                       'source_sha256': digest.hexdigest(), 'source_function_sha256': _SOURCE_HASHES[domain],
+                      'experiment_record': str(experiment_record) if experiment_record else None,
                       'dev_date_count': len(keys)}
     if domain != 'au':
         raise ValueError('unsupported racing domain')
@@ -83,11 +84,30 @@ def contract_dates(domain, root, *, win=None):
     for base in roots:
         with os.scandir(base) as entries:
             names.extend(entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
-    dates = _dates(names)
+    if root.name.lower() == 'au_racing':
+        # Catalog metadata provides logical meeting names; resolving it normally
+        # hashes full artifacts, including holdout contents, so do not do that.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from shared_wong_choi import corpus_catalog
+        for _, record in corpus_catalog._load_records(corpus_catalog.default_catalog_root()):
+            if (str(record.get('domain', '')).lower() != 'au' or
+                    str(record.get('artifact_class', '')).lower() not in corpus_catalog.MEETING_ARTIFACT_CLASSES):
+                continue
+            source, destination = record.get('source'), record.get('destination')
+            if (not isinstance(source, str) or not isinstance(destination, str) or
+                    not Path(source).is_absolute() or not Path(destination).is_absolute() or
+                    not isinstance(record.get('source_digest'), dict) or
+                    record['source_digest'] != record.get('destination_digest') or
+                    not (Path(source).is_dir() or Path(destination).is_dir())):
+                raise ValueError('unavailable or invalid AU catalog metadata')
+            names.append(Path(source).name)
+        excluded = corpus_paths._exclusions_for_root(root)
+        names = [name for name in names if name not in excluded]
+    dates = [day for day in _dates(names) if day >= '2026-08-05']
     keys = au_dev_dates(dates)
     return keys, {'split_version': 'directory-date-v1', 'source_roots': [str(p) for p in roots],
                   'source_function_sha256': _SOURCE_HASHES[domain],
-                  'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
+                  'clean_from': '2026-08-05', 'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
                   'dev_date_count': len(keys)}
 
 _SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_dates)
@@ -471,6 +491,7 @@ def main():
     source.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
     source.add_argument('--from-contract', action='store_true')
     freeze.add_argument('--replay-baseline', type=Path, help='HKJC replay baseline JSONL')
+    freeze.add_argument('--experiment-record', type=Path, help='experiment record documenting HKJC baseline')
     freeze.add_argument('--cutoff-utc', help='explicit timezone-aware ISO settlement cutoff')
     freeze.add_argument('--new-version', action='store_true')
     freeze.add_argument('--dry-run', action='store_true')
@@ -505,16 +526,15 @@ def main():
             root = wongchoi_paths.AU_RACING if args.domain == 'au' else args.replay_baseline
             if root is None:
                 raise ValueError('HKJC --replay-baseline is required')
-            keys, summary = contract_dates(args.domain, root)
+            if args.domain == 'hkjc' and (args.experiment_record is None or not args.experiment_record.is_file()):
+                raise ValueError('HKJC --experiment-record must identify an existing record')
+            keys, summary = contract_dates(args.domain, root, experiment_record=args.experiment_record)
             if not keys:
                 raise ValueError('no development dates')
         except (OSError, ValueError, ImportError) as exc:
             print(f'power_profile_missing: {exc}', file=sys.stderr)
             return 1
         print(f'{args.domain}: {len(keys)} dev dates')
-        if args.domain == 'au' and not args.dry_run:
-            print('power_profile_missing: AU directory dates are not verified against the evaluation corpus', file=sys.stderr)
-            return 1
         if not args.dry_run:
             freeze_split(args.control_root, args.domain, keys, summary['split_version'], summary,
                          new_version=args.new_version)

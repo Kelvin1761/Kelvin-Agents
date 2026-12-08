@@ -40,7 +40,7 @@ def test_symlink_refused(tmp_path):
 
 @pytest.mark.parametrize('count', [0, 1, 2, 7, 20, 100])
 def test_au_matches_date_partitions(count):
-    dates = [(date(2024, 1, 1) + timedelta(days=i)).isoformat() for i in range(count)]
+    dates = [(date(2026, 8, 5) + timedelta(days=i)).isoformat() for i in range(count)]
     indexes, _ = date_partitions([{'date': d} for d in dates])
     dirs = [Path('/unused') / (d + '_meeting') for d in reversed(dates)]
     assert split.au_dev_dates(dirs + dirs) == [dates[i] for i in indexes]
@@ -54,7 +54,7 @@ def test_hkjc_boundaries_and_no_file_reads(monkeypatch):
     monkeypatch.setattr(builtins, 'open', fail)
     monkeypatch.setattr(Path, 'read_bytes', fail)
     assert split.hkjc_dev_dates(dirs) == ['2020-09-01', '2024-07-31']
-    assert split.au_dev_dates(dirs) == ['2020-08-31', '2020-09-01', '2024-07-31']
+    assert split.au_dev_dates(dirs) == []
 
 
 def test_cli_dry_run_and_freeze(tmp_path):
@@ -172,10 +172,10 @@ def test_manifest_resealed_content_still_rejected(tmp_path):
 
 
 def test_au_population_includes_archive(tmp_path):
-    for name in ('2024-01-01_A', 'Archive/2024-01-02_B'):
+    for name in ('2026-08-05_A', 'Archive/2026-08-06_B'):
         (tmp_path / name).mkdir(parents=True)
     meetings = split.corpus_paths.meeting_dirs(tmp_path)
-    assert split.au_dev_dates(meetings) == ['2024-01-01']
+    assert split.au_dev_dates(meetings) == ['2026-08-05']
 
 
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba', 'tennis'])
@@ -271,7 +271,7 @@ def test_cutoff_inclusive_and_versioned_write_once(tmp_path):
 def test_contract_directory_names_only(tmp_path, monkeypatch):
     au = tmp_path / 'au'
     hk = tmp_path / 'hk'
-    for root, names in ((au, ['2024-01-01_A', '2024-01-02_B', 'Archive/2024-01-03_C']),
+    for root, names in ((au, ['2026-08-04_old', '2026-08-05_A', '2026-08-06_B', 'Archive/2026-08-07_C', 'Archive/2026-08-05_duplicate']),
                         (hk, ['2020-09-01_ShaTin', '2024-07-31_HappyValley',
                               '2024-09-01_ShaTin', '2021-01-01_other'])):
         for name in names:
@@ -282,9 +282,30 @@ def test_contract_directory_names_only(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'read_text', fail)
     monkeypatch.setattr(Path, 'read_bytes', fail)
     keys, summary = split.contract_dates('au', au)
-    assert keys == ['2024-01-01', '2024-01-02']
+    assert keys == ['2026-08-05', '2026-08-06']
     assert summary['date_count'] == 3 and len(summary['source_function_sha256']) == 64
+    assert summary['clean_from'] == '2026-08-05'
 
+
+
+def test_au_catalog_names_and_exclusions_without_artifact_reads(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(split.__file__).resolve().parents[1]))
+    from shared_wong_choi import corpus_catalog
+    root = tmp_path / 'AU_Racing'
+    root.mkdir()
+    (root / '2026-08-05_keep').mkdir()
+    (root / '2026-08-06_excluded').mkdir()
+    warm = tmp_path / 'warm'
+    warm.mkdir()
+    records = [(tmp_path / 'record', {'domain': 'au', 'artifact_class': 'settled-meeting',
+        'source': str(root / '2026-08-07_archived'), 'destination': str(warm),
+        'source_digest': {'sha256': 'x'}, 'destination_digest': {'sha256': 'x'}})]
+    monkeypatch.setattr(corpus_catalog, '_load_records', lambda _: records)
+    monkeypatch.setattr(split.corpus_paths, '_exclusions_for_root', lambda _: {'2026-08-06_excluded': {}})
+    monkeypatch.setattr(corpus_catalog, '_verified_copy', lambda *args: pytest.fail('artifact read'))
+    keys, summary = split.contract_dates('au', root)
+    assert keys == ['2026-08-05']
+    assert summary['date_count'] == 2
 
 
 def test_hkjc_replay_date_only_excludes_holdout(tmp_path):
@@ -298,7 +319,7 @@ def test_hkjc_replay_date_only_excludes_holdout(tmp_path):
     baseline.write_text(''.join(json.dumps(row) + '\n' for row in rows))
     keys, summary = split.contract_dates('hkjc', baseline, win=('2020-09-01', '2024-07-31'))
     assert keys == ['2020-09-01', '2024-07-31']
-    assert set(summary) == {'split_version', 'source_file', 'source_sha256', 'source_function_sha256', 'dev_date_count'}
+    assert set(summary) == {'split_version', 'source_file', 'source_sha256', 'source_function_sha256', 'experiment_record', 'dev_date_count'}
     assert summary['source_sha256'] == hashlib.sha256(baseline.read_bytes()).hexdigest()
     assert '2024-09-01' not in json.dumps([keys, summary])
     assert 'horses' not in json.dumps([keys, summary])
