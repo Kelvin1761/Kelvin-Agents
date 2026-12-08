@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import fcntl
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
@@ -78,10 +79,19 @@ def contract_dates(domain, root, *, win=None):
                       'dev_date_count': len(keys)}
     if domain != 'au':
         raise ValueError('unsupported racing domain')
-    from au_archive_calibrator import (load_historical_results, detect_meeting_date,
+    from au_archive_calibrator import (detect_meeting_date,
         detect_meeting_track, parse_int, choose_track_rows, normalize_horse_name,
         get_true_horse_name)
-    results = load_historical_results(root / 'AU_Historical_Raw_Race_Results.csv')
+    results = {}
+    with (root / 'AU_Historical_Raw_Race_Results.csv').open(encoding='utf-8-sig', newline='') as handle:
+        for row in csv.DictReader(handle):
+            day = (row.get('Date') or '').strip()
+            number = parse_int(row.get('Race'))
+            if day >= '2026-08-05' and number:
+                results.setdefault((day, number), []).append({
+                    'track': (row.get('Track') or '').strip(),
+                    'horse_slug': normalize_horse_name(row.get('Horse') or ''),
+                })
     dates = set()
     for meeting in sorted(corpus_paths.meeting_dirs(root)):
         day = detect_meeting_date(meeting)
@@ -99,10 +109,9 @@ def contract_dates(domain, root, *, win=None):
             logic = json.loads(path.read_text(encoding='utf-8'))
             number = parse_int(logic.get('race_analysis', {}).get('race_number')) or parse_int(path.stem.split('_')[1])
             rows = choose_track_rows(results.get((day, number), []), track)
-            lookup = {normalize_horse_name(row['horse_slug']): row for row in rows}
-            positions = [lookup[name]['pos'] for horse in logic.get('horses', {}).values()
-                         if (name := normalize_horse_name(get_true_horse_name(horse))) in lookup]
-            if len(positions) >= 4 and 1 in positions and sum(pos <= 3 for pos in positions) >= 3:
+            names = {row['horse_slug'] for row in rows if row['horse_slug']}
+            if any(normalize_horse_name(get_true_horse_name(horse)) in names
+                   for horse in logic.get('horses', {}).values()):
                 dates.add(day)
                 break
     dates = sorted(dates)
@@ -320,8 +329,7 @@ def _freeze_locked(control_root, domain, keys, rule, source_summary, *, generate
     if os.path.lexists(target.with_suffix('.sha256')):
         existing = read_split(control_root, domain)
         if (existing['keys'] == sorted_keys and existing['rule'] == rule
-                and existing['source_summary'] == source_summary
-                and existing.get('exempt_proposals', []) == _exempt_proposals(control_root, domain)):
+                and existing['source_summary'] == source_summary):
             return existing
         raise FileExistsError('split differs; rotation not supported yet')
     if os.path.lexists(target):

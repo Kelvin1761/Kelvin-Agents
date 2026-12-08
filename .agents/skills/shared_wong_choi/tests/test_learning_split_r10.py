@@ -81,6 +81,7 @@ def test_freeze_inventory_only_sealed_existing_domain_proposals(tmp_path):
     manifest = split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {})
     new = proposal('2026Q2', 'au', 'new', b'new')
     assert manifest['exempt_proposals'] == [old]
+    assert split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {}) == manifest
     assert registry.validate_proposal_split({}, tmp_path, 'au', old) is None
     with pytest.raises(ValueError, match='split required'):
         registry.validate_proposal_split({}, tmp_path, 'au', new)
@@ -131,6 +132,28 @@ def test_au_dates_use_matched_races_not_other_venue(tmp_path):
     keys, summary = split.contract_dates('au', root)
     assert summary['eligible_dates'] == ['2026-08-05', '2026-08-06']
     assert keys == ['2026-08-05']
+
+
+def test_au_date_index_includes_race_missing_top_three(tmp_path):
+    from au_eval import date_partitions
+    root = tmp_path / 'au'
+    rows = ['Date,Track,Race,Pos,Horse']
+    dates = [f'2026-08-{day:02d}' for day in range(5, 12)]
+    races = []
+    for index, day in enumerate(dates):
+        meeting = root / (day + ' Alpha Race 1-1')
+        meeting.mkdir(parents=True)
+        horses = {str(i): {'horse_name': f'Horse{i}'} for i in range(1, 8)}
+        (meeting / 'Race_1_Logic.json').write_text(json.dumps({
+            'race_analysis': {'race_number': 1, 'venue': 'Alpha'}, 'horses': horses}))
+        positions = range(4, 8) if index == 0 else range(1, 8)
+        rows.extend(f'{day},Alpha,1,{i},Horse{i}' for i in positions)
+        races.append({'date': day})
+    (root / 'AU_Historical_Raw_Race_Results.csv').write_text('\n'.join(rows))
+    keys, summary = split.contract_dates('au', root)
+    indexes, _ = date_partitions(races)
+    assert summary['eligible_dates'] == dates
+    assert keys == [races[i]['date'] for i in indexes] == dates[:5]
 
 
 def test_interrupted_publication_retries(tmp_path, monkeypatch):
