@@ -448,6 +448,9 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
                         race_match.group(1) == race and venue_match.group(1) == venue and
                         card.name.startswith(meeting_day.strftime("%m-%d") + " ")):
                     raise RuntimeError("racecard identity mismatch")
+                time_fields = re.findall(r"^(?:開跑)?時間[:：][^\r\n]*", content, re.M)
+                if len(time_fields) > 1:
+                    raise RuntimeError("ambiguous racecard time")
                 time_matches = re.findall(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})\s*$", content, re.M)
                 if not time_matches:
                     continue
@@ -463,6 +466,7 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
                 continue
         if not races:
             raise ValueError("no readable race start times")
+        known.update(str(n) for n in range(1, max(map(int, known)) + 1))
         result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
                   "source": sources, "races": races, "missing": sorted(known - races.keys())}
     except Exception as exc:  # timetable failure must never block a prediction snapshot
@@ -497,8 +501,14 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
             old, new = json.loads(old_raw), json.loads(sealed)
             manifest = json.loads(manifests[0].read_bytes())
             entry = next(x for x in manifest["files"] if x["name"] == previous.name)
-            if (hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
-                    and old.get("decision_at") == manifest.get("created_at")
+            previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
+                                if x["name"] not in {previous.name, "Research_Source_File_Metadata.json"}}
+            current_sources = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+            old_at = datetime.fromisoformat(old["decision_at"].replace("Z", "+00:00"))
+            manifest_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
+            if (old_at.utcoffset() is not None and manifest_at.utcoffset() is not None
+                    and hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
+                    and old_at == manifest_at and previous_sources == current_sources
                     and {k: v for k, v in old.items() if k != "decision_at"}
                     == {k: v for k, v in new.items() if k != "decision_at"}):
                 sealed = old_raw

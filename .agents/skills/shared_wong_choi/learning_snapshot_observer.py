@@ -14,6 +14,9 @@ import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
 from learning_racing_time import valid_witness
 
+class WitnessOffline(OSError):
+    """Witness chain cannot be verified; do not treat it as an absent observation."""
+
 WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
 
 def _witness_root(root):
@@ -77,14 +80,21 @@ def observe(*, root=None, data_root=None, now=None):
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
+def verified_observations(*, root=None):
+    try:
+        chain = Chain(_witness_root(root), 'snapshot_observations')
+        if not chain.head.is_file() or not chain.backup.is_file():
+            raise WitnessOffline('witness chain unavailable')
+        return chain.verify()
+    except Exception as exc:
+        raise WitnessOffline('witness chain unavailable') from exc
+
 def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc
     try:
         root = _witness_root(root)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
-        chain = Chain(root, 'snapshot_observations')
-        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return None
-        rows = chain.verify()
+        rows = verified_observations(root=root)
         matches = [r for r in rows if r.get('event') == 'observe' and r.get('domain') == domain
                    and r.get('manifest_sha256') == manifest_sha256]
         # A conflicting path quarantines both versions, including the original.
@@ -97,8 +107,8 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
             if observed >= start: return None
         elif not valid_witness(decision, observed, start): return None
         return observed
-    except Exception:
-        return None
+    except Exception as exc:
+        raise WitnessOffline('witness chain unavailable') from exc
 
 def observed_before(domain, manifest_sha256, event_start, *, root=None):
     return first_observation(domain, manifest_sha256, event_start, root=root) is not None

@@ -35,6 +35,7 @@ def learn(tmp_path, monkeypatch):
     """假 registry：每個 arm 一份 frozen 檔；registered_arms 回指定 good／rejected。"""
     import learning_snapshot_observer as observer
     monkeypatch.setattr(observer, "first_observation", lambda *a, decision_at, **kw: decision_at)
+    monkeypatch.setattr(observer, "verified_observations", lambda **kw: [])
     root = tmp_path / "control"
     (root / "learning").mkdir(parents=True)
     state = {"good": [], "rejected": [], "error": None, "closures": [], "chain_extra": []}
@@ -1229,3 +1230,16 @@ def test_rescheduled_old_snapshot_is_compared_past_live_cutoff(learn, tmp_path, 
                    manifest_sha256=hashlib.sha256(manifest).hexdigest(), selected=when.hour == 4)
         rows.append(row)
     assert F.status(arm, rows, {}, {})["excluded"] == {"conflict": 2}
+
+
+def test_broken_witness_blocks_empty_family_before_expiry(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    def broken(**kwargs):
+        raise observer.WitnessOffline("corrupt")
+    monkeypatch.setattr(observer, "verified_observations", broken)
+    monkeypatch.setattr(F, "seal_expiry", lambda *a: pytest.fail("must not seal"))
+    per, waiting, offline = F._family_window([arm], tmp_path, "2028-01-01")
+    assert not per and waiting == [arm.id] and offline[0].startswith("witness_offline:")

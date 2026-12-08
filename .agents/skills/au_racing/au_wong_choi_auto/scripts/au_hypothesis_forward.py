@@ -1100,6 +1100,11 @@ def _family_window(members: list[Arm], root: Path, today: str,
         strict_core = StrictJudgeCore(H1._core())
     pending: list[tuple[Arm, dict]] = []
     try:
+        from learning_snapshot_observer import verified_observations
+        verified_observations()
+    except OSError as exc:
+        return {}, [a.id for a in members], [f"witness_offline:{type(exc).__name__}"]
+    try:
         meetings = strict_core.meetings(root, CALIBRATION_SINCE)
     except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
         return {}, [a.id for a in members], [f"corpus_scan_failed: {type(exc).__name__}"]

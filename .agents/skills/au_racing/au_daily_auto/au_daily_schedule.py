@@ -3084,13 +3084,15 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
         if not folder_count or _venue_key(data.get("venue", "")) != _venue_key(folder_count.group(1)):
             raise ValueError("timetable venue mismatch")
         state = venue_state_exact(folder_count.group(1))
+        if state not in {"NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT"}:
+            return (json.dumps({"status": "unavailable", "reason": "unknown_venue"}, sort_keys=True, indent=2) + "\n").encode("utf-8")
         zone = {"NSW": "Australia/Sydney", "VIC": "Australia/Melbourne",
                 "QLD": "Australia/Brisbane", "SA": "Australia/Adelaide",
                 "WA": "Australia/Perth", "TAS": "Australia/Hobart",
-                "NT": "Australia/Darwin"}.get(state, "Australia/Sydney")
+                "NT": "Australia/Darwin"}[state]
         local_tz = ZoneInfo(zone)
         tz_basis = {"timezone": zone, "state": state,
-                    "source": "venue_state_exact" if state != "?" else "sydney_fallback"}
+                    "source": "venue_state_exact"}
         count = int(folder_count.group(2))
         if any(not re.fullmatch(r"[1-9]\d*", str(k)) or int(k) > count for k in list(races) + data.get("abandoned", [])):
             raise ValueError("invalid race number")

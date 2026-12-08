@@ -373,10 +373,12 @@ def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
 
 def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
     root = tmp_path / 'absent'
-    assert not observer.observed_before('nba', 'a' * 64, NOW, root=root)
+    with pytest.raises(observer.WitnessOffline):
+        observer.observed_before('nba', 'a' * 64, NOW, root=root)
     assert not root.exists()
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: (_ for _ in ()).throw(FileNotFoundError()))
-    assert not observer.observed_before('nba', 'a' * 64, NOW)
+    with pytest.raises(observer.WitnessOffline):
+        observer.observed_before('nba', 'a' * 64, NOW)
 
 
 def test_au_frozen_fit_must_predate_hypothesis_birth(tmp_path):
@@ -489,4 +491,16 @@ def test_run_if_family_unchanged_checks_members_inside_lock(tmp_path):
 def test_witness_root_cannot_be_overridden(tmp_path):
     with pytest.raises(ValueError, match='untrusted'):
         observer.observe(root=tmp_path / 'fake', data_root=tmp_path)
-    assert observer.first_observation('au', 'a' * 64, NOW, root=tmp_path / 'fake') is None
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('au', 'a' * 64, NOW, root=tmp_path / 'fake')
+
+
+def test_corrupted_witness_chain_is_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path)
+    chain = Chain(tmp_path, 'snapshot_observations')
+    chain.dir.mkdir()
+    chain.checkpoint([])
+    assert observer.first_observation('au', 'a' * 64, NOW) is None
+    chain.log.write_text('corrupt\n')
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('au', 'a' * 64, NOW)

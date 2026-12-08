@@ -241,8 +241,9 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             if observed is not None:
                 evidence['anchor_strength'] = 'observed_before_start'
                 evidence['observed_at'] = observed.isoformat()
-        except Exception:
-            pass
+        except Exception as exc:
+            from learning_snapshot_observer import WitnessOffline
+            raise WitnessOffline('witness lookup unavailable') from exc
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'

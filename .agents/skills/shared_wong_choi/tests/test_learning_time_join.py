@@ -40,6 +40,7 @@ import learning_sealed_extract as sealed
 def isolate_observation_root(monkeypatch, tmp_path):
     import learning_snapshot_observer as observer
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: tmp_path / 'control')
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: None)
 
 
 def _raw(obj):
@@ -306,13 +307,12 @@ def test_exact_venue_lookup_matches_known_venues_and_rejects_fuzzy():
     assert v.venue_state('Unknown Ascot Circuit') == 'WA'   # 覆盤用嘅近似版行為不變
 
 
-def test_observation_failure_does_not_change_acceptance(monkeypatch, tmp_path):
+def test_observation_failure_is_offline(monkeypatch, tmp_path):
     import learning_snapshot_observer as observer
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
     atom, key, manifest, sources = _fixture('nba')
-    accepted, reasons, evidence = _check('nba', atom, key, manifest, sources, tmp_path)
-    assert accepted, reasons
-    assert evidence['anchor_strength'] == 'file_consistency_only'
+    with pytest.raises(observer.WitnessOffline):
+        _check('nba', atom, key, manifest, sources, tmp_path)
     assert not list(tmp_path.iterdir())
 
 
