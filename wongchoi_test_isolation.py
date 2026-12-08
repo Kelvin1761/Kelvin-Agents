@@ -72,8 +72,10 @@ def pytest_configure(config):
     }
     # Changing HOME also changes Python's user-site lookup in child processes.
     # Preserve installed test dependencies without exposing the real home as HOME.
+    # PYTHONUSERBASE 令子程序（就算自己覆蓋 PYTHONPATH，例如 research worker）都搵到 user site 嘅 scipy 等依賴。
     pythonpath = os.environ.get('PYTHONPATH', '')
     paths['PYTHONPATH'] = os.pathsep.join(p for p in (_USER_SITE, pythonpath) if p)
+    paths['PYTHONUSERBASE'] = site.getuserbase()
     for key, value in paths.items():
         config._wongchoi_old_env[key] = os.environ.get(key)
         os.environ[key] = str(value)
