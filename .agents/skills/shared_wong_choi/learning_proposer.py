@@ -147,7 +147,7 @@ def dev_snapshot(raw, domain, window_end, *, split=None):
             if domain in ('au', 'hkjc'):
                 identity = record.get('date')
             elif domain == 'nba' and record.get('id') in (None, ''):
-                ids = learning_split.nba_dev_ids([record])
+                ids = learning_split.nba_dev_ids([record], datetime.fromisoformat(split['generated_at']))
                 identity = ids[0] if ids else None
             else:
                 identity = str(record['id']) if record.get('id') is not None else None
@@ -180,6 +180,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         split = learning_split.read_split(root, domain)
     except FileNotFoundError:
         split = None
+    if split is not None:
+        raise ValueError('sealed dev corpus export not implemented; refusing mixed baseline')
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()

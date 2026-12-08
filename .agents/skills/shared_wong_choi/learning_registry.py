@@ -25,6 +25,13 @@ SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 def validate_proposal_split(candidate, root, domain):
     split_ref = candidate.get('split')
     split = None
+    if split_ref is None:
+        try:
+            learning_split.read_split(root, domain)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('proposal split required; legacy exception not implemented')
     if split_ref is not None:
         if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
             raise ValueError('invalid proposal split')
@@ -340,6 +347,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         raise ValueError('power result not bound to proposal inputs')
     if obj['domain'] == 'au':
         verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
+    if split is not None:
+        raise ValueError('sealed dev corpus export not implemented; refusing mixed baseline')
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or

@@ -1,5 +1,5 @@
 import builtins
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -32,7 +32,7 @@ def test_symlink_refused(tmp_path):
     target.symlink_to('au.json')
     with pytest.raises(OSError):
         split.read_split(tmp_path, 'hkjc')
-    with pytest.raises(FileExistsError):
+    with pytest.raises(OSError):
         split.freeze_split(tmp_path, 'hkjc', [], 'rule', {})
 
 
@@ -72,19 +72,19 @@ def test_cli_dry_run_and_freeze(tmp_path):
 
 def test_sports_ids_boundaries_and_stability(tmp_path):
     leg = {'player': 'A', 'market': 'pts', 'ou_line': 21.5, 'side': 'over'}
-    base = {'day': '2026-11-30', 'game_tag': 'X_Y', 'state': 'won', 'legs': [leg]}
+    base = {'day': '2026-11-30', 'game_tag': 'X_Y', 'state': 'won', 'settled_at': '2026-12-01T00:00:00Z', 'legs': [leg]}
     nba = [base, {**base, 'id': 'fixed', 'state': 'lost'},
            {**base, 'state': 'void'}, {**base, 'state': 'pending'},
            {**base, 'day': '2026-12-01'}, {**base, 'day': 'invalid'}]
-    keys = split.nba_dev_ids(nba)
+    keys = split.nba_dev_ids(nba, datetime(2026, 12, 2, tzinfo=timezone.utc))
     assert keys == ['2026-11-30|X_Y|A|pts|21.5|over', 'fixed']
-    assert split._keys_hash(keys) == split._keys_hash(split.nba_dev_ids(list(reversed(nba))))
-    rows = [{'id': i, 'match_date': day, 'result_status': status} for i, day, status in [
+    assert split._keys_hash(keys) == split._keys_hash(split.nba_dev_ids(list(reversed(nba)), datetime(2026, 12, 2, tzinfo=timezone.utc)))
+    rows = [{'id': i, 'match_date': day, 'result_status': status, 'settled_at': '2026-12-01T00:00:00Z'} for i, day, status in [
         (1, '2026-11-30', 'WON'), (2, '2026-11-30', 'LOST'),
         (3, '2026-11-30', 'VOID'), (4, '2026-11-30', 'PENDING'),
         (5, '2026-12-01', 'WON')]]
-    assert split.tennis_dev_ids(rows) == ['1', '2']
-    assert split._keys_hash(split.tennis_dev_ids(rows)) == split._keys_hash(split.tennis_dev_ids(rows[::-1]))
+    assert split.tennis_dev_ids(rows, datetime(2026, 12, 2, tzinfo=timezone.utc)) == ['1', '2']
+    assert split._keys_hash(split.tennis_dev_ids(rows, datetime(2026, 12, 2, tzinfo=timezone.utc))) == split._keys_hash(split.tennis_dev_ids(rows[::-1], datetime(2026, 12, 2, tzinfo=timezone.utc)))
 
 
 def test_tennis_sql_readonly_and_cli_dry_run(tmp_path, monkeypatch, capsys):
@@ -92,9 +92,9 @@ def test_tennis_sql_readonly_and_cli_dry_run(tmp_path, monkeypatch, capsys):
     db = tmp_path / 'tennis.db'
     with sqlite3.connect(db) as conn:
         conn.executescript('CREATE TABLE featured_picks (id INTEGER, prop_id INTEGER, match_date TEXT);'
-                           'CREATE TABLE prop_tracker (id INTEGER, result_status TEXT);'
+                           'CREATE TABLE prop_tracker (id INTEGER, result_status TEXT, settled_at TEXT);'
                            "INSERT INTO featured_picks VALUES (1, 11, '2026-11-30'), (2, 12, '2026-12-01');"
-                           "INSERT INTO prop_tracker VALUES (11, 'WON'), (12, 'WON');")
+                           "INSERT INTO prop_tracker VALUES (11, 'WON', '2026-11-30T00:00:00Z'), (12, 'WON', '2026-12-01T00:00:00Z');")
     monkeypatch.setattr(split, '_tennis_db', lambda: db)
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'tennis',
@@ -112,7 +112,7 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
                                      '--control-root', str(control), '--dry-run'])
-    monkeypatch.setattr(split, '_nba_records', lambda: [{'id': 'x', 'day': '2026-11-30', 'state': 'won'}])
+    monkeypatch.setattr(split, '_nba_records', lambda: [{'id': 'x', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}])
     assert split.main() == 0
     assert '1 dev ids' in capsys.readouterr().out
     assert not control.exists()
@@ -123,7 +123,7 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
 
 
 def test_sports_freeze_manifest_and_missing_never_write(tmp_path, monkeypatch):
-    row = {'id': 'nba:2026-11-30:X:featured', 'day': '2026-11-30', 'state': 'won'}
+    row = {'id': 'nba:2026-11-30:X:featured', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}
     monkeypatch.setattr(split, '_nba_records', lambda: [row])
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
@@ -131,10 +131,48 @@ def test_sports_freeze_manifest_and_missing_never_write(tmp_path, monkeypatch):
     assert split.main() == 0
     manifest = split.read_split(control, 'nba')
     assert manifest['keys'] == [row['id']]
-    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row]))
+    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row], datetime.now(timezone.utc)))
     other = tmp_path / 'empty'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
                                      '--control-root', str(other)])
     monkeypatch.setattr(split, '_nba_records', lambda: [])
     assert split.main() == 1
     assert not other.exists()
+
+
+def test_settlement_cutoff_is_strict():
+    cutoff = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    nba = {'id': 'x', 'day': '2026-11-30', 'state': 'won'}
+    tennis = {'id': 1, 'match_date': '2026-11-30', 'result_status': 'WON'}
+    for time in (None, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', '2026-12-01T00:00:00'):
+        assert split.nba_dev_ids([{**nba, 'settled_at': time}], cutoff) == []
+        assert split.tennis_dev_ids([{**tennis, 'settled_at': time}], cutoff) == []
+    assert split.nba_dev_ids([{**nba, 'settled_at': '2026-12-01T23:59:59Z'}], cutoff) == ['x']
+    assert split.tennis_dev_ids([{**tennis, 'settled_at': '2026-12-01T23:59:59Z'}], cutoff) == ['1']
+
+
+def test_ancestor_symlink_rejected(tmp_path):
+    real = tmp_path / 'real'
+    real.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(OSError):
+        split.freeze_split(link, 'au', ['a'], 'rule', {})
+
+
+def test_manifest_resealed_content_still_rejected(tmp_path):
+    split.freeze_split(tmp_path, 'au', ['a'], 'rule', {})
+    path = tmp_path / 'learning/splits/au.json'
+    doc = json.loads(path.read_text())
+    doc['rule'] = 'changed'
+    doc['manifest_sha256'] = split._manifest_hash(doc)
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError):
+        split.read_split(tmp_path, 'au')
+
+
+def test_au_population_includes_archive(tmp_path):
+    for name in ('2024-01-01_A', 'Archive/2024-01-02_B'):
+        (tmp_path / name).mkdir(parents=True)
+    meetings = split.corpus_paths.meeting_dirs(tmp_path)
+    assert split.au_dev_dates(meetings) == ['2024-01-01']

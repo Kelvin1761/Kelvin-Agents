@@ -6,7 +6,6 @@ import argparse
 from datetime import date, datetime, timezone
 import hashlib
 import json
-import math
 import os
 import sqlite3
 from pathlib import Path
@@ -15,7 +14,11 @@ import tempfile
 
 _AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
 sys.path.insert(0, str(_AU_SCRIPTS))
-from au_eval import HOLDOUT  # noqa: E402
+from au_eval import HOLDOUT, date_partitions  # noqa: E402
+
+_SHARED_RACING = Path(__file__).resolve().parents[1] / "shared_racing" / "scripts"
+sys.path.insert(0, str(_SHARED_RACING))
+import corpus_paths  # noqa: E402
 
 
 def _dates(meeting_dirs):
@@ -33,8 +36,8 @@ def _dates(meeting_dirs):
 
 def au_dev_dates(meeting_dirs):
     dates = _dates(meeting_dirs)
-    count = max(1, math.ceil(len(dates) * HOLDOUT))
-    return dates[:-count]
+    indexes, _ = date_partitions([{'date': day} for day in dates])
+    return [dates[i] for i in indexes]
 
 
 def hkjc_dev_dates(meeting_dirs):
@@ -52,11 +55,19 @@ def _dev_day(value):
         return False
 
 
-def nba_dev_ids(records):
+def _settled_before(value, cutoff):
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return stamp.tzinfo is not None and stamp < cutoff
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def nba_dev_ids(records, cutoff):
     keys = set()
     for row in records:
         day = row.get('day')
-        if not _dev_day(day) or row.get('state') not in ('won', 'lost'):
+        if not _dev_day(day) or row.get('state') not in ('won', 'lost') or not _settled_before(row.get('settled_at'), cutoff):
             continue
         identity = row.get('id')
         if identity is None or identity == '':
@@ -71,9 +82,10 @@ def nba_dev_ids(records):
     return sorted(keys)
 
 
-def tennis_dev_ids(rows):
+def tennis_dev_ids(rows, cutoff):
     return sorted({str(row['id']) for row in rows
                    if _dev_day(row.get('match_date'))
+                   and _settled_before(row.get('settled_at'), cutoff)
                    and row.get('result_status') in ('WON', 'LOST')
                    and row.get('id') is not None})
 
@@ -84,7 +96,7 @@ def _tennis_rows(path):
     with sqlite3.connect(uri, uri=True) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(
-            "SELECT f.id, f.match_date, p.result_status FROM featured_picks f "
+            "SELECT f.id, f.match_date, p.result_status, p.settled_at FROM featured_picks f "
             "JOIN prop_tracker p ON p.id = f.prop_id "
             "WHERE f.match_date < ? AND p.result_status IN ('WON', 'LOST')", (_CUTOFF,))]
 
@@ -152,15 +164,30 @@ def _keys_hash(keys):
     return hashlib.sha256(json.dumps(keys, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def freeze_split(control_root, domain, keys, rule, source_summary):
+def _manifest_hash(manifest):
+    content = {k: v for k, v in manifest.items() if k != "manifest_sha256"}
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _reject_symlinks(path):
+    path = Path(os.path.abspath(path))
+    for part in reversed((path, *path.parents)):
+        if part.is_symlink():
+            raise OSError("split path symlink rejected")
+
+
+def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None):
     target = _path(control_root, domain)
     sorted_keys = sorted(keys)
     manifest = {'domain': domain, 'rule': rule, 'keys': sorted_keys,
                 'keys_sha256': _keys_hash(sorted_keys),
                 'generator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                'generated_at': datetime.now(timezone.utc).isoformat(),
+                'generated_at': (generated_at or datetime.now(timezone.utc)).isoformat(),
                 'source_summary': source_summary}
+    _reject_symlinks(target)
+    manifest['manifest_sha256'] = _manifest_hash(manifest)
     target.parent.mkdir(parents=True, exist_ok=True)
+    _reject_symlinks(target)
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=target.parent, delete=False) as f:
@@ -170,6 +197,13 @@ def freeze_split(control_root, domain, keys, rule, source_summary):
             f.flush()
             os.fsync(f.fileno())
         os.link(tmp, target)
+        seal = target.with_suffix('.sha256')
+        _reject_symlinks(seal)
+        fd = os.open(seal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii') as f:
+            f.write(hashlib.sha256(target.read_bytes()).hexdigest() + '\n')
+            f.flush()
+            os.fsync(f.fileno())
     finally:
         if tmp is not None:
             os.unlink(tmp)
@@ -178,14 +212,27 @@ def freeze_split(control_root, domain, keys, rule, source_summary):
 
 def read_split(control_root, domain):
     target = _path(control_root, domain)
+    _reject_symlinks(target)
     fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, encoding='utf-8') as f:
-        manifest = json.load(f)
+    with os.fdopen(fd, 'rb') as f:
+        raw = f.read()
+    seal = target.with_suffix('.sha256')
+    _reject_symlinks(seal)
+    try:
+        fd = os.open(seal, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError as exc:
+        raise ValueError('split manifest seal missing') from exc
+    with os.fdopen(fd, encoding='ascii') as f:
+        if f.read().strip() != hashlib.sha256(raw).hexdigest():
+            raise ValueError('split manifest seal mismatch')
+    manifest = json.loads(raw)
     if not isinstance(manifest, dict):
         raise ValueError('invalid split manifest')
     for field in ('rule', 'generated_at', 'source_summary'):
         if field not in manifest:
             raise ValueError('missing split manifest field: ' + field)
+    if manifest.get('manifest_sha256') != _manifest_hash(manifest):
+        raise ValueError('split manifest digest mismatch')
     keys = manifest['keys']
     if (manifest['domain'] != domain or not isinstance(keys, list)
             or not all(isinstance(key, str) for key in keys)
@@ -207,9 +254,10 @@ def main():
     freeze.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.domain in ('nba', 'tennis'):
+        cutoff = datetime.now(timezone.utc)
         try:
             rows = _nba_records() if args.domain == 'nba' else _tennis_rows(_tennis_db())
-            keys = (nba_dev_ids if args.domain == 'nba' else tennis_dev_ids)(rows)
+            keys = (nba_dev_ids if args.domain == 'nba' else tennis_dev_ids)(rows, cutoff)
             if not keys:
                 raise ValueError('no eligible records')
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, ImportError) as exc:
@@ -219,11 +267,13 @@ def main():
         if not args.dry_run:
             freeze_split(args.control_root, args.domain, keys,
                          'settled non-void picks; date before 2026-12-01',
-                         {'source': 'nba_tracking' if args.domain == 'nba' else 'featured_picks'})
+                         {'source': 'nba_tracking' if args.domain == 'nba' else 'featured_picks',
+                          'settlement_cutoff': cutoff.isoformat()}, generated_at=cutoff)
         return 0
     if args.corpus_root is None:
         parser.error('--corpus-root is required for au and hkjc')
-    meetings = [p for p in args.corpus_root.iterdir() if p.is_dir()]
+    meetings = (corpus_paths.meeting_dirs(args.corpus_root) if args.domain == 'au'
+                else [p for p in args.corpus_root.iterdir() if p.is_dir()])
     keys = (au_dev_dates if args.domain == 'au' else hkjc_dev_dates)(meetings)
     print(f'{args.domain}: {len(keys)} dev dates')
     if not args.dry_run:
