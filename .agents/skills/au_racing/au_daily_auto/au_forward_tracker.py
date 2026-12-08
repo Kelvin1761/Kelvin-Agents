@@ -241,10 +241,11 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if test.key.startswith("learn_"):
             # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
             # au-speed-shadow 冇 verdict），保持舊行為。
-            if evaluation is not None and not (isinstance(evaluation, dict) and isinstance(evaluation.get("verdict"), str)):
+            valid = isinstance(evaluation, dict) and isinstance(evaluation.get("verdict"), str) and evaluation["verdict"]
+            if (evaluation is not None or status.get("outcomes_visible")) and not valid:
                 out["error"] = f"{path.name}: evaluation 格式唔啱"
                 return out
-            out["done"] = bool(status.get("outcomes_visible") is True or evaluation)
+            out["done"] = bool(valid)          # 只憑有效判決標記已判（Sol r4）
         else:
             out["done"] = bool(status.get("outcomes_visible") or evaluation)
         out["verdict"] = evaluation.get("verdict") if isinstance(evaluation, dict) else None

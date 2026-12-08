@@ -770,42 +770,53 @@ def seal_once(path: Path, payload: dict) -> None:
         os.unlink(tmp)
 
 
-def corpus_scan_ok(root: Path) -> bool:
-    """嚴格掃語料根：corpus_paths.meeting_dirs 會吞 OSError（少咗場次都照返），所以盲封到期前要另外核實
-    每個根都讀得到；讀唔到 = 唔可以將「睇唔到」當「缺數」永久封存（Sol r3）。"""
+def strict_meeting_list(root: Path, since: str) -> list[Path]:
+    """自學家族專用嘅嚴格場次列舉（Sol r3–r4）：同 corpus_paths.meeting_dirs 一樣嘅來源（主根＋Archive＋catalog，
+    剔排除名單），但 Archive 探查同每個根嘅完整 scandir 有任何 OSError 都拋出 —— 唔准將「睇唔到」當「冇場」。
+    到期判斷同收集數據都用呢一次列舉。"""
+    import stat as _stat
     sys.path.insert(0, str(SKILLS / "shared_racing" / "scripts"))
-    from corpus_paths import corpus_roots
-    try:
-        bases = list(corpus_roots(Path(root)))
-        if not bases:
-            return False
-        for base in bases:
-            next(iter(os.scandir(base)), None)
-    except OSError:
-        return False
-    return True
+    import corpus_paths as CP
+    root = Path(root)
+    bases = [root]
+    for name in CP.ARCHIVE_DIRNAMES:
+        try:
+            st = os.stat(root / name)
+        except FileNotFoundError:
+            continue
+        if _stat.S_ISDIR(st.st_mode):
+            bases.append(root / name)
+    out: dict[str, Path] = {}
+    for base in bases:
+        with os.scandir(base) as it:
+            for entry in it:
+                if entry.is_dir() and CP.MEETING_NAME.match(entry.name):
+                    out.setdefault(entry.name, Path(entry.path))
+    for logical, path in CP._au_catalog_meetings(root):
+        if CP.MEETING_NAME.match(logical):
+            out[logical] = Path(path)
+    exclusions = CP._exclusions_for_root(root)
+    return [out[k] for k in sorted(out, reverse=True) if k not in exclusions and k[:10] >= since]
 
 
 def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, list, list]:
     """→ (per {id: races｜None=到期未定}, waiting, offline)。到期一律先盲封（之後唔准翻案）；
-    語料根讀唔到就唔封，當等緊。"""
+    場次列舉有任何錯 = 成個家族擋住（offline），一樣都唔封。"""
     per, waiting, offline = {}, [], []
-    scan_ok = None
+    try:
+        meetings = strict_meeting_list(root, CALIBRATION_SINCE)
+    except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
+        return {}, [a.id for a in members], [f"corpus_scan_failed: {type(exc).__name__}"]
     for arm in members:
         if registered_expiry_path(arm).exists():
             per[arm.id] = None
             continue
-        races, sources = collect(arm, H1.meeting_list(root, CALIBRATION_SINCE), load_frozen(arm))
+        races, sources = collect(arm, meetings, load_frozen(arm))
         offline += sources["offline"]
         counts = forward_counts(arm, races)
         if counts["cutoff"] is not None:
             per[arm.id] = races
         elif today > arm.end_date and not sources["offline"]:
-            if scan_ok is None:
-                scan_ok = corpus_scan_ok(root)
-            if not scan_ok:
-                waiting.append(arm.id)
-                continue
             seal_expiry(arm, counts)
             per[arm.id] = None
         else:
@@ -919,7 +930,8 @@ class NonProductionJudge(RuntimeError):
 
 def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_root: Path | None = None) -> dict:
     out_dir = Path(out_path).resolve().parent
-    locked_dirs = {verdict_path(arm).resolve().parent}
+    locked_dirs = {verdict_path(arm).resolve().parent,
+                   (production_learning_root() / "forward_verdicts").resolve()}   # 換根都唔准寫正式鎖目錄（Sol r4）
     if arm.registered:
         locked_dirs.add(registered_family_lock_path(arm.family_id).resolve().parent)
     if out_dir in locked_dirs:
@@ -927,8 +939,11 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     locked = load_verdict(arm)
     if locked:
         previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
+        undetermined = (locked.get("evaluation") or {}).get("verdict") == "UNDETERMINED"
         st = dict(previous, experiment=arm.id, evaluation=locked["evaluation"], outcomes_visible=True,
-                  state="evaluated", ready=True, verdict_file=str(verdict_storage_path(arm)))
+                  state="evaluated", ready=not undetermined, verdict_file=str(verdict_storage_path(arm)))
+        if undetermined:
+            st["expired"] = True          # 「未定」重讀都唔可以變「夠數」（Sol r4）
         if previous != st:
             H1._atomic_write(out_path, st)
         return st

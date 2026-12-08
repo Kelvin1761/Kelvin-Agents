@@ -172,6 +172,7 @@ def test_static_arms_unchanged_by_registration_filter():
 
 def _patch_collect(monkeypatch, ready_ids):
     monkeypatch.setattr(F.H1, "meeting_list", lambda r, s: [])
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
     monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([{"arm": arm.id}], {"offline": []}))
     monkeypatch.setattr(F, "forward_counts",
                         lambda arm, races: {"cutoff": "2027-02-01" if arm.id in ready_ids else None})
@@ -495,18 +496,33 @@ def test_scan_failure_never_seals_expiry(learn, tmp_path, monkeypatch):
     prod = tmp_path / "au"
     prod.mkdir()
     _patch_collect(monkeypatch, set())
-    monkeypatch.setattr(F, "corpus_scan_ok", lambda root: False)
+
+    def boom(root, since):
+        raise PermissionError("Archive")
+    monkeypatch.setattr(F, "strict_meeting_list", boom)
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
-    assert got == {"state": "waiting_family", "waiting_for": ["L-au-1"]}
+    assert got["state"] == "blocked_offline" and "corpus_scan_failed" in got["blocked"][0]
     assert not F.registered_expiry_path(F.registered()[0]["L-au-1"]).exists()
 
 
-def test_corpus_scan_ok_detects_unreadable_root(tmp_path, monkeypatch):
-    import corpus_paths
-    monkeypatch.setattr(corpus_paths, "corpus_roots", lambda root: [tmp_path / "missing"])
-    assert F.corpus_scan_ok(tmp_path) is False
-    monkeypatch.setattr(corpus_paths, "corpus_roots", lambda root: [tmp_path])
-    assert F.corpus_scan_ok(tmp_path) is True
+def test_strict_meeting_list_raises_on_archive_or_listing_error(tmp_path, monkeypatch):
+    import corpus_paths as CP
+    monkeypatch.setattr(CP, "_au_catalog_meetings", lambda root: [])
+    monkeypatch.setattr(CP, "_exclusions_for_root", lambda root: {"2026-12-02 Skip": {}})
+    for name in ("2026-12-01 A", "2026-12-02 Skip", "2026-11-01 Old"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "Archive" / "2026-12-03 B").mkdir(parents=True)
+    got = [m.name for m in F.strict_meeting_list(tmp_path, "2026-12-01")]
+    assert got == ["2026-12-03 B", "2026-12-01 A"]
+    real_stat = F.os.stat
+
+    def bad_stat(path, *a, **k):
+        if str(path).endswith("Archive"):
+            raise PermissionError("denied")
+        return real_stat(path, *a, **k)
+    monkeypatch.setattr(F.os, "stat", bad_stat)
+    with pytest.raises(PermissionError):
+        F.strict_meeting_list(tmp_path, "2026-12-01")          # Archive 探查唔准吞錯
 
 
 def test_status_after_sealed_expiry_never_reports_ready(learn, monkeypatch):
@@ -531,3 +547,35 @@ def test_tracker_rejects_malformed_learned_evaluation_but_keeps_static(tmp_path)
     report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(learned, static))
     assert report["learn_x"]["error"] and not report["learn_x"]["done"]
     assert report["st"]["done"] and len(sent) == 1 and "靜態" in sent[0]
+
+
+# 8. Sol r4 追加
+
+def test_static_output_cannot_target_trusted_lock_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "trusted")
+    monkeypatch.setattr(F, "verdict_path", lambda arm: tmp_path / "elsewhere" / f"{arm.id}.json")   # 換咗根
+    (tmp_path / "trusted" / "forward_verdicts").mkdir(parents=True)
+    with pytest.raises(ValueError, match="判決鎖目錄"):
+        F.run_arm(F.ARMS["EXP-20261126-01"], "status", tmp_path / "trusted" / "forward_verdicts" / "x.json", tmp_path)
+
+
+def test_rereading_undetermined_stays_not_ready(learn, tmp_path):
+    _root, _state, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    lock = F.registered_family_lock_path(FAMILY)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"arms": {"L-au-1": {"frozen_sha256": arm.sha256,
+                                                     "evaluation": {"verdict": "UNDETERMINED"}}}}))
+    st = F.run_arm(arm, "status", tmp_path / "w" / "o.json", tmp_path)
+    assert st["ready"] is False and st["expired"] is True and st["outcomes_visible"] is True
+
+
+def test_tracker_null_verdict_does_not_burn_notification(tmp_path):
+    import au_forward_tracker as T
+    t = T.ForwardTest("learn_x", "自學", "L-x", "status_file", 3, "場", "a", status_file="l.json", ready_from_status=True)
+    (tmp_path / "l.json").write_text(json.dumps({"races_collected": 1, "ready": False, "outcomes_visible": True,
+                                                  "evaluation": None}))
+    sent = []
+    report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(t,))
+    assert report["learn_x"]["error"] and not report["learn_x"]["done"] and sent == []
