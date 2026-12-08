@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import csv
+import fcntl
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import hashlib
 import inspect
@@ -77,40 +78,40 @@ def contract_dates(domain, root, *, win=None):
                       'dev_date_count': len(keys)}
     if domain != 'au':
         raise ValueError('unsupported racing domain')
-    roots = corpus_paths.corpus_roots(root)
-    names = []
-    for base in roots:
-        with os.scandir(base) as entries:
-            names.extend(entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
-    if root.name.lower() == 'au_racing':
-        # Catalog metadata provides logical meeting names; resolving it normally
-        # hashes full artifacts, including holdout contents, so do not do that.
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from shared_wong_choi import corpus_catalog
-        for _, record in corpus_catalog._load_records(corpus_catalog.default_catalog_root()):
-            if (str(record.get('domain', '')).lower() != 'au' or
-                    str(record.get('artifact_class', '')).lower() not in corpus_catalog.MEETING_ARTIFACT_CLASSES):
-                continue
-            source, destination = record.get('source'), record.get('destination')
-            if (not isinstance(source, str) or not isinstance(destination, str) or
-                    not Path(source).is_absolute() or not Path(destination).is_absolute() or
-                    not isinstance(record.get('source_digest'), dict) or
-                    record['source_digest'] != record.get('destination_digest') or
-                    not (Path(source).is_dir() or Path(destination).is_dir())):
-                raise ValueError('unavailable or invalid AU catalog metadata')
-            names.append(Path(source).name)
-        excluded = corpus_paths._exclusions_for_root(root)
-        names = [name for name in names if name not in excluded]
-    with (root / 'AU_Historical_Raw_Race_Results.csv').open(newline='', encoding='utf-8-sig') as stream:
-        reader = csv.reader(stream)
-        header = next(reader)
-        column = header.index('Date')
-        result_dates = {row[column].strip() for row in reader if len(row) > column}
-    dates = [day for day in _dates(names) if day >= '2026-08-05' and day in result_dates]
+    from au_archive_calibrator import (load_historical_results, detect_meeting_date,
+        detect_meeting_track, parse_int, choose_track_rows, normalize_horse_name,
+        get_true_horse_name)
+    results = load_historical_results(root / 'AU_Historical_Raw_Race_Results.csv')
+    dates = set()
+    for meeting in sorted(corpus_paths.meeting_dirs(root)):
+        day = detect_meeting_date(meeting)
+        if not day or day < '2026-08-05':
+            continue
+        files = sorted(meeting.glob('Race_*_Logic.json'),
+                       key=lambda p: parse_int(p.stem.split('_')[1], 999))
+        if not files:
+            continue
+        sample = json.loads(files[0].read_text(encoding='utf-8'))
+        track = detect_meeting_track(meeting, sample)
+        if not track:
+            continue
+        for path in files:
+            logic = json.loads(path.read_text(encoding='utf-8'))
+            number = parse_int(logic.get('race_analysis', {}).get('race_number')) or parse_int(path.stem.split('_')[1])
+            rows = choose_track_rows(results.get((day, number), []), track)
+            lookup = {normalize_horse_name(row['horse_slug']): row for row in rows}
+            positions = [lookup[name]['pos'] for horse in logic.get('horses', {}).values()
+                         if (name := normalize_horse_name(get_true_horse_name(horse))) in lookup]
+            if len(positions) >= 4 and 1 in positions and sum(pos <= 3 for pos in positions) >= 3:
+                dates.add(day)
+                break
+    dates = sorted(dates)
     keys = au_dev_dates(dates)
-    return keys, {'split_version': 'directory-date-v1', 'source_roots': [str(p) for p in roots],
+    return keys, {'split_version': 'official-race-date-v1',
+                  'source_roots': [str(p) for p in corpus_paths.corpus_roots(root)],
                   'source_function_sha256': _SOURCE_HASHES[domain],
-                  'clean_from': '2026-08-05', 'eligible_dates': dates, 'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
+                  'clean_from': '2026-08-05', 'eligible_dates': dates,
+                  'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
                   'dev_date_count': len(keys)}
 
 _SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_dates)
@@ -234,9 +235,9 @@ def _tennis_db():
 def _path(control_root, domain, version=None):
     if domain not in ('au', 'hkjc', 'nba', 'tennis'):
         raise ValueError('unsupported domain')
-    suffix = '' if version in (None, 1) else f'.v{version}'
-    if version is not None and (type(version) is not int or version < 1):
-        raise ValueError('invalid split version')
+    if version is not None and (type(version) is not int or version != 1):
+        raise ValueError('rotation not supported yet')
+    suffix = ''
     return _reject_symlinks(Path(control_root) / 'learning' / 'splits' / f'{domain}{suffix}.json')
 
 
@@ -292,7 +293,28 @@ def optional_split(control_root, domain):
     return read_split(control_root, domain)
 
 
+@contextmanager
+def _split_lock(target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = _reject_symlinks(target.parent / '.split.lock')
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None, new_version=False):
+    if new_version:
+        raise ValueError('rotation not supported yet')
+    target = _path(control_root, domain)
+    with _split_lock(target):
+        return _freeze_locked(control_root, domain, keys, rule, source_summary, generated_at=generated_at)
+
+
+def _freeze_locked(control_root, domain, keys, rule, source_summary, *, generated_at=None):
     target = _path(control_root, domain)
     sorted_keys = sorted(keys)
     if os.path.lexists(target.with_suffix('.sha256')):
@@ -301,27 +323,9 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
                 and existing['source_summary'] == source_summary
                 and existing.get('exempt_proposals', []) == _exempt_proposals(control_root, domain)):
             return existing
-        if not new_version:
-            raise FileExistsError('split differs; use --new-version')
-        if domain == 'au':
-            prior_version = 1
-            while os.path.exists(_path(control_root, domain, prior_version).with_suffix('.sha256')):
-                prior = read_split(control_root, domain, version=prior_version)
-                index = prior.get('source_summary', {}).get('eligible_dates')
-                if (not isinstance(index, list) or index != sorted(set(index)) or
-                        _keys_hash(index) != prior.get('source_summary', {}).get('date_index_sha256')):
-                    raise ValueError('old AU eligible date index unavailable')
-                if set(sorted_keys) & (set(index) - set(prior['keys'])):
-                    raise ValueError('new dev overlaps old holdout')
-                prior_version += 1
-        version = 2
-        while os.path.lexists(_path(control_root, domain, version).with_suffix('.sha256')):
-            version += 1
-        target = _path(control_root, domain, version)
-    # A JSON without a seal is an interrupted publication, not a version.
-    if os.path.lexists(target) and not os.path.lexists(target.with_suffix('.sha256')):
-        _reject_symlinks(target)
-        target.unlink()
+        raise FileExistsError('split differs; rotation not supported yet')
+    if os.path.lexists(target):
+        _reject_symlinks(target).unlink()
     manifest = {'domain': domain, 'rule': rule, 'keys': sorted_keys,
                 'keys_sha256': _keys_hash(sorted_keys),
                 'generator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -368,23 +372,6 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
 
 
 def read_split(control_root, domain, *, version=None):
-    if version is None:
-        base = _path(control_root, domain)
-        directory = base.parent
-        versions = set()
-        if directory.exists():
-            for entry in directory.iterdir():
-                match = re.fullmatch(re.escape(domain) + r'\.v(\d+)\.(?:json|sha256)', entry.name)
-                if match and entry.name.endswith('.sha256'):
-                    versions.add(int(match.group(1)))
-        if versions:
-            if min(versions) < 2 or versions != set(range(2, max(versions) + 1)):
-                raise ValueError('split version chain has a gap')
-            # Validate the complete chain; never silently fall back to an older seal.
-            _read_split_file(control_root, domain, None)
-            for current in range(2, max(versions) + 1):
-                manifest = _read_split_file(control_root, domain, current)
-            return manifest
     return _read_split_file(control_root, domain, version)
 
 
@@ -453,12 +440,9 @@ def _record_key(record, domain, manifest):
 
 
 def split_version(control_root, domain, manifest):
-    version = 1
-    while True:
-        current = read_split(control_root, domain, version=version)
-        if current['manifest_sha256'] == manifest['manifest_sha256']:
-            return version
-        version += 1
+    if read_split(control_root, domain, version=1)['manifest_sha256'] != manifest['manifest_sha256']:
+        raise ValueError('split manifest mismatch')
+    return 1
 
 
 def dev_path(control_root, domain, version):
@@ -484,28 +468,35 @@ def export_dev(control_root, domain, raw_bytes):
     _reject_symlinks(target)
     _reject_symlinks(seal)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode='wb', dir=target.parent, delete=False) as f:
-            tmp = f.name
-            f.write(raw)
-            f.flush()
-            os.fsync(f.fileno())
-        # Reserve the seal first: neither an existing data file nor seal is overwritten.
-        fd = os.open(seal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with _split_lock(target):
+        if os.path.lexists(seal):
+            raise FileExistsError('dev corpus already sealed')
+        if os.path.lexists(target):
+            _reject_symlinks(target).unlink()
+        _atomic_publish(target, raw, digest)
+    return digest
+
+
+def _atomic_publish(target, raw, digest):
+    for path, data in ((target, raw), (target.with_suffix('.sha256'), (digest + '\n').encode('ascii'))):
+        _reject_symlinks(path)
+        tmp = None
         try:
-            with os.fdopen(fd, 'w', encoding='ascii') as f:
-                f.write(digest + '\n')
+            with tempfile.NamedTemporaryFile(mode='wb', dir=target.parent, delete=False) as f:
+                tmp = f.name
+                f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.link(tmp, target)
-        except BaseException:
-            os.unlink(seal)
-            raise
-    finally:
-        if tmp is not None:
-            os.unlink(tmp)
-    return digest
+            os.replace(tmp, path)
+            tmp = None
+            fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            if tmp is not None:
+                os.unlink(tmp)
 
 
 def read_dev(control_root, domain, *, with_digest=False, version=None):
@@ -547,6 +538,8 @@ def main():
     freeze.add_argument('--new-version', action='store_true')
     freeze.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
+    if args.new_version:
+        parser.error('rotation not supported yet')
     if args.domain in ('nba', 'tennis'):
         if not args.cutoff_utc and not args.dry_run:
             parser.error('--cutoff-utc is required for sports freezes')

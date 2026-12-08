@@ -260,47 +260,9 @@ def test_cutoff_inclusive_and_versioned_write_once(tmp_path):
     assert split.freeze_split(tmp_path, 'nba', ids, 'rule', {'settlement_cutoff': cutoff.isoformat()}) == first
     with pytest.raises(FileExistsError):
         split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {})
-    second = split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {}, new_version=True)
-    assert split.read_split(tmp_path, 'nba') == second
-    assert split.read_split(tmp_path, 'nba', version=1) == first
-    assert split.read_split(tmp_path, 'nba', version=2) == second
-
-
-def test_contract_directory_names_only(tmp_path, monkeypatch):
-    au = tmp_path / 'au'
-    hk = tmp_path / 'hk'
-    for root, names in ((au, ['2026-08-04_old', '2026-08-05_A', '2026-08-06_B', 'Archive/2026-08-07_C', 'Archive/2026-08-05_duplicate']),
-                        (hk, ['2020-09-01_ShaTin', '2024-07-31_HappyValley',
-                              '2024-09-01_ShaTin', '2021-01-01_other'])):
-        for name in names:
-            (root / name).mkdir(parents=True, exist_ok=True)
-    (au / 'AU_Historical_Raw_Race_Results.csv').write_text('Date,Pos\n2026-08-05,1\n2026-08-06,1\n2026-08-07,1\n')
-    keys, summary = split.contract_dates('au', au)
-    assert keys == ['2026-08-05', '2026-08-06']
-    assert summary['date_count'] == 3 and len(summary['source_function_sha256']) == 64
-    assert summary['clean_from'] == '2026-08-05'
-
-
-
-def test_au_catalog_names_and_exclusions_without_artifact_reads(tmp_path, monkeypatch):
-    sys.path.insert(0, str(Path(split.__file__).resolve().parents[1]))
-    from shared_wong_choi import corpus_catalog
-    root = tmp_path / 'AU_Racing'
-    root.mkdir()
-    (root / '2026-08-05_keep').mkdir()
-    (root / '2026-08-06_excluded').mkdir()
-    (root / 'AU_Historical_Raw_Race_Results.csv').write_text('Date,Pos\n2026-08-05,1\n2026-08-06,1\n2026-08-07,1\n')
-    warm = tmp_path / 'warm'
-    warm.mkdir()
-    records = [(tmp_path / 'record', {'domain': 'au', 'artifact_class': 'settled-meeting',
-        'source': str(root / '2026-08-07_archived'), 'destination': str(warm),
-        'source_digest': {'sha256': 'x'}, 'destination_digest': {'sha256': 'x'}})]
-    monkeypatch.setattr(corpus_catalog, '_load_records', lambda _: records)
-    monkeypatch.setattr(split.corpus_paths, '_exclusions_for_root', lambda _: {'2026-08-06_excluded': {}})
-    monkeypatch.setattr(corpus_catalog, '_verified_copy', lambda *args: pytest.fail('artifact read'))
-    keys, summary = split.contract_dates('au', root)
-    assert keys == ['2026-08-05']
-    assert summary['date_count'] == 2
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.freeze_split(tmp_path, 'nba', ids, 'rule', {}, new_version=True)
+    assert split.read_split(tmp_path, 'nba') == first
 
 
 def test_hkjc_replay_date_only_excludes_holdout(tmp_path, monkeypatch):
@@ -339,14 +301,10 @@ def test_hkjc_missing_root_fails(tmp_path):
         split.contract_dates('hkjc', tmp_path / 'missing', win=('2020-09-01', '2024-07-31'))
 
 
-def test_latest_chain_fails_closed_and_proposer_uses_latest(tmp_path):
-    import learning_proposer as proposer
-    dates = ['2024-01-01']
-    summary = {'eligible_dates': dates, 'date_index_sha256': split._keys_hash(dates)}
-    split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'one', summary)
-    second = split.freeze_split(tmp_path, 'au', ['2024-01-02'], 'two', {}, new_version=True)
-    latest = split.optional_split(tmp_path, 'au')
-    assert latest == second
-    assert proposer.window_details(b'', 'au', None, split=latest)['window_end'] == '2024-01-02'
-    (tmp_path / 'learning/splits/au.v2.sha256').unlink()
-    assert split.read_split(tmp_path, 'au')['keys'] == ['2024-01-01']
+def test_rotation_rejected(tmp_path):
+    first = split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'one', {})
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.freeze_split(tmp_path, 'au', ['2024-01-02'], 'two', {}, new_version=True)
+    with pytest.raises(ValueError, match='rotation not supported yet'):
+        split.read_split(tmp_path, 'au', version=2)
+    assert split.optional_split(tmp_path, 'au') == first

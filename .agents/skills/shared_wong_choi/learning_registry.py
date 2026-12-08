@@ -45,20 +45,9 @@ def validate_proposal_split(candidate, root, domain, proposal_sha=None):
         if split['manifest_sha256'] != split_ref['manifest_sha256']:
             raise ValueError('proposal split mismatch')
     elif fields == {'domain', 'keys_sha256'}:
-        # Legacy proposals bind to the unique sealed version with these keys.
-        matches = []
-        version = 1
-        while True:
-            try:
-                item = learning_split.read_split(root, domain, version=version)
-            except FileNotFoundError:
-                break
-            if item['keys_sha256'] == split_ref['keys_sha256']:
-                matches.append(item)
-            version += 1
-        if len(matches) != 1:
+        # Legacy references bind to the sole supported v1 split.
+        if split is None:
             raise ValueError('proposal split mismatch')
-        split = matches[0]
     else:
         raise ValueError('invalid proposal split')
     if split['keys_sha256'] != split_ref['keys_sha256']:
