@@ -101,7 +101,19 @@ def learn(tmp_path, monkeypatch):
 
 
 def _seal(row, raw):
-    sources = {"Race_Start_Times.sealed.json": raw} if raw is not None else {}
+    sources = {}
+    if raw is not None:
+        doc = json.loads(raw)
+        # Complete source timetable and timezone provenance, as captured by the sealer.
+        races = doc['races']
+        for n in ('1', '2', '3'):
+            races.setdefault(n, next(iter(races.values())))
+        venue = row['meeting'][11:].rsplit(' Race 1-', 1)[0]
+        table = json.dumps({'venue': venue, 'races': races}).encode()
+        sources['Race_Start_Times.json'] = table
+        doc['source'] = {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(table).hexdigest()}
+        doc['tz_basis'] = {'timezone': 'Australia/Sydney', 'state': 'NSW', 'source': 'venue_state_exact'}
+        sources['Race_Start_Times.sealed.json'] = json.dumps(doc).encode()
     manifest = {"domain": "au", "event_id": row["meeting"], "append_only": True,
                 "created_at": row["published_at"], "files": [
                     {"name": name, "sha256": hashlib.sha256(data).hexdigest()} for name, data in sources.items()]}
@@ -111,10 +123,10 @@ def _seal(row, raw):
     return row
 
 
-def _race(date, race, pub, meeting="M"):
-    row = {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
+def _race(date, race, pub, meeting="Randwick"):
+    row = {"date": date, "meeting": f"{date} {meeting} Race 1-3", "race": race, "source": F.SOURCE_TAG,
            "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
-    return _seal(row, json.dumps({"decision_at": pub, "missing": [], "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode())
+    return _seal(row, json.dumps({"decision_at": pub, "missing": [], "races": {"1": date + "T10:00:00+00:00", str(race): date + "T10:00:00+00:00"}}).encode())
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -182,6 +194,19 @@ def test_only_post_registration_snapshots_count_and_dedup(learn):
     assert c["races"] == 2 and c["days"] == 2 and c["cutoff"] is None              # 要 3 場
     c = F.forward_counts(arm, races + [_race("2026-12-11", 2, "2026-12-11T01:00:00+00:00")])
     assert c["cutoff"] == "2026-12-11"
+
+
+def test_first_cutoff_is_scoped_to_meeting_date_and_venue(learn):
+    _, _, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    early = _race('2026-12-10', 1, '2026-12-10T04:00:00+00:00')
+    _seal(early, json.dumps({'decision_at': early['published_at'], 'missing': [],
+                            'races': {'1': '2026-12-10T05:00:00+00:00'}}).encode())
+    other_venue = _race('2026-12-10', 1, '2026-12-10T06:00:00+00:00', 'Warwick Farm')
+    next_day = _race('2026-12-11', 1, '2026-12-11T06:00:00+00:00')
+    kept, excluded = F._registration_sample(arm, [early, other_venue, next_day])
+    assert len(kept) == 3 and not excluded
 
 
 def test_races_after_end_date_do_not_count(learn, monkeypatch):
@@ -685,10 +710,10 @@ def test_strict_core_matches_core_and_verifies_snapshot(tmp_path):
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(core)
     assert strict.find_existing_results_file("au", meeting) == core.find_existing_results_file("au", meeting)
-    assert strict.select_prerace_snapshot(meeting, "au") == core.select_prerace_snapshot(meeting, "au")
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True) == core.select_prerace_snapshot(meeting, "au")
     (snap / "Race_1_Logic.json").write_text("{ }")                         # 改一個 byte
     with pytest.raises(ValueError, match="hash mismatch"):
-        F.StrictJudgeCore(core).select_prerace_snapshot(meeting, "au")     # 新判決：揀嗰陣已拋
+        F.StrictJudgeCore(core).select_prerace_snapshot(meeting, "au", calibration=True)     # 新判決：揀嗰陣已拋
     with pytest.raises(ValueError, match="驗證後被改"):
         strict.read_verified(snap, "Race_1_Logic.json")                    # 同一判決（有緩存）：讀嗰陣拋
     empty = tmp_path / "2026-12-12 Flemington"
@@ -806,7 +831,7 @@ def test_logic_read_through_verified_bytes(tmp_path):
     meeting.mkdir()
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(F.H1._core())
-    assert strict.select_prerace_snapshot(meeting, "au")[0] == snap
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True)[0] == snap
     assert F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified) == {}
     (snap / "Race_1_Logic.json").write_text('{"horses": {}}')                  # 驗完先換
     with pytest.raises(ValueError, match="驗證後被改"):
@@ -824,13 +849,13 @@ def test_pinned_snapshot_never_falls_back_when_newest_vanishes(tmp_path):
     _snapshot(meeting, created="2026-12-11T08:00:00+11:00", name="s1")
     newest = _snapshot(meeting, created="2026-12-11T09:00:00+11:00", name="s2")
     strict = F.StrictJudgeCore(F.H1._core())
-    first = strict.select_prerace_snapshot(meeting, "au")
+    first = strict.select_prerace_snapshot(meeting, "au", calibration=True)
     assert first[0] == newest
-    assert strict.select_prerace_snapshot(meeting, "au") == first          # 重用同一個選擇
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True) == first          # 重用同一個選擇
     shutil.rmtree(newest)
-    assert F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")[0].name == "s1"  # 新核心會回退
+    assert F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au", calibration=True)[0].name == "s1"  # 新核心會回退
     with pytest.raises(OSError):
-        strict.select_prerace_snapshot(meeting, "au")                      # 同一判決：擋住，唔回退
+        strict.select_prerace_snapshot(meeting, "au", calibration=True)                      # 同一判決：擋住，唔回退
 
 
 def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
@@ -839,7 +864,7 @@ def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
     meeting.mkdir()
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(F.H1._core())
-    strict.select_prerace_snapshot(meeting, "au")
+    strict.select_prerace_snapshot(meeting, "au", calibration=True)
     (snap / "Race_1_Logic.json").write_text("[]")
     m = json.loads((snap / "manifest.json").read_text())
     for item in m["files"]:
@@ -847,7 +872,7 @@ def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
             item["sha256"] = h.sha256(b"[]").hexdigest()
     (snap / "manifest.json").write_text(json.dumps(m))                     # 連 manifest 一齊換
     with pytest.raises(ValueError, match="判決期間被改"):
-        strict.select_prerace_snapshot(meeting, "au")
+        strict.select_prerace_snapshot(meeting, "au", calibration=True)
 
 
 def test_judgement_shares_one_strict_core_across_closure(learn, tmp_path, monkeypatch):
@@ -1166,7 +1191,7 @@ def test_registered_requires_witness_and_quarantines_both_time_conflicts(learn, 
     assert F._registration_sample(arm, [row])[1] == {"no_witness": 1}
     other = dict(row)
     doc = json.loads(row["sealed_sources"]["Race_Start_Times.sealed.json"])
-    doc["races"]["1"] = "2026-12-11T22:00:00+00:00"
+    doc["races"]["1"] = "2026-12-11T09:00:00+00:00"
     _seal(other, json.dumps(doc).encode())
     assert F._registration_sample(arm, [row, other])[1] == {"conflict": 2}
 
@@ -1197,7 +1222,7 @@ def test_rescheduled_old_snapshot_is_compared_past_live_cutoff(learn, tmp_path, 
     _, _, add = learn
     add("L-au-1")
     arm = F.registered()[0]["L-au-1"]
-    meeting = tmp_path / "2026-12-11 M"
+    meeting = tmp_path / "2026-12-11 Randwick Race 1-3"
     meeting.mkdir()
     def snapshot(name, published, first):
         row = _race("2026-12-11", 1, published)
