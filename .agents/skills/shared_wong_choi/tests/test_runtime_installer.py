@@ -494,7 +494,8 @@ def _restore_fixture(tmp_path: Path) -> tuple[dict[str, str], Path, Path, Path]:
            "WC_RESTORE_POLL_SECONDS": "0.01", "WC_RESTORE_RETRY_SECONDS": "0.01",
            "WC_RESTORE_UNLOAD_POLLS": "20",
            # Hermetic: never read the real control root's paused-launchd markers.
-           "WONGCHOI_CONTROL_STATE_ROOT": str(tmp_path / "no-control")}
+           "WONGCHOI_CONTROL_STATE_ROOT": str(tmp_path / "no-control"),
+           "WC_PAUSED_LAUNCHD_ROOT": str(tmp_path / "no-control")}
     return env, agents, state, tmp_path / "snapshot"
 
 
@@ -565,7 +566,7 @@ def test_restore_keeps_paused_research_review_unloaded(tmp_path, candidate_insta
         (agents / f"{label}.plist").write_text(f"old {label}\n")
         (state / f"{label}.loaded").touch()
     control = tmp_path / "control"
-    env = {**env, "WONGCHOI_CONTROL_STATE_ROOT": str(control)}
+    env = {**env, "WC_PAUSED_LAUNCHD_ROOT": str(control)}
     subprocess.run(["/bin/zsh", str(INSTALLER), "--snapshot", str(snapshot)],
                    env=env, capture_output=True, text=True, check=True)
     assert (snapshot / f"{research}.plist").exists()
@@ -588,3 +589,22 @@ def test_restore_keeps_paused_research_review_unloaded(tmp_path, candidate_insta
     assert not (state / f"{research}.loaded").exists()
     assert (agents / f"{other}.plist").read_text() == f"old {other}\n"
     assert (state / f"{other}.loaded").exists()
+
+
+def test_restore_reports_paused_research_review_that_never_unloads(tmp_path):
+    env, agents, state, snapshot = _restore_fixture(tmp_path)
+    research = "com.antigravity.central-wong-choi.research-review"
+    (agents / f"{research}.plist").write_text("old\n")
+    (state / f"{research}.loaded").touch()
+    control = tmp_path / "control"
+    env = {**env, "WC_PAUSED_LAUNCHD_ROOT": str(control), "TEST_LAUNCHD_STUCK": research}
+    subprocess.run(["/bin/zsh", str(INSTALLER), "--snapshot", str(snapshot)],
+                   env=env, capture_output=True, text=True, check=True)
+    (control / "paused-launchd").mkdir(parents=True)
+    (control / "paused-launchd" / f"{research}.plist").write_text("parked\n")
+
+    result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
+                            env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 1
+    assert f"restore: {research} still loaded after bootout" in result.stderr

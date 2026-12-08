@@ -31,12 +31,13 @@ def _run_installer(
 ) -> subprocess.CompletedProcess[str]:
     """Stop the owned process group before rollback; keep bounded diagnostics.
 
-    ``state_root`` is exported as WONGCHOI_CONTROL_STATE_ROOT so installers read
-    the same control root (e.g. its ``paused-launchd`` markers) as this release.
+    ``state_root`` is exported only as WC_PAUSED_LAUNCHD_ROOT, so installers
+    honour this release's ``paused-launchd`` markers without their own
+    control-root handling (research cursor etc.) changing.
     """
     env = None
     if state_root is not None:
-        env = dict(os.environ, WONGCHOI_CONTROL_STATE_ROOT=str(state_root))
+        env = dict(os.environ, WC_PAUSED_LAUNCHD_ROOT=str(state_root))
     def output(handle) -> str:
         size = handle.seek(0, os.SEEK_END)
         handle.seek(0)

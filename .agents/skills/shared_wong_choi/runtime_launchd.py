@@ -107,7 +107,8 @@ def paused_launchd_labels(control_state_root: Path | None = None) -> frozenset[s
     rather than ``missing`` (AGENTS.md research-review pause, 2026-11-25).
     """
     root = control_state_root or Path(
-        os.environ.get("WONGCHOI_CONTROL_STATE_ROOT")
+        os.environ.get("WC_PAUSED_LAUNCHD_ROOT")
+        or os.environ.get("WONGCHOI_CONTROL_STATE_ROOT")
         or Path.home() / "WongChoiData" / "WongChoiControl"
     )
     folder = Path(root).expanduser() / PAUSED_DIRNAME

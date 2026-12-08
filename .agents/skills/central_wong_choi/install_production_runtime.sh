@@ -16,7 +16,9 @@ TENNIS_DB_POINTER="${WC_TENNIS_DB_POINTER:-$HOME/.wongchoi_tennis_db}"
 # Kelvin pauses a job by parking its plist in <control>/paused-launchd
 # (AGENTS.md, research-review 2026-11-25). A cutover must keep it paused:
 # 2026-12-08 05:54 this installer silently reinstalled research-review.
-CONTROL_STATE_ROOT="${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}"
+# WC_PAUSED_LAUNCHD_ROOT is set by release activation for pause lookups only;
+# it must not leak into installers' own control-root handling.
+CONTROL_STATE_ROOT="${WC_PAUSED_LAUNCHD_ROOT:-${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}}"
 RESEARCH_LABEL=com.antigravity.central-wong-choi.research-review
 research_paused() {
   [ -f "$CONTROL_STATE_ROOT/paused-launchd/$RESEARCH_LABEL.plist" ]
@@ -170,6 +172,7 @@ restore_runtime() {
     if [ "$label" = "$RESEARCH_LABEL" ] && research_paused; then
       # The pause marker as of now wins over whatever the snapshot captured.
       "$LAUNCHCTL" bootout "$DOMAIN/$label" >/dev/null 2>&1 || true
+      wait_unloaded "$label" || { print -u2 -- "restore: $label still loaded after bootout"; failed=1; }
       rm -f "$target" || { print -u2 -- "restore: remove failed: $label"; failed=1; }
       continue
     fi

@@ -79,7 +79,9 @@ def test_installer_sees_the_release_state_root(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "ambient"))
     result = activation._run_installer(
         tmp_path, sys.executable, "-c",
-        "import os; print(os.environ['WONGCHOI_CONTROL_STATE_ROOT'])",
+        "import os; print(os.environ['WC_PAUSED_LAUNCHD_ROOT']); "
+        "print(os.environ['WONGCHOI_CONTROL_STATE_ROOT'])",
         timeout=5, state_root=tmp_path / "release-state",
     )
-    assert result.stdout.strip() == str(tmp_path / "release-state")
+    # Pause lookups follow the release; the installers' own control root does not.
+    assert result.stdout.split() == [str(tmp_path / "release-state"), str(tmp_path / "ambient")]

@@ -22,6 +22,7 @@ from shared_wong_choi.runtime_launchd import (  # noqa: E402
 def _isolated_pause_folder(tmp_path, monkeypatch):
     # paused_launchd_labels() defaults to the real control root; keep tests hermetic.
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "no-control"))
+    monkeypatch.delenv("WC_PAUSED_LAUNCHD_ROOT", raising=False)
 
 def _write_plist(path: Path, arguments: list[str], working: str | None = None) -> None:
     payload = {"Label": path.stem, "ProgramArguments": arguments}
