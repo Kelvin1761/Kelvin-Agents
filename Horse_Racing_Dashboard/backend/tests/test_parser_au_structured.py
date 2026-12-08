@@ -15,6 +15,7 @@ field parses"; they count how many horses HAVE the section in the file and
 require the parsed count to match. When the generator changes its format again,
 this fails loudly instead of emptying a column.
 """
+import os
 import sys
 import re
 import pytest
@@ -683,6 +684,9 @@ HKJC_ROOT = Path("/Users/imac/WongChoiData/Wong Choi Horse Race Analysis/HK_Raci
 
 
 def _newest_hkjc_meeting():
+    # 讀真資料嘅覆蓋率測試：預設跳過（測試隔離守衛唔准碰真資料），要 WC_REAL_DATA_TESTS=1 先跑。
+    if os.environ.get("WC_REAL_DATA_TESTS") != "1":
+        return None
     try:
         if not HKJC_ROOT.is_dir():
             return None
