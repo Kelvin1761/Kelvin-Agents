@@ -1,7 +1,10 @@
 """Observe local snapshot manifest bytes; never alter the snapshots."""
 from __future__ import annotations
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from contextvars import ContextVar
+from contextlib import contextmanager
+import json
 import hashlib
 import os
 from pathlib import Path
@@ -12,6 +15,23 @@ if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
 import wongchoi_paths as paths
 import hypothesis_judge
 from learning_chain import Chain, atomic_replace, canonical
+from learning_racing_time import valid_witness
+from immutable_snapshot import bounded_regular_read
+
+class WitnessChanged(Exception):
+    """Witness changed during a decision; retry from scratch."""
+
+class WitnessOffline(OSError):
+    """Witness chain cannot be verified; do not treat it as an absent observation."""
+
+_FIXED_ROWS = ContextVar("fixed_witness_rows", default=None)
+
+WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
+
+def _witness_root(root):
+    if root is not None and Path(root).resolve() != WITNESS_ROOT.resolve():
+        raise ValueError("untrusted witness root")
+    return WITNESS_ROOT
 
 def manifests(data_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
@@ -47,18 +67,18 @@ def manifests(data_root=None):
                         yield domain, path, relative.as_posix()
 
 def observe(*, root=None, data_root=None, now=None):
-    root = Path(root) if root is not None else hypothesis_judge.control_root()
+    root = _witness_root(root)
     chain = Chain(root, 'snapshot_observations')
     with chain.locked():
+        atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical({'state': 'in_progress'}) + '\n').encode())
         rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
         count = 0
-        for domain, path, relative in manifests(data_root):
-            try:
-                sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            except FileNotFoundError:
-                continue
+        # Read the whole inventory before appending: an unreadable source is offline.
+        inventory = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
+                     for domain, path, relative in manifests(data_root)]
+        for domain, relative, sha in inventory:
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
             key = (domain, relative, sha)
             if key in seen: continue
@@ -70,18 +90,65 @@ def observe(*, root=None, data_root=None, now=None):
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
-def observed_before(domain, manifest_sha256, event_start, *, root=None):
+def verified_observations(*, root=None):
+    try:
+        chain = Chain(_witness_root(root), 'snapshot_observations')
+        if not chain.head.is_file() or not chain.backup.is_file():
+            raise WitnessOffline('witness chain unavailable')
+        rows = chain.verify()
+        status = json.loads(bounded_regular_read(chain.dir / "snapshot_observer_status.json"))
+        completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(minutes=30):
+            raise WitnessOffline("witness heartbeat stale")
+        return rows
+    except Exception as exc:
+        raise WitnessOffline('witness chain unavailable') from exc
+
+@contextmanager
+def fixed_observations():
+    rows = verified_observations()
+    token = _FIXED_ROWS.set(rows)
+    try:
+        yield
+    finally:
+        _FIXED_ROWS.reset(token)
+
+@contextmanager
+def unchanged_observations():
+    """Hold the observer lock through the irreversible write."""
+    chain = Chain(_witness_root(None), 'snapshot_observations')
+    with chain.locked():
+        rows = verified_observations()
+        if _FIXED_ROWS.get() is None or rows != _FIXED_ROWS.get():
+            raise WitnessChanged('witness chain changed')
+        yield
+
+def first_observation(domain, manifest_sha256, event_start, *, decision_at=None, root=None):
     from learning_arm_dsl import _utc
     try:
-        root = Path(root) if root is not None else hypothesis_judge.control_root()
+        root = _witness_root(root)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
-        chain = Chain(root, 'snapshot_observations')
-        if not chain.log.is_file() or not chain.head.is_file() or not chain.backup.is_file(): return False
-        rows = chain.verify()
-        # A modified manifest is never upgraded to independently observed evidence.
-        return any(r.get('event') == 'observe' and r.get('domain') == domain and r.get('manifest_sha256') == manifest_sha256 and _utc(r['observed_at']) < start for r in rows)
-    except Exception:
-        return False
+        rows = verified_observations(root=root)
+        if _FIXED_ROWS.get() is not None:
+            rows = _FIXED_ROWS.get()
+        matches = [r for r in rows if r.get('event') == 'observe' and r.get('domain') == domain
+                   and r.get('manifest_sha256') == manifest_sha256]
+        # A conflicting path quarantines both versions, including the original.
+        conflicts = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
+        matches = [r for r in matches if (domain, r.get('path')) not in conflicts]
+        if not matches: return None
+        observed = min(_utc(r['observed_at']) for r in matches)
+        decision = _utc(decision_at) if isinstance(decision_at, str) else decision_at
+        if decision is None:
+            if observed >= start: return None
+        elif not valid_witness(decision, observed, start): return None
+        return observed
+    except Exception as exc:
+        raise WitnessOffline('witness chain unavailable') from exc
+
+def observed_before(domain, manifest_sha256, event_start, *, root=None):
+    return first_observation(domain, manifest_sha256, event_start, root=root) is not None
 
 def main():
     p = argparse.ArgumentParser(); p.add_argument('command', choices=['observe']); p.parse_args()

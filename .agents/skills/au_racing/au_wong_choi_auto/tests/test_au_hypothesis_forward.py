@@ -557,3 +557,156 @@ def test_nonfinite_bootstrap_cannot_make_other_arm_pass(monkeypatch):
     for invalid in (float("nan"), float("inf"), -1, 2):
         evs[ids[0]] = _ev(invalid, "FAIL")
         assert F.family_verdicts(evs)[ids[1]]["verdict"] == "FAIL"
+
+
+def test_registered_status_collection_uses_same_strict_candidates(monkeypatch, tmp_path):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', end_date='2027-12-01')
+    base = object()
+    monkeypatch.setattr(F.H1, '_core', lambda: base)
+    checked = []
+    def collect_meeting(_arm, _meeting, core, _weights):
+        checked.append(core)
+        return [], {'source': 'snapshot', 'skipped_races': 0}
+    monkeypatch.setattr(F, 'collect_meeting', collect_meeting)
+    F.collect(arm, [tmp_path], {})
+    assert len(checked) == 1 and isinstance(checked[0], F.StrictJudgeCore)
+    assert checked[0]._core is base
+
+
+def test_strict_snapshot_uses_sealed_clock_after_old_1130_cutoff(tmp_path, monkeypatch):
+    import hashlib
+    import learning_snapshot_observer as observer
+    meeting = tmp_path / '2026-12-08 Randwick Race 1-1'
+    folder = meeting / '_prediction_snapshots' / '001'
+    folder.mkdir(parents=True)
+    timetable = json.dumps({'venue': 'Randwick', 'races': {'1': '2026-12-08T14:00:00+11:00'}}).encode()
+    seal = json.dumps({'decision_at': '2026-12-08T01:00:00+00:00', 'missing': [],
+                       'source': {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(timetable).hexdigest()},
+                       'tz_basis': {'state': 'NSW', 'timezone': 'Australia/Sydney', 'source': 'venue_state_exact'},
+                       'races': {'1': '2026-12-08T03:00:00Z'}}).encode()
+    files = {'Race_Start_Times.json': timetable, 'Race_Start_Times.sealed.json': seal,
+             'Race_1_Auto_Scoring.csv': b'horse_no\n1\n'}
+    for name, raw in files.items():
+        (folder / name).write_bytes(raw)
+    manifest = {'domain': 'au', 'event_id': meeting.name, 'append_only': True,
+                'created_at': '2026-12-08T01:00:00+00:00',
+                'files': [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in files.items()]}
+    (folder / 'manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: None)
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+        def au_prerace_cutoff(self, _):
+            raise AssertionError('live fallback clock must not be used')
+    selected, _, cutoff = F.StrictJudgeCore(Core()).select_prerace_snapshot(meeting)
+    assert selected == folder and cutoff == datetime(2026, 12, 8, 3, tzinfo=timezone.utc)
+
+
+def test_registered_family_offline_clears_ready(monkeypatch, tmp_path):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', family_id='test')
+    monkeypatch.setattr(F, 'registered_family_lock_path', lambda _: tmp_path / 'locks' / 'family.json')
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': []}))
+    monkeypatch.setattr(F, 'status', lambda *a: {'ready': True, 'state': 'ready'})
+    monkeypatch.setattr(F, 'judge_registered_family', lambda *a: {'state': 'blocked_offline', 'blocked': ['offline']})
+    result = F.run_arm(arm, 'evaluate', tmp_path / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+
+
+def test_strict_calibration_selects_latest_before_legacy_cutoff(tmp_path):
+    import hashlib
+    meeting = tmp_path / '2026-11-30 Randwick Race 1-1'
+    for name, hour in [('early', 0), ('latest', 0), ('late', 2)]:
+        folder = meeting / '_prediction_snapshots' / name
+        folder.mkdir(parents=True)
+        raw = b'horse_no\n1\n'
+        (folder / 'Race_1_Auto_Scoring.csv').write_bytes(raw)
+        minute = 20 if name == 'latest' else 0
+        manifest = {'created_at': datetime(2026, 11, 30, hour, minute, tzinfo=timezone.utc).isoformat(),
+                    'files': [{'name': 'Race_1_Auto_Scoring.csv', 'sha256': hashlib.sha256(raw).hexdigest()}]}
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+        def au_prerace_cutoff(self, _):
+            return datetime(2026, 11, 30, 1, tzinfo=timezone.utc)
+    core = F.StrictJudgeCore(Core())
+    selected, _, _ = core.select_prerace_snapshot(meeting, calibration=True)
+    assert selected.name == 'latest'
+    assert core.select_prerace_snapshot(meeting)[0] is None
+
+
+def test_run_arm_status_offline_clears_ready(monkeypatch, tmp_path):
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': ['missing meeting']}))
+    monkeypatch.setattr(F, 'status', lambda *a: {'ready': True, 'state': 'ready'})
+    result = F.run_arm(H2, 'status', tmp_path / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline'
+    assert result['ready'] is False and result['blocked'] == ['missing meeting']
+
+
+@pytest.mark.parametrize('failure_stage,error', [
+    ('enumerate', OSError('inaccessible')),
+    ('collect', OSError('unreadable')),
+    ('collect', ValueError('invalid manifest')),
+])
+def test_registered_collection_failure_replaces_stale_ready(monkeypatch, tmp_path, failure_stage, error):
+    from dataclasses import replace
+    arm = replace(H2, registered_at='2026-12-01T00:00:00+00:00', end_date='2027-12-01', family_id='test-family')
+    out = tmp_path / 'status.json'
+    out.write_text('{"ready": true, "state": "ready"}')
+    monkeypatch.setattr(F, 'production_learning_root', lambda: tmp_path / 'learning')
+    monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+    monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+    def enumerate_meetings(*args):
+        if failure_stage == 'enumerate': raise error
+        return [tmp_path]
+    def collect(*args):
+        raise error
+    monkeypatch.setattr(F, 'strict_meeting_list', enumerate_meetings)
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: pytest.fail('must use strict enumeration'))
+    monkeypatch.setattr(F, 'collect', collect)
+    result = F.run_arm(arm, 'status', out, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(out.read_text()) == result
+
+
+def test_strict_manifest_rejects_fifo(tmp_path):
+    import os
+    os.mkfifo(tmp_path / 'manifest.json')
+    with pytest.raises(ValueError):
+        F.StrictJudgeCore(object())._verify(tmp_path)
+
+
+def test_registered_selection_prefers_latest_witnessed_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    import learning_sealed_extract as extract
+    meeting = tmp_path / '2026-12-08 Randwick Race 1-1'
+    for name, hour in [('old', 1), ('new', 2)]:
+        folder = meeting / '_prediction_snapshots' / name
+        folder.mkdir(parents=True)
+        files = {'Race_1_Auto_Scoring.csv': b'horse_no\n1\n',
+                 'Race_Start_Times.sealed.json': b'{"races":{"1":"x"}}'}
+        for filename, raw in files.items():
+            (folder / filename).write_bytes(raw)
+        manifest = {'created_at': f'2026-12-08T0{hour}:00:00+00:00',
+                    'files': [{'name': n, 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+    def validate(*args, manifest_bytes, **kwargs):
+        decision = json.loads(manifest_bytes)['created_at']
+        return True, [], {'decision_at': decision, 'event_start': '2026-12-08T04:00:00+00:00',
+                          'cutoff': '2026-12-08T04:00:00+00:00',
+                          'observed_at': '2026-12-08T01:10:00+00:00' if 'T01:' in decision else None}
+    monkeypatch.setattr(extract, 'validate_sealed_extract', validate)
+    class Core:
+        SNAPSHOT_DIRS = ['_prediction_snapshots']
+    core = F.StrictJudgeCore(Core())
+    selected, _, _ = core.select_prerace_snapshot(meeting, registered_at='2026-12-01T00:00:00+00:00')
+    assert selected.name == 'old'
+    assert len(core.snapshot_candidates(meeting)) == 2

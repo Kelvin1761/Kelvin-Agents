@@ -55,6 +55,11 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
 
 from wongchoi_paths import AU_RACING, AU_RACING_MIRROR  # noqa: E402
 
+AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
+if str(AU_AUTO_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(AU_AUTO_SCRIPTS))
+from au_venue_state import venue_state_exact  # noqa: E402
+
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
 if str(SHARED_WC) not in sys.path:
     sys.path.insert(0, str(SHARED_WC))
@@ -71,7 +76,7 @@ from shared_wong_choi.domain_evidence import (  # noqa: E402
     scoring_recommendations,
 )
 from shared_wong_choi.evidence import DecisionState, SettlementState  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, bounded_regular_read  # noqa: E402
 from au_research_evidence import (  # noqa: E402
     PROJECTION_NAME,
     SETTLEMENT_STATUS_NAME,
@@ -3065,6 +3070,70 @@ AU_EVIDENCE_PATTERNS = (
 )
 
 
+def _sealed_race_start_times(folder: Path, captured_at: datetime, raw: bytes | None = None) -> bytes:
+    """Capture the timetable bytes and convert each known race to UTC."""
+    path = folder / RACE_START_TIMES_FILE
+    try:
+        raw = raw if raw is not None else path.read_bytes()
+        data = json.loads(raw)
+        races = data["races"]
+        if not isinstance(races, dict):
+            raise ValueError("races must be an object")
+        meeting_day = date.fromisoformat(folder.name[:10])
+        folder_count = re.fullmatch(r"\d{4}-\d{2}-\d{2} (.+) Race 1-([1-9]\d*)", folder.name)
+        if not folder_count or _venue_key(data.get("venue", "")) != _venue_key(folder_count.group(1)):
+            raise ValueError("timetable venue mismatch")
+        state = venue_state_exact(folder_count.group(1))
+        if state not in {"NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT"}:
+            return (json.dumps({"status": "unavailable", "reason": "unknown_venue"}, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        zone = {"NSW": "Australia/Sydney", "VIC": "Australia/Melbourne",
+                "QLD": "Australia/Brisbane", "SA": "Australia/Adelaide",
+                "WA": "Australia/Perth", "TAS": "Australia/Hobart",
+                "NT": "Australia/Darwin"}[state]
+        local_tz = ZoneInfo(zone)
+        tz_basis = {"timezone": zone, "state": state,
+                    "source": "venue_state_exact"}
+        count = int(folder_count.group(2))
+        if count > 12:
+            raise ValueError("invalid race count")
+        if any(not re.fullmatch(r"[1-9]\d*", str(k)) or int(k) > count for k in list(races) + data.get("abandoned", [])):
+            raise ValueError("invalid race number")
+        known = {m.group(1) for p in folder.glob("Race_*_*")
+                 if (m := re.fullmatch(r"Race_(\d+)_(?:Auto_Scoring\.csv|Logic\.json)", p.name))}
+        if folder_count:
+            known.update(str(n) for n in range(1, int(folder_count.group(2)) + 1))
+        known.update(str(k) for k in races)
+        known.update(str(k) for k in data.get("abandoned", []))
+        converted = {}
+        abandoned = {str(n) for n in data.get("abandoned", [])}
+        for race, value in races.items():
+            try:
+                if str(race) in abandoned:
+                    continue
+                if isinstance(value, bool):
+                    raise ValueError("invalid timestamp")
+                if isinstance(value, (int, float)):
+                    start = datetime.fromtimestamp(value, timezone.utc)
+                elif isinstance(value, str):
+                    start = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if start.tzinfo is None or start.utcoffset() is None:
+                        start = start.replace(tzinfo=local_tz)
+                else:
+                    raise ValueError("invalid timestamp")
+                if start.astimezone(local_tz).date() != meeting_day:
+                    continue
+                converted[str(race)] = start.astimezone(timezone.utc).isoformat()
+            except (ValueError, TypeError, OverflowError, OSError):
+                continue
+        result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
+                  "source": {"name": path.name, "sha256": hashlib.sha256(raw).hexdigest()},
+                  "tz_basis": tz_basis,
+                  "races": converted, "missing": sorted(known - converted.keys() - abandoned)}
+    except Exception as exc:  # timetable failure must never block a prediction snapshot
+        result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+    return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -3086,13 +3155,19 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 else datetime.now().astimezone()
             )
             projection = build_feature_projection(folder, captured_at=captured_at)
+            try:
+                timetable_raw = bounded_regular_read(folder / RACE_START_TIMES_FILE)
+            except (OSError, ValueError):
+                timetable_raw = None
             snapshot = create_immutable_snapshot(
                 folder,
                 domain="au",
                 event_id=folder.name,
                 patterns=AU_EVIDENCE_PATTERNS,
                 recommendations=recommendations,
-                additional_files={PROJECTION_NAME: projection},
+                additional_files={PROJECTION_NAME: projection,
+                                  "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
+                                  **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {})},
                 at=captured_at,
                 capture_file_metadata=True,
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS

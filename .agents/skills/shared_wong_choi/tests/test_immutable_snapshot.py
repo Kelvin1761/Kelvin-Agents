@@ -102,3 +102,14 @@ def test_additional_file_rejects_collision_or_unsafe_name(tmp_path: Path) -> Non
             pass
         else:  # pragma: no cover - assertion message is clearer than parametrising here.
             raise AssertionError(f"unsafe additional file accepted: {name}")
+
+
+def test_reuse_skips_fifo_manifest_without_blocking(tmp_path: Path) -> None:
+    import os
+    (tmp_path / 'report.md').write_text('prediction\n')
+    bad = tmp_path / '_prediction_snapshots' / 'old'
+    bad.mkdir(parents=True)
+    os.mkfifo(bad / 'manifest.json')
+    snapshot = create_immutable_snapshot(tmp_path, domain='tennis', event_id='test', patterns=['report.md'])
+    assert snapshot != bad
+    assert (snapshot / 'manifest.json').is_file()

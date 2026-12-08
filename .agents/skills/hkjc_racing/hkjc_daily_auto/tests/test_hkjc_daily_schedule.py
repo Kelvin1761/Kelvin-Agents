@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import pytest
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +105,54 @@ def test_prediction_snapshot_is_immutable_and_deduplicated(tmp_path: Path) -> No
     assert third != first
     assert (first / "Race_1_Logic.json").read_text() == '{"horses": {}}'
 
+
+
+def _official_races(meeting, numbers):
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({
+        'meeting_date': meeting.name[:10], 'expected_races': len(numbers),
+        'races': [{'race': n} for n in numbers]}))
+
+
+def test_snapshot_seals_racecard_start_times_and_manifest(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    card = meeting / "12-08 Race 1 排位表.md"
+    raw = "場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n".encode()
+    card.write_bytes(raw)
+    (meeting / "12-08 Race 2 排位表.md").write_text("場次: 第2場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 待定\n")
+    (meeting / "Race_3_Logic.json").write_text("{}")
+    _official_races(meeting, [1, 2, 3])
+    at = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=at)
+    sealed_bytes = (snapshot / "Race_Start_Times.sealed.json").read_bytes()
+    sealed = json.loads(sealed_bytes)
+    assert sealed == {"decision_at": "2026-12-08T08:00:00+00:00",
+                      "source": {"1": {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}},
+                      "races": {"1": "2026-12-08T10:35:00+00:00"}, "missing": ["2", "3"]}
+    manifest = json.loads((snapshot / "manifest.json").read_text())
+    entry = next(item for item in manifest["files"] if item["name"] == "Race_Start_Times.sealed.json")
+    assert entry["sha256"] == hashlib.sha256(sealed_bytes).hexdigest()
+
+
+def test_snapshot_start_times_unavailable_does_not_block(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    (meeting / "Race_1_Logic.json").write_text("{}")
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / "Race_Start_Times.sealed.json").read_text())["status"] == "unavailable"
+
+
+def test_snapshot_uses_meeting_date_when_sydney_is_after_midnight(tmp_path: Path) -> None:
+    meeting = tmp_path / "2026-12-08_HappyValley"
+    meeting.mkdir()
+    (meeting / "12-08 Race 1 排位表.md").write_text("場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n開跑時間：23:30\n")
+    _official_races(meeting, [1])
+    at = datetime(2026, 12, 9, 0, 15, tzinfo=ZoneInfo("Australia/Sydney"))
+    assert at.astimezone(ZoneInfo("Asia/Hong_Kong")).date() == date(2026, 12, 8)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=at)
+    sealed = json.loads((snapshot / "Race_Start_Times.sealed.json").read_text())
+    assert sealed["races"] == {"1": "2026-12-08T15:30:00+00:00"}
+    assert sealed["decision_at"] == "2026-12-08T13:15:00+00:00"
 
 def test_candidate_gate_creates_pr_without_merge(tmp_path: Path) -> None:
     body = tmp_path / "body.md"
@@ -541,3 +592,220 @@ def test_weekly_tracker_notifies_and_publishes_once_after_pairing(tmp_path, monk
     assert json.loads(state_path.read_text())[tracker.STATE_KEY]["paired_ready_notified"][test.key]
     row = json.loads((tmp_path / "board" / "hkjc.json").read_text())["tests"][0]
     assert (row["count"], row["status"]) == (1, "ready")
+
+
+def test_sealed_rejects_mismatched_identity_and_duplicate_cards(tmp_path):
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    for body in ('場次: 第2場\n日期: 2026-12-08\n地點: 跑馬地\n',
+                 '場次: 第1場\n日期: 2026-12-09\n地點: 跑馬地\n',
+                 '場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n'):
+        card.write_text(body + '時間: 18:35\n')
+        assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    (meeting / 'copy Race 1 排位表.md').write_text(card.read_text())
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_timetable_rejects_two_times_and_reuses_unchanged_seal(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert first == second
+    card.write_text(card.read_text() + '開跑時間: 15:00\n')
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_missing_first_race_and_malformed_duplicate_time(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    card = meeting / '12-08 Race 2 排位表.md'
+    card.write_text('場次: 第2場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1, 2])
+    result = json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))
+    assert result['missing'] == ['1']
+    card.write_text(card.read_text() + '開跑時間: 待定\n')
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_snapshot_clock_only_reused_for_identical_inputs(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / '12-08 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1])
+    logic = meeting / 'Race_1_Logic.json'; logic.write_text('{}')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 12, tzinfo=ZoneInfo('Australia/Sydney')))
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert second == first
+    logic.write_text('{"updated": true}')
+    third = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 3, tzinfo=timezone.utc))
+    assert third != first
+    assert json.loads((third / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T03:00:00+00:00'
+
+
+def test_timetable_missing_official_final_and_cross_line_clock(tmp_path):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1, 2])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    result = json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))
+    assert result['missing'] == ['2']
+    card.write_text(card.read_text().replace('時間: 14:00', '時間:\n14:00'))
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_snapshot_mtime_change_gets_new_clock(tmp_path):
+    import os
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    st = card.stat(); os.utime(card, ns=(st.st_atime_ns, st.st_mtime_ns + 1000000000))
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert first != second
+    assert json.loads((second / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T02:00:00+00:00'
+
+
+def test_snapshot_mtime_change_after_precheck_gets_new_clock(tmp_path, monkeypatch):
+    import os
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    _official_races(meeting, [1])
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    first = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 1, tzinfo=timezone.utc))
+    original = schedule._source_record
+    def changed(path):
+        result = original(path)
+        st = path.stat(); os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1000000000))
+        return result
+    monkeypatch.setattr(schedule, '_source_record', changed)
+    second = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 2, tzinfo=timezone.utc))
+    assert second != first
+    assert json.loads((second / 'Race_Start_Times.sealed.json').read_text())['decision_at'] == '2026-12-08T02:00:00+00:00'
+
+
+def test_snapshot_rejects_card_replaced_after_timetable(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    _official_races(meeting, [1])
+    original = schedule.create_immutable_snapshot
+    def replace_before_capture(*args, **kwargs):
+        card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 19:35\n')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace_before_capture)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text()) == {
+        'status': 'unavailable', 'reason': 'racecard_changed'}
+    assert (snapshot / card.name).read_bytes() == card.read_bytes()
+
+
+def test_snapshot_source_read_is_bounded(tmp_path, monkeypatch):
+    path = tmp_path / 'card'
+    path.write_bytes(b'12345')
+    assert schedule._bounded_card_read(path, 5) == b'12345'
+    with pytest.raises(ValueError):
+        schedule._bounded_card_read(path, 4)
+
+
+def test_bounded_snapshot_reader_rejects_symlink_and_fifo(tmp_path):
+    import os
+    target = tmp_path / 'target'
+    target.write_bytes(b'{}')
+    link = tmp_path / 'link'
+    link.symlink_to(target)
+    fifo = tmp_path / 'fifo'
+    os.mkfifo(fifo)
+    for path in (link, fifo):
+        with pytest.raises((OSError, ValueError)):
+            schedule._bounded_card_read(path)
+
+
+def test_optional_readiness_oversize_does_not_block_snapshot(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text('{}')
+    (meeting / 'Extraction_Readiness.json').write_bytes(b'x' * 100)
+    original = schedule._bounded_card_read
+    def read(path, limit=schedule.MAX_SOURCE_BYTES):
+        return original(path, 10 if path.name == 'Extraction_Readiness.json' else limit)
+    monkeypatch.setattr(schedule, '_bounded_card_read', read)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['status'] == 'unavailable'
+    assert not (snapshot / 'Extraction_Readiness.json').exists()
+
+
+def test_optional_readiness_replacement_uses_captured_copy(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / '12-08 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, [1])
+    readiness = meeting / 'Extraction_Readiness.json'
+    original_bytes = readiness.read_bytes()
+    original = schedule.create_immutable_snapshot
+    def replace(*args, **kwargs):
+        readiness.write_text('changed')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', replace)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert (snapshot / 'Extraction_Readiness.json').read_bytes() == original_bytes
+    assert '1' in json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['races']
+
+
+@pytest.mark.parametrize("races", [[1, 3], [1, 15], [1, 1000000000], [1, 1]])
+def test_invalid_readiness_inventory_does_not_block_snapshot(tmp_path, races):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / '12-08 Race 1 排位表.md').write_text(
+        '場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n時間: 14:00\n')
+    _official_races(meeting, races)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())['status'] == 'unavailable'
+
+
+@pytest.mark.parametrize('stage', ['preload', 'metadata', 'copy'])
+def test_snapshot_retries_refresh_during_capture(tmp_path, monkeypatch, stage):
+    import shared_wong_choi.immutable_snapshot as snapshots
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    _official_races(meeting, [1])
+    target, name = (schedule, '_bounded_card_read') if stage == 'preload' else (
+        snapshots, '_source_record' if stage == 'metadata' else '_copy_bound_source')
+    original = getattr(target, name)
+    calls = []
+    def refresh_once(*args, **kwargs):
+        if not calls:
+            calls.append(True)
+            card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 19:35\n')
+            raise RuntimeError('snapshot source changed during refresh') if stage != 'preload' else ValueError('file changed during read')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(target, name, refresh_once)
+    snapshot = schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, 8, tzinfo=timezone.utc))
+    sealed = json.loads((snapshot / 'Race_Start_Times.sealed.json').read_text())
+    import hashlib
+    assert sealed['source']['1']['sha256'] == hashlib.sha256((snapshot / card.name).read_bytes()).hexdigest()
+    assert (snapshot / card.name).read_bytes() == card.read_bytes()
+
+
+def test_readiness_bypasses_normal_scan_and_is_read_once(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-08_ShaTin'; meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text('{}')
+    (meeting / 'Extraction_Readiness.json').write_text('{}')
+    scanned = []
+    original_scan = schedule.is_materialized_file
+    def scan(path):
+        scanned.append(path.name)
+        return original_scan(path)
+    reads = []
+    original_read = schedule._bounded_card_read
+    def read(path, *args):
+        if path.name == 'Extraction_Readiness.json':
+            reads.append(path)
+        return original_read(path, *args)
+    monkeypatch.setattr(schedule, 'is_materialized_file', scan)
+    monkeypatch.setattr(schedule, '_bounded_card_read', read)
+    schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert 'Extraction_Readiness.json' not in scanned
+    assert len(reads) == 1

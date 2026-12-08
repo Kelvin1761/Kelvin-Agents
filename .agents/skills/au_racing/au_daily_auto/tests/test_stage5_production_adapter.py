@@ -1,4 +1,5 @@
 from __future__ import annotations
+from zoneinfo import ZoneInfo
 
 import json
 import sys
@@ -288,3 +289,97 @@ def test_shadow_faults_preserve_evidence_and_queued_inputs(tmp_path, monkeypatch
     assert entry['meetings'][0]['prediction_id'] == 'p'
     assert not log.data['errors']
     assert log.data['au_race_versions_shadow']['errors'] >= 1
+
+
+def test_prediction_snapshot_seals_timetable_and_hash(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    import hashlib
+
+    folder = _prediction_meeting(tmp_path)
+    start = datetime(2026, 9, 19, 12, tzinfo=ZoneInfo('Australia/Sydney'))
+    raw = json.dumps({'venue': 'Test', 'races': {'1': start.timestamp()}}).encode()
+    (folder / 'Race_Start_Times.json').write_bytes(raw)
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    with mock.patch.object(schedule, 'record_prediction_decision_if_configured',
+                           return_value={'status': 'appended', 'prediction_id': 'p'}):
+        assert schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
+    manifest_path = next((folder / '_prediction_snapshots').glob('*/manifest.json'))
+    manifest = json.loads(manifest_path.read_text())
+    sealed_bytes = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
+    sealed = json.loads(sealed_bytes)
+    entry = next(e for e in manifest['files'] if e['name'] == 'Race_Start_Times.sealed.json')
+    assert entry['sha256'] == hashlib.sha256(sealed_bytes).hexdigest()
+    assert sealed['source'] == {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(raw).hexdigest()}
+    assert sealed['decision_at'] == datetime.fromisoformat(manifest['created_at']).astimezone(timezone.utc).isoformat()
+    assert sealed['races']['1'] == start.astimezone(timezone.utc).isoformat()
+    assert sealed['missing'] == []
+
+
+def test_prediction_snapshot_missing_timetable_is_unavailable(tmp_path, monkeypatch):
+    folder = _prediction_meeting(tmp_path)
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    with mock.patch.object(schedule, 'record_prediction_decision_if_configured',
+                           return_value={'status': 'appended', 'prediction_id': 'p'}):
+        assert schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
+    sealed = next((folder / '_prediction_snapshots').glob('*/Race_Start_Times.sealed.json'))
+    assert json.loads(sealed.read_text())['status'] == 'unavailable'
+
+
+def test_sealed_naive_sydney_times_cross_daylight_saving(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    folder = tmp_path / '2026-10-04 Test Race 1-2'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Test', 'races': {
+        '1': '2026-10-04T01:30:00', '2': '2026-10-04T03:30:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert result['races'] == {'1': '2026-10-03T15:30:00+00:00',
+                               '2': '2026-10-03T16:30:00+00:00'}
+
+
+def test_sealed_timetable_rejects_wrong_day_and_abandoned_and_infers_gaps(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    folder = tmp_path / '2026-10-04 Test Race 1-4'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Test', 'races': {
+        '1': '2026-10-04T12:00:00+11:00', '2': '2026-10-05T12:00:00+11:00',
+        '3': '2026-10-04T14:00:00+11:00'}, 'abandoned': [3]}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert set(result['races']) == {'1'}
+    assert result['missing'] == ['2', '4']
+
+
+def test_sealed_timetable_rejects_wrong_venue_and_race_number(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    folder = tmp_path / '2026-10-04 Test Race 1-2'; folder.mkdir()
+    path = folder / 'Race_Start_Times.json'
+    path.write_text(json.dumps({'venue': 'Other', 'races': {'1': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
+    path.write_text(json.dumps({'venue': 'Test', 'races': {'3': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_sealed_perth_night_race_uses_venue_local_date(tmp_path):
+    folder = tmp_path / '2026-12-08 Ascot Race 1-2'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Ascot', 'races': {
+        '1': '2026-12-08T21:30:00+08:00', '2': '2026-12-09T00:30:00+08:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert result['races'] == {'1': '2026-12-08T13:30:00+00:00'}
+    assert result['missing'] == ['2']
+    assert result['tz_basis'] == {'timezone': 'Australia/Perth', 'state': 'WA', 'source': 'venue_state_exact'}
+
+
+def test_sealed_unknown_venue_is_unavailable(tmp_path):
+    folder = tmp_path / '2026-12-08 Unknown Ascot Circuit Race 1-1'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'venue': 'Unknown Ascot Circuit', 'races': {'1': '2026-12-08T12:00:00'}}))
+    result = json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))
+    assert result == {'status': 'unavailable', 'reason': 'unknown_venue'}
+
+
+def test_sealed_rejects_excessive_legacy_folder_count(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "venue_state_exact", lambda venue: "NSW")
+    folder = tmp_path / '2026-10-04 Test Race 1-1000000000'; folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps(
+        {'venue': 'Test', 'races': {'1': '2026-10-04T12:00:00+11:00'}}))
+    assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'

@@ -33,7 +33,11 @@ def _manifest(aid, *, end="2027-06-30"):
 @pytest.fixture
 def learn(tmp_path, monkeypatch):
     """假 registry：每個 arm 一份 frozen 檔；registered_arms 回指定 good／rejected。"""
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, "first_observation", lambda *a, decision_at, **kw: decision_at)
+    monkeypatch.setattr(observer, "verified_observations", lambda **kw: [])
     root = tmp_path / "control"
+    monkeypatch.setattr(observer, "WITNESS_ROOT", root)
     (root / "learning").mkdir(parents=True)
     state = {"good": [], "rejected": [], "error": None, "closures": [], "chain_extra": []}
 
@@ -96,9 +100,33 @@ def learn(tmp_path, monkeypatch):
     return root, state, add
 
 
-def _race(date, race, pub, meeting="M"):
-    return {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
-            "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+def _seal(row, raw):
+    sources = {}
+    if raw is not None:
+        doc = json.loads(raw)
+        # Complete source timetable and timezone provenance, as captured by the sealer.
+        races = doc['races']
+        for n in ('1', '2', '3'):
+            races.setdefault(n, next(iter(races.values())))
+        venue = row['meeting'][11:].rsplit(' Race 1-', 1)[0]
+        table = json.dumps({'venue': venue, 'races': races}).encode()
+        sources['Race_Start_Times.json'] = table
+        doc['source'] = {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(table).hexdigest()}
+        doc['tz_basis'] = {'timezone': 'Australia/Sydney', 'state': 'NSW', 'source': 'venue_state_exact'}
+        sources['Race_Start_Times.sealed.json'] = json.dumps(doc).encode()
+    manifest = {"domain": "au", "event_id": row["meeting"], "append_only": True,
+                "created_at": row["published_at"], "files": [
+                    {"name": name, "sha256": hashlib.sha256(data).hexdigest()} for name, data in sources.items()]}
+    row["sealed_sources"] = sources
+    row["manifest_bytes"] = json.dumps(manifest).encode()
+    row["manifest_sha256"] = hashlib.sha256(row["manifest_bytes"]).hexdigest()
+    return row
+
+
+def _race(date, race, pub, meeting="Randwick"):
+    row = {"date": date, "meeting": f"{date} {meeting} Race 1-3", "race": race, "source": F.SOURCE_TAG,
+           "published_at": pub, "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+    return _seal(row, json.dumps({"decision_at": pub, "missing": [], "races": {"1": date + "T10:00:00+00:00", str(race): date + "T10:00:00+00:00"}}).encode())
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -166,6 +194,19 @@ def test_only_post_registration_snapshots_count_and_dedup(learn):
     assert c["races"] == 2 and c["days"] == 2 and c["cutoff"] is None              # 要 3 場
     c = F.forward_counts(arm, races + [_race("2026-12-11", 2, "2026-12-11T01:00:00+00:00")])
     assert c["cutoff"] == "2026-12-11"
+
+
+def test_first_cutoff_is_scoped_to_meeting_date_and_venue(learn):
+    _, _, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    early = _race('2026-12-10', 1, '2026-12-10T04:00:00+00:00')
+    _seal(early, json.dumps({'decision_at': early['published_at'], 'missing': [],
+                            'races': {'1': '2026-12-10T05:00:00+00:00'}}).encode())
+    other_venue = _race('2026-12-10', 1, '2026-12-10T06:00:00+00:00', 'Warwick Farm')
+    next_day = _race('2026-12-11', 1, '2026-12-11T06:00:00+00:00')
+    kept, excluded = F._registration_sample(arm, [early, other_venue, next_day])
+    assert len(kept) == 3 and not excluded
 
 
 def test_races_after_end_date_do_not_count(learn, monkeypatch):
@@ -669,10 +710,10 @@ def test_strict_core_matches_core_and_verifies_snapshot(tmp_path):
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(core)
     assert strict.find_existing_results_file("au", meeting) == core.find_existing_results_file("au", meeting)
-    assert strict.select_prerace_snapshot(meeting, "au") == core.select_prerace_snapshot(meeting, "au")
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True) == core.select_prerace_snapshot(meeting, "au")
     (snap / "Race_1_Logic.json").write_text("{ }")                         # 改一個 byte
     with pytest.raises(ValueError, match="hash mismatch"):
-        F.StrictJudgeCore(core).select_prerace_snapshot(meeting, "au")     # 新判決：揀嗰陣已拋
+        F.StrictJudgeCore(core).select_prerace_snapshot(meeting, "au", calibration=True)     # 新判決：揀嗰陣已拋
     with pytest.raises(ValueError, match="驗證後被改"):
         strict.read_verified(snap, "Race_1_Logic.json")                    # 同一判決（有緩存）：讀嗰陣拋
     empty = tmp_path / "2026-12-12 Flemington"
@@ -790,7 +831,7 @@ def test_logic_read_through_verified_bytes(tmp_path):
     meeting.mkdir()
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(F.H1._core())
-    assert strict.select_prerace_snapshot(meeting, "au")[0] == snap
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True)[0] == snap
     assert F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified) == {}
     (snap / "Race_1_Logic.json").write_text('{"horses": {}}')                  # 驗完先換
     with pytest.raises(ValueError, match="驗證後被改"):
@@ -808,13 +849,13 @@ def test_pinned_snapshot_never_falls_back_when_newest_vanishes(tmp_path):
     _snapshot(meeting, created="2026-12-11T08:00:00+11:00", name="s1")
     newest = _snapshot(meeting, created="2026-12-11T09:00:00+11:00", name="s2")
     strict = F.StrictJudgeCore(F.H1._core())
-    first = strict.select_prerace_snapshot(meeting, "au")
+    first = strict.select_prerace_snapshot(meeting, "au", calibration=True)
     assert first[0] == newest
-    assert strict.select_prerace_snapshot(meeting, "au") == first          # 重用同一個選擇
+    assert strict.select_prerace_snapshot(meeting, "au", calibration=True) == first          # 重用同一個選擇
     shutil.rmtree(newest)
-    assert F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au")[0].name == "s1"  # 新核心會回退
+    assert F.StrictJudgeCore(F.H1._core()).select_prerace_snapshot(meeting, "au", calibration=True)[0].name == "s1"  # 新核心會回退
     with pytest.raises(OSError):
-        strict.select_prerace_snapshot(meeting, "au")                      # 同一判決：擋住，唔回退
+        strict.select_prerace_snapshot(meeting, "au", calibration=True)                      # 同一判決：擋住，唔回退
 
 
 def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
@@ -823,7 +864,7 @@ def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
     meeting.mkdir()
     snap = _snapshot(meeting)
     strict = F.StrictJudgeCore(F.H1._core())
-    strict.select_prerace_snapshot(meeting, "au")
+    strict.select_prerace_snapshot(meeting, "au", calibration=True)
     (snap / "Race_1_Logic.json").write_text("[]")
     m = json.loads((snap / "manifest.json").read_text())
     for item in m["files"]:
@@ -831,7 +872,7 @@ def test_pinned_snapshot_changed_during_judgement_blocks(tmp_path):
             item["sha256"] = h.sha256(b"[]").hexdigest()
     (snap / "manifest.json").write_text(json.dumps(m))                     # 連 manifest 一齊換
     with pytest.raises(ValueError, match="判決期間被改"):
-        strict.select_prerace_snapshot(meeting, "au")
+        strict.select_prerace_snapshot(meeting, "au", calibration=True)
 
 
 def test_judgement_shares_one_strict_core_across_closure(learn, tmp_path, monkeypatch):
@@ -1078,3 +1119,239 @@ def test_waiting_branch_rechecks_new_member_before_sealing(learn, tmp_path, monk
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-01-20")
     assert got["state"] == "blocked_offline" and got["blocked"][0].startswith("io_error:L-au-3")
     assert not F.registered_expiry_path(real_registered()[0]["L-au-1"]).exists()   # 舊 arm 冇被盲封
+
+
+def test_registered_excludes_missing_seal_and_pre_registration_start(learn):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    missing = _race("2026-12-10", 1, "2026-12-10T04:00:00+00:00")
+    _seal(missing, None)
+    early = _race("2026-12-10", 2, "2026-12-10T04:00:00+00:00")
+    _seal(early, json.dumps({"decision_at": early["published_at"], "missing": [], "races": {"1": "2026-12-10T02:00:00+00:00", "2": "2026-12-10T02:00:00+00:00"}}).encode())
+    counts = F.forward_counts(arm, [missing, early])
+    assert counts["races"] == 0
+    assert counts["excluded"] == {"no_seal": 1, "order": 1}
+    assert F.status(arm, [missing, early], {}, {})["excluded"] == counts["excluded"]
+
+
+def test_sealed_start_file_changed_after_verification_fails(tmp_path):
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    path = snap / "Race_Start_Times.sealed.json"
+    path.write_bytes(b"original")
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict._verified[str(snap)] = {path.name: hashlib.sha256(b"original").hexdigest()}
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="驗證後被改"):
+        strict.read_verified(snap, path.name)
+
+
+def test_changed_seal_blocks_family_without_expiry(learn, tmp_path, monkeypatch):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    path = snap / "Race_Start_Times.sealed.json"
+    path.write_bytes(b"changed")
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict._verified[str(snap)] = {path.name: hashlib.sha256(b"original").hexdigest()}
+    monkeypatch.setattr(strict, "meetings", lambda *a: [])
+    def collect(*args, **kwargs):
+        strict.read_verified(snap, path.name)
+        raise AssertionError("unreachable")
+    monkeypatch.setattr(F, "collect", collect)
+    monkeypatch.setattr(F, "registered_expiry_path", lambda a: tmp_path / "expiry")
+    monkeypatch.setattr(F, "seal_expiry", lambda *a: pytest.fail("must not seal"))
+    per, waiting, offline = F._family_window([arm], tmp_path, "2028-01-01", strict)
+    assert not per and offline and not (tmp_path / "expiry").exists()
+
+
+def test_unlisted_seal_is_missing_for_strict_reader(tmp_path):
+    snap = tmp_path / "snapshot"
+    snap.mkdir()
+    (snap / "Race_1_Logic.json").write_bytes(b"{}")
+    (snap / "Race_Start_Times.sealed.json").write_bytes(b"unlisted")
+    (snap / "manifest.json").write_text(json.dumps({"created_at": "2026-12-10T04:00:00+00:00", "files": [
+        {"name": "Race_1_Logic.json", "sha256": hashlib.sha256(b"{}").hexdigest()}]}))
+    strict = F.StrictJudgeCore(F.H1._core())
+    _, listed = strict._verify(snap)
+    strict._verified[str(snap)] = listed
+    assert strict.read_verified(snap, "Race_Start_Times.sealed.json") is None
+
+
+def test_registered_requires_witness_and_quarantines_both_time_conflicts(learn, monkeypatch):
+    import learning_snapshot_observer as observer
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    row = _race("2026-12-11", 2, "2026-12-11T01:00:00+00:00")
+    monkeypatch.setattr(observer, "first_observation", lambda *a, **k: None)
+    assert F._registration_sample(arm, [row])[1] == {"no_witness": 1}
+    other = dict(row)
+    doc = json.loads(row["sealed_sources"]["Race_Start_Times.sealed.json"])
+    doc["races"]["1"] = "2026-12-11T09:00:00+00:00"
+    _seal(other, json.dumps(doc).encode())
+    assert F._registration_sample(arm, [row, other])[1] == {"conflict": 2}
+
+
+def test_forward_uses_batch_extractor_and_reports_exclusions(learn, monkeypatch):
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    row = _race("2026-12-11", 1, "2026-12-11T01:00:00+00:00")
+    calls = []
+    def extract(domain, atom, snapshots, *, registered_at):
+        calls.append((domain, atom, snapshots, registered_at))
+        return {"samples": [], "excluded": {"conflict": 1}}
+    monkeypatch.setattr(F.learning_sealed_extract, "extract_racing_samples", extract)
+    status = F.status(arm, [row], {}, {})
+    assert status["excluded"] == {"conflict": 1}
+    import au_forward_tracker as tracker
+    test = tracker.ForwardTest("learn_x", "自學", "L-x", "status_file", 3, "場", "a", status_file="status.json", ready_from_status=True)
+    path = Path(learn[0]) / "status.json"
+    path.write_text(json.dumps(status))
+    assert tracker.progress(test, work_dir=path.parent)["excluded"] == {"conflict": 1}
+    assert calls and calls[0][0:2] == ("au", None)
+    assert calls[0][2][0]["manifest_bytes"] == row["manifest_bytes"]
+
+
+def test_rescheduled_old_snapshot_is_compared_past_live_cutoff(learn, tmp_path, monkeypatch):
+    from datetime import datetime
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    meeting = tmp_path / "2026-12-11 Randwick Race 1-3"
+    meeting.mkdir()
+    def snapshot(name, published, first):
+        row = _race("2026-12-11", 1, published)
+        _seal(row, json.dumps({"decision_at": published, "missing": [], "races": {"1": first}}).encode())
+        folder = meeting / "_prediction_snapshots" / name
+        folder.mkdir(parents=True)
+        sources = dict(row["sealed_sources"])
+        sources["Race_1_Auto_Scoring.csv"] = b"x\n"
+        manifest = json.loads(row["manifest_bytes"])
+        manifest["files"] = [{"name": n, "sha256": hashlib.sha256(v).hexdigest()} for n, v in sources.items()]
+        for n, v in sources.items():
+            (folder / n).write_bytes(v)
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        return folder
+    chosen = snapshot("new", "2026-12-11T04:00:00+00:00", "2026-12-11T08:00:00+00:00")
+    old = snapshot("old", "2026-12-11T06:00:00+00:00", "2026-12-11T09:00:00+00:00")
+    (old / "Race_1_Auto_Scoring.csv").unlink()
+    manifest = json.loads((old / "manifest.json").read_text())
+    manifest["files"] = [x for x in manifest["files"] if x["name"] != "Race_1_Auto_Scoring.csv"]
+    (old / "manifest.json").write_text(json.dumps(manifest))
+    core = F.H1._core()
+    monkeypatch.setattr(core, "au_prerace_cutoff", lambda _: datetime.fromisoformat("2026-12-11T05:00:00+00:00"))
+    strict = F.StrictJudgeCore(core)
+    assert strict.select_prerace_snapshot(meeting)[0] == chosen
+    candidates = strict.snapshot_candidates(meeting)
+    assert len(candidates) == 2
+    rows = []
+    for when, manifest, sources in candidates:
+        row = _race("2026-12-11", 1, when.isoformat())
+        row.update(manifest_bytes=manifest, sealed_sources=sources,
+                   manifest_sha256=hashlib.sha256(manifest).hexdigest(), selected=when.hour == 4)
+        rows.append(row)
+    assert F.status(arm, rows, {}, {})["excluded"] == {"conflict": 2}
+
+
+def test_broken_witness_blocks_empty_family_before_expiry(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    def broken(**kwargs):
+        raise observer.WitnessOffline("corrupt")
+    monkeypatch.setattr(observer, "verified_observations", broken)
+    monkeypatch.setattr(F, "seal_expiry", lambda *a: pytest.fail("must not seal"))
+    per, waiting, offline = F._family_window([arm], tmp_path, "2028-01-01")
+    assert not per and waiting == [arm.id] and offline[0].startswith("witness_offline:")
+
+
+def test_judge_returns_blocked_when_witness_goes_offline(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import learning_snapshot_observer as observer
+    @contextmanager
+    def fixed():
+        yield
+    monkeypatch.setattr(observer, 'fixed_observations', fixed)
+    monkeypatch.setattr(F, '_judge_registered_family_locked', lambda *a, **k: (_ for _ in ()).throw(observer.WitnessOffline('lost')))
+    from contextlib import nullcontext
+    monkeypatch.setattr(F, 'registered_family_lock', lambda *a: nullcontext())
+    result = F.judge_registered_family('family', tmp_path, production_root=tmp_path)
+    assert result['state'] == 'blocked_offline'
+
+
+def test_run_arm_reports_witness_offline_before_family(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    def offline(*args, **kwargs):
+        raise observer.WitnessOffline('down')
+    monkeypatch.setattr(F, 'collect', offline)
+    result = F.run_arm(arm, 'evaluate', tmp_path / 'work' / 'status.json', tmp_path)
+    assert result['state'] == 'blocked_offline'
+    assert json.loads((tmp_path / 'work' / 'status.json').read_text())['state'] == 'blocked_offline'
+
+
+def test_changed_witness_prevents_family_closure(learn, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import learning_snapshot_observer as observer
+    _root, state, add = learn
+    add('L-au-1')
+    prod = tmp_path / 'au'
+    prod.mkdir()
+    _patch_collect(monkeypatch, {'L-au-1'})
+    @contextmanager
+    def changed():
+        raise observer.WitnessChanged('conflict added')
+        yield
+    monkeypatch.setattr(observer, 'unchanged_observations', changed)
+    result = F.judge_registered_family(FAMILY, prod, prod, today='2027-02-01')
+    assert result == {'state': 'waiting_family', 'waiting_for': ['witness_changed']}
+    assert not state['closures']
+    assert not F.registered_family_lock_path(FAMILY).exists()
+
+
+def test_run_arm_status_witness_failure_is_blocked(learn, tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    monkeypatch.setattr(F.H1, 'meeting_list', lambda *a: [])
+    monkeypatch.setattr(F, 'collect', lambda *a: ([], {}))
+    def offline(*args):
+        raise observer.WitnessOffline('down')
+    monkeypatch.setattr(F, 'status', offline)
+    path = tmp_path / 'work' / 'status.json'
+    result = F.run_arm(arm, 'status', path, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(path.read_text()) == result
+
+@pytest.mark.parametrize('failure', ['corrupt', 'sha', 'judge'])
+def test_run_arm_overwrites_stale_ready_on_verdict_failure(learn, tmp_path, monkeypatch, failure):
+    _root, _state, add = learn
+    add('L-au-1')
+    arm = F.registered()[0]['L-au-1']
+    path = tmp_path / 'work' / 'status.json'
+    path.parent.mkdir()
+    path.write_text('{"ready": true}')
+    if failure == 'corrupt':
+        monkeypatch.setattr(F, 'load_verdict', lambda _: (_ for _ in ()).throw(ValueError('bad JSON')))
+    elif failure == 'sha':
+        monkeypatch.setattr(F, 'load_verdict', lambda _: {'frozen_sha256': 'wrong', 'evaluation': {'verdict': 'PASS'}})
+    else:
+        monkeypatch.setattr(F, 'load_verdict', lambda _: None)
+        monkeypatch.setattr(F, 'load_frozen', lambda _: {})
+        monkeypatch.setattr(F, 'strict_meeting_list', lambda *a: [])
+        monkeypatch.setattr(F, 'collect', lambda *a: ([], {'offline': []}))
+        monkeypatch.setattr(F, 'status', lambda *a: {'ready': True})
+        monkeypatch.setattr(F, 'judge_registered_family', lambda *a: (_ for _ in ()).throw(ValueError('bad verdict')))
+    result = F.run_arm(arm, 'evaluate', path, tmp_path)
+    assert result['state'] == 'blocked_offline' and result['ready'] is False
+    assert json.loads(path.read_text()) == result

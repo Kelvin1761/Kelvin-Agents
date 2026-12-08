@@ -40,6 +40,7 @@ import learning_sealed_extract as sealed
 def isolate_observation_root(monkeypatch, tmp_path):
     import learning_snapshot_observer as observer
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: tmp_path / 'control')
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: None)
 
 
 def _raw(obj):
@@ -57,10 +58,22 @@ def _fixture(domain):
         atom = 'days:隔 36–89 日'
         sources = {'Race_1_Logic.json': logic}
         if domain == 'au':
-            sources['Race_Start_Times.json'] = _raw({'meeting': meeting, 'races': {'1': day + 'T14:00:00+11:00'}})
+            sources['Race_Start_Times.json'] = _raw({'venue': 'Randwick', 'races': {'1': day + 'T14:00:00+11:00'}})
             sources['Race_Schedule.json'] = _raw({'meeting': meeting, 'race_count': 1, 'races': {'1': 'scheduled'}})
         else:
             sources['Race 1 排位表.md'] = f'場次: 第1場\n日期: {day}\n地點: 沙田\n時間: 14:00\n'.encode()
+        sources['Race_Start_Times.sealed.json'] = _raw({'decision_at': day + 'T02:00:00Z', 'missing': [], 'races': {'1': day + ('T03:00:00Z' if domain == 'au' else 'T06:00:00Z')}})
+        if domain == 'hkjc':
+            sources['Extraction_Readiness.json'] = _raw({'meeting_date': day, 'expected_races': 1, 'races': [{'race': 1}]})
+            seal = json.loads(sources['Race_Start_Times.sealed.json'])
+            card = sources['Race 1 排位表.md']
+            seal['source'] = {'1': {'name': 'Race 1 排位表.md', 'sha256': hashlib.sha256(card).hexdigest()}}
+            sources['Race_Start_Times.sealed.json'] = _raw(seal)
+        else:
+            seal = json.loads(sources['Race_Start_Times.sealed.json'])
+            seal['source'] = {'name': 'Race_Start_Times.json', 'sha256': hashlib.sha256(sources['Race_Start_Times.json']).hexdigest()}
+            seal['tz_basis'] = {'timezone': 'Australia/Sydney', 'state': 'NSW', 'source': 'venue_state_exact'}
+            sources['Race_Start_Times.sealed.json'] = _raw(seal)
         event = meeting
     else:
         key = {'date': day, 'game': 'A_B', 'player': 'Lee', 'market': 'pts', 'line': 20, 'side': 'over'}
@@ -113,8 +126,8 @@ def test_reject_tamper_and_unsealed_source(domain):
 
 
 @pytest.mark.parametrize(('domain', 'file', 'reason'), [
-    ('au', 'Race_Start_Times.json', 'no_event_start'),
-    ('hkjc', 'Race 1 排位表.md', 'missing_sealed_dependency:racecard'),
+    ('au', 'Race_Start_Times.sealed.json', 'no_seal'),
+    ('hkjc', 'Race_Start_Times.sealed.json', 'no_seal'),
     ('nba', 'NBA_Tip_Offs.json', 'missing_sealed_dependency:tip_off'),
     ('au', 'Race_1_Logic.json', 'missing_sealed_dependency:logic'),
     ('nba', 'Game_A_B_Full_Analysis.md.market_legs.json', 'missing_sealed_dependency:model_legs'),
@@ -191,41 +204,6 @@ def test_source_duplicate_json_key_rejected():
     assert not _check('hkjc', atom, key, manifest, sources)[0]
 
 
-@pytest.mark.parametrize('field,value', [('場次', '第7場'), ('日期', '2026-12-07'), ('地點', 'Other')])
-def test_hkjc_card_identity(field, value):
-    atom, key, manifest, sources = _fixture('hkjc')
-    name = 'Race 1 排位表.md'
-    card = sources[name].decode()
-    card = __import__('re').sub(rf'^{field}: .*$', f'{field}: {value}', card, flags=__import__('re').M)
-    _replace_source(manifest, sources, name, card.encode())
-    assert _check('hkjc', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
-
-
-def test_racing_logic_cross_race_and_duplicate_time():
-    atom, key, manifest, sources = _fixture('hkjc')
-    logic = json.loads(sources['Race_1_Logic.json']); logic['race_analysis']['race_number'] = 7
-    _replace_source(manifest, sources, 'Race_1_Logic.json', _raw(logic))
-    assert _check('hkjc', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
-    atom, key, manifest, sources = _fixture('hkjc')
-    name = 'Race 1 排位表.md'
-    _replace_source(manifest, sources, name, sources[name] + '時間: unknown\n'.encode())
-    assert _check('hkjc', atom, key, manifest, sources)[1] == ['no_event_start']
-
-
-def test_au_schedule_completeness_and_cancellation():
-    atom, key, manifest, sources = _fixture('au')
-    _au_count(key, manifest, sources, 2)
-    name = 'Race_Schedule.json'
-    schedule = json.loads(sources[name]); schedule['race_count'] = 2; schedule['races']['2'] = 'scheduled'
-    _replace_source(manifest, sources, name, _raw(schedule))
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    schedule['races']['2'] = 'cancelled'
-    _replace_source(manifest, sources, name, _raw(schedule))
-    assert _check('au', atom, key, manifest, sources)[0]
-    manifest['files'].append({'name': 'Race_3_Logic.json', 'sha256': '0' * 64})
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-
-
 def _au_count(key, manifest, sources, count, venue='Randwick'):
     meeting = f'2026-12-08 {venue} Race 1-{count}'
     logic = json.loads(sources['Race_1_Logic.json'])
@@ -250,58 +228,6 @@ def test_logic_meeting_identity(domain, field, bad):
     (info['meeting_intelligence'] if domain == 'au' else info)[field] = bad
     _replace_source(manifest, sources, name, _raw(logic))
     assert _check(domain, atom, key, manifest, sources)[1] == ['entity_key_mismatch']
-
-
-def test_au_schedule_missing_middle_and_wrong_local_day():
-    atom, key, manifest, sources = _fixture('au')
-    _au_count(key, manifest, sources, 3)
-    schedule = {'meeting': key['meeting'], 'race_count': 3,
-                'races': {'1': 'scheduled', '2': 'cancelled', '3': 'scheduled'}}
-    starts = {'meeting': key['meeting'], 'races': {
-        '1': '2026-12-08T03:00:00Z', '3': '2026-12-08T04:00:00Z'}}
-    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    assert _check('au', atom, key, manifest, sources)[0]
-    del schedule['races']['2']
-    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    schedule['races']['2'] = 'cancelled'
-    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
-    starts['races']['3'] = '2026-12-09T03:00:00Z'
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-
-
-def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
-    # Perth 夜賽：當地 12-08 22:00（+08）= UTC 14:00 = 悉尼 12-09 01:00，仍屬 12-08 賽日。
-    atom, key, manifest, sources = _fixture('au')
-    _au_count(key, manifest, sources, 3, 'Ascot')
-    schedule = {'meeting': key['meeting'], 'race_count': 3,
-                'races': {'1': 'scheduled', '2': 'cancelled', '3': 'scheduled'}}
-    starts = {'meeting': key['meeting'], 'races': {
-        '1': '2026-12-08T03:00:00Z', '3': '2026-12-08T14:00:00Z'}}
-    _replace_source(manifest, sources, 'Race_Schedule.json', _raw(schedule))
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    assert _check('au', atom, key, manifest, sources)[0]
-    _au_count(key, manifest, sources, 3, 'Randwick')
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    _au_count(key, manifest, sources, 3, 'Unknown Circuit')
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    _au_count(key, manifest, sources, 3, 'Unknown Ascot Circuit')   # 子串命中 Ascot 都要拒
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    _au_count(key, manifest, sources, 3, 'Warwick-Farm')            # NSW（唔係 QLD Warwick）→ 悉尼尾場翌日
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
-    starts['races']['3'] = '2026-12-08T13:30:00Z'   # 悉尼（+11）12-09 00:30、布里斯本（+10）仍 12-08 23:30
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']   # 近似版當 QLD 會誤收
-    _au_count(key, manifest, sources, 3, 'Warwick')
-    assert _check('au', atom, key, manifest, sources)[0]
-    starts['races']['3'] = '2026-12-08T14:00:00Z'
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    _au_count(key, manifest, sources, 3, 'Ascot')
-    starts['races']['3'] = '2026-12-08T16:30:00Z'   # Perth 12-09 00:30 → 唔再係 12-08
-    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
-    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
 
 
 def test_nba_producer_timestamp_uses_sydney_date():
@@ -392,11 +318,211 @@ def test_exact_venue_lookup_matches_known_venues_and_rejects_fuzzy():
     assert v.venue_state('Unknown Ascot Circuit') == 'WA'   # 覆盤用嘅近似版行為不變
 
 
-def test_observation_failure_does_not_change_acceptance(monkeypatch, tmp_path):
+def test_observation_failure_is_offline(monkeypatch, tmp_path):
     import learning_snapshot_observer as observer
-    monkeypatch.setattr(observer, 'observed_before', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: (_ for _ in ()).throw(OSError('unavailable')))
     atom, key, manifest, sources = _fixture('nba')
-    accepted, reasons, evidence = _check('nba', atom, key, manifest, sources, tmp_path)
-    assert accepted, reasons
-    assert evidence['anchor_strength'] == 'file_consistency_only'
+    with pytest.raises(observer.WitnessOffline):
+        _check('nba', atom, key, manifest, sources, tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_extractor_retains_witness_and_racing_cutoff(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('hkjc')
+    observed = datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc)
+    def witness(domain, sha, start, *, decision_at, root):
+        assert start.isoformat() == '2026-12-08T06:00:00+00:00'
+        assert decision_at <= observed < start
+        return observed
+    monkeypatch.setattr(observer, 'first_observation', witness)
+    accepted, _, evidence = _check('hkjc', atom, key, manifest, sources, tmp_path)
+    assert accepted and evidence['observed_at'] == observed.isoformat()
+    assert evidence['anchor_strength'] == 'observed_before_start'
+
+
+def test_racing_batch_exclusions_and_sealed_start(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    for domain in ('au', 'hkjc'):
+        atom, key, manifest, sources = _fixture(domain)
+        def snapshot(m, s):
+            return {'entity_key': dict(key), 'manifest_bytes': _raw(m), 'sources': dict(s)}
+        def batch(items, registered='2026-12-08T01:59:59Z'):
+            return sealed.extract_racing_samples(domain, atom, items, registered_at=registered, observation_root=tmp_path)
+        good = snapshot(manifest, sources)
+        result = batch([good])
+        assert len(result['samples']) == 1
+        old = dict(sources); del old['Race_Start_Times.sealed.json']
+        assert batch([snapshot(manifest, old)])['excluded']['no_seal'] == 1
+        assert batch([good], '2026-12-08T02:00:00Z')['excluded']['order'] == 1
+        other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
+        seal = json.loads(other_s['Race_Start_Times.sealed.json'])
+        seal['races']['1'] = '2026-12-08T07:00:00Z'
+        if domain == 'au':
+            table = json.loads(other_s['Race_Start_Times.json'])
+            table['races']['1'] = '2026-12-08T18:00:00+11:00'
+            _replace_source(other_m, other_s, 'Race_Start_Times.json', _raw(table))
+            seal['source']['sha256'] = hashlib.sha256(other_s['Race_Start_Times.json']).hexdigest()
+        if domain == 'hkjc':
+            name = seal['source']['1']['name']
+            _replace_source(other_m, other_s, name, other_s[name].replace(b'14:00', b'15:00'))
+            seal['source']['1']['sha256'] = hashlib.sha256(other_s[name]).hexdigest()
+        _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw(seal))
+        assert batch([good, snapshot(other_m, other_s)])['excluded']['conflict'] == 2
+        _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw({'status': 'unavailable'}))
+        assert batch([snapshot(other_m, other_s)])['excluded']['unavailable'] == 1
+        # A later live schedule or card is irrelevant to the sealed time.
+        mutable = 'Race_Start_Times.json' if domain == 'au' else 'Race 1 排位表.md'
+        other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
+        _replace_source(other_m, other_s, mutable, b'later start')
+        changed = batch([snapshot(other_m, other_s)])
+        assert changed['excluded']['unavailable'] == 1
+
+
+def test_late_comparison_still_detects_reschedule(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    race_key = {'meeting': key['meeting'], 'race': 1}
+    first = {'entity_key': race_key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    other_m = json.loads(json.dumps(manifest)); other_s = dict(sources)
+    other_m['created_at'] = '2026-12-08T04:00:00Z'
+    seal = json.loads(other_s['Race_Start_Times.sealed.json'])
+    seal['decision_at'] = other_m['created_at']
+    seal['races']['1'] = '2026-12-08T03:30:00Z'
+    table = json.loads(other_s['Race_Start_Times.json'])
+    table['races']['1'] = '2026-12-08T14:30:00+11:00'
+    _replace_source(other_m, other_s, 'Race_Start_Times.json', _raw(table))
+    seal['source']['sha256'] = hashlib.sha256(other_s['Race_Start_Times.json']).hexdigest()
+    _replace_source(other_m, other_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    late = {'entity_key': race_key, 'manifest_bytes': _raw(other_m), 'sources': other_s, 'comparison_only': True}
+    result = sealed.extract_racing_samples('au', None, [first, late], registered_at='2026-12-08T01:00:00Z')
+    assert result['excluded']['conflict'] == 2 and not result['samples']
+
+
+def test_pre_registration_comparison_only_checks_reschedule(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    race_key = {'meeting': key['meeting'], 'race': 1}
+    first = {'entity_key': race_key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    old_m = json.loads(json.dumps(manifest)); old_s = dict(sources)
+    old_m['created_at'] = '2026-12-08T01:00:00Z'
+    seal = json.loads(old_s['Race_Start_Times.sealed.json']); seal['decision_at'] = old_m['created_at']
+    _replace_source(old_m, old_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    comparison = {'entity_key': race_key, 'manifest_bytes': _raw(old_m), 'sources': old_s, 'comparison_only': True}
+    result = sealed.extract_racing_samples('au', None, [first, comparison], registered_at='2026-12-08T01:30:00Z')
+    assert len(result['samples']) == 1 and not any(result['excluded'].values())
+
+
+def test_au_partial_timetable_compares_verified_times_but_never_admits(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 3, 40, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    meeting = '2026-12-08 Randwick Race 1-2'
+    key = {'meeting': meeting, 'race': 1}
+    manifest['event_id'] = meeting
+    manifest['created_at'] = '2026-12-08T03:30:00Z'
+    table = {'venue': 'Randwick', 'races': {'1': '2026-12-08T15:00:00+11:00', '2': '2026-12-08T16:00:00+11:00'}}
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(table))
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal.update(decision_at=manifest['created_at'], races={'1': '2026-12-08T04:00:00Z', '2': '2026-12-08T05:00:00Z'})
+    seal['source']['sha256'] = hashlib.sha256(sources['Race_Start_Times.json']).hexdigest()
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    old = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': dict(sources)}
+    new_m = json.loads(json.dumps(manifest)); new_s = dict(sources)
+    new_m['created_at'] = '2026-12-08T04:30:00Z'
+    table['races'] = {'1': '2026-12-08T14:00:00+11:00'}
+    _replace_source(new_m, new_s, 'Race_Start_Times.json', _raw(table))
+    seal.update(decision_at=new_m['created_at'], races={'1': '2026-12-08T03:00:00Z'}, missing=['2'])
+    seal['source']['sha256'] = hashlib.sha256(new_s['Race_Start_Times.json']).hexdigest()
+    _replace_source(new_m, new_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    partial = {'entity_key': key, 'manifest_bytes': _raw(new_m), 'sources': new_s, 'comparison_only': True}
+    batch = lambda items: sealed.extract_racing_samples('au', None, items, registered_at='2026-12-08T01:00:00Z')
+    assert len(batch([old])['samples']) == 1
+    result = batch([old, partial])
+    assert result['excluded']['conflict'] == 2 and not result['samples']
+    partial['comparison_only'] = False
+    assert batch([partial])['excluded']['unavailable'] == 1 and not batch([partial])['samples']
+    assert not _check('au', None, key, new_m, new_s)[0]
+    # R2 is missing in the revised table, but its verified R1 time still
+    # invalidates an R2 snapshot taken after the meeting began.
+    race2 = {'meeting': meeting, 'race': 2}
+    old_r2 = dict(old, entity_key=race2)
+    partial_r2 = dict(partial, entity_key=race2, comparison_only=True)
+    assert len(batch([old_r2])['samples']) == 1
+    result = batch([old_r2, partial_r2])
+    assert not result['samples'] and result['excluded']['conflict'] == 2
+    result = batch([old_r2, dict(partial, comparison_only=True)])
+    assert not result['samples']
+    # R2 was created before the revised R1 start, but first seen after it.
+    early_m = json.loads(json.dumps(manifest)); early_s = dict(sources)
+    early_m['created_at'] = '2026-12-08T02:30:00Z'
+    early_seal = json.loads(early_s['Race_Start_Times.sealed.json'])
+    early_seal['decision_at'] = early_m['created_at']
+    _replace_source(early_m, early_s, 'Race_Start_Times.sealed.json', _raw(early_seal))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 3, 30, tzinfo=timezone.utc))
+    early_r2 = {'entity_key': race2, 'manifest_bytes': _raw(early_m), 'sources': early_s}
+    assert len(batch([early_r2])['samples']) == 1
+    result = batch([early_r2, dict(partial, comparison_only=True)])
+    assert not result['samples'] and result['excluded']['order'] == 1
+    assert not batch([dict(partial_r2, comparison_only=False)])['samples']
+    # A seal whose claimed time differs from its source cannot establish a conflict.
+    seal['races']['1'] = '2026-12-08T02:00:00Z'
+    _replace_source(new_m, new_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    partial.update(manifest_bytes=_raw(new_m), comparison_only=True)
+    assert len(batch([old, partial])['samples']) == 1
+
+
+def test_hkjc_seal_requires_card_and_matching_clock():
+    atom, key, manifest, sources = _fixture('hkjc')
+    missing = dict(sources)
+    del missing['Race 1 排位表.md']
+    assert not _check('hkjc', atom, key, manifest, missing)[0]
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal['races']['1'] = '2026-12-08T07:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    assert _check('hkjc', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']
+
+
+def test_hkjc_cannot_omit_first_race_from_complete_inventory():
+    atom, key, manifest, sources = _fixture('hkjc')
+    readiness = {'meeting_date': '2026-12-08', 'expected_races': 2, 'races': [{'race': 1}, {'race': 2}]}
+    _replace_source(manifest, sources, 'Extraction_Readiness.json', _raw(readiness))
+    assert not _check('hkjc', atom, key, manifest, sources)[0]
+
+
+def test_au_sealed_clock_must_match_original_timetable():
+    atom, key, manifest, sources = _fixture('au')
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal['races']['1'] = '2026-12-08T04:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    assert _check('au', atom, key, manifest, sources)[1] == ['racecard_time_mismatch']
+
+
+def test_racing_witness_must_precede_revised_meeting_start(monkeypatch):
+    # R1 alone supplies the revised start; R2 was created before it but witnessed after it.
+    def validate(domain, atom, key, *, manifest_bytes, **kwargs):
+        if manifest_bytes == b'revised-r1':
+            return True, [], {'decision_at': '2026-12-08T04:30:00Z',
+                              'observed_at': None, 'event_start': '2026-12-08T03:00:00Z',
+                              'cutoff': '2026-12-08T03:00:00Z'}
+        return True, [], {'decision_at': '2026-12-08T02:30:00Z',
+                          'observed_at': '2026-12-08T03:30:00Z',
+                          'event_start': '2026-12-08T05:00:00Z',
+                          'cutoff': '2026-12-08T04:00:00Z'}
+    monkeypatch.setattr(sealed, 'validate_sealed_extract', validate)
+    items = [
+        {'entity_key': {'meeting': 'meeting', 'race': 2}, 'manifest_bytes': b'r2', 'sources': {}},
+        {'entity_key': {'meeting': 'meeting', 'race': 1}, 'manifest_bytes': b'revised-r1',
+         'sources': {}, 'comparison_only': True},
+    ]
+    result = sealed.extract_racing_samples('au', None, items, registered_at='2026-12-08T01:00:00Z')
+    assert not result['samples']
+    assert result['excluded']['order'] == 1

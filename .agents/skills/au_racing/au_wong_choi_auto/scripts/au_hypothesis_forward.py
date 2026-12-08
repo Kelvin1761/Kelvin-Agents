@@ -49,9 +49,12 @@ import numpy as np
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILLS = SCRIPT_DIR.parents[2]
 REPO = SKILLS.parents[1]
-for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_racing" / "scripts"), str(REPO)):
+for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_racing" / "scripts"), str(SKILLS / "shared_wong_choi"), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+import learning_sealed_extract  # noqa: E402
+from immutable_snapshot import bounded_regular_read  # noqa: E402
 
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
 
@@ -257,28 +260,37 @@ def forward_sample(arm: Arm, races: list[dict]) -> list[dict]:
     return [r for r in _after_registration(arm, races) if r["date"] < arm.start or r["date"] <= arm.end_date]
 
 
+def _registration_sample(arm: Arm, races: list[dict]) -> tuple[list[dict], dict]:
+    groups = defaultdict(list)
+    for r in races:
+        groups[(r["date"], r["meeting"], r["race"])].append(r)
+    out, batch = [], []
+    for key, entries in sorted(groups.items()):
+        if key[0] < arm.start:
+            out.append(entries[0])
+        elif key[0] <= arm.end_date:
+            for r in entries:
+                batch.append({"entity_key": {"meeting": r["meeting"], "race": r["race"]},
+                              "manifest_bytes": r.get("manifest_bytes"), "sources": r.get("sealed_sources", {}),
+                              "comparison_only": not r.get("selected", True)})
+    result = learning_sealed_extract.extract_racing_samples(
+        "au", None, batch, registered_at=datetime.fromisoformat(arm.registered_at))
+    accepted = {(e["entity_key"]["meeting"], e["entity_key"]["race"], e["manifest_sha256"])
+                for e in result["samples"]}
+    for key, entries in sorted(groups.items()):
+        if not arm.start <= key[0] <= arm.end_date:
+            continue
+        eligible = [r for r in entries if r.get("selected", True) and (r["meeting"], r["race"], r.get("manifest_sha256")) in accepted]
+        if eligible:
+            out.append(max(eligible, key=lambda r: datetime.fromisoformat(r["published_at"])))
+    return out, {k: v for k, v in result["excluded"].items() if v}
+
+
+
 def _after_registration(arm: Arm, races: list[dict]) -> list[dict]:
-    """登記 arm：forward 窗（日期 ≥ start）只收登記之後發佈嘅賽前快照；start 之前嘅場只做 walk-forward
-    校準（evaluate 唔計分），照留。按 (日期, 場次, 場號) 去重（同一場兩個根目錄只計一次）。
-    ordering：PR5 未封開賽時間之前，用 (日期, 場次, 場號) 做穩定次序。"""
     if not arm.registered:
         return races
-    at = datetime.fromisoformat(arm.registered_at)
-    seen, out = set(), []
-    for r in sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])):
-        key = (r["date"], r["meeting"], r["race"])
-        if key in seen:
-            continue
-        if r["date"] >= arm.start:
-            try:
-                pub = datetime.fromisoformat(r.get("published_at") or "")
-            except ValueError:
-                continue
-            if pub.tzinfo is None or pub <= at:
-                continue
-        seen.add(key)
-        out.append(r)
-    return out
+    return _registration_sample(arm, races)[0]
 
 
 def sydney_today() -> str:
@@ -458,11 +470,27 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
     if not results_file:
         return [], dict(info, source="no_results")
     try:
-        snapshot, created, cutoff = core.select_prerace_snapshot(meeting_dir, "au")
+        snapshot, created, cutoff = (core.select_prerace_snapshot(
+            meeting_dir, "au", calibration=meeting_dir.name[:10] < arm.start,
+            registered_at=arm.registered_at if meeting_dir.name[:10] >= arm.start else None)
+            if isinstance(core, StrictJudgeCore) else core.select_prerace_snapshot(meeting_dir, "au"))
     except SnapshotArchiveOffline:
         return [], dict(info, source="offline")
     if snapshot is None or created is None or cutoff is None or created >= cutoff:
         return [], dict(info, source="no_snapshot")
+    candidates = []
+    if arm.registered and meeting_dir.name[:10] >= arm.start:
+        if isinstance(core, StrictJudgeCore):
+            candidates = core.snapshot_candidates(meeting_dir)
+        else:
+            path = Path(snapshot)
+            manifest_bytes = bounded_regular_read(path / "manifest.json")
+            manifest = json.loads(manifest_bytes)
+            names = {x.get("name") for x in manifest.get("files", [])}
+            sources = {name: (path / name).read_bytes() for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in names}
+            candidates = [(created, manifest_bytes, sources)]
+    if arm.registered:
+        selected_sha = hashlib.sha256(bounded_regular_read(Path(snapshot) / "manifest.json")).hexdigest()
     results = core.load_structured_results("au", Path(results_file))
     preds = core.load_prediction_rows(Path(snapshot), "au")
     date_s = meeting_dir.name[:10]
@@ -495,13 +523,19 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         if len(rows) < 2 or len(set(field_ns)) != len(field_ns) or set(actual) - set(field_ns):
             info["skipped_races"] += 1
             continue
-        races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
-                      "source": SOURCE_TAG, "snapshot": Path(snapshot).name, "published_at": created.isoformat()})
+        row = {"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
+                      "source": SOURCE_TAG, "snapshot": Path(snapshot).name, "published_at": created.isoformat(),
+                      }
+        if arm.registered and candidates:
+            races.extend(dict(row, published_at=when.isoformat(), manifest_bytes=manifest, sealed_sources=sources,
+                              manifest_sha256=hashlib.sha256(manifest).hexdigest(), selected=(when == created and hashlib.sha256(manifest).hexdigest() == selected_sha)) for when, manifest, sources in candidates)
+        else:
+            races.append(row)
     return races, info
 
 
 def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], dict]:
-    core = core or H1._core()
+    core = core or (StrictJudgeCore(H1._core()) if arm.registered else H1._core())
     races, sources, skipped, offline = [], defaultdict(int), 0, []
     for m in meetings:
         got, info = collect_meeting(arm, Path(m), core, weights)
@@ -510,7 +544,7 @@ def collect(arm: Arm, meetings, weights: dict, core=None) -> tuple[list[dict], d
         if info["source"] == "offline":
             offline.append(Path(m).name)
         races.extend(got)
-    races = _after_registration(arm, [r for r in races if r.get("source") == SOURCE_TAG])
+    races = [r for r in races if r.get("source") == SOURCE_TAG]
     return sorted(races, key=lambda r: (r["date"], r["meeting"], r["race"])), \
         {"meetings": dict(sources), "skipped_races": skipped, "offline": offline}
 
@@ -529,13 +563,14 @@ def forward_counts(arm: Arm, races: list[dict]) -> dict:
         if days >= arm.target_days and total >= arm.target_races:
             cutoff = d
             break
-    return {"races": len(fwd), "days": len(by_day), "cutoff": cutoff,
+    excluded = _registration_sample(arm, races)[1] if arm.registered else {}
+    return {"excluded": excluded, "races": len(fwd), "days": len(by_day), "cutoff": cutoff,
             "races_at_cutoff": total if cutoff else None, "days_at_cutoff": days if cutoff else None}
 
 
 def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
     c = forward_counts(arm, races)
-    fwd = [r for r in races if r["date"] >= arm.start]
+    fwd = [r for r in forward_sample(arm, races) if r["date"] >= arm.start]
     shift = [abs(x["cand_ability"] - x["ability"]) for r in fwd for x in r["rows"] if "cand_ability" in x]
     sealed_expiry = bool(arm.registered and registered_expiry_path(arm).exists())
     ready = c["cutoff"] is not None and not sealed_expiry      # 盲封咗到期 = 永遠唔再報夠數（Sol r3）
@@ -547,7 +582,7 @@ def status(arm: Arm, races: list[dict], sources: dict, weights: dict) -> dict:
             "races_collected": c["races"], "race_days": c["days"], "ready": ready,
             "cutoff_date": c["cutoff"], "frozen_sha256": arm.sha256, "weights": weights,
             "data_source": "賽前快照 select_prerace_snapshot：Race_*_Auto_Scoring.csv＋Race_N_Logic.json",
-            "sources": sources,
+            "sources": sources, "excluded": c.get("excluded", {}),
             "interim": {"mean_abs_shift": float(np.mean(shift)) if shift else None,
                         "note": "盲測：未判之前只報數量（shift 唔睇賽果）"},
             "outcomes_visible": False, "state": "ready" if ready else "expired" if expired else "collecting",
@@ -828,6 +863,8 @@ class StrictJudgeCore:
         self._selected: dict[str, tuple] = {}     # 每場（邏輯名）第一次揀中嘅 (場次路徑, 快照)，成次判決固定（Sol r9–r10）
         self._results: dict[str, tuple] = {}      # 每場（邏輯名）第一次揀中嘅 (場次路徑, 賽果檔, sha)
         self._meetings: list | None = None        # 成次判決只列舉一次場次
+        self._manifest_hashes = {}
+        self._candidates = {}
 
     def meetings(self, root: Path, since: str) -> list:
         if self._meetings is None:
@@ -894,7 +931,11 @@ class StrictJudgeCore:
     def _verify(self, folder: Path) -> tuple[datetime, dict[str, str]]:
         """完整驗一個快照目錄 → (created_at, {檔名: sha})。任何唔啱即拋。"""
         import hashlib as _h
-        raw = (folder / "manifest.json").read_bytes()
+        raw = bounded_regular_read(folder / "manifest.json")
+        digest = _h.sha256(raw).hexdigest()
+        old = self._manifest_hashes.setdefault(str(folder), digest)
+        if old != digest:
+            raise ValueError(f"快照 manifest 判決期間被改：{folder}")
         manifest = json.loads(raw)
         if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list) or not manifest["files"]:
             raise ValueError(f"快照 manifest 冇有效 files 清單：{folder}")
@@ -909,6 +950,8 @@ class StrictJudgeCore:
                 raise ValueError(f"快照 manifest 項目唔啱：{folder}")
             listed[name] = sha
         present = {n for n in self._names(folder) if n != "manifest.json"}
+        if "Race_Start_Times.sealed.json" not in listed:
+            present.discard("Race_Start_Times.sealed.json")  # 未列明嘅 sealed 唔算封存
         if present != set(listed):
             raise ValueError(f"快照實際檔案同 manifest 唔一致：{folder}")
         for name, sha in listed.items():
@@ -917,9 +960,10 @@ class StrictJudgeCore:
                 raise ValueError(f"snapshot file hash mismatch: {folder.name}/{name}")
         return created, listed
 
-    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
+    def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", *, calibration: bool = False, registered_at=None, **_kw):
         meeting_dir = Path(meeting_dir)
-        pinned = self._selected.get(meeting_dir.name)
+        selection_key = (meeting_dir.name, calibration, registered_at)
+        pinned = self._selected.get(selection_key)
         if pinned is not None:
             # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；同一路徑、仲要喺度、清單一樣先用，否則拋 = 擋住
             self._same_meeting(pinned[0], meeting_dir)
@@ -930,17 +974,16 @@ class StrictJudgeCore:
                 if (created, listed) != (result[1], self._verified.get(str(folder))):
                     raise ValueError(f"已揀快照判決期間被改：{folder}")
             return result
-        result = self._select_prerace_snapshot(meeting_dir)
-        self._selected[meeting_dir.name] = (str(meeting_dir), result)
+        result = self._select_prerace_snapshot(meeting_dir, calibration=calibration, registered_at=registered_at)
+        self._selected[selection_key] = (str(meeting_dir), result)
         return result
 
-    def _select_prerace_snapshot(self, meeting_dir: Path):
+    def _select_prerace_snapshot(self, meeting_dir: Path, *, calibration: bool = False, registered_at=None):
         import fnmatch
         from wongchoi_paths import prediction_snapshot_dir, snapshot_offload_marker
-        post = self._core.au_prerace_cutoff(meeting_dir)
-        if post is None:
-            return (None, None, None)
+        post = self._core.au_prerace_cutoff(meeting_dir) if calibration else None
         best = None
+        candidates = []
         for name in self._core.SNAPSHOT_DIRS:
             try:
                 os.stat(meeting_dir / name)
@@ -958,16 +1001,50 @@ class StrictJudgeCore:
                 if key not in self._checked:
                     self._checked[key] = self._verify(folder)     # 每個都驗，唔過即拋
                 created, listed = self._checked[key]
-                if created >= post:
-                    continue
+                self._verified[key] = listed
+                candidates.append((folder, created))
                 if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
-                    continue                      # 已驗清單冇評分 CSV = 唔係候選（同原版規則）
-                if best is None or created > best[1]:
-                    best = (folder, created, listed)
+                    continue                      # 可比較封存時間，但唔可選作評分快照
+                if calibration:
+                    if post is not None and created < post and (best is None or created > best[1]):
+                        best = (folder, created, listed, post)
+                    continue
+                from learning_sealed_extract import validate_sealed_extract
+                seal_sources = {n: self.read_verified(folder, n) for n in
+                                ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if n in listed}
+                manifest_raw = bounded_regular_read(folder / "manifest.json")
+                try:
+                    seal_doc = json.loads(seal_sources["Race_Start_Times.sealed.json"])
+                    race = min(int(n) for n in seal_doc["races"])
+                    ok, _, evidence = validate_sealed_extract(
+                        "au", None, {"meeting": meeting_dir.name, "race": race},
+                        manifest_bytes=manifest_raw, sources=seal_sources, extractor_id="au-v1")
+                except (KeyError, ValueError, TypeError):
+                    ok = False
+                if ok and registered_at:
+                    from learning_racing_time import valid_witness
+                    ok = evidence["observed_at"] is not None and valid_witness(
+                        evidence["decision_at"], evidence["observed_at"], evidence["event_start"],
+                        registered_at=registered_at, cutoff=evidence["cutoff"])
+                if ok and (best is None or created > best[1]):
+                    best = (folder, created, listed, datetime.fromisoformat(evidence["cutoff"]))
         if best is None:
             return (None, None, post)
+        if not calibration:
+            self._candidates[meeting_dir.name] = candidates
         self._verified[str(best[0])] = best[2]
-        return (best[0], best[1], post)
+        return (best[0], best[1], best[3])
+
+    def snapshot_candidates(self, meeting_dir):
+        result = []
+        for folder, created in self._candidates.get(Path(meeting_dir).name, []):
+            self._verify(folder)
+            manifest = bounded_regular_read(folder / "manifest.json")
+            if hashlib.sha256(manifest).hexdigest() != self._manifest_hashes[str(folder)]:
+                raise ValueError("snapshot manifest changed")
+            sources = {name: self.read_verified(folder, name) for name in ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if name in self._verified[str(folder)]}
+            result.append((created, manifest, sources))
+        return result
 
     def read_verified(self, snapshot: Path, name: str) -> bytes | None:
         """讀已驗快照入面嘅一個檔：唔喺清單 = None；bytes SHA 對唔上（驗完先換檔）= 拋。"""
@@ -1048,6 +1125,11 @@ def _family_window(members: list[Arm], root: Path, today: str,
         strict_core = StrictJudgeCore(H1._core())
     pending: list[tuple[Arm, dict]] = []
     try:
+        from learning_snapshot_observer import verified_observations
+        verified_observations()
+    except OSError as exc:
+        return {}, [a.id for a in members], [f"witness_offline:{type(exc).__name__}"]
+    try:
         meetings = strict_core.meetings(root, CALIBRATION_SINCE)
     except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
         return {}, [a.id for a in members], [f"corpus_scan_failed: {type(exc).__name__}"]
@@ -1069,6 +1151,11 @@ def _family_window(members: list[Arm], root: Path, today: str,
         else:
             waiting.append(arm.id)
     if not offline:
+        try:
+            verified_observations()
+        except OSError as exc:
+            offline.append(f"witness_offline:{type(exc).__name__}")
+    if not offline:
         for arm, counts in pending:
             if seal:
                 seal_expiry(arm, counts)
@@ -1086,12 +1173,19 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
     production_root = Path(production_root) if production_root is not None else production_au_root()
     if Path(root).resolve() != production_root.resolve():
         raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
-    with registered_family_lock(family_id):
-        return _judge_registered_family_locked(family_id, root, learning=learning,
-                                               production_learning=production_learning, today=today, **kw)
+    from learning_snapshot_observer import fixed_observations, unchanged_observations, WitnessOffline, WitnessChanged
+    try:
+        with registered_family_lock(family_id), fixed_observations():
+            return _judge_registered_family_locked(family_id, root, learning=learning,
+                                                   production_learning=production_learning, today=today, **kw)
+    except WitnessOffline as exc:
+        return {"state": "blocked_offline", "blocked": [f"witness_offline:{type(exc).__name__}"]}
+    except WitnessChanged:
+        return {"state": "waiting_family", "waiting_for": ["witness_changed"]}
 
 
 def _judge_registered_family_locked(family_id: str, root: Path, *, learning, production_learning, today, **kw) -> dict:
+    from learning_snapshot_observer import unchanged_observations
     learning = Path(learning) if learning is not None else learning_root()
     production_learning = Path(production_learning) if production_learning is not None else production_learning_root()
     if learning.resolve() != production_learning.resolve():      # 環境變數唔准換判決用嘅登記根（Sol r1）
@@ -1133,7 +1227,9 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                     def _seal(pending=pending):
                         for arm, counts in pending:
                             seal_expiry(arm, counts)
-                    if registry.run_if_family_unchanged(learning, family_id, chain_members, _seal):
+                    with unchanged_observations():
+                        unchanged = registry.run_if_family_unchanged(learning, family_id, chain_members, _seal)
+                    if unchanged:
                         return {"state": "waiting_family", "waiting_for": waiting}
                     chain_members = registry.family_members(learning, family_id)
                     arms, rejected, error = registered(learning)
@@ -1141,7 +1237,8 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                         return {"state": "registry_error", "error": error}
                     continue
                 # 鎖內只比對本家族全體（無關家族登記唔影響；Sol r11–r13）；變咗就用同一份已固定證據重驗
-                closure = registry.close_family(learning, family_id, expect_members=chain_members)
+                with unchanged_observations():
+                    closure = registry.close_family(learning, family_id, expect_members=chain_members)
                 if closure is not None:
                     break
             chain_members = registry.family_members(learning, family_id)
@@ -1158,7 +1255,8 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         return {"state": "registry_error", "error": f"家族 {family_id} 冇有效成員"}
     closed_ids = set(closure["members"])
     members = sorted((a for a in arms.values() if a.family_id == family_id and a.id in closed_ids), key=lambda a: a.id)
-    per, waiting, offline = _family_window(members, root, today, strict_core)
+    with unchanged_observations():
+        per, waiting, offline = _family_window(members, root, today, strict_core)
     if offline:
         return {"state": "blocked_offline", "blocked": offline[:20]}
     if waiting:
@@ -1190,8 +1288,9 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
                                    "p": h[arm.id]["p"], "p_holm": h[arm.id]["p_holm"], "holm_reject": h[arm.id]["reject"],
                                    "unregistered_members": m - len(members)},
                            rule="自學家族：Holm 成立 ∧ 排名尺 v2 PASS ∧ windowed gap_change 點估計 ≤ 0；到期缺數 = 未定")
-    seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
-                     "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
+    with unchanged_observations():
+        seal_once(lock, {"family": family_id, "family_sha256": family.get("sha256"), "closure": closure,
+                         "arms": {a.id: {"frozen_sha256": a.sha256, "evaluation": out[a.id]} for a in members}})
     return {"state": "evaluated", "evaluations": out}
 
 
@@ -1219,7 +1318,19 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         locked_dirs.add(registered_family_lock_path(arm.family_id).resolve().parent)
     if out_dir in locked_dirs:
         raise ValueError(f"--output 唔准寫入判決鎖目錄 {sorted(map(str, locked_dirs))}")
-    locked = load_verdict(arm)
+    from learning_snapshot_observer import WitnessOffline
+    def block(exc, reason):
+        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False,
+              "blocked": [f"{reason}:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+        H1._atomic_write(out_path, st)
+        return st
+    try:
+        locked = load_verdict(arm)
+        if locked and (locked.get("frozen_sha256") != arm.sha256 or not isinstance(locked.get("evaluation"), dict)
+                       or "verdict" not in locked["evaluation"]):
+            raise ValueError("invalid verdict or frozen SHA")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return block(exc, "verdict_offline")
     if locked:
         previous = json.loads(out_path.read_text(encoding="utf-8")) if out_path.exists() else {}
         undetermined = (locked.get("evaluation") or {}).get("verdict") == "UNDETERMINED"
@@ -1230,36 +1341,60 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
         if previous != st:
             H1._atomic_write(out_path, st)
         return st
-    weights = load_frozen(arm)
     since = arm.start if command == "status" else CALIBRATION_SINCE
-    races, sources = collect(arm, H1.meeting_list(root, since), weights)
-    st = status(arm, races, sources, weights)
+    try:
+        weights = load_frozen(arm)
+        meetings = strict_meeting_list(root, since) if arm.registered else H1.meeting_list(root, since)
+        races, sources = collect(arm, meetings, weights)
+        st = status(arm, races, sources, weights)
+    except (WitnessOffline, OSError, ValueError, KeyError, TypeError) as exc:
+        if not arm.registered and not isinstance(exc, WitnessOffline):
+            raise
+        reason = "witness_offline" if isinstance(exc, WitnessOffline) else "collection_offline"
+        st = {"experiment": arm.id, "state": "blocked_offline", "ready": False, "blocked": [f"{reason}:{type(exc).__name__}"], "verdict_file": str(verdict_storage_path(arm))}
+        H1._atomic_write(out_path, st)
+        return st
     st["verdict_file"] = str(verdict_storage_path(arm))
+    if sources["offline"]:
+        st.update(state="blocked_offline", ready=False, blocked=sources["offline"][:20])
+        H1._atomic_write(out_path, st)
+        return st
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
-        fam = judge_registered_family(arm.family_id, root)     # 可信根寫死，唔用環境推導嘅 production_root
+        try:
+            fam = judge_registered_family(arm.family_id, root)     # 可信根寫死
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return block(exc, "verdict_offline")
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
             st["outcomes_visible"] = True
             st["state"] = "evaluated"
         else:
             st["state"] = fam["state"] if fam["state"] != "waiting_family" or st["ready"] else "expired"
+            if fam["state"] == "blocked_offline":
+                st["ready"] = False
             st.update({k: v for k, v in fam.items() if k != "state"})
     elif command == "evaluate" and arm.registered:
         pass
     elif command == "evaluate" and st["ready"] and arm.id in CORRECTION_FAMILY:
-        fam = judge_family(root, production_root)
+        try:
+            fam = judge_family(root, production_root)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return block(exc, "verdict_offline")
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
             st["outcomes_visible"] = True
             st["state"] = "evaluated"
         else:
             st["state"] = fam["state"]
+            if fam["state"] == "blocked_offline":
+                st["ready"] = False
             st.update({k: v for k, v in fam.items() if k != "state"})
     elif command == "evaluate" and st["ready"]:
         if production_root is None or Path(root).resolve() != Path(production_root).resolve():
             raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
         if sources["offline"]:
             st["state"] = "blocked_offline"
+            st["ready"] = False
             st["blocked"] = sources["offline"][:20]
         else:
             st["evaluation"] = judge_once(arm, races)

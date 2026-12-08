@@ -32,6 +32,15 @@ def test_legacy_proposal_must_be_in_freeze_inventory(tmp_path):
             registry.validate_proposal_split({'born': '2000-01-01T00:00:00Z'}, tmp_path, 'au', other)
 
 
+@pytest.fixture(autouse=True)
+def isolate_witness_root(monkeypatch, tmp_path):
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'control')
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(observer, 'datetime', FixedClock)
+
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
     arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2026Q3', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
@@ -195,7 +204,21 @@ def test_observations_and_strict_boundary(tmp_path):
     chain = Chain(root, 'snapshot_observations')
     with chain.locked(): rows = chain.verify()
     assert [x['event'] for x in rows] == ['observe', 'conflict']
+    assert not observer.observed_before('nba', sha, NOW + timedelta(seconds=1), root=root)
     assert not observer.observed_before('nba', hashlib.sha256(b'second').hexdigest(), NOW + timedelta(seconds=1), root=root)
+
+def test_first_observation_requires_decision_before_witness(tmp_path):
+    data = tmp_path / 'data'; root = tmp_path / 'control'
+    manifest = data / 'Wong Choi NBA Analysis' / 'day' / '_prediction_snapshots' / 'one' / 'manifest.json'
+    manifest.parent.mkdir(parents=True); manifest.write_bytes(b'manifest')
+    for domain in ('AU_Racing', 'HK_Racing'):
+        (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
+    sha = hashlib.sha256(b'manifest').hexdigest()
+    observer.observe(root=root, data_root=data, now=NOW)
+    start = NOW + timedelta(seconds=1)
+    assert observer.first_observation('nba', sha, start, decision_at=NOW, root=root) == NOW
+    assert observer.first_observation('nba', sha, start, decision_at=start, root=root) is None
+    assert observer.first_observation('nba', sha, NOW, decision_at=NOW, root=root) is None
 
 @pytest.mark.parametrize('replacement', ['missing', 'different'])
 def test_registered_id_cannot_be_replaced(tmp_path, replacement):
@@ -305,7 +328,8 @@ def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
         return original(path)
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
-    assert status.read_bytes() == before
+    assert json.loads(status.read_text())['state'] == 'in_progress'
+    with pytest.raises(observer.WitnessOffline): observer.verified_observations(root=root)
 
 
 def test_observer_prunes_skipped_subtrees(tmp_path, monkeypatch):
@@ -350,7 +374,7 @@ def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
         return original(path)
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW)
-    assert not (root / 'learning' / 'snapshot_observer_status.json').exists()
+    assert json.loads((root / 'learning' / 'snapshot_observer_status.json').read_text())['state'] == 'in_progress'
 
 
 def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
@@ -361,27 +385,24 @@ def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
     for name in ('published', '.hidden', '.stamp.tmp', 'stamp.tmp', 'vanished'):
         p = snapshots / name / 'manifest.json'; p.parent.mkdir(parents=True); p.write_text(name)
     (snapshots / 'link').symlink_to(snapshots / 'published', target_is_directory=True)
-    original = Path.read_bytes
-    def disappearing(path):
+    original = observer.bounded_regular_read
+    def disappearing(path, *args, **kwargs):
         if path.parent.name == 'vanished': raise FileNotFoundError(path)
-        return original(path)
-    monkeypatch.setattr(Path, 'read_bytes', disappearing)
-    assert observer.observe(root=root, data_root=data, now=NOW) == 1
-    rows = Chain(root, 'snapshot_observations').verify()
-    assert len(rows) == 1 and '/published/' in rows[0]['path']
-    status = root / 'learning' / 'snapshot_observer_status.json'
-    before = status.read_bytes()
-    monkeypatch.setattr(observer, 'manifests', lambda *_: (_ for _ in ()).throw(OSError('scan failed')))
-    with pytest.raises(OSError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
-    assert status.read_bytes() == before
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(observer, 'bounded_regular_read', disappearing)
+    with pytest.raises(FileNotFoundError):
+        observer.observe(root=root, data_root=data, now=NOW)
+    assert not Chain(root, 'snapshot_observations').log.exists()
 
 
 def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
     root = tmp_path / 'absent'
-    assert not observer.observed_before('nba', 'a' * 64, NOW, root=root)
+    with pytest.raises(observer.WitnessOffline):
+        observer.observed_before('nba', 'a' * 64, NOW, root=root)
     assert not root.exists()
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: (_ for _ in ()).throw(FileNotFoundError()))
-    assert not observer.observed_before('nba', 'a' * 64, NOW)
+    with pytest.raises(observer.WitnessOffline):
+        observer.observed_before('nba', 'a' * 64, NOW)
 
 
 def test_au_frozen_fit_must_predate_hypothesis_birth(tmp_path):
@@ -489,3 +510,27 @@ def test_run_if_family_unchanged_checks_members_inside_lock(tmp_path):
     run(tmp_path, arm, package)
     assert not registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(2))
     assert ran == [1]
+
+
+def test_witness_root_cannot_be_overridden(tmp_path):
+    with pytest.raises(ValueError, match='untrusted'):
+        observer.observe(root=tmp_path / 'fake', data_root=tmp_path)
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('au', 'a' * 64, NOW, root=tmp_path / 'fake')
+
+
+def test_corrupted_witness_chain_is_offline(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path)
+    chain = Chain(tmp_path, 'snapshot_observations')
+    chain.dir.mkdir()
+    chain.checkpoint([])
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(observer, "datetime", FixedClock)
+    (chain.dir / "snapshot_observer_status.json").write_text(json.dumps({"state": "succeeded", "completed_at": NOW.isoformat()}))
+    assert observer.first_observation('au', 'a' * 64, NOW) is None
+    chain.log.write_text('corrupt\n')
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('au', 'a' * 64, NOW)

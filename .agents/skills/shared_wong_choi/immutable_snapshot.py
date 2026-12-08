@@ -23,6 +23,29 @@ def _source_identity(value) -> tuple:
             value.st_ctime_ns, value.st_mode)
 
 
+def bounded_regular_read(path: Path, limit: int = MAX_SOURCE_BYTES) -> bytes:
+    """Read a bounded, stable regular file without following links."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= limit:
+            raise ValueError("expected bounded regular file")
+        chunks, count = [], 0
+        while True:
+            chunk = os.read(fd, min(1024 * 1024, limit - count + 1))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            count += len(chunk)
+            if count > limit:
+                raise ValueError("file exceeds read bound")
+        if _source_identity(before) != _source_identity(os.fstat(fd)) or count != before.st_size:
+            raise ValueError("file changed during read")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def _source_record(path: Path, *, max_bytes: int = MAX_SOURCE_BYTES) -> tuple[dict, tuple]:
     """Observe original filesystem metadata; it is NOT availability evidence."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -111,6 +134,9 @@ def create_immutable_snapshot(
     capture_file_metadata: bool = False,
     metadata_source_names: Iterable[str] | None = None,
     reuse_latest_only: bool = False,
+    reuse_additional_files: Mapping[str, bytes] | None = None,
+    reuse_signature: str | None = None,
+    expected_source_hashes: Mapping[str, str] | None = None,
 ) -> Path:
     if type(capture_file_metadata) is not bool:
         raise ValueError("boolean metadata capture flag required")
@@ -153,6 +179,8 @@ def create_immutable_snapshot(
                 path, max_bytes=min(MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES - source_bytes),
             )
             source_bytes += originals[path.name]["bytes"]
+        if expected_source_hashes is not None and any(name not in originals or originals[name]["sha256"] != sha for name, sha in expected_source_hashes.items()):
+            raise RuntimeError("snapshot source changed after timetable capture")
         selected_names = list(originals) if metadata_source_names is None else list(metadata_source_names)
         if (any(not isinstance(name, str) or name not in originals for name in selected_names)
                 or len(set(selected_names)) != len(selected_names)):
@@ -187,6 +215,26 @@ def create_immutable_snapshot(
         for name, payload in generated.items()
     )
     file_manifest.sort(key=lambda item: item["name"])
+    # Only reuse old clock-bearing bytes when the complete captured signature
+    # matches; source metadata may have changed since the caller's preflight.
+    fresh_generated, fresh_manifest = dict(generated), list(file_manifest)
+    reused_clock = False
+    if reuse_additional_files is not None and reuse_signature is not None:
+        if set(reuse_additional_files) != set(additional_files or {}):
+            raise ValueError("reuse additional files must match generated names")
+        candidate = [dict(item) for item in file_manifest]
+        for item in candidate:
+            if item["name"] in reuse_additional_files:
+                payload = reuse_additional_files[item["name"]]
+                item.update(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        candidate_signature = hashlib.sha256(json.dumps(
+            {"files": candidate, "recommendations": selected}, ensure_ascii=False,
+            sort_keys=True, separators=(",", ":"), allow_nan=not capture_file_metadata,
+        ).encode("utf-8")).hexdigest()
+        if candidate_signature == reuse_signature:
+            generated.update(reuse_additional_files)
+            file_manifest = candidate
+            reused_clock = True
     signature = hashlib.sha256(
         json.dumps(
             {"files": file_manifest, "recommendations": selected},
@@ -212,7 +260,7 @@ def create_immutable_snapshot(
             if capture_file_metadata and (manifest_path.is_symlink() or manifest_path.parent.is_symlink()):
                 raise ValueError("symlinked snapshot cannot bind source metadata")
             try:
-                existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+                existing = json.loads(bounded_regular_read(manifest_path))
             except (OSError, ValueError):
                 continue
             if existing.get("signature") == signature:
@@ -242,6 +290,12 @@ def create_immutable_snapshot(
                             raise RuntimeError("existing metadata snapshot source metadata differs")
                 return manifest_path.parent
 
+    if reused_clock:
+        generated, file_manifest = fresh_generated, fresh_manifest
+        signature = hashlib.sha256(json.dumps(
+            {"files": file_manifest, "recommendations": selected}, ensure_ascii=False,
+            sort_keys=True, separators=(",", ":"), allow_nan=not capture_file_metadata,
+        ).encode("utf-8")).hexdigest()
     clock = at or datetime.now(timezone.utc)
     if clock.tzinfo is None or clock.utcoffset() is None:
         raise ValueError("snapshot timestamp must be timezone-aware")

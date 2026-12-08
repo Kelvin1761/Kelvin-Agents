@@ -2,7 +2,7 @@
 
 Manifest hashes establish file consistency; a verified observation may add a time anchor.
 decision_at is created_at: the published decision is this sealed snapshot.
-AU and NBA writers do not yet seal the required time files.
+Manifest consistency alone does not establish an independent observation.
 """
 from __future__ import annotations
 
@@ -10,26 +10,17 @@ import hashlib
 import math
 import re
 import sys
-from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from learning_arm_dsl import _strict_json, _utc, atoms
+from learning_racing_time import sealed_race_times, valid_witness, parse_hkjc_card
 
 _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
 from cohort_defs import days_bin
 
-_AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
-if str(_AU_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_AU_SCRIPTS))
-from au_venue_state import venue_state_exact as venue_state
-
-_AU_TIMEZONES = {'NSW': 'Australia/Sydney', 'ACT': 'Australia/Sydney',
-                 'VIC': 'Australia/Melbourne', 'TAS': 'Australia/Hobart',
-                 'QLD': 'Australia/Brisbane', 'SA': 'Australia/Adelaide',
-                 'NT': 'Australia/Darwin', 'WA': 'Australia/Perth'}
 
 
 def _json(raw):
@@ -81,56 +72,13 @@ def _racing(manifest, sources, key, atom):
     label = days_bin(days)
     if label is None or 'days:' + label != atom:
         raise ValueError('atom_mismatch')
-    if manifest['domain'] == 'au':
-        # The sealed schedule enumerates all races, including cancellations.
-        if 'Race_Start_Times.json' not in sources or 'Race_Schedule.json' not in sources:
-            raise ValueError('no_event_start')
-        starts = _json(sources['Race_Start_Times.json'])
-        schedule = _json(sources['Race_Schedule.json'])
-        races = schedule.get('races')
-        if (starts.get('meeting') != key['meeting'] or schedule.get('meeting') != key['meeting']
-                or type(races) is not dict or not races or type(starts.get('races')) is not dict):
-            raise ValueError('no_event_start')
-        if any(not re.fullmatch(r'[1-9][0-9]*', n) or status not in ('scheduled', 'cancelled')
-               for n, status in races.items()):
-            raise ValueError('no_event_start')
-        count = schedule.get('race_count')
-        if (type(count) is not int or not 1 <= count <= 100 or count != int(folder.group(2))
-                or set(races) != {str(n) for n in range(1, count + 1)}):
-            raise ValueError('no_event_start')
-        active = {n for n, status in races.items() if status == 'scheduled'}
-        logic_races = {m.group(1) for n in manifest['files']
-                       if (m := re.fullmatch(r'Race_([1-9][0-9]*)_Logic.json', n['name']))}
-        if (not active or str(key['race']) not in active or set(starts['races']) != active
-                or not logic_races <= set(races)):
-            raise ValueError('no_event_start')
-        times = {n: _utc(v) for n, v in starts['races'].items()}
-        zone_name = _AU_TIMEZONES.get(venue_state(venue))
-        if not zone_name or any(t.astimezone(ZoneInfo(zone_name)).date().isoformat() != day
-                                for t in times.values()):
-            raise ValueError('no_event_start')
-        event = times[str(key['race'])]
-        first = min(times.values())
-    else:
-        def card_time(race):
-            cards = [(n, b) for n, b in sources.items() if re.search(rf'Race\s*{race}\b.*排位表\.md$', n, re.I)]
-            _, raw = _one(cards, 'missing_sealed_dependency:racecard')
-            card = raw.decode('utf-8')
-            def field(pattern):
-                return _one(re.findall(pattern, card, re.M), 'entity_key_mismatch')
-            number = field(r'^場次[:：]\s*第\s*(\d+)\s*場\s*$')
-            day = field(r'^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$')
-            venue = field(r'^地點[:：]\s*([^\r\n]+?)\s*$')
-            if int(number) != race or day != key['meeting'][:10] or venues.get(venue) != venues[key['meeting'][11:]]:
-                raise ValueError('entity_key_mismatch')
-            value = _one(re.findall(r'^(?:開跑)?時間[:：][^\S\r\n]*([^\r\n]*)$', card, re.M), 'no_event_start')
-            time_match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*', value)
-            if not time_match:
-                raise ValueError('no_event_start')
-            hour, minute = time_match.groups()
-            return datetime.fromisoformat(f'{day}T{int(hour):02d}:{minute}:00').replace(tzinfo=timezone(timedelta(hours=8)))
-        first = card_time(1)
-        event = first if key['race'] == 1 else card_time(key['race'])
+    raw = sources.get('Race_Start_Times.sealed.json')
+    if raw is None:
+        raise ValueError('no_seal')
+    times = sealed_race_times(raw, manifest['created_at'], key['race'])
+    if times is None:
+        raise ValueError('unavailable')
+    event, first = times
     reconstructed = {'meeting': manifest['event_id'], 'race': int(name.split('_')[1]),
                      'horse_no': int(horse.get('horse_number') or next(k for k, h in horses.items() if h is horse))}
     return {'entity_key': reconstructed, 'atom': 'days:' + label, 'decision_at': manifest['created_at'],
@@ -215,7 +163,7 @@ def _fingerprint(domain):
     paths = [base + 'shared_wong_choi/learning_sealed_extract.py',
              base + 'shared_wong_choi/learning_arm_dsl.py',
              base + 'shared_wong_choi/resources/learning_cohort_atoms.json']
-    paths += ([base + 'shared_racing/scripts/cohort_defs.py'] if domain in ('au', 'hkjc') else
+    paths += ([base + 'shared_racing/scripts/cohort_defs.py', base + 'shared_wong_choi/learning_racing_time.py'] if domain in ('au', 'hkjc') else
               [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py'])
     if domain == 'au':
         paths.append(base + 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py')
@@ -223,18 +171,94 @@ def _fingerprint(domain):
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None):
+def _verify_racing_timetable(domain, manifest, sources, recorded, *, allow_partial=False):
+    raw = sources.get('Race_Start_Times.sealed.json')
+    if raw is None:
+        return
+    seal = _json(raw)
+    if seal.get('status') == 'unavailable':
+        return
+    races = seal['races']
+    if not isinstance(races, dict) or not races:
+        raise ValueError('unavailable')
+    if domain == 'hkjc':
+        readiness = _json(sources['Extraction_Readiness.json'])
+        official = [str(row['race']) for row in readiness['races']]
+        expected = readiness['expected_races']
+        if (type(expected) is not int or expected < 1 or len(official) != expected
+                or set(official) != {str(i) for i in range(1, expected + 1)}
+                or readiness['meeting_date'].replace('/', '-') != manifest['event_id'][:10]
+                or set(races) != set(official)):
+            raise ValueError('unavailable')
+        source = seal['source']
+        if not isinstance(source, dict) or set(source) != set(official):
+            raise ValueError('unavailable')
+        for race, entry in source.items():
+            if (not isinstance(entry, dict) or recorded.get(entry.get('name')) != entry.get('sha256')
+                    or entry.get('name') not in sources):
+                raise ValueError('source_hash_mismatch')
+            if parse_hkjc_card(sources[entry['name']], manifest['event_id'], int(race)) != _utc(races[race]):
+                raise ValueError('racecard_time_mismatch')
+    else:
+        from datetime import datetime, date, timezone
+        import importlib.util
+        source = seal['source']
+        name = 'Race_Start_Times.json'
+        if source != {'name': name, 'sha256': recorded.get(name)} or name not in sources:
+            raise ValueError('source_hash_mismatch')
+        table = _json(sources[name])
+        match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) (.+) Race 1-([1-9]\d*)', manifest['event_id'])
+        if not match:
+            raise ValueError('unavailable')
+        path = Path(__file__).resolve().parents[1] / 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py'
+        spec = importlib.util.spec_from_file_location('_learning_au_venue_state', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        state = module.venue_state_exact(match[2])
+        zones = {'NSW':'Australia/Sydney', 'VIC':'Australia/Melbourne', 'QLD':'Australia/Brisbane', 'SA':'Australia/Adelaide', 'WA':'Australia/Perth', 'TAS':'Australia/Hobart', 'NT':'Australia/Darwin'}
+        zone = zones.get(state)
+        if not zone or seal.get('tz_basis') != {'timezone': zone, 'state': state, 'source': 'venue_state_exact'}:
+            raise ValueError('unavailable')
+        if module.venue_state_exact(table.get('venue', '')) != state or module._norm_venue(table.get('venue', '')) != module._norm_venue(match[2]):
+            raise ValueError('unavailable')
+        original = table['races']
+        abandoned = {str(n) for n in table.get('abandoned', [])}
+        expected = {str(i) for i in range(1, int(match[3]) + 1)}
+        if not isinstance(original, dict) or not abandoned <= expected or set(original) - expected or not set(races) <= (set(original) - abandoned) or not set(races) <= (expected - abandoned):
+            raise ValueError('unavailable')
+        complete = set(races) == expected - abandoned and (set(original) - abandoned) == set(races)
+        if not complete and not allow_partial:
+            raise ValueError('unavailable')
+        tz = ZoneInfo(zone)
+        for race in races:
+            value = original[race]
+            if isinstance(value, bool):
+                raise ValueError('unavailable')
+            if isinstance(value, (int, float)):
+                start = datetime.fromtimestamp(value, timezone.utc)
+            elif isinstance(value, str):
+                start = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if start.tzinfo is None or start.utcoffset() is None:
+                    start = start.replace(tzinfo=tz)
+            else:
+                raise ValueError('unavailable')
+            if start.astimezone(tz).date() != date.fromisoformat(match[1]) or start.astimezone(timezone.utc) != _utc(races[race]):
+                raise ValueError('racecard_time_mismatch')
+        return complete
+
+
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
-    AU/NBA writers do not yet seal the required time files. Digests are not authentication.
+    Digests are not authentication.
     """
-    if type(domain) is not str or type(atom) is not str or type(extractor_id) is not str:
+    if type(domain) is not str or (atom is not None and type(atom) is not str) or type(extractor_id) is not str:
         return False, ['invalid_input'], None
     if domain == 'tennis':
         return False, ['no_independent_seal'], None
     if domain == 'nba' and isinstance(atom, str) and atom.split(':', 1)[0] == 'picked':
         return False, ['atom_unsupported_no_seal'], None
-    if domain not in EXTRACTORS or atom not in atoms().get(domain, []):
+    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc')) or (atom is not None and atom not in atoms().get(domain, [])):
         return False, ['unknown_atom_or_domain'], None
     if extractor_id != domain + '-v1':
         return False, ['unknown_extractor'], None
@@ -266,22 +290,113 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             if digests[name] != recorded[name]:
                 raise ValueError('source_hash_mismatch')
             verified_sources[name] = raw
+        if domain in ('au', 'hkjc'):
+            complete = _verify_racing_timetable(domain, manifest, verified_sources, recorded, allow_partial=domain == 'au' and _partial_comparison)
+            if domain == 'au' and complete is False:
+                seal = _json(verified_sources['Race_Start_Times.sealed.json'])
+                if (entity_key.get('meeting') != manifest.get('event_id') or type(entity_key.get('race')) is not int
+                        or entity_key['race'] < 1 or _utc(seal['decision_at']) != _utc(manifest['created_at'])):
+                    raise ValueError('unavailable')
+                earliest = min(_utc(value) for value in seal['races'].values())
+                partial = {'partial_earliest': earliest.isoformat()}
+                if str(entity_key['race']) in seal['races']:
+                    partial['event_start'] = _utc(seal['races'][str(entity_key['race'])]).isoformat()
+                return False, ['unavailable'], partial
         available = _utc(manifest['created_at'])
-        extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
+        if atom is None:
+            if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
+                    or type(entity_key['race']) is not int or entity_key['race'] < 1):
+                raise ValueError('entity_key_mismatch')
+            raw = verified_sources.get('Race_Start_Times.sealed.json')
+            if raw is None:
+                raise ValueError('no_seal')
+            times = sealed_race_times(raw, manifest['created_at'], entity_key['race'])
+            if times is None:
+                raise ValueError('unavailable')
+            extracted = {'entity_key': entity_key, 'atom': None, 'decision_at': manifest['created_at'],
+                         'event_start': times[0].isoformat(), 'cutoff': times[1].isoformat()}
+        else:
+            extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
-        if not available <= decision < start or not decision < cutoff:
+        if not comparison_only and (not available <= decision < start or not decision < cutoff):
             raise ValueError('invalid_time_order')
         evidence = {**extracted, 'anchor': 'manifest', 'anchor_strength': 'file_consistency_only',
                     'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(), 'source_sha256': digests,
                     'extractor_id': extractor_id, 'extractor_code_sha256': _fingerprint(domain),
                     'available_at': available.isoformat(), 'observed_at': None}
         try:
-            from learning_snapshot_observer import observed_before
-            if observed_before(domain, evidence['manifest_sha256'], start, root=observation_root):
+            from learning_snapshot_observer import first_observation
+            observed = first_observation(domain, evidence['manifest_sha256'], min(start, cutoff),
+                                         decision_at=decision, root=observation_root)
+            if observed is not None:
                 evidence['anchor_strength'] = 'observed_before_start'
-        except Exception:
-            pass
+                evidence['observed_at'] = observed.isoformat()
+        except Exception as exc:
+            from learning_snapshot_observer import WitnessOffline
+            raise WitnessOffline('witness lookup unavailable') from exc
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'
         return False, [reason], None
+
+
+def extract_racing_samples(domain, atom, snapshots, *, registered_at, observation_root=None):
+    """Validate a batch and exclude every snapshot of a conflicting race.
+
+    Each snapshot contains entity_key, manifest_bytes and sources. Counts in
+    excluded refer to input snapshots, including each snapshot in a conflict.
+    """
+    if domain not in ('au', 'hkjc'):
+        raise ValueError('racing domain required')
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0}
+    groups = {}
+    for snapshot in snapshots:
+        key = snapshot['entity_key']
+        race = (key['meeting'], key['race'])
+        ok, reasons, evidence = validate_sealed_extract(
+            domain, atom, key, manifest_bytes=snapshot['manifest_bytes'],
+            sources=snapshot['sources'], extractor_id=domain + '-v1',
+            observation_root=observation_root, comparison_only=snapshot.get('comparison_only') is True,
+            _partial_comparison=True)
+        reason = None if ok else reasons[0]
+        if reason not in (None, 'no_seal', 'unavailable'):
+            reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
+        groups.setdefault(race, []).append((reason, evidence, snapshot.get('comparison_only') is True))
+    meeting_cutoffs = {}
+    for (meeting, _), entries in groups.items():
+        for _, ev, _ in entries:
+            if ev is not None:
+                value = ev.get('partial_earliest', ev.get('cutoff'))
+                if value is not None:
+                    cutoff = _utc(value)
+                    meeting_cutoffs[meeting] = min(meeting_cutoffs.get(meeting, cutoff), cutoff)
+    samples = []
+    for (meeting, _), entries in groups.items():
+        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None and 'event_start' in ev}
+        cutoffs = {_utc(ev['cutoff']) for reason, ev, _ in entries if reason is None}
+        partial_earliest = [_utc(ev['partial_earliest']) for _, ev, _ in entries if ev is not None and 'partial_earliest' in ev]
+        reasons = {reason for reason, _, _ in entries if reason}
+        input_count = len(entries)
+        entries = [(reason, ev) for reason, ev, comparison in entries if not comparison]
+        reasons = {reason for reason, _ in entries if reason}
+        if (len(starts) > 1 or len(cutoffs) > 1
+                or any(t < cutoff for t in partial_earliest for cutoff in cutoffs)
+                or any(reason is None and _utc(ev['decision_at']) >= meeting_cutoffs[meeting] for reason, ev in entries)):
+            reason = 'conflict'
+        elif 'no_seal' in reasons:
+            reason = 'no_seal'
+        elif 'unavailable' in reasons:
+            reason = 'unavailable'
+        elif any(ev is not None and ev['observed_at'] is None for _, ev in entries):
+            reason = 'no_witness'
+        elif 'order' in reasons or any(
+                registered_at is None or not valid_witness(
+                    ev['decision_at'], ev['observed_at'], ev['event_start'],
+                    registered_at=registered_at, cutoff=meeting_cutoffs[meeting])
+                for _, ev in entries):
+            reason = 'order'
+        else:
+            samples.extend(ev for _, ev in entries)
+            continue
+        excluded[reason] += input_count if reason == 'conflict' else len(entries)
+    return {'samples': samples, 'excluded': excluded}

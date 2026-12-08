@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -56,7 +56,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.immutable_snapshot import create_immutable_snapshot  # noqa: E402
+from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -414,7 +414,75 @@ SNAPSHOT_PATTERNS = (
 )
 
 
+def _bounded_card_read(path: Path, limit: int = MAX_SOURCE_BYTES) -> bytes:
+    return bounded_regular_read(path, limit)
+
+
+def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_bytes=None, readiness_raw=None) -> bytes:
+    """Seal each racecard's Hong Kong post time and its source bytes."""
+    try:
+        meeting_day = date.fromisoformat(meeting_dir.name[:10])
+        cards = sorted(meeting_dir.glob("* Race * 排位表.md"))
+        if not cards:
+            raise ValueError("no racecards")
+        known = {m.group(1) for path in meeting_dir.glob("Race_*_*")
+                 if (m := re.fullmatch(r"Race_(\d+)_(?:Logic\.json|Auto_Scoring\.csv)", path.name))}
+        readiness = json.loads(readiness_raw if readiness_raw is not None else _bounded_card_read(meeting_dir / "Extraction_Readiness.json"))
+        official = {str(row["race"]) for row in readiness["races"]}
+        if (readiness.get("meeting_date", "").replace("/", "-") != meeting_day.isoformat()
+                or not official or len(official) != len(readiness["races"])
+                or len(official) != readiness["expected_races"]
+                or any(not re.fullmatch(r"[1-9]\d?", n) or int(n) > 14 for n in official)
+                or official != {str(n) for n in range(1, len(official) + 1)}):
+            raise ValueError("invalid official race inventory")
+        known.update(official)
+        races, sources = {}, {}
+        seen = set()
+        venue = {"ShaTin": "沙田", "HappyValley": "跑馬地", "沙田": "沙田", "跑馬地": "跑馬地"}.get(meeting_dir.name[11:])
+        if venue is None:
+            raise ValueError("unknown meeting venue")
+        for card in cards:
+            match = re.search(r"Race\s+(\d+)\s+排位表\.md$", card.name, re.I)
+            if not match:
+                continue
+            race = match.group(1)
+            if race in seen:
+                raise ValueError("duplicate racecard")
+            seen.add(race)
+            known.add(race)
+            try:
+                raw = card_bytes[card.name] if card_bytes is not None else _bounded_card_read(card)
+                from shared_wong_choi.learning_racing_time import parse_hkjc_card
+                if not card.name.startswith(meeting_day.strftime("%m-%d") + " "):
+                    raise ValueError("racecard identity mismatch")
+                start = parse_hkjc_card(raw, meeting_dir.name, int(race))
+                races[race] = start.astimezone(timezone.utc).isoformat()
+                sources[race] = {"name": card.name, "sha256": hashlib.sha256(raw).hexdigest()}
+            except (OSError, UnicodeError, ValueError):
+                continue
+        if not races:
+            raise ValueError("no readable race start times")
+        if any(not re.fullmatch(r"[1-9]\d?", n) or int(n) > 14 for n in known):
+            raise ValueError("invalid race number")
+        known.update(str(n) for n in range(1, max(map(int, known)) + 1))
+        result = {"decision_at": captured_at.astimezone(timezone.utc).isoformat(),
+                  "source": sources, "races": races, "missing": sorted(known - races.keys())}
+    except Exception as exc:  # timetable failure must never block a prediction snapshot
+        result = {"status": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+    return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+
+
 def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None) -> Path:
+    """Retry a bounded number of times if a source refresh interrupts capture."""
+    for attempt in range(3):
+        try:
+            return _create_prediction_snapshot_once(meeting_dir, at=at)
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 2:
+                raise
+
+
+def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None = None) -> Path:
     """Create an immutable pre-race snapshot; identical reruns reuse the last one."""
     if snapshot_offload_marker(meeting_dir, "Prediction_Snapshots").is_file():
         # A new local folder would hide the offloaded one from every reader.
@@ -430,14 +498,79 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
     })
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
-    return create_immutable_snapshot(
-        meeting_dir, domain="hkjc", event_id=meeting_dir.name,
+    captured_at = at or now_local()
+    card_bytes = {}
+    for p in files:
+        if re.search(r" Race \d+ 排位表\.md$", p.name):
+            remaining = MAX_TOTAL_SOURCE_BYTES - sum(map(len, card_bytes.values()))
+            card_bytes[p.name] = _bounded_card_read(p, min(MAX_SOURCE_BYTES, remaining))
+    try:
+        readiness_raw = _bounded_card_read(meeting_dir / "Extraction_Readiness.json")
+    except (OSError, ValueError):
+        readiness_raw = None
+    sealed = _sealed_race_start_times(meeting_dir, captured_at, card_bytes, readiness_raw if readiness_raw is not None else b"")
+    additional = {"Race_Start_Times.sealed.json": sealed}
+    if readiness_raw:
+        additional["Extraction_Readiness.json"] = readiness_raw
+    # Preserve the original decision clock when all timetable inputs are unchanged.
+    reuse_files = None
+    reuse_signature = None
+    manifests = sorted((meeting_dir / "Prediction_Snapshots").glob("*/manifest.json"), reverse=True)
+    if manifests:
+        try:
+            previous = manifests[0].parent / "Race_Start_Times.sealed.json"
+            old_raw = bounded_regular_read(previous)
+            old, new = json.loads(old_raw), json.loads(sealed)
+            manifest = json.loads(bounded_regular_read(manifests[0]))
+            entry = next(x for x in manifest["files"] if x["name"] == previous.name)
+            previous_sources = {x["name"]: x["sha256"] for x in manifest["files"]
+                                if x["name"] not in {previous.name, "Research_Source_File_Metadata.json", "Extraction_Readiness.json"}}
+            current_sources = {p.name: _source_record(p)[0]["sha256"] for p in files}
+            old_readiness = next((x["sha256"] for x in manifest["files"] if x["name"] == "Extraction_Readiness.json"), None)
+            new_readiness = hashlib.sha256(readiness_raw).hexdigest() if readiness_raw else None
+            metadata_raw = bounded_regular_read(manifests[0].parent / "Research_Source_File_Metadata.json")
+            metadata = json.loads(metadata_raw)
+            metadata_entry = next(x for x in manifest["files"] if x["name"] == "Research_Source_File_Metadata.json")
+            metadata_names = sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
+                                     for path in meeting_dir.glob(pattern) if path in files})
+            current_metadata = [_source_record(meeting_dir / name)[0] for name in metadata_names]
+            old_at = datetime.fromisoformat(old["decision_at"].replace("Z", "+00:00"))
+            manifest_at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
+            if (old_at.utcoffset() is not None and manifest_at.utcoffset() is not None
+                    and hashlib.sha256(old_raw).hexdigest() == entry["sha256"]
+                    and old_at == manifest_at and previous_sources == current_sources and old_readiness == new_readiness
+                    and hashlib.sha256(metadata_raw).hexdigest() == metadata_entry["sha256"]
+                    and metadata["files"] == current_metadata
+                    and {k: v for k, v in old.items() if k != "decision_at"}
+                    == {k: v for k, v in new.items() if k != "decision_at"}):
+                reuse_files = dict(additional, **{"Race_Start_Times.sealed.json": old_raw})
+                reuse_signature = manifest["signature"]
+        except (OSError, ValueError, KeyError, TypeError, StopIteration):
+            pass
+    snapshot_args = dict(
+        domain="hkjc", event_id=meeting_dir.name,
         patterns=[glob_escape(source.name) for source in files], root_name="Prediction_Snapshots",
-        at=at or now_local(), capture_file_metadata=True,
-        reuse_latest_only=True,
+        at=captured_at, capture_file_metadata=True,
+        expected_source_hashes={name: hashlib.sha256(raw).hexdigest() for name, raw in card_bytes.items()},
+        additional_files=additional,
+        reuse_latest_only=True, reuse_additional_files=reuse_files, reuse_signature=reuse_signature,
         metadata_source_names=sorted({path.name for pattern in SNAPSHOT_SOURCE_PATTERNS
             for path in meeting_dir.glob(pattern) if path in files}),
     )
+    try:
+        return create_immutable_snapshot(meeting_dir, **snapshot_args)
+    except RuntimeError as exc:
+        if str(exc) != "snapshot source changed after timetable capture":
+            raise
+        # The captured timetable no longer describes the source being archived.
+        # Preserve the snapshot, but never publish an unverified timetable.
+        snapshot_args["additional_files"] = dict(additional, **{
+            "Race_Start_Times.sealed.json": b'{"status": "unavailable", "reason": "racecard_changed"}\n',
+        })
+        snapshot_args["expected_source_hashes"] = None
+        snapshot_args["reuse_additional_files"] = None
+        snapshot_args["reuse_signature"] = None
+        return create_immutable_snapshot(meeting_dir, **snapshot_args)
 
 
 ODDS_ALERT_EVERY = 6
