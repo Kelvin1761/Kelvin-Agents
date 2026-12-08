@@ -83,7 +83,11 @@ def racing_rows(platform: str, since: str, until: str) -> list[dict]:
         for x in PR.race_probs(r, wf[r["date"]], platform):
             d = detail.get((r["meeting"], r["race"], x["n"]))
             if d and d.get("rank"):
-                rows.append({"date": r["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(d.get("cohorts") or [])})
+                row = {"date": r["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(d.get("cohorts") or []),
+                       "event_id": f'{platform}|{r["meeting"]}|{r["race"]}|{x["n"]}'}
+                if x.get("m_top3") is not None:
+                    row["p_mkt"] = x["m_top3"]
+                rows.append(row)
     return rows
 
 
@@ -91,8 +95,16 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
     import post_review_sports as S
     trail = (Date.fromisoformat(until) - Date.fromisoformat(since)).days
     rows = S.nba_rows(until, trail)[0] if domain == "nba" else S.tennis_rows(until, trail)
-    return [{"date": x["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(x["cohorts"])}
-            for x in rows if since < x["date"] <= until]
+    result = []
+    for x in rows:
+        if since < x["date"] <= until:
+            row = {"date": x["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(x["cohorts"])}
+            if x.get("key") is not None and x["key"] != "":
+                row["event_id"] = f'{domain}|{x["date"]}|{x["key"]}' if domain == "nba" else f'{domain}|{x["key"]}'
+            if x.get("m_top3") is not None:
+                row["p_mkt"] = x["m_top3"]
+            result.append(row)
+    return result
 
 
 def rows_for(domain: str, since: str, until: str) -> list[dict]:

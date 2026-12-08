@@ -25,11 +25,15 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 from functools import lru_cache
 import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
+from hypothesis_judge import control_root
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -82,6 +86,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.model-probe": ([f"{HOME}/WongChoiData/WongChoiControl/model_probe/latest.json"], 28),
     "central-wong-choi.astra-audit": ([f"{HOME}/WongChoiData/WongChoiControl/astra_audit/latest.json"], 172),
     # 每週 AI 覆盤總結（2026-11-26）：review_ai.py weekly 寫 reviews/weekly/<日>.json
+    "central-wong-choi.quarterly-screen": ([f"{control_root()}/learning/screens/*/*.json"], 2400),
     "central-wong-choi.review-weekly": ([f"{HOME}/WongChoiData/WongChoiControl/reviews/weekly/*.json"], 172),
     # 每週健康巡查（2026-11-26）：health_sweep.py 寫 health_sweep/<日>.json（AI 失敗唔寫 .json）
     "central-wong-choi.health-sweep": ([f"{HOME}/WongChoiData/WongChoiControl/health_sweep/*.json"], 172),
