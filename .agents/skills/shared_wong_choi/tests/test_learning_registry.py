@@ -445,3 +445,11 @@ def test_family_closure_fails_closed_on_tampered_legacy_row_and_seq_change(tmp_p
     with pytest.raises(ValueError, match='hash mismatch'):
         registry._row_family(tmp_path, legacy)                         # 舊紀錄要核 SHA，唔估
     assert registry.registration_seq(tmp_path) == 1
+
+
+def test_family_closure_expect_members_only_compares_own_family(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    assert registry.close_family(tmp_path, arm['family'], expect_members=[]) is None      # 本家族多咗 arm-1 = 唔截
+    closure = registry.close_family(tmp_path, arm['family'], expect_members=['arm-1'])     # 一致 = 截（唔理鏈長度）
+    assert closure['members'] == ['arm-1']

@@ -865,17 +865,23 @@ class StrictJudgeCore:
         return found
 
     def load_structured_results(self, platform: str, path: Path):
-        """讀賽果前後都核返第一次見到嘅 SHA（讀緊換檔 = 拋）。"""
+        """讀一次 bytes、核第一次見到嘅 SHA，再由同一份 bytes 解析（唔再開第二次檔；Sol r11）。"""
+        import hashlib as _h
         path = Path(path)
         pinned = self._results.get(path.parent.name)
         if pinned is None or pinned[1] != path:
             raise ValueError(f"賽果檔未經 StrictJudgeCore 揀：{path}")
-        if self._sha_file(path) != pinned[2]:
+        raw = path.read_bytes()
+        if _h.sha256(raw).hexdigest() != pinned[2]:
             raise ValueError(f"賽果檔判決期間變咗：{path}")
-        out = self._core.load_structured_results(platform, path)
-        if self._sha_file(path) != pinned[2]:
-            raise ValueError(f"賽果檔判決期間變咗：{path}")
-        return out
+
+        class _MemFile:                        # 核心 loader 只用 .suffix 同 .read_text()
+            suffix = path.suffix
+
+            @staticmethod
+            def read_text(encoding="utf-8", **_k):
+                return raw.decode(encoding)
+        return self._core.load_structured_results(platform, _MemFile())
 
     def _find_results(self, meeting_dir: Path):
         import fnmatch
@@ -1097,7 +1103,6 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
     import learning_registry as registry
     today = today or sydney_today()
     closure = registry.read_family_closure(learning, family_id)
-    seq = registry.registration_seq(learning)
     arms, _rejected, error = registered(learning)
     if error:
         return {"state": "registry_error", "error": error}
@@ -1110,16 +1115,24 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         # 登記最早喺季尾＋7 日先開；截冊之前要所有現有成員都夠數或到期，先喺登記鎖入面截冊
         if today < quarter_end(family["quarter"]):
             return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
-        pending: list = []
-        per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
-        if offline:
-            return {"state": "blocked_offline", "blocked": offline[:20]}
-        if waiting:
-            for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
-                seal_expiry(arm, counts)
-            return {"state": "waiting_family", "waiting_for": waiting}
-        closure = registry.close_family(learning, family_id, expect_seq=seq)
-        if closure is None:          # 鎖內發現有新登記插隊：唔截，下次重查
+        for _attempt in range(3):
+            pending: list = []
+            per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
+            if offline:
+                return {"state": "blocked_offline", "blocked": offline[:20]}
+            if waiting:
+                for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
+                    seal_expiry(arm, counts)
+                return {"state": "waiting_family", "waiting_for": waiting}
+            # 鎖內只比對本家族成員（無關家族登記唔影響；Sol r11）；本家族真有新成員就用同一份已固定證據重驗
+            closure = registry.close_family(learning, family_id, expect_members=[a.id for a in current])
+            if closure is not None:
+                break
+            arms, _rejected, error = registered(learning)
+            if error:
+                return {"state": "registry_error", "error": error}
+            current = sorted((a for a in arms.values() if a.family_id == family_id), key=lambda a: a.id)
+        else:
             return {"state": "waiting_family", "waiting_for": ["registrations_changed"]}
         arms, _rejected, error = registered(learning)
         if error:

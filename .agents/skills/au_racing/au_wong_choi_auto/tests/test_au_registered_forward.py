@@ -59,12 +59,18 @@ def learn(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "registered_arms", fake)
     import learning_registry as registry
 
-    def fake_close(r, fid, now=None, expect_seq=None):        # 真 close_family 喺 test_learning_registry 測；呢度用假 registry 嘅成員
+    def fake_close(r, fid, now=None, expect_seq=None, expect_members=None):   # 真 close_family 喺 test_learning_registry 測
         existing = registry.read_family_closure(r, fid)
         if existing:
             return existing
-        doc = {"family_id": fid, "closed_at": "x", "chain_seq": 0,
-               "members": sorted(g["manifest"]["arm_id"] for g in state["good"] if g["manifest"]["family_id"] == fid)}
+        members = sorted(g["manifest"]["arm_id"] for g in state["good"] if g["manifest"]["family_id"] == fid)
+        if state.get("insert_before_close"):                   # 模擬鎖內先見到本家族新登記
+            state["insert_before_close"]()
+            state["insert_before_close"] = None
+            return None
+        if expect_members is not None and members != sorted(expect_members):
+            return None
+        doc = {"family_id": fid, "closed_at": "x", "chain_seq": 0, "members": members}
         path = registry.family_closed_path(r, fid)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(doc))
@@ -412,8 +418,7 @@ def test_new_registration_during_check_blocks_closure(learn, tmp_path, monkeypat
     prod.mkdir()
     _patch_collect(monkeypatch, {"L-au-1"})
     monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.001, "PASS"))
-    monkeypatch.setattr(registry, "registration_seq", lambda r: 1)
-    monkeypatch.setattr(registry, "close_family", lambda r, fid, now=None, expect_seq=None: None)   # 鎖內見到鏈變咗
+    monkeypatch.setattr(registry, "close_family", lambda r, fid, now=None, **kw: None)   # 鎖內次次見到本家族變咗
     got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
     assert got == {"state": "waiting_family", "waiting_for": ["registrations_changed"]}
     assert not F.registered_family_lock_path(FAMILY).exists()
@@ -925,3 +930,46 @@ def test_meeting_list_enumerated_once_per_judgement(learn, tmp_path, monkeypatch
     monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([], {"offline": []}))
     F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
     assert len(n) == 1
+
+
+# 15. Sol r11 追加：賽果同一份 bytes 核完即解析；截冊只睇本家族
+
+def test_results_parsed_from_the_verified_bytes(tmp_path, monkeypatch):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    res = meeting / "Race_Results_1.json"
+    good = json.dumps({"results": {"1": [{"finish_position": 1, "competitor_number": 3}]}})
+    res.write_text(good)
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict.find_existing_results_file("au", meeting)
+    real_read = type(res).read_bytes
+    reads = []
+
+    def swap_after_read(self):                       # A→(讀)→換 B：解析必須係已核嘅 A
+        out = real_read(self)
+        reads.append(1)
+        res.write_text(json.dumps({"results": {"1": [{"finish_position": 1, "competitor_number": 9}]}}))
+        return out
+    monkeypatch.setattr(type(res), "read_bytes", swap_after_read)
+    got = strict.load_structured_results("au", res)
+    assert len(reads) == 1 and got[1]["results"][0]["horse_no"] == 3
+
+
+def test_same_family_registration_rechecks_with_pinned_evidence(learn, tmp_path, monkeypatch):
+    _root, state, add = learn
+    add("L-au-1", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    cores = []
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+
+    def collect(arm, m, w, core=None):
+        cores.append(core)
+        return [], {"offline": []}
+    monkeypatch.setattr(F, "collect", collect)
+    state["insert_before_close"] = lambda: add("L-au-2", end="2027-01-10")
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] != "waiting_family"                                     # 重驗後截冊、判埋
+    assert len({id(c) for c in cores}) == 1                                     # 全程同一份固定證據
+    arms = F.registered()[0]
+    assert all(F.registered_expiry_path(arms[a]).exists() for a in ("L-au-1", "L-au-2"))
