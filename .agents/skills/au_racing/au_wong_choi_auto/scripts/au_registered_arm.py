@@ -300,3 +300,67 @@ def load_frozen(root, arm_id: str, sha: str) -> dict:
     if hashlib.sha256(raw).hexdigest() != sha:
         raise ValueError("frozen weights hash mismatch")
     return json.loads(raw)
+
+
+def registered_arms(root):
+    """Read the verified registry under its writer lock; isolate bad individual entries.
+
+    Chain errors propagate to the caller: no registration is safe to consume when
+    the chain or either head is damaged. This function does not run any arms.
+    """
+    import sys
+    sys.path.insert(0, str(F.SKILLS / 'shared_wong_choi'))
+    import learning_arm_dsl as dsl
+    import learning_quota
+    import learning_registry as registry
+    from learning_chain import Chain
+
+    root = Path(root)
+    good, rejected = [], []
+    chain = Chain(root, 'registrations')
+    with chain.locked():
+        rows = chain.verify()
+        counts = {}
+        for row in rows:
+            aid = row.get('arm_id')
+            if isinstance(aid, str):
+                counts[aid] = counts.get(aid, 0) + 1
+        for row in rows:
+            aid, sha = row.get('arm_id'), row.get('manifest_sha256')
+            try:
+                if (row.get('event') != 'register' or not isinstance(aid, str)
+                        or not registry.SAFE.fullmatch(aid) or counts[aid] != 1
+                        or not isinstance(sha, str) or not registry.SHA.fullmatch(sha)):
+                    raise ValueError('invalid or duplicate registration')
+                folder = root / 'learning' / 'arms' / aid
+                path = folder / (sha + '.json')
+                if folder.is_symlink() or path.is_symlink():
+                    raise ValueError('manifest symlink rejected')
+                files = list(folder.glob('*.json'))
+                if len(files) != 1 or files[0] != path:
+                    raise ValueError('manifest missing or conflict')
+                raw = path.read_bytes()
+                if hashlib.sha256(raw).hexdigest() != sha:
+                    raise ValueError('manifest hash mismatch')
+                manifest = dsl.load_dsl_json(raw.decode('utf-8'))
+                if manifest.get('arm_id') != aid or manifest.get('registered_at') != row.get('at'):
+                    raise ValueError('manifest registration mismatch')
+                if 'family_id' in row and row['family_id'] != manifest.get('family_id'):
+                    raise ValueError('chain family differs from manifest')
+                if (manifest.get('dsl') or {}).get('domain') != 'au':
+                    continue
+                learning_quota.validate_manifest_unit(manifest)
+                compiled = compile_au_arm(manifest)
+                registered_at = dsl._utc(manifest['registered_at'])
+                family = dsl.read_family(manifest.get('family_id'), 'au', registered_at.date(), root=root)
+                member = json.loads(json.dumps(dsl.mechanism_key('au', manifest['dsl']['cohort'],
+                                                                 manifest['dsl']['direction'])))
+                if (not family or family['sha256'] != manifest.get('family_digest')
+                        or manifest['dsl'].get('family') != manifest['family_id'] or member not in family['members']):
+                    raise ValueError('invalid or changed family')
+                registry.verify_registered_frozen(root, manifest)
+                good.append({'manifest': manifest, 'manifest_sha256': sha, 'family': family,
+                             'compiled': compiled})
+            except (OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:
+                rejected.append({'arm_id': aid, 'reason': str(exc)})
+    return good, rejected

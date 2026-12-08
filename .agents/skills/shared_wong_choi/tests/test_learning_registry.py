@@ -102,6 +102,31 @@ def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     manifest.write_bytes(manifest.read_bytes() + b' ')
     with pytest.raises(ValueError, match='manifest'): registry.verify(tmp_path)
 
+
+def test_au_registered_list_rejects_frozen_tamper_and_broken_chain(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    module = proposer._au_registered_arm()
+    good, rejected = module.registered_arms(tmp_path)
+    assert len(good) == 1 and not rejected
+    chain = Chain(tmp_path, 'registrations')
+    with chain.locked():
+        rows = chain.verify()
+        chain.append(rows, {'event': 'register', 'arm_id': 'bad-arm',
+                            'manifest_sha256': 'a' * 64, 'at': NOW.isoformat()})
+    good, rejected = module.registered_arms(tmp_path)
+    assert len(good) == 1 and [r['arm_id'] for r in rejected] == ['bad-arm']
+    sha = good[0]['manifest']['power_report']['frozen']['sha256']
+    frozen = tmp_path / 'learning' / 'frozen' / 'arm-1' / (sha + '.json')
+    frozen.write_bytes(frozen.read_bytes() + b' ')
+    good, rejected = module.registered_arms(tmp_path)
+    assert not good and {r['arm_id'] for r in rejected} == {'arm-1', 'bad-arm'}
+    assert 'hash mismatch' in rejected[0]['reason']
+    chain = tmp_path / 'learning' / 'registrations.jsonl'
+    chain.write_bytes(chain.read_bytes()[:-1])
+    with pytest.raises(ValueError, match='truncated chain'):
+        module.registered_arms(tmp_path)
+
 def test_tail_deleted_and_event_changed(tmp_path):
     arm, package = setup(tmp_path); run(tmp_path, arm, package)
     path = tmp_path / 'learning' / 'registrations.jsonl'; original = path.read_bytes()
@@ -387,3 +412,62 @@ def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
     signoff = dict(package['signoff'], frozen_sha256=new_sha)
     with pytest.raises(ValueError, match='window or provenance|not bound'):
         registry.verify_au_frozen(tmp_path, 'arm-1', arm, power, signoff, package['metadata'], date(2026, 12, 7))
+
+
+def test_family_closure_snapshots_members_and_blocks_new_registration(tmp_path):
+    arm, package = setup(tmp_path)
+    closure = registry.close_family(tmp_path, arm['family'])        # 截冊前冇人登記
+    assert closure['members'] == [] and registry.close_family(tmp_path, arm['family']) == closure   # 封一次
+    with pytest.raises(ValueError, match='family closed'):
+        run(tmp_path, arm, package)
+
+
+def test_family_closure_lists_registered_members(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    closure = registry.close_family(tmp_path, arm['family'])
+    assert closure['members'] == ['arm-1'] and closure['chain_seq'] == 1
+    run(tmp_path, arm, package)                                      # 已登記 arm 重試照得（唔係新登記）
+    with pytest.raises(ValueError, match='family id'):
+        registry.family_closed_path(tmp_path, '../x')
+
+
+def test_family_closure_fails_closed_on_tampered_legacy_row_and_seq_change(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    rows = [json.loads(x) for x in (tmp_path / 'learning' / 'registrations.jsonl').read_text().splitlines()]
+    assert rows[0]['family_id'] == arm['family']                       # 新紀錄將家族寫入鏈
+    assert registry.close_family(tmp_path, arm['family'], expect_seq=0) is None     # 有新登記插隊 = 唔截
+    assert not registry.family_closed_path(tmp_path, arm['family']).exists()
+    legacy = dict(rows[0]); legacy.pop('family_id')
+    manifest = tmp_path / 'learning' / 'arms' / 'arm-1' / (legacy['manifest_sha256'] + '.json')
+    manifest.write_bytes(manifest.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        registry._row_family(tmp_path, legacy)                         # 舊紀錄要核 SHA，唔估
+    assert registry.registration_seq(tmp_path) == 1
+
+
+def test_family_closure_expect_members_only_compares_own_family(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    assert registry.close_family(tmp_path, arm['family'], expect_members=[]) is None      # 本家族多咗 arm-1 = 唔截
+    closure = registry.close_family(tmp_path, arm['family'], expect_members=['arm-1'])     # 一致 = 截（唔理鏈長度）
+    assert closure['members'] == ['arm-1']
+
+
+def test_family_members_matches_closure_definition(tmp_path):
+    arm, package = setup(tmp_path)
+    assert registry.family_members(tmp_path, arm['family']) == []
+    run(tmp_path, arm, package)
+    members = registry.family_members(tmp_path, arm['family'])
+    assert members == ['arm-1'] and registry.family_members(tmp_path, 'other-family') == []
+    assert registry.close_family(tmp_path, arm['family'], expect_members=members)['members'] == members
+
+
+def test_run_if_family_unchanged_checks_members_inside_lock(tmp_path):
+    arm, package = setup(tmp_path)
+    ran = []
+    assert registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(1)) and ran == [1]
+    run(tmp_path, arm, package)
+    assert not registry.run_if_family_unchanged(tmp_path, arm['family'], [], lambda: ran.append(2))
+    assert ran == [1]

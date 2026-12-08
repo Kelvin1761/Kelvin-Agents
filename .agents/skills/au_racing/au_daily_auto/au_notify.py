@@ -163,6 +163,17 @@ def split_blocks(text: str, limit: int = LIMIT) -> list[str]:
             cur = candidate
     if cur:
         parts.append(cur)
+    # 單一段（例如一長串冇空行嘅清單）仍然超長：先按行、再按字硬切，唔准一段 >limit（Sol r2）
+    hard = []
+    for part in parts:
+        while len(part) > limit:
+            cut = part.rfind("\n", 0, limit)
+            cut = cut if cut > 0 else limit
+            hard.append(part[:cut])
+            part = part[cut:].lstrip("\n")
+        if part:
+            hard.append(part)
+    parts = hard
     n = len(parts)
     return [f"{p}\n\n（{i}/{n}）" for i, p in enumerate(parts, 1)]
 

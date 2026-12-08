@@ -68,8 +68,12 @@ def resolve_catalog_artifacts(
     domain: str,
     artifact_classes: Iterable[str] | None = None,
     strict: bool = True,
+    loaded_records: list[tuple[Path, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Resolve every matching catalog record to a verified HOT or WARM copy.
+
+    `loaded_records` lets a caller that already listed and parsed the records
+    strictly (no swallowed listing errors) resolve exactly that batch.
 
     The source is preferred while it remains intact; WARM is the fallback once
     a separately approved retention cutover removes HOT.  Both locations are
@@ -85,7 +89,7 @@ def resolve_catalog_artifacts(
     degraded: list[dict[str, Any]] = []
     matched_records = 0
 
-    for record_path, record in _load_records(catalog_root):
+    for record_path, record in (loaded_records if loaded_records is not None else _load_records(catalog_root)):
         artifact_class = str(record.get("artifact_class") or "").lower()
         if str(record.get("domain") or "").lower() != domain:
             continue
