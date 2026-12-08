@@ -231,11 +231,14 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         except (OSError, json.JSONDecodeError) as exc:
             out["error"] = f"{path.name}: {type(exc).__name__}"
             return out
+        if not isinstance(status, dict):
+            out["error"] = f"{path.name}: 唔係 object"
+            return out
         out["count"] = int(status.get("races_collected") or 0)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
         out["done"] = bool(status.get("outcomes_visible") or status.get("evaluation"))
-        out["verdict"] = (status.get("evaluation") or {}).get("verdict") if isinstance(status.get("evaluation"), dict) else None
+        out["verdict"] = status["evaluation"].get("verdict") if isinstance(status.get("evaluation"), dict) else None
         enough = out["count"] >= out["minimum"]
         if test.ready_from_status:
             # 只限明確標咗嘅測試（EXP-20261125-11：要同時夠賽日同場數），而且一定要係真 boolean
@@ -276,12 +279,19 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
         state = {}
     notified = state.setdefault("notified", {})
     report = {}
+    learned = {t.key for t in tests if t.key.startswith("learn_")}
     for test in tests:
-        item = progress(test, work_dir=work_dir, run=run)
+        try:
+            item = progress(test, work_dir=work_dir, run=run)
+        except Exception as exc:  # noqa: BLE001 — 一個壞狀態檔只隔離嗰行（Sol r2）
+            item = {"count": None, "minimum": test.minimum, "ready": False, "done": False,
+                    "error": f"{test.status_file or test.kind}: {type(exc).__name__}"}
         report[test.key] = item
         if item["ready"] and test.key not in notified:
-            head = ("🧪 Forward 測試到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
-                    else "🧪 Forward 測試已判" if item["done"] else "🧪 Forward 測試夠數")
+            # 靜態測試文案不變；只有自學登記 arm 分「夠數／已判／到期未定」
+            head = ("🧪 Forward 測試夠數" if test.key not in learned
+                    else "🧪 自學 forward 到期未夠數，封「未定」（唔係夠數）" if item.get("verdict") == "UNDETERMINED"
+                    else "🧪 自學 forward 已判" if item["done"] else "🧪 自學 forward 夠數")
             delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n"
                  f"下一步：{test.action}\n"

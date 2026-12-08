@@ -345,6 +345,8 @@ def registered_arms(root):
                 manifest = dsl.load_dsl_json(raw.decode('utf-8'))
                 if manifest.get('arm_id') != aid or manifest.get('registered_at') != row.get('at'):
                     raise ValueError('manifest registration mismatch')
+                if 'family_id' in row and row['family_id'] != manifest.get('family_id'):
+                    raise ValueError('chain family differs from manifest')
                 if (manifest.get('dsl') or {}).get('domain') != 'au':
                     continue
                 learning_quota.validate_manifest_unit(manifest)

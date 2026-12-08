@@ -430,3 +430,18 @@ def test_family_closure_lists_registered_members(tmp_path):
     run(tmp_path, arm, package)                                      # 已登記 arm 重試照得（唔係新登記）
     with pytest.raises(ValueError, match='family id'):
         registry.family_closed_path(tmp_path, '../x')
+
+
+def test_family_closure_fails_closed_on_tampered_legacy_row_and_seq_change(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    rows = [json.loads(x) for x in (tmp_path / 'learning' / 'registrations.jsonl').read_text().splitlines()]
+    assert rows[0]['family_id'] == arm['family']                       # 新紀錄將家族寫入鏈
+    assert registry.close_family(tmp_path, arm['family'], expect_seq=0) is None     # 有新登記插隊 = 唔截
+    assert not registry.family_closed_path(tmp_path, arm['family']).exists()
+    legacy = dict(rows[0]); legacy.pop('family_id')
+    manifest = tmp_path / 'learning' / 'arms' / 'arm-1' / (legacy['manifest_sha256'] + '.json')
+    manifest.write_bytes(manifest.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        registry._row_family(tmp_path, legacy)                         # 舊紀錄要核 SHA，唔估
+    assert registry.registration_seq(tmp_path) == 1

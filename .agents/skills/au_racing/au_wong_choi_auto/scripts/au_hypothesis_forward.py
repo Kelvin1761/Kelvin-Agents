@@ -715,9 +715,36 @@ def seal_expiry(arm: Arm, counts: dict) -> dict:
     return doc
 
 
+# 自學判決只准封喺固定可信根（Sol r2）：唔跟環境變數或者 marker，免得用測試語料盲封正式紀錄。
+TRUSTED_DATA_HOME = Path.home() / "WongChoiData"
+
+
 def production_learning_root() -> Path:
-    from wongchoi_paths import DATA_ROOT
-    return Path(DATA_ROOT) / "WongChoiControl"
+    return TRUSTED_DATA_HOME / "WongChoiControl"
+
+
+def production_au_root() -> Path:
+    return TRUSTED_DATA_HOME / "Wong Choi Horse Race Analysis" / "AU_Racing"
+
+
+def registered_family_lock(family_id: str):
+    """家族級獨佔鎖：到期盲封、截冊、判決封存全部喺同一把鎖入面做（Sol r2）。"""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _lock():
+        path = registered_family_lock_path(family_id).with_suffix(".lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            raise ValueError("family lock symlink rejected")
+        with open(path, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+    return _lock()
 
 
 def quarter_end(quarter: str) -> str:
@@ -765,8 +792,15 @@ def _family_window(members: list[Arm], root: Path, today: str) -> tuple[dict, li
 def judge_registered_family(family_id: str, root: Path, production_root: Path | None = None, *,
                             learning: Path | None = None, production_learning: Path | None = None,
                             today: str | None = None, **kw) -> dict:
-    if production_root is None or Path(root).resolve() != Path(production_root).resolve():
+    production_root = Path(production_root) if production_root is not None else production_au_root()
+    if Path(root).resolve() != production_root.resolve():
         raise NonProductionJudge(f"{root} 唔係生產語料 {production_root}，唔准封判決")
+    with registered_family_lock(family_id):
+        return _judge_registered_family_locked(family_id, root, learning=learning,
+                                               production_learning=production_learning, today=today, **kw)
+
+
+def _judge_registered_family_locked(family_id: str, root: Path, *, learning, production_learning, today, **kw) -> dict:
     learning = Path(learning) if learning is not None else learning_root()
     production_learning = Path(production_learning) if production_learning is not None else production_learning_root()
     if learning.resolve() != production_learning.resolve():      # 環境變數唔准換判決用嘅登記根（Sol r1）
@@ -778,6 +812,7 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
     import learning_registry as registry
     today = today or sydney_today()
     closure = registry.read_family_closure(learning, family_id)
+    seq = registry.registration_seq(learning)
     arms, _rejected, error = registered(learning)
     if error:
         return {"state": "registry_error", "error": error}
@@ -794,7 +829,9 @@ def judge_registered_family(family_id: str, root: Path, production_root: Path | 
             return {"state": "blocked_offline", "blocked": offline[:20]}
         if waiting:
             return {"state": "waiting_family", "waiting_for": waiting}
-        closure = registry.close_family(learning, family_id)
+        closure = registry.close_family(learning, family_id, expect_seq=seq)
+        if closure is None:          # 鎖內發現有新登記插隊：唔截，下次重查
+            return {"state": "waiting_family", "waiting_for": ["registrations_changed"]}
         arms, _rejected, error = registered(learning)
         if error:
             return {"state": "registry_error", "error": error}
@@ -873,7 +910,7 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     st = status(arm, races, sources, weights)
     st["verdict_file"] = str(verdict_storage_path(arm))
     if command == "evaluate" and arm.registered and (st["ready"] or st.get("expired")):
-        fam = judge_registered_family(arm.family_id, root, production_root)
+        fam = judge_registered_family(arm.family_id, root)     # 可信根寫死，唔用環境推導嘅 production_root
         if fam["state"] == "evaluated":
             st["evaluation"] = fam["evaluations"][arm.id]
             st["outcomes_visible"] = True

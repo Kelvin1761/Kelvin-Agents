@@ -58,7 +58,7 @@ def learn(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "registered_arms", fake)
     import learning_registry as registry
 
-    def fake_close(r, fid, now=None):        # 真 close_family 喺 test_learning_registry 測；呢度用假 registry 嘅成員
+    def fake_close(r, fid, now=None, expect_seq=None):        # 真 close_family 喺 test_learning_registry 測；呢度用假 registry 嘅成員
         existing = registry.read_family_closure(r, fid)
         if existing:
             return existing
@@ -380,7 +380,7 @@ def test_tracker_bad_listing_keeps_static_running(tmp_path, monkeypatch):
 
 def test_undetermined_is_not_announced_as_enough(tmp_path):
     import au_forward_tracker as T
-    t = T.ForwardTest("k", "lbl", "L-1", "status_file", 3, "場", "act", status_file="s.json", ready_from_status=True)
+    t = T.ForwardTest("learn_k", "lbl", "L-1", "status_file", 3, "場", "act", status_file="s.json", ready_from_status=True)
     (tmp_path / "s.json").write_text(json.dumps({"races_collected": 1, "ready": False, "outcomes_visible": True,
                                                   "evaluation": {"verdict": "UNDETERMINED"}}))
     sent = []
@@ -398,3 +398,73 @@ def test_runner_reports_more_than_ten_problems(tmp_path, monkeypatch):
     assert all(f"L-{i} " in sent[0] for i in range(13))
     S._hyp_registry_alert(None, {"arms": [], "rejected": rejected})
     assert len(sent) == 1
+
+
+# 6. Sol r2 追加
+
+def test_new_registration_during_check_blocks_closure(learn, tmp_path, monkeypatch):
+    import learning_registry as registry
+    _root, state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    _patch_collect(monkeypatch, {"L-au-1"})
+    monkeypatch.setattr(F, "evaluate", lambda arm, races, **kw: _ev(0.001, "PASS"))
+    monkeypatch.setattr(registry, "registration_seq", lambda r: 1)
+    monkeypatch.setattr(registry, "close_family", lambda r, fid, now=None, expect_seq=None: None)   # 鎖內見到鏈變咗
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got == {"state": "waiting_family", "waiting_for": ["registrations_changed"]}
+    assert not F.registered_family_lock_path(FAMILY).exists()
+
+
+def test_default_trusted_roots_refuse_other_corpus(learn, tmp_path):
+    _root, _state, add = learn
+    add("L-au-1")
+    with pytest.raises(F.NonProductionJudge):
+        F.judge_registered_family(FAMILY, tmp_path / "test-corpus")          # 冇傳 production_root = 用寫死可信根
+    assert F.production_au_root() == Path.home() / "WongChoiData" / "Wong Choi Horse Race Analysis" / "AU_Racing"
+
+
+def test_family_judgement_holds_family_lock(learn, tmp_path, monkeypatch):
+    import fcntl
+    _root, _state, add = learn
+    add("L-au-1")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    seen = {}
+
+    def probe(*a, **k):
+        path = F.registered_family_lock_path(FAMILY).with_suffix(".lock")
+        with open(path, "a") as h:
+            try:
+                fcntl.flock(h, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen["free"] = True
+            except BlockingIOError:
+                seen["free"] = False
+        return {"state": "x"}
+    monkeypatch.setattr(F, "_judge_registered_family_locked", probe)
+    F.judge_registered_family(FAMILY, prod, prod)
+    assert seen["free"] is False
+
+
+def test_tracker_isolates_malformed_status_and_keeps_static_wording(tmp_path):
+    import au_forward_tracker as T
+    bad = T.ForwardTest("learn_x", "壞", "L-x", "status_file", 3, "場", "a", status_file="bad.json", ready_from_status=True)
+    static = T.ForwardTest("st", "靜態", "EXP-1", "status_file", 3, "場", "a", status_file="ok.json")
+    (tmp_path / "bad.json").write_text("[1, 2]")
+    (tmp_path / "ok.json").write_text(json.dumps({"races_collected": 5, "outcomes_visible": True,
+                                                   "evaluation": {"verdict": "PASS"}}))
+    sent = []
+    report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(bad, static))
+    assert report["learn_x"]["error"] and not report["learn_x"]["ready"]
+    assert len(sent) == 1 and sent[0].startswith("🧪 Forward 測試夠數：靜態")
+
+
+def test_notify_hard_splits_long_block():
+    import au_notify
+    text = "\n".join(f"自學 arm L-{i} 被隔離：" + "x" * 300 for i in range(15))       # 冇空行，~4.6k 字
+    parts = au_notify.split_blocks(text)
+    assert len(parts) >= 2 and all(len(p) <= au_notify.LIMIT + 20 for p in parts)
+    assert all(f"L-{i} " in "".join(parts) for i in range(15))
+    one = au_notify.split_blocks("y" * 9000)
+    assert all(len(p) <= au_notify.LIMIT + 20 for p in one) and "".join(x.split("\n\n（")[0] for x in one) == "y" * 9000

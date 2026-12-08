@@ -146,10 +146,35 @@ def read_family_closure(root, family_id):
     return json.loads(path.read_text()) if path.exists() else None
 
 
-def close_family(root, family_id, now=None):
-    """截冊（SL-PR3c-2，Sol r1）：喺登記鏈同一把鎖入面封存一次「呢個家族唔再收新登記」，連埋截冊嗰刻
-    已登記嘅成員清單。判決只用呢份清單；之後 register() 一律拒收同家族新 arm。已封就原樣回。"""
-    import tempfile
+def registration_seq(root):
+    """登記鏈而家幾長（鎖內驗過）；截冊前後用嚟核對有冇新登記插隊。"""
+    chain = Chain(Path(root), 'registrations')
+    with chain.locked():
+        return len(chain.verify())
+
+
+def _row_family(root, row):
+    """登記紀錄屬邊個家族：新紀錄寫喺鏈；舊紀錄冇就讀 manifest，而且要核 SHA。讀唔到 = 拋錯（唔估）。"""
+    if isinstance(row.get('family_id'), str):
+        return row['family_id']
+    arm_id, sha = row.get('arm_id'), row.get('manifest_sha256')
+    if not isinstance(arm_id, str) or not SAFE.fullmatch(arm_id) or not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise ValueError('invalid registration row')
+    path = Path(root) / 'learning' / 'arms' / arm_id / (sha + '.json')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha:
+        raise ValueError('manifest hash mismatch: ' + arm_id)
+    fam = json.loads(raw).get('family_id')
+    if not isinstance(fam, str):
+        raise ValueError('manifest family missing: ' + arm_id)
+    return fam
+
+
+def close_family(root, family_id, now=None, *, expect_seq=None):
+    """截冊（SL-PR3c-2）：喺登記鏈同一把鎖入面封存一次「呢個家族唔再收新登記」，連埋截冊嗰刻
+    已登記嘅成員清單（家族由鏈紀錄讀，舊紀錄核 manifest SHA；任何一筆讀唔到就唔截，拋錯）。
+    expect_seq：調用者睇過嘅鏈長度；鎖內發現有新登記插隊就唔截、回 None，等下次重查（Sol r2）。
+    判決只用呢份清單；之後 register() 一律拒收同家族新 arm。已封就原樣回。"""
     root = Path(root)
     path = family_closed_path(root, family_id)
     chain = Chain(root, 'registrations')
@@ -158,22 +183,12 @@ def close_family(root, family_id, now=None):
         existing = read_family_closure(root, family_id)
         if existing is not None:
             return existing
-        members = []
-        for row in rows:
-            if row.get('event') != 'register' or not isinstance(row.get('arm_id'), str):
-                continue
-            folder = root / 'learning' / 'arms' / row['arm_id']
-            manifest = folder / (str(row.get('manifest_sha256')) + '.json')
-            try:
-                fam = json.loads(manifest.read_text()).get('family_id')
-            except (OSError, ValueError):
-                fam = None      # 讀唔到嘅成員照記低（判決時會被隔離，計 p=1）
-                members.append(row['arm_id'])
-                continue
-            if fam == family_id:
-                members.append(row['arm_id'])
+        if expect_seq is not None and len(rows) != expect_seq:
+            return None
+        members = sorted(row['arm_id'] for row in rows
+                         if row.get('event') == 'register' and _row_family(root, row) == family_id)
         doc = {'family_id': family_id, 'closed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
-               'chain_seq': len(rows), 'members': sorted(members)}
+               'chain_seq': len(rows), 'members': members}
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.closure-', suffix='.tmp')
         try:
@@ -358,7 +373,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     try:
         if existing:
             for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
-            chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at})
+            chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at, 'family_id': obj['family']})
         else:
             content['registered_at'] = registered_at
             _write_registration(folder, root, chain, rows, content, sha, raw)
@@ -384,7 +399,7 @@ def _write_registration(folder, root, chain, rows, content, sha, raw):
             for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
-        chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': content['registered_at']})
+        chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': content['registered_at'], 'family_id': content['family_id']})
         return sha
 
 def verify(root=None):
