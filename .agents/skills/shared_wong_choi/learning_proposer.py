@@ -218,8 +218,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
                 power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner, capture=reports)
                 if reports:
                     result_path = root / 'learning' / 'power' / arm_id / 'result.json'
-                    if not _write_once(result_path, reports[0]):
-                        if dsl.load_dsl_json(result_path.read_text()) != reports[0]:
+                    # Bind the raw seed runs to the exact runner inputs (Sol r6):
+                    # the same runs must not back a proposal with a different gap/coverage/corpus.
+                    result_doc = {'arm_id': arm_id, 'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage,
+                                  'dev_corpus_sha256': dev_sha, 'runs': reports[0]}
+                    if not _write_once(result_path, result_doc):
+                        if dsl.load_dsl_json(result_path.read_text()) != result_doc:
                             raise ValueError('power result conflict')
                     power['result_sha256'] = hashlib.sha256(result_path.read_bytes()).hexdigest()
                 power['baseline'] = dict(window, path=str(Path(base).resolve()), sha256=baseline_sha)

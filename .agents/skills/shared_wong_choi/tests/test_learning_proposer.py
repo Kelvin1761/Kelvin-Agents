@@ -152,7 +152,12 @@ def test_cross_month_retry_and_identity(tmp_path):
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
     other_result = tmp_path / 'learning' / 'power' / 'other' / 'result.json'
     other_result.parent.mkdir(parents=True)
-    other_result.write_bytes((tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json').read_bytes())
+    doc = json.loads((tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json').read_text()); doc['arm_id'] = 'other'
+    other_result.write_text(json.dumps(doc))
+    candidate['power']['result_sha256'] = hashlib.sha256(other_result.read_bytes()).hexdigest()
+    candidate['proposal_sha256'] = proposer.content_digest(candidate); path.write_text(json.dumps(candidate))
+    path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    other['signoff']['power_result_sha256'] = candidate['power']['result_sha256']
     other['signoff']['proposal_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match='identity'): registry.register(arm, 'H-1', other, root=tmp_path, now=first, proposal=path)
 
@@ -418,7 +423,8 @@ def test_power_artifact_and_signoff_fail_closed(tmp_path, failure):
     if failure == 'missing_result': result.unlink()
     elif failure in ('short_result', 'forged_rate'):
         report = json.loads(result.read_text())
-        report['runs'] = report['runs'][:99] if failure == 'short_result' else [dict(r, verdict='REJECT') for r in report['runs']]
+        runs = report['runs']['runs']
+        report['runs']['runs'] = runs[:99] if failure == 'short_result' else [dict(r, verdict='REJECT') for r in runs]
         result.write_text(json.dumps(report))
         result_sha = hashlib.sha256(result.read_bytes()).hexdigest()
         candidate = json.loads(path.read_text()); candidate['power']['result_sha256'] = result_sha
@@ -457,3 +463,33 @@ def test_hkjc_burn_in_excluded():
     snapshot, info = proposer.dev_snapshot(raw, 'hkjc', '2021-01-01')
     assert [json.loads(line)['date'] for line in snapshot.splitlines()] == ['2020-09-01']
     assert info['min_date'] == '2020-09-01'
+
+
+@pytest.mark.parametrize('field,value', [('gap_pp', 0.01), ('coverage', 0.3), ('dev_corpus_sha256', 'c' * 64), ('arm_id', 'other')])
+def test_power_result_bound_to_runner_inputs(tmp_path, field, value):
+    """Sol r6: unchanged seed runs must not back a proposal whose inputs differ."""
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    result = tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json'
+    doc = json.loads(result.read_text()); doc[field] = value; result.write_text(json.dumps(doc))
+    result_sha = hashlib.sha256(result.read_bytes()).hexdigest()
+    candidate = json.loads(path.read_text()); candidate['power']['result_sha256'] = result_sha
+    candidate['proposal_sha256'] = proposer.content_digest(candidate)
+    path.write_text(json.dumps(candidate)); path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    with pytest.raises(ValueError, match='not bound'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    assert quota.slots(tmp_path) == []
+
+
+def test_retry_rejects_wrong_month_committed(tmp_path):
+    """Sol r6: an idempotent retry must reconcile the quota before returning success."""
+    import sqlite3
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+    with sqlite3.connect(tmp_path / 'learning' / 'registrations.sqlite') as db:
+        db.execute("DELETE FROM slots")
+        db.execute("INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?)", ('2027-01', 'au', 'arm-1', sha, NOW.isoformat(), 'committed'))
+    with pytest.raises(ValueError, match='inconsistency'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)

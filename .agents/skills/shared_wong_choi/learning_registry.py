@@ -62,6 +62,8 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
                 raise ValueError('arm ID conflict')
+            # A retry must not report success while the quota ledger is inconsistent (Sol r6).
+            learning_quota.reconcile(root, rows)
             return sha
         return _register_locked(obj, hypothesis_id, package, proposal=proposal, root=root, now=now, chain=chain, rows=rows)
 
@@ -135,7 +137,10 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
             raise ValueError('power result symlink rejected')
         result_raw = result_path.read_bytes()
         result_sha = hashlib.sha256(result_raw).hexdigest()
-        count, rate = learning_power.summarize_runs(dsl.load_dsl_json(result_raw.decode('utf-8')))
+        result_doc = dsl.load_dsl_json(result_raw.decode('utf-8'))
+        if not isinstance(result_doc, dict) or set(result_doc) != {'arm_id', 'domain', 'gap_pp', 'coverage', 'dev_corpus_sha256', 'runs'}:
+            raise ValueError('invalid power result')
+        count, rate = learning_power.summarize_runs(result_doc['runs'])
     except (OSError, KeyError, TypeError) as exc:
         raise ValueError('missing or invalid power result') from exc
     if (power.get('result_sha256') != result_sha or signoff.get('power_result_sha256') != result_sha
@@ -143,6 +148,10 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         raise ValueError('signoff or power result digest mismatch')
     if count != power.get('seeds') or rate != power.get('pass_rate') or rate < .8:
         raise ValueError('power result mismatch')
+    if (result_doc['arm_id'] != arm_id or result_doc['domain'] != obj['domain'] or
+            result_doc['gap_pp'] != power.get('gap_pp') or result_doc['coverage'] != power.get('coverage') or
+            not isinstance(power.get('dev_corpus'), dict) or result_doc['dev_corpus_sha256'] != power['dev_corpus'].get('sha256')):
+        raise ValueError('power result not bound to proposal inputs')
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or

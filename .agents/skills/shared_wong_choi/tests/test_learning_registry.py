@@ -37,7 +37,9 @@ def setup(root):
     dev_path = path.with_suffix('.devdata'); dev_path.write_bytes(dev_raw)
     result_path = root / 'learning' / 'power' / 'arm-1' / 'result.json'
     result_path.parent.mkdir(parents=True)
-    result_path.write_text(json.dumps({'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}))
+    result_path.write_text(json.dumps({'arm_id': 'arm-1', 'domain': 'au', 'gap_pp': 5, 'coverage': .2,
+                                       'dev_corpus_sha256': hashlib.sha256(dev_raw).hexdigest(),
+                                       'runs': {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}}))
     result_sha = hashlib.sha256(result_path.read_bytes()).hexdigest()
     proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'result_sha256': result_sha, 'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
     proposal['proposal_sha256'] = proposer.content_digest(proposal)
