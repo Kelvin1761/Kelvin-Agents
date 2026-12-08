@@ -166,6 +166,11 @@ class TestVenueMatch(unittest.TestCase):
         self.assertEqual(S.match_venue("mt_isa", ["Mount Isa"]), "Mount Isa")
         self.assertEqual(S.match_venue("saint_arnaud", ["St Arnaud"]), "St Arnaud")
 
+    def test_beaumont_slug_is_newcastle(self):
+        # 2026-10-26、2026-12-08：sportsbetform 用 `beaumont`，API 叫 Newcastle，成日冇分析。
+        self.assertEqual(S.match_venue("beaumont", ["Newcastle", "Ballina"]), "Newcastle")
+        self.assertIsNone(S.match_venue("beaumont", ["Ballina"]))
+
     def test_overseas_meetings_are_rejected(self):
         # 2026-08-05 索引頁 12 個場次，一半係英國／愛爾蘭／南非／加拿大。
         # 2026-08-06 索引頁嗰批：kempton / newmarket / sligo / vaal / yarmouth

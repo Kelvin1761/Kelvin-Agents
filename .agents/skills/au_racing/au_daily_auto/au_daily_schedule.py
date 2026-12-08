@@ -369,6 +369,11 @@ def _venue_key(name: str) -> str:
         key = "sunshinecoastpoly"
     if key.startswith("aquispark"):
         key = key[len("aquispark"):]
+    # 2026-10-26 同 2026-12-08：sportsbetform 用 Newcastle 內圈跑道名 `beaumont`，
+    # API 叫 `Newcastle` —— 兩次都令 Newcastle 成日冇分析。同日兩個 slug 都出就交
+    # drop_venue_collisions 按名同場數揀。
+    if key == "beaumont":
+        key = "newcastle"
     for long, short in _VENUE_ALIASES:
         if key.startswith(long):
             key = short + key[len(long):]
