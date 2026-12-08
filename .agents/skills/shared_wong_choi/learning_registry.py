@@ -134,9 +134,12 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         base_path = Path(baseline['path'])
         raw_base = base_path.read_bytes()
         if (str(base_path.resolve()) != str(Path(config['base']).resolve()) or metadata['baseline'] != config['base'] or
-            baseline['window_end'] != config['window_end'] or baseline['sha256'] != config['sha256'] or
+            baseline['sha256'] != config['sha256'] or
             hashlib.sha256(raw_base).hexdigest() != baseline['sha256']):
             raise ValueError('baseline artifact mismatch')
+        expected_window = learning_proposer.window_details(raw_base, obj['domain'], config.get('window_end'))
+        if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
+            raise ValueError('baseline window mismatch')
         dev = power['dev_corpus']
         dev_path = proposal_path.with_suffix('.devdata')
         if dev_path.is_symlink() or Path(dev['path']).resolve() != dev_path.resolve(): raise ValueError('dev corpus path mismatch')

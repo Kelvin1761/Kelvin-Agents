@@ -65,8 +65,32 @@ def proposal_digest(path):
     return digest
 
 
+def au_contract_dev_end(dates):
+    """Return the last development race date under the locked 15% split."""
+    unique = sorted({date.fromisoformat(day) for day in dates})
+    holdout_count = max(1, math.ceil(len(unique) * .15))
+    if len(unique) <= holdout_count:
+        raise ValueError('AU corpus has no development dates')
+    return unique[-holdout_count - 1].isoformat()
+
+
+def window_details(raw, domain, configured):
+    configured_date = date.fromisoformat(configured) if configured is not None else None
+    if domain != 'au':
+        if configured_date is None: raise ValueError('window_end missing')
+        return {'window_end': configured_date.isoformat()}
+    records = json.loads(raw)['races']
+    contract = date.fromisoformat(au_contract_dev_end([record['date'] for record in records]))
+    effective = min(configured_date, contract) if configured_date else contract
+    return {'window_end': effective.isoformat(), 'configured_window_end': configured,
+            'contract_dev_end': contract.isoformat(),
+            'window_end_clamped': configured_date is None or configured_date > contract}
+
+
 def dev_snapshot(raw, domain, window_end):
     """Filter race records before any runner sees the corpus."""
+    if domain == 'au':
+        window_end = window_details(raw, domain, window_end)['window_end']
     cutoff = date.fromisoformat(window_end)
     if domain == 'hkjc':
         # Read the replay ruler's single authoritative window without importing it.
@@ -140,10 +164,11 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
     try:
         if not baseline_sha or baseline_sha != profile.get('sha256'):
             raise ValueError('baseline missing or sha256 mismatch')
-        if date.fromisoformat(profile['window_end']) >= start:
+        window = window_details(baseline_raw, domain, profile.get('window_end')) if domain in ('au', 'hkjc') else None
+        if window and date.fromisoformat(window['window_end']) >= start:
             raise ValueError('window_end must precede quarter')
         profile_error = None
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         profile_error = str(exc)
     result = []
     for nomination in data.get('nominations', []):
@@ -179,7 +204,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
             elif profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
-                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, profile['window_end'])
+                dev_raw, dev_info = dev_snapshot(baseline_raw, domain, window['window_end'])
                 snapshot = out.with_suffix('.devdata')
                 snapshot.parent.mkdir(parents=True, exist_ok=True)
                 try:
@@ -190,7 +215,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
                 dev_sha = hashlib.sha256(dev_raw).hexdigest()
                 if hashlib.sha256(snapshot.read_bytes()).hexdigest() != dev_sha: raise ValueError('dev snapshot hash mismatch')
                 power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=str(snapshot), runner=runner)
-                power['baseline'] = {'path': str(Path(base).resolve()), 'sha256': baseline_sha, 'window_end': profile['window_end']}
+                power['baseline'] = dict(window, path=str(Path(base).resolve()), sha256=baseline_sha)
                 power['dev_corpus'] = dict(dev_info, path=str(snapshot.resolve()), sha256=dev_sha)
         except (TypeError, ValueError, ZeroDivisionError):
             inputs = {'effect_pp': None, 'coverage': None, 'gap_pp': None, 'base': base, 'baseline_sha256': baseline_sha}

@@ -28,14 +28,14 @@ def setup(root):
     screen = {'generated_at': '2026-11-30T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
-    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01'}]}))
+    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01'}, {'date': '2026-07-01'}]}))
     base_sha = hashlib.sha256(base.read_bytes()).hexdigest()
     (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': base_sha, 'window_end': '2026-06-30'}}))
     path = root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json'
     path.parent.mkdir(parents=True)
     dev_raw, dev_info = proposer.dev_snapshot(base.read_bytes(), 'au', '2026-06-30')
     dev_path = path.with_suffix('.devdata'); dev_path.write_bytes(dev_raw)
-    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': {'path': str(base), 'sha256': base_sha, 'window_end': '2026-06-30'}, 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
     proposal['proposal_sha256'] = proposer.content_digest(proposal)
     path.write_text(json.dumps(proposal))
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())

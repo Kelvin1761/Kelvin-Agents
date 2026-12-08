@@ -24,7 +24,7 @@ def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
     data = {'generated_at': '2026-12-01T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': exploratory, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [nom]}
     folder = root / 'learning' / 'screens' / '2026Q3'; folder.mkdir(parents=True)
     (folder / 'au.json').write_text(json.dumps(data))
-    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'id': 'dev'}, {'date': '2026-07-01', 'id': 'later'}, {'date': 'invalid'}]}))
+    base = root / 'dev.json'; base.write_text(json.dumps({'races': [{'date': '2026-06-01', 'id': 'dev'}, {'date': '2026-07-01', 'id': 'later'}]}))
     (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': hashlib.sha256(base.read_bytes()).hexdigest(), 'window_end': '2026-06-30'}}))
     return base
 
@@ -125,12 +125,12 @@ def test_screen_not_due_late_and_tamper(tmp_path):
         proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)
 
 
-@pytest.mark.parametrize('bad', ['hash', 'window'])
+@pytest.mark.parametrize('bad', ['hash', 'invalid_window'])
 def test_profile_requires_verified_prequarter_artifact(tmp_path, bad):
     prepare(tmp_path)
     path = tmp_path / 'learning' / 'power_config.json'; config = json.loads(path.read_text())
     if bad == 'hash': config['au']['sha256'] = '0' * 64
-    else: config['au']['window_end'] = '2026-07-01'
+    else: config['au']['window_end'] = 'invalid'
     path.write_text(json.dumps(config))
     p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
     assert p['status'] == 'power_profile_missing' and p['power']['error']
@@ -356,3 +356,50 @@ def test_hkjc_snapshot_filters_dates():
         proposer.dev_snapshot(b'{"date":"2024-08-01"}\n', 'hkjc', '2024-07-31')
     with pytest.raises(ValueError, match='exceeds'):
         proposer.dev_snapshot(raw, 'hkjc', '2026-06-30')
+
+@pytest.mark.parametrize('count', [2, 6, 7, 20, 21, 40])
+def test_au_cutoff_matches_contract_split(count):
+    from datetime import date
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from shared_racing.model_evaluation_decision import build_evaluation_input
+    dates = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(count)]
+    dates = list(reversed(dates)) + [dates[0]]
+    cutoff = proposer.au_contract_dev_end(dates)
+    development = [i for i, day in enumerate(dates) if day <= cutoff]
+    terminal = [i for i, day in enumerate(dates) if day > cutoff]
+    sample = json.dumps({'dates': dates, 'development': development, 'terminal': terminal}, sort_keys=True, separators=(',', ':')).encode()
+    rows = [{} for _ in dates]
+    result = build_evaluation_input(domain='au', dates=dates, baseline_rows=rows, candidate_rows=rows, leakage_audit_passed=True)
+    assert result.baseline_sample_hash == hashlib.sha256(sample).hexdigest()
+
+
+@pytest.mark.parametrize(('configured', 'effective', 'clamped'), [
+    (None, '2026-06-05', True), ('2026-06-10', '2026-06-05', True),
+    ('2026-06-05', '2026-06-05', False), ('2026-06-03', '2026-06-03', False),
+])
+def test_au_runner_excludes_terminal_dates(tmp_path, configured, effective, clamped):
+    base = prepare(tmp_path)
+    races = [{'date': f'2026-06-{i:02}', 'id': i} for i in range(1, 8)]
+    base.write_text(json.dumps({'races': races}))
+    path = tmp_path / 'learning' / 'power_config.json'
+    config = json.loads(path.read_text())
+    config['au']['sha256'] = hashlib.sha256(base.read_bytes()).hexdigest()
+    if configured is None: del config['au']['window_end']
+    else: config['au']['window_end'] = configured
+    path.write_text(json.dumps(config))
+    calls = []
+    def runner(domain, snapshot, gap, coverage):
+        calls.append(True)
+        copied = json.loads(Path(snapshot).read_text())['races']
+        assert copied == [row for row in races if row['date'] <= effective]
+        assert all(row['date'] < '2026-06-06' for row in copied)
+        return {'pass_rate': .8}
+    proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    assert calls and proposal['power']['status'] == 'power_ok'
+    baseline = proposal['power']['baseline']
+    assert (baseline['configured_window_end'], baseline['contract_dev_end'], baseline['window_end'], baseline['window_end_clamped']) == (configured, '2026-06-05', effective, clamped)
+
+
+def test_au_cutoff_requires_development_dates():
+    with pytest.raises(ValueError, match='no development'):
+        proposer.au_contract_dev_end(['2026-01-01'])
