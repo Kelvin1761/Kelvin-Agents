@@ -364,3 +364,23 @@ def test_verify_rechecks_registered_frozen_file(tmp_path):
         registry.verify(tmp_path)
     with pytest.raises(ValueError, match='hash'):
         registry.lookup('arm-1', tmp_path)
+
+
+@pytest.mark.parametrize('field,value', [('max_date', '2026-12-05'), ('max_date', '2026-07-01'), ('program', None)])
+def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
+    """Sol PR3c-1 r2: fit max_date ≤ dev max_date and < verified fit_cutoff; program SHA required."""
+    from datetime import date
+    arm, package = setup(tmp_path)
+    au = proposer._au_registered_arm()
+    proposal = json.loads((tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json').read_text())
+    sha = proposal['power']['frozen']['sha256']
+    doc = au.load_frozen(tmp_path, 'arm-1', sha)
+    if field == 'program': doc.pop('program_sha256')
+    else: doc['fit']['max_date'] = value
+    folder = tmp_path / 'learning' / 'frozen' / 'arm-1'
+    for p in folder.glob('*.json'): p.unlink()
+    new_sha = au.seal_frozen(tmp_path, doc)
+    power = dict(proposal['power'], frozen=dict(proposal['power']['frozen'], sha256=new_sha))
+    signoff = dict(package['signoff'], frozen_sha256=new_sha)
+    with pytest.raises(ValueError, match='window or provenance|not bound'):
+        registry.verify_au_frozen(tmp_path, 'arm-1', arm, power, signoff, package['metadata'], date(2026, 12, 7))

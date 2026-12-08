@@ -193,3 +193,40 @@ def test_existing_arm_ids_cannot_be_reused(old):
     with _pytest.raises(ValueError, match="existing arms"):
         compile_au_arm({"arm_id": old, "dsl": {"domain": "au", "template_id": "days_ind",
                         "cohort": ["days:隔 36–89 日"], "direction": "model_over", "params": {}}})
+
+
+def _snapshot(folder, files):
+    folder.mkdir(parents=True)
+    entries = []
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+        entries.append({"name": name, "bytes": len(data), "sha256": _hashlib.sha256(data).hexdigest()})
+    (folder / "manifest.json").write_text(_json.dumps({"created_at": "2026-09-01T00:00:00+10:00", "files": entries}))
+
+
+def test_snapshot_seal_verified(tmp_path):
+    good = tmp_path / "s1"
+    _snapshot(good, {"Race_1_Logic.json": b"{}", "Meeting_Auto_Scoring.csv": b"a,b\n"})
+    assert len(_ra.verify_snapshot_dir(good)) == 64
+    (good / "Meeting_Auto_Scoring.csv").write_bytes(b"a,b,c\n")
+    with _pytest.raises(ValueError, match="hash mismatch"):
+        _ra.verify_snapshot_dir(good)
+    extra = tmp_path / "s2"
+    _snapshot(extra, {"Race_1_Logic.json": b"{}"})
+    (extra / "Race_2_Logic.json").write_bytes(b"{}")              # unlisted file
+    with _pytest.raises(ValueError, match="differ"):
+        _ra.verify_snapshot_dir(extra)
+
+
+def test_seal_is_atomic_on_publish_failure(tmp_path, monkeypatch):
+    doc = {"arm_id": "au-new", "weights": {"days36_89": -0.2}}
+    def boom(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(_ra.os, "link", boom)
+    with _pytest.raises(OSError):
+        _ra.seal_frozen(tmp_path, doc)
+    folder = tmp_path / "learning" / "frozen" / "au-new"
+    assert list(folder.iterdir()) == []                            # no partial .json, temp removed
+    monkeypatch.undo()
+    sha = _ra.seal_frozen(tmp_path, doc)                           # recovers cleanly
+    assert _ra.load_frozen(tmp_path, "au-new", sha)["weights"] == doc["weights"]

@@ -69,9 +69,17 @@ def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_bor
         dev_max = date.fromisoformat(power['dev_corpus']['max_date'])
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError('AU frozen fit window incomplete') from exc
-    if (fit_max >= limit or fit_max >= hypothesis_born or dev_max >= hypothesis_born
+    try:
+        cutoff = date.fromisoformat(metadata['fit_cutoff'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('AU frozen fit window incomplete') from exc
+    program = doc.get('program_sha256')
+    # Do not trust the self-reported limit alone: the verified fit_cutoff, the dev
+    # copy and the hypothesis birth all cap the fitted dates (Sol r2).
+    if (fit_max >= limit or fit_max >= cutoff or fit_max > dev_max or fit_max >= hypothesis_born
+            or dev_max >= hypothesis_born or limit > cutoff
             or fit.get('source') != 'prerace_snapshot'
-            or doc.get('program_sha256') != frozen.get('program_sha256')):
+            or not isinstance(program, str) or not SHA.fullmatch(program) or program != frozen.get('program_sha256')):
         raise ValueError('AU frozen fit window or provenance invalid')
 
 

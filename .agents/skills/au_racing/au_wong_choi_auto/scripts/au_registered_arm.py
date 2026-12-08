@@ -64,7 +64,9 @@ import au_hypothesis_forward as F
 import au_logloss_ruler as L
 
 FIT_PROGRAM_FILES = (Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve(),
-                     Path(F.H1.__file__).resolve())
+                     Path(F.H1.__file__).resolve(),
+                     # the reflector core H1._core() loads (snapshot selection, CSV/Logic readers)
+                     F.SKILLS / "shared_racing" / "race_reflector" / "scripts" / "unified_reflector_core.py")
 FIT_SHAPE = "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k"
 
 
@@ -85,7 +87,31 @@ def as_arm(compiled: CompiledArm) -> F.Arm:
                  (compiled.term,))
 
 
-def snapshot_races(arm: F.Arm, meeting_names: list[str]) -> list[dict]:
+def verify_snapshot_dir(folder: Path) -> str:
+    """Every file in an immutable prediction snapshot must be listed in its
+    manifest with a matching sha256 (and nothing unlisted may sit beside it).
+    Returns the manifest's own sha256 for the fit's source record (Sol r2)."""
+    folder = Path(folder)
+    manifest_path = folder / "manifest.json"
+    raw = manifest_path.read_bytes()
+    manifest = json.loads(raw)
+    listed = {}
+    for item in manifest.get("files") or []:
+        name, sha = item.get("name"), item.get("sha256")
+        if not isinstance(name, str) or "/" in name or not isinstance(sha, str) or name in listed:
+            raise ValueError(f"invalid snapshot manifest entry in {folder.name}")
+        listed[name] = sha
+    present = {p.name for p in folder.iterdir() if p.name != "manifest.json"}
+    if not listed or present != set(listed):
+        raise ValueError(f"snapshot files differ from manifest in {folder.name}")
+    for name, sha in listed.items():
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+            raise ValueError(f"snapshot file hash mismatch: {folder.name}/{name}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     """Production collector: whitelisted meetings only, located by exact name under
     the AU corpus roots (no catalog scan, so nothing outside the dev window is read),
     each through F.collect_meeting (prerace snapshot created before cutoff)."""
@@ -101,7 +127,15 @@ def snapshot_races(arm: F.Arm, meeting_names: list[str]) -> list[dict]:
         folder = next((base / name for base in roots if (base / name).is_dir()), None)
         if folder is None:
             continue
+        snapshot, created, cutoff = core.select_prerace_snapshot(folder, "au")
+        if snapshot is None or created is None or cutoff is None or created >= cutoff:
+            continue
+        manifest_sha = verify_snapshot_dir(Path(snapshot))
         got, _info = F.collect_meeting(arm, folder, core, zero)
+        if any(r.get("snapshot") != Path(snapshot).name for r in got):
+            raise ValueError(f"collected rows not from the verified snapshot: {name}")
+        if got and sources is not None:
+            sources.append([name, Path(snapshot).name, manifest_sha])
         races.extend(got)
     return races
 
@@ -124,7 +158,10 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
     allowed = {(r["meeting"], int(r["race"]), r["date"]) for r in dev}
     meetings = sorted({r["meeting"] for r in dev})
     arm = as_arm(compiled)
-    collected = [r for r in collect_races(arm, meetings)
+    sources: list = []
+    raw_collected = (collect_races(arm, meetings, sources) if collect_races is snapshot_races
+                     else collect_races(arm, meetings))
+    collected = [r for r in raw_collected
                  if (r["meeting"], int(r["race"]), r["date"]) in allowed and date.fromisoformat(r["date"]) < limit]
     races = L.eligible(collected)
     if not races:
@@ -157,6 +194,8 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
                 "limit_exclusive": limit.isoformat(),
                 "devdata_sha256": hashlib.sha256(devdata_raw).hexdigest(),
                 "max_date": max(r["date"] for r in races),
+                "snapshot_sources_sha256": hashlib.sha256(_canonical(sorted(sources))).hexdigest(),
+                "snapshot_meetings": len(sources),
                 "races": len(races), "runners": int(len(Y)), "days": len({r["date"] for r in races}),
                 "a": a0, "alpha": alpha, "gamma": gamma, "beta": {key: b},
                 "indicator_coverage": cover / len(Y)},
@@ -174,20 +213,30 @@ def seal_frozen(root, doc: dict) -> str:
         if p.is_symlink():
             raise ValueError("frozen symlink rejected")
     folder.mkdir(parents=True, exist_ok=True)
-    others = [p for p in folder.glob("*.json") if p.name != sha + ".json"]
+    others = [p for p in folder.glob("*.json") if p.name != sha + ".json" and not p.name.startswith(".")]
     if others:
         raise ValueError("arm already has different frozen weights; refit is not allowed")
     path = folder / (sha + ".json")
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
+    if path.exists() or path.is_symlink():
         if path.is_symlink() or path.read_bytes() != raw:
             raise ValueError("frozen weights conflict")
         return sha
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(raw)
-        handle.flush()
-        os.fsync(handle.fileno())
+    # Write a same-directory temp file, fsync, then publish with an atomic
+    # no-overwrite link, so an interrupted write never leaves a partial .json (Sol r2).
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".frozen-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            if path.is_symlink() or path.read_bytes() != raw:
+                raise ValueError("frozen weights conflict")
+    finally:
+        os.unlink(tmp)
     fd_dir = os.open(folder, os.O_RDONLY)
     try:
         os.fsync(fd_dir)
@@ -198,7 +247,7 @@ def seal_frozen(root, doc: dict) -> str:
 
 def existing_frozen(root, arm_id: str):
     folder = Path(root) / "learning" / "frozen" / arm_id
-    files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    files = sorted(p for p in folder.glob("*.json") if not p.name.startswith(".")) if folder.is_dir() else []
     if len(files) > 1:
         raise ValueError("arm has more than one frozen weights file")
     return files[0].stem if files else None
