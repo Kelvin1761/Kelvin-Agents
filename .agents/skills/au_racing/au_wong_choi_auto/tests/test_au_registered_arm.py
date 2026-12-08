@@ -406,3 +406,43 @@ def test_snapshot_relocation_during_selection_is_retried(tmp_path, monkeypatch, 
     else:
         assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
         assert len(calls) == 2 and len(sources) == 1
+
+
+def test_offloaded_snapshot_disconnect_during_verification_remains_retryable(tmp_path, monkeypatch):
+    import corpus_paths
+    import wongchoi_paths as paths
+    from types import SimpleNamespace
+    from datetime import datetime, timedelta, timezone
+
+    root, archive = tmp_path / 'corpus', tmp_path / 'archive'
+    name = '2026-06-01_Test'
+    folder = root / name
+    folder.mkdir(parents=True)
+    remote = archive / 'au' / name / '_prediction_snapshots'
+    snap = remote / 's1'
+    _snapshot(snap, {'Race_1_Auto_Scoring.csv': b'a,b'})
+    marker = paths.snapshot_offload_marker(folder)
+    marker.write_text(_json.dumps({'archive_relpath': f'au/{name}/_prediction_snapshots'}))
+    monkeypatch.setattr(paths, 'AU_RACING', root)
+    monkeypatch.setattr(paths, 'SNAPSHOT_ARCHIVE_ROOT', archive)
+    monkeypatch.setattr(corpus_paths, 'corpus_roots', lambda *_: [root])
+    now = datetime.now(timezone.utc)
+    core = SimpleNamespace(SNAPSHOT_DIRS=('_prediction_snapshots',),
+                           select_prerace_snapshot=lambda *_: (snap, now, now + timedelta(hours=1)),
+                           find_existing_results_file=lambda *_: None)
+    monkeypatch.setattr(_ra.F.H1, '_core', lambda: core)
+    monkeypatch.setattr(_ra.F, 'collect_meeting', lambda *a: ([{'snapshot': 's1'}], {}))
+    original = _ra.verify_snapshot_dir
+    offline = tmp_path / 'offline'
+    def disconnect(path):
+        remote.rename(offline)
+        return original(path)
+    monkeypatch.setattr(_ra, 'verify_snapshot_dir', disconnect)
+    sources = []
+    with pytest.raises(RuntimeError, match='relocation did not settle'):
+        _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources)
+    assert sources == [] and marker.is_file() and not (folder / '_prediction_snapshots').exists()
+    offline.rename(remote)
+    monkeypatch.setattr(_ra, 'verify_snapshot_dir', original)
+    assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
+    assert len(sources) == 1

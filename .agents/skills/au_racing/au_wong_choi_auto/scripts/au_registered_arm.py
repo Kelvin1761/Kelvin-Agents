@@ -228,11 +228,30 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
         if folder.is_symlink():
             raise ValueError(f"meeting symlink rejected: {name}")
         def location_state():
-            return tuple(( (folder / n).is_dir(), paths.snapshot_offload_marker(folder, n).is_file())
-                         for n in core.SNAPSHOT_DIRS)
+            state = []
+            for n in core.SNAPSHOT_DIRS:
+                local = folder / n
+                marker = paths.snapshot_offload_marker(folder, n)
+                local_exists, marker_exists = local.is_dir(), marker.is_file()
+                remote_available = None
+                if not local_exists and marker_exists:
+                    try:
+                        rel = json.loads(marker.read_text(encoding="utf-8"))["archive_relpath"]
+                        if rel == (Path("au") / name / n).as_posix():
+                            remote_available = (Path(paths.SNAPSHOT_ARCHIVE_ROOT) / rel).is_dir()
+                    except OSError:
+                        remote_available = False
+                    except (KeyError, TypeError, json.JSONDecodeError):
+                        pass  # collect_one rejects malformed markers
+                state.append((local_exists, marker_exists, remote_available))
+            return tuple(state)
 
         for attempt in range(3):
             before = location_state()
+            if any(remote is False for _, _, remote in before):
+                if attempt == 2:
+                    raise RuntimeError(f"snapshot relocation did not settle: {name}")
+                continue
             try:
                 got, meeting_sources = collect_one(folder, name)
             except (ValueError, OSError) as exc:
