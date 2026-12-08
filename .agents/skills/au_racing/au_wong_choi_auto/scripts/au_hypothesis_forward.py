@@ -825,7 +825,23 @@ class StrictJudgeCore:
         self._core = core
         self._verified: dict[str, dict[str, str]] = {}
         self._checked: dict[str, tuple] = {}      # 同一次判決內每個快照目錄只驗一次（讀檔照逐 byte 核 SHA）
-        self._selected: dict[str, tuple] = {}     # 每場第一次揀中嘅快照，成次判決（跨截冊）固定用佢（Sol r9）
+        self._selected: dict[str, tuple] = {}     # 每場（邏輯名）第一次揀中嘅 (場次路徑, 快照)，成次判決固定（Sol r9–r10）
+        self._results: dict[str, tuple] = {}      # 每場（邏輯名）第一次揀中嘅 (場次路徑, 賽果檔, sha)
+        self._meetings: list | None = None        # 成次判決只列舉一次場次
+
+    def meetings(self, root: Path, since: str) -> list:
+        if self._meetings is None:
+            self._meetings = strict_meeting_list(root, since)
+        return self._meetings
+
+    @staticmethod
+    def _sha_file(path: Path) -> str:
+        import hashlib as _h
+        return _h.sha256(Path(path).read_bytes()).hexdigest()
+
+    def _same_meeting(self, pinned_dir: str, meeting_dir: Path) -> None:
+        if pinned_dir != str(meeting_dir):
+            raise ValueError(f"場次判決期間轉咗路徑：{pinned_dir} → {meeting_dir}")
 
     def __getattr__(self, name):
         return getattr(self._core, name)
@@ -836,6 +852,32 @@ class StrictJudgeCore:
             return sorted(e.name for e in it)
 
     def find_existing_results_file(self, platform: str, meeting_dir: Path):
+        meeting_dir = Path(meeting_dir)
+        found = self._find_results(meeting_dir)
+        sha = self._sha_file(found) if found else None
+        pinned = self._results.get(meeting_dir.name)
+        if pinned is None:
+            self._results[meeting_dir.name] = (str(meeting_dir), found, sha)
+        else:
+            self._same_meeting(pinned[0], meeting_dir)
+            if (found, sha) != pinned[1:]:
+                raise ValueError(f"賽果檔判決期間變咗：{meeting_dir.name}")
+        return found
+
+    def load_structured_results(self, platform: str, path: Path):
+        """讀賽果前後都核返第一次見到嘅 SHA（讀緊換檔 = 拋）。"""
+        path = Path(path)
+        pinned = self._results.get(path.parent.name)
+        if pinned is None or pinned[1] != path:
+            raise ValueError(f"賽果檔未經 StrictJudgeCore 揀：{path}")
+        if self._sha_file(path) != pinned[2]:
+            raise ValueError(f"賽果檔判決期間變咗：{path}")
+        out = self._core.load_structured_results(platform, path)
+        if self._sha_file(path) != pinned[2]:
+            raise ValueError(f"賽果檔判決期間變咗：{path}")
+        return out
+
+    def _find_results(self, meeting_dir: Path):
         import fnmatch
         names = self._names(Path(meeting_dir))
         js = [n for n in names if fnmatch.fnmatchcase(n, "Race_Results_*.json")]
@@ -871,17 +913,19 @@ class StrictJudgeCore:
 
     def select_prerace_snapshot(self, meeting_dir: Path, platform: str = "au", **_kw):
         meeting_dir = Path(meeting_dir)
-        pinned = self._selected.get(str(meeting_dir))
+        pinned = self._selected.get(meeting_dir.name)
         if pinned is not None:
-            # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；仲要喺度、清單一樣先用，否則拋 = 擋住
-            folder = pinned[0]
+            # 已揀過：唔再重列（最新目錄消失唔准靜靜回退舊快照）；同一路徑、仲要喺度、清單一樣先用，否則拋 = 擋住
+            self._same_meeting(pinned[0], meeting_dir)
+            result = pinned[1]
+            folder = result[0]
             if folder is not None:
                 created, listed = self._verify(folder)
-                if (created, listed) != (pinned[1], self._verified.get(str(folder))):
+                if (created, listed) != (result[1], self._verified.get(str(folder))):
                     raise ValueError(f"已揀快照判決期間被改：{folder}")
-            return pinned
+            return result
         result = self._select_prerace_snapshot(meeting_dir)
-        self._selected[str(meeting_dir)] = result
+        self._selected[meeting_dir.name] = (str(meeting_dir), result)
         return result
 
     def _select_prerace_snapshot(self, meeting_dir: Path):
@@ -986,16 +1030,19 @@ def strict_meeting_list(root: Path, since: str) -> list[Path]:
 
 
 def _family_window(members: list[Arm], root: Path, today: str,
-                   strict_core: "StrictJudgeCore | None" = None) -> tuple[dict, list, list]:
+                   strict_core: "StrictJudgeCore | None" = None, *, seal: bool = True,
+                   pending_out: list | None = None) -> tuple[dict, list, list]:
     """→ (per {id: races｜None=到期未定}, waiting, offline)。到期盲封（之後唔准翻案），但要成個家族
     都冇 offline 先封（Sol r9）；場次列舉有任何錯 = 成個家族擋住，一樣都唔封。
-    strict_core 由 caller 傳入就跨截冊共用（每場快照揀一次、固定用到判完）。"""
+    strict_core 由 caller 傳入就跨截冊共用（場次列舉一次、每場賽果＋快照揀一次、固定用到判完）。
+    seal=False（截冊前嗰輪）：到期缺數只當「已了結」俾截冊判斷、交返 pending_out，唔封；caller 決定：
+    今次會截冊 → 留畀截冊後嗰輪（全家族冇離線先封）；今次唔截（仍有人等）→ 呢輪乾淨就即刻封（唔准翻案）（Sol r10）。"""
     per, waiting, offline = {}, [], []
     if strict_core is None:
         strict_core = StrictJudgeCore(H1._core())
     pending: list[tuple[Arm, dict]] = []
     try:
-        meetings = strict_meeting_list(root, CALIBRATION_SINCE)
+        meetings = strict_core.meetings(root, CALIBRATION_SINCE)
     except Exception as exc:  # noqa: BLE001 — OSError、catalog 壞都一樣：唔封、擋住
         return {}, [a.id for a in members], [f"corpus_scan_failed: {type(exc).__name__}"]
     for arm in members:
@@ -1017,7 +1064,10 @@ def _family_window(members: list[Arm], root: Path, today: str,
             waiting.append(arm.id)
     if not offline:
         for arm, counts in pending:
-            seal_expiry(arm, counts)
+            if seal:
+                seal_expiry(arm, counts)
+            elif pending_out is not None:
+                pending_out.append((arm, counts))
             per[arm.id] = None
     else:
         waiting += [arm.id for arm, _ in pending]
@@ -1060,10 +1110,13 @@ def _judge_registered_family_locked(family_id: str, root: Path, *, learning, pro
         # 登記最早喺季尾＋7 日先開；截冊之前要所有現有成員都夠數或到期，先喺登記鎖入面截冊
         if today < quarter_end(family["quarter"]):
             return {"state": "waiting_family", "waiting_for": ["quarter_end:" + quarter_end(family["quarter"])]}
-        per, waiting, offline = _family_window(current, root, today, strict_core)
+        pending: list = []
+        per, waiting, offline = _family_window(current, root, today, strict_core, seal=False, pending_out=pending)
         if offline:
             return {"state": "blocked_offline", "blocked": offline[:20]}
         if waiting:
+            for arm, counts in pending:      # 今次唔截冊：呢輪全家族冇離線，到期即盲封（唔准之後翻案）
+                seal_expiry(arm, counts)
             return {"state": "waiting_family", "waiting_for": waiting}
         closure = registry.close_family(learning, family_id, expect_seq=seq)
         if closure is None:          # 鎖內發現有新登記插隊：唔截，下次重查

@@ -825,9 +825,9 @@ def test_judgement_shares_one_strict_core_across_closure(learn, tmp_path, monkey
     cores = []
     real = F._family_window
 
-    def spy(members, root, today, strict_core=None):
+    def spy(members, root, today, strict_core=None, **kw):
         cores.append(strict_core)
-        return real(members, root, today, strict_core)
+        return real(members, root, today, strict_core, **kw)
     monkeypatch.setattr(F, "_family_window", spy)
     monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
     monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([], {"offline": []}))
@@ -853,3 +853,75 @@ def test_expiry_not_sealed_if_another_member_offline(learn, tmp_path, monkeypatc
     arms = F.registered()[0]
     assert not F.registered_expiry_path(arms["L-au-1"]).exists()           # 唔准先封
     assert not F.registered_expiry_path(arms["L-au-2"]).exists()
+
+
+# 14. Sol r10 追加：截冊前唔封；場次路徑同賽果檔成次判決固定
+
+def test_expiry_not_sealed_before_closure_when_later_window_offline(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    add("L-au-2", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: [])
+    calls = {"L-au-2": 0}
+
+    def collect(arm, m, w, core=None):
+        if arm.id == "L-au-2":
+            calls["L-au-2"] += 1
+            if calls["L-au-2"] > 1:                  # 截冊後嗰輪先讀唔到
+                raise PermissionError("results")
+        return [], {"offline": []}
+    monkeypatch.setattr(F, "collect", collect)
+    got = F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert got["state"] == "blocked_offline" and calls["L-au-2"] == 2
+    arms = F.registered()[0]
+    assert not F.registered_expiry_path(arms["L-au-1"]).exists()
+    assert not F.registered_expiry_path(arms["L-au-2"]).exists()
+
+
+def test_meeting_moving_to_archive_during_judgement_blocks(tmp_path):
+    import shutil
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    (meeting / "Race_Results_1.json").write_text("{}")
+    _snapshot(meeting)
+    strict = F.StrictJudgeCore(F.H1._core())
+    strict.find_existing_results_file("au", meeting)
+    strict.select_prerace_snapshot(meeting, "au")
+    moved = tmp_path / "Archive" / meeting.name
+    moved.parent.mkdir()
+    shutil.move(str(meeting), str(moved))
+    with pytest.raises(ValueError, match="轉咗路徑"):
+        strict.find_existing_results_file("au", moved)
+    with pytest.raises(ValueError, match="轉咗路徑"):
+        strict.select_prerace_snapshot(moved, "au")
+
+
+def test_results_file_change_or_loss_during_judgement_blocks(tmp_path):
+    meeting = tmp_path / "2026-12-11 Randwick"
+    meeting.mkdir()
+    res = meeting / "Race_Results_1.json"
+    res.write_text("{}")
+    strict = F.StrictJudgeCore(F.H1._core())
+    assert strict.find_existing_results_file("au", meeting) == res
+    res.write_text('{"1": {}}')
+    with pytest.raises(ValueError, match="賽果檔判決期間變咗"):
+        strict.find_existing_results_file("au", meeting)
+    with pytest.raises(ValueError, match="賽果檔判決期間變咗"):
+        strict.load_structured_results("au", res)
+    res.unlink()
+    with pytest.raises(ValueError, match="賽果檔判決期間變咗"):
+        strict.find_existing_results_file("au", meeting)      # 消失都擋，唔當「冇賽果」跳過
+
+
+def test_meeting_list_enumerated_once_per_judgement(learn, tmp_path, monkeypatch):
+    _root, _state, add = learn
+    add("L-au-1", end="2027-01-10")
+    prod = tmp_path / "au"
+    prod.mkdir()
+    n = []
+    monkeypatch.setattr(F, "strict_meeting_list", lambda r, s: n.append(1) or [])
+    monkeypatch.setattr(F, "collect", lambda arm, m, w, core=None: ([], {"offline": []}))
+    F.judge_registered_family(FAMILY, prod, prod, today="2027-02-01")
+    assert len(n) == 1
