@@ -424,15 +424,30 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime) -> bytes:
         known = {m.group(1) for path in meeting_dir.glob("Race_*_*")
                  if (m := re.fullmatch(r"Race_(\d+)_(?:Logic\.json|Auto_Scoring\.csv)", path.name))}
         races, sources = {}, {}
+        seen = set()
+        venue = {"ShaTin": "沙田", "HappyValley": "跑馬地", "沙田": "沙田", "跑馬地": "跑馬地"}.get(meeting_dir.name[11:])
+        if venue is None:
+            raise ValueError("unknown meeting venue")
         for card in cards:
             match = re.search(r"Race\s+(\d+)\s+排位表\.md$", card.name, re.I)
             if not match:
                 continue
             race = match.group(1)
+            if race in seen:
+                raise ValueError("duplicate racecard")
+            seen.add(race)
             known.add(race)
             try:
                 raw = card.read_bytes()
                 content = raw.decode("utf-8")
+                day_match = re.search(r"^日期[:：]\s*(\d{4}-\d{2}-\d{2})\s*$", content, re.M)
+                race_match = re.search(r"^場次[:：]\s*第\s*(\d+)\s*場\s*$", content, re.M)
+                venue_match = re.search(r"^地點[:：]\s*(\S+)\s*$", content, re.M)
+                if not (day_match and race_match and venue_match and
+                        day_match.group(1) == meeting_day.isoformat() and
+                        race_match.group(1) == race and venue_match.group(1) == venue and
+                        card.name.startswith(meeting_day.strftime("%m-%d") + " ")):
+                    raise RuntimeError("racecard identity mismatch")
                 time_match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", content, re.M)
                 if not time_match:
                     continue

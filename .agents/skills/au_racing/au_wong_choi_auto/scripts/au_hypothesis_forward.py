@@ -283,23 +283,30 @@ def _registration_sample(arm: Arm, races: list[dict]) -> tuple[list[dict], dict]
             if times is None:
                 reasons.append("unavailable")
                 continue
+            parsed.append((r, times))
             try:
                 published = datetime.fromisoformat(r.get("published_at") or "")
-                if published.tzinfo is None or not (at < published < times[0] and published < times[1] and at < times[0]):
+                from learning_snapshot_observer import first_observation
+                from learning_racing_time import valid_witness
+                sha = r.get("manifest_sha256")
+                observed = first_observation("au", sha, min(times), decision_at=published) if sha else None
+                if observed is None:
+                    reasons.append("no_witness")
+                    continue
+                if not valid_witness(published, observed, times[0], registered_at=at, cutoff=times[1]):
                     reasons.append("order")
                     continue
             except (TypeError, ValueError):
                 reasons.append("order")
                 continue
-            parsed.append((r, times))
-        if len({times[0] for _, times in parsed}) > 1:
+        if len({times for _, times in parsed}) > 1:
             reason = "conflict"
         else:
-            reason = next((x for x in ("no_seal", "unavailable", "order") if x in reasons), None)
+            reason = next((x for x in ("no_seal", "unavailable", "no_witness", "order") if x in reasons), None)
         if reason:
             excluded[reason] += len(entries)
         elif parsed:
-            out.append(parsed[0][0])
+            out.append(max(parsed, key=lambda item: datetime.fromisoformat(item[0]["published_at"]))[0])
     return out, dict(excluded)
 
 
@@ -492,9 +499,11 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
     if snapshot is None or created is None or cutoff is None or created >= cutoff:
         return [], dict(info, source="no_snapshot")
     sealed = None
+    candidates = []
     if arm.registered:
         if isinstance(core, StrictJudgeCore):
             sealed = core.read_verified(Path(snapshot), "Race_Start_Times.sealed.json")
+            candidates = core.snapshot_candidates(meeting_dir)
         else:
             manifest = json.loads((Path(snapshot) / "manifest.json").read_bytes())
             entries = [x for x in manifest.get("files", []) if x.get("name") == "Race_Start_Times.sealed.json"]
@@ -534,9 +543,14 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         if len(rows) < 2 or len(set(field_ns)) != len(field_ns) or set(actual) - set(field_ns):
             info["skipped_races"] += 1
             continue
-        races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
+        row = {"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
                       "source": SOURCE_TAG, "snapshot": Path(snapshot).name, "published_at": created.isoformat(),
-                      "sealed_start_times": sealed})
+                      "sealed_start_times": sealed}
+        if arm.registered and candidates:
+            races.extend(dict(row, published_at=when.isoformat(), sealed_start_times=raw,
+                              manifest_sha256=sha) for when, raw, sha in candidates)
+        else:
+            races.append(row)
     return races, info
 
 
@@ -869,6 +883,8 @@ class StrictJudgeCore:
         self._selected: dict[str, tuple] = {}     # 每場（邏輯名）第一次揀中嘅 (場次路徑, 快照)，成次判決固定（Sol r9–r10）
         self._results: dict[str, tuple] = {}      # 每場（邏輯名）第一次揀中嘅 (場次路徑, 賽果檔, sha)
         self._meetings: list | None = None        # 成次判決只列舉一次場次
+        self._manifest_hashes = {}
+        self._candidates = {}
 
     def meetings(self, root: Path, since: str) -> list:
         if self._meetings is None:
@@ -936,6 +952,10 @@ class StrictJudgeCore:
         """完整驗一個快照目錄 → (created_at, {檔名: sha})。任何唔啱即拋。"""
         import hashlib as _h
         raw = (folder / "manifest.json").read_bytes()
+        digest = _h.sha256(raw).hexdigest()
+        old = self._manifest_hashes.setdefault(str(folder), digest)
+        if old != digest:
+            raise ValueError(f"快照 manifest 判決期間被改：{folder}")
         manifest = json.loads(raw)
         if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list) or not manifest["files"]:
             raise ValueError(f"快照 manifest 冇有效 files 清單：{folder}")
@@ -984,6 +1004,7 @@ class StrictJudgeCore:
         if post is None:
             return (None, None, None)
         best = None
+        candidates = []
         for name in self._core.SNAPSHOT_DIRS:
             try:
                 os.stat(meeting_dir / name)
@@ -1005,12 +1026,23 @@ class StrictJudgeCore:
                     continue
                 if not any(fnmatch.fnmatchcase(n, "Race_*_Auto_Scoring.csv") for n in listed):
                     continue                      # 已驗清單冇評分 CSV = 唔係候選（同原版規則）
+                self._verified[key] = listed
+                candidates.append((folder, created))
                 if best is None or created > best[1]:
                     best = (folder, created, listed)
         if best is None:
             return (None, None, post)
+        self._candidates[meeting_dir.name] = candidates
         self._verified[str(best[0])] = best[2]
         return (best[0], best[1], post)
+
+    def snapshot_candidates(self, meeting_dir):
+        result = []
+        for folder, created in self._candidates.get(Path(meeting_dir).name, []):
+            self._verify(folder)
+            result.append((created, self.read_verified(folder, "Race_Start_Times.sealed.json"),
+                           self._manifest_hashes[str(folder)]))
+        return result
 
     def read_verified(self, snapshot: Path, name: str) -> bytes | None:
         """讀已驗快照入面嘅一個檔：唔喺清單 = None；bytes SHA 對唔上（驗完先換檔）= 拋。"""

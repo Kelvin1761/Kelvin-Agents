@@ -244,7 +244,7 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
     """
     if domain not in ('au', 'hkjc'):
         raise ValueError('racing domain required')
-    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'order': 0}
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0}
     groups = {}
     for snapshot in snapshots:
         key = snapshot['entity_key']
@@ -259,7 +259,7 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         groups.setdefault(race, []).append((reason, evidence))
     samples = []
     for entries in groups.values():
-        starts = {_utc(ev['event_start']) for reason, ev in entries if reason is None}
+        starts = {(_utc(ev['event_start']), _utc(ev['cutoff'])) for reason, ev in entries if reason is None}
         reasons = {reason for reason, _ in entries if reason}
         if len(starts) > 1:
             reason = 'conflict'
@@ -267,6 +267,8 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
             reason = 'no_seal'
         elif 'unavailable' in reasons:
             reason = 'unavailable'
+        elif any(ev is not None and ev['observed_at'] is None for _, ev in entries):
+            reason = 'no_witness'
         elif 'order' in reasons or any(
                 registered_at is None or not valid_witness(
                     ev['decision_at'], ev['observed_at'], ev['event_start'],

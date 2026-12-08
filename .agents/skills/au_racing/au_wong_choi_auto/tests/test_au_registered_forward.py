@@ -33,6 +33,8 @@ def _manifest(aid, *, end="2027-06-30"):
 @pytest.fixture
 def learn(tmp_path, monkeypatch):
     """假 registry：每個 arm 一份 frozen 檔；registered_arms 回指定 good／rejected。"""
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, "first_observation", lambda *a, decision_at, **kw: decision_at)
     root = tmp_path / "control"
     (root / "learning").mkdir(parents=True)
     state = {"good": [], "rejected": [], "error": None, "closures": [], "chain_extra": []}
@@ -98,7 +100,7 @@ def learn(tmp_path, monkeypatch):
 
 def _race(date, race, pub, meeting="M"):
     return {"date": date, "meeting": f"{date} {meeting}", "race": race, "source": F.SOURCE_TAG,
-            "published_at": pub, "sealed_start_times": json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode(), "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
+            "manifest_sha256": "a" * 64, "published_at": pub, "sealed_start_times": json.dumps({"decision_at": pub, "races": {"1": date + "T23:00:00+00:00", str(race): date + "T23:00:00+00:00"}}).encode(), "rows": [{"n": i, "ability": 60.0 - i, "pos": i, "sp": 2.0 * i} for i in (1, 2, 3, 4)]}
 
 
 # 1. 載入、隔離、撞舊 ID、斷鏈
@@ -1138,3 +1140,18 @@ def test_unlisted_seal_is_missing_for_strict_reader(tmp_path):
     _, listed = strict._verify(snap)
     strict._verified[str(snap)] = listed
     assert strict.read_verified(snap, "Race_Start_Times.sealed.json") is None
+
+
+def test_registered_requires_witness_and_quarantines_both_time_conflicts(learn, monkeypatch):
+    import learning_snapshot_observer as observer
+    _, _, add = learn
+    add("L-au-1")
+    arm = F.registered()[0]["L-au-1"]
+    row = _race("2026-12-11", 2, "2026-12-11T01:00:00+00:00")
+    monkeypatch.setattr(observer, "first_observation", lambda *a, **k: None)
+    assert F._registration_sample(arm, [row])[1] == {"no_witness": 1}
+    other = dict(row)
+    doc = json.loads(row["sealed_start_times"])
+    doc["races"]["1"] = "2026-12-11T22:00:00+00:00"
+    other["sealed_start_times"] = json.dumps(doc).encode()
+    assert F._registration_sample(arm, [row, other])[1] == {"conflict": 2}

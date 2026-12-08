@@ -110,9 +110,9 @@ def test_snapshot_seals_racecard_start_times_and_manifest(tmp_path: Path) -> Non
     meeting = tmp_path / "2026-12-08_HappyValley"
     meeting.mkdir()
     card = meeting / "12-08 Race 1 排位表.md"
-    raw = "時間: 18:35\n".encode()
+    raw = "場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n".encode()
     card.write_bytes(raw)
-    (meeting / "12-08 Race 2 排位表.md").write_text("時間: 待定\n")
+    (meeting / "12-08 Race 2 排位表.md").write_text("場次: 第2場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 待定\n")
     (meeting / "Race_3_Logic.json").write_text("{}")
     at = datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc)
     snapshot = schedule.create_prediction_snapshot(meeting, at=at)
@@ -137,7 +137,7 @@ def test_snapshot_start_times_unavailable_does_not_block(tmp_path: Path) -> None
 def test_snapshot_uses_meeting_date_when_sydney_is_after_midnight(tmp_path: Path) -> None:
     meeting = tmp_path / "2026-12-08_HappyValley"
     meeting.mkdir()
-    (meeting / "12-08 Race 1 排位表.md").write_text("開跑時間：23:30\n")
+    (meeting / "12-08 Race 1 排位表.md").write_text("場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n開跑時間：23:30\n")
     at = datetime(2026, 12, 9, 0, 15, tzinfo=ZoneInfo("Australia/Sydney"))
     assert at.astimezone(ZoneInfo("Asia/Hong_Kong")).date() == date(2026, 12, 8)
     snapshot = schedule.create_prediction_snapshot(meeting, at=at)
@@ -583,3 +583,17 @@ def test_weekly_tracker_notifies_and_publishes_once_after_pairing(tmp_path, monk
     assert json.loads(state_path.read_text())[tracker.STATE_KEY]["paired_ready_notified"][test.key]
     row = json.loads((tmp_path / "board" / "hkjc.json").read_text())["tests"][0]
     assert (row["count"], row["status"]) == (1, "ready")
+
+
+def test_sealed_rejects_mismatched_identity_and_duplicate_cards(tmp_path):
+    meeting = tmp_path / '2026-12-08_HappyValley'
+    meeting.mkdir()
+    card = meeting / '12-08 Race 1 排位表.md'
+    for body in ('場次: 第2場\n日期: 2026-12-08\n地點: 跑馬地\n',
+                 '場次: 第1場\n日期: 2026-12-09\n地點: 跑馬地\n',
+                 '場次: 第1場\n日期: 2026-12-08\n地點: 沙田\n'):
+        card.write_text(body + '時間: 18:35\n')
+        assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'
+    card.write_text('場次: 第1場\n日期: 2026-12-08\n地點: 跑馬地\n時間: 18:35\n')
+    (meeting / 'copy Race 1 排位表.md').write_text(card.read_text())
+    assert json.loads(schedule._sealed_race_start_times(meeting, datetime.now(timezone.utc)))['status'] == 'unavailable'

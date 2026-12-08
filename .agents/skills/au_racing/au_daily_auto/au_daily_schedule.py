@@ -3074,13 +3074,20 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
         races = data["races"]
         if not isinstance(races, dict):
             raise ValueError("races must be an object")
+        meeting_day = date.fromisoformat(folder.name[:10])
+        folder_count = re.search(r" Race 1-(\d+)$", folder.name)
         known = {m.group(1) for p in folder.glob("Race_*_*")
                  if (m := re.fullmatch(r"Race_(\d+)_(?:Auto_Scoring\.csv|Logic\.json)", p.name))}
+        if folder_count:
+            known.update(str(n) for n in range(1, int(folder_count.group(1)) + 1))
         known.update(str(k) for k in races)
         known.update(str(k) for k in data.get("abandoned", []))
         converted = {}
+        abandoned = {str(n) for n in data.get("abandoned", [])}
         for race, value in races.items():
             try:
+                if str(race) in abandoned:
+                    continue
                 if isinstance(value, bool):
                     raise ValueError("invalid timestamp")
                 if isinstance(value, (int, float)):
@@ -3091,6 +3098,8 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime) -> bytes:
                         start = start.replace(tzinfo=ZoneInfo("Australia/Sydney"))
                 else:
                     raise ValueError("invalid timestamp")
+                if start.astimezone(ZoneInfo("Australia/Sydney")).date() != meeting_day:
+                    continue
                 converted[str(race)] = start.astimezone(timezone.utc).isoformat()
             except (ValueError, TypeError, OverflowError, OSError):
                 continue
