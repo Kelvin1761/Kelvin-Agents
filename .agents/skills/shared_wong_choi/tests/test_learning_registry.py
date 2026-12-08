@@ -16,6 +16,18 @@ from learning_chain import Chain
 
 NOW = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)
 
+
+def test_legacy_proposal_must_predate_split(tmp_path):
+    import learning_split
+    learning_split.freeze_split(tmp_path, 'au', ['2024-01-01'], 'test', {},
+                                generated_at=datetime(2026, 12, 8, tzinfo=timezone.utc))
+    assert registry.validate_proposal_split({'born': '2026-12-07T23:59:59Z'}, tmp_path, 'au') is None
+    for born in ('2026-12-08T00:00:00Z', '2026-12-09T00:00:00Z', 'invalid'):
+        with pytest.raises(ValueError):
+            registry.validate_proposal_split({'born': born}, tmp_path, 'au')
+    with pytest.raises(ValueError):
+        registry.validate_proposal_split({}, tmp_path, 'au')
+
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
     arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2026Q3', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')

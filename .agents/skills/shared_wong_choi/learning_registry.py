@@ -27,11 +27,16 @@ def validate_proposal_split(candidate, root, domain):
     split = None
     if split_ref is None:
         try:
-            learning_split.read_split(root, domain)
+            frozen = learning_split.read_split(root, domain)
         except FileNotFoundError:
             pass
         else:
-            raise ValueError('proposal split required; legacy exception not implemented')
+            try:
+                if dsl._utc(candidate['born']) < dsl._utc(frozen['generated_at']):
+                    return None
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError('invalid proposal or split timestamp') from exc
+            raise ValueError('proposal split required')
     if split_ref is not None:
         if not isinstance(split_ref, dict) or set(split_ref) != {'domain', 'keys_sha256'} or split_ref['domain'] != domain:
             raise ValueError('invalid proposal split')
@@ -349,6 +354,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
     if split is not None:
         raise ValueError('sealed dev corpus export not implemented; refusing mixed baseline')
+    if (root / 'learning' / 'splits' / (obj['domain'] + '.json')).exists():
+        raise ValueError('legacy baseline cannot be verified without reading mixed corpus')
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
