@@ -222,13 +222,23 @@ def test_runtime_pointer_snapshot_rejects_unsafe_config(tmp_path, unsafe):
     assert protected.read_bytes() == b"untouched\n"
 
 
-@pytest.mark.parametrize("active_run,acceptance,calendar_ok", [
-    (False, True, True), (True, True, True), (False, False, True), (False, True, False),
+@pytest.mark.parametrize("active_run,acceptance,calendar_ok,paused", [
+    (False, True, True, False), (True, True, True, False), (False, False, True, False),
+    (False, True, False, False),
+    # 2026-12-08: a cutover reinstalled the paused research-review job.
+    (False, True, True, True),
 ])
-def test_runtime_installer_full_cutover_in_isolated_home(tmp_path: Path, active_run: bool, acceptance: bool, calendar_ok: bool) -> None:
+def test_runtime_installer_full_cutover_in_isolated_home(tmp_path: Path, active_run: bool, acceptance: bool, calendar_ok: bool, paused: bool) -> None:
     home = tmp_path / "home"
     agents = home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
+    research_label = "com.antigravity.central-wong-choi.research-review"
+    if paused:
+        parked = tmp_path / "control" / "paused-launchd"
+        parked.mkdir(parents=True)
+        (parked / f"{research_label}.plist").write_bytes(b"parked")
+        # A stale reinstall left behind must be removed, not verified.
+        (agents / f"{research_label}.plist").write_bytes(plistlib.dumps({"Label": research_label}))
     pointer = home / ".wongchoi_tennis_db"
     original_pointer = b"original-live-db-path\n"
     pointer.write_bytes(original_pointer)
@@ -371,6 +381,11 @@ raise SystemExit(99)
                       "AU preflight", "snapshot", "HKJC installer", "NBA installer",
                       "Tennis installer", "Central installer", "calendar verification",
                       "loaded runtime verification"]
+    if paused:
+        assert not (agents / f"{research_label}.plist").exists()
+        assert "research calendar verification skipped" in result.stdout
+        assert "production runtime cutover verified" in result.stdout
+        return
     installed = plistlib.loads((agents / "com.antigravity.central-wong-choi.research-review.plist").read_bytes())
     template = plistlib.loads((INSTALLER.parent / "launchd/com.antigravity.central-wong-choi.research-review.plist.template").read_bytes())
     assert installed["StartCalendarInterval"] == template["StartCalendarInterval"]

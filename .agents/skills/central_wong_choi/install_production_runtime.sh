@@ -13,6 +13,14 @@ RUNTIME_CHECK="$PROJECT_ROOT/.agents/skills/shared_wong_choi/runtime_launchd.py"
 TENNIS_RUNTIME_ROOT="${WC_TENNIS_RUNTIME_ROOT:-$HOME/Antigravity-repo/tennis-wong-choi}"
 TENNIS_PYTHON_BIN="${TENNIS_PYTHON_BIN:-$TENNIS_RUNTIME_ROOT/.venv/bin/python}"
 TENNIS_DB_POINTER="${WC_TENNIS_DB_POINTER:-$HOME/.wongchoi_tennis_db}"
+# Kelvin pauses a job by parking its plist in <control>/paused-launchd
+# (AGENTS.md, research-review 2026-11-25). A cutover must keep it paused:
+# 2026-12-08 05:54 this installer silently reinstalled research-review.
+CONTROL_STATE_ROOT="${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}"
+RESEARCH_LABEL=com.antigravity.central-wong-choi.research-review
+research_paused() {
+  [ -f "$CONTROL_STATE_ROOT/paused-launchd/$RESEARCH_LABEL.plist" ]
+}
 
 LABELS=(
   com.antigravity.hkjc-wong-choi.intraday
@@ -331,13 +339,24 @@ WC_TENNIS_RUNTIME_ROOT="$TENNIS_RUNTIME_ROOT" \
   TENNIS_ANALYSIS_OUTPUT_ROOT="${TENNIS_ANALYSIS_OUTPUT_ROOT:-$HOME/WongChoiData/Wong Choi Tennis Analysis}" \
   /bin/zsh "$PROJECT_ROOT/tennis-wong-choi/scripts/install_macos_launchd.sh"
 print -r -- "runtime cutover stage: Central installer"
-WC_INSTALL_RESEARCH_REVIEW=1 \
+INSTALL_RESEARCH=1
+if research_paused; then
+  INSTALL_RESEARCH=0
+  print -r -- "research-review paused (paused-launchd marker); keeping it uninstalled"
+  "$LAUNCHCTL" bootout "$DOMAIN/$RESEARCH_LABEL" >/dev/null 2>&1 || true
+  rm -f -- "$AGENTS_DIR/$RESEARCH_LABEL.plist"
+fi
+WC_INSTALL_RESEARCH_REVIEW="$INSTALL_RESEARCH" \
   WC_LAUNCH_AGENTS_DIR="$AGENTS_DIR" WC_LAUNCHCTL_BIN="$LAUNCHCTL" \
   /bin/zsh "$PROJECT_ROOT/.agents/skills/central_wong_choi/install_macos_launchd.sh"
 print -r -- "runtime cutover stage: calendar verification"
-/usr/bin/python3 "$PROJECT_ROOT/.agents/skills/central_wong_choi/scripts/verify_research_calendar.py" \
-  --template "$PROJECT_ROOT/.agents/skills/central_wong_choi/launchd/com.antigravity.central-wong-choi.research-review.plist.template" \
-  --installed "$AGENTS_DIR/com.antigravity.central-wong-choi.research-review.plist"
+if [ "$INSTALL_RESEARCH" = "1" ]; then
+  /usr/bin/python3 "$PROJECT_ROOT/.agents/skills/central_wong_choi/scripts/verify_research_calendar.py" \
+    --template "$PROJECT_ROOT/.agents/skills/central_wong_choi/launchd/$RESEARCH_LABEL.plist.template" \
+    --installed "$AGENTS_DIR/$RESEARCH_LABEL.plist"
+else
+  print -r -- "research calendar verification skipped: research-review paused"
+fi
 print -r -- "runtime cutover stage: loaded runtime verification"
 status_runtime
 

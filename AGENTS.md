@@ -37,7 +37,7 @@ NBA 歸檔用 `shutil.move` 令 research-review 壞咗一個月。`.agents/scrip
 **research-review 暫停**（2026-11-25，Kelvin 第二輪第 3 項）：`central-wong-choi.research-review` 已由 launchd 移除
 （plist 存喺 `<WongChoiControl>/paused-launchd/`；code、cursor、證據全部保留）。原因：設計上永遠唔改模型；AU 98.5% artifact
 因歸檔搬遷睇唔到（冇 relocation root）；NBA 超 5,000 ref／512MB、網球超 128KB，要搬去分頁 runtime 兼重新封印先修到。
-要重開：抄返 plist 去 `~/Library/LaunchAgents/` 再 `launchctl bootstrap`，或者行 `central_wong_choi/install_research_review.sh`。
+要重開：**先將 `paused-launchd/` 入面嗰份 plist 搬走**（佢係暫停標記：生產 cutover 同 `runtime_launchd` 見到就保持唔裝、當「paused」正常；2026-12-08 之前 cutover 會靜靜裝返），再抄 plist 去 `~/Library/LaunchAgents/` `launchctl bootstrap`，或者行 `central_wong_choi/install_research_review.sh`。
 
 **異地加密備份**（2026-11-25）：`.agents/scripts/offsite_backup.py`（`init`／`run`／`drill`／`status`）。
 GitHub 只有 code；資料（`~/WongChoiData`、外置碟 Betfair 記錄同舊快照、網球 DB）靠呢個先有屋企以外嘅副本。

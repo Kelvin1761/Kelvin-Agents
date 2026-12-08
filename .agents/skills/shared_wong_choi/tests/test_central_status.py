@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import json
 import subprocess
 import sys
@@ -13,6 +15,12 @@ sys.path.insert(0, str(PACKAGE_ROOT.parent))
 from shared_wong_choi import central_status  # noqa: E402
 from shared_wong_choi.central_status import collect_status, render_telegram  # noqa: E402
 
+
+
+@pytest.fixture(autouse=True)
+def _isolated_pause_folder(tmp_path, monkeypatch):
+    # paused_launchd_labels() defaults to the real control root; keep tests hermetic.
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "no-control"))
 
 def git(repo: Path, *args: str) -> str:
     result = subprocess.run(
