@@ -507,7 +507,7 @@ def test_scan_failure_never_seals_expiry(learn, tmp_path, monkeypatch):
 
 def test_strict_meeting_list_raises_on_archive_or_listing_error(tmp_path, monkeypatch):
     import corpus_paths as CP
-    monkeypatch.setattr(CP, "_au_catalog_meetings", lambda root: [])
+    monkeypatch.setattr(F, "strict_catalog_meetings", lambda: [])
     monkeypatch.setattr(CP, "_exclusions_for_root", lambda root: {"2026-12-02 Skip": {}})
     for name in ("2026-12-01 A", "2026-12-02 Skip", "2026-11-01 Old"):
         (tmp_path / name).mkdir()
@@ -579,3 +579,42 @@ def test_tracker_null_verdict_does_not_burn_notification(tmp_path):
     sent = []
     report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(t,))
     assert report["learn_x"]["error"] and not report["learn_x"]["done"] and sent == []
+
+
+# 9. Sol r5 追加
+
+def test_output_guard_uses_real_write_location(monkeypatch, tmp_path):
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "trusted")
+    locked = tmp_path / "trusted" / "forward_verdicts"
+    locked.mkdir(parents=True)
+    link = tmp_path / "w"
+    link.symlink_to(locked)                                   # 經 symlink 目錄寫入正式鎖目錄
+    with pytest.raises(ValueError, match="判決鎖目錄"):
+        F.run_arm(F.ARMS["EXP-20261126-01"], "status", link / "x.json", tmp_path)
+
+
+def test_catalog_uses_trusted_root_and_strict_listing(monkeypatch, tmp_path):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "env-root"))
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "trusted")
+    assert F.strict_catalog_meetings() == []                  # 冇 records = 冇 catalog
+    records = tmp_path / "trusted" / "storage" / "catalog" / "records"
+    records.mkdir(parents=True)
+    (records / "a.json").write_text("{}")
+    seen = {}
+    import shared_wong_choi.corpus_catalog as C
+    monkeypatch.setattr(C, "catalog_meeting_locations", lambda **kw: seen.update(kw) or [])
+    assert F.strict_catalog_meetings() == [] and seen["catalog_root"] == tmp_path / "trusted" / "storage" / "catalog"
+    monkeypatch.setattr(type(records), "glob", lambda self, pat: iter([]))     # glob 吞錯 = 少咗
+    with pytest.raises(OSError, match="唔一致"):
+        F.strict_catalog_meetings()
+
+
+@pytest.mark.parametrize("verdict", ["", "PENDING", None, 1])
+def test_tracker_accepts_only_final_verdicts(tmp_path, verdict):
+    import au_forward_tracker as T
+    t = T.ForwardTest("learn_x", "自學", "L-x", "status_file", 3, "場", "a", status_file="l.json", ready_from_status=True)
+    (tmp_path / "l.json").write_text(json.dumps({"races_collected": 1, "ready": False, "outcomes_visible": True,
+                                                  "evaluation": {"verdict": verdict}}))
+    sent = []
+    report = T.check(work_dir=tmp_path, push=lambda text: sent.append(text) or True, tests=(t,))
+    assert report["learn_x"]["error"] and sent == []

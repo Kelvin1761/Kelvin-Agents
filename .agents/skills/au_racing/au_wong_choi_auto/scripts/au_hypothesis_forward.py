@@ -770,6 +770,25 @@ def seal_once(path: Path, payload: dict) -> None:
         os.unlink(tmp)
 
 
+def strict_catalog_meetings() -> list:
+    """WARM catalog 場次：catalog 根固定喺可信根（唔跟 WONGCHOI_CONTROL_STATE_ROOT），而且先完整 scandir
+    records 目錄，同 catalog 自己 glob 到嘅記錄逐個對；對唔上（glob 吞咗錯）就拋錯（Sol r5）。"""
+    catalog_root = production_learning_root() / "storage" / "catalog"
+    records = catalog_root / "records"
+    try:
+        with os.scandir(records) as it:
+            strict_names = sorted(e.name for e in it if e.name.endswith(".json"))
+    except FileNotFoundError:
+        return []
+    globbed = sorted(p.name for p in records.glob("*.json"))
+    if globbed != strict_names:
+        raise OSError(f"catalog records 列舉唔一致：scandir {len(strict_names)} vs glob {len(globbed)}")
+    if str(SKILLS) not in sys.path:
+        sys.path.insert(0, str(SKILLS))
+    from shared_wong_choi.corpus_catalog import catalog_meeting_locations
+    return catalog_meeting_locations(catalog_root=catalog_root, domain="au")
+
+
 def strict_meeting_list(root: Path, since: str) -> list[Path]:
     """自學家族專用嘅嚴格場次列舉（Sol r3–r4）：同 corpus_paths.meeting_dirs 一樣嘅來源（主根＋Archive＋catalog，
     剔排除名單），但 Archive 探查同每個根嘅完整 scandir 有任何 OSError 都拋出 —— 唔准將「睇唔到」當「冇場」。
@@ -792,7 +811,7 @@ def strict_meeting_list(root: Path, since: str) -> list[Path]:
             for entry in it:
                 if entry.is_dir() and CP.MEETING_NAME.match(entry.name):
                     out.setdefault(entry.name, Path(entry.path))
-    for logical, path in CP._au_catalog_meetings(root):
+    for logical, path in strict_catalog_meetings():
         if CP.MEETING_NAME.match(logical):
             out[logical] = Path(path)
     exclusions = CP._exclusions_for_root(root)
@@ -929,7 +948,7 @@ class NonProductionJudge(RuntimeError):
 
 
 def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_root: Path | None = None) -> dict:
-    out_dir = Path(out_path).resolve().parent
+    out_dir = Path(out_path).parent.resolve()          # 按實際寫入位置（最後一層 symlink 唔解；Sol r5）
     locked_dirs = {verdict_path(arm).resolve().parent,
                    (production_learning_root() / "forward_verdicts").resolve()}   # 換根都唔准寫正式鎖目錄（Sol r4）
     if arm.registered:
