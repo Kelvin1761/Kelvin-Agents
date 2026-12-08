@@ -40,6 +40,11 @@ from tennis_wc.store.evidence import capture_context, freeze_context
 from tennis_wc.store.results import conflicting_result_matches
 
 TRIALS = 1500
+PRICED_FAMILIES = (
+    'player_total_games', 'player_win_a_set', 'first_set_winner',
+    'player_first_set_match', 'player_first_set_game_handicap',
+    'player_game_handicap', 'player_set_handicap',
+)
 MIN_DATA_QUALITY = 0.65
 BETTABLE_TIERS = frozenset({"TOUR", "CHALLENGER"})
 # A best-of-three player wins at most ~20 games; a higher "player" line is a
