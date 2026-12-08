@@ -171,7 +171,7 @@ def _fingerprint(domain):
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
 
-def _verify_racing_timetable(domain, manifest, sources, recorded):
+def _verify_racing_timetable(domain, manifest, sources, recorded, *, allow_partial=False):
     raw = sources.get('Race_Start_Times.sealed.json')
     if raw is None:
         return
@@ -224,7 +224,10 @@ def _verify_racing_timetable(domain, manifest, sources, recorded):
         original = table['races']
         abandoned = {str(n) for n in table.get('abandoned', [])}
         expected = {str(i) for i in range(1, int(match[3]) + 1)}
-        if not isinstance(original, dict) or not abandoned <= expected or set(original) - expected or set(races) != expected - abandoned or (set(original) - abandoned) != set(races):
+        if not isinstance(original, dict) or not abandoned <= expected or set(original) - expected or not set(races) <= (set(original) - abandoned) or not set(races) <= (expected - abandoned):
+            raise ValueError('unavailable')
+        complete = set(races) == expected - abandoned and (set(original) - abandoned) == set(races)
+        if not complete and not allow_partial:
             raise ValueError('unavailable')
         tz = ZoneInfo(zone)
         for race in races:
@@ -241,9 +244,10 @@ def _verify_racing_timetable(domain, manifest, sources, recorded):
                 raise ValueError('unavailable')
             if start.astimezone(tz).date() != date.fromisoformat(match[1]) or start.astimezone(timezone.utc) != _utc(races[race]):
                 raise ValueError('racecard_time_mismatch')
+        return complete
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False):
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
     Digests are not authentication.
@@ -287,7 +291,15 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                 raise ValueError('source_hash_mismatch')
             verified_sources[name] = raw
         if domain in ('au', 'hkjc'):
-            _verify_racing_timetable(domain, manifest, verified_sources, recorded)
+            complete = _verify_racing_timetable(domain, manifest, verified_sources, recorded, allow_partial=domain == 'au' and _partial_comparison)
+            if domain == 'au' and complete is False:
+                seal = _json(verified_sources['Race_Start_Times.sealed.json'])
+                if (entity_key.get('meeting') != manifest.get('event_id') or type(entity_key.get('race')) is not int
+                        or entity_key['race'] < 1 or _utc(seal['decision_at']) != _utc(manifest['created_at'])):
+                    raise ValueError('unavailable')
+                start = _utc(seal['races'][str(entity_key['race'])])
+                earliest = min(_utc(value) for value in seal['races'].values())
+                return False, ['unavailable'], {'event_start': start.isoformat(), 'partial_earliest': earliest.isoformat()}
         available = _utc(manifest['created_at'])
         if atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
@@ -342,19 +354,22 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
         ok, reasons, evidence = validate_sealed_extract(
             domain, atom, key, manifest_bytes=snapshot['manifest_bytes'],
             sources=snapshot['sources'], extractor_id=domain + '-v1',
-            observation_root=observation_root, comparison_only=snapshot.get('comparison_only') is True)
+            observation_root=observation_root, comparison_only=snapshot.get('comparison_only') is True,
+            _partial_comparison=True)
         reason = None if ok else reasons[0]
         if reason not in (None, 'no_seal', 'unavailable'):
             reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
         groups.setdefault(race, []).append((reason, evidence, snapshot.get('comparison_only') is True))
     samples = []
     for entries in groups.values():
-        starts = {(_utc(ev['event_start']), _utc(ev['cutoff'])) for reason, ev, _ in entries if reason is None}
+        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None}
+        cutoffs = {_utc(ev['cutoff']) for reason, ev, _ in entries if reason is None}
+        partial_earliest = [_utc(ev['partial_earliest']) for _, ev, _ in entries if ev is not None and 'partial_earliest' in ev]
         reasons = {reason for reason, _, _ in entries if reason}
         input_count = len(entries)
         entries = [(reason, ev) for reason, ev, comparison in entries if not comparison]
         reasons = {reason for reason, _ in entries if reason}
-        if len(starts) > 1:
+        if len(starts) > 1 or len(cutoffs) > 1 or any(t < cutoff for t in partial_earliest for cutoff in cutoffs):
             reason = 'conflict'
         elif 'no_seal' in reasons:
             reason = 'no_seal'

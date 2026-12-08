@@ -420,6 +420,44 @@ def test_pre_registration_comparison_only_checks_reschedule(monkeypatch):
     assert len(result['samples']) == 1 and not any(result['excluded'].values())
 
 
+def test_au_partial_timetable_compares_verified_times_but_never_admits(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 3, 40, tzinfo=timezone.utc))
+    _, key, manifest, sources = _fixture('au')
+    meeting = '2026-12-08 Randwick Race 1-2'
+    key = {'meeting': meeting, 'race': 1}
+    manifest['event_id'] = meeting
+    manifest['created_at'] = '2026-12-08T03:30:00Z'
+    table = {'venue': 'Randwick', 'races': {'1': '2026-12-08T15:00:00+11:00', '2': '2026-12-08T16:00:00+11:00'}}
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(table))
+    seal = json.loads(sources['Race_Start_Times.sealed.json'])
+    seal.update(decision_at=manifest['created_at'], races={'1': '2026-12-08T04:00:00Z', '2': '2026-12-08T05:00:00Z'})
+    seal['source']['sha256'] = hashlib.sha256(sources['Race_Start_Times.json']).hexdigest()
+    _replace_source(manifest, sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    old = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': dict(sources)}
+    new_m = json.loads(json.dumps(manifest)); new_s = dict(sources)
+    new_m['created_at'] = '2026-12-08T04:30:00Z'
+    table['races'] = {'1': '2026-12-08T14:00:00+11:00'}
+    _replace_source(new_m, new_s, 'Race_Start_Times.json', _raw(table))
+    seal.update(decision_at=new_m['created_at'], races={'1': '2026-12-08T03:00:00Z'}, missing=['2'])
+    seal['source']['sha256'] = hashlib.sha256(new_s['Race_Start_Times.json']).hexdigest()
+    _replace_source(new_m, new_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    partial = {'entity_key': key, 'manifest_bytes': _raw(new_m), 'sources': new_s, 'comparison_only': True}
+    batch = lambda items: sealed.extract_racing_samples('au', None, items, registered_at='2026-12-08T01:00:00Z')
+    assert len(batch([old])['samples']) == 1
+    result = batch([old, partial])
+    assert result['excluded']['conflict'] == 2 and not result['samples']
+    partial['comparison_only'] = False
+    assert batch([partial])['excluded']['unavailable'] == 1 and not batch([partial])['samples']
+    assert not _check('au', None, key, new_m, new_s)[0]
+    # A seal whose claimed time differs from its source cannot establish a conflict.
+    seal['races']['1'] = '2026-12-08T02:00:00Z'
+    _replace_source(new_m, new_s, 'Race_Start_Times.sealed.json', _raw(seal))
+    partial.update(manifest_bytes=_raw(new_m), comparison_only=True)
+    assert len(batch([old, partial])['samples']) == 1
+
+
 def test_hkjc_seal_requires_card_and_matching_clock():
     atom, key, manifest, sources = _fixture('hkjc')
     missing = dict(sources)
