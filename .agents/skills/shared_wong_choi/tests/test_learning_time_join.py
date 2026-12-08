@@ -285,6 +285,13 @@ def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
     _au_count(key, manifest, sources, 3, 'Warwick-Farm')            # NSW（唔係 QLD Warwick）→ 悉尼尾場翌日
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    starts['races']['3'] = '2026-12-08T13:30:00Z'   # 悉尼（+11）12-09 00:30、布里斯本（+10）仍 12-08 23:30
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']   # 近似版當 QLD 會誤收
+    _au_count(key, manifest, sources, 3, 'Warwick')
+    assert _check('au', atom, key, manifest, sources)[0]
+    starts['races']['3'] = '2026-12-08T14:00:00Z'
+    _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
     _au_count(key, manifest, sources, 3, 'Ascot')
     starts['races']['3'] = '2026-12-08T16:30:00Z'   # Perth 12-09 00:30 → 唔再係 12-08
     _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
