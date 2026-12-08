@@ -3308,3 +3308,14 @@ test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affec
   assert.match(template, /^\.sports-shell--tennis \.date\{white-space:nowrap;flex-shrink:0;max-width:none\}$/m);
   assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:11px\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:13px\}/);
 });
+
+test('learning board renders hypothesis context safely', () => {
+  const learning_board = {status: 'valid', generated_at: new Date().toISOString(), domains: {au: {label: 'AU', days: []}}, hypotheses: [{
+    title: '測試', domain: 'au', state: 'watching', cohort: [],
+    prior_experiments: [{id: 'EXP-20260101-01', verdict: '<REJECT>'}],
+    progress: {days: 1, need_days: 30, n: 2, need_n: 200}, next_gate: 'L3 夠數判', blocked_reason: ['等數據']
+  }]};
+  const html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  for (const text of ['舊 EXP', '樣本進度', '下一關', '卡住原因', 'EXP-20260101-01', '等數據']) assert.ok(html.includes(text));
+  assert.ok(!html.includes('<REJECT>'));
+});

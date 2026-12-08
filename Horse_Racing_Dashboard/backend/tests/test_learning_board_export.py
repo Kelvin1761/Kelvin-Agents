@@ -283,3 +283,12 @@ def test_broken_gap_nested_data_only_degrades_gap(tmp_path):
         board = export_learning_board(tmp_path)
         assert board['status'] == 'valid' and board['daily_problem_board']
         assert any(d.get('error') for d in board['gap_report']['domains'].values())
+
+
+def test_hypothesis_status_export(tmp_path):
+    learning = tmp_path / 'learning'
+    learning.mkdir()
+    (learning / 'hypotheses.jsonl').write_text(json.dumps({'state': 'watching', 'domain': 'au', 'progress': {'n': 3, 'need_n': 200, 'days': 1, 'need_days': 30}}))
+    h = export_learning_board(tmp_path)['hypotheses'][0]
+    assert h['progress']['n'] == 3 and h['next_gate'] == 'L3 夠數判'
+    assert '等數據' in h['blocked_reason'] and isinstance(h['prior_experiments'], list)
