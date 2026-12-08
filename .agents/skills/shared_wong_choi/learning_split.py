@@ -58,7 +58,7 @@ def _dev_day(value):
 def _settled_before(value, cutoff):
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return stamp.tzinfo is not None and stamp < cutoff
+        return stamp.tzinfo is not None and stamp <= cutoff
     except (AttributeError, TypeError, ValueError):
         return False
 
@@ -101,7 +101,7 @@ def _tennis_rows(path):
             "WHERE f.match_date < ? AND p.result_status IN ('WON', 'LOST')", (_CUTOFF,))]
 
 
-def _nba_records():
+def _nba_records(cutoff=None):
     # Reuse tracking's publication/settlement rules, restricted before opening a day.
     sys.path.insert(0, str(_REPO / 'Horse_Racing_Dashboard'))
     from backend.services import nba_tracking as tracking
@@ -126,7 +126,8 @@ def _nba_records():
                     if row.get('row_type') == 'no_prediction':
                         excluded.add(row.get('game_tag'))
                     elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit', 'miss', 'void'}
-                          and tracking._verified_settlement(row)):
+                          and tracking._verified_settlement(row)
+                          and (cutoff is None or _settled_before(row.get('settled_at'), cutoff))):
                         actuals.setdefault(tracking._key(row.get('game_tag'), row)[:3], row)
         except FileNotFoundError:
             continue
@@ -157,10 +158,13 @@ def _tennis_db():
     return _REPO / 'tennis-wong-choi' / 'tennis_wc.db'
 
 
-def _path(control_root, domain):
+def _path(control_root, domain, version=None):
     if domain not in ('au', 'hkjc', 'nba', 'tennis'):
         raise ValueError('unsupported domain')
-    return _reject_symlinks(Path(control_root) / 'learning' / 'splits' / f'{domain}.json')
+    suffix = '' if version is None else f'.v{version}'
+    if version is not None and (not isinstance(version, int) or version < 2):
+        raise ValueError('invalid split version')
+    return _reject_symlinks(Path(control_root) / 'learning' / 'splits' / f'{domain}{suffix}.json')
 
 
 def _keys_hash(keys):
@@ -213,9 +217,26 @@ def optional_split(control_root, domain):
     return read_split(control_root, domain)
 
 
-def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None):
+def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_at=None, new_version=False):
     target = _path(control_root, domain)
     sorted_keys = sorted(keys)
+    if os.path.lexists(target) or os.path.lexists(target.with_suffix('.sha256')):
+        existing = read_split(control_root, domain)
+        if (existing['keys'] == sorted_keys and existing['rule'] == rule
+                and existing['source_summary'] == source_summary
+                and existing.get('exempt_proposals', []) == _exempt_proposals(control_root, domain)):
+            return existing
+        if not new_version:
+            raise FileExistsError('split differs; use --new-version')
+        version = 2
+        while os.path.lexists(_path(control_root, domain, version)) or os.path.lexists(_path(control_root, domain, version).with_suffix('.sha256')):
+            previous = read_split(control_root, domain, version=version)
+            if (previous['keys'] == sorted_keys and previous['rule'] == rule
+                    and previous['source_summary'] == source_summary
+                    and previous.get('exempt_proposals', []) == _exempt_proposals(control_root, domain)):
+                return previous
+            version += 1
+        target = _path(control_root, domain, version)
     manifest = {'domain': domain, 'rule': rule, 'keys': sorted_keys,
                 'keys_sha256': _keys_hash(sorted_keys),
                 'generator_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -248,8 +269,8 @@ def freeze_split(control_root, domain, keys, rule, source_summary, *, generated_
     return manifest
 
 
-def read_split(control_root, domain):
-    target = _path(control_root, domain)
+def read_split(control_root, domain, *, version=None):
+    target = _path(control_root, domain, version)
     _reject_symlinks(target)
     fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as f:
@@ -378,13 +399,23 @@ def main():
     freeze = sub.add_parser('freeze')
     freeze.add_argument('--domain', choices=('au', 'hkjc', 'nba', 'tennis'), required=True)
     freeze.add_argument('--control-root', type=Path, required=True)
-    freeze.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
+    source = freeze.add_mutually_exclusive_group()
+    source.add_argument('--source-control-root', type=Path, help='control root containing the sealed official split')
+    source.add_argument('--from-contract', action='store_true')
+    freeze.add_argument('--cutoff-utc', help='explicit timezone-aware ISO settlement cutoff')
+    freeze.add_argument('--new-version', action='store_true')
     freeze.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.domain in ('nba', 'tennis'):
-        cutoff = datetime.now(timezone.utc)
+        if not args.cutoff_utc and not args.dry_run:
+            parser.error('--cutoff-utc is required for sports freezes')
         try:
-            rows = _nba_records() if args.domain == 'nba' else _tennis_rows(_tennis_db())
+            cutoff = (datetime.fromisoformat(args.cutoff_utc.replace('Z', '+00:00'))
+                      if args.cutoff_utc else datetime(2026, 12, 1, tzinfo=timezone.utc))
+            if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+                raise ValueError('cutoff must include a timezone')
+            cutoff = cutoff.astimezone(timezone.utc)
+            rows = _nba_records(cutoff) if args.domain == 'nba' else _tennis_rows(_tennis_db())
             keys = (nba_dev_ids if args.domain == 'nba' else tennis_dev_ids)(rows, cutoff)
             if not keys:
                 raise ValueError('no eligible records')
@@ -396,8 +427,11 @@ def main():
             freeze_split(args.control_root, args.domain, keys,
                          'settled non-void picks; date before 2026-12-01',
                          {'source': 'nba_tracking' if args.domain == 'nba' else 'featured_picks',
-                          'settlement_cutoff': cutoff.isoformat()}, generated_at=cutoff)
+                          'settlement_cutoff': cutoff.isoformat()}, generated_at=cutoff, new_version=args.new_version)
         return 0
+    if args.from_contract:
+        print('power_profile_missing: date-only official index unavailable; refusing to inspect corpus content', file=sys.stderr)
+        return 1
     if args.source_control_root is None:
         parser.error('--source-control-root is required for au and hkjc')
     official = read_split(args.source_control_root, args.domain)
@@ -413,7 +447,7 @@ def main():
     print(f'{args.domain}: {len(keys)} dev dates')
     if not args.dry_run:
         freeze_split(args.control_root, args.domain, keys, 'official sealed split keys',
-                     {'source_manifest_sha256': official['manifest_sha256']})
+                     {'source_manifest_sha256': official['manifest_sha256']}, new_version=args.new_version)
     return 0
 
 

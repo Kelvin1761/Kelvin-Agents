@@ -19,7 +19,7 @@ def test_fixed_id_must_still_be_eligible_on_export_and_read(tmp_path, domain):
             else {'id': 1, 'match_date': '2026-11-30', 'result_status': 'WON'})
     good['settled_at'] = '2026-12-01T00:00:00Z'
     bad_date = dict(good, **({'day': '2026-12-01'} if domain == 'nba' else {'match_date': '2026-12-01'}))
-    bad_settlement = dict(good, settled_at='2026-12-02T00:00:00Z')
+    bad_settlement = dict(good, settled_at='2026-12-02T00:00:01Z')
     raw = ''.join(json.dumps(r) + '\n' for r in (good, bad_date, bad_settlement)).encode()
     split.export_dev(tmp_path, domain, raw)
     assert split.read_dev(tmp_path, domain) == [good]

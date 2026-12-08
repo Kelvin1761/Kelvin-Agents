@@ -110,11 +110,11 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
                                      '--control-root', str(control), '--dry-run'])
-    monkeypatch.setattr(split, '_nba_records', lambda: [{'id': 'x', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [{'id': 'x', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}])
     assert split.main() == 0
     assert '1 dev ids' in capsys.readouterr().out
     assert not control.exists()
-    monkeypatch.setattr(split, '_nba_records', lambda: [])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [])
     assert split.main() == 1
     assert 'power_profile_missing' in capsys.readouterr().err
     assert not control.exists()
@@ -122,18 +122,18 @@ def test_nba_cli_empty_and_dry_run(tmp_path, monkeypatch, capsys):
 
 def test_sports_freeze_manifest_and_missing_never_write(tmp_path, monkeypatch):
     row = {'id': 'nba:2026-11-30:X:featured', 'day': '2026-11-30', 'state': 'won', 'settled_at': '2026-11-30T00:00:00Z'}
-    monkeypatch.setattr(split, '_nba_records', lambda: [row])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [row])
     control = tmp_path / 'control'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
-                                     '--control-root', str(control)])
+                                     '--control-root', str(control), '--cutoff-utc', '2026-12-02T00:00:00Z'])
     assert split.main() == 0
     manifest = split.read_split(control, 'nba')
     assert manifest['keys'] == [row['id']]
-    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row], datetime.now(timezone.utc)))
+    assert manifest['keys_sha256'] == split._keys_hash(split.nba_dev_ids([row], datetime(2026, 12, 2, tzinfo=timezone.utc)))
     other = tmp_path / 'empty'
     monkeypatch.setattr(sys, 'argv', ['learning_split.py', 'freeze', '--domain', 'nba',
-                                     '--control-root', str(other)])
-    monkeypatch.setattr(split, '_nba_records', lambda: [])
+                                     '--control-root', str(other), '--cutoff-utc', '2026-12-02T00:00:00Z'])
+    monkeypatch.setattr(split, '_nba_records', lambda cutoff=None: [])
     assert split.main() == 1
     assert not other.exists()
 
@@ -142,7 +142,7 @@ def test_settlement_cutoff_is_strict():
     cutoff = datetime(2026, 12, 2, tzinfo=timezone.utc)
     nba = {'id': 'x', 'day': '2026-11-30', 'state': 'won'}
     tennis = {'id': 1, 'match_date': '2026-11-30', 'result_status': 'WON'}
-    for time in (None, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', '2026-12-01T00:00:00'):
+    for time in (None, '2026-12-03T00:00:00Z', '2026-12-01T00:00:00'):
         assert split.nba_dev_ids([{**nba, 'settled_at': time}], cutoff) == []
         assert split.tennis_dev_ids([{**tennis, 'settled_at': time}], cutoff) == []
     assert split.nba_dev_ids([{**nba, 'settled_at': '2026-12-01T23:59:59Z'}], cutoff) == ['x']
@@ -248,3 +248,18 @@ def test_parent_traversal_rejected_before_access(tmp_path, operation):
         else:
             split.read_dev(unsafe, 'au')
     assert not (tmp_path / 'elsewhere').exists()
+
+
+def test_cutoff_inclusive_and_versioned_write_once(tmp_path):
+    cutoff = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    rows = [{'id': 'same', 'day': '2026-11-30', 'state': 'won', 'settled_at': cutoff.isoformat()},
+            {'id': 'late', 'day': '2026-11-30', 'state': 'lost', 'settled_at': '2026-12-02T00:00:01Z'}]
+    ids = split.nba_dev_ids(rows, cutoff)
+    assert ids == ['same'] == split.nba_dev_ids(rows[::-1], cutoff)
+    first = split.freeze_split(tmp_path, 'nba', ids, 'rule', {'settlement_cutoff': cutoff.isoformat()})
+    assert split.freeze_split(tmp_path, 'nba', ids, 'rule', {'settlement_cutoff': cutoff.isoformat()}) == first
+    with pytest.raises(FileExistsError):
+        split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {})
+    second = split.freeze_split(tmp_path, 'nba', ['different'], 'rule', {}, new_version=True)
+    assert split.read_split(tmp_path, 'nba') == first
+    assert split.read_split(tmp_path, 'nba', version=2) == second
