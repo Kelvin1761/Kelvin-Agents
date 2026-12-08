@@ -3298,6 +3298,25 @@ test('Bet Return paper section renders book-specific prices and missing reasons'
   assert.doesNotMatch(html,/9\.99|99%/);
 });
 
+test('Bet Return cards share the SGM card layout, jerseys, both book links, and sit after Ladbrokes',()=>{
+  const pick={target_date:'2026-01-01',platform:'Sportsbet',leg_count:3,game_tag:'SAS_MEM',odds:2.4,p_win:.4,p_one_miss:.3,bet_edge:0,ev_bonus:.2,ev_cash:.3,state:'pending',legs:[
+    {player:'Victor Wembanyama',team:'SAS',market:'pts',line:25,price_book:'Sportsbet',leg_price:1.3,leg_edge:.01,state:'won',actual:31},
+    {player:'Ja Morant',team:'MEM',market:'ast',line:6,price_book:'Sportsbet',leg_price:1.4,leg_edge:.02,state:'pending',actual:null}]};
+  const event={day:'2026-01-01',game_tag:'SAS_MEM',event_name:'SAS @ MEM',start_time_utc:'2099-01-01T13:40:00+11:00'};
+  const tracking={status:'valid',records:[{...event,sportsbet_event_id:11256929}],featured_records:[],ladbrokes_records:[],
+    ladbrokes_activity:[{...event,ladbrokes_event_id:'d7a3826e-871c-4a11-84fd-9267c4910ba5',ladbrokes_event_name:'Memphis Grizzlies vs San Antonio Spurs'}],
+    bet_return_days:[{target_date:'2026-01-01',picks:[pick],game_reasons:{}}]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+  const html=api.renderSportsWorkspace('nba');
+  const br=html.slice(html.indexOf('Bet Return SGM'));
+  assert.ok(html.indexOf('Ladbrokes SGM（紙上追蹤）')<html.indexOf('Bet Return SGM'));
+  assert.match(br,/class="bet-record bet-record--upcoming"/);
+  assert.match(br,/aria-label="SAS 球衣"[\s\S]*aria-label="MEM 球衣"/);
+  assert.match(br,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/sas-at-mem-11256929/);
+  assert.match(br,/https:\/\/ladbrokes\.com\.au\/sports\/basketball\/usa\/nba\/memphis-grizzlies-vs-san-antonio-spurs\/d7a3826e-871c-4a11-84fd-9267c4910ba5#same-game-multi/);
+  assert.match(br,/得分 25\+/); assert.match(br,/<b>31<\/b><small>實際<\/small>/); assert.match(br,/1 \/ 2 腳命中/);
+});
+
 test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affecting other headers', () => {
   const api = loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
   const html = api.renderSportsWorkspace('tennis');

@@ -1266,8 +1266,13 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
 def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
     """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
 
-    子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S），輸出寫入當日資料夾 Ladbrokes_Capture.log。
+    子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S，再過 HARD_KILL_GRACE_S 硬殺），輸出寫入當日資料夾 Ladbrokes_Capture.log。
+    WC_NBA_LADBROKES_DISABLED=1（測試 conftest 設）= 唔開子程序：2026-12-09 發現 pregame 測試冇 mock 呢步，
+    每次 gate 都真係開 Ladbrokes 抓取，其中一個空轉咗 25 個鐘。
     """
+    if os.environ.get("WC_NBA_LADBROKES_DISABLED") == "1":
+        log.step("ladbrokes", "skipped", reason="WC_NBA_LADBROKES_DISABLED")
+        return
     try:
         if snapshot_manifest(snapshot).get("snapshot_role") != "production":
             return

@@ -286,9 +286,26 @@ def _bet_return_days(ledger_root):
         rows = nba_market_ledger.read_rows(Path(ledger_root), day['target_date'])
         # Match the dashboard's verified-settlement policy.
         rows = [r for r in rows if nba_bonus_sgm.verified_settlement(r)]
-        result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows)}
+        result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows),
+                                         'legs': _bet_return_leg_results(p, rows, nba_market_ledger._leg_key)}
                                         for p in day.get('picks', [])]})
     return result
+
+
+def _bet_return_leg_results(pick, rows, key):
+    """Per-leg outcome for display only; the card's state still comes from settle_pick."""
+    settled = {}
+    for row in rows:
+        if row.get('row_type') == 'settlement':
+            settled.setdefault(key(row), row)
+    states = {'hit': 'won', 'miss': 'lost', 'void': 'void'}
+    legs = []
+    for leg in pick.get('legs', []):
+        row = settled.get(key({**leg, 'game_tag': pick.get('game_tag'), 'target_date': pick.get('target_date')}))
+        state = states.get((row or {}).get('outcome'), 'pending')
+        actual = (row or {}).get('actual') if state in ('won', 'lost') else None
+        legs.append({**leg, 'state': state, 'actual': actual})
+    return legs
 
 
 def build_tracking(roots, ledger_root, firewall):
