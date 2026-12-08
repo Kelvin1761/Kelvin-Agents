@@ -26,8 +26,17 @@ EXPECTED_MUTABLE_PATHS = frozenset(
 )
 
 
-def _run_installer(repo: Path, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-    """Stop the owned process group before rollback; keep bounded diagnostics."""
+def _run_installer(
+    repo: Path, *args: str, timeout: float, state_root: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Stop the owned process group before rollback; keep bounded diagnostics.
+
+    ``state_root`` is exported as WONGCHOI_CONTROL_STATE_ROOT so installers read
+    the same control root (e.g. its ``paused-launchd`` markers) as this release.
+    """
+    env = None
+    if state_root is not None:
+        env = dict(os.environ, WONGCHOI_CONTROL_STATE_ROOT=str(state_root))
     def output(handle) -> str:
         size = handle.seek(0, os.SEEK_END)
         handle.seek(0)
@@ -41,7 +50,7 @@ def _run_installer(repo: Path, *args: str, timeout: float) -> subprocess.Complet
 
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         process = subprocess.Popen(list(args), cwd=repo, stdout=stdout, stderr=stderr,
-                                   start_new_session=True)
+                                   start_new_session=True, env=env)
         expired = False
         try:
             process.wait(timeout=timeout)
@@ -396,6 +405,7 @@ def activate_release(
                 str(installer),
                 "--snapshot",
                 str(snapshot),
+                state_root=state_root,
                 timeout=120,
             )
             if snapshotted.returncode != 0:
@@ -413,6 +423,7 @@ def activate_release(
                 installer_root,
                 "/bin/zsh",
                 str(installer),
+                state_root=state_root,
                 timeout=300,
             )
             if installed.returncode != 0:
@@ -424,6 +435,7 @@ def activate_release(
                 "/bin/zsh",
                 str(installer),
                 "--status",
+                state_root=state_root,
                 timeout=60,
             )
             if checked.returncode != 0:
@@ -464,6 +476,7 @@ def activate_release(
                     str(installer),
                     "--restore",
                     item["snapshot"],
+                    state_root=state_root,
                     timeout=300,
                 )
                 if restored.returncode == 0:

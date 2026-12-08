@@ -492,7 +492,9 @@ def _restore_fixture(tmp_path: Path) -> tuple[dict[str, str], Path, Path, Path]:
            "WC_TENNIS_DB_POINTER": str(tmp_path / "pointer"),
            "WC_TENNIS_RUNTIME_ROOT": str(tmp_path / "runtime"), "TEST_LAUNCHD_STATE": str(state),
            "WC_RESTORE_POLL_SECONDS": "0.01", "WC_RESTORE_RETRY_SECONDS": "0.01",
-           "WC_RESTORE_UNLOAD_POLLS": "20"}
+           "WC_RESTORE_UNLOAD_POLLS": "20",
+           # Hermetic: never read the real control root's paused-launchd markers.
+           "WONGCHOI_CONTROL_STATE_ROOT": str(tmp_path / "no-control")}
     return env, agents, state, tmp_path / "snapshot"
 
 
@@ -547,5 +549,42 @@ def test_restore_reports_the_label_that_never_unloads(tmp_path):
     assert result.returncode == 1
     assert f"restore: {stuck} still loaded after bootout" in result.stderr
     # One stuck label must not stop the others from being restored.
+    assert (agents / f"{other}.plist").read_text() == f"old {other}\n"
+    assert (state / f"{other}.loaded").exists()
+
+
+@pytest.mark.parametrize("candidate_installed", [True, False])
+def test_restore_keeps_paused_research_review_unloaded(tmp_path, candidate_installed):
+    """2026-12-08: a mis-installed, loaded research-review captured by the
+    snapshot must not be bootstrapped back by rollback while the pause marker
+    exists (Sol review of the pause fix)."""
+    env, agents, state, snapshot = _restore_fixture(tmp_path)
+    research = "com.antigravity.central-wong-choi.research-review"
+    other = "com.antigravity.nba-wong-choi.warmup"
+    for label in (research, other):
+        (agents / f"{label}.plist").write_text(f"old {label}\n")
+        (state / f"{label}.loaded").touch()
+    control = tmp_path / "control"
+    env = {**env, "WONGCHOI_CONTROL_STATE_ROOT": str(control)}
+    subprocess.run(["/bin/zsh", str(INSTALLER), "--snapshot", str(snapshot)],
+                   env=env, capture_output=True, text=True, check=True)
+    assert (snapshot / f"{research}.plist").exists()
+    (control / "paused-launchd").mkdir(parents=True)
+    (control / "paused-launchd" / f"{research}.plist").write_text("parked\n")
+    if not candidate_installed:
+        # The cutover already removed and unloaded it before failing later.
+        (agents / f"{research}.plist").unlink()
+        (state / f"{research}.loaded").unlink()
+    (agents / f"{other}.plist").write_text("candidate\n")
+    (state / "calls.log").unlink(missing_ok=True)
+
+    result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
+                            env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    calls = (state / "calls.log").read_text().splitlines()
+    assert not any(c.startswith(("bootstrap", "enable")) and research in c for c in calls)
+    assert not (agents / f"{research}.plist").exists()
+    assert not (state / f"{research}.loaded").exists()
     assert (agents / f"{other}.plist").read_text() == f"old {other}\n"
     assert (state / f"{other}.loaded").exists()

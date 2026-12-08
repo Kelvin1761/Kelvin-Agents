@@ -167,6 +167,12 @@ restore_runtime() {
   mkdir -p "$AGENTS_DIR"
   for label in $LABELS; do
     local target="$AGENTS_DIR/$label.plist"
+    if [ "$label" = "$RESEARCH_LABEL" ] && research_paused; then
+      # The pause marker as of now wins over whatever the snapshot captured.
+      "$LAUNCHCTL" bootout "$DOMAIN/$label" >/dev/null 2>&1 || true
+      rm -f "$target" || { print -u2 -- "restore: remove failed: $label"; failed=1; }
+      continue
+    fi
     if [ -f "$source/$label.plist" ]; then
       # Byte-identical and loaded means the loaded definition already is the
       # snapshot. Reloading it would only SIGTERM a run in flight.

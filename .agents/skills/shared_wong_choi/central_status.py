@@ -16,7 +16,7 @@ from .release_activation import EXPECTED_MUTABLE_PATHS
 from .release_events import ReleaseEventStore, effective_status
 from .release_manager import GitStatus, ReleaseError, git_status
 from .reliability import collect_reliability
-from .runtime_launchd import collect_runtime_alignment
+from .runtime_launchd import collect_runtime_alignment, paused_launchd_labels
 from .storage_status import collect_storage_status
 
 
@@ -293,6 +293,7 @@ def collect_status(
             control_root=runtime_control_root,
             launch_agents_root=launch_agents_root,
             probe_loaded=probe_launchd,
+            paused_labels=paused_launchd_labels(state_root),
         )
         if production_roots
         else {

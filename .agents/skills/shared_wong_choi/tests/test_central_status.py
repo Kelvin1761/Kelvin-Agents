@@ -259,3 +259,25 @@ def test_latest_partial_run_is_visible_even_with_passing_slo(tmp_path: Path) -> 
     result = collect_status(repo, state, now=datetime(2026, 10, 16, 2, tzinfo=timezone.utc), probe_launchd=False)
     for domain in ("au", "hkjc", "tennis", "nba"):
         assert f"run_unhealthy:{domain}:partial" in result["attention"]
+
+
+def test_runtime_pause_markers_come_from_explicit_state_root(tmp_path: Path, monkeypatch) -> None:
+    import shared_wong_choi.central_status as central_status
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    initialise_repo(repo)
+    state = tmp_path / "state"
+    (state / "paused-launchd").mkdir(parents=True)
+    label = "com.antigravity.central-wong-choi.research-review"
+    (state / "paused-launchd" / f"{label}.plist").write_text("parked")
+    seen = {}
+
+    def fake_alignment(*_args, **kwargs):
+        seen.update(kwargs)
+        return {"status": "aligned", "domains": {}, "central": {"status": "aligned", "labels": []}, "attention": []}
+
+    monkeypatch.setattr(central_status, "collect_runtime_alignment", fake_alignment)
+    collect_status(repo, state, production_roots={"au": repo},
+                   now=datetime(2026, 10, 16, 2, tzinfo=timezone.utc), probe_launchd=False)
+    assert seen["paused_labels"] == frozenset({label})
