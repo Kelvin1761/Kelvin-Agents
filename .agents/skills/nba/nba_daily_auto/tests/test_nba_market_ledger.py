@@ -621,3 +621,19 @@ def test_evaluate_keeps_backward_compat_for_legacy_model_obs_rows(root):
     ])
     overall = ledger.evaluate(root=root)["overall"]
     assert overall["variants"]["p_ml"]["market_raw_close"]["n"] == 1
+
+
+def test_postponed_evidence_settles_missing_results_and_late_final_cannot_revive(root, tmp_path):
+    snap = _snapshot(tmp_path / 'live', role='production', created=TIP - timedelta(hours=12),
+                     extraction='2026-10-22 00:30:00', legs=LEGS)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=12))
+    evidence = tmp_path / 'Postponed_Voids.json'
+    evidence.write_text(json.dumps({TAG: {'void_reason': 'postponed_no_result', 'tip_utc': TIP.isoformat(),
+                                          'decided_at_utc': (TIP + timedelta(hours=48)).isoformat(), 'rule': '48h'}}))
+    brief = tmp_path / 'Results_Brief_2026-10-21.json'
+    assert ledger.settle(DAY, brief, now=TIP + timedelta(hours=48))['appended'] == 3
+    rows = [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement']
+    assert all(r['outcome'] == 'void' and r['results_sha256'] == hashlib.sha256(evidence.read_bytes()).hexdigest() for r in rows)
+    _brief(brief)
+    assert ledger.settle(DAY, brief, now=TIP + timedelta(hours=49))['appended'] == 0
+    assert [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement'] == rows

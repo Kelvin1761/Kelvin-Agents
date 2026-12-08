@@ -727,8 +727,16 @@ def settle(
 
     root = root or ledger_root()
     now = now or datetime.now(timezone.utc)
-    raw = Path(results_path).read_bytes()
-    brief = json.loads(raw)
+    from nba_postponed_void import VOID_FILE, read_with_sha
+    folder = Path(results_path).parent
+    voids, void_sha = read_with_sha(folder)
+    try:
+        raw = Path(results_path).read_bytes()
+    except FileNotFoundError:
+        if not voids:
+            raise
+        raw = None
+    brief = json.loads(raw) if raw is not None else {"_version": "RESULTS_BRIEF_V1", "games": []}
     if brief.get("_version") != "RESULTS_BRIEF_V1":
         raise ValueError("unsupported NBA results brief")
     rows = read_rows(root, target_date)
@@ -753,10 +761,19 @@ def settle(
             if key not in settled:
                 wanted[key] = leg
     games = brief.get("games") or []
-    sha = hashlib.sha256(raw).hexdigest()
+    sha = hashlib.sha256(raw).hexdigest() if raw is not None else None
     out = []
     for key, _leg in sorted(wanted.items(), key=lambda item: tuple(str(v) for v in item[0])):
         tag, player, market, line, side = key
+        if tag in voids:
+            out.append({
+                "row_type": "settlement", "schema": SCHEMA, "target_date": target_date,
+                "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
+                "actual": None, "minutes": None, "outcome": "void", "y": None,
+                "void_reason": "postponed_no_result", "verify_status": "VOID_POSTPONED",
+                "results_path": VOID_FILE, "results_sha256": void_sha, "settled_at": _iso(now),
+            })
+            continue
         game = _match_game(tag, games)
         if game is None:
             continue  # game not in this brief yet; retry on a later run

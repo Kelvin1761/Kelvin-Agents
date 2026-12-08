@@ -26,3 +26,93 @@ def postponed_void(now, tip, has_final):
     now, tip = _utc(now), _utc(tip)
     return bool(not has_final and now is not None and tip is not None
                 and now >= tip + timedelta(hours=48))
+
+
+# The decision file is append-only: a late box score cannot revoke a decision.
+VOID_FILE = 'Postponed_Voids.json'
+
+
+def read_with_sha(day_dir):
+    """Read and hash one consistent evidence snapshot; reject corrupt files."""
+    import hashlib
+    import json
+    from pathlib import Path
+    path = Path(day_dir) / VOID_FILE
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}, None
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f'invalid postponed void evidence: {path}')
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def read(day_dir):
+    return read_with_sha(day_dir)[0]
+
+
+def sweep(day_dir, now):
+    """Persist 48h decisions from game odds and locally available final results.
+
+    A missing or invalid tip is counted, never inferred. Existing decisions are
+    preserved under a process lock, including when several writers overlap.
+    """
+    import fcntl
+    import json
+    import os
+    import re
+    import tempfile
+    from pathlib import Path
+    from nba_schedule import canonical_team_abbr, canonical_game_tag
+
+    folder = Path(day_dir)
+    now = _utc(now)
+    if now is None:
+        raise ValueError('now must be timezone-aware')
+    games = []
+    for path in folder.glob('Results_Brief_*.json'):
+        brief = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(brief, dict) or brief.get('_version') != 'RESULTS_BRIEF_V1' or not isinstance(brief.get('games'), list):
+            raise ValueError(f'invalid results brief: {path}')
+        games.extend(brief['games'])
+
+    def final(tag):
+        away, _, home = tag.partition('_')
+        return any(canonical_team_abbr((g.get('away') or {}).get('team')) == canonical_team_abbr(away)
+                   and canonical_team_abbr((g.get('home') or {}).get('team')) == canonical_team_abbr(home)
+                   and re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(g.get('status') or '').strip().lower())
+                   for g in games)
+
+    candidates, missing = {}, 0
+    for path in sorted(folder.glob('Sportsbet_Odds_*.json')):
+        tag = canonical_game_tag(path.stem.removeprefix('Sportsbet_Odds_'))
+        odds = json.loads(path.read_text(encoding='utf-8'))
+        tip = _utc(odds.get('event_start_time'))
+        if tip is None:
+            missing += 1
+        elif postponed_void(now, tip, final(tag)):
+            candidates[tag] = {'void_reason': 'postponed_no_result', 'tip_utc': tip.isoformat(),
+                               'decided_at_utc': now.isoformat(), 'rule': '48h'}
+    added = 0
+    with (folder / (VOID_FILE + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        decisions = read(folder)
+        for tag, entry in candidates.items():
+            if tag not in decisions:
+                decisions[tag] = entry
+                added += 1
+        if added:
+            temp_name = None
+            try:
+                with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=folder, prefix=VOID_FILE + '.', delete=False) as temp:
+                    temp_name = temp.name
+                    json.dump(decisions, temp, ensure_ascii=False, indent=2, sort_keys=True)
+                    temp.write('\n')
+                    temp.flush()
+                    os.fsync(temp.fileno())
+                os.replace(temp_name, folder / VOID_FILE)
+            finally:
+                if temp_name and os.path.exists(temp_name):
+                    os.unlink(temp_name)
+    return {'added': added, 'missing_tip': missing}
