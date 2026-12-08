@@ -316,7 +316,7 @@ def export_learning_board(root: Path | None = None) -> dict:
     skills = str(Path(__file__).resolve().parents[3] / ".agents" / "skills")
     if skills not in sys.path:
         sys.path.insert(0, skills)
-    from shared_wong_choi import review_ai
+    from shared_wong_choi import review_ai, hypothesis_status
 
     ledger_rows = []
     ledger_error = False
@@ -417,8 +417,10 @@ def export_learning_board(root: Path | None = None) -> dict:
                 problem_days.append(problem)
         problem_domains[key] = {"label": label, "days": problem_days}
         domains[key] = {"label": label, "days": days}
-    hyps = [{k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction", "state",
-                                     "done_before", "progress", "result", "judged_at")} for h in ledger_rows]
+    experiments = hypothesis_status.experiment_index()
+    hyps = [{**{k: h.get(k) for k in ("id", "domain", "born", "title", "cohort", "direction", "state",
+                                     "done_before", "result", "judged_at")},
+             **hypothesis_status.hypothesis_status(h, experiments)} for h in ledger_rows]
     sweeps = sorted((root / "health_sweep").glob("????-??-??.json")) if (root / "health_sweep").is_dir() else []
     sweep = _read(sweeps[-1]) if sweeps else None
     if isinstance(sweep, dict):
