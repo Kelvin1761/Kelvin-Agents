@@ -734,4 +734,7 @@ def test_bet_return_export_reads_frozen_card_and_verified_settlement(tmp_path, m
     monkeypatch.setattr(bonus, 'records_from_test', lambda p: [json.loads(p.read_text())], raising=False)
     result = build(tmp_path)
     assert result['bet_return_days'][0]['picks'][0]['state'] == 'one_miss'
+    legs = result['bet_return_days'][0]['picks'][0]['legs']
+    assert [l['state'] for l in legs] == ['won', 'lost']
+    assert all(isinstance(l['actual'], (int, float)) for l in legs)
     assert result['records'] == [] or all(r.get('rule') != bonus.RULE for r in result['records'])
