@@ -295,4 +295,4 @@ def test_proposals_and_quota_export(tmp_path):
         db.execute('INSERT INTO slots VALUES (?,?,?,?,?)', ('2026-12', 'au', 'one', 'a' * 64, 'now'))
     summary = export_learning_board(tmp_path)['proposal_summary']
     assert summary['proposals'][0]['status'] == 'queued_power'
-    assert summary['quota'][0]['arm_id'] == 'one'
+    assert summary['quota']['committed'][0]['arm_id'] == 'one'

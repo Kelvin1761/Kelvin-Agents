@@ -2,6 +2,8 @@
 
 The group gap is approximated by abs(effect_pp) / (1 - coverage),
 assuming overall model calibration; it is not a measured group gap.
+The pre-specified coverage < 0.5 restriction is narrower than the underlying
+tool because the approximation distorts at high coverage.
 """
 from __future__ import annotations
 

@@ -17,25 +17,31 @@ NOW = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)
 
 def setup(root):
     t = dsl.TEMPLATES['days_ind']
-    arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2027Q1', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
-    family = dict(family_id=arm['family'], domain='au', quarter='2027Q1', alpha=.05, correction='holm', members=[json.loads(json.dumps(dsl.mechanism_key('au', arm['cohort'], arm['direction'])))], sealed_at='2026-12-01T00:00:00Z')
+    arm = dict(domain='au', template_id='days_ind', direction=t['direction'], ruler=t['ruler'], family='au-L4-2026Q3', cohort=[t['atom']], params={}, N=t['N'], min_days=t['min_days'], end_date='2027-12-31')
+    family = dict(family_id=arm['family'], domain='au', quarter='2026Q3', alpha=.05, correction='holm', members=[json.loads(json.dumps(dsl.mechanism_key('au', arm['cohort'], arm['direction'])))], sealed_at='2026-06-01T00:00:00Z')
     family['sha256'] = dsl.family_digest(family)
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (arm['family'] + '.json')).write_text(json.dumps(family))
     (root / 'learning' / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2026-12-01', domain='au', cohort=arm['cohort'], direction=arm['direction'])) + '\n')
     package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': 'original', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': 'horse', 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
+    screen = {'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
+    screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
+    screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'status': 'power_ok', 'power': {'status': 'power_ok'}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    (root / 'proposal.json').write_text(json.dumps(proposal))
+    (root / 'proposal.sha256').write_text(hashlib.sha256((root / 'proposal.json').read_bytes()).hexdigest())
     return arm, package
 
 def run(root, arm, package):
-    registry.register(arm, 'H-1', package, root=root, now=NOW)
+    registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'proposal.json')
 
 def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     arm, package = setup(tmp_path)
-    first = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW)
-    assert registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=1)) == first
+    first = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    assert registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=1), proposal=tmp_path / 'proposal.json') == first
     assert len(registry.verify(tmp_path)) == 1
     changed = copy.deepcopy(package); changed['metadata']['baseline'] = 'different'
-    with pytest.raises(ValueError, match='conflict'): run(tmp_path, arm, changed)
+    with pytest.raises(ValueError, match='proposal'): run(tmp_path, arm, changed)
     manifest = tmp_path / 'learning' / 'arms' / 'arm-1' / (first + '.json')
     manifest.write_bytes(manifest.read_bytes() + b' ')
     with pytest.raises(ValueError, match='manifest'): registry.verify(tmp_path)
@@ -95,7 +101,7 @@ def test_observations_and_strict_boundary(tmp_path):
 @pytest.mark.parametrize('replacement', ['missing', 'different'])
 def test_registered_id_cannot_be_replaced(tmp_path, replacement):
     arm, package = setup(tmp_path)
-    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW)
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
     path = tmp_path / 'learning' / 'arms' / 'arm-1' / (sha + '.json')
     data = json.loads(path.read_bytes()); path.unlink()
     if replacement == 'different':

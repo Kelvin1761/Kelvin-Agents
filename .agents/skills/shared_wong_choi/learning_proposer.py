@@ -5,7 +5,7 @@ Gap approximates abs(group residual) / (1 - coverage), assuming overall
 calibration; it is not a directly observed difference in placement rates.
 """
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import math
@@ -50,12 +50,25 @@ def _write_once(path, obj):
         os.unlink(tmp)
 
 
+def proposal_digest(path):
+    path = Path(path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    seal = path.with_suffix('.sha256')
+    if not seal.is_file() or seal.read_text(encoding='utf-8').strip() != digest:
+        raise ValueError('proposal digest mismatch')
+    return digest
+
+
 def propose(quarter, domain, *, root=None, now=None, runner=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
-    screen.quarter_bounds(quarter)
+    start, end = screen.quarter_bounds(quarter)
+    today = (now or datetime.now(timezone.utc)).astimezone(SYDNEY).date()
+    if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
-    data = dsl.load_dsl_json(path.read_text(encoding='utf-8'))
+    screen_raw = path.read_bytes()
+    screen_sha = hashlib.sha256(screen_raw).hexdigest()
+    data = dsl.load_dsl_json(screen_raw.decode('utf-8'))
     if data.get('exploratory') is not False or data.get('presealed') is not True:
         return []
     if data.get('domain') != domain or data.get('quarter') != quarter:
@@ -67,14 +80,25 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
     finally:
         dsl.control_root = old
     if not family or family != data.get('family'): raise ValueError('screen family mismatch')
-    today = (now or datetime.now(timezone.utc)).astimezone(SYDNEY).date()
     ledger = root / 'learning' / 'hypotheses.jsonl'
     rows = [dsl.load_dsl_json(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
     watching = sum(1 for row in rows if row.get('domain') == domain and hypothesis_judge._effective_state(row) == 'watching')
     config_path = root / 'learning' / 'power_config.json'
     config = dsl.load_dsl_json(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
-    base = (config.get(domain) or {}).get('base')
-    baseline_sha = hashlib.sha256(Path(base).read_bytes()).hexdigest() if base and Path(base).is_file() else None
+    profile = config.get(domain) or {}
+    base = profile.get('base')
+    try:
+        baseline_sha = hashlib.sha256(Path(base).read_bytes()).hexdigest() if isinstance(base, str) and Path(base).is_file() else None
+    except OSError:
+        baseline_sha = None
+    try:
+        if not baseline_sha or baseline_sha != profile.get('sha256'):
+            raise ValueError('baseline missing or sha256 mismatch')
+        if date.fromisoformat(profile['window_end']) >= start:
+            raise ValueError('window_end must precede quarter')
+        profile_error = None
+    except (KeyError, TypeError, ValueError) as exc:
+        profile_error = str(exc)
     result = []
     for nomination in data.get('nominations', []):
         member = nomination.get('member')
@@ -85,7 +109,10 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
         arm_id = domain + '-' + hashlib.sha256(screen.canonical([domain, quarter, member[1], member[2]]).encode()).hexdigest()[:16]
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         if out.exists():
-            result.append(dsl.load_dsl_json(out.read_text(encoding='utf-8')))
+            proposal_digest(out)
+            prior = dsl.load_dsl_json(out.read_text(encoding='utf-8'))
+            if prior.get('screen_sha256') != screen_sha: raise ValueError('screen digest mismatch')
+            result.append(prior)
             continue
         obj = {k: t[k] for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params')}
         obj.update(template_id=name, family=family['family_id'], cohort=[t['atom']], end_date=(today + timedelta(days=t.get('duration_days', 365))).isoformat())
@@ -103,8 +130,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
                 power = {'status': 'power_profile_missing'}
             elif not 0 < coverage < .5 or not 0 < gap_pp < 50:
                 power = {'status': 'power_inputs_out_of_range'}
-            elif base and baseline_sha is None:
-                power = {'status': 'power_error', 'error': 'baseline file missing'}
+            elif profile_error:
+                power = {'status': 'power_profile_missing', 'error': profile_error}
             else:
                 power = learning_power.power_check({'domain': domain, 'gap_pp': gap_pp, 'coverage': coverage}, base=base, runner=runner)
         except (TypeError, ValueError, ZeroDivisionError):
@@ -113,9 +140,19 @@ def propose(quarter, domain, *, root=None, now=None, runner=None):
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': today.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
-                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power}
+                    'status': 'l3_full' if watching >= 10 else power['status'], 'power': power, 'screen_sha256': screen_sha}
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
-        _write_once(out, proposal)
+        created = _write_once(out, proposal)
+        if created:
+            # A missing seal after interruption is deliberately fail-closed.
+            seal = out.with_suffix('.sha256')
+            fd = os.open(seal, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                f.write(hashlib.sha256(out.read_bytes()).hexdigest() + '\n'); f.flush(); os.fsync(f.fileno())
+            fd_dir = os.open(out.parent, os.O_RDONLY)
+            try: os.fsync(fd_dir)
+            finally: os.close(fd_dir)
+        proposal_digest(out)
         result.append(dsl.load_dsl_json(out.read_text(encoding='utf-8')))
     return result
 
@@ -126,7 +163,8 @@ def status(root=None):
     for path in sorted((root / 'learning' / 'proposals').glob('*/*/*.json')):
         obj = dsl.load_dsl_json(path.read_text(encoding='utf-8'))
         proposals.append({k: obj.get(k) for k in ('quarter', 'domain', 'arm_id', 'status')})
-    return {'proposals': proposals, 'quota': learning_quota.slots(root)}
+    slots = learning_quota.slots(root)
+    return {'proposals': proposals, 'quota': {'pending': [s for s in slots if s['status'] == 'pending'], 'committed': [s for s in slots if s['status'] == 'committed']}}
 
 
 def main():

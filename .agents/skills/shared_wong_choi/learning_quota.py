@@ -1,4 +1,4 @@
-"""SQLite reservation ledger. An unchained reservation is visible until retried."""
+"""SQLite quota ledger; callers acquire the registration flock before writes."""
 import sqlite3
 from pathlib import Path
 
@@ -10,6 +10,8 @@ def connect(root):
     db.execute('PRAGMA busy_timeout=30000')
     db.execute('PRAGMA journal_mode=WAL')
     db.execute('CREATE TABLE IF NOT EXISTS slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, PRIMARY KEY(month, domain))')
+    if "status" not in [r[1] for r in db.execute("PRAGMA table_info(slots)")]:
+        db.execute("ALTER TABLE slots ADD COLUMN status TEXT NOT NULL DEFAULT 'committed'")
     return db
 
 
@@ -23,14 +25,14 @@ def reserve(root, month, domain, arm, sha, registered_at):
             return False
         if db.execute('SELECT count(*) FROM slots WHERE month=?', (month,)).fetchone()[0] >= 4:
             raise ValueError('quota_full')
-        db.execute('INSERT INTO slots VALUES (?,?,?,?,?)', (month, domain, arm, sha, registered_at))
+        db.execute("INSERT INTO slots (month, domain, arm_id, manifest_sha256, registered_at, status) VALUES (?,?,?,?,?, 'pending')", (month, domain, arm, sha, registered_at))
         return True
 
 
 def release(root, month, domain, arm, sha):
     with connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute('DELETE FROM slots WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=?', (month, domain, arm, sha))
+        db.execute("DELETE FROM slots WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=? AND status='pending'", (month, domain, arm, sha))
 
 
 def slots(root):
@@ -38,4 +40,22 @@ def slots(root):
     if not path.exists():
         return []
     with sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=30) as db:
-        return [dict(zip(('month', 'domain', 'arm_id', 'manifest_sha256', 'registered_at'), row)) for row in db.execute('SELECT month, domain, arm_id, manifest_sha256, registered_at FROM slots ORDER BY month, domain')]
+        columns = [r[1] for r in db.execute('PRAGMA table_info(slots)')]
+        status = 'status' if 'status' in columns else "'committed'"
+        return [dict(zip(('month', 'domain', 'arm_id', 'manifest_sha256', 'registered_at', 'status'), row)) for row in db.execute(f'SELECT month, domain, arm_id, manifest_sha256, registered_at, {status} FROM slots ORDER BY month, domain')]
+
+def reconcile(root, rows):
+    evidence = {(r.get('arm_id'), r.get('manifest_sha256')) for r in rows}
+    with connect(root) as db:
+        db.execute('BEGIN IMMEDIATE')
+        for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
+            if (arm, sha) in evidence:
+                db.execute("UPDATE slots SET status='committed' WHERE month=? AND domain=?", (month, domain))
+            else:
+                db.execute("DELETE FROM slots WHERE month=? AND domain=?", (month, domain))
+
+def commit(root, month, domain, arm, sha):
+    with connect(root) as db:
+        db.execute('BEGIN IMMEDIATE')
+        cursor = db.execute("UPDATE slots SET status='committed' WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=? AND status='pending'", (month, domain, arm, sha))
+        if cursor.rowcount != 1: raise ValueError('pending quota missing')

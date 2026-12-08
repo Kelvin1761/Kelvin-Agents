@@ -1,4 +1,5 @@
 import json
+import hashlib
 import multiprocessing
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -15,49 +16,49 @@ from test_learning_registry import setup, NOW
 
 
 def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
-    family = screen.make_family('au', '2027Q1', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    family = screen.make_family('au', '2026Q3', datetime(2026, 6, 1, tzinfo=timezone.utc))
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (family['family_id'] + '.json')).write_text(json.dumps(family))
     t = dsl.TEMPLATES['days_ind']
     nom = {'member': json.loads(json.dumps(dsl.mechanism_key('au', [t['atom']], t['direction']))), 'nomination': 'candidate', 'n': int(coverage * 1000), 'effect': effect}
-    data = {'domain': 'au', 'quarter': '2027Q1', 'exploratory': exploratory, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [nom]}
-    folder = root / 'learning' / 'screens' / '2027Q1'; folder.mkdir(parents=True)
+    data = {'domain': 'au', 'quarter': '2026Q3', 'exploratory': exploratory, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [nom]}
+    folder = root / 'learning' / 'screens' / '2026Q3'; folder.mkdir(parents=True)
     (folder / 'au.json').write_text(json.dumps(data))
     base = root / 'dev.json'; base.write_text('synthetic')
-    (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base)}}))
+    (root / 'learning' / 'power_config.json').write_text(json.dumps({'au': {'base': str(base), 'sha256': hashlib.sha256(base.read_bytes()).hexdigest(), 'window_end': '2026-06-30'}}))
     return base
 
 
 def test_conversion_and_immutable_end_date(tmp_path):
     base = prepare(tmp_path); calls = []
     runner = lambda *a: calls.append(a) or {'pass_rate': .8}
-    p = proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW, runner=runner)[0]
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]
     assert p['power']['inputs']['gap_pp'] == 5
     assert calls == [('au', str(base), 5, .2)]
     assert p['dsl']['end_date'] == '2027-12-08'
     assert p['metadata']['fit_cutoff'] == '2026-12-07'
-    assert proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW + timedelta(days=1), runner=runner)[0] == p
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW + timedelta(days=1), runner=runner)[0] == p
 
 
 @pytest.mark.parametrize(('coverage', 'effect'), [(.5, .04), (.2, .4)])
 def test_out_of_range(tmp_path, coverage, effect):
     prepare(tmp_path, coverage=coverage, effect=effect)
-    p = proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
     assert p['status'] == 'power_inputs_out_of_range'
 
 
 def test_exploratory_and_l3(tmp_path):
     prepare(tmp_path, exploratory=True)
-    assert proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW) == []
-    path = tmp_path / 'learning' / 'screens' / '2027Q1' / 'au.json'
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW) == []
+    path = tmp_path / 'learning' / 'screens' / '2026Q3' / 'au.json'
     data = json.loads(path.read_text()); data['exploratory'] = False; path.write_text(json.dumps(data))
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(''.join(json.dumps({'domain':'au', 'state':'watching'}) + '\n' for _ in range(10)))
-    assert proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]['status'] == 'l3_full'
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]['status'] == 'l3_full'
 
 
 def register_process(root, arm, package, out):
     try:
-        registry.register(arm, 'H-1', package, root=root, now=NOW, quota=True)
+        registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'proposal.json')
         out.put('ok')
     except Exception as e:
         out.put(str(e))
@@ -65,14 +66,14 @@ def register_process(root, arm, package, out):
 
 def test_competing_processes_and_retry(tmp_path):
     arm, package = setup(tmp_path)
-    other = json.loads(json.dumps(package)); other['metadata']['arm_id'] = 'arm-2'
+    other = json.loads(json.dumps(package))
     ctx = multiprocessing.get_context('spawn'); out = ctx.Queue()
     ps = [ctx.Process(target=register_process, args=(tmp_path, arm, p, out)) for p in (package, other)]
     for p in ps: p.start()
     for p in ps: p.join(30); assert p.exitcode == 0
-    assert sorted([out.get(timeout=5), out.get(timeout=5)]) == ['ok', 'quota_full']
+    assert sorted([out.get(timeout=5), out.get(timeout=5)]) == ['ok', 'ok']
     slot = quota.slots(tmp_path)[0]; winner = package if slot['arm_id'] == 'arm-1' else other
-    registry.register(arm, 'H-1', winner, root=tmp_path, now=NOW + timedelta(seconds=1), quota=True)
+    registry.register(arm, 'H-1', winner, root=tmp_path, now=NOW + timedelta(seconds=1), proposal=tmp_path / 'proposal.json')
     assert len(quota.slots(tmp_path)) == 1
     assert registry.orphan_reservations(tmp_path) == []
 
@@ -82,14 +83,14 @@ def test_global_limit_and_release(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='quota_full'): quota.reserve(tmp_path, '2026-12', 'fifth', 'x', 'b' * 64, 'date')
     root = tmp_path / 'other'; arm, package = setup(root)
     monkeypatch.setattr(registry.os, 'link', lambda *a: (_ for _ in ()).throw(OSError('failed')))
-    with pytest.raises(OSError): registry.register(arm, 'H-1', package, root=root, now=NOW, quota=True)
+    with pytest.raises(OSError): registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'proposal.json')
     assert quota.slots(root) == []
 
 
 def test_missing_config_and_baseline(tmp_path):
     prepare(tmp_path)
     (tmp_path / 'learning' / 'power_config.json').unlink()
-    assert proposer.propose('2027Q1', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'power_profile_missing'
 
 
 def test_crash_reservation_recovery(tmp_path):
@@ -98,10 +99,102 @@ def test_crash_reservation_recovery(tmp_path):
     original = registry._write_registration
     try:
         registry._write_registration = lambda *args: (_ for _ in ()).throw(Crash())
-        with pytest.raises(Crash): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, quota=True)
+        with pytest.raises(Crash): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
     finally:
         registry._write_registration = original
-    assert len(registry.orphan_reservations(tmp_path)) == 1
-    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=10), quota=True)
+    assert registry.orphan_reservations(tmp_path) == []
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW + timedelta(seconds=10), proposal=tmp_path / 'proposal.json')
     assert quota.slots(tmp_path)[0]['manifest_sha256'] == sha
     assert not registry.orphan_reservations(tmp_path)
+
+
+def test_screen_not_due_late_and_tamper(tmp_path):
+    prepare(tmp_path)
+    with pytest.raises(ValueError, match='not yet due'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=datetime(2026, 10, 7, tzinfo=timezone.utc))
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: {'pass_rate': .8})[0]
+    path = tmp_path / 'learning' / 'screens' / '2026Q3' / 'au.json'
+    path.write_bytes(path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='digest'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)
+    family_path = tmp_path / 'learning' / 'families' / 'au-L4-2026Q3.json'
+    family = json.loads(family_path.read_text()); family['sealed_at'] = '2026-07-03T00:00:00Z'; family['sealed_late'] = True
+    family['sha256'] = dsl.family_digest(family); family_path.write_text(json.dumps(family))
+    with pytest.raises(ValueError, match='family'):
+        proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)
+
+
+@pytest.mark.parametrize('bad', ['hash', 'window'])
+def test_profile_requires_verified_prequarter_artifact(tmp_path, bad):
+    prepare(tmp_path)
+    path = tmp_path / 'learning' / 'power_config.json'; config = json.loads(path.read_text())
+    if bad == 'hash': config['au']['sha256'] = '0' * 64
+    else: config['au']['window_end'] = '2026-07-01'
+    path.write_text(json.dumps(config))
+    p = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *a: pytest.fail('runner'))[0]
+    assert p['status'] == 'power_profile_missing' and p['power']['error']
+
+
+def test_cross_month_retry_and_identity(tmp_path):
+    arm, package = setup(tmp_path)
+    first = datetime(2026, 12, 31, 12, 59, tzinfo=timezone.utc)
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=first, proposal=tmp_path / 'proposal.json')
+    assert registry.register(arm, 'H-1', package, root=tmp_path, now=first + timedelta(minutes=2), proposal=tmp_path / 'proposal.json') == sha
+    assert len(quota.slots(tmp_path)) == 1 and quota.slots(tmp_path)[0]['status'] == 'committed'
+    other = json.loads(json.dumps(package)); other['metadata']['arm_id'] = 'other'
+    candidate = json.loads((tmp_path / 'proposal.json').read_text()); candidate['arm_id'] = 'other'; candidate['metadata'] = other['metadata']
+    path = tmp_path / 'other.json'; path.write_text(json.dumps(candidate))
+    path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match='identity'): registry.register(arm, 'H-1', other, root=tmp_path, now=first, proposal=path)
+
+
+def test_missing_proposal_and_l3_recheck(tmp_path):
+    arm, package = setup(tmp_path)
+    with pytest.raises(TypeError): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW)
+    with (tmp_path / 'learning' / 'hypotheses.jsonl').open('a') as f:
+        for _ in range(10): f.write(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n')
+    with pytest.raises(ValueError, match='l3_full'): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    assert quota.slots(tmp_path) == []
+
+
+def test_fsync_failure_and_orphan_reconciliation(tmp_path, monkeypatch):
+    arm, package = setup(tmp_path)
+    monkeypatch.setattr(registry, 'fsync_dir', lambda *_: (_ for _ in ()).throw(OSError('fsync')))
+    with pytest.raises(OSError, match='fsync'): registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    assert quota.slots(tmp_path) == []
+    quota.reserve(tmp_path, '2026-12', 'au', 'orphan', 'a' * 64, 'date')
+    registry.verify(tmp_path)
+    assert quota.slots(tmp_path) == []
+
+
+def test_proposal_tampering_rejected(tmp_path):
+    arm, package = setup(tmp_path)
+    path = tmp_path / 'proposal.json'
+    path.write_bytes(path.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='proposal digest'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
+
+
+def test_log_without_checkpoint_keeps_pending(tmp_path, monkeypatch):
+    import learning_chain
+    arm, package = setup(tmp_path)
+    original = learning_chain.atomic_replace
+    def fail_backup(path, raw):
+        if path.name == 'registrations.head.bak.json': raise OSError('checkpoint')
+        return original(path, raw)
+    monkeypatch.setattr(learning_chain, 'atomic_replace', fail_backup)
+    with pytest.raises(ValueError, match='head mismatch'):
+        registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    assert quota.slots(tmp_path)[0]['status'] == 'pending'
+    with pytest.raises(ValueError, match='head mismatch'): registry.verify(tmp_path)
+    assert quota.slots(tmp_path)[0]['status'] == 'pending'
+
+
+def test_pending_with_chain_evidence_commits(tmp_path):
+    import sqlite3
+    arm, package = setup(tmp_path)
+    registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=tmp_path / 'proposal.json')
+    with sqlite3.connect(tmp_path / 'learning' / 'registrations.sqlite') as db:
+        db.execute("UPDATE slots SET status='pending'")
+    registry.verify(tmp_path)
+    assert quota.slots(tmp_path)[0]['status'] == 'committed'
