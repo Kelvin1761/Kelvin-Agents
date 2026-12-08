@@ -21,6 +21,7 @@ import tempfile
 _AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
 sys.path.insert(0, str(_AU_SCRIPTS))
 from au_eval import HOLDOUT, date_partitions  # noqa: E402
+from au_dump_engine_leaves import MIN_LOADED_RUNNERS  # noqa: E402
 
 _SHARED_RACING = Path(__file__).resolve().parents[1] / "shared_racing" / "scripts"
 sys.path.insert(0, str(_SHARED_RACING))
@@ -55,6 +56,85 @@ _HKJC_VOLUME = Path('/Volumes/Kelvin Hardisk 1')
 _HKJC_ROOT = _HKJC_VOLUME / 'WongChoi-Archive/hkjc-history/replay_all'
 
 
+def _eligibility_logic(path):
+    """Stream JSON, retaining only fields used by the official matching rule."""
+    def wanted(parts):
+        if not parts:
+            return True
+        if parts[0] == 'race_analysis':
+            return len(parts) == 1 or (len(parts) == 2 and parts[1] in
+                    ('race_number', 'venue', 'meeting_intelligence', 'track_profile')) or (
+                    len(parts) == 3 and parts[1] in ('meeting_intelligence', 'track_profile') and parts[2] == 'venue')
+        if parts[0] == 'horses':
+            return len(parts) <= 2 or (len(parts) == 3 and parts[2] in ('horse_name', 'name', '_data')) or (
+                    len(parts) == 4 and parts[2:] == ('_data', 'facts_section'))
+        return False
+
+    with path.open(encoding='utf-8') as stream:
+        def char():
+            return stream.read(1)
+        def string(keep):
+            buf = ['"'] if keep else None
+            escaped = False
+            while True:
+                c = char()
+                if not c:
+                    raise ValueError('unterminated JSON string')
+                if keep:
+                    buf.append(c)
+                if c == '"' and not escaped:
+                    break
+                if c == '\\' and not escaped:
+                    escaped = True
+                else:
+                    escaped = False
+            return json.loads(''.join(buf)) if keep else None
+        def whitespace():
+            c = char()
+            while c and c.isspace():
+                c = char()
+            return c
+        def value(c, parts, keep):
+            if c == '"':
+                return string(keep), None
+            if c in ('{', '['):
+                obj = {} if c == '{' else []
+                end = '}' if c == '{' else ']'
+                c = whitespace()
+                while c != end:
+                    if not c:
+                        raise ValueError('unterminated JSON container')
+                    if end == '}':
+                        if c != '"':
+                            raise ValueError('invalid JSON object')
+                        key = string(keep)
+                        if whitespace() != ':':
+                            raise ValueError('invalid JSON object separator')
+                        child = parts + (key,) if keep else ()
+                        retain = keep and wanted(child)
+                        result, _ = value(whitespace(), child, retain)
+                        if retain:
+                            obj[key] = result
+                    else:
+                        result, _ = value(c, (), False)
+                    c = whitespace()
+                    if c == ',':
+                        c = whitespace()
+                    elif c != end:
+                        raise ValueError('invalid JSON container separator')
+                return obj if keep else None, None
+            token = [] if keep else None
+            while c and c not in ',}]' and not c.isspace():
+                if keep:
+                    token.append(c)
+                c = char()
+            if c:
+                stream.seek(stream.tell() - 1)
+            return json.loads(''.join(token)) if keep else None, None
+        result, _ = value(whitespace(), (), True)
+        return result
+
+
 def contract_dates(domain, root, *, win=None):
     """Read HKJC replay dates or enumerate AU directory names."""
     root = Path(root)
@@ -81,17 +161,8 @@ def contract_dates(domain, root, *, win=None):
         raise ValueError('unsupported racing domain')
     from au_archive_calibrator import (detect_meeting_date,
         detect_meeting_track, parse_int, choose_track_rows, normalize_horse_name,
-        get_true_horse_name)
-    results = {}
-    with (root / 'AU_Historical_Raw_Race_Results.csv').open(encoding='utf-8-sig', newline='') as handle:
-        for row in csv.DictReader(handle):
-            day = (row.get('Date') or '').strip()
-            number = parse_int(row.get('Race'))
-            if day >= '2026-08-05' and number:
-                results.setdefault((day, number), []).append({
-                    'track': (row.get('Track') or '').strip(),
-                    'horse_slug': normalize_horse_name(row.get('Horse') or ''),
-                })
+        get_true_horse_name, load_historical_results)
+    results = load_historical_results(root / 'AU_Historical_Raw_Race_Results.csv', eligibility_only=True)
     dates = set()
     for meeting in sorted(corpus_paths.meeting_dirs(root)):
         day = detect_meeting_date(meeting)
@@ -101,17 +172,17 @@ def contract_dates(domain, root, *, win=None):
                        key=lambda p: parse_int(p.stem.split('_')[1], 999))
         if not files:
             continue
-        sample = json.loads(files[0].read_text(encoding='utf-8'))
+        sample = _eligibility_logic(files[0])
         track = detect_meeting_track(meeting, sample)
         if not track:
             continue
         for path in files:
-            logic = json.loads(path.read_text(encoding='utf-8'))
+            logic = _eligibility_logic(path)
             number = parse_int(logic.get('race_analysis', {}).get('race_number')) or parse_int(path.stem.split('_')[1])
             rows = choose_track_rows(results.get((day, number), []), track)
-            names = {row['horse_slug'] for row in rows if row['horse_slug']}
-            if any(normalize_horse_name(get_true_horse_name(horse)) in names
-                   for horse in logic.get('horses', {}).values()):
+            names = {normalize_horse_name(row['horse_slug']) for row in rows}
+            if sum(normalize_horse_name(get_true_horse_name(horse)) in names
+                   for horse in logic.get('horses', {}).values()) >= MIN_LOADED_RUNNERS:
                 dates.add(day)
                 break
     dates = sorted(dates)
@@ -119,11 +190,12 @@ def contract_dates(domain, root, *, win=None):
     return keys, {'split_version': 'official-race-date-v1',
                   'source_roots': [str(p) for p in corpus_paths.corpus_roots(root)],
                   'source_function_sha256': _SOURCE_HASHES[domain],
-                  'clean_from': '2026-08-05', 'eligible_dates': dates,
-                  'date_index_sha256': _keys_hash(dates), 'date_count': len(dates),
+                  'clean_from': '2026-08-05',
+                  'eligibility_read': 'minimal fields for official loader rule; holdout content not retained',
+                  'date_index_sha256': _keys_hash(keys),
                   'dev_date_count': len(keys)}
 
-_SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_dates)
+_SOURCE_HASHES = {domain: hashlib.sha256((inspect.getsource(contract_dates) + inspect.getsource(_eligibility_logic) + inspect.getsource(_dates)
     + inspect.getsource(fn) + (inspect.getsource(date_partitions) if domain == 'au' else '')).encode()).hexdigest()
     for domain, fn in (('au', au_dev_dates), ('hkjc', hkjc_dev_dates))}
 

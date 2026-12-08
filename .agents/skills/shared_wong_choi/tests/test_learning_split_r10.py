@@ -130,11 +130,11 @@ def test_au_dates_use_matched_races_not_other_venue(tmp_path):
         rows.extend(f'{day},{venue},1,{i},Horse{i}' for i in range(1, 5))
     (root / 'AU_Historical_Raw_Race_Results.csv').write_text('\n'.join(rows))
     keys, summary = split.contract_dates('au', root)
-    assert summary['eligible_dates'] == ['2026-08-05', '2026-08-06']
+    assert summary['date_index_sha256'] == split._keys_hash(keys)
     assert keys == ['2026-08-05']
 
 
-def test_au_date_index_includes_race_missing_top_three(tmp_path):
+def test_au_date_index_excludes_invalid_official_results(tmp_path):
     from au_eval import date_partitions
     root = tmp_path / 'au'
     rows = ['Date,Track,Race,Pos,Horse']
@@ -148,12 +148,47 @@ def test_au_date_index_includes_race_missing_top_three(tmp_path):
             'race_analysis': {'race_number': 1, 'venue': 'Alpha'}, 'horses': horses}))
         positions = range(4, 8) if index == 0 else range(1, 8)
         rows.extend(f'{day},Alpha,1,{i},Horse{i}' for i in positions)
-        races.append({'date': day})
+        if index:
+            races.append({'date': day})
     (root / 'AU_Historical_Raw_Race_Results.csv').write_text('\n'.join(rows))
     keys, summary = split.contract_dates('au', root)
     indexes, _ = date_partitions(races)
-    assert summary['eligible_dates'] == dates
-    assert keys == [races[i]['date'] for i in indexes] == dates[:5]
+    assert keys == [races[i]['date'] for i in indexes]
+    assert 'eligible_dates' not in summary
+
+
+def test_au_four_days_last_only_one_matching_runner(tmp_path):
+    from au_eval import date_partitions
+    from au_archive_calibrator import load_historical_results, detect_meeting_track, choose_track_rows, normalize_horse_name, get_true_horse_name
+    from au_dump_engine_leaves import MIN_LOADED_RUNNERS
+    root = tmp_path / 'au'
+    rows = ['Date,Track,Race,Pos,Horse']
+    dates = [f'2026-08-{day:02d}' for day in range(5, 9)]
+    logics = []
+    for index, day in enumerate(dates):
+        meeting = root / (day + ' Alpha Race 1-1')
+        meeting.mkdir(parents=True)
+        horses = {str(i): {'horse_name': f'Horse{i}'} for i in range(1, 5)}
+        if index == 3:
+            horses = {str(i): {'horse_name': 'Horse1' if i == 1 else f'Other{i}'} for i in range(1, 5)}
+        logic = {'race_analysis': {'race_number': 1, 'venue': 'Alpha'}, 'horses': horses}
+        (meeting / 'Race_1_Logic.json').write_text(json.dumps(logic))
+        rows.extend(f'{day},Alpha,1,{i},Horse{i}' for i in range(1, 5))
+        logics.append((day, meeting, logic))
+    results_file = root / 'AU_Historical_Raw_Race_Results.csv'
+    results_file.write_text('\n'.join(rows))
+    official = load_historical_results(results_file)
+    races = []
+    for day, meeting, logic in logics:
+        matched = choose_track_rows(official.get((day, 1), []), detect_meeting_track(meeting, logic))
+        lookup = {normalize_horse_name(row['horse_slug']) for row in matched}
+        if sum(normalize_horse_name(get_true_horse_name(h)) in lookup for h in logic['horses'].values()) >= MIN_LOADED_RUNNERS:
+            races.append({'date': day})
+    indexes, _ = date_partitions(races)
+    keys, summary = split.contract_dates('au', root)
+    assert keys == [races[i]['date'] for i in indexes] == dates[:2]
+    assert summary['eligibility_read'] == 'minimal fields for official loader rule; holdout content not retained'
+    assert dates[2] not in json.dumps(summary) and dates[3] not in json.dumps(summary)
 
 
 def test_interrupted_publication_retries(tmp_path, monkeypatch):

@@ -216,7 +216,7 @@ def rank_items_desc(items):
     return sorted(items, key=lambda item: (-float(item["score"]), item["horse_number"]))
 
 
-def load_historical_results(path: Path):
+def load_historical_results(path: Path, *, eligibility_only=False):
     by_track_race = defaultdict(list)
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -233,10 +233,11 @@ def load_historical_results(path: Path):
                 "horse": str(row.get("Horse") or "").strip(),
                 "horse_slug": normalize_horse_name(row.get("Horse") or ""),
                 "pos": pos,
-                "barrier": parse_int(row.get("Barrier")),
-                "sp": parse_float(row.get("SP")),
-                "condition": str(row.get("Condition") or "").strip(),
             }
+            if not eligibility_only:
+                record.update(barrier=parse_int(row.get("Barrier")),
+                              sp=parse_float(row.get("SP")),
+                              condition=str(row.get("Condition") or "").strip())
             by_track_race[
                 (record["date"], record["track_slug"], race_no)
             ].append(record)
