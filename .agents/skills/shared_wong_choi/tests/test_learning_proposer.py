@@ -24,7 +24,8 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
            'weights': {compiled.term.key: -0.25},
            'fit': {'fit_cutoff': fit_cutoff, 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest(),
                    'limit_exclusive': fit_cutoff, 'source': 'prerace_snapshot',
-                   'max_date': max(r['date'] for r in json.loads(dev_raw)['races'])},
+                   'max_date': max(r['date'] for r in json.loads(dev_raw)['races']),
+                   'snapshot_sources_sha256': 'd' * 64, 'snapshot_meetings': 1},
            'program_sha256': au.program_sha256()}
     sha = au.seal_frozen(root, doc)
     return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}

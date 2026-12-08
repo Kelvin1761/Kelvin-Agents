@@ -230,3 +230,14 @@ def test_seal_is_atomic_on_publish_failure(tmp_path, monkeypatch):
     monkeypatch.undo()
     sha = _ra.seal_frozen(tmp_path, doc)                           # recovers cleanly
     assert _ra.load_frozen(tmp_path, "au-new", sha)["weights"] == doc["weights"]
+
+
+def test_pinned_core_returns_only_the_verified_snapshot():
+    class Core:
+        def select_prerace_snapshot(self, *a, **k):
+            return ("B", 2, 3)
+        def load_prediction_rows(self, path, platform):
+            return {"path": path}
+    pinned = _ra.PinnedSnapshotCore(Core(), ("A", 1, 3))
+    assert pinned.select_prerace_snapshot("anything", "au") == ("A", 1, 3)
+    assert pinned.load_prediction_rows("A", "au") == {"path": "A"}

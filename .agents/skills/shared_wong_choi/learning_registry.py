@@ -79,6 +79,8 @@ def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_bor
     if (fit_max >= limit or fit_max >= cutoff or fit_max > dev_max or fit_max >= hypothesis_born
             or dev_max >= hypothesis_born or limit > cutoff
             or fit.get('source') != 'prerace_snapshot'
+            or not isinstance(fit.get('snapshot_sources_sha256'), str) or not SHA.fullmatch(fit['snapshot_sources_sha256'])
+            or type(fit.get('snapshot_meetings')) is not int or fit['snapshot_meetings'] < 1
             or not isinstance(program, str) or not SHA.fullmatch(program) or program != frozen.get('program_sha256')):
         raise ValueError('AU frozen fit window or provenance invalid')
 

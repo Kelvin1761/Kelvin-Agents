@@ -111,6 +111,21 @@ def verify_snapshot_dir(folder: Path) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+class PinnedSnapshotCore:
+    """Delegates to the reflector core, but select_prerace_snapshot always returns
+    the one snapshot already verified against its manifest."""
+
+    def __init__(self, core, pinned):
+        self._core = core
+        self._pinned = pinned
+
+    def select_prerace_snapshot(self, *_args, **_kwargs):
+        return self._pinned
+
+    def __getattr__(self, name):
+        return getattr(self._core, name)
+
+
 def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
     """Production collector: whitelisted meetings only, located by exact name under
     the AU corpus roots (no catalog scan, so nothing outside the dev window is read),
@@ -131,7 +146,9 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
         if snapshot is None or created is None or cutoff is None or created >= cutoff:
             continue
         manifest_sha = verify_snapshot_dir(Path(snapshot))
-        got, _info = F.collect_meeting(arm, folder, core, zero)
+        # Hand the verified snapshot itself to the collector: no second selection
+        # that could resolve a different folder with the same name (Sol r3).
+        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff)), zero)
         if any(r.get("snapshot") != Path(snapshot).name for r in got):
             raise ValueError(f"collected rows not from the verified snapshot: {name}")
         if got and sources is not None:

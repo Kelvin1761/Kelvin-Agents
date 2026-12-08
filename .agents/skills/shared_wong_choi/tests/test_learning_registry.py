@@ -46,7 +46,8 @@ def setup(root):
     frozen_doc = {'arm_id': 'arm-1', 'same_mechanism_as': compiled.same_mechanism_as, 'terms': [compiled.term.__dict__],
                   'weights': {compiled.term.key: -0.25},
                   'fit': {'fit_cutoff': '2026-11-30', 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest(),
-                          'limit_exclusive': '2026-11-30', 'max_date': dev_info['max_date'], 'source': 'prerace_snapshot'},
+                          'limit_exclusive': '2026-11-30', 'max_date': dev_info['max_date'], 'source': 'prerace_snapshot',
+                          'snapshot_sources_sha256': 'd' * 64, 'snapshot_meetings': 1},
                   'program_sha256': au.program_sha256()}
     frozen_sha = au.seal_frozen(root, frozen_doc)
     frozen = {'status': 'sealed', 'sha256': frozen_sha, 'weights': frozen_doc['weights'], 'program_sha256': frozen_doc['program_sha256']}
@@ -366,7 +367,8 @@ def test_verify_rechecks_registered_frozen_file(tmp_path):
         registry.lookup('arm-1', tmp_path)
 
 
-@pytest.mark.parametrize('field,value', [('max_date', '2026-12-05'), ('max_date', '2026-07-01'), ('program', None)])
+@pytest.mark.parametrize('field,value', [('max_date', '2026-12-05'), ('max_date', '2026-07-01'), ('program', None),
+                                         ('snapshot_sources_sha256', None), ('snapshot_meetings', 0)])
 def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
     """Sol PR3c-1 r2: fit max_date ≤ dev max_date and < verified fit_cutoff; program SHA required."""
     from datetime import date
@@ -376,7 +378,8 @@ def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
     sha = proposal['power']['frozen']['sha256']
     doc = au.load_frozen(tmp_path, 'arm-1', sha)
     if field == 'program': doc.pop('program_sha256')
-    else: doc['fit']['max_date'] = value
+    elif value is None: doc['fit'].pop(field)
+    else: doc['fit'][field] = value
     folder = tmp_path / 'learning' / 'frozen' / 'arm-1'
     for p in folder.glob('*.json'): p.unlink()
     new_sha = au.seal_frozen(tmp_path, doc)
