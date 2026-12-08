@@ -24,7 +24,7 @@ from cohort_defs import days_bin
 _AU_SCRIPTS = Path(__file__).resolve().parents[1] / 'au_racing' / 'au_wong_choi_auto' / 'scripts'
 if str(_AU_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_AU_SCRIPTS))
-from au_venue_state import venue_state
+from au_venue_state import venue_state_exact as venue_state
 
 _AU_TIMEZONES = {'NSW': 'Australia/Sydney', 'ACT': 'Australia/Sydney',
                  'VIC': 'Australia/Melbourne', 'TAS': 'Australia/Hobart',

@@ -281,6 +281,10 @@ def test_au_perth_night_last_race_after_sydney_midnight_is_same_local_day():
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
     _au_count(key, manifest, sources, 3, 'Unknown Circuit')
     assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    _au_count(key, manifest, sources, 3, 'Unknown Ascot Circuit')   # 子串命中 Ascot 都要拒
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
+    _au_count(key, manifest, sources, 3, 'Warwick-Farm')            # NSW（唔係 QLD Warwick）→ 悉尼尾場翌日
+    assert _check('au', atom, key, manifest, sources)[1] == ['no_event_start']
     _au_count(key, manifest, sources, 3, 'Ascot')
     starts['races']['3'] = '2026-12-08T16:30:00Z'   # Perth 12-09 00:30 → 唔再係 12-08
     _replace_source(manifest, sources, 'Race_Start_Times.json', _raw(starts))
@@ -360,3 +364,16 @@ def test_nba_rejects_conflicting_start_even_if_later_cutoff_would_allow_decision
         tips['games']['A_B']['start'] = start
         _replace_source(manifest, sources, name, _raw(tips))
         assert _check('nba', atom, key, manifest, sources)[1] == ['entity_key_mismatch']
+
+
+def test_exact_venue_lookup_matches_known_venues_and_rejects_fuzzy():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'au_racing/au_wong_choi_auto/scripts'))
+    import au_venue_state as v
+    assert v.venue_state_exact('Warwick-Farm') == 'NSW' and v.venue_state_exact('Warwick') == 'QLD'
+    assert v.venue_state_exact('Broome') == 'WA' and v.venue_state_exact('Albury') == 'NSW'
+    assert v.venue_state_exact('Gold Coast Poly') == 'QLD' and v.venue_state_exact('Sandown Lakeside') == 'VIC'
+    for bad in ('Unknown Ascot Circuit', 'grange', 'kembla', ''):
+        assert v.venue_state_exact(bad) == '?'
+    assert v.venue_state('Unknown Ascot Circuit') == 'WA'   # 覆盤用嘅近似版行為不變
