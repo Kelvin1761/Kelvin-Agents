@@ -48,6 +48,14 @@ def slots(root):
         status = 'status' if 'status' in columns else "'committed'"
         return [dict(zip(('month', 'domain', 'arm_id', 'manifest_sha256', 'registered_at', 'status'), row)) for row in db.execute(f'SELECT month, domain, arm_id, manifest_sha256, registered_at, {status} FROM slots ORDER BY month, domain')]
 
+def validate_manifest_unit(manifest):
+    # Import lazily: proposer itself imports this module.
+    import learning_proposer
+    if (manifest.get('dsl', {}).get('domain') == 'au' and
+            manifest.get('sample_unit') != learning_proposer.RULES['au']['sample_unit']):
+        raise ValueError('AU sample unit must be race; re-sign the proposal')
+
+
 def reconcile(root, rows):
     committed = []
     for row in rows:
@@ -57,6 +65,7 @@ def reconcile(root, rows):
         raw = (Path(root) / 'learning' / 'arms' / arm / (sha + '.json')).read_bytes()
         if hashlib.sha256(raw).hexdigest() != sha: raise ValueError('manifest hash mismatch')
         manifest = json.loads(raw)
+        validate_manifest_unit(manifest)
         at = manifest['registered_at']
         dt = datetime.fromisoformat(at.replace('Z', '+00:00'))
         if dt.tzinfo is None or manifest['arm_id'] != arm or row.get('at') != at: raise ValueError('invalid manifest registration')

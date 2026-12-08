@@ -15,6 +15,28 @@ import quarterly_screen as screen
 from test_learning_registry import setup, NOW
 
 
+def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None):
+    """Proposer-flow tests use synthetic corpora without runner rows; the real
+    fit is covered by test_au_registered_arm. Seal a deterministic frozen doc."""
+    au = proposer._au_registered_arm()
+    compiled = au.compile_au_arm({'arm_id': arm_id, 'dsl': obj})
+    doc = {'arm_id': arm_id, 'same_mechanism_as': compiled.same_mechanism_as, 'terms': [compiled.term.__dict__],
+           'weights': {compiled.term.key: -0.25},
+           'fit': {'fit_cutoff': fit_cutoff, 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest(),
+                   'limit_exclusive': fit_cutoff, 'source': 'prerace_snapshot',
+                   'max_date': max(r['date'] for r in json.loads(dev_raw)['races']),
+                   'snapshot_sources_sha256': 'd' * 64, 'snapshot_meetings': 1},
+           'program_sha256': au.program_sha256()}
+    sha = au.seal_frozen(root, doc)
+    return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}
+
+
+@pytest.fixture(autouse=True)
+def _stub_au_fit(monkeypatch, request):
+    if 'real_fit' not in request.keywords:
+        monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
+
+
 def prepare(root, *, coverage=.2, effect=.04, exploratory=False):
     family = screen.make_family('au', '2026Q3', datetime(2026, 6, 1, tzinfo=timezone.utc))
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
@@ -150,6 +172,10 @@ def test_cross_month_retry_and_identity(tmp_path):
     candidate['power']['dev_corpus']['path'] = str(path.with_suffix('.devdata'))
     candidate['proposal_sha256'] = proposer.content_digest(candidate); path.write_text(json.dumps(candidate))
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    frozen_doc = json.loads(next((tmp_path / 'learning' / 'frozen' / 'arm-1').glob('*.json')).read_text()); frozen_doc['arm_id'] = 'other'
+    other_frozen = proposer._au_registered_arm().seal_frozen(tmp_path, frozen_doc)
+    candidate['power']['frozen'] = dict(candidate['power']['frozen'], sha256=other_frozen)
+    other['signoff']['frozen_sha256'] = other_frozen
     other_result = tmp_path / 'learning' / 'power' / 'other' / 'result.json'
     other_result.parent.mkdir(parents=True)
     doc = json.loads((tmp_path / 'learning' / 'power' / 'arm-1' / 'result.json').read_text()); doc['arm_id'] = 'other'
@@ -221,17 +247,23 @@ def test_proposer_to_registry_and_missing_evidence(tmp_path):
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
     package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
-    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=proposal['power']['result_sha256'], signed_at=NOW.isoformat())
+    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=proposal['power']['result_sha256'], signed_at=NOW.isoformat(),
+                              frozen_sha256=proposal['power']['frozen']['sha256'])
     bad = dict(proposal, power={'status': 'power_ok'})
     bad['proposal_sha256'] = proposer.content_digest(bad)
     fake = tmp_path / 'fake.json'; fake.write_text(json.dumps(bad))
     fake.with_suffix('.sha256').write_text(hashlib.sha256(fake.read_bytes()).hexdigest())
     with pytest.raises(ValueError, match='formal directory'):
         registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=fake)
+    # Without the frozen SHA in the signoff the same proposal cannot register.
+    unsigned = json.loads(json.dumps(package)); del unsigned['signoff']['frozen_sha256']
+    with pytest.raises(ValueError, match='signoff'):
+        registry.register(arm, 'H-1', unsigned, root=tmp_path, now=NOW, proposal=path)
     sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW, proposal=path)
     manifest = json.loads((tmp_path / 'learning' / 'arms' / proposal['arm_id'] / (sha + '.json')).read_bytes())
     assert manifest['power_report']['baseline'] == proposal['power']['baseline']
     assert manifest['fit_cutoff'] == '2026-12-07'
+    assert manifest['power_report']['frozen']['status'] == 'sealed'
 
 
 def test_screen_removed_nomination_is_rejected(tmp_path):

@@ -24,7 +24,7 @@ def setup(root):
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (arm['family'] + '.json')).write_text(json.dumps(family))
     (root / 'learning' / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2026-12-01', domain='au', cohort=arm['cohort'], direction=arm['direction'])) + '\n')
-    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': 'horse', 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
+    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': proposer.RULES['au']['sample_unit'], 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
     screen = {'generated_at': '2026-11-30T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
@@ -41,15 +41,54 @@ def setup(root):
                                        'dev_corpus_sha256': hashlib.sha256(dev_raw).hexdigest(),
                                        'runs': {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}}))
     result_sha = hashlib.sha256(result_path.read_bytes()).hexdigest()
-    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'result_sha256': result_sha, 'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
+    au = proposer._au_registered_arm()
+    compiled = au.compile_au_arm({'arm_id': 'arm-1', 'dsl': arm})
+    frozen_doc = {'arm_id': 'arm-1', 'same_mechanism_as': compiled.same_mechanism_as, 'terms': [compiled.term.__dict__],
+                  'weights': {compiled.term.key: -0.25},
+                  'fit': {'fit_cutoff': '2026-11-30', 'devdata_sha256': hashlib.sha256(dev_raw).hexdigest(),
+                          'limit_exclusive': '2026-11-30', 'max_date': dev_info['max_date'], 'source': 'prerace_snapshot',
+                          'snapshot_sources_sha256': 'd' * 64, 'snapshot_meetings': 1},
+                  'program_sha256': au.program_sha256()}
+    frozen_sha = au.seal_frozen(root, frozen_doc)
+    frozen = {'status': 'sealed', 'sha256': frozen_sha, 'weights': frozen_doc['weights'], 'program_sha256': frozen_doc['program_sha256']}
+    proposal = {'domain': 'au', 'quarter': '2026Q3', 'arm_id': 'arm-1', 'dsl': arm, 'metadata': package['metadata'], 'born': '2026-12-01T00:00:00+00:00', 'status': 'power_ok', 'power': {'frozen': frozen, 'result_sha256': result_sha, 'status': 'power_ok', 'pass_rate': .8, 'coverage': .2, 'gap_pp': 5, 'seeds': 100, 'window': 'dev', 'baseline': dict(proposer.window_details(base.read_bytes(), 'au', '2026-06-30'), path=str(base), sha256=base_sha), 'dev_corpus': dict(dev_info, path=str(dev_path), sha256=hashlib.sha256(dev_raw).hexdigest())}, 'screen_sha256': hashlib.sha256(screen_path.read_bytes()).hexdigest()}
     proposal['proposal_sha256'] = proposer.content_digest(proposal)
     path.write_text(json.dumps(proposal))
     path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
-    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha)
+    package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=result_sha,
+                              frozen_sha256=frozen_sha)
     return arm, package
 
 def run(root, arm, package):
     registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
+
+def test_au_horse_unit_requires_new_signoff(tmp_path):
+    arm, package = setup(tmp_path)
+    package['metadata']['sample_unit'] = 'horse: meeting|race|horse_no'
+    with pytest.raises(ValueError, match='re-sign'):
+        run(tmp_path, arm, package)
+
+
+def test_legacy_au_manifest_rejected_on_all_read_paths(tmp_path, monkeypatch):
+    arm, package = setup(tmp_path)
+    sha = registry.register(arm, 'H-1', package, root=tmp_path, now=NOW,
+                            proposal=tmp_path / 'learning/proposals/2026Q3/au/arm-1.json')
+    folder = tmp_path / 'learning/arms/arm-1'
+    path = folder / (sha + '.json')
+    manifest = json.loads(path.read_bytes())
+    manifest['sample_unit'] = 'horse: meeting|race|horse_no'
+    raw = json.dumps(manifest).encode()
+    old_sha = hashlib.sha256(raw).hexdigest()
+    path.unlink()
+    (folder / (old_sha + '.json')).write_bytes(raw)
+    rows = [{'event': 'register', 'arm_id': 'arm-1', 'manifest_sha256': old_sha,
+             'at': manifest['registered_at']}]
+    monkeypatch.setattr(Chain, 'verify', lambda self, **kwargs: rows)
+    for action in (lambda: registry.verify(tmp_path),
+                   lambda: registry.lookup('arm-1', tmp_path),
+                   lambda: run(tmp_path, arm, package)):
+        with pytest.raises(ValueError, match='re-sign'):
+            action()
 
 def test_idempotent_conflict_and_manifest_tamper(tmp_path):
     arm, package = setup(tmp_path)
@@ -300,3 +339,51 @@ def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):
     assert not root.exists()
     monkeypatch.setattr(observer.hypothesis_judge, 'control_root', lambda: (_ for _ in ()).throw(FileNotFoundError()))
     assert not observer.observed_before('nba', 'a' * 64, NOW)
+
+
+def test_au_frozen_fit_must_predate_hypothesis_birth(tmp_path):
+    """Sol PR3c-1 r1: no fitted or dev date may be on/after the hypothesis' birth."""
+    from datetime import date
+    arm, package = setup(tmp_path)
+    proposal = json.loads((tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json').read_text())
+    args = (tmp_path, 'arm-1', arm, proposal['power'], package['signoff'], package['metadata'])
+    registry.verify_au_frozen(*args, date(2026, 12, 1))          # dev data ends 2026-06-01
+    with pytest.raises(ValueError, match='window or provenance'):
+        registry.verify_au_frozen(*args, date(2026, 6, 1))
+    stale = json.loads(json.dumps(proposal['power'])); stale['frozen']['program_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='window or provenance'):
+        registry.verify_au_frozen(tmp_path, 'arm-1', arm, stale, package['signoff'], package['metadata'], date(2026, 12, 1))
+
+
+def test_verify_rechecks_registered_frozen_file(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    registry.verify(tmp_path)
+    frozen = next((tmp_path / 'learning' / 'frozen' / 'arm-1').glob('*.json'))
+    frozen.write_bytes(frozen.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='hash'):
+        registry.verify(tmp_path)
+    with pytest.raises(ValueError, match='hash'):
+        registry.lookup('arm-1', tmp_path)
+
+
+@pytest.mark.parametrize('field,value', [('max_date', '2026-12-05'), ('max_date', '2026-07-01'), ('program', None),
+                                         ('snapshot_sources_sha256', None), ('snapshot_meetings', 0)])
+def test_au_frozen_dates_and_program_are_capped(tmp_path, field, value):
+    """Sol PR3c-1 r2: fit max_date ≤ dev max_date and < verified fit_cutoff; program SHA required."""
+    from datetime import date
+    arm, package = setup(tmp_path)
+    au = proposer._au_registered_arm()
+    proposal = json.loads((tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json').read_text())
+    sha = proposal['power']['frozen']['sha256']
+    doc = au.load_frozen(tmp_path, 'arm-1', sha)
+    if field == 'program': doc.pop('program_sha256')
+    elif value is None: doc['fit'].pop(field)
+    else: doc['fit'][field] = value
+    folder = tmp_path / 'learning' / 'frozen' / 'arm-1'
+    for p in folder.glob('*.json'): p.unlink()
+    new_sha = au.seal_frozen(tmp_path, doc)
+    power = dict(proposal['power'], frozen=dict(proposal['power']['frozen'], sha256=new_sha))
+    signoff = dict(package['signoff'], frozen_sha256=new_sha)
+    with pytest.raises(ValueError, match='window or provenance|not bound'):
+        registry.verify_au_frozen(tmp_path, 'arm-1', arm, power, signoff, package['metadata'], date(2026, 12, 7))

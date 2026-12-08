@@ -36,7 +36,71 @@ def formal_proposal_path(proposal, root):
     return proposal_path, relative
 
 
+def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_born):
+    """AU arms must carry write-once frozen weights fitted on this proposal's dev copy,
+    for exactly the compiled term, before the fit cutoff, signed by Sol (SL-PR3c-1)."""
+    frozen = power.get('frozen')
+    if not isinstance(frozen, dict) or frozen.get('status') != 'sealed' or not isinstance(frozen.get('sha256'), str) or not SHA.fullmatch(frozen['sha256']):
+        raise ValueError('AU frozen weights missing')
+    if signoff.get('frozen_sha256') != frozen['sha256']:
+        raise ValueError('signoff not bound to frozen weights')
+    module = learning_proposer._au_registered_arm()
+    try:
+        doc = module.load_frozen(root, arm_id, frozen['sha256'])
+        compiled = module.compile_au_arm({'arm_id': arm_id, 'dsl': obj})
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError('AU frozen weights invalid: ' + str(exc)) from exc
+    import math
+    weights = doc.get('weights') if isinstance(doc, dict) else None
+    fit = doc.get('fit') if isinstance(doc, dict) else None
+    key = compiled.term.key
+    if (doc.get('arm_id') != arm_id or doc.get('terms') != [compiled.term.__dict__] or not isinstance(weights, dict)
+            or set(weights) != {key} or type(weights[key]) is not float or not math.isfinite(weights[key])
+            or weights != frozen.get('weights') or not isinstance(fit, dict)
+            or fit.get('devdata_sha256') != power.get('dev_corpus', {}).get('sha256')
+            or fit.get('fit_cutoff') != metadata.get('fit_cutoff')
+            or weights[key] * {'model_over': -1, 'model_under': 1}.get(obj['direction'], 0) <= 0):
+        raise ValueError('AU frozen weights not bound to proposal')
+    # Hypothesis born caps every fitted date (Sol r1): the hypothesis can only be
+    # tested on data it has not seen, so no fitted race may be on/after its birth.
+    try:
+        limit = date.fromisoformat(fit['limit_exclusive'])
+        fit_max = date.fromisoformat(fit['max_date'])
+        dev_max = date.fromisoformat(power['dev_corpus']['max_date'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('AU frozen fit window incomplete') from exc
+    try:
+        cutoff = date.fromisoformat(metadata['fit_cutoff'])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('AU frozen fit window incomplete') from exc
+    program = doc.get('program_sha256')
+    # Do not trust the self-reported limit alone: the verified fit_cutoff, the dev
+    # copy and the hypothesis birth all cap the fitted dates (Sol r2).
+    if (fit_max >= limit or fit_max >= cutoff or fit_max > dev_max or fit_max >= hypothesis_born
+            or dev_max >= hypothesis_born or limit > cutoff
+            or fit.get('source') != 'prerace_snapshot'
+            or not isinstance(fit.get('snapshot_sources_sha256'), str) or not SHA.fullmatch(fit['snapshot_sources_sha256'])
+            or type(fit.get('snapshot_meetings')) is not int or fit['snapshot_meetings'] < 1
+            or not isinstance(program, str) or not SHA.fullmatch(program) or program != frozen.get('program_sha256')):
+        raise ValueError('AU frozen fit window or provenance invalid')
+
+
+def verify_registered_frozen(root, manifest):
+    """Re-check a registered AU manifest's frozen file on verify/retry/lookup."""
+    if (manifest.get('dsl') or {}).get('domain') != 'au':
+        return
+    frozen = (manifest.get('power_report') or {}).get('frozen') or {}
+    sha = frozen.get('sha256')
+    if not isinstance(sha, str) or not SHA.fullmatch(sha) or (manifest.get('signoff') or {}).get('frozen_sha256') != sha:
+        raise ValueError('registered AU arm lacks bound frozen weights')
+    learning_proposer._au_registered_arm().load_frozen(root, manifest['arm_id'], sha)
+
+
 def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
+    if obj.get('domain') == 'au' and (not isinstance(package, dict) or
+            not isinstance(package.get('metadata'), dict) or
+            package['metadata'].get('sample_unit') != learning_proposer.RULES['au']['sample_unit']):
+        raise ValueError('AU sample unit must be race; re-sign the proposal')
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     proposal_path, relative = formal_proposal_path(proposal, root)
     chain = Chain(root, 'registrations')
@@ -54,6 +118,8 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
                 raise ValueError('registered manifest missing or hash mismatch')
             prior = dsl.load_dsl_json(files[0].read_text())
+            verify_registered_frozen(root, prior)
+            learning_quota.validate_manifest_unit(prior)
             if relative.parts != (prior['quarter'], prior['dsl']['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
             meta = package.get('metadata', {})
             if (prior.get('dsl') != obj or prior.get('hypothesis_id') != hypothesis_id or
@@ -88,7 +154,9 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if born > today: raise ValueError('hypothesis born in future')
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
-    if not isinstance(signoff, dict) or set(signoff) != {'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'} or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
+    signoff_keys = {'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
+    if obj.get('domain') == 'au': signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
+    if not isinstance(signoff, dict) or set(signoff) != signoff_keys or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')
     signed = dsl._utc(signoff['signed_at'])
     if signed > now.astimezone(timezone.utc): raise ValueError('future signoff')
@@ -152,6 +220,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
             result_doc['gap_pp'] != power.get('gap_pp') or result_doc['coverage'] != power.get('coverage') or
             not isinstance(power.get('dev_corpus'), dict) or result_doc['dev_corpus_sha256'] != power['dev_corpus'].get('sha256')):
         raise ValueError('power result not bound to proposal inputs')
+    if obj['domain'] == 'au':
+        verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
     baseline = power.get('baseline')
     import math
     if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
@@ -196,6 +266,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         except FileNotFoundError as exc: raise ValueError('registered manifest missing') from exc
         if hashlib.sha256(raw_prior).hexdigest() != row['manifest_sha256']: raise ValueError('manifest hash mismatch')
         prior = dsl.load_dsl_json(raw_prior.decode())
+        learning_quota.validate_manifest_unit(prior)
         prior_dsl = prior['dsl']
         prior_quarter = prior.get('quarter') or prior_dsl['family'].rsplit('-', 1)[-1]
         prior_identity = (prior_dsl['domain'], prior_dsl['cohort'], prior_dsl['direction'], prior_quarter)
@@ -208,6 +279,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         sha = hashlib.sha256(raw).hexdigest()
         if sha != existing[0].stem: raise ValueError('manifest hash mismatch')
         prior = dsl.load_dsl_json(raw.decode())
+        learning_quota.validate_manifest_unit(prior)
         registered_at = prior.pop('registered_at', None)
         if prior != content or not registered_at: raise ValueError('arm ID conflict')
         if registered:
@@ -272,6 +344,9 @@ def verify(root=None):
             folder = root / 'learning' / 'arms' / arm
             files = list(folder.glob('*.json'))
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha: raise ValueError('manifest hash mismatch or conflict')
+            manifest = dsl.load_dsl_json(files[0].read_text())
+            learning_quota.validate_manifest_unit(manifest)
+            verify_registered_frozen(root, manifest)
         return rows
 
 def lookup(arm_id, root=None):
@@ -288,6 +363,9 @@ def lookup(arm_id, root=None):
     files = list(folder.glob('*.json'))
     if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha:
         raise ValueError('manifest hash mismatch or conflict')
+    manifest = dsl.load_dsl_json(files[0].read_text())
+    learning_quota.validate_manifest_unit(manifest)
+    verify_registered_frozen(root, manifest)
     return sha
 
 def orphan_reservations(root=None):
