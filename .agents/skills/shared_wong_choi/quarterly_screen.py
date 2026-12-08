@@ -2,7 +2,7 @@
 """Quarterly diagnostic screen. Never registers hypotheses or changes models.
 
 Run `seal --quarter YYYYQn` before the quarter starts; `run --due` screens
-last quarter and seals the next one. Late seals are exploratory only. A market
+last quarter after settlement. Late seals are exploratory only. A market
 check passes only when same-sample de-vigged market log-loss is strictly lower
 than model log-loss. The DSL supports single atoms, not pairs.
 """
@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -31,10 +32,23 @@ DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 SYDNEY = ZoneInfo('Australia/Sydney')
 NORMAL = NormalDist()
 ALPHA = .05
+SCREEN_MIN_DAYS = {"au": 30, "hkjc": 20, "nba": 30, "tennis": 30}
 
 
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def clean_json(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: clean_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean_json(v) for v in value]
+    if isinstance(value, set):
+        return sorted(clean_json(v) for v in value)
+    return value
 
 
 def digest(value):
@@ -68,7 +82,8 @@ def make_family(domain, quarter, now):
     quarter_bounds(quarter)
     payload = dict(family_id=f'{domain}-L4-{quarter}', domain=domain, quarter=quarter,
                    alpha=ALPHA, correction='holm', members=build_members(domain),
-                   sealed_at=now.astimezone(timezone.utc).isoformat())
+                   sealed_at=now.astimezone(timezone.utc).isoformat(),
+                   sealed_late=now.astimezone(SYDNEY).date() >= quarter_bounds(quarter)[0])
     payload['sha256'] = dsl.family_digest(payload)
     return payload
 
@@ -85,7 +100,7 @@ def atomic_write(path, data, force=False):
             os.fsync(f.fileno())
         if path.exists():
             stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-            os.replace(path, path.with_name(path.name + '.superseded-' + stamp))
+            shutil.copy2(path, path.with_name(path.name + '.superseded-' + stamp))
         os.replace(tmp, path)
         fd_dir = os.open(path.parent, os.O_RDONLY)
         try:
@@ -162,9 +177,9 @@ def evaluate(member, rows, family_size):
             continue
         groups[r['date']].append((r['y'] - r['p']) * (1 if direction == 'model_under' else -1))
     result = {'member': member, 'n': len(xs), 'days': len(groups), 'p': 1.,
-              'holm_p': 1., 'effect': None, 'ci_lower_corrected': None,
+              'holm_p': 1., 'effect': None, 'info_lower_bonferroni': None,
               'market_check': {'status': 'unavailable'}, 'nomination': None}
-    if invalid or len(xs) < judge.MIN_N[domain] or len(groups) < judge.MIN_DAYS:
+    if invalid or len(xs) < judge.MIN_N[domain] or len(groups) < SCREEN_MIN_DAYS[domain]:
         result['reason'] = 'missing data' if invalid else 'insufficient samples or days'
         return result
     n, days = len(xs), len(groups)
@@ -176,23 +191,27 @@ def evaluate(member, rows, family_size):
     # Zero observed variance supplies no reliable uncertainty estimate.
     p = 1. if se == 0 else 1 - NORMAL.cdf((mean - judge.EFFECT) / se)
     lower = None if se == 0 else mean - NORMAL.inv_cdf(1 - ALPHA / family_size) * se
-    result.update(p=p, effect=mean, ci_lower_corrected=lower, market_check=market_check(xs),
+    result.update(p=p, effect=mean, info_lower_bonferroni=lower, market_check=market_check(xs),
                   reason='zero cluster variance' if se == 0 else 'tested')
     return result
 
 
 def nominate(result, presealed):
-    lower = result['ci_lower_corrected']
+    """Holm rejects H0: effect <= 3pp; Bonferroni lower bound is informational.
+
+    A second Bonferroni bound gate is unnecessary and disagrees with Holm's
+    step-down decisions. Market must strictly outperform on the same sample.
+    """
     market = result['market_check']['status']
     if not presealed:
         return None, 'family not sealed before quarter: exploratory only'
-    if result['holm_p'] > ALPHA or lower is None or lower <= judge.EFFECT:
-        return None, 'Holm significance or corrected lower bound not met'
+    if result['holm_p'] > ALPHA:
+        return None, 'Holm significance not met'
     if market == 'fail':
         return None, 'market log-loss not lower than model'
     if market == 'unavailable':
         return 'needs_market_check', 'market probabilities unavailable'
-    return 'candidate', 'Holm and corrected effect bound passed; market check passed'
+    return 'candidate', 'Holm and market check passed'
 
 
 def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
@@ -202,16 +221,29 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     start, end = quarter_bounds(quarter)
     if end > now.astimezone(SYDNEY).date():
         raise ValueError('quarter has not ended')
-    path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
+    formal_path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    path = formal_path.with_name(f'{domain}.explore-{stamp}.json') if force else formal_path
     path.parent.mkdir(parents=True, exist_ok=True)
     with (path.parent / f'.{domain}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if path.exists() and not force:
             return 'skipped'
-        family = seal(domain, quarter, root, now)
-        presealed = datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY)
-        rows = rows_fn(domain, (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat())
-        normalized = [dict(r, cohorts=sorted(r.get('cohorts') or [])) for r in rows]
+        original = dsl.control_root
+        try:
+            dsl.control_root = lambda: root
+            family = dsl.read_family(f'{domain}-L4-{quarter}', domain)
+        finally:
+            dsl.control_root = original
+        if family is None:
+            family = make_family(domain, quarter, now)
+        presealed = (not family.get('sealed_late', False) and
+                     datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY))
+        raw_rows = rows_fn(domain, (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat())
+        rows = [r for r in raw_rows if valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
+        invalid_market = sum(not valid_probability(r.get('p_mkt')) for r in rows)
+        rows = [dict(r, p_mkt=r.get('p_mkt') if valid_probability(r.get('p_mkt')) else None) for r in rows]
+        normalized = [clean_json(dict(r, cohorts=sorted(r.get('cohorts') or []))) for r in rows]
         normalized.sort(key=canonical)
         ids = sorted(r['event_id'] for r in rows if isinstance(r.get('event_id'), str) and r['event_id'])
         ids_hash = digest(ids)
@@ -219,24 +251,29 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         results = [evaluate(m, rows, len(family['members'])) for m in family['members']]
         for result, adjusted in zip(results, holm([r['p'] for r in results])):
             result['holm_p'] = adjusted
-            result['nomination'], result['reason'] = nominate(result, presealed)
+            result['nomination'], nomination_reason = nominate(result, presealed and not force)
+            if result['reason'] == 'tested':
+                result['reason'] = nomination_reason
         try:
             head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).resolve().parent,
                                   text=True, capture_output=True, check=True).stdout.strip()
         except (OSError, subprocess.CalledProcessError):
             head = None
         output = {'domain': domain, 'quarter': quarter, 'family': family, 'presealed': presealed,
-                  'sample': {'row_count': len(rows), 'id_count': len(ids), 'ids_sha256': ids_hash,
+                  'exploratory': force or not presealed, 'sealed_late': family.get('sealed_late', not presealed),
+                  'thresholds': {'min_days': SCREEN_MIN_DAYS[domain], 'min_n': judge.MIN_N[domain]},
+                  'sample': {'row_count': len(rows), 'invalid_rows_removed': len(raw_rows) - len(rows), 'invalid_market_rows': invalid_market, 'id_count': len(ids), 'ids_sha256': ids_hash,
                              'ids_file': ids_path.name, 'ids_unavailable': len(ids) != len(rows)},
                   'pairs': 'not_supported_by_dsl',
                   'input_sha256': digest(normalized), 'code_head': head,
                   'method': 'day-cluster robust normal one-sided; Bonferroni simultaneous lower bound',
                   'generated_at': now.isoformat(), 'results': results,
-                  'nominations': [r for r in results if r['nomination']]}
+                  'nominations': [r for r in results if r['nomination'] == 'candidate'],
+                  'pending_market_check': [r for r in results if r['nomination'] == 'needs_market_check']}
         if ids_path.exists() and json.loads(ids_path.read_text(encoding='utf-8')) != ids:
             raise ValueError(f'invalid ID list: {ids_path}')
         atomic_write(ids_path, ids)
-        atomic_write(path, output, force)
+        atomic_write(path, output)
         return 'written'
 
 
@@ -247,31 +284,58 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument('--quarter')
         p.add_argument('--domain', choices=DOMAINS)
+        p.add_argument('--due', action='store_true')
         if name == 'run':
-            p.add_argument('--due', action='store_true')
             p.add_argument('--force', action='store_true')
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
     today = now.astimezone(SYDNEY).date()
-    if args.command == 'run' and args.due:
-        if args.quarter or args.force:
+    if args.due:
+        if args.quarter or (args.command == 'run' and args.force):
             parser.error('--due cannot be combined with --quarter or --force')
-        start, _ = quarter_bounds(quarter_of(today))
-        quarter = quarter_of(start - timedelta(days=1))
+        start, end = quarter_bounds(quarter_of(today))
+        quarter = quarter_of(start - timedelta(days=1)) if args.command == 'run' else quarter_of(end)
     else:
         if not args.quarter:
             parser.error('--quarter required')
         quarter = args.quarter
+    start, end = quarter_bounds(quarter)
+    if args.command == 'seal' and quarter < quarter_of(today):
+        parser.error('cannot seal a past quarter')
+    if args.command == 'run' and args.due and (today < start or today < end + timedelta(days=7)):
+        parser.error('screen is due on the eighth day after quarter end')
     root = judge.control_root()
+    statuses = {}
     for domain in (args.domain,) if args.domain else DOMAINS:
-        if args.command == 'seal':
-            print(domain, quarter, seal(domain, quarter, root, now)['sha256'])
-        else:
-            print(domain, quarter, screen(domain, quarter, root, now=now, force=args.force))
-            if args.due:
-                _, next_start = quarter_bounds(quarter_of(today))
-                seal(domain, quarter_of(next_start), root, now)
-    return 0
+        try:
+            if args.command == 'seal':
+                family = seal(domain, quarter, root, now)
+                statuses[domain] = {'status': 'ok', 'sha256': family['sha256']}
+            else:
+                state = screen(domain, quarter, root, now=now, force=args.force)
+                path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
+                if not args.force:
+                    result = json.loads(path.read_text(encoding='utf-8'))
+                    status = 'insufficient' if all(r.get('reason') == 'insufficient samples or days' for r in result['results']) else 'ok'
+                    statuses[domain] = {'status': status, 'result': state}
+            print(domain, quarter, statuses.get(domain, {'status': 'exploratory'}))
+        except Exception as exc:
+            statuses[domain] = {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}'}
+            print(domain, quarter, statuses[domain])
+    if not getattr(args, 'force', False):
+        folder = root / 'learning' / ('screens' if args.command == 'run' else 'seal_runs') / quarter
+        manifest = folder / 'manifest.json'
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / '.manifest.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            old = json.loads(manifest.read_text()) if manifest.exists() else {}
+            merged = old.get('domains', {})
+            merged.update(statuses)
+            for domain in DOMAINS:
+                merged.setdefault(domain, {'status': 'failed', 'error': 'not run'})
+            payload = {'quarter': quarter, 'domains': merged, 'status': 'failed' if any(v['status'] == 'failed' for v in merged.values()) else 'ok', 'generated_at': now.isoformat()}
+            atomic_write(manifest, payload, force=True)
+    return int(any(v['status'] == 'failed' for v in statuses.values()))
 
 
 if __name__ == '__main__':

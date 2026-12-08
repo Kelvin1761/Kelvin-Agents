@@ -95,7 +95,7 @@ def read_family(family_id, domain, not_after=None):
     try:
         path = control_root() / 'learning' / 'families' / (family_id + '.json')
         payload = _strict_json(path.read_text(encoding='utf-8'))
-        if (not isinstance(payload, dict) or set(payload) != {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}
+        if (not isinstance(payload, dict) or set(payload) not in ({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sha256'}, {'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
                 or payload['family_id'] != family_id or payload['domain'] != domain or payload['quarter'] != match.group(2)
                 or type(payload['alpha']) not in (int, float) or payload['alpha'] != 0.05
                 or payload['correction'] != 'holm' or not isinstance(payload['members'], list)

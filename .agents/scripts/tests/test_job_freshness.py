@@ -41,6 +41,15 @@ class JobFreshnessTests(unittest.TestCase):
         self.tmp.cleanup()
 
 
+    def test_quarterly_sidecar_alone_is_not_fresh(self):
+        label = 'central-wong-choi.quarterly-screen'
+        self.assertTrue(self._reg[label][0][0].endswith('/manifest.json'))
+        jf.REGISTRY[label] = ([str(self.t / 'screens' / '*' / 'manifest.json')], 2400)
+        folder = self.t / 'screens' / '2026Q3'
+        folder.mkdir(parents=True)
+        (folder / 'au.ids-abc.json').write_text('[]')
+        self.assertFalse(jf.check(label)['fresh'])
+
     def test_sleep_windows_adjust_freshness_and_darkwake_is_awake(self):
         log = ("2026-12-01 00:00:00 +0000 Sleep                \tEntering Sleep\n"
                "2026-12-01 03:00:00 +0000 DarkWake             \tMaintenance\n"
