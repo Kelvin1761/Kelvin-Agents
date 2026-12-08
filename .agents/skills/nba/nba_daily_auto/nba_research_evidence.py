@@ -331,6 +331,32 @@ def _verified_empty_day(summary: dict, verification: dict) -> bool:
     )
 
 
+def verified_all_void_day(results: dict, verification: dict, voids: dict,
+                          report_names: Sequence[str]) -> bool:
+    """Validate the independent evidence for a day with no played games."""
+    if not report_names or not isinstance(voids, dict):
+        return False
+    tags = [name.removeprefix('Game_').removesuffix('_Full_Analysis.md') for name in report_names]
+    if any(name != f'Game_{tag}_Full_Analysis.md' for name, tag in zip(report_names, tags)):
+        return False
+    try:
+        entries_valid = all(
+            GAME_TAG.fullmatch(tag) and isinstance(voids.get(tag), dict)
+            and voids[tag].get('void_reason') == 'postponed_no_result'
+            and voids[tag].get('rule') == '48h'
+            and _at(voids[tag].get('decided_at_utc')) >= _at(voids[tag].get('tip_utc')) + timedelta(hours=48)
+            for tag in tags
+        )
+    except ValueError:
+        entries_valid = False
+    legs = verification.get('legs') or []
+    return (results.get('_version') == 'RESULTS_BRIEF_V1'
+            and results.get('games') == [] and entries_valid
+            and _verification_complete(verification) and bool(legs)
+            and all(leg.get('outcome') == 'void'
+                    and leg.get('void_reason') == 'postponed_no_result' for leg in legs))
+
+
 def settlement_artifacts(*, folder: Path, event_id: str) -> tuple[Path, ...]:
     """Select the exact complete NBA reflector chain; never mutate the archive."""
     try:
@@ -373,28 +399,12 @@ def settlement_artifacts(*, folder: Path, event_id: str) -> tuple[Path, ...]:
     )
     if identity_valid:
         raise ValueError("incomplete NBA settlement result chain")
-    all_void_valid = False
     reports = sorted(root.glob('Game_*_Full_Analysis.md'))
     void_path = root / 'Postponed_Voids.json'
+    all_void_valid = False
     if normal_invalid and reports and void_path.is_file():
         _path, _raw, voids = _read(root, void_path.name)
-        tags = [p.name.removeprefix('Game_').removesuffix('_Full_Analysis.md') for p in reports]
-        try:
-            entries_valid = all(
-                GAME_TAG.fullmatch(tag) and isinstance(voids.get(tag), dict)
-                and voids[tag].get('void_reason') == 'postponed_no_result'
-                and voids[tag].get('rule') == '48h'
-                and _at(voids[tag].get('decided_at_utc')) >= _at(voids[tag].get('tip_utc')) + timedelta(hours=48)
-                for tag in tags
-            )
-        except ValueError:
-            entries_valid = False
-        legs = verification.get('legs') or []
-        all_void_valid = (results.get('_version') == 'RESULTS_BRIEF_V1'
-                          and isinstance(results.get('games'), list)
-                          and entries_valid and _verification_complete(verification)
-                          and bool(legs) and all(leg.get('outcome') == 'void'
-                          and leg.get('void_reason') == 'postponed_no_result' for leg in legs))
+        all_void_valid = verified_all_void_day(results, verification, voids, [p.name for p in reports])
         if all_void_valid:
             paths.extend(reports)
     if normal_invalid and not all_void_valid:

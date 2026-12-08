@@ -243,3 +243,59 @@ def test_no_settlement_is_not_complete_or_sample_ready(tmp_path):
     assert report["settlements_seen"] == 0
     assert report["label_source_verified"] is False
     assert report["verified_monitoring_samples"] is None
+
+
+def test_all_void_day_skipped_only_with_hash_pinned_independent_evidence(tmp_path):
+    from shared_wong_choi.research_nba_monitoring_samples import inspect_nba_monitoring_samples
+
+    evidence, day, _ = prediction_fixture(tmp_path, research_projection=True)
+    results, verification, summary = result_artifacts(day)
+    results.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': []}))
+    verification.write_text(json.dumps({
+        '_version': 'PROPS_VERIFICATION_V1',
+        'summary': {'total_legs': 1, 'hits': 0, 'misses': 0, 'voids': 1, 'unverified': 0},
+        'legs': [{'outcome': 'void', 'void_reason': 'postponed_no_result', 'cleared': None}],
+    }))
+    report = day / 'Game_BOS_NYK_Full_Analysis.md'
+    report.write_text('report')
+    voids = day / 'Postponed_Voids.json'
+    voids.write_text(json.dumps({'BOS_NYK': {'void_reason': 'postponed_no_result', 'rule': '48h',
+        'tip_utc': '2026-10-18T00:00:00Z', 'decided_at_utc': '2026-10-20T00:00:00Z'}}))
+    record_settlement_for_event(domain=Domain.NBA, event_id=EVENT, evidence_root=evidence,
+        summary={'archive_status': 'archived', 'archive_path': str(day)},
+        artifacts=[results, verification, summary, report, voids],
+        settled_at=NOW + timedelta(hours=2), required=True)
+    candidate = inspect(evidence)['candidates'][0]
+    assert candidate['status'] == 'all_games_postponed_void'
+    assert 'result_chain_incomplete' not in candidate['blockers']
+    monitoring = inspect_nba_monitoring_samples(root=evidence, as_of=END)
+    assert monitoring['candidates'] == [] and monitoring['units'] == []
+
+
+def test_empty_brief_without_independent_void_evidence_stays_blocked(tmp_path):
+    evidence, day, _ = prediction_fixture(tmp_path)
+    results, verification, summary = result_artifacts(day)
+    results.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': []}))
+    record_settlement_for_event(domain=Domain.NBA, event_id=EVENT, evidence_root=evidence,
+        summary={'archive_status': 'archived', 'archive_path': str(day)},
+        artifacts=[results, verification, summary], settled_at=NOW + timedelta(hours=2), required=True)
+    candidate = inspect(evidence)['candidates'][0]
+    assert candidate['status'] == 'candidate'
+    assert 'result_chain_incomplete' in candidate['blockers']
+
+
+def test_mixed_day_keeps_normal_result_chain(tmp_path):
+    evidence, day, _ = prediction_fixture(tmp_path)
+    results, verification, summary = result_artifacts(day)
+    payload = json.loads(verification.read_text())
+    payload['legs'].append({'outcome': 'void', 'void_reason': 'postponed_no_result', 'cleared': None})
+    payload['summary']['total_legs'] = 2
+    payload['summary']['voids'] = 1
+    verification.write_text(json.dumps(payload))
+    record_settlement_for_event(domain=Domain.NBA, event_id=EVENT, evidence_root=evidence,
+        summary={'archive_status': 'archived', 'archive_path': str(day)},
+        artifacts=[results, verification, summary], settled_at=NOW + timedelta(hours=2), required=True)
+    candidate = inspect(evidence)['candidates'][0]
+    assert candidate['status'] == 'candidate'
+    assert candidate['label_source_verified'] is True
+    assert candidate['verified_legs'] == 2

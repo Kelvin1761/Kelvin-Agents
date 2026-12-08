@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, unquote
 
+from nba.nba_daily_auto.nba_research_evidence import verified_all_void_day
+
 from .contracts import Domain
 from .evidence import ArtifactRef, EvidenceRecord, RecordKind
 from .research_index import _Reader, _at, _encoded, _hash, _hashed, _safe
@@ -259,10 +261,29 @@ def inspect_nba_settlement_candidates(
                 else "verification_artifact_missing"
             )
         legs, labels = _result_chain(event_id, artifacts)
-        if all(name in artifacts for name in (summary_name, result_name, verification_name)) and not labels:
+        report_names = sorted(name for name in artifacts
+                              if name.startswith("Game_") and name.endswith("_Full_Analysis.md"))
+        all_void = False
+        if all(name in artifacts for name in (summary_name, result_name, verification_name, "Postponed_Voids.json")):
+            summary = _json(artifacts[summary_name], "reflector summary")
+            all_void = (
+                summary.get("analysis_date") == event_id
+                and summary.get("us_game_date") == us_date
+                and Path(str(summary.get("results_path") or "")).name == result_name
+                and Path(str(summary.get("verification_path") or "")).name == verification_name
+                and type(summary.get("rows_recorded")) is int
+                and summary["rows_recorded"] >= 0
+                and verified_all_void_day(
+                    _json(artifacts[result_name], "results brief"),
+                    _json(artifacts[verification_name], "props verification"),
+                    _json(artifacts["Postponed_Voids.json"], "postponed voids"), report_names,
+                )
+            )
+        if all(name in artifacts for name in (summary_name, result_name, verification_name)) and not labels and not all_void:
             blockers.append("result_chain_incomplete")
         blockers.append("feature_availability_unverified")
         candidates.append({
+            "status": "all_games_postponed_void" if all_void else "candidate",
             "settlement_id": settlement.record_id,
             "decision_id": decision.record_id,
             "prediction_id": prediction.record_id,
@@ -360,7 +381,7 @@ def verify_nba_settlement_candidate_report(
     ):
         raise ValueError("invalid NBA settlement candidates")
     fields = {
-        "settlement_id", "decision_id", "prediction_id", "event_id", "created_at",
+        "status", "settlement_id", "decision_id", "prediction_id", "event_id", "created_at",
         "prediction_bundle_verified", "settlement_artifacts",
         "settlement_artifacts_verified", "reflector_summary_evidenced",
         "results_evidenced", "verification_evidenced",
@@ -372,6 +393,7 @@ def verify_nba_settlement_candidate_report(
         if (
             not isinstance(item, dict)
             or set(item) != fields
+            or item["status"] not in {"candidate", "all_games_postponed_void"}
             or item["settlement_id"] in ids
             or not item["settlement_id"].startswith("wc:nba:settlement:")
             or not item["decision_id"].startswith("wc:nba:decision:")
@@ -403,11 +425,12 @@ def verify_nba_settlement_candidate_report(
                 if item["adjacent_unreferenced_verification"]
                 else "verification_artifact_missing"
             )
-        elif not item["label_source_verified"]:
+        elif not item["label_source_verified"] and item["status"] != "all_games_postponed_void":
             expected_blockers.append("result_chain_incomplete")
         expected_blockers.append("feature_availability_unverified")
         if (
             item["blockers"] != expected_blockers
+            or (item["status"] == "all_games_postponed_void" and (item["label_source_verified"] or not item["verification_evidenced"] or not item["results_evidenced"] or not item["reflector_summary_evidenced"]))
             or item["sample_qualified"] is not False
             or item["settlement_artifacts_verified"] != item["settlement_artifacts"]
             or item["label_source_verified"] != (item["verified_legs"] > 0)
