@@ -11,12 +11,13 @@ import tempfile
 from zoneinfo import ZoneInfo
 import hypothesis_judge
 import learning_arm_dsl as dsl
+import learning_quota
 from learning_chain import Chain, canonical, fsync_dir
 
 SHA = re.compile(r'^[0-9a-f]{64}$')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
-def register(obj, hypothesis_id, package, *, root=None, now=None):
+def register(obj, hypothesis_id, package, *, root=None, now=None, quota=False):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo('Australia/Sydney')).date()
@@ -58,6 +59,9 @@ def register(obj, hypothesis_id, package, *, root=None, now=None):
         folder = root / 'learning' / 'arms' / arm_id
         if registered and not folder.is_dir(): raise ValueError('registered manifest missing')
         folder.mkdir(parents=True, exist_ok=True)
+        month = today.strftime('%Y-%m')
+        reservations = learning_quota.slots(root) if quota else []
+        reserved = next((r for r in reservations if r['month'] == month and r['domain'] == obj['domain'] and r['arm_id'] == arm_id), None)
         existing = list(folder.glob('*.json'))
         if existing:
             if len(existing) != 1: raise ValueError('conflicting arm manifests')
@@ -69,15 +73,28 @@ def register(obj, hypothesis_id, package, *, root=None, now=None):
             registered_at = prior.pop('registered_at', None)
             if prior != content or not registered_at: raise ValueError('arm ID conflict')
             sha = existing[0].stem
+            if quota:
+                learning_quota.reserve(root, month, obj['domain'], arm_id, sha, registered_at)
             if not registered:
                 # Synchronize every directory entry, including a link left by a failed attempt.
                 for directory in (folder, folder.parent, folder.parent.parent, root): fsync_dir(directory)
                 chain.append(rows, {'event': 'register', 'arm_id': arm_id, 'manifest_sha256': sha, 'at': registered_at})
             return sha
         if registered: raise ValueError('registered manifest missing')
-        content['registered_at'] = now.astimezone(timezone.utc).isoformat()
+        content['registered_at'] = reserved['registered_at'] if reserved else now.astimezone(timezone.utc).isoformat()
         raw = canonical(content).encode()
         sha = hashlib.sha256(raw).hexdigest()
+        fresh = learning_quota.reserve(root, month, obj['domain'], arm_id, sha, content['registered_at']) if quota else False
+        try:
+            return _write_registration(folder, root, chain, rows, content, sha, raw)
+        except Exception:
+            # If an append may have reached disk, retain the reservation for recovery.
+            if fresh and not any(r.get('arm_id') == arm_id for r in chain.verify(repair_head=True)):
+                learning_quota.release(root, month, obj['domain'], arm_id, sha)
+            raise
+
+def _write_registration(folder, root, chain, rows, content, sha, raw):
+        arm_id = content['arm_id']
         fd, tmp = tempfile.mkstemp(dir=folder, prefix='.manifest-', suffix='.tmp')
         try:
             with os.fdopen(fd, 'wb') as f:
@@ -104,11 +121,16 @@ def verify(root=None):
             if len(files) != 1 or files[0].name != sha + '.json' or hashlib.sha256(files[0].read_bytes()).hexdigest() != sha: raise ValueError('manifest hash mismatch or conflict')
         return rows
 
+def orphan_reservations(root=None):
+    root = Path(root) if root is not None else hypothesis_judge.control_root()
+    registered = {(r['arm_id'], r['manifest_sha256']) for r in verify(root)}
+    return [s for s in learning_quota.slots(root) if (s['arm_id'], s['manifest_sha256']) not in registered]
+
 def main():
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest='command', required=True)
-    reg = sub.add_parser('register'); reg.add_argument('--dsl', required=True); reg.add_argument('--hypothesis', required=True); reg.add_argument('--signoff', required=True)
+    reg = sub.add_parser('register'); reg.add_argument('--dsl', required=True); reg.add_argument('--hypothesis', required=True); reg.add_argument('--signoff', required=True); reg.add_argument('--quota', action='store_true')
     sub.add_parser('verify'); sub.add_parser('list')
     a = p.parse_args()
-    if a.command == 'register': print(register(dsl.load_dsl_json(Path(a.dsl).read_text()), a.hypothesis, dsl.load_dsl_json(Path(a.signoff).read_text())))
-    else: print(json.dumps(verify(), ensure_ascii=False, indent=2))
+    if a.command == 'register': print(register(dsl.load_dsl_json(Path(a.dsl).read_text()), a.hypothesis, dsl.load_dsl_json(Path(a.signoff).read_text()), quota=a.quota))
+    else: print(json.dumps({'registrations': verify(), 'orphan_reservations': orphan_reservations()}, ensure_ascii=False, indent=2))
 if __name__ == '__main__': main()

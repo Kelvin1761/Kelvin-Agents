@@ -283,3 +283,16 @@ def test_broken_gap_nested_data_only_degrades_gap(tmp_path):
         board = export_learning_board(tmp_path)
         assert board['status'] == 'valid' and board['daily_problem_board']
         assert any(d.get('error') for d in board['gap_report']['domains'].values())
+
+
+def test_proposals_and_quota_export(tmp_path):
+    import sqlite3
+    folder = tmp_path / 'learning' / 'proposals' / '2027Q1' / 'au'
+    folder.mkdir(parents=True)
+    (folder / 'one.json').write_text(json.dumps({'quarter': '2027Q1', 'domain': 'au', 'arm_id': 'one', 'status': 'queued_power'}))
+    with sqlite3.connect(tmp_path / 'learning' / 'registrations.sqlite') as db:
+        db.execute('CREATE TABLE slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT)')
+        db.execute('INSERT INTO slots VALUES (?,?,?,?,?)', ('2026-12', 'au', 'one', 'a' * 64, 'now'))
+    summary = export_learning_board(tmp_path)['proposal_summary']
+    assert summary['proposals'][0]['status'] == 'queued_power'
+    assert summary['quota'][0]['arm_id'] == 'one'

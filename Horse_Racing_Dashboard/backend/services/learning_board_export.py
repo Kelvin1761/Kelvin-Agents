@@ -453,7 +453,15 @@ def export_learning_board(root: Path | None = None) -> dict:
             gap = {"date": gap.get("date"), "domains": projected_gap}
         except (TypeError, ValueError):
             gap = {"date": gap.get("date"), "domains": {"unknown": {"error": "改善空間資料格式唔啱"}}}
-    return {"schema_version": SCHEMA_VERSION, "status": "valid",
+    try:
+        shared = str(Path(skills) / "shared_wong_choi")
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import learning_proposer
+        proposal_summary = learning_proposer.status(root)
+    except Exception as exc:  # Keep existing board fields available if new data is corrupt.
+        proposal_summary = {"error": str(exc)}
+    return {"proposal_summary": proposal_summary, "schema_version": SCHEMA_VERSION, "status": "valid",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap}
