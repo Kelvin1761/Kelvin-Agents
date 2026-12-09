@@ -17,12 +17,80 @@ from zoneinfo import ZoneInfo
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 TYPES = {'extraction_error', 'data_gap', 'model_misuse'}
 SEEDS = [
-    ('AU-DATAGAP-NOISE', 'Facts 空 going 被誤報', r'(?=.*facts)(?=.*going)(?=.*(?:空|缺|missing|empty))', ['data_gap']),
-    ('AU-FACTS-GOING', '步速圖缺地況', r'(?:going.*(?:空|缺|missing|empty)|(?:空|缺).*going|步速圖.*(?:地況|going))', []),
-    ('AU-FORMLINE-TRIAL', '試閘 First Start 負名次', r'(?:試閘|first\s*start|負名次)', []),
-    ('AU-CLASS-LABEL', '班次獎金標籤', r'(?=.*班次)(?=.*獎金)', []),
-    ('AU-STRONG-RATIO-LABEL', '強組比例標籤', r'強組比例', []),
+    dict(id='AU-DATAGAP-NOISE', domain='au', title='Facts 空 going 被誤報',
+         regex=r'(?=.*facts)(?=.*going)(?=.*(?:空|缺|missing|empty))', types=['data_gap'], status='open'),
+    dict(id='AU-FACTS-GOING', domain='au', title='步速圖缺地況',
+         regex=r'(?:going.*(?:空|缺|missing|empty)|(?:空|缺).*going|步速圖.*(?:地況|going))', types=[], status='open'),
+    dict(id='AU-FORMLINE-TRIAL', domain='au', title='試閘 First Start 負名次',
+         regex=r'(?:試閘|first\s*start|負名次)', types=[], status='open'),
+    dict(id='AU-CLASS-LABEL', domain='au', title='班次獎金標籤',
+         regex=r'(?=.*班次)(?=.*獎金)', types=[], status='open'),
+    dict(id='AU-STRONG-RATIO-LABEL', domain='au', title='強組比例標籤',
+         regex=r'強組比例', types=[], status='open'),
+    # --- Known repeating clusters (2026-12-09 sample triage) ---
+    dict(id='AU-JOCKEY-FALLBACK', domain='au', title='騎師／人馬組合用 fallback',
+         regex=r'(?:jockey_horse_fit|jockey_missing_neutral|人馬(?:配搭|合拍|合作|夾檔)|騎師.*fallback|jockey_score.*(?:fallback|退[返回]))',
+         types=['data_gap'], status='hypothesis'),
+    dict(id='AU-DISTANCE-MISMATCH', domain='au', title='距離分佈／同程紀錄與賽績表矛盾',
+         regex=r'(?:距離分佈|距離紀錄|距離統計|距離摘要|同程(?:成績|戰績|紀錄|數字|場數)|同程.*(?:矛盾|不符|唔一致|對唔上|漏計|未跑過)|頭馬距離序列|未有頭馬紀錄|未跑過且無相近近績|無相近近績|歸入\s*\d+m|併入\s*\d+m|計入\s*\d+m|winrange)',
+         types=['extraction_error'], status='open'),
+    dict(id='AU-DEBUT-NEUTRAL', domain='au', title='初出／早期生涯馬多項退返中性或 fallback',
+         regex=r'(?:初出馬|debut|early_career|生涯(?:[僅只得]|都只出賽)*\s*[01](?!\d)\s*場|(?<!\d)[01]\s*場?正式賽(?:績|事)|(?:僅[得跑出戰]*|只有|均得)\s*1(?!\d)\s*場|(?:無|冇)正式賽(?:績|事)|consistency_fallback|fallback_composite|form_quality_fallback)',
+         types=['data_gap'], status='hypothesis'),
+    dict(id='AU-SECTIONAL-MISSING', domain='au', title='段速／L600／PF 數據缺失退返中性',
+         regex=r'(?:sectional_score|pace_figure_score|pace\s*figure|l600/rt|pf\s*l600|早段步速.*(?:缺|空|未知)|段速.*(?:缺|未知|中性|60))',
+         types=['data_gap'], status='hypothesis'),
+    dict(id='AU-PACE-SETTLE-CONFLICT', domain='au', title='步速圖走位與跑法矛盾',
+         regex=r'(?:official_settle|speedpos|blended_settle|our_settle|settled.*(?:矛盾|跑法)|跑法(?:分類|判斷).*矛盾|錯歸入\s*on_pace|列為\s*on_pace.*守中)',
+         types=['extraction_error', 'data_gap'], status='open'),
+    dict(id='AU-PACE-UNCLASSIFIED', domain='au', title='步速圖 predicted_pace 未明／多駒 unclassified',
+         regex=r'(?:predicted_pace.*未明|未明.*pace_confidence|pace_confidence.*(?:low|clear)|unclassified|步速(?:預測|圖).*(?:未明|無領放|冇領放|信心低))',
+         types=['data_gap', 'extraction_error'], status='open'),
+    dict(id='AU-RATING-FALLBACK', domain='au', title='缺官方評分 rating_score 用 class_proxy fallback',
+         regex=r'(?:rating_score.*(?:fallback|class_proxy|底值|退[返回]|中性)|class_proxy|缺[少乏]?.*評分.*rating_score)',
+         types=['data_gap'], status='hypothesis'),
+    dict(id='AU-EFFORT-UNKNOWN', domain='au', title='近 3 仗走位消耗未知退返預設 2.5',
+         regex=r'(?:走位消耗.*(?:未知|缺|空|2\.5)|加權(?:累積)?消耗.*2\.5|近\s*[3三]\s*仗消耗.*未知)',
+         types=['data_gap'], status='hypothesis'),
+    dict(id='AU-CLASS-MISSING', domain='au', title='Formguide 缺今仗班次致 class_score 退返 60',
+         regex=r'(?:class_score.*(?:60|退[返回]|中性)|class:\s*-.*class_score|缺.*班次.*class_score)',
+         types=['data_gap'], status='open'),
+    dict(id='AU-HYP-PACE-BARRIER-ONLY', domain='au', title='pace_map_score 僅按大場檔位忽略步速跑法',
+         regex=r'(?:barrier_rank_big_field|pace_map_score|大場次?檔位|細場.*檔位)',
+         types=['model_misuse'], status='hypothesis'),
+    dict(id='AU-HYP-PACE-FIG-CONTEXT', domain='au', title='pace_figure_score 用全場 RaceL600 未校場地敗距',
+         regex=r'(?:pace_figure_score|racel600|sportsbet_race_context|l600\s*delta|l600\s*環境分)',
+         types=['model_misuse'], status='hypothesis'),
+    dict(id='AU-HYP-CLASS-WEIGHT-FLAT', domain='au', title='降班或頂磅旗標未反映入 class／weight 分數',
+         regex=r'(?:class_score.*(?:60|中性)|(?:class_drop|降班).*class_score|weight_score.*(?:60|中性)|top_weight.*weight_score)',
+         types=['model_misuse'], status='hypothesis'),
+    dict(id='AU-HYP-SPELL-FORM-MIX', domain='au', title='久休復出／form_flattered 仍沿用休前賽績推高分數',
+         regex=r'(?:休前往績|休前賽績|休前後?.*分開睇|久休.*(?:首仗|復出)|form_flattered|休\s*\d+\s*日後?復出)',
+         types=['model_misuse'], status='hypothesis'),
+    dict(id='AU-HYP-FORMLINE-WEIGHT', domain='au', title='賽績線高分與本馬近績背離',
+         regex=r'(?:form_?line|賽績線)',
+         types=['model_misuse'], status='hypothesis'),
+    dict(id='HKJC-TRACKWORK-UNUSED', domain='hkjc', title='晨操已提取但 trackwork 分數仍劃一中性 60',
+         regex=r'(?:trackwork|晨操.*(?:60|中性|冇反映|未反映|劃一))',
+         types=['model_misuse'], status='hypothesis'),
 ]
+
+
+def _seed_entry(seed):
+    return dict(
+        id=seed['id'],
+        domain=seed['domain'],
+        title=seed['title'],
+        regex=seed['regex'],
+        types=list(seed['types']),
+        status=seed.get('status', 'open'),
+        commit=None,
+        reason=None,
+        first_seen=None,
+        last_seen=None,
+        count=0,
+        daily_counts={},
+    )
 
 def root():
     return Path(os.environ.get('WONGCHOI_CONTROL_STATE_ROOT') or Path.home() / 'WongChoiData/WongChoiControl')
@@ -56,10 +124,17 @@ def registry(base):
         data = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(data, dict) or not isinstance(data.get('bugs'), list):
             raise ValueError('registry.json 格式錯誤')
+        existing_ids = {b.get('id') for b in data['bugs'] if isinstance(b, dict)}
+        added = False
+        for seed in SEEDS:
+            if seed['id'] not in existing_ids:
+                data['bugs'].append(_seed_entry(seed))
+                existing_ids.add(seed['id'])
+                added = True
+        if added:
+            atomic_json(path, data)
         return data
-    data = {'version': 1, 'bugs': [dict(id=i, domain='au', title=t, regex=p, types=k,
-            status='open', commit=None, reason=None, first_seen=None, last_seen=None,
-            count=0, daily_counts={}) for i, t, p, k in SEEDS]}
+    data = {'version': 1, 'bugs': [_seed_entry(seed) for seed in SEEDS]}
     atomic_json(path, data)
     return data
 
@@ -98,13 +173,20 @@ def render(result, limit=10):
     lines = [f"每日問題板 {result['date']}：新發現 {result['total']} 條"]
     if result['missing_domains']:
         lines.append('未有調查檔：' + '、'.join(result['missing_domains']))
+    bugs = [b for b in result['matched'] if b.get('status') != 'hypothesis']
+    hyps = [b for b in result['matched'] if b.get('status') == 'hypothesis']
     lines.append('已知問題：')
-    for bug in result['matched']:
+    for bug in bugs:
         suffix = f"，未修 {bug['open_days']} 日" if bug['status'] == 'open' else ''
         if bug['status'] == 'fixed':
             suffix = '，🚩修咗但仲出現'
         lines.append(f"・{bug['id']} {bug['title']}：{bug['count']} 條（{bug['status']}{suffix}）")
-    if not result['matched']:
+    if not bugs:
+        lines.append('・無')
+    lines.append('模型假設：')
+    for hyp in hyps:
+        lines.append(f"・{hyp['id']} {hyp['title']}：{hyp['count']} 條")
+    if not hyps:
         lines.append('・無')
     lines.append('未分類新候選：')
     for group in result['candidates'][:limit]:
@@ -159,13 +241,16 @@ def _run_locked(day, base, telegram, force_telegram):
             bug['first_seen'] = min(days, default=None)
             bug['last_seen'] = max(days, default=None)
         if counts[bug['id']]:
-            age = max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
+            is_hyp = bug.get('status') == 'hypothesis'
+            age = None if is_hyp else max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
             matched.append(dict(id=bug['id'], title=bug['title'], status=bug['status'],
                                 count=counts[bug['id']], open_days=age,
                                 fixed_reappeared=bug['status'] == 'fixed'))
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
                          for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))[:10]
-    result = dict(date=day, total=len(findings), missing_domains=missing, matched=matched, candidates=candidates)
+    unmatched = sum(len(v) for v in groups.values())
+    result = dict(date=day, total=len(findings), unmatched=unmatched,
+                  missing_domains=missing, matched=matched, candidates=candidates)
     atomic_json(base / 'bugs/registry.json', data)
     atomic_json(base / 'bugs/daily' / (day + '.json'), result)
     (base / 'bugs/daily' / (day + '.md')).write_text(render(result) + '\n', encoding='utf-8')
@@ -194,7 +279,7 @@ def main():
     sub.add_parser('list')
     p = sub.add_parser('mark')
     p.add_argument('--id', required=True)
-    p.add_argument('--status', required=True, choices=('open', 'fixed', 'wontfix'))
+    p.add_argument('--status', required=True, choices=('open', 'fixed', 'wontfix', 'hypothesis'))
     p.add_argument('--commit')
     p.add_argument('--reason')
     args = parser.parse_args()
