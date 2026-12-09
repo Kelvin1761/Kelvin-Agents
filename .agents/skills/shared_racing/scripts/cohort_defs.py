@@ -36,5 +36,6 @@ def hkjc_days_from_logic(horse, race_info):
     from hkjc_racing_engine._facts import days_since_last_from_dates
     detail = horse.get('recent_6_detail')
     if detail in (None, ''):
-        detail = (horse.get('_data') or {}).get('recent_6_detail')
+        data = horse.get('_data')
+        detail = data.get('recent_6_detail') if isinstance(data, dict) else None
     return days_since_last_from_dates(race_info.get('race_date'), detail)

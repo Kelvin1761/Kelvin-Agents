@@ -725,6 +725,32 @@ def test_hkjc_days_uses_dates_and_rejects_missing():
     sources['Race_1_Logic.json'] = _raw(logic)
     with pytest.raises(ValueError, match='missing_atom_value'):
         sealed._racing(manifest, sources, key, atom)
+    horse['_data'] = 'invalid'
+    sources['Race_1_Logic.json'] = _raw(logic)
+    with pytest.raises(ValueError, match='missing_atom_value'):
+        sealed._racing(manifest, sources, key, atom)
+
+
+def test_hkjc_days_prerace_snapshot_unchanged_by_later_snapshot(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    atom, key, manifest, sources = _fixture('hkjc')
+    early = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    batch = lambda items: sealed.extract_racing_samples('hkjc', atom, items, registered_at='2026-12-08T01:59:59Z', observation_root=tmp_path)
+    before = batch([early])
+    assert len(before['samples']) == 1 and before['samples'][0]['atom'] == atom
+    later_manifest = json.loads(json.dumps(manifest))
+    later_sources = dict(sources)
+    logic = json.loads(later_sources['Race_1_Logic.json'])
+    logic['horses']['1']['_data']['recent_6_detail'] = '第1仗(01/12/2026 第四班): 5名'
+    _replace_source(later_manifest, later_sources, 'Race_1_Logic.json', _raw(logic))
+    later_manifest['created_at'] = '2026-12-08T07:00:00Z'
+    seal = json.loads(later_sources['Race_Start_Times.sealed.json'])
+    seal['decision_at'] = later_manifest['created_at']
+    _replace_source(later_manifest, later_sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    later = {'entity_key': key, 'manifest_bytes': _raw(later_manifest), 'sources': later_sources, 'comparison_only': True}
+    assert batch([early, later]) == before
 
 
 def test_au_days_keeps_preparation_and_legacy_behavior():
