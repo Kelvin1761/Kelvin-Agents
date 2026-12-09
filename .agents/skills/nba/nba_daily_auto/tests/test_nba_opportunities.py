@@ -149,12 +149,14 @@ def test_health_exposes_missing_sources_instead_of_claiming_complete():
 def test_normal_extractor_attaches_features_and_coverage_without_changing_advanced_inputs():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'nba_data_extractor/scripts'))
     import nba_extractor as extractor
+    import nba_minutes
     game = {'name': 'Golden State Warriors at Los Angeles Lakers', 'date': TIP,
             'away': {'name': 'Golden State Warriors', 'abbreviation': 'GSW'},
             'home': {'name': 'Los Angeles Lakers', 'abbreviation': 'LAL'}}
     roster = [{'name': 'Synthetic Test', 'player_id': 1, 'position': 'G', 'age': 25}]
     advanced = {1: {'USG_PCT': 25}}
-    with mock.patch.object(extractor, 'fetch_team_roster', side_effect=lambda name, *args, **kwargs: roster if 'Golden State' in name or name == 'GSW' else []), \
+    with mock.patch.object(nba_minutes, 'game_context', return_value={}), \
+         mock.patch.object(extractor, 'fetch_team_roster', side_effect=lambda name, *args, **kwargs: roster if 'Golden State' in name or name == 'GSW' else []), \
          mock.patch.object(extractor, 'fetch_team_injuries', return_value={}), \
          mock.patch.object(extractor, 'fetch_player_gamelog', return_value=player()['gamelog']):
         package = extractor.extract_single_game(game, advanced, {}, {}, {}, opportunity_sources=bundle())

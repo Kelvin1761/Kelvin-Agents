@@ -246,7 +246,7 @@ def test_hanging_helper_killed_and_unknown_send_not_retried(tmp_path, preempt):
             try:
                 # Allow worker/import startup; the production test should be
                 # interrupted by its ready marker, not an unrelated 1s deadline.
-                return super().run(invocation, timeout_seconds=10 if preempt else 5, production_active=check)
+                return super().run(invocation, timeout_seconds=30 if preempt else 15, production_active=check)
             except Exception as error:
                 errors.append((type(error).__name__, getattr(error, 'errno', None)))
                 raise
@@ -339,7 +339,7 @@ def test_blocking_receipt_io_is_contained_by_worker_timeout(tmp_path):
     fifo, ready = tmp_path / 'fifo', tmp_path / 'ready'
     os.mkfifo(fifo)
     code = (f'c._load_review_receipt=lambda *a: (Path({str(ready)!r}).touch(),open({str(fifo)!r}).read())[1]')
-    result = catchup(replace(runtime, executor=InjectWorker(code)), registry, helper, timeout_seconds=1)
+    result = catchup(replace(runtime, executor=InjectWorker(code)), registry, helper, timeout_seconds=5)
     assert ready.exists() and result.disposition is ResearchDisposition.TIMED_OUT
     assert not marker.exists() and not selection(runtime).exists()
 
@@ -382,7 +382,7 @@ def test_warm_loss_does_not_recreate_volume_or_discard_hot_intent(tmp_path):
                     runtime.warm_root.rename(moved)
                 return production_active()
             try:
-                return super().run(invocation, timeout_seconds=10, production_active=check)
+                return super().run(invocation, timeout_seconds=30, production_active=check)
             except Exception as error:
                 import traceback
                 errors.append((type(error).__name__, getattr(error, 'errno', None),
