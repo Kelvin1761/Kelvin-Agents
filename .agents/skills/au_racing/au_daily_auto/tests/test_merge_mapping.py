@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,17 @@ import merge_mapping as M  # noqa: E402
 
 
 class MergeMappingTests(unittest.TestCase):
+    def test_old_runner_two_path_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping, backup = self._files(tmp, {"shared": "local", "new": 1},
+                                          {"shared": "backup", "old": 2})
+            result = subprocess.run([sys.executable, M.__file__, str(mapping), str(backup)],
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(mapping.read_text()),
+                             {"shared": "local", "new": 1, "old": 2})
+            self.assertEqual(json.loads(backup.read_text()), {"shared": "backup", "old": 2})
+            self.assertIn("共 3 條", result.stdout)
+
     def _files(self, tmp, local, incoming):
         a = Path(tmp) / "local.json"
         b = Path(tmp) / "git.json"
@@ -69,11 +81,10 @@ class MergeMappingTests(unittest.TestCase):
     def test_the_runner_checks_branch_relationship_before_touching_the_file(self):
         runner = (Path(M.__file__).parent / "run_au_daily_schedule.sh").read_text()
         self.assertIn("merge_mapping.py", runner)
-        # 分叉時 ff 必定失敗；一定要先判斷，唔可以先 checkout live mapping。
-        self.assertLess(runner.index("git rev-list --left-right --count"),
-                        runner.index("git checkout --quiet --"))
-        # 真係可以 ff 嗰條路亦要有 signal-safe restore。
-        self.assertIn("trap restore_mapping EXIT HUP INT TERM", runner)
+        self.assertIn('--migrate "$MAP_SEED" "$MAPPING"', runner)
+        self.assertNotIn('git checkout --quiet -- "$MAPPING"', runner)
+        self.assertNotIn('cp "$MAP_BAK" "$MAPPING"', runner)
+
 
 
 if __name__ == "__main__":

@@ -250,19 +250,37 @@ def set_draw_stats_path(path) -> None:
     _DRAW_STATS = None
 
 
+def _default_draw_stats_candidates() -> list[Path]:
+    """回傳檔位統計預設讀取候選路徑：先試資料根 runtime cache，再後備讀 repo seed。"""
+    seed = Path(__file__).resolve().parent / 'hkjc_draw_stats.json'
+    project_root = Path(__file__).resolve().parents[2]
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    try:
+        from wongchoi_paths import hkjc_draw_stats_cache_path
+        return [hkjc_draw_stats_cache_path(), seed]
+    except Exception:
+        return [seed]
+
+
 def load_draw_stats() -> dict:
-    """Load draw stats from this meeting's copy, else hkjc_draw_stats.json (cached)."""
+    """讀檔位統計：先讀本場副本（`--draw-stats`），否則優先讀資料根 runtime cache，冇就退返 repo seed（有記憶體快取）。"""
     global _DRAW_STATS
     if _DRAW_STATS is not None:
         return _DRAW_STATS
-    json_path = _DRAW_STATS_PATH_OVERRIDE or (Path(__file__).parent / 'hkjc_draw_stats.json')
-    if json_path.exists():
-        try:
-            with open(json_path, 'r', encoding='utf-8') as f:
-                _DRAW_STATS = json.load(f)
-            return _DRAW_STATS
-        except Exception:
-            pass
+    candidates = (
+        [_DRAW_STATS_PATH_OVERRIDE]
+        if _DRAW_STATS_PATH_OVERRIDE
+        else _default_draw_stats_candidates()
+    )
+    for json_path in candidates:
+        if json_path and json_path.exists():
+            try:
+                with open(json_path, 'r', encoding='utf-8') as f:
+                    _DRAW_STATS = json.load(f)
+                return _DRAW_STATS
+            except Exception:
+                continue
     _DRAW_STATS = {}
     return _DRAW_STATS
 

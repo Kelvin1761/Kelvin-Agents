@@ -33,11 +33,27 @@ SCRIPT_DIR = Path(__file__).parent
 PROJECT_ROOT = SCRIPT_DIR.parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from wongchoi_paths import HK_RACING, is_materialized_file
+from wongchoi_paths import (
+    HK_RACING,
+    hkjc_draw_stats_read_path,
+    is_materialized_file,
+)
 
 STANDARD_TIMES_JSON = SCRIPT_DIR / "hkjc_standard_times.json"
-DRAW_STATS_JSON = SCRIPT_DIR / "hkjc_draw_stats.json"
+_DEFAULT_DRAW_STATS_JSON = SCRIPT_DIR / "hkjc_draw_stats.json"
+DRAW_STATS_JSON = _DEFAULT_DRAW_STATS_JSON
 STD_TIMES_MAX_AGE_DAYS = 30
+
+
+def _default_draw_stats_read_path() -> Path:
+    """解析預設檔位統計讀取路徑：尊重外部對 DRAW_STATS_JSON 嘅覆寫，否則先讀 runtime cache 再退返 repo seed。"""
+    if DRAW_STATS_JSON != _DEFAULT_DRAW_STATS_JSON:
+        return DRAW_STATS_JSON
+    try:
+        return hkjc_draw_stats_read_path(DRAW_STATS_JSON)
+    except (OSError, RuntimeError) as exc:
+        print(f"   ⚠️ 檔位統計 cache 路徑不可用，改用 repo seed: {exc}")
+        return DRAW_STATS_JSON
 
 
 def run_script(script_name: str, args: list = None, label: str = "") -> dict:
@@ -146,7 +162,7 @@ def check_draw_stats_freshness(meeting_dir: Path, path: Optional[Path] = None) -
     not hidden. Advisory only: never blocks the run, just makes staleness visible.
     """
     try:
-        with open(path or DRAW_STATS_JSON, 'r', encoding='utf-8') as f:
+        with open(path or _default_draw_stats_read_path(), 'r', encoding='utf-8') as f:
             meta = json.load(f).get("meta", {})
     except Exception:
         print("   ⚠️ 檔位統計檔案缺失/讀取失敗 — 下游將顯示「數據不可用」並 fallback 位置先驗。")
@@ -200,7 +216,7 @@ def snapshot_draw_stats(
     if (freshness or {}).get("status") != "FRESH":
         return None
     try:
-        payload = (source or DRAW_STATS_JSON).read_text(encoding="utf-8")
+        payload = (source or _default_draw_stats_read_path()).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         print(f"   ⚠️ 檔位統計影唔到本場副本: {exc}")
         return None
@@ -402,7 +418,7 @@ def generate_summary(
         },
         "data_files": {
             "standard_times": str(STANDARD_TIMES_JSON),
-            "draw_stats": str(DRAW_STATS_JSON),
+            "draw_stats": str(resolve_meeting_draw_stats(meeting_dir) or _default_draw_stats_read_path()),
         }
     }
 

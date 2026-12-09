@@ -21,10 +21,12 @@ from statistics import mean, pstdev
 SCRIPT_DIR = Path(__file__).resolve().parent
 AUTO_DIR = SCRIPT_DIR.parent
 AU_RACING = AUTO_DIR.parent
+PROJECT_ROOT = AU_RACING.parents[2]
 ENGINE_DIR = SCRIPT_DIR / "au_racing_engine"
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(ENGINE_DIR.parent))
 sys.path.insert(0, str(AU_RACING))
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from au_racing_engine import matrix_mapper  # noqa: E402
 from au_eval import (  # noqa: E402
@@ -265,7 +267,7 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument(
         "--index", type=Path,
-        default=AU_RACING / "data" / "sb_archive_meeting_ids.json",
+        default=None,
     )
     parser.add_argument(
         "--cache-dir", type=Path,
@@ -291,7 +293,11 @@ def main() -> int:
         quality, extraction = cached
         print(f"Loaded {len(quality)} cached Sportsbet quality records", flush=True)
     else:
-        quality, extraction = extract_quality(args.index, args.cache_dir, target_dates)
+        from wongchoi_paths import sb_archive_meeting_ids_read_path
+        index_path = args.index or sb_archive_meeting_ids_read_path(
+            AU_RACING / "data" / "sb_archive_meeting_ids.json"
+        )
+        quality, extraction = extract_quality(index_path, args.cache_dir, target_dates)
         save_quality_cache(args.quality_cache, quality, extraction)
     attachment = attach_candidate(races, quality)
     dev_indices, _terminal_indices = date_partitions(races)
