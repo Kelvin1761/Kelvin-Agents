@@ -9,6 +9,50 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import nba_forward_tracker as tracker  # noqa: E402
 
+
+def test_registered_child_timeout_does_not_block_other_tracking(monkeypatch):
+    import subprocess
+    called = []
+    def timeout(*args, **kwargs):
+        called.append(kwargs['timeout'])
+        raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+    monkeypatch.setattr(tracker.subprocess, 'run', timeout)
+    assert 'TimeoutExpired' in tracker._registered_progress(lambda *args: None)[0][2]['error']
+    assert called == [600]
+
+
+def test_registered_arm_reports_blind_progress_and_notifies_ready(monkeypatch):
+    sha = 'a' * 64
+    counts = {'legs': 3205, 'games': 100, 'days': 30, 'excluded': {}}
+    monkeypatch.setattr(tracker, '_registered_child', lambda: {
+        'arms': {'nba-test': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'rejected': [],
+        'statuses': {'nba-test': {'arm_id': 'nba-test', 'manifest_sha256': sha,
+                                  'outcomes_visible': False, 'state': 'ready', 'counts': counts}}})
+    sent = []
+    rows = tracker._registered_progress(lambda key, message: sent.append((key, message)))
+    assert rows[0][2]['counts'] == counts
+    assert len(sent) == 1 and sent[0][0].startswith('forward-ready:learn_nba-test_')
+
+
+def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    forward_board = tracker._forward_board()
+    sha = 'a' * 64
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_registered_child', lambda: {
+        'arms': {'nba-test': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'rejected': [],
+        'statuses': {'nba-test': {'arm_id': 'nba-test', 'manifest_sha256': sha,
+                                  'outcomes_visible': False, 'state': 'paused',
+                                  'counts': {'legs': 0, 'games': 0, 'days': 0, 'excluded': {}},
+                                  'sources': {'offline': ['witness']}}}})
+    published = []
+    fake = SimpleNamespace(row=forward_board.row, publish=lambda domain, rows: published.extend(rows))
+    monkeypatch.setattr(tracker, '_forward_board', lambda: fake)
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
+                  notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
+    assert len(published) == 1 and published[0]['status'] == 'error'
+    assert 'witness' in published[0]['note']
+
 REPO = HERE.parents[4]
 SCRIPT = REPO / "docs/experiments/patches/nba_forward_mt/evaluate.py"
 

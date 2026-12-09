@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -128,6 +130,65 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
 )
+
+REGISTERED_TIMEOUT_SECONDS = 600
+_REGISTERED_CHILD = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import nba_registered_forward as runner
+arms, rejected, error = runner.registered()
+if error:
+    raise SystemExit(error)
+out = {"arms": {}, "rejected": rejected, "statuses": {}}
+for aid, arm in arms.items():
+    dsl = arm["manifest"]["dsl"]
+    out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    try:
+        out["statuses"][aid] = runner.main(["status", "--arm", aid])
+    except Exception as exc:
+        out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+
+def _registered_child(timeout=REGISTERED_TIMEOUT_SECONDS):
+    shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
+    proc = subprocess.run([sys.executable, '-c', _REGISTERED_CHILD, shared], capture_output=True,
+                          text=True, encoding='utf-8', errors='replace', timeout=timeout)
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[-500:] or f'exit {proc.returncode}')
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _registered_progress(notify):
+    try:
+        data = _registered_child()
+        entries = []
+        for aid, arm in data['arms'].items():
+            state = data['statuses'].get(aid, {})
+            if (state.get('arm_id') != aid or state.get('manifest_sha256') != arm['sha']
+                    or state.get('outcomes_visible') is not False
+                    or state.get('state') not in ('ready', 'collecting', 'paused', 'expired')):
+                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status')}))
+                continue
+            counts = state.get('counts', {})
+            if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days')):
+                entries.append((aid, arm, {'error': 'invalid counts'}))
+                continue
+            entries.append((aid, arm, state))
+            if state['state'] == 'ready':
+                try:
+                    notify(f"forward-ready:learn_{aid}_{arm['sha'][:12]}",
+                           f"🧪 NBA 自學 arm 盲期夠數：{aid}\n{counts['legs']} 腿、{counts['games']} 場、{counts['days']} 悉尼日；等待預先登記判決，不會自動改模型。")
+                except Exception as exc:
+                    print(f'NBA registered arm notification failed: {exc}')
+        for rejected in data.get('rejected', []):
+            print(f'NBA registered arm rejected: {rejected}')
+        return entries
+    except Exception as exc:
+        print(f'NBA registered arms unavailable: {type(exc).__name__}: {exc}')
+        return [('registry', {'sha': '0' * 64, 'N': 3205, 'min_days': 30},
+                 {'error': f'{type(exc).__name__}: {exc}'})]
 
 
 def _load(script: str):
@@ -319,9 +380,24 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
                f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
+    registered = _registered_progress(notify) if tests is FORWARD_TESTS and loader is _load else []
+    for aid, arm, state in registered:
+        report[f"learn_{aid}_{arm['sha'][:12]}"] = state
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        fb.publish("nba", [_board_row(fb, t, report.get(t.key) or {}) for t in tests])
+        rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
+        for aid, arm, state in registered:
+            counts = state.get('counts', {})
+            name = state.get('state', 'error')
+            note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
+                    f"排除 {counts.get('excluded', {})}") if name != 'error' else state.get('error', '')
+            if name in ('paused', 'expired'):
+                note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+            rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
+                               count=counts.get('legs') if state.get('counts_known', True) else None,
+                               minimum=arm['N'], unit='腿',
+                               status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+        fb.publish("nba", rows)
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
     return report

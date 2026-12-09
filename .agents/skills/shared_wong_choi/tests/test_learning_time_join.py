@@ -598,6 +598,170 @@ def test_nba_batch_quarantines_reschedule_and_late_witness(monkeypatch, tmp_path
     assert batch([early])['excluded']['order'] == 1
 
 
+def test_nba_forward_selects_before_cohort_and_retains_verified_values(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('nba')
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name])
+    side['legs'][0].update(p_final=0.49, probability_model_id='model-v1')
+    _replace_source(manifest, sources, name, _raw(side))
+    early = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': dict(sources)}
+    later_m, later_s = json.loads(_raw(manifest)), dict(sources)
+    later_m['created_at'] = '2026-12-08T03:00:00Z'
+    seal = json.loads(later_s['Tip_Off_Times.sealed.json'])
+    seal['decision_at'] = seal['captured_at_utc'] = later_m['created_at']
+    _replace_source(later_m, later_s, 'Tip_Off_Times.sealed.json', _raw(seal))
+    side['legs'][0].update(p_final=0.4, probability_model_id='model-v2')
+    _replace_source(later_m, later_s, name, _raw(side))
+    later = {'entity_key': key, 'manifest_bytes': _raw(later_m), 'sources': later_s}
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 3, 30, tzinfo=timezone.utc))
+    result = sealed.extract_nba_forward(atom, [later, early], registered_at='2026-12-08T01:30:00Z')
+    assert len(result['samples']) == 1
+    row = result['samples'][0]
+    assert row['group'] is False and row['p_final'] == 0.49 and row['price'] == 2.0
+    assert row['probability_model_id'] == 'model-v1'
+
+
+@pytest.mark.parametrize(('registered', 'witness', 'accepted'), [
+    ('2026-12-08T02:00:00Z', '2026-12-08T02:30:00Z', False),
+    ('2026-12-08T01:59:59Z', '2026-12-08T02:00:00Z', True),
+    ('2026-12-08T01:59:59Z', '2026-12-08T01:59:59Z', False),
+    ('2026-12-08T01:59:59Z', '2026-12-08T05:00:00Z', False),
+])
+def test_nba_forward_selection_time_boundaries(monkeypatch, registered, witness, accepted):
+    from datetime import datetime
+    import learning_snapshot_observer as observer
+    _, key, manifest, sources = _fixture('nba')
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime.fromisoformat(witness.replace('Z', '+00:00')))
+    result = sealed.select_nba_production_versions(
+        [{'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}], registered_at=registered)
+    assert bool(result['versions']) is accepted
+
+
+def test_nba_forward_conflicting_starts_quarantine_game(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    _, key, manifest, sources = _fixture('nba')
+    first = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': dict(sources)}
+    other_m, other_s = json.loads(_raw(manifest)), dict(sources)
+    tip = json.loads(other_s['NBA_Tip_Offs.json'])
+    tip['games']['A_B']['start'] = '2026-12-08T07:00:00Z'
+    _replace_source(other_m, other_s, 'NBA_Tip_Offs.json', _raw(tip))
+    seal = json.loads(other_s['Tip_Off_Times.sealed.json'])
+    seal['source']['sha256'] = hashlib.sha256(other_s['NBA_Tip_Offs.json']).hexdigest()
+    seal['games']['A_B']['start_utc'] = '2026-12-08T07:00:00Z'
+    _replace_source(other_m, other_s, 'Tip_Off_Times.sealed.json', _raw(seal))
+    second = {'entity_key': key, 'manifest_bytes': _raw(other_m), 'sources': other_s}
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    result = sealed.select_nba_production_versions([first, second], registered_at='2026-12-08T01:00:00Z')
+    assert not result['versions'] and result['excluded']['conflict'] == 2
+
+
+def test_nba_forward_quarantines_start_shift_across_sydney_midnight(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    _, key, manifest, sources = _fixture('nba')
+    first = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': dict(sources)}
+    changed_m, changed_s = json.loads(_raw(manifest)), dict(sources)
+    tip = json.loads(changed_s['NBA_Tip_Offs.json'])
+    tip['games']['A_B']['start'] = '2026-12-08T13:30:00Z'
+    _replace_source(changed_m, changed_s, 'NBA_Tip_Offs.json', _raw(tip))
+    seal = json.loads(changed_s['Tip_Off_Times.sealed.json'])
+    seal['source']['sha256'] = hashlib.sha256(changed_s['NBA_Tip_Offs.json']).hexdigest()
+    seal['games']['A_B']['start_utc'] = '2026-12-08T13:30:00Z'
+    _replace_source(changed_m, changed_s, 'Tip_Off_Times.sealed.json', _raw(seal))
+    second = {'entity_key': key, 'manifest_bytes': _raw(changed_m), 'sources': changed_s}
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    selected = sealed.select_nba_production_versions([first, second], registered_at='2026-12-08T01:00:00Z')
+    assert not selected['versions'] and selected['excluded']['conflict'] == 2
+
+
+def test_nba_forward_selection_propagates_witness_offline(monkeypatch):
+    import learning_snapshot_observer as observer
+    _, key, manifest, sources = _fixture('nba')
+    def offline(*args, **kwargs):
+        raise observer.WitnessOffline('offline')
+    monkeypatch.setattr(observer, 'first_observation', offline)
+    with pytest.raises(observer.WitnessOffline):
+        sealed.select_nba_production_versions(
+            [{'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}],
+            registered_at='2026-12-08T01:00:00Z')
+
+
+def test_nba_forward_uses_sydney_game_date_across_utc_midnight(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('nba')
+    # Sydney is UTC+11: 2026-12-07 15:30 UTC is already 8 December.
+    manifest['created_at'] = '2026-12-07T15:30:00Z'
+    seal = json.loads(sources['Tip_Off_Times.sealed.json'])
+    seal['decision_at'] = seal['captured_at_utc'] = manifest['created_at']
+    _replace_source(manifest, sources, 'Tip_Off_Times.sealed.json', _raw(seal))
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name])
+    side['captured_at_utc'] = '2026-12-07T15:20:00Z'
+    side['legs'][0]['probability_model_id'] = 'model-v1'
+    _replace_source(manifest, sources, name, _raw(side))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 7, 15, 31, tzinfo=timezone.utc))
+    result = sealed.extract_nba_forward(atom, [{'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}],
+                                        registered_at='2026-12-07T15:00:00Z')
+    assert result['samples'][0]['date'] == '2026-12-08'
+
+
+def test_nba_collect_reads_only_blind_snapshot_dependencies(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import immutable_snapshot
+    import learning_snapshot_observer as observer
+    import nba_registered_arm
+    import nba_registered_forward as forward
+    atom, _, manifest, sources = _fixture('nba')
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name])
+    side['legs'][0]['probability_model_id'] = 'model-v1'
+    _replace_source(manifest, sources, name, _raw(side))
+    result_name = 'NBA_Results.json'
+    sources[result_name] = _raw({'private': 'outcome'})
+    manifest['files'].append({'name': result_name, 'sha256': hashlib.sha256(sources[result_name]).hexdigest()})
+    live, archive = tmp_path / 'live', tmp_path / 'archive'
+    folder = live / '2026-12-08 NBA Analysis' / '_prediction_snapshots' / 'one'
+    folder.mkdir(parents=True)
+    archive.mkdir()
+    (folder / 'manifest.json').write_bytes(_raw(manifest))
+    for filename, contents in sources.items():
+        (folder / filename).write_bytes(contents)
+    control = tmp_path / 'control'
+    (control / 'learning').mkdir(parents=True)
+    (control / 'learning' / 'snapshot_observer_status.json').write_text(json.dumps({'nba_live': {'state': 'succeeded'}, 'rows': 0}))
+    monkeypatch.setattr(observer, '_witness_root', lambda root: control)
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kw: [])
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    real_read = immutable_snapshot.bounded_regular_read
+    def blind_read(path, *args, **kwargs):
+        assert Path(path).name != result_name
+        return real_read(path, *args, **kwargs)
+    monkeypatch.setattr(immutable_snapshot, 'bounded_regular_read', blind_read)
+    treatment = nba_registered_arm.fixed_offset('nba-test', 'hyp_gap', 0.1)
+    arm = {'manifest': {'registered_at': '2026-12-08T01:00:00Z', 'dsl': {'end_date': '2026-12-31', 'cohort': [atom]}},
+           'treatment': treatment}
+    rows, info = forward.collect(arm, (live, archive))
+    assert len(rows) == 1 and rows[0]['group'] and not info['offline']
+    snapshots = []
+    def record_versions(_atom, versions, **kwargs):
+        snapshots.extend(versions)
+        return {'samples': [], 'excluded': {}}
+    monkeypatch.setattr(sealed, 'extract_nba_forward', record_versions)
+    arm['manifest']['registered_at'] = '2026-12-09T01:00:00Z'
+    forward.collect(arm, (live, archive))
+    assert len(snapshots) == 1 and snapshots[0]['comparison_only'] is True
+    assert name not in snapshots[0]['sources']
+    import wongchoi_paths
+    def offline_archive(_day):
+        raise wongchoi_paths.SnapshotArchiveOffline('offline')
+    monkeypatch.setattr(wongchoi_paths, 'prediction_snapshot_dir', offline_archive)
+    assert forward.collect(arm, (live, archive))[1]['offline']
+
+
 def test_nba_reschedule_across_sydney_dates_quarantined(monkeypatch, tmp_path):
     from datetime import datetime, timezone
     import learning_snapshot_observer as observer
