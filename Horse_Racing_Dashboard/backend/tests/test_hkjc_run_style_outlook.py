@@ -62,10 +62,42 @@ def test_prerace_odds_use_last_snapshot_still_selling(tmp_path: Path):
     assert _load_prerace_odds(tmp_path / "Race_3_Auto_Analysis.md", 4) == ({}, None)
 
 
-def test_parser_keeps_logic_summary_without_csv(tmp_path: Path):
+def test_parser_does_not_attach_logic_summary_without_csv(tmp_path: Path):
     summary = {"plus": [{"label": "騎練訊號", "impact": 4.5, "why": "組合表現"}]}
     guest = {"low_record": True, "class": "strong"}
     analysis = _race(tmp_path, {"1": {"python_auto": {"summary": summary, "guest_jockey": guest}}})
     horse = parse_hkjc_analysis(str(analysis)).horses[0]
-    assert horse.analysis_summary["plus"] == summary["plus"]
+    assert horse.analysis_summary is None
     assert horse.guest_jockey == guest
+
+
+def test_no_csv_rankings_match_origin_main(tmp_path: Path):
+    """Compare the same synthetic snapshot with the origin parser, horse by horse."""
+    import subprocess
+    import types
+
+    analysis = _race(tmp_path, {
+        "1": {"python_auto": {"summary": {"plus": [{"label": "訊號"}]}, "guest_jockey": {"low_record": True}}},
+        "2": {"python_auto": {"summary": {"plus": [{"label": "訊號"}]}}},
+        "3": {"python_auto": {"guest_jockey": {"low_record": True}}},
+    })
+    text = analysis.read_text(encoding="utf-8")
+    text = text.replace("## 第1場\n", "## 第1場\n[第一部分]\n| 排名 | 馬號 | 馬名 | 綜合戰力分 | Grade | 信心 | 風險 |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | 2 | 馬2 | 75.9 | A | 70 | 20 |\n| 2 | 1 | 馬甲 | 71.4 | B | 65 | 25 |\n[第二部分]\n")
+    analysis.write_text(text, encoding="utf-8")
+    source = subprocess.check_output(["git", "show", "origin/main:Horse_Racing_Dashboard/backend/services/parser_hkjc.py"], text=True)
+    original = types.ModuleType("origin_parser_hkjc")
+    exec(compile(source, "origin_parser_hkjc.py", "exec"), original.__dict__)
+    before = original.parse_hkjc_analysis(str(analysis)).model_dump(mode="json")
+    after = parse_hkjc_analysis(str(analysis)).model_dump(mode="json")
+    def projection(race):
+        return {"horses": {h["horse_number"]: (h["rank"], h["ability_score"], h["final_grade"]) for h in race["horses"]},
+                "top_picks": [(h["horse_number"], h["rank"], h["grade"]) for h in race["top_picks"]],
+                "battlefield_overview": race["battlefield_overview"]}
+    assert projection(before) == projection(after)
+    assert projection(after)["top_picks"] == [(2, 1, "A"), (1, 2, "B")]
+    def ranking_rows(race):
+        rows = [line.strip("| ").split("|") for line in race["battlefield_overview"].splitlines() if line.startswith("|")]
+        return {int(c[1]): (int(c[0]), float(c[3]), c[4].strip()) for c in rows if c[0].strip().isdigit()}
+    assert ranking_rows(before) == ranking_rows(after) == {2: (1, 75.9, "A"), 1: (2, 71.4, "B") }
+    assert all(h["analysis_summary"] is None for h in after["horses"])
+    assert len(after["horses"]) == 2

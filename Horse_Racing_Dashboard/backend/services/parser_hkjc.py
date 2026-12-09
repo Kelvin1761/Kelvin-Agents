@@ -1272,7 +1272,6 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     for horse in horses:
         horse.run_style_outlook = run_styles.get(horse.horse_number)
         horse.guest_jockey = (logic_scoring.get(horse.horse_number) or {}).get("guest_jockey")
-        horse.analysis_summary = (logic_scoring.get(horse.horse_number) or {}).get("summary")
     ages = _load_logic_ages(path) if is_auto else {}
     for horse in horses:
         horse.age = ages.get(horse.horse_number)
