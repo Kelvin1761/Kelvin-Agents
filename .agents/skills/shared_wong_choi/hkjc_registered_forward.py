@@ -121,7 +121,7 @@ def registered(root=None):
         return {}, [], f'{type(exc).__name__}: {exc}'
 
 
-def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
+def collect_meeting(arm, meeting_dir, core=None, observation_root=None, snapshot_sha256=None):
     """Collect only authenticated pre-race data; never open results."""
     import re
     import learning_arm_dsl as dsl
@@ -142,7 +142,26 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
     try:
         for name in ('Prediction_Snapshots', '_prediction_snapshots'):
             prediction_snapshot_dir(meeting_dir, name)
-        snapshot, created, cutoff = core.select_prerace_snapshot(meeting_dir, 'hkjc')
+        if snapshot_sha256 is None:
+            snapshot, created, cutoff = core.select_prerace_snapshot(meeting_dir, 'hkjc')
+        else:
+            from datetime import datetime
+            cutoff = core.first_post_time(meeting_dir)
+            snapshot = created = None
+            for name in ('Prediction_Snapshots', '_prediction_snapshots'):
+                for candidate in prediction_snapshot_dir(meeting_dir, name).glob('*/manifest.json'):
+                    try:
+                        raw = bounded_regular_read(candidate)
+                        if hashlib.sha256(raw).hexdigest() != snapshot_sha256:
+                            continue
+                        timestamp = datetime.fromisoformat(json.loads(raw)['created_at'])
+                        if cutoff is not None and timestamp.tzinfo is not None and timestamp < cutoff:
+                            snapshot, created = candidate.parent, timestamp
+                            break
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                if snapshot is not None:
+                    break
     except SnapshotArchiveOffline as exc:
         raise WitnessOffline(str(exc)) from exc
     if snapshot is None or created is None or cutoff is None:
@@ -287,6 +306,66 @@ def seal_once(path, payload):
         os.unlink(tmp)
 
 
+
+def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observation_root=None, timeout=10):
+    """Atomically decide sample versus expiry, using only blind observations."""
+    import fcntl
+    import time
+    import learning_arm_dsl as dsl
+    from learning_snapshot_observer import WitnessOffline
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    aid = arm['manifest']['arm_id']
+    sample, expiry, lock_path = (folder / (aid + suffix) for suffix in
+                                 ('.sample.json', '.expired.json', '.arm.lock'))
+    if any(p.is_symlink() for p in (sample, expiry, lock_path)):
+        raise ValueError('symlink rejected')
+    with lock_path.open('a') as lock:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return {'state': 'paused', 'reason': 'arm_lock_timeout'}
+                time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        if any(p.is_symlink() for p in (sample, expiry)):
+            raise ValueError('symlink rejected')
+        if sample.exists():
+            return {'state': 'ready'}
+        if expiry.exists():
+            return {'state': 'expired'}
+        try:
+            start = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+            meetings = [p for p in Path(meetings_root).iterdir() if p.is_dir() and start <= p.name[:10] <= arm['manifest']['dsl']['end_date']]
+            races, sources = collect(arm, meetings, core, observation_root)
+        except (OSError, WitnessOffline) as exc:
+            return {'state': 'paused', 'reason': str(exc)}
+        state = status(arm, races, sources, today=today)
+        if state['ready']:
+            cutoff = state['counts']['cutoff']
+            selected = [r for r in races if r['date'] <= cutoff]
+            from learning_snapshot_observer import unchanged_observations
+            with unchanged_observations():
+                seal_once(sample, {'arm_id': aid, 'manifest_sha256': arm['manifest_sha256'],
+                'cutoff_date': cutoff, 'counts': forward_counts(arm, selected), 'sources': sources,
+                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']} for r in selected]})
+        elif state['expired']:
+            from learning_snapshot_observer import unchanged_observations
+            with unchanged_observations():
+                seal_once(expiry, {'arm_id': aid, 'manifest_sha256': arm['manifest_sha256']})
+        return state
+
+
+def resolve_arm(*args, **kwargs):
+    from learning_snapshot_observer import fixed_observations, WitnessOffline, WitnessChanged
+    try:
+        with fixed_observations():
+            return _resolve_arm(*args, **kwargs)
+    except (WitnessOffline, WitnessChanged, OSError) as exc:
+        return {'state': 'paused', 'reason': str(exc)}
+
 def main(argv=None):
     import argparse
     import os
@@ -318,21 +397,7 @@ def main(argv=None):
     seal_path = folder / (args.arm + '.sample.json')
     if seal_path.is_symlink():
         raise ValueError('invalid sample seal')
-    if not seal_path.exists():
-        import learning_arm_dsl as dsl
-        start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
-        meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
-                    and p.name[:10] <= arm['manifest']['dsl']['end_date']]
-        races, sources = collect(arm, meetings)
-        state = status(arm, races, sources)
-        if state['ready']:
-            cutoff = state['counts']['cutoff']
-            selected = [r for r in races if r['date'] <= cutoff]
-            seal_once(seal_path, {
-                'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
-                'counts': forward_counts(arm, selected), 'sources': sources,
-                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
-                            for r in selected]})
+    state = resolve_arm(arm, folder, HK_RACING)
     # Once sealed, first run and every rerun report from the seal itself.
     if seal_path.exists():
         from datetime import datetime, timezone

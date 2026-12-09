@@ -46,10 +46,15 @@ def verified_sample(arm, seal_path, meetings_root, *, core=None, observation_roo
         folder = Path(meetings_root) / meeting
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError('meeting_unavailable')
-        races, _ = forward.collect_meeting(arm, folder, core, observation_root)
-        by_key = {(r['meeting'], r['race']): r for r in races}
-        if len(by_key) != len(races):
-            raise ValueError('duplicate_reconstructed_race')
+        by_key = {}
+        for sha in {value for key, value in wanted.items() if key[0] == meeting}:
+            races, _ = forward.collect_meeting(arm, folder, core, observation_root, snapshot_sha256=sha)
+            for race in races:
+                key = (race['meeting'], race['race'])
+                if wanted.get(key) == sha:
+                    if key in by_key:
+                        raise ValueError('duplicate_reconstructed_race')
+                    by_key[key] = race
         for key, sha in wanted.items():
             if key[0] != meeting:
                 continue
@@ -139,14 +144,14 @@ def family_statistics(family, evaluations):
                      'reason': 'guardrail_unavailable'} for arm_id in evaluations}
 
 
-def judge_family(family_id, root, meetings_root, *, today=None, core=None, observation_root=None):
+def _judge_family(family_id, root, meetings_root, *, today=None, core=None, observation_root=None):
     """Close and judge a whole registered family once, without changing any model."""
     import calendar
     import fcntl
     import os
     import tempfile
     import learning_registry as registry
-    from learning_snapshot_observer import fixed_observations, unchanged_observations
+    from learning_snapshot_observer import fixed_observations, unchanged_observations, WitnessOffline
 
     root = Path(root)
     if not registry.SAFE.fullmatch(family_id):
@@ -183,27 +188,15 @@ def judge_family(family_id, root, meetings_root, *, today=None, core=None, obser
             month = q * 3
             if day < date(year, month, calendar.monthrange(year, month)[1]):
                 return {'state': 'waiting_family', 'waiting_for': ['quarter_end']}
-            waiting, expired = [], []
+            waiting = []
             for aid, arm in members.items():
-                sample = folder / (aid + '.sample.json')
-                if sample.is_symlink():
-                    raise ValueError('sample symlink rejected')
-                expiry = folder / (aid + '.expired.json')
-                if expiry.is_symlink():
-                    raise ValueError('expiry symlink rejected')
-                if not sample.exists() and not expiry.exists():
-                    if day <= date.fromisoformat(arm['manifest']['dsl']['end_date']):
-                        waiting.append(aid)
-                    else:
-                        expired.append(aid)
-            if expired:
-                def seal_expired():
-                    for aid in expired:
-                        forward.seal_once(folder / (aid + '.expired.json'),
-                                          {'arm_id': aid, 'manifest_sha256': members[aid]['manifest_sha256']})
-                with unchanged_observations():
-                    if not registry.run_if_family_unchanged(root, family_id, chain_members, seal_expired):
-                        return {'state': 'waiting_family', 'waiting_for': ['registrations_changed']}
+                # Tracker and judge make the same decision under the arm lock.
+                state = forward.resolve_arm(arm, folder, meetings_root, today=day,
+                                            core=core, observation_root=observation_root)
+                if state['state'] == 'paused':
+                    return {'state': 'paused', 'arm_id': aid, 'reason': state.get('reason', 'source_offline')}
+                if state['state'] not in ('ready', 'expired'):
+                    waiting.append(aid)
             if waiting:
                 return {'state': 'waiting_family', 'waiting_for': waiting}
             if closure is None:
@@ -219,8 +212,8 @@ def judge_family(family_id, root, meetings_root, *, today=None, core=None, obser
                 else:
                     try:
                         ev = evaluate_sealed(arm, sample, meetings_root, core=core, observation_root=observation_root)
-                    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
-                        ev = {'verdict': 'UNDETERMINED', 'reason': 'data_unavailable', 'detail': str(exc)}
+                    except (OSError, ValueError, KeyError, TypeError, UnicodeError, WitnessOffline) as exc:
+                        return {'state': 'pending', 'arm_id': aid, 'reason': 'data_unavailable', 'detail': str(exc)}
                 evaluations[aid] = ev
             stats = family_statistics(family, evaluations)
             for aid in evaluations:
@@ -239,3 +232,11 @@ def judge_family(family_id, root, meetings_root, *, today=None, core=None, obser
                     if os.path.exists(tmp):
                         os.unlink(tmp)
             return result
+
+
+def judge_family(*args, **kwargs):
+    from learning_snapshot_observer import WitnessOffline, WitnessChanged
+    try:
+        return _judge_family(*args, **kwargs)
+    except (WitnessOffline, WitnessChanged) as exc:
+        return {'state': 'paused', 'reason': str(exc)}

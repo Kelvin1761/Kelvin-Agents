@@ -190,6 +190,10 @@ def test_collect_verified_field_crosses_utc_midnight(tmp_path, monkeypatch):
 
 
 def test_main_seals_at_threshold_idempotently(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
     import hypothesis_judge
     import wongchoi_paths
     from datetime import date, timedelta
@@ -249,6 +253,10 @@ def test_snapshot_built_before_registration_is_excluded_even_if_witnessed_after(
 
 
 def test_first_seal_and_rerun_report_same_counts(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
     # Sol r2: first sealing run must report from the seal, same as reruns.
     import hypothesis_judge
     import wongchoi_paths
