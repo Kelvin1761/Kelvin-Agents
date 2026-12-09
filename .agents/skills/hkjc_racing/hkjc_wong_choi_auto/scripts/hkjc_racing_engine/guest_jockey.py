@@ -14,10 +14,16 @@ def classify(jockey, race_date=None, rows=()):
         return None
     name = str(jockey).strip()
     prior = []
+    if not isinstance(rows, (list, tuple)):
+        return None
     for row in rows:
+        if not isinstance(row, dict) or not all(k in row and row[k] is not None for k in ('date', 'jockey', 'pos')):
+            return None
         d = live_priors._parse_as_of_date(row.get('date'))
+        if d is None or not isinstance(row['jockey'], str) or not isinstance(row['pos'], (str, int)):
+            return None
         p = str(row.get('pos') or '').strip()
-        if d and d < day and str(row.get('jockey') or '').strip() == name and p.isdigit() and int(p) > 0:
+        if d < day and str(row.get('jockey') or '').strip() == name and p.isdigit() and int(p) > 0:
             prior.append((d, int(p)))
     n = len(prior)
     recent = sum(d >= day - timedelta(days=365) for d, _ in prior)
@@ -41,23 +47,32 @@ def load_results():
             payload = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
+        if not isinstance(payload, dict) or not payload:
+            return None
         for key, race in payload.items():
-            if not isinstance(race, dict) or not race.get('results'):
-                continue
+            if (not isinstance(race, dict) or not live_priors._parse_as_of_date(race.get('racedate'))
+                    or not isinstance(race.get('results'), list) or not race['results']):
+                return None
             venue = 'HV' if str(race.get('venue')) in ('跑馬地', 'HappyValley') else 'ST'
             rid = (str(race.get('racedate')), venue, str(race.get('race_no') or key))
             if rid in seen:
                 continue
             seen.add(rid)
             for r in race['results']:
-                if isinstance(r, dict):
-                    name = str(r.get('jockey') or '').strip()
-                    rows.setdefault(name, []).append({'date': rid[0], 'jockey': name, 'pos': r.get('pos')})
+                if (not isinstance(r, dict) or not isinstance(r.get('jockey'), str)
+                        or not r['jockey'].strip() or not isinstance(r.get('pos'), (str, int))):
+                    return None
+                name = str(r['jockey']).strip()
+                rows.setdefault(name, []).append({'date': rid[0], 'jockey': name, 'pos': r['pos']})
     return rows if seen else None
 
 
 def for_race(jockey, race_date):
-    if live_priors._parse_as_of_date(race_date) is None:
+    try:
+        if live_priors._parse_as_of_date(race_date) is None:
+            return None
+        rows = load_results()
+        return classify(jockey, race_date, rows.get(str(jockey or '').strip(), ())) if isinstance(rows, dict) else None
+    except Exception:
+        # This display-only annotation must never interrupt scoring.
         return None
-    rows = load_results()
-    return classify(jockey, race_date, rows.get(str(jockey or '').strip(), ())) if rows is not None else None

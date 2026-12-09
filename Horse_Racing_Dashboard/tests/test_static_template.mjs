@@ -3351,3 +3351,20 @@ test("guest jockey chip is display only and does not duplicate jockey tags", () 
   assert.doesNotMatch(html, /騎師擅此程/);
   assert.match(html, /好檔/);
 });
+
+
+test('guest jockey combines trial and jockey signals into one tooltip', () => {
+  const api = loadTemplateFunctions();
+  const guest = { low_record: true, class: 'strong', rides_365: 4, past_rides: 5, top3_rate: 20 };
+  const summary = {tags: {good: [
+    {key: 'race_jockey_work', label: '甲親自試閘 1 次', why: '近 21 日試閘', scored: false},
+    {label: '騎師擅此程', why: '同程表現', scored: true, impact: 1.5},
+    {label: '好檔', scored: true}
+  ]}};
+  const html = api.renderGuestJockey(guest, summary) + api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 2);
+  assert.match(html, /title="[^"<>]*甲親自試閘 1 次[^"<>]*近 21 日試閘/);
+  assert.match(html, /title="[^"<>]*騎師擅此程[^"<>]*入分（對綜合分 \+1.5）/);
+  assert.match(html, />客串・港績好</);
+  assert.match(html, />好檔</);
+});

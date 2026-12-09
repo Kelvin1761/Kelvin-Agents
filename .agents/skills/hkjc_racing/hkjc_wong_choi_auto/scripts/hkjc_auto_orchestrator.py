@@ -1163,7 +1163,11 @@ class HKJCAutoOrchestrator:
             for shadow in shadows:
                 result.setdefault("shadow_profiles", {})[shadow["profile"]] = shadow
 
-            result["guest_jockey"] = guest_jockey.for_race(h_obj.get("jockey"), race_context.get("race_date"))
+            try:
+                result["guest_jockey"] = guest_jockey.for_race(h_obj.get("jockey"), race_context.get("race_date"))
+            except Exception:
+                logging.warning("客串騎師標籤失敗，略過馬匹 %s", h_num, exc_info=True)
+                result["guest_jockey"] = None
             h_obj["python_auto"] = result
             if event_sink is not None:
                 event_sink(

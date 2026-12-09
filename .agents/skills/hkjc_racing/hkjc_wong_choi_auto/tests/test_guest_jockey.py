@@ -50,3 +50,23 @@ def test_results_source_deduplicates_and_unavailable_is_not_zero(tmp_path, monke
     guest_jockey.load_results.cache_clear()
     assert guest_jockey.for_race('甲', '2026-12-09')['past_rides'] == 1
     guest_jockey.load_results.cache_clear()
+
+
+def test_malformed_results_are_unavailable(tmp_path, monkeypatch):
+    import json
+    from hkjc_racing_engine import performance_figure
+    monkeypatch.setattr(performance_figure, '_root', lambda: tmp_path)
+    folder = tmp_path / '_research_old_season_results'
+    folder.mkdir()
+    path = folder / 'a.json'
+    for payload in ([], {'1': {'racedate': '2026-12-01', 'results': 42}},
+                    {'1': {'results': [{'jockey': '甲', 'pos': 1}]}},
+                    {'1': {'racedate': '2026-12-01', 'results': None}},
+                    {'1': {'racedate': 'invalid', 'results': [{'jockey': '甲', 'pos': 1}]}},
+                    {'1': {'racedate': '2026-12-01', 'results': [{'jockey': None, 'pos': 1}]}}, None):
+        path.write_text(json.dumps(payload))
+        guest_jockey.load_results.cache_clear()
+        assert guest_jockey.for_race('甲', '2026-12-09') is None
+    guest_jockey.load_results.cache_clear()
+    assert guest_jockey.classify('甲', date(2026, 12, 9), [None]) is None
+    assert guest_jockey.classify('甲', date(2026, 12, 9), None) is None
