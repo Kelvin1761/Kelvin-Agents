@@ -1197,7 +1197,12 @@ class SelfRepair:
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
         message = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>", message)
         message = re.sub(r"(?i)\bpid[=: ]+\d+", "pid=<pid>", message)
-        message = re.sub(r"(?<![\w])/(?:[^\s/]+/)*[^\s/]+", "<path>", message)
+        # 只正規化暫存路徑（tmp／var/folders），保留穩定檔名，唔同檔缺失唔會被當同一故障。
+        message = re.sub(r"(?<![\w])/(?:private/)?(?:tmp|var/folders)/\S*",
+                         lambda m: "<tmp>/" + (m.group(0).rsplit("/", 1)[-1] if "." in m.group(0).rsplit("/", 1)[-1] else ""),
+                         message)
+        # 數值（GB／%／次數）唔入指紋：同一低磁碟問題唔會因餘量變而重報。
+        message = re.sub(r"\d+(?:\.\d+)?\s*(?:GB|MB|%)", "<n>", message)
         fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3}.get(cause.get("state"), 0)
         return key, fp, severity

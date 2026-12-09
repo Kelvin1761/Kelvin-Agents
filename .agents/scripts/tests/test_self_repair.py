@@ -1439,3 +1439,11 @@ class StaleWorktreeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_alert_fingerprint_keeps_stable_filenames_and_ignores_disk_amount():
+    from self_repair import SelfRepair
+    fp = lambda msg, label="x": SelfRepair._alert_details({"label": label, "reason": msg, "cause": {"message": msg}})[1]
+    assert fp("FileNotFoundError: /Users/a/data/Racecard.md") != fp("FileNotFoundError: /Users/a/data/Results.md")
+    assert fp("tmp /private/tmp/abc123/out.json missing") == fp("tmp /private/tmp/zz999/out.json missing")
+    assert fp("碟淨 4.2 GB；安全清理今日已跑過", "disk") == fp("碟淨 3.1 GB；安全清理今日已跑過", "disk")
