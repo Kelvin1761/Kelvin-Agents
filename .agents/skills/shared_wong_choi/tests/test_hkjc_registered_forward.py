@@ -115,7 +115,8 @@ def test_collect_meeting_missing_raw_is_excluded(tmp_path, monkeypatch):
             return snapshot, datetime(2026, 12, 10, 0, tzinfo=timezone.utc), datetime(2026, 12, 10, 3, tzinfo=timezone.utc)
         def load_structured_results(self, *args): raise AssertionError('results read')
     monkeypatch.setattr(sealed, 'validate_sealed_extract', lambda *a, **kw: (True, [], {
-        'observed_at': '2026-12-10T01:00:00+00:00', 'cutoff': '2026-12-10T03:00:00+00:00', 'manifest_sha256': 'a'*64}))
+        'observed_at': '2026-12-10T01:00:00+00:00', 'decision_at': '2026-12-10T00:00:00+00:00',
+        'cutoff': '2026-12-10T03:00:00+00:00', 'manifest_sha256': 'a'*64}))
     arm = {'manifest': {'registered_at': '2026-12-09T00:00:00+00:00'}}
     rows, info = forward.collect_meeting(arm, meeting, Core())
     assert rows == [] and info['excluded'] == {'missing_raw': 1}
@@ -220,10 +221,52 @@ def test_earliest_meeting_cutoff_excludes_late_witness(tmp_path, monkeypatch):
         def select_prerace_snapshot(self, *args):
             return snapshot, datetime(2026, 12, 10, 1, tzinfo=timezone.utc), datetime(2026, 12, 10, 2, tzinfo=timezone.utc)
     monkeypatch.setattr(sealed, 'validate_sealed_extract', lambda *a, **kw: (True, [], {
-        'observed_at': '2026-12-10T02:30:00+00:00', 'cutoff': '2026-12-10T03:00:00+00:00'}))
+        'observed_at': '2026-12-10T02:30:00+00:00', 'decision_at': '2026-12-10T01:00:00+00:00',
+        'cutoff': '2026-12-10T03:00:00+00:00'}))
     arm = {'manifest': {'registered_at': '2026-12-09T00:00:00+00:00'}}
     rows, info = forward.collect_meeting(arm, meeting, Core())
     assert not rows and info['excluded'] == {'order': 1}
+
+
+def test_snapshot_built_before_registration_is_excluded_even_if_witnessed_after(tmp_path, monkeypatch):
+    # Sol r2: registered < decision <= witnessed < cutoff.
+    import json
+    from datetime import datetime, timezone
+    import learning_sealed_extract as sealed
+    meeting = tmp_path / 'meeting'; meeting.mkdir()
+    snapshot = meeting / 'snapshot'; snapshot.mkdir()
+    (snapshot / 'Race_1_Logic.json').write_text('{}')
+    (snapshot / 'manifest.json').write_text(json.dumps({'files': [{'name': 'Race_1_Logic.json'}]}))
+    class Core:
+        def select_prerace_snapshot(self, *args):
+            return snapshot, datetime(2026, 12, 10, 0, tzinfo=timezone.utc), datetime(2026, 12, 10, 6, tzinfo=timezone.utc)
+    monkeypatch.setattr(sealed, 'validate_sealed_extract', lambda *a, **kw: (True, [], {
+        'observed_at': '2026-12-10T02:00:00+00:00', 'decision_at': '2026-12-10T00:00:00+00:00',
+        'cutoff': '2026-12-10T06:00:00+00:00'}))
+    arm = {'manifest': {'registered_at': '2026-12-10T01:00:00+00:00'}}
+    rows, info = forward.collect_meeting(arm, meeting, Core())
+    assert not rows and info['excluded'] == {'order': 1}
+
+
+def test_first_seal_and_rerun_report_same_counts(tmp_path, monkeypatch):
+    # Sol r2: first sealing run must report from the seal, same as reruns.
+    import hypothesis_judge
+    import wongchoi_paths
+    from datetime import date, timedelta
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00',
+                        'dsl': {'N': 2, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    races = [{'date': d, 'meeting': d + ' ShaTin', 'race': 1, 'snapshot_sha256': 'b'*64, 'rows': [{'group': True}]}
+             for d in ('2026-01-01', '2026-01-01', '2026-01-02')]
+    races[1] = dict(races[1], race=2)
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'HK_RACING', tmp_path, raising=False)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(forward, 'collect', lambda *args: (races, {'offline': [], 'excluded': {}, 'meetings': {}}))
+    first = forward.main(['status', '--arm', 'hk'])
+    again = forward.main(['status', '--arm', 'hk'])
+    assert first['state'] == again['state'] == 'ready'
+    assert first['counts'] == again['counts']
 
 
 def test_empty_inventory_pauses_when_witness_offline(monkeypatch):

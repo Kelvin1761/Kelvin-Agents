@@ -168,10 +168,17 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
             if not ok:
                 exclude(reasons[0]); continue
             observed = ev.get('observed_at')
+            decision = ev.get('decision_at')
             earliest = min(dsl._utc(ev['cutoff']), dsl._utc(cutoff.isoformat()))
-            if (dsl._utc(created.isoformat()) >= earliest or not observed
-                    or not dsl._utc(arm['manifest']['registered_at']) < dsl._utc(observed) < earliest):
-                exclude('no_witness' if not observed else 'order'); continue
+            # registered < decision <= witnessed < earliest cutoff: a snapshot
+            # built before registration must not count even if witnessed later.
+            if not observed or not decision:
+                exclude('no_witness'); continue
+            registered_at = dsl._utc(arm['manifest']['registered_at'])
+            decision_at = dsl._utc(decision)
+            if (decision_at != dsl._utc(created.isoformat())
+                    or not registered_at < decision_at <= dsl._utc(observed) < earliest):
+                exclude('order'); continue
             doc = json.loads(sources[f'Race_{number}_Logic.json'])
             horses = doc['horses']
             if not isinstance(horses, dict) or len(horses) < 2:
@@ -301,6 +308,22 @@ def main(argv=None):
     seal_path = folder / (args.arm + '.sample.json')
     if seal_path.is_symlink():
         raise ValueError('invalid sample seal')
+    if not seal_path.exists():
+        import learning_arm_dsl as dsl
+        start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+        meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
+                    and p.name[:10] <= arm['manifest']['dsl']['end_date']]
+        races, sources = collect(arm, meetings)
+        state = status(arm, races, sources)
+        if state['ready']:
+            cutoff = state['counts']['cutoff']
+            selected = [r for r in races if r['date'] <= cutoff]
+            seal_once(seal_path, {
+                'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
+                'counts': forward_counts(arm, selected), 'sources': sources,
+                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
+                            for r in selected]})
+    # Once sealed, first run and every rerun report from the seal itself.
     if seal_path.exists():
         from datetime import datetime, timezone
         seal = json.loads(seal_path.read_bytes())
@@ -318,21 +341,6 @@ def main(argv=None):
                  'state': 'ready', 'paused': False, 'ready': True, 'expired': False,
                  'counts': counts, 'sources': seal.get('sources', {'sealed': True, 'offline': []}),
                  'outcomes_visible': False, 'generated_at': datetime.now(timezone.utc).isoformat()}
-    else:
-        import learning_arm_dsl as dsl
-        start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
-        meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
-                    and p.name[:10] <= arm['manifest']['dsl']['end_date']]
-        races, sources = collect(arm, meetings)
-        state = status(arm, races, sources)
-        if state['ready']:
-            cutoff = state['counts']['cutoff']
-            selected = [r for r in races if r['date'] <= cutoff]
-            seal_once(seal_path, {
-                'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
-                'counts': forward_counts(arm, selected), 'sources': sources,
-                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
-                            for r in selected]})
     folder.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix='.' + args.arm, suffix='.tmp')
     try:
