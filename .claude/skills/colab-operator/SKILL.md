@@ -94,6 +94,14 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 
 Kelvin's **Google AI Pro** plan includes **200 Compute Units (CU) / month** (`colab usage`). Local hardware is an **Apple M1 (8 GB RAM, ~23 GB free SSD)**, so Colab CLI is our primary compute offload worker to save both local memory/disk and Claude/Codex/Gemini AI credits.
 
+### Colab 優先（Kelvin 2026-12-07）
+
+- **唔設每日 CU 目標**：凡適合 Colab 嘅工作一律先用 Colab，用晒先輪到 AI 額度。
+- **適合**：確定性運算（回測、walk-forward、消融、bootstrap、ML、大語料統計、Blender）＋批量 LLM 抽取／分類／篩選（輸出由 Python 核）。
+- **唔適合**：要讀改 repo 嘅 agent 工作、獨立覆核、Kelvin 睇嘅文字。
+- **資料規矩**：holdout、`~/.wongchoi_*` 鑰匙、帳密、資料根、`WongChoiControl` 唔准上 Colab；只上 dev／合成／公開資料。
+- **執行方式**：用 `colab run` 一次性跑完即停機；GPU 冇位（A100／L4 503）就用 T4 或 CPU。
+
 ### Hardware & CU Rate Guide
 > **T4 優先（2026-12-07）**：高級卡（L4／G4／A100）經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑（Qwen2.5-14B Q4_K_M ~9 GB，T4 16 GB VRAM 可直接跑）。
 

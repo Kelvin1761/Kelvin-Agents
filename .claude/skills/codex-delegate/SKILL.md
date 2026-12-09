@@ -27,6 +27,16 @@ python3 .agents/scripts/colab_llm.py status
 | `claude-only` | Codex 停派 | 日常先派 Gemini Pro（唔得先 Haiku／Sonnet）；B 級覆核派 Gemini Neon 或 Opus 自己做 |
 | `use-colab` | 月底最後 7 日剩 ≥60 CU（或下半月剩 ≥180 CU） | 主動將重型回測、消融、Blender GPU 算圖、Colab `Qwen2.5-14B`（14B 4-bit 喺 T4 跑；高級卡經常 503 要排隊，預設 T4）掃描卸載去 `colab run` |
 
+> 2026-12-09 Kelvin 批：Codex 同時最多 3 單；Gemini Neon 可做 A 級細工（sprint／b_write；B 級仍要 Sol 覆核）；Hydrogen 仍留畀自動化。
+
+### Colab 優先（Kelvin 2026-12-07）
+
+- **唔設每日 CU 目標**：凡適合 Colab 嘅工作一律先用 Colab，用晒先輪到 AI 額度。
+- **適合**：確定性運算（回測、walk-forward、消融、bootstrap、ML、大語料統計、Blender）＋批量 LLM 抽取／分類／篩選（輸出由 Python 核）。
+- **唔適合**：要讀改 repo 嘅 agent 工作、獨立覆核、Kelvin 睇嘅文字。
+- **資料規矩**：holdout、`~/.wongchoi_*` 鑰匙、帳密、資料根、`WongChoiControl` 唔准上 Colab；只上 dev／合成／公開資料。
+- **執行方式**：用 `colab run` 一次性跑完即停機；GPU 冇位（A100／L4 503）就用 T4 或 CPU。
+
 ## 1b. 派工前先 `route`（支援雙總指揮）
 
 ```bash
