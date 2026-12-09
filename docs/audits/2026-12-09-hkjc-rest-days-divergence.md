@@ -1,4 +1,4 @@
-# HKJC 休息日數分歧（只診斷）
+# HKJC 休息日數分歧（已修，3abf9a38）
 
 `shared_racing/scripts/post_review.py:meeting_detail` 從賽前 Logic 的
 `python_auto.preparation_cycle.days_since_last_run`（存在 preparation_cycle 時）或
@@ -12,5 +12,4 @@
 `race_analysis.race_date` 減 `recent_6_detail` 最近賽事日期；缺資料時才退回舊欄位。
 同檔註釋記載過往 3,438 個 runner 的比較；這是既有記錄，不是本次重新驗證。
 `learning_sealed_extract.py:_racing` 的現有 HKJC `days:` 抽取亦讀同一舊欄位，
-故不適合作為新 HKJC 模板依據。本報告不修改覆盤或評分；新模板應使用可核驗的
-其他賽前欄位，或在確認日期齊全時重用引擎計法且拒絕舊欄位 fallback。
+上述為修正前狀況。3abf9a38 已令覆盤及封存抽取沿用引擎休息日計法；歷史受影響數量及判決未重新核算。

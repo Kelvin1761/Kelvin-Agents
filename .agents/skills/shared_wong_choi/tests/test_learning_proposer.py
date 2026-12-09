@@ -901,3 +901,18 @@ def test_relocation_failure_does_not_seal_proposal_and_can_retry(tmp_path, monke
     assert not list((tmp_path / 'learning/proposals').rglob('*.json'))
     monkeypatch.setattr(proposer, 'freeze_au_weights', _stub_freeze)
     assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+def test_hkjc_nomination_selects_domain_template_and_respects_min_quarter(tmp_path, monkeypatch):
+    monkeypatch.setattr(dsl, 'read_family', lambda *a, **kw: family)
+    member = json.loads(json.dumps(dsl.mechanism_key('hkjc', ['days:隔 36–89 日'], 'model_over')))
+    for quarter, expected in [('2026Q4', False), ('2027Q1', True)]:
+        family = {'family_id': f'hkjc-L4-{quarter}', 'members': [member]}
+        folder = tmp_path / 'learning' / 'screens' / quarter
+        folder.mkdir(parents=True)
+        (folder / 'hkjc.json').write_text(json.dumps({'domain': 'hkjc', 'quarter': quarter, 'exploratory': False, 'presealed': True, 'family': family, 'sample': {'row_count': 1000}, 'nominations': [{'member': member, 'nomination': 'candidate', 'n': 200, 'effect': .04}]}))
+        result = proposer.propose(quarter, 'hkjc', root=tmp_path, now=datetime(2027, 5, 1, tzinfo=timezone.utc))
+        assert bool(result) is expected
+        if expected:
+            assert result[0]['dsl']['template_id'] == 'hkjc_days_ind'
+            assert result[0]['dsl']['domain'] == 'hkjc'

@@ -37,7 +37,7 @@ def arm(name):
 @pytest.mark.parametrize('name', dsl.TEMPLATES)
 def test_examples(name):
     accepted, reasons = dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES)
-    assert accepted == (name in ('days_ind', 'venue_poor', 'third_up', 'trip_cut', 'hyp_gap', 'exclude_game_hcp'))
+    assert accepted == (name in ('days_ind', 'venue_poor', 'third_up', 'trip_cut', 'hkjc_draw_one', 'hkjc_days_ind', 'hyp_gap', 'exclude_game_hcp'))
     if name == 'home_revert':
         assert any('blocked_open_prefix' in reason for reason in reasons)
     else:

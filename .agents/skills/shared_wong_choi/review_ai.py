@@ -534,7 +534,13 @@ def register(domain: str, day: str, hyps: list[dict], today: str | None = None, 
     import fcntl
     path = ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    born = today or Date.today().isoformat()
+    if today:
+        born = today
+    elif domain == "hkjc":
+        from hypothesis_judge import hk_today
+        born = hk_today().isoformat()  # HKJC 一律香港日期（同一個 helper）
+    else:
+        born = Date.today().isoformat()
     lock = open(path.with_suffix(".lock"), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
@@ -1044,7 +1050,7 @@ def weekly(telegram: bool = False, today: str | None = None) -> dict:
     sweep_dir = reviews_dir.parent / "health_sweep"
     try:                                   # L3 假設驗證：只用出世之後嘅新數據，夠數判一次就鎖（結果寫返假設帳，Opus 會讀）
         import hypothesis_judge
-        hypothesis_judge.run(until, telegram=telegram)
+        hypothesis_judge.run(today, telegram=telegram)
     except Exception as exc:  # noqa: BLE001
         print(f"hypothesis_judge 失敗：{exc}", file=sys.stderr)
     try:                                   # 改善空間清單（Kelvin 2026-11-26：唔准假設已經做晒）

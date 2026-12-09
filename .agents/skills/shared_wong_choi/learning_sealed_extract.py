@@ -169,6 +169,14 @@ def _racing(manifest, sources, key, atom):
         if not value:
             raise ValueError('atom_mismatch')
         label_atom = atom
+    elif manifest['domain'] == 'hkjc' and atom == 'draw:1檔':
+        # Exact barrier, not a second definition of a good/inside draw.
+        barrier = horse.get('barrier') or horse.get('draw')
+        if type(barrier) not in (str, int) or not re.fullmatch(r'[1-9][0-9]*', str(barrier)):
+            raise ValueError('missing_atom_value')
+        if int(barrier) != 1:
+            raise ValueError('atom_mismatch')
+        label_atom = atom
     else:
         prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
         days = hkjc_days_from_logic(horse, info) if manifest['domain'] == 'hkjc' else (prep.get('days_since_last_run') if prep else horse.get('days_since_last'))
