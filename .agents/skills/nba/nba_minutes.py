@@ -53,15 +53,23 @@ class StarterSet(set):
 def starters(event_id: str, day: date, *, get=None) -> set[str]:
     """ESPN athlete ids that started one final game; cached for good once read."""
     path = _starters_path(str(event_id))
+    legacy = False
     try:
         cached = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(cached, dict):
+        if (isinstance(cached, dict) and isinstance(cached.get("started"), list)
+                and isinstance(cached.get("known"), list)
+                and all(isinstance(x, str) for x in cached["started"] + cached["known"])):
             return StarterSet(cached["started"], cached["known"])
-        return StarterSet(cached, cached)  # legacy cache did not preserve missing flags
-    except (OSError, ValueError):
+        legacy = isinstance(cached, list)
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     import nba_espn_lineups
-    summary = nba_espn_lineups.fetch_summary(str(event_id), day, get=get)
+    try:
+        summary = nba_espn_lineups.fetch_summary(str(event_id), day, get=get)
+    except Exception:
+        if legacy:
+            return StarterSet([], [])
+        raise
     found = sorted({str((a.get("athlete") or {}).get("id") or "")
                     for side in (summary.get("boxscore") or {}).get("players") or []
                     for a in ((side.get("statistics") or [{}])[0].get("athletes") or [])
@@ -74,7 +82,7 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps({"started": found, "known": known}), encoding="utf-8")
+            tmp.write_text(json.dumps({"version": 2, "started": found, "known": known}), encoding="utf-8")
             os.replace(tmp, path)
         except OSError:
             pass
@@ -102,7 +110,11 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
             if not p.get("espn_id") or p["MIN"] <= 0:
                 continue
             if started is None:
-                started = starters_of(game)
+                try:
+                    started = starters_of(game)
+                except Exception:
+                    # A malformed or unavailable box score leaves this game's role unknown.
+                    started = StarterSet([], [])
             history[p["espn_id"]].append((game["date"], p["team"], p["MIN"], (p["espn_id"] in started if not hasattr(started, "known") or p["espn_id"] in started.known else None)))
             if p["team"] == team:
                 played.add(p["espn_id"])

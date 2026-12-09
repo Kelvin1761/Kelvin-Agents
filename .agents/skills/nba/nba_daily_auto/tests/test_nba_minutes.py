@@ -44,3 +44,52 @@ def test_missing_starter_flags_are_unknown():
         return M.StarterSet([], ['p'] if int(g['event_id']) <= 2 else [])
     f = M.team_features(games, 'AAA', date(2026, 11, 6), lookup)['p']
     assert f['start_known'] == 2 and f['start_share'] == 0
+
+
+def test_legacy_starters_cache_is_rebuilt_with_known_flags(tmp_path, monkeypatch):
+    import json
+    import nba_espn_lineups
+    path = tmp_path / 'game.json'
+    path.write_text(json.dumps(['a', 'b']))
+    monkeypatch.setattr(M, '_starters_path', lambda _: path)
+    summary = {'boxscore': {'players': [{'statistics': [{'athletes': [
+        {'athlete': {'id': 'a'}, 'starter': True},
+        {'athlete': {'id': 'b'}},
+        {'athlete': {'id': 'c'}, 'starter': False},
+    ]}]}]}}
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', lambda *a, **kw: summary)
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == {'a'} and result.known == {'a', 'c'}
+    assert json.loads(path.read_text())['version'] == 2
+
+
+def test_starter_cache_timeout_preserves_known_or_marks_legacy_unknown(tmp_path, monkeypatch):
+    import json
+    import nba_espn_lineups
+    path = tmp_path / 'game.json'
+    monkeypatch.setattr(M, '_starters_path', lambda _: path)
+    def timeout(*args, **kwargs):
+        raise TimeoutError('ESPN timeout')
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', timeout)
+    path.write_text(json.dumps({'started': ['a'], 'known': ['a', 'b']}))
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == {'a'} and result.known == {'a', 'b'}
+    path.write_text(json.dumps(['a']))
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == set() and result.known == set()
+    assert json.loads(path.read_text()) == ['a']
+
+
+def test_malformed_legacy_boxscore_only_marks_that_game_unknown(tmp_path, monkeypatch):
+    import nba_espn_lineups
+    monkeypatch.setattr(M, '_starters_path', lambda event: tmp_path / f'{event}.json')
+    (tmp_path / '3.json').write_text('["p"]')
+    def fetch(event, *args, **kwargs):
+        stats = [None] if event == '3' else [{'athletes': [{'athlete': {'id': 'p'}, 'starter': True}]}]
+        return {'boxscore': {'players': [{'statistics': stats}]}}
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', fetch)
+    games = [_game(f'2026-11-0{i}', str(i), {'p': 30}) for i in range(1, 6)]
+    features = M.team_features(games, 'AAA', date(2026, 11, 6),
+                               lambda game: M.starters(game['event_id'], date.fromisoformat(game['date'])))['p']
+    assert features['games'] == 5 and features['start_known'] == 4
+    assert features['start_share'] == .8 and features['started_prev'] is True

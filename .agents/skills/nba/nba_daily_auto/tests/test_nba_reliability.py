@@ -141,3 +141,42 @@ def test_old_model_picked_rows_are_not_current_selection_evidence(tmp_path):
     _change_models(tmp_path, 'calibrated:old:fixture')
     report = rel.build(DAY, tmp_path, epoch='2026-10-01')
     assert report['picked']['n'] == 0 and report['picked_status'] == 'insufficient_n'
+
+
+def test_selection_health_counts_mixed_models_by_game(tmp_path, monkeypatch):
+    monkeypatch.setattr(rel, 'CALIBRATION_EPOCH', DAY)
+    monkeypatch.setattr(rel, 'current_model_id', lambda: 'nba_engine:ms2m3:fixture')
+    common = {'target_date': DAY, 'game_tag': 'AAA_BBB', 'post_tip': False,
+              'late_write': False, 'tip_unknown': False}
+    rows = [dict(common, row_type='price_obs'),
+            dict(common, row_type='model_obs', snapshot_id='s1', snapshot_role='production',
+                 snapshot_created_at='2026-10-22T10:00:00+11:00', p_final=.7,
+                 player='A', probability_model_id='nba_engine:ms2m3:fixture', picked_in=[]),
+            dict(common, row_type='model_obs', snapshot_id='s1', snapshot_role='production',
+                 snapshot_created_at='2026-10-22T10:00:00+11:00', p_final=.6,
+                 player='B', probability_model_id='nba_engine:ms2m2:fixture', picked_in=['1'])]
+    ledger.append_rows(tmp_path, DAY, rows)
+    day = rel.selection_health(DAY, tmp_path)['days'][0]
+    assert day['analysed_games'] == 1 and day['coverage_complete'] and day['banker_games'] == 1
+    rows[1]['p_final'] = None
+    rows[2]['p_final'] = 'nan'
+    other = tmp_path / 'invalid'
+    ledger.append_rows(other, DAY, rows)
+    assert rel.selection_health(DAY, other)['days'][0]['analysed_games'] == 0
+
+
+def test_selection_health_three_legacy_days_do_not_alert(tmp_path, monkeypatch):
+    monkeypatch.setattr(rel, 'CALIBRATION_EPOCH', '2026-10-20')
+    monkeypatch.setattr(rel, 'current_model_id', lambda: 'nba_engine:ms2m3:current')
+    for day in ('2026-10-20', '2026-10-21', '2026-10-22'):
+        common = {'target_date': day, 'game_tag': 'AAA_BBB', 'post_tip': False,
+                  'late_write': False, 'tip_unknown': False}
+        rows = [dict(common, row_type='price_obs')]
+        for player, identity in [('A', 'nba_engine:ms2m2:old'), ('B', 'nba_engine:ms:old')]:
+            rows.append(dict(common, row_type='model_obs', snapshot_id='s1', snapshot_role='production',
+                             snapshot_created_at=f'{day}T10:00:00+11:00', p_final=.7,
+                             player=player, probability_model_id=identity, picked_in=[]))
+        ledger.append_rows(tmp_path, day, rows)
+    health = rel.selection_health('2026-10-22', tmp_path)
+    assert health['status'] == 'observing' and health['zero_banker_runs'] == 0
+    assert all(day['analysed_games'] == 0 for day in health['days'])
