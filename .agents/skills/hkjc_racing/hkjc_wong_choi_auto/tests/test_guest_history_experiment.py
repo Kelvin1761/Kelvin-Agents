@@ -1,8 +1,22 @@
 import sys
+import importlib.util
 from pathlib import Path
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from hkjc_racing_engine.features.jockey import guest_history_rating  # noqa: E402
+
+
+def test_replay_rejects_cutoff_before_opening(tmp_path):
+    repo = Path(__file__).resolve().parents[5]
+    spec = importlib.util.spec_from_file_location(
+        'guest_replay_dev', repo / 'docs/experiments/patches/hkjc_guest_history/replay_dev.py')
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+    meeting = tmp_path / '2024-07-01_ShaTin'
+    meeting.mkdir()
+    with pytest.raises(ValueError, match='outside authorised'):
+        replay.sample_hash([meeting])
 
 
 def test_future_same_day_cross_season_and_alias():
