@@ -12,7 +12,7 @@ import learning_proposer as proposer
 import learning_quota as quota
 import learning_registry as registry
 import quarterly_screen as screen
-from test_learning_registry import setup, NOW
+from test_learning_registry import setup, signed_package, NOW
 
 
 def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None):
@@ -29,6 +29,14 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
            'program_sha256': au.program_sha256()}
     sha = au.seal_frozen(root, doc)
     return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}
+
+
+@pytest.fixture(autouse=True)
+def _legacy_registration_unit_tests(monkeypatch):
+    # These pre-PR5 unit fixtures use synthetic review hashes; actual bundle
+    # verification is exercised separately in test_learning_signoff.py.
+    import learning_signoff
+    monkeypatch.setattr(learning_signoff, 'verify_bundle', lambda *args: None)
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +114,7 @@ def register_process(root, arm, package, out):
 
 def test_competing_processes_and_retry(tmp_path):
     arm, package = setup(tmp_path)
+    package = signed_package(tmp_path, package)
     other = json.loads(json.dumps(package))
     ctx = multiprocessing.get_context('spawn'); out = ctx.Queue()
     ps = [ctx.Process(target=register_process, args=(tmp_path, arm, p, out)) for p in (package, other)]
@@ -288,7 +297,7 @@ def test_proposer_to_registry_and_missing_evidence(tmp_path):
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]})[0]
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
-    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
+    package = {'metadata': proposal['metadata'], 'signoff': {'provenance': {}, 'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=proposal['power']['result_sha256'], signed_at=NOW.isoformat(),
                               frozen_sha256=proposal['power']['frozen']['sha256'])
@@ -615,7 +624,7 @@ def test_registry_rejects_changed_split(tmp_path, monkeypatch):
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
-    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
+    package = {'metadata': proposal['metadata'], 'signoff': {'provenance': {}, 'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
     original = Path.read_bytes
     def guarded(path):
         if path == base:
