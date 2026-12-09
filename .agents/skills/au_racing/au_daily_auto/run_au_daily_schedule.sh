@@ -73,22 +73,21 @@ fi
 # session 換咗去 tennis 分支。嗰次啱啱好仍然含住所有 AU 修正 —— 但一條舊分支就
 # 會靜靜咁用舊模型評分，而冇任何嘢會投訴。
 #
-# `sb_archive_meeting_ids.json` 係已追蹤但又會俾 run 寫入，所以 ff 會被拒。
-# ⚠️ 一度用 `git checkout --` 還原佢，並且註解寫「掉咗唔會錯」—— 嗰句係錯嘅。
-# 2026-08-12 實測：咁樣每次 run 開頭都抹走上一次 run 寫入嘅 meeting ID，於是
-# 10:00 覆核五個場次全部報「對應表冇呢個場次」，退出馬同場地變化一個都覆核唔到。
-# 覆盤路徑會由索引頁重新推導，但覆核路徑唔會，佢直接放棄。
-# 而家改成：影一份本機版 → checkout 讓 ff 過 → 做並集合併返去。
+# 舊版可能將新增場次寫入 repo；先遷移到 runtime cache，保留 dirty 檔待人處理。
 if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
   MAPPING=".agents/skills/au_racing/data/sb_archive_meeting_ids.json"
-  MAP_BAK=""
   WC_AU_CODE_UPDATE_WARNING=""
   export WC_AU_CODE_UPDATE_WARNING
-
-  # 先判斷 branch 關係，先至掂會由 live run 寫入嘅 mapping。production branch
-  # 分叉時 fast-forward 必定失敗；嗰陣 checkout mapping 只會製造中途 crash
-  # 抹走上一個 run 新增 meeting ID 嘅窗口，完全冇更新收益。
-  if ! git fetch --quiet origin 2>/dev/null; then
+  if ! git diff --quiet -- "$MAPPING" 2>/dev/null; then
+    MAP_SEED="$(mktemp -t wc_mapping_seed)"
+    if ! git show "HEAD:$MAPPING" > "$MAP_SEED" || ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" --migrate "$MAP_SEED" "$MAPPING"; then
+      rm -f "$MAP_SEED"
+      print -r -- "FATAL: 舊 meeting-ID mapping 遷移失敗，今次唔開工" >&2
+      exit 1
+    fi
+    rm -f "$MAP_SEED"
+    WC_AU_CODE_UPDATE_WARNING="舊 meeting-ID mapping 已遷移至 cache；repo 仍有本機改動，請人手處理"
+  elif ! git fetch --quiet origin 2>/dev/null; then
     WC_AU_CODE_UPDATE_WARNING="git fetch 失敗 —— 未能核實 production code 係咪最新，今次用現有版本"
   else
     AHEAD=0
@@ -98,45 +97,11 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
       read -r AHEAD BEHIND <<< "$COUNTS"
     fi
     if [ "$BEHIND" -eq 0 ] 2>/dev/null; then
-      : # 已包含 origin/main；local commits 可以照留。
+      :
     elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward；今次用現有版本，要人手合併 origin/main"
-    else
-      # 新版對應表已經寫去資料根 runtime cache，唔再改 repo 檔；
-      # 只有舊式遺留（repo 檔本身 dirty）先做備份／checkout／並集合併，免得無故改寫 repo 檔變 dirty。
-      if git diff --quiet -- "$MAPPING" 2>/dev/null; then
-        if ! git merge --ff-only --quiet origin/main 2>/dev/null; then
-          WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
-        fi
-      else
-        MAP_BAK="$(mktemp -t wc_mapping)"
-        cp "$MAPPING" "$MAP_BAK" 2>/dev/null || true
-
-        restore_mapping() {
-          if [ -n "${MAP_BAK:-}" ] && [ -s "$MAP_BAK" ]; then
-            /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK" \
-              >/dev/null 2>&1 || cp "$MAP_BAK" "$MAPPING"
-            rm -f "$MAP_BAK"
-            MAP_BAK=""
-          fi
-        }
-        trap restore_mapping EXIT HUP INT TERM
-
-        git checkout --quiet -- "$MAPPING" 2>/dev/null || true
-        if git merge --ff-only --quiet origin/main 2>/dev/null; then
-          if [ -s "$MAP_BAK" ] && ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK"; then
-            cp "$MAP_BAK" "$MAPPING"
-            print -r -- "FATAL: 更新 code 後合併 meeting-ID mapping 失敗；已還原本機 mapping，今次唔開工" >&2
-            exit 1
-          fi
-          rm -f "$MAP_BAK"
-          MAP_BAK=""
-        else
-          restore_mapping
-          WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
-        fi
-        trap - EXIT HUP INT TERM
-      fi
+      WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward"
+    elif ! git merge --ff-only --quiet origin/main 2>/dev/null; then
+      WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
     fi
   fi
   if [ -n "$WC_AU_CODE_UPDATE_WARNING" ]; then

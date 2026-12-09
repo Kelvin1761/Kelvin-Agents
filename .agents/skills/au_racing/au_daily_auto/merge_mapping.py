@@ -18,29 +18,27 @@ import sys
 from pathlib import Path
 
 
-def merge(local: Path, incoming: Path) -> tuple[int, int]:
-    def load(p):
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-
-    a, b = load(local), load(incoming)
-    added = [k for k in a if k not in b]
-    out = dict(b)
-    out.update(a)   # 本機新寫入嘅優先保留
-    local.write_text(json.dumps(out, ensure_ascii=False, indent=2),
-                     encoding="utf-8")
-    return len(added), len(out)
-
-
 def main() -> int:
-    if len(sys.argv) < 3:
-        print("用法：merge_mapping.py <本機檔> <git 版本檔>")
-        return 2
-    kept, total = merge(Path(sys.argv[1]), Path(sys.argv[2]))
-    print(f"對應表合併：保住本機 {kept} 個新場次，共 {total} 條")
-    return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "--migrate":
+        root = Path(__file__).resolve().parents[4]
+        sys.path.insert(0, str(root))
+        from wongchoi_paths import (_read_sb_mapping, atomic_write_text,
+                                    sb_archive_meeting_ids_cache_path,
+                                    sb_archive_meeting_ids_read_path)
+        seed, legacy = Path(sys.argv[2]), Path(sys.argv[3])
+        try:
+            combined = _read_sb_mapping(seed)
+            combined.update(_read_sb_mapping(legacy))
+            cache = sb_archive_meeting_ids_cache_path()
+            if cache.exists():
+                combined.update(_read_sb_mapping(sb_archive_meeting_ids_read_path(seed)))
+            atomic_write_text(cache, json.dumps(combined, ensure_ascii=False, separators=(",", ":")))
+        except (OSError, ValueError) as exc:
+            print(f"FATAL: meeting-ID 遷移失敗：{exc}", file=sys.stderr)
+            return 1
+        return 0
+    print("用法：merge_mapping.py --migrate <seed> <舊版對應表>")
+    return 2
 
 
 if __name__ == "__main__":

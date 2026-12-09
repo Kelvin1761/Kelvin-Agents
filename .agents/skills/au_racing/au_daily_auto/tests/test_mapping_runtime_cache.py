@@ -71,7 +71,7 @@ def test_save_mapping_writes_runtime_cache_atomically_without_touching_repo_seed
     assert cache_file.is_file()
     raw = cache_file.read_text(encoding="utf-8")
     assert "\n" not in raw
-    assert json.loads(raw) == payload
+    assert json.loads(raw) == {**json.loads(original_seed_bytes), **payload}
     assert list(cache_file.parent.iterdir()) == [cache_file]
     assert seed.read_bytes() == original_seed_bytes
 
@@ -118,6 +118,7 @@ def test_au_readers_prefer_runtime_cache_when_present(
         }
     }
     S.save_mapping(cached)
+    cached = {**json.loads(seed.read_text(encoding="utf-8")), **cached}
 
     assert cache_file.is_file()
     assert S.mapping_read_path() == cache_file
@@ -188,3 +189,49 @@ def test_explicit_mapping_path_overrides_runtime_cache(
 def test_run_au_daily_schedule_only_merges_mapping_when_repo_file_is_dirty() -> None:
     runner = (AU_DAILY_DIR / "run_au_daily_schedule.sh").read_text(encoding="utf-8")
     assert 'git diff --quiet -- "$MAPPING"' in runner
+
+
+def test_incomplete_cache_is_repaired_and_passed_to_results_ingest(tmp_data_root, capsys):
+    seed = wongchoi_paths.SB_ARCHIVE_MEETING_IDS_SEED
+    seed_data = json.loads(seed.read_text(encoding="utf-8"))
+    cache = wongchoi_paths.sb_archive_meeting_ids_cache_path()
+    cache.parent.mkdir(parents=True)
+    extra = {"new": {"date": "2026-12-09", "slug": "test", "meetingId": "9", "races": ["1"]}}
+    cache.write_text(json.dumps(extra), encoding="utf-8")
+    with mock.patch.object(S, "WORK_DIR", tmp_data_root / "work"), mock.patch.object(S, "run_cmd", return_value=(1, "failed")) as cmd:
+        S.step_ingest_results(mock.MagicMock(), from_date="2026-01-01")
+    args = cmd.call_args_list[0].args[0]
+    passed = Path(args[args.index("--mapping") + 1])
+    assert json.loads(passed.read_text()) == {**seed_data, **extra}
+    assert "⚠️" in capsys.readouterr().out
+
+
+def test_corrupt_cache_is_never_passed_to_results_ingest(tmp_data_root, capsys):
+    seed = wongchoi_paths.SB_ARCHIVE_MEETING_IDS_SEED
+    cache = wongchoi_paths.sb_archive_meeting_ids_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text("{broken", encoding="utf-8")
+    with mock.patch.object(S, "WORK_DIR", tmp_data_root / "work"), mock.patch.object(S, "run_cmd", return_value=(1, "failed")) as cmd:
+        S.step_ingest_results(mock.MagicMock(), from_date="2026-01-01")
+    args = cmd.call_args_list[0].args[0]
+    passed = Path(args[args.index("--mapping") + 1])
+    assert json.loads(passed.read_text()) == json.loads(seed.read_text())
+    assert "⚠️" in capsys.readouterr().out
+
+
+def test_legacy_migration_preserves_seed_legacy_and_cache(tmp_data_root, tmp_path):
+    import subprocess
+
+    seed = wongchoi_paths.SB_ARCHIVE_MEETING_IDS_SEED
+    seed_data = json.loads(seed.read_text(encoding="utf-8"))
+    legacy = tmp_path / "legacy.json"
+    extra = {"legacy": {"date": "2026-12-09", "slug": "test", "meetingId": "9", "races": ["1"]}}
+    legacy.write_text(json.dumps({**seed_data, **extra}))
+    cache_extra = {"cached": {"date": "2026-12-10", "slug": "test", "meetingId": "10", "races": ["2"]}}
+    cache = wongchoi_paths.sb_archive_meeting_ids_cache_path()
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({**seed_data, **cache_extra}))
+    before = legacy.read_bytes()
+    subprocess.run([sys.executable, str(AU_DAILY_DIR / "merge_mapping.py"), "--migrate", str(seed), str(legacy)], check=True)
+    assert json.loads(cache.read_text()) == {**seed_data, **extra, **cache_extra}
+    assert legacy.read_bytes() == before

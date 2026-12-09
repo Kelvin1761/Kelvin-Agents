@@ -236,11 +236,42 @@ def sb_archive_meeting_ids_cache_path() -> Path:
 
 
 def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
-    """AU Sportsbet 場次對應表讀取路徑：優先讀 runtime cache，冇就退返 repo seed。"""
-    return resolve_runtime_cache_read(
-        sb_archive_meeting_ids_cache_path(),
-        seed_path or SB_ARCHIVE_MEETING_IDS_SEED,
-    )
+    """Validate the cache and repair incomplete entries against the repository seed."""
+    seed = Path(seed_path or SB_ARCHIVE_MEETING_IDS_SEED)
+    cache = sb_archive_meeting_ids_cache_path()
+    base = _read_sb_mapping(seed)
+    if not cache.exists():
+        return seed
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+        valid = isinstance(data, dict) and all(_valid_sb_entry(k, v) for k, v in data.items())
+        if valid and len(data) >= len(base) and base.keys() <= data.keys():
+            return cache
+        partial = {k: v for k, v in data.items() if _valid_sb_entry(k, v)} if isinstance(data, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        partial = {}
+    print(f"⚠️ Sportsbet mapping cache 不完整或損毀：{cache}；合併 repo seed")
+    base.update(partial)
+    try:
+        atomic_write_text(cache, json.dumps(base, ensure_ascii=False, separators=(",", ":")))
+        return cache
+    except OSError as exc:
+        print(f"⚠️ 修復 cache 失敗，改用 seed：{exc}")
+        return seed
+
+
+def _valid_sb_entry(key, value) -> bool:
+    return (isinstance(key, str) and isinstance(value, dict)
+            and all(isinstance(value.get(k), str) for k in ("date", "slug", "meetingId"))
+            and isinstance(value.get("races"), list)
+            and all(isinstance(race, str) for race in value["races"]))
+
+
+def _read_sb_mapping(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(_valid_sb_entry(k, v) for k, v in data.items()):
+        raise ValueError(f"Invalid Sportsbet mapping: {path}")
+    return data
 
 
 def au_historical_results_csv(root: Path | None = None) -> Path:

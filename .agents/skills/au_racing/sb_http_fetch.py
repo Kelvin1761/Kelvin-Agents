@@ -220,7 +220,7 @@ class HttpFetcher:
         elif MEETING_IDS != _DEFAULT_MEETING_IDS:
             candidates = (MEETING_IDS,)
         else:
-            candidates = (sb_archive_meeting_ids_cache_path(), MEETING_IDS)
+            candidates = (sb_archive_meeting_ids_read_path(MEETING_IDS),)
         mapping = {}
         for path in candidates:
             try:

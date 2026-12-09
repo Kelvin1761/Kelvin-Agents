@@ -1093,10 +1093,7 @@ def mapping_read_path() -> Path:
 
 def load_mapping() -> dict:
     """載入 Sportsbet 場次對應表：優先讀資料根 runtime cache，冇或損毀先退返 repo seed。"""
-    if MEETING_IDS != _DEFAULT_MEETING_IDS:
-        candidates = (MEETING_IDS,)
-    else:
-        candidates = (sb_archive_meeting_ids_cache_path(), MEETING_IDS)
+    candidates = (mapping_read_path(),)
     for path in candidates:
         try:
             if path.is_file() and path.stat().st_size > 0:
@@ -1111,7 +1108,9 @@ def save_mapping(mapping: dict) -> None:
 
     ⚠️ 保持原本嘅**單行 compact** 格式，方便檢查同對比。
     """
-    payload = json.dumps(mapping, ensure_ascii=False, separators=(",", ":"))
+    existing = load_mapping()
+    existing.update(mapping)
+    payload = json.dumps(existing, ensure_ascii=False, separators=(",", ":"))
     atomic_write_text(mapping_write_path(), payload, encoding="utf-8")
 
 

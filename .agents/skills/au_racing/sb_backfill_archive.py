@@ -108,8 +108,7 @@ def load_meeting_ids(path=None):
     elif MEETING_IDS != _DEFAULT_MEETING_IDS:
         candidates = (MEETING_IDS,)
     else:
-        from wongchoi_paths import sb_archive_meeting_ids_cache_path
-        candidates = (sb_archive_meeting_ids_cache_path(), MEETING_IDS)
+        candidates = (default_meeting_ids_path(),)
     last_exc = None
     last_path = candidates[-1]
     for candidate in candidates:
