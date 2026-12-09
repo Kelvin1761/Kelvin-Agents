@@ -22,6 +22,7 @@ Usage:
 
 import argparse
 import json
+import hashlib
 import io
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -40,6 +41,7 @@ SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
 from nba_schedule import canonical_team_abbr, canonical_game_tag, events_for_sydney_date, event_sydney_date  # noqa: E402
+from nba_game_void import game_void_reason  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 
@@ -111,6 +113,7 @@ def espn_scoreboard_games(events):
             games.append({
                 "gameId": ESPN_ID_PREFIX + str(event["id"]),
                 "gameStatusText": status.get("detail") or status.get("name") or "",
+                "espnStatus": status.get("name") or "",
                 "homeTeam": {"teamTricode": canonical_team_abbr(teams["home"]["abbreviation"]),
                              "teamName": teams["home"].get("name") or "?", "score": None},
                 "awayTeam": {"teamTricode": canonical_team_abbr(teams["away"]["abbreviation"]),
@@ -505,6 +508,28 @@ def _frozen_schedule(folder, target_date):
         return None
 
 
+def _frozen_starts(folder, target_date):
+    """Earliest sealed starts and ESPN IDs, verified against each manifest."""
+    from pathlib import Path
+    result = {}
+    for snap in sorted((Path(folder) / '_prediction_snapshots').glob('*')):
+        try:
+            manifest = json.loads((snap / 'manifest.json').read_text())
+            if manifest.get('target_date') != target_date:
+                continue
+            entry = next(x for x in manifest['files'] if x['name'] == 'Tip_Off_Times.sealed.json')
+            raw = (snap / entry['name']).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != entry['sha256']:
+                continue
+            seal = json.loads(raw)
+            for tag, value in seal.get('games', {}).items():
+                if value.get('start_utc') and value.get('espn_event_id'):
+                    result.setdefault(canonical_game_tag(tag), value)
+        except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
+            continue
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description='NBA Reflector Results Fetcher')
     parser.add_argument('--date', required=True, 
@@ -541,6 +566,15 @@ def main():
     valid_ids = None
     failed_dates = []
     frozen_tags = set()
+    starts = _frozen_starts(target_dir, args.sydney_date) if args.sydney_date else {}
+    old_voids = {}
+    old_path = os.path.join(target_dir, f'Results_Brief_{game_date_file}.json')
+    try:
+        old = json.load(open(old_path, encoding='utf-8'))
+        if old.get('_version') == 'RESULTS_BRIEF_V1' and old.get('date') == game_date_file:
+            old_voids = {_matchup(g): g for g in old.get('games', []) if g.get('void_reason')}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
     if args.sydney_date:
         target = date.fromisoformat(args.sydney_date)
         dates = [(target - timedelta(days=1)).isoformat(), target.isoformat()]
@@ -588,7 +622,7 @@ def main():
     espn = espn_index(espn_events) if espn_ok else None
     games = fetch_scoreboard(game_date_file, espn_events)
 
-    if not games:
+    if not games and not (espn_ok and starts):
         print("❌ 該日期冇 NBA 賽事，或 ESPN 呼叫失敗")
         sys.exit(1)
 
@@ -613,7 +647,24 @@ def main():
         seen_ids.add(game.get('gameId'))
         game_day = _us_day(index_days.get(tag, game_date_file))
         may_settle = ((datetime.now(timezone.utc).date() - game_day).days >= 2) if game_day else boxscore_may_settle
-        result = process_game(game, boxscore_may_settle=may_settle, espn=espn, day=game_day)
+        old_void = old_voids.get((canonical_team_abbr(game['awayTeam']['teamTricode']),
+                                  canonical_team_abbr(game['homeTeam']['teamTricode'])))
+        sealed = starts.get(canonical_game_tag(tag), {})
+        event_id = str(game.get('gameId', '')).removeprefix(ESPN_ID_PREFIX)
+        # A different ESPN event is a new game, never the old bet's result.
+        if sealed and event_id != str(sealed.get('espn_event_id')):
+            continue
+        source_void = game_void_reason({'status': game.get('gameStatusText'), 'espn_status': game.get('espnStatus')})
+        result = old_void or process_game(game, boxscore_may_settle=may_settle and not source_void, espn=espn, day=game_day)
+        if source_void and not old_void:
+            result['void_reason'] = source_void
+        if sealed:
+            result['original_start_time'] = sealed['start_utc']
+        reason = game_void_reason(result)
+        if reason:
+            result['void_reason'] = reason
+            if reason == 'no_result_48h':
+                print(f'⚠️ {tag}: no_result_48h — 作廢不計')
         if str(game.get('gameId', '')).startswith(ESPN_ID_PREFIX):
             event_id = str(game['gameId'])[len(ESPN_ID_PREFIX):]
             result['espn_event_id'] = event_id
@@ -621,7 +672,7 @@ def main():
             sydney_day = event_sydney_date(event) if event else None
             result['sydney_date'] = sydney_day.isoformat() if sydney_day else args.sydney_date
         results.append(result)
-        if re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(result.get('status') or '').strip(), re.IGNORECASE):
+        if result.get('void_reason') or re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(result.get('status') or '').strip(), re.IGNORECASE):
             final_tags.add(canonical_game_tag(tag))
         
         score = result['final_score']
@@ -632,6 +683,23 @@ def main():
             for alert in result['low_minutes_alert']:
                 print(f"    ⚠️ 低上場時間: {alert}")
 
+    # ESPN may remove a postponed event from the original day's board.
+    for tag, sealed in starts.items():
+        if canonical_game_tag(tag) in final_tags or any(_matchup(r) == tuple(tag.split('_')) for r in results):
+            continue
+        old = old_voids.get(tuple(tag.split('_')))
+        away, home = tag.split('_')
+        ghost = old or {'game_id': 'espn:' + str(sealed['espn_event_id']), 'status': '',
+                        'original_start_time': sealed['start_utc'], 'away': {'team': away},
+                        'home': {'team': home}, 'players': [], 'final_score': '?', 'blowout': False,
+                        'sydney_date': args.sydney_date}
+        reason = game_void_reason(ghost)
+        if reason:
+            ghost['void_reason'] = reason
+            results.append(ghost)
+            final_tags.add(tag)
+            if reason == 'no_result_48h':
+                print(f'⚠️ {tag}: no_result_48h — 作廢不計')
     if frozen_tags:
         if not frozen_tags.issubset(final_tags):
             print(f"❌ 凍結賽程未全部完場: {sorted(frozen_tags - final_tags)}")

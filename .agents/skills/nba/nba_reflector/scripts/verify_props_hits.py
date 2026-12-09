@@ -202,7 +202,13 @@ def extract_legs_from_report(report_path):
 
 def verify_legs(legs, game_result):
     """Verify each leg against actual game results."""
+    from nba_game_void import game_void_reason
     verified = []
+    reason = game_void_reason(game_result)
+    if reason:
+        return [{**leg, 'game': game_result.get('final_score', '?'), 'status': '↩️ VOID_GAME',
+                 'actual': None, 'margin': None, 'cleared': None, 'outcome': 'void',
+                 'void_reason': reason} for leg in legs]
     players = game_result.get('players', [])
 
     for leg in legs:

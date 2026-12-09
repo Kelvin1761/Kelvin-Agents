@@ -646,3 +646,19 @@ def test_partial_index_does_not_settle_old_cross_day_game(root, tmp_path, monkey
     brief.write_text(json.dumps(data))
     assert ledger.settle(DAY, brief, root=root)['appended'] == 0
     assert not [row for row in ledger.read_rows(root, DAY) if row['row_type'] == 'settlement']
+
+
+def test_postponed_void_is_immutable_on_later_final(root, tmp_path):
+    snap = _snapshot(tmp_path / 'live', role='production', created=TIP - timedelta(hours=12),
+                     extraction='2026-10-22 00:30:00', legs=LEGS)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=12))
+    brief = _brief(tmp_path / 'Results_Brief_2026-10-21.json')
+    final = brief.read_text()
+    payload = json.loads(final)
+    payload['games'][0]['status'] = 'Postponed'
+    brief.write_text(json.dumps(payload))
+    assert ledger.settle(DAY, brief, now=TIP + timedelta(hours=2))['appended'] == 3
+    rows = [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement']
+    assert all(r['outcome'] == 'void' and r['void_reason'] == 'game_postponed' for r in rows)
+    brief.write_text(final)
+    assert ledger.settle(DAY, brief, now=TIP + timedelta(days=5))['appended'] == 0
