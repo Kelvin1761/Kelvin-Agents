@@ -894,8 +894,8 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(set(repair.alert_state), {"good"})
 
     def test_r3_dynamic_error_details_are_stable(self):
-        a = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-10T12:30:00 pid=123 /tmp/run123 failed", "exit": 1, "failed_step": "extract"}}
-        b = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-11T13:31:00 pid=456 /tmp/run456 failed", "exit": 1, "failed_step": "extract"}}
+        a = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-10T12:30:00 pid=123 /tmp/tmpab12cd34 failed", "exit": 1, "failed_step": "extract"}}
+        b = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-11T13:31:00 pid=456 /tmp/tmpzz98yy76 failed", "exit": 1, "failed_step": "extract"}}
         self.assertEqual(sr.SelfRepair._alert_details(a)[1], sr.SelfRepair._alert_details(b)[1])
 
     def test_r3_outbox_retry_does_not_swallow_new_failure(self):
@@ -1445,7 +1445,7 @@ def test_alert_fingerprint_keeps_stable_filenames_and_ignores_disk_amount():
     from self_repair import SelfRepair
     fp = lambda msg, label="x": SelfRepair._alert_details({"label": label, "reason": msg, "cause": {"message": msg}})[1]
     assert fp("FileNotFoundError: /Users/a/data/Racecard.md") != fp("FileNotFoundError: /Users/a/data/Results.md")
-    assert fp("tmp /private/tmp/abc123/out.json missing") == fp("tmp /private/tmp/zz999/out.json missing")
+    assert fp("tmp /private/tmp/tmpabc123/out.json missing") == fp("tmp /private/tmp/tmpzz9999/out.json missing")
     assert fp("碟淨 4.2 GB；安全清理今日已跑過", "disk") == fp("碟淨 3.1 GB；安全清理今日已跑過", "disk")
 
 
@@ -1453,5 +1453,6 @@ def test_alert_fingerprint_r4_edges():
     from self_repair import SelfRepair
     fp = lambda msg, label="x": SelfRepair._alert_details({"label": label, "reason": msg, "cause": {"message": msg}})[1]
     assert fp("missing /tmp/x1/Racecard") != fp("missing /tmp/x2/Results")
-    assert fp("missing /tmp/run123") == fp("missing /tmp/run456")
+    assert fp("missing /tmp/tmpa1b2c3d4") == fp("missing /tmp/tmpz9y8x7w6")
+    assert fp("missing /tmp/x/Race1") != fp("missing /tmp/x/Race2")
     assert fp("quota 10 GB exceeded", "job") != fp("quota 20 GB exceeded", "job")

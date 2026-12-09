@@ -1200,7 +1200,7 @@ class SelfRepair:
         # 只正規化暫存路徑（tmp／var/folders），保留穩定檔名，唔同檔缺失唔會被當同一故障。
         # 暫存路徑：目錄部分係隨機，剔走；保留檔名，只遮檔名入面嘅數字／hex 隨機片段。
         message = re.sub(r"(?<![\w])/(?:private/)?(?:tmp|var/folders)/\S*",
-                         lambda m: "<tmp>/" + re.sub(r"[0-9a-f]{8,}|\d+", "<id>", m.group(0).rsplit("/", 1)[-1]),
+                         lambda m: "<tmp>/" + re.sub(r"^tmp[a-z0-9_]{6,}|[0-9a-f]{8,}|(?<=-)\d{6,}$", "<id>", m.group(0).rsplit("/", 1)[-1]),
                          message)
         if key == "disk":
             # 低磁碟：餘量只供顯示，唔入指紋（其他告警嘅數值照計）。
