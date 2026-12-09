@@ -724,6 +724,7 @@ def settle(
     """Settle every leg the ledger knows about from the reflector's box scores."""
     sys.path.insert(0, str(NBA_SKILL))
     from nba_reflector.scripts.verify_props_hits import verify_legs
+    from nba_game_void import game_void_reason
 
     root = root or ledger_root()
     now = now or datetime.now(timezone.utc)
@@ -754,7 +755,7 @@ def settle(
                 wanted[key] = leg
     games = brief.get("games") or []
     if brief.get("index_partial") is True:
-        games = [game for game in games if game.get("sydney_date") == target_date]
+        games = []  # An incomplete scoreboard cannot authorize new settlements.
     sha = hashlib.sha256(raw).hexdigest()
     out = []
     for key, _leg in sorted(wanted.items(), key=lambda item: tuple(str(v) for v in item[0])):
@@ -765,9 +766,12 @@ def settle(
         status = str(game.get("status") or "").strip().lower()
         # Results_Brief uses Final, Final/OT, or Final (<verified source>).
         # Missing status and arbitrary text containing "final" are not proof.
-        if not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", status):
+        reason = game_void_reason(game, now=now)
+        if not reason and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", status):
             continue
         verified = verify_legs([{"player": player, "stat": market, "line": line}], game)[0]
+        if reason:
+            verified = {"outcome": "void", "status": "↩️ VOID_GAME", "actual": None}
         cleared = verified.get("cleared")
         if side == "under" and cleared is not None:
             cleared = not cleared
@@ -785,6 +789,7 @@ def settle(
             "row_type": "settlement", "schema": SCHEMA, "target_date": target_date,
             "game_tag": tag, "player": player, "market": market, "line": line, "side": side,
             "actual": verified.get("actual"), "minutes": verified.get("minutes"),
+            "void_reason": reason or verified.get("void_reason"),
             "outcome": outcome, "y": 1 if outcome == "hit" else 0 if outcome == "miss" else None,
             "verify_status": ("✅ HIT" if cleared else "❌ MISS") if side == "under" and cleared is not None
                              else verified.get("status"),

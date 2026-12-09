@@ -99,9 +99,9 @@ def test_zero_combo_results_must_cover_every_report(tmp_path):
 
 
 @pytest.mark.parametrize('status', ['Postponed', 'Canceled'])
-def test_postponed_or_cancelled_results_block_archive(tmp_path, status):
+def test_postponed_or_cancelled_results_allow_archive(tmp_path, status):
     path = tmp_path / 'results.json'
     path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': [
         {'game_id': '123', 'status': status,
          'away': {'team': 'BKN'}, 'home': {'team': 'CLE'}}]}))
-    assert archive.results_are_final(path) == (False, 'games_not_final:123')
+    assert archive.results_are_final(path) == (True, 'final')

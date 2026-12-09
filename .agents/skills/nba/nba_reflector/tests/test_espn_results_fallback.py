@@ -109,3 +109,34 @@ def test_no_nba_com_import_and_espn_goes_through_the_shared_client(monkeypatch):
     assert ok and events == EVENTS
     assert seen[0][1] is not None, "a closed day is cached for good"
     assert f.fetch_boxscore("0022600001") is None, "an nba.com game id is never fetched"
+
+
+def test_removed_and_rescheduled_event_keeps_original_void(monkeypatch, tmp_path):
+    monkeypatch.setattr(f, '_frozen_starts', lambda *_: {'MIA_ATL': {
+        'start_utc': '2026-10-28T23:30:00Z', 'espn_event_id': 'original'}})
+    monkeypatch.setattr(f, 'fetch_espn_events', lambda day: ([], True))
+    monkeypatch.setattr(sys, 'argv', ['x', '--date', '2026-10-28', '--sydney-date',
+                                     '2026-10-29', '--dir', str(tmp_path)])
+    f.main()
+    path = tmp_path / 'Results_Brief_2026-10-28.json'
+    first = json.loads(path.read_text())['games'][0]
+    assert first['void_reason'] == 'no_result_48h'
+    assert first['game_id'] == 'espn:original'
+    f.main()
+    assert json.loads(path.read_text())['games'][0]['void_reason'] == 'no_result_48h'
+
+
+def test_different_event_for_same_matchup_does_not_revive_old_bet(monkeypatch, tmp_path):
+    from nba_schedule import event_sydney_date
+    target = event_sydney_date(EVENTS[0]).isoformat()
+    monkeypatch.setattr(f, '_frozen_starts', lambda *_: {'MIA_ATL': {
+        'start_utc': '2026-10-01T12:00:00Z', 'espn_event_id': 'original'}})
+    monkeypatch.setattr(f, 'fetch_espn_events', lambda day: (EVENTS, True))
+    monkeypatch.setattr(f, 'fetch_boxscore', lambda gid, day=None: f.espn_boxscore(SUMMARY))
+    monkeypatch.setattr(sys, 'argv', ['x', '--date', '2026-10-28', '--sydney-date', target,
+                                     '--dir', str(tmp_path)])
+    f.main()
+    games = json.loads((tmp_path / 'Results_Brief_2026-10-28.json').read_text())['games']
+    assert len(games) == 1
+    assert games[0]['game_id'] == 'espn:original'
+    assert games[0]['void_reason'] == 'no_result_48h'

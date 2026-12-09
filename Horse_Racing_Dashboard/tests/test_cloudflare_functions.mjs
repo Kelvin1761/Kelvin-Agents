@@ -585,3 +585,33 @@ test("settlement endpoint contract only trusts native tennis and NBA reflector s
     "untrusted settlement source",
   );
 });
+
+test("NBA void proposals refund postponed and DNP combos without deriving a win", async () => {
+  const { applySettlementProposal, validateSettlementProposal } = await loadModule("../functions/api/settlements.js");
+  const existing = {
+    id: "nba-combo", sport: "nba", source_id: "nba:combo", bet_type: "combo",
+    odds: 3, stake: 2, status: "pending", version: 1,
+    legs: [{ odds: 2, status: "pending" }, { odds: 1.5, status: "pending" }],
+  };
+  const base = {
+    sport: "nba", source_id: existing.source_id, status: "void", source: "nba_reflector",
+    source_ref: "results.json", idempotency_key: "result:1",
+  };
+  assert.equal(validateSettlementProposal(base), "missing void reason");
+  const postponed = applySettlementProposal(existing, { ...base, reason: "game_postponed", legs: [] }, 200);
+  assert.equal(postponed.status, "void");
+  assert.equal(postponed.settlement_reason, "game_postponed");
+  assert.equal(postponed.payout, 2);
+  assert.equal(postponed.profit, 0);
+  assert.deepEqual(postponed.legs, existing.legs);
+  const dnp = applySettlementProposal(existing, { ...base, void_reason: "dnp", legs: [{ status: "won" }, { status: "void" }] }, 200);
+  assert.equal(dnp.status, "void");
+  assert.equal(dnp.settlement_reason, "dnp");
+  assert.equal(dnp.settlement_odds, 1);
+  assert.equal(dnp.payout, 2);
+  assert.deepEqual(dnp.legs.map(leg => leg.status), ["won", "void"]);
+  const lost = applySettlementProposal(existing, { ...base, status: "lost", legs: [{ status: "won" }, { status: "lost" }] }, 200);
+  assert.equal(lost.status, "lost");
+  assert.equal(lost.profit, -2);
+  assert.throws(() => applySettlementProposal(existing, { ...base, status: "won", legs: [{ status: "won" }, { status: "lost" }] }), /combo status does not match/);
+});

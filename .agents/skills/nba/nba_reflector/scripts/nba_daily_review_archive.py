@@ -29,6 +29,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parents[1] / "nba_daily_auto"))
 import nba_no_prediction  # noqa: E402
 from nba_reflector_orchestrator import verified_no_combo_reports  # noqa: E402
 from verify_props_hits import match_report_to_game  # noqa: E402
+from nba_game_void import game_void_reason  # noqa: E402
 
 DASHBOARD_BACKEND = WORKSPACE_ROOT / "Horse_Racing_Dashboard" / "backend"
 sys.path.insert(0, str(DASHBOARD_BACKEND))
@@ -62,12 +63,14 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
         games = brief["games"]
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return False, f"results_brief_unreadable:{exc}"
+    if brief.get("index_partial"):
+        return False, "results_index_partial"
     if brief.get("_version") != "RESULTS_BRIEF_V1" or not games:
         return False, "results_brief_empty_or_unsupported"
     pending = [
         str(game.get("game_id") or "?")
         for game in games
-        if "final" not in str(game.get("status") or "").lower()
+        if "final" not in str(game.get("status") or "").lower() and not game_void_reason(game)
     ]
     if pending:
         return False, "games_not_final:" + ",".join(pending)
