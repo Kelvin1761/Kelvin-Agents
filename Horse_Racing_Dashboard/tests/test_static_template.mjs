@@ -64,7 +64,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderGuestJockey, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3337,4 +3337,17 @@ test('learning board renders hypothesis context safely', () => {
   const html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   for (const text of ['舊 EXP', '樣本進度', '下一關', '卡住原因', 'EXP-20260101-01', '等數據']) assert.ok(html.includes(text));
   assert.ok(!html.includes('<REJECT>'));
+});
+
+
+test("guest jockey chip is display only and does not duplicate jockey tags", () => {
+  const api = loadTemplateFunctions();
+  const guest = { low_record: true, class: "strong", rides_365: 29, past_rides: 10, top3_rate: 20 };
+  const chip = api.renderGuestJockey(guest);
+  assert.match(chip, /客串・港績好/);
+  assert.match(chip, /未入分（探索性，EXP 待登記）/);
+  assert.equal(api.renderGuestJockey({ ...guest, low_record: false }), "");
+  const html = api.renderVerdictChips({ guest_jockey: guest, analysis_summary: { tags: {good: [{label: '騎師擅此程', scored: true}, {label: '好檔', scored: true}]}}});
+  assert.doesNotMatch(html, /騎師擅此程/);
+  assert.match(html, /好檔/);
 });

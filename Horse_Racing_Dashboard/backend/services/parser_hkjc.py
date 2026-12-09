@@ -1075,6 +1075,7 @@ def _load_logic_scoring_map(analysis_path: Path) -> dict[int, dict]:
         }
         ranking = {key: value for key, value in ranking.items() if value is not None}
         mapping[horse_number] = {
+            "guest_jockey": auto.get("guest_jockey"),
             "ranking": ranking,
             "feature_scores": dict(auto.get("feature_scores") or {}),
             "derived_scores": dict(auto.get("derived_feature_scores") or {}),
@@ -1270,6 +1271,7 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     run_styles = _load_run_style_map(path) if is_auto else {}
     for horse in horses:
         horse.run_style_outlook = run_styles.get(horse.horse_number)
+        horse.guest_jockey = (logic_scoring.get(horse.horse_number) or {}).get("guest_jockey")
     ages = _load_logic_ages(path) if is_auto else {}
     for horse in horses:
         horse.age = ages.get(horse.horse_number)
