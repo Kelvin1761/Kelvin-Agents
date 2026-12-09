@@ -118,3 +118,11 @@ M3 − M2 log-loss（負 = M3 好；按日 bootstrap 2,000，seed 20261205）：
 **判決：(b) 過**（CI 下限 ≤ 0 = 冇顯著變差）。限制：受影響腿全部係 `first_game_out_pool`；`returning_pool` 喺第一個 production snapshot 一條都冇觸發
 （復出球員喺 21:00 仍然 Out，要之後 refresh 先見到），所以今季冇驗到 returning 特徵；功效低，上限唔排除輕微變差 → 上線之後靠 M3F forward 監察。
 另：舊格式 starters cache 冇保存「已知非正選」，非正選當未知 → 板凳交互會少觸發（保守方向），交 Sol 覆核。
+
+## M3F forward 判決規則（Opus 12-10 補記，C5）
+
+照 code 原文寫低（`docs/experiments/patches/nba_minutes_m3_forward/evaluate.py`，最後改動 b57ddace 2026-12-04；規則喺上線時已凍結，呢度只係補文字，**冇改規則**）：
+- 比較：每條已結算腿 Δ = log-loss(M3 發佈機率) − log-loss(M2 對照機率)，只計現行 M3 係數版本（`nba_engine:ms2m3:*`）發佈嘅腿。
+- 夠數點：持續傷缺情境 400 個球員場次**同**上線後 21 日（`CHECKPOINT`），第一次夠數自動評估一次並凍結。
+- 判決：Δ 平均嘅 bootstrap 95% CI **下限 > 0**（M3 確定差過 M2）= `recommend_rollback`；否則 `keep`。另報持續傷缺子集 Δ 同 CI，只作參考，唔改判決。
+- 「recommend_rollback」只係建議，退唔退由 Kelvin 決定；AI 唔會自動改模型。
