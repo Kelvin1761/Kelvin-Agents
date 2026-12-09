@@ -134,7 +134,7 @@ def test_holm_both_candidates_and_market_pending():
 
 
 def test_nan_and_pending_screen(monkeypatch, tmp_path):
-    monkeypatch.setattr(q, 'build_members', lambda domain: [[domain, ['x'], 'model_under']])
+    monkeypatch.setattr(q, 'build_members', lambda domain, quarter=None: [[domain, ['x'], 'model_under']])
     monkeypatch.setitem(q.judge.MIN_N, 'au', 2)
     monkeypatch.setitem(q.SCREEN_MIN_DAYS, 'au', 2)
     q.seal('au', '2026Q3', tmp_path, datetime(2026, 6, 1, tzinfo=timezone.utc))
@@ -371,3 +371,12 @@ def test_au_quarterly_sealed_atom_rejects_unproven_history(tmp_path, monkeypatch
         result = q.evaluate(['au', [atom], 'model_under'],
                             [{'date': '2026-12-08', 'p': .4, 'y': 1, 'cohorts': cohorts}], 1)
         assert result['n'] == 0
+
+
+def test_new_au_atoms_do_not_expand_missing_old_family():
+    from learning_sealed_extract import AU_NEW_ATOMS
+    old = q.build_members('au', '2026Q4')
+    new = q.build_members('au', '2027Q1')
+    assert not any(atom in AU_NEW_ATOMS for _, cohort, _ in old for atom in cohort)
+    assert all(list(q.mechanism_key('au', [atom], 'model_over')[1]) in [cohort for _, cohort, _ in new]
+               for atom in AU_NEW_ATOMS)

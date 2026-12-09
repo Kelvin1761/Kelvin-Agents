@@ -21,6 +21,7 @@ _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
 from cohort_defs import days_bin
+from au_learning_atoms import ATOMS as AU_NEW_ATOMS, atom_value as au_new_atom_value
 
 
 
@@ -59,6 +60,10 @@ def au_atom_value(horse, race, meeting, atom, *, witnessed=False):
     if mi.get('date') != day or mi.get('venue') != venue or (profile.get('venue') and profile['venue'] != venue):
         raise ValueError('entity_key_mismatch')
     data = horse.get('_data') or {}
+    if atom in AU_NEW_ATOMS:
+        if not witnessed:
+            return None
+        return au_new_atom_value(horse, race, atom)
     if atom == 'venue:同場未上過名':
         if not witnessed:
             return None
@@ -136,8 +141,11 @@ def _racing(manifest, sources, key, atom):
     horses = logic['horses']
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
-    if manifest['domain'] == 'au' and atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
-        if not au_atom_value(horse, info, key['meeting'], atom, witnessed=True):
+    if manifest['domain'] == 'au' and atom in (*AU_NEW_ATOMS, 'venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
+        value = au_atom_value(horse, info, key['meeting'], atom, witnessed=True)
+        if value is None:
+            raise ValueError('missing_atom_value')
+        if not value:
             raise ValueError('atom_mismatch')
         label_atom = atom
     else:

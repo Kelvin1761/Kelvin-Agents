@@ -68,10 +68,14 @@ def quarter_of(day):
     return f'{day.year}Q{(day.month - 1) // 3 + 1}'
 
 
-def build_members(domain):
+def build_members(domain, quarter=None):
     catalog = dsl.atoms()
     if domain not in DOMAINS or domain not in catalog or not catalog[domain]:
         raise ValueError('missing domain atom catalogue')
+    # Newly introduced atoms cannot be added retroactively to a missing old family.
+    if domain == 'au' and quarter is not None and quarter < '2027Q1':
+        from learning_sealed_extract import AU_NEW_ATOMS
+        catalog = dict(catalog, au=[a for a in catalog['au'] if a not in AU_NEW_ATOMS])
     # PR2a schema has maxItems=1: no double-term template is legal yet.
     members = {mechanism_key(domain, [atom], direction)
                for atom in catalog[domain] for direction in dsl.DIRECTIONS}
@@ -81,7 +85,7 @@ def build_members(domain):
 def make_family(domain, quarter, now):
     quarter_bounds(quarter)
     payload = dict(family_id=f'{domain}-L4-{quarter}', domain=domain, quarter=quarter,
-                   alpha=ALPHA, correction='holm', members=build_members(domain),
+                   alpha=ALPHA, correction='holm', members=build_members(domain, quarter),
                    sealed_at=now.astimezone(timezone.utc).isoformat(),
                    sealed_late=now.astimezone(SYDNEY).date() >= quarter_bounds(quarter)[0])
     payload['sha256'] = dsl.family_digest(payload)

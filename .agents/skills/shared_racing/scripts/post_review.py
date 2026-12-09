@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -36,12 +37,13 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 SHARED = HERE.parent
 REPO = HERE.parents[3]
-for _p in (str(HERE), str(SHARED), str(REPO)):
+for _p in (str(HERE), str(SHARED), str(REPO), str(SHARED.parent / "shared_wong_choi")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import model_probability as M  # noqa: E402
 from cohort_defs import days_bin  # noqa: E402
+from au_learning_atoms import ATOMS as AU_NEW_ATOMS  # noqa: E402
 
 VERSION = "post-review-v1"
 TRAIL_DAYS = {"au": 20, "hkjc": 10}
@@ -67,6 +69,43 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
         except (TypeError, ValueError):
             continue
         out[n] = h
+    return out
+
+
+def _sealed_au_logic(snapshot: Path, meeting: str, race_num: int) -> tuple[dict, dict]:
+    """Only use the exact Logic bytes listed in the selected snapshot manifest."""
+    try:
+        manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+        if manifest.get("event_id") != meeting or manifest.get("domain") != "au":
+            return {}, {}
+        name = f"Race_{race_num}_Logic.json"
+        entries = [x for x in manifest.get("files", []) if x.get("name") == name]
+        if len(entries) != 1:
+            return {}, {}
+        raw = (snapshot / name).read_bytes()
+        if len(raw) != entries[0].get("bytes") or hashlib.sha256(raw).hexdigest() != entries[0].get("sha256"):
+            return {}, {}
+        doc = json.loads(raw)
+        horses = {}
+        for key, horse in doc.get("horses", {}).items():
+            try:
+                horses[int(float(horse.get("horse_number") or key))] = horse
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return horses, doc.get("race_analysis") or {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}, {}
+
+
+def _au_sealed_atoms(horse: dict, race: dict, meeting: str) -> list[str]:
+    from learning_sealed_extract import au_atom_value
+    out = []
+    for atom in AU_NEW_ATOMS:
+        try:
+            if au_atom_value(horse, race, meeting, atom, witnessed=True) is True:
+                out.append(atom)
+        except (ValueError, TypeError, KeyError):
+            continue
     return out
 
 
@@ -161,6 +200,7 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
     out = {}
     for race_num in sorted(results):
         logic = _logic_horses(Path(snapshot), int(race_num))
+        sealed_horses, race_info = _sealed_au_logic(Path(snapshot), meeting_dir.name, int(race_num)) if platform == "au" else ({}, {})
         res = {r["horse_no"]: r for r in results[race_num].get("results") or [] if r.get("horse_no")}
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
         if not ranks:
@@ -171,6 +211,8 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
             pa = horse.get("python_auto") or {}
             prep = pa.get("preparation_cycle") or {}
             cohorts = [_cohort_key(t) for t in _tags(pa)]
+            if platform == "au":
+                cohorts.extend(_au_sealed_atoms(sealed_horses.get(n, {}), race_info, meeting_dir.name))
             if prep.get("label"):
                 cohorts.append(f"prep:{prep['label']}")
             b = _days_bin(prep.get("days_since_last_run") if prep else horse.get("days_since_last"))

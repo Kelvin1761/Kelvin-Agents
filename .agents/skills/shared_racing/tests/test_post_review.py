@@ -227,3 +227,36 @@ def test_new_atom_cohorts_reach_quarter_filter():
         result = evaluate(('au', (key,), 'model_over'),
                           [{'cohorts': keys, 'date': '2026-12-01', 'p': 0.3, 'y': 0}], 1)
         assert result['n'] == 1
+
+
+def test_au_new_cohort_uses_only_selected_snapshot(tmp_path):
+    import json
+    import hashlib
+    meeting = tmp_path / '2026-12-08 Darwin Race 1-5'
+    meeting.mkdir()
+    snapshot = tmp_path / 'sealed'
+    snapshot.mkdir()
+    horse = {'horse_number': 1, 'career_race_starts': 0,
+             '_data': {'career_record_line': '0 : 0-0-0'}}
+    logic = snapshot / 'Race_1_Logic.json'
+    logic.write_text(json.dumps({'horses': {'1': horse}, 'race_analysis': {'meeting_intelligence': {'date': '2026-12-08', 'venue': 'Darwin'}}}))
+    raw = logic.read_bytes()
+    (snapshot / 'manifest.json').write_text(json.dumps({'event_id': meeting.name, 'domain': 'au', 'files': [{'name': logic.name, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}]}))
+    horse['career_race_starts'] = 5
+    horse['_data']['career_record_line'] = '5 : 0-0-0'
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': horse}}))
+
+    class Core:
+        def find_existing_results_file(self, *args): return meeting / 'results.json'
+        def load_structured_results(self, *args): return {1: {'results': [{'horse_no': 1, 'placing': 1}]}}
+        def select_prerace_snapshot(self, *args): return snapshot, 'before', 'start'
+        def load_prediction_rows(self, *args): return {1: [{'horse_no': 1, 'horse_name': 'A', 'rank': 1}]}
+
+    detail, _ = P.meeting_detail('au', meeting, Core())
+    assert 'career:初出' in detail[(1, 1)]['cohorts']
+    assert 'source:段速缺失' not in detail[(1, 1)]['cohorts']
+    rows = [_row('2026-12-08', 'm', 1, i, i + 1, 1, 5, cohorts=detail[(1, 1)]['cohorts']) for i in range(4)]
+    assert any(c['cohort'] == 'career:初出' for c in P._cohorts(rows, '2026-12-08', [], np.random.default_rng(1)))
+    logic.write_bytes(raw + b' ')
+    detail, _ = P.meeting_detail('au', meeting, Core())
+    assert 'career:初出' not in detail[(1, 1)]['cohorts']
