@@ -1327,9 +1327,12 @@ def main(argv=None) -> int:
                        "--domain", "tennis", "--date", a.date]
                 if a.output_dir:
                     cmd += ["--output-dir", a.output_dir]
+                if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WC_DISABLE_INVESTIGATOR"):
+                    cmd = None                 # 測試／停用旗標：唔開背景調查員（Sol r2）
                 try:
-                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                    if cmd:
+                        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
                 except OSError as exc:
                     print(f"investigator 啟動失敗：{exc}", file=sys.stderr)
             else:

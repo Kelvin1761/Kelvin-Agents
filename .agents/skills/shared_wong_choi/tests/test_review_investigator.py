@@ -577,8 +577,18 @@ def test_tennis_review_archives_before_background_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(RI.review_ai, 'daily', lambda *a: {'status': 'ok'})
     monkeypatch.setattr(RI.review_ai, '_archive_after', lambda *a: events.append('archive'))
     monkeypatch.setattr(RI.review_ai.subprocess, 'Popen', lambda *a, **k: events.append('launch'))
-    assert RI.review_ai.main(['daily', '--domain', 'tennis', '--date', '2026-12-09', '--output-dir', str(tmp_path)]) == 0
+    argv = ['daily', '--domain', 'tennis', '--date', '2026-12-09', '--output-dir', str(tmp_path)]
+    assert RI.review_ai.main(argv) == 0
+    assert events == ['archive']          # pytest 底下唔開背景程序
+    monkeypatch.delenv('PYTEST_CURRENT_TEST')
+    monkeypatch.delenv('WC_DISABLE_INVESTIGATOR', raising=False)
+    events.clear()
+    assert RI.review_ai.main(argv) == 0
     assert events == ['archive', 'launch']
+    events.clear()
+    monkeypatch.setenv('WC_DISABLE_INVESTIGATOR', '1')
+    assert RI.review_ai.main(argv) == 0
+    assert events == ['archive']
 
 
 def test_tennis_budget_stops_fallbacks(monkeypatch, tmp_path):
