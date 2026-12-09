@@ -147,7 +147,7 @@ for aid, arm in arms.items():
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
     except Exception as exc:
         out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
-print(json.dumps(out, ensure_ascii=False))
+print(json.dumps(out, ensure_ascii=True))  # ASCII only: no U+2028 can split the single output line
 '''
 
 
@@ -228,13 +228,16 @@ def _read_cache(folder):
         data = json.loads((folder / 'tracker-cache.json').read_text())
         if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
             raise ValueError('invalid cache')
+        rows = []
         for row in data['entries']:
-            if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
-                    or not isinstance(row[1], dict)
-                    or not isinstance(row[1].get('sha'), str) or len(row[1]['sha']) != 64
-                    or type(row[1].get('N')) is not int or type(row[1].get('min_days')) is not int):
-                raise ValueError('invalid cache row')
-        data['entries'] = [[aid, arm, _checked_state(state)] for aid, arm, state in data['entries']]
+            if (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and isinstance(row[1], dict)
+                    and isinstance(row[1].get('sha'), str) and len(row[1]['sha']) == 64
+                    and type(row[1].get('N')) is int and type(row[1].get('min_days')) is int):
+                rows.append([_clean_text(row[0]), row[1], _checked_state(row[2])])
+            else:  # isolate one bad row; the other arms stay on the board
+                name = _clean_text(row[0]) if isinstance(row, list) and row else '?'
+                rows.append(['registry', _REGISTRY_ROW, {'state': 'error', 'error': f'arm 快取資料格式唔啱：{name}'}])
+        data['entries'] = rows
         return data
     except (OSError, ValueError):
         return None

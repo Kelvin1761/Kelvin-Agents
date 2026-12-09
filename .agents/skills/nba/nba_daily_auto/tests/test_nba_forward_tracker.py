@@ -482,3 +482,18 @@ def test_null_state_and_unencodable_text_only_mark_their_rows(tmp_path, monkeypa
     rows = {r[0]: r[2] for r in tracker._registered_cached_and_start(now=now)}
     assert rows['good']['state'] == 'collecting' and rows['nul']['state'] == 'error'
     rows['bad']['error'].encode('utf-8')
+
+
+def test_bad_arm_metadata_isolated_and_child_output_ascii(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    good = ['good', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]
+    bad = ['bad', {'sha': 'b' * 64, 'N': None, 'min_days': 30}, {'state': 'collecting'}]
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [good, bad]}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [r for r in rows if r[0] == 'good'][0][2]['state'] == 'collecting'
+    assert any(r[0] == 'registry' and 'bad' in r[2]['error'] for r in rows)
+    assert 'ensure_ascii=True' in tracker._REGISTERED_CHILD
