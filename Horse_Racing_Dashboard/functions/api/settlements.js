@@ -85,7 +85,9 @@ export function validateSettlementProposal(proposal) {
   const source = cleanText(proposal.source, 120);
   if (!TRUSTED_SOURCES[sport]?.has(source)) return "untrusted settlement source";
   if (!cleanText(proposal.source_id, 200)) return "missing source_id";
-  if (!STATUSES.has(cleanText(proposal.status, 24).toLowerCase())) return "invalid status";
+  const status = cleanText(proposal.status, 24).toLowerCase();
+  if (!STATUSES.has(status)) return "invalid status";
+  if (status === "void" && !cleanText(proposal.void_reason || proposal.reason, 1000)) return "missing void reason";
   if (!cleanText(proposal.source_ref, 240)) return "missing source_ref";
   if (!cleanText(proposal.idempotency_key, 200)) return "missing idempotency_key";
   if (proposal.legs !== undefined && !Array.isArray(proposal.legs)) return "invalid legs";
@@ -102,7 +104,8 @@ export function applySettlementProposal(existing, proposal, now = Date.now()) {
   let legs = Array.isArray(existing.legs)
     ? existing.legs.map((leg) => ({ ...leg }))
     : [];
-  if (existing.bet_type === "combo") {
+  const proposedStatus = cleanText(proposal.status, 24).toLowerCase();
+  if (existing.bet_type === "combo" && (proposedStatus !== "void" || (proposal.legs?.length && proposal.legs.length === legs.length))) {
     if (!Array.isArray(proposal.legs) || proposal.legs.length !== legs.length) {
       throw new Error("combo leg count mismatch");
     }
@@ -121,13 +124,15 @@ export function applySettlementProposal(existing, proposal, now = Date.now()) {
     });
   }
 
-  const derived = existing.bet_type === "combo"
+  const derived = proposedStatus === "void"
+    ? { status: "void", settlement_odds: 1 }
+    : existing.bet_type === "combo"
     ? comboResult(legs)
     : {
       status: cleanText(proposal.status, 24).toLowerCase(),
       settlement_odds: existing.status === "void" ? 1 : null,
     };
-  if (existing.bet_type === "combo" && derived.status !== cleanText(proposal.status, 24).toLowerCase()) {
+  if (existing.bet_type === "combo" && proposedStatus !== "void" && derived.status !== proposedStatus) {
     throw new Error("combo status does not match leg results");
   }
   const record = {
@@ -139,7 +144,7 @@ export function applySettlementProposal(existing, proposal, now = Date.now()) {
       : derived.status === "void" ? 1 : derived.settlement_odds,
     settlement_source: cleanText(proposal.source, 120),
     settlement_ref: cleanText(proposal.source_ref, 240),
-    settlement_reason: cleanText(proposal.reason, 1000),
+    settlement_reason: cleanText(proposal.void_reason || proposal.reason, 1000),
     version: Number(existing.version || 1) + 1,
     updated_at: now,
     settled_at: now,
