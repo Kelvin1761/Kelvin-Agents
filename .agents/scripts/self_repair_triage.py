@@ -265,7 +265,7 @@ def ask_ai(label: str, bundle: Path, worktree: Path, timeout: int = 900) -> tupl
     work = Path(tempfile.mkdtemp(prefix="sr_triage_"))
     try:
         # 診斷包直接貼入 brief：Gemini 喺 worktree 跑，讀唔到 worktree 以外嘅檔（2026-11-26 試跑撞到）
-        text = Path(bundle).read_text(encoding="utf-8", errors="replace")[:60000]
+        text = Path(bundle).read_text(encoding="utf-8", errors="replace")
         brief = work / "brief.md"
         prompt_text = TASK.format(label=label, bundle=text, worktree=worktree)
         brief.write_text(prompt_text, encoding="utf-8")
