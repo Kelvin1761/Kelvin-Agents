@@ -950,3 +950,27 @@ def test_hkjc_forward_blind_requires_explicit_offset_and_no_dev(tmp_path, monkey
     weights.write_bytes(original)
     with pytest.raises(ValueError):
         proposer.propose(quarter, 'hkjc', root=tmp_path, now=now, hkjc_offsets={'hkjc_days_ind': -.2})
+
+
+def test_l3_full_retries_after_capacity_freed(tmp_path):
+    prepare(tmp_path)
+    ledger = tmp_path / 'learning/hypotheses.jsonl'
+    ledger.write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]['status'] == 'l3_full'
+    ledger.write_text('')
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'
+
+
+def test_legacy_sealed_l3_full_is_retryable(tmp_path):
+    prepare(tmp_path)
+    ledger = tmp_path / 'learning/hypotheses.jsonl'
+    ledger.write_text(''.join(json.dumps({'domain': 'au', 'state': 'watching'}) + '\n' for _ in range(10)))
+    blocked = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW)[0]
+    path = tmp_path / 'learning/proposals/2026Q3/au' / (blocked['arm_id'] + '.json')
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(blocked))
+    path.with_suffix('.sha256').write_text(hashlib.sha256(path.read_bytes()).hexdigest())
+    ledger.write_text('')
+    runner = lambda *a: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]}
+    assert proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=runner)[0]['status'] == 'power_ok'

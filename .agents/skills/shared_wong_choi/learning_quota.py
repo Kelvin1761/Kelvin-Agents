@@ -22,6 +22,13 @@ def connect(root):
     db.execute('CREATE TABLE IF NOT EXISTS slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, PRIMARY KEY(month, domain))')
     if "status" not in [r[1] for r in db.execute("PRAGMA table_info(slots)")]:
         db.execute("ALTER TABLE slots ADD COLUMN status TEXT NOT NULL DEFAULT 'committed'")
+    columns = list(db.execute('PRAGMA table_info(slots)'))
+    if [r[1] for r in sorted((r for r in columns if r[5]), key=lambda r: r[5])] == ['month', 'domain']:
+        with db:
+            db.execute('ALTER TABLE slots RENAME TO slots_legacy')
+            db.execute("CREATE TABLE slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, status TEXT NOT NULL DEFAULT 'committed', PRIMARY KEY(month, domain, arm_id))")
+            db.execute('INSERT INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, status FROM slots_legacy')
+            db.execute('DROP TABLE slots_legacy')
     return db
 
 
@@ -78,9 +85,6 @@ def reconcile(root, rows):
         if hashlib.sha256(raw).hexdigest() != sha: raise ValueError('manifest hash mismatch')
         manifest = json.loads(raw)
         validate_manifest_unit(manifest)
-        if manifest.get('dsl', {}).get('domain') == 'hkjc' and manifest['dsl'].get('version') == 2:
-            import learning_registry
-            learning_registry.verify_registered_frozen(Path(root), manifest)
         at = manifest['registered_at']
         dt = datetime.fromisoformat(at.replace('Z', '+00:00'))
         if dt.tzinfo is None or manifest['arm_id'] != arm or row.get('at') != at: raise ValueError('invalid manifest registration')
@@ -100,8 +104,10 @@ def reconcile(root, rows):
                     raise ValueError('quota ledger inconsistency: slot identity mismatch')
                 db.execute('DELETE FROM slots WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=?', (month, domain, arm, sha))
         for month, domain, arm, sha, at in committed:
-            existing = db.execute('SELECT arm_id, manifest_sha256, registered_at FROM slots WHERE month=? AND domain=?', (month, domain)).fetchone()
+            existing = db.execute('SELECT arm_id, manifest_sha256, registered_at FROM slots WHERE month=? AND domain=? AND arm_id=?', (month, domain, arm)).fetchone()
             if existing and existing != (arm, sha, at): raise ValueError('quota ledger conflict')
+            if domain != 'hkjc' and db.execute('SELECT 1 FROM slots WHERE month=? AND domain=? AND arm_id<>?', (month, domain, arm)).fetchone():
+                raise ValueError('quota ledger conflict')
             db.execute("INSERT OR REPLACE INTO slots (month, domain, arm_id, manifest_sha256, registered_at, status) VALUES (?, ?, ?, ?, ?, 'committed')", (month, domain, arm, sha, at))
         for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
             if (month, domain, arm, sha) in evidence:

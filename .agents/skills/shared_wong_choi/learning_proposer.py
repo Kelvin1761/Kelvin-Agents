@@ -236,10 +236,15 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
             proposal_digest(out)
             prior = dsl.load_dsl_json(out.read_text(encoding='utf-8'))
             if prior.get('screen_sha256') != screen_sha: raise ValueError('screen digest mismatch')
-            if domain == 'hkjc' and hkjc_offsets is not None and hkjc_offsets.get(prior['dsl']['template_id']) != prior['power']['frozen']['delta_logit']:
-                raise ValueError('existing fixed offset differs from proposal')
-            result.append(prior)
-            continue
+            if prior.get('status') == 'l3_full':
+                _write_once(root / 'learning' / 'proposal_blocked' / (content_digest(prior) + '.json'), prior)
+                out.with_suffix('.sha256').unlink()
+                out.unlink()
+            else:
+                if domain == 'hkjc' and hkjc_offsets is not None and hkjc_offsets.get(prior['dsl']['template_id']) != prior['power']['frozen']['delta_logit']:
+                    raise ValueError('existing fixed offset differs from proposal')
+                result.append(prior)
+                continue
         obj = {k: t[k] for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params')}
         obj.update(template_id=name, family=family['family_id'], cohort=[t['atom']], end_date=(today + timedelta(days=t.get('duration_days', 365))).isoformat())
         if domain == 'hkjc':
@@ -254,8 +259,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
                 result.append({'arm_id': arm_id, 'dsl': obj, 'status': 'fixed_offset_required'})
                 continue
             sha, stored = hkarm.freeze_once(root, arm_id, lambda: treatment)
-            if stored != treatment:
-                raise ValueError('existing fixed offset differs from proposal')
+            hkarm.load_fixed(root, arm_id, sha, name, delta)
             result_doc = {'status': 'dev_unavailable', 'mode': 'forward_blind'}
             result_path = root / 'learning' / 'power' / arm_id / 'result.json'
             if not _write_once(result_path, result_doc) and dsl.load_dsl_json(result_path.read_text()) != result_doc:
@@ -345,7 +349,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
                     'status': 'l3_full' if watching >= 10 and (domain == 'hkjc' or not profile_error) else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256'], 'version': learning_split.split_version(root, domain, split), 'manifest_sha256': split['manifest_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)
-        if power['status'] in ('power_profile_missing', 'power_error'):
+        if proposal['status'] == 'l3_full' or power['status'] in ('power_profile_missing', 'power_error'):
             # A transient missing prerequisite must never reserve the immutable arm ID.
             blocked_id = content_digest(proposal)
             _write_once(root / 'learning' / 'proposal_blocked' / (blocked_id + '.json'), proposal)

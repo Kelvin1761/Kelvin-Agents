@@ -1,3 +1,5 @@
+import json
+
 from datetime import date, timedelta
 import random
 import sys
@@ -89,3 +91,12 @@ def test_fixed_logit_seal_rejects_changes(tmp_path):
     with pytest.raises(ValueError): learning_registry.verify_registered_frozen(tmp_path, manifest)
     for value in (None, 0, .1, float('nan'), True):
         with pytest.raises(ValueError): arm.fixed_offset('hkjc-example', 'hkjc_draw_one', value)
+
+
+def test_fixed_seal_accepts_json_reformatting(tmp_path):
+    doc = arm.fixed_offset('hkjc-format', 'hkjc_draw_one', -.1)
+    sha, _ = arm.freeze_once(tmp_path, doc['arm_id'], lambda: doc)
+    path = tmp_path / 'learning/frozen' / doc['arm_id'] / (sha + '.json')
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n')
+    assert arm.load_fixed(tmp_path, doc['arm_id'], sha, 'hkjc_draw_one', -.1) == doc
+    assert arm.freeze_once(tmp_path, doc['arm_id'], lambda: pytest.fail('refit'))[0] == sha

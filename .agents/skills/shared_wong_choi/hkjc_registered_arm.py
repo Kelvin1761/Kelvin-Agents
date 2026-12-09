@@ -161,10 +161,10 @@ def freeze_once(root, arm_id, fit):
             path = files[0]
             if path.is_symlink():
                 raise ValueError('frozen symlink rejected')
-            raw = path.read_bytes(); sha = hashlib.sha256(raw).hexdigest()
+            raw = path.read_bytes(); doc = json.loads(raw)
+            sha = hashlib.sha256(_canonical(doc)).hexdigest()
             if path.stem != sha:
                 raise ValueError('frozen digest mismatch')
-            doc = json.loads(raw)
             if doc.get('arm_id') != arm_id:
                 raise ValueError('frozen identity mismatch')
             return sha, doc
@@ -205,9 +205,14 @@ def load_fixed(root, arm_id, sha, template_id, delta_logit):
     if any(p.is_symlink() for p in (folder.parent.parent, folder.parent, folder, path)):
         raise ValueError('frozen symlink rejected')
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != sha:
-        raise ValueError('frozen digest mismatch')
     doc = json.loads(raw)
-    if doc != fixed_offset(arm_id, template_id, delta_logit):
+    if hashlib.sha256(_canonical(doc)).hexdigest() != sha:
+        raise ValueError('frozen digest mismatch')
+    expected = fixed_offset(arm_id, template_id, delta_logit)
+    program = doc.get('program_sha256')
+    if not isinstance(program, str) or not re.fullmatch(r'[0-9a-f]{64}', program):
+        raise ValueError('invalid frozen program hash')
+    expected['program_sha256'] = program
+    if doc != expected:
         raise ValueError('frozen treatment mismatch')
     return doc

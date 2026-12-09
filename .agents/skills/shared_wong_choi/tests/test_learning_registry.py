@@ -604,3 +604,41 @@ def test_quota_reconcile_migrates_legacy_hkjc_month(tmp_path):
     with pytest.raises(ValueError, match='quota_full'):
         quota.reserve(tmp_path, '2026-12', 'hkjc', 'another', 'a' * 64, at)
     quota.reconcile(tmp_path, rows)
+
+
+def test_blind_v2_split_policy_consistent(tmp_path):
+    candidate = {'split': None}
+    obj = {'domain': 'hkjc', 'version': 2}
+    assert registry.validate_proposal_split(candidate, tmp_path, 'hkjc', obj=obj) is None
+
+
+def test_quota_merges_colliding_hong_kong_months(tmp_path):
+    quota = registry.learning_quota
+    rows = []
+    for arm, at, old_month in [('hk-a', '2026-12-01T00:00:00+00:00', '2026-12'),
+                                ('hk-b', '2026-12-31T14:00:00+00:00', '2027-01')]:
+        raw = json.dumps({'arm_id': arm, 'registered_at': at, 'dsl': {'domain': 'hkjc'}}).encode()
+        sha = hashlib.sha256(raw).hexdigest()
+        folder = tmp_path / 'learning/arms' / arm
+        folder.mkdir(parents=True)
+        (folder / (sha + '.json')).write_bytes(raw)
+        quota.reserve(tmp_path, old_month, 'hkjc', arm, sha, at)
+        quota.commit(tmp_path, old_month, 'hkjc', arm, sha)
+        rows.append({'arm_id': arm, 'manifest_sha256': sha, 'at': at})
+    quota.reconcile(tmp_path, rows)
+    quota.reconcile(tmp_path, rows)
+    assert [(x['month'], x['arm_id']) for x in quota.slots(tmp_path)] == [('2026-12', 'hk-a'), ('2026-12', 'hk-b')]
+    with pytest.raises(ValueError, match='quota_full'):
+        quota.reserve(tmp_path, '2026-12', 'hkjc', 'third', 'a' * 64, rows[0]['at'])
+
+
+def test_quota_reconcile_does_not_depend_on_hkjc_frozen_file(tmp_path):
+    quota = registry.learning_quota
+    at = '2026-12-01T00:00:00+00:00'
+    raw = json.dumps({'arm_id': 'hk-arm', 'registered_at': at, 'dsl': {'domain': 'hkjc', 'version': 2, 'sample_unit': 'race: meeting|race'}, 'sample_unit': 'race: meeting|race'}).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    folder = tmp_path / 'learning/arms/hk-arm'
+    folder.mkdir(parents=True)
+    (folder / (sha + '.json')).write_bytes(raw)
+    quota.reconcile(tmp_path, [{'arm_id': 'hk-arm', 'manifest_sha256': sha, 'at': at}])
+    assert quota.reserve(tmp_path, '2026-12', 'au', 'au-arm', 'a' * 64, at)

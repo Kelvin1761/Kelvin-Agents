@@ -64,6 +64,7 @@ def attachments(proposal_path, root):
         if item.is_symlink(): raise ValueError('attachment symlink rejected')
         data[name] = read_json_bytes(item) if name in {'proposal', 'power', 'screen', 'family', 'weights'} else item.read_bytes()
     if expected_status == 'dev_unavailable':
+        data['weights'] = hkarm._canonical(dsl.load_dsl_json(data['weights'].decode()))
         if (type(p['dsl'].get('version')) is not int or p['dsl']['version'] != 2
                 or p['dsl'].get('sample_unit') != 'race: meeting|race'
                 or p.get('metadata', {}).get('sample_unit') != 'race: meeting|race'

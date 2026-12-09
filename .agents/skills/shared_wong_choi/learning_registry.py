@@ -25,7 +25,9 @@ SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 def registration_day(domain, instant):
     return instant.astimezone(screen.domain_zone(domain)).date()
 
-def validate_proposal_split(candidate, root, domain, proposal_sha=None):
+def validate_proposal_split(candidate, root, domain, proposal_sha=None, *, obj=None):
+    if domain == 'hkjc' and (obj or {}).get('version') == 2:
+        return None
     split_ref = candidate.get('split')
     try:
         split = learning_split.optional_split(root, domain)
@@ -177,7 +179,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
                 raise ValueError('arm ID conflict')
-            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'], learning_proposer.proposal_digest(proposal_path))
+            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'], learning_proposer.proposal_digest(proposal_path), obj=obj)
             # A retry must not report success while the quota ledger is inconsistent (Sol r6).
             learning_quota.reconcile(root, rows)
             return sha
@@ -368,7 +370,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
     if set(candidate) not in (required_candidate, required_candidate | {'split'}): raise ValueError('invalid proposer schema')
     hk_blind = obj['domain'] == 'hkjc' and obj.get('version') == 2
-    split = None if hk_blind else validate_proposal_split(candidate, root, obj['domain'], proposal_sha)
+    split = validate_proposal_split(candidate, root, obj['domain'], proposal_sha, obj=obj)
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
     screen_raw = screen_path.read_bytes()
