@@ -230,7 +230,7 @@ def _read_cache(folder):
             raise ValueError('invalid cache')
         for row in data['entries']:
             if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
-                    or not isinstance(row[1], dict) or not isinstance(row[2], dict)
+                    or not isinstance(row[1], dict)
                     or not isinstance(row[1].get('sha'), str) or len(row[1]['sha']) != 64
                     or type(row[1].get('N')) is not int or type(row[1].get('min_days')) is not int):
                 raise ValueError('invalid cache row')
@@ -240,15 +240,26 @@ def _read_cache(folder):
         return None
 
 
+def _clean_text(value):
+    """Board text must always encode as UTF-8 (lone surrogates would break the whole publish)."""
+    return str(value).encode('utf-8', 'replace').decode('utf-8')
+
+
 def _checked_state(state):
     """A malformed cached state becomes an error row; it must never break the board."""
+    if not isinstance(state, dict):
+        return {'state': 'error', 'error': '快取狀態格式唔啱'}
     if 'error' in state and state.get('state', 'error') == 'error':
-        return {'state': 'error', 'error': str(state['error'])}
+        return {'state': 'error', 'error': _clean_text(state['error'])}
     counts = state.get('counts')
     if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
             or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))
             or not isinstance(counts.get('excluded', {}), dict) or not isinstance(state.get('sources', {}), dict)):
         return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    try:
+        json.dumps(state, ensure_ascii=False).encode('utf-8')
+    except (TypeError, ValueError, UnicodeEncodeError):
+        return {'state': 'error', 'error': '快取狀態有唔可以編碼嘅文字'}
     return state
 
 

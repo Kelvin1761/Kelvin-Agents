@@ -466,3 +466,19 @@ def test_malformed_cached_state_becomes_error_row(tmp_path, monkeypatch):
     tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [bad]})
     rows = tracker._registered_cached_and_start(now=now)
     assert rows[0][2] == {'state': 'error', 'error': '快取狀態格式唔啱'}
+
+
+def test_null_state_and_unencodable_text_only_mark_their_rows(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    arm = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    good = ['good', arm, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]
+    path = tmp_path / 'tracker-cache.json'
+    import json
+    path.write_text(json.dumps({'at': now.isoformat(), 'ok': True,
+                                'entries': [good, ['nul', arm, None], ['bad', arm, {'error': '\ud800'}]]}))
+    rows = {r[0]: r[2] for r in tracker._registered_cached_and_start(now=now)}
+    assert rows['good']['state'] == 'collecting' and rows['nul']['state'] == 'error'
+    rows['bad']['error'].encode('utf-8')
