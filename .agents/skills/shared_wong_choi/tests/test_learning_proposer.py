@@ -297,7 +297,7 @@ def test_proposer_to_registry_and_missing_evidence(tmp_path):
     proposal = proposer.propose('2026Q3', 'au', root=tmp_path, now=NOW, runner=lambda *args: {'runs': [{'seed': i, 'verdict': 'PASS' if i < 80 else 'REJECT'} for i in range(100)]})[0]
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
-    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
+    package = {'metadata': proposal['metadata'], 'signoff': {'provenance': {}, 'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}}
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
     package['signoff'].update(proposal_sha256=hashlib.sha256(path.read_bytes()).hexdigest(), power_result_sha256=proposal['power']['result_sha256'], signed_at=NOW.isoformat(),
                               frozen_sha256=proposal['power']['frozen']['sha256'])
@@ -624,7 +624,7 @@ def test_registry_rejects_changed_split(tmp_path, monkeypatch):
     arm = proposal['dsl']
     (tmp_path / 'learning' / 'hypotheses.jsonl').write_text(json.dumps({'id': 'H-1', 'born': '2026-12-01', 'domain': 'au', 'cohort': arm['cohort'], 'direction': arm['direction']}) + '\n')
     path = tmp_path / 'learning' / 'proposals' / '2026Q3' / 'au' / (proposal['arm_id'] + '.json')
-    package = {'metadata': proposal['metadata'], 'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
+    package = {'metadata': proposal['metadata'], 'signoff': {'provenance': {}, 'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': NOW.isoformat(), 'proposal_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'power_result_sha256': proposal['power']['result_sha256'], 'frozen_sha256': proposal['power']['frozen']['sha256']}}
     original = Path.read_bytes
     def guarded(path):
         if path == base:

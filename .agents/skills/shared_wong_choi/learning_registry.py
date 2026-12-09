@@ -291,7 +291,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if born > today: raise ValueError('hypothesis born in future')
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
-    signoff_keys = {'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
+    signoff_keys = {'provenance', 'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
     if obj.get('domain') == 'au': signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
     if not isinstance(signoff, dict) or set(signoff) != signoff_keys or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')

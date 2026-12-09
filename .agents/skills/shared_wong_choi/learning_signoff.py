@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 
 import hypothesis_judge
@@ -15,6 +16,7 @@ import learning_proposer
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'codex_delegate.py'
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
+FAMILY_FIELDS = frozenset({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
 SOL = re.compile(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])')
 
 
@@ -82,6 +84,35 @@ def _delegate(brief, timeout):
         return match.group(1), output.read_text(encoding='utf-8')
 
 
+def make_brief(proposal, data, hashes):
+    return ('Review registration eligibility only; no KEEP, deployment or model change. '
+                 'Use only the supplied material; do not read files, run commands or browse. '
+                 'Finish with exactly one line VERDICT: SHIP or VERDICT: FIX.\n' +
+                 json.dumps({'attachment_sha256': hashes, 'proposal': proposal,
+                             'power_result': json.loads(data['power']), 'family': {k: v for k, v in json.loads(data['family']).items() if k in FAMILY_FIELDS},
+                             'rules': data['rules'].decode(),
+                             'weights': json.loads(data['weights']) if 'weights' in data else None}, ensure_ascii=False))
+
+
+def find_provenance(root, model, review_sha, signed, prompt_sha, *, earliest=None):
+    signed_ts = datetime.fromisoformat(signed.replace('Z', '+00:00')).timestamp()
+    matches = []
+    for line in (root / 'codex_delegations.jsonl').read_text(encoding='utf-8').splitlines():
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError('invalid delegation row')
+        ts = row.get('ts')
+        if (type(ts) in (int, float) and ts < signed_ts and (earliest is None or ts >= earliest)
+                and row.get('role') == 'review' and row.get('ok') is True
+                and row.get('model') == model and SOL.search(model)
+                and isinstance(row.get('thread_id'), str) and row['thread_id']
+                and row.get('output_sha256') == review_sha and row.get('prompt_sha256') == prompt_sha):
+            matches.append({'ts': ts, 'thread_id': row['thread_id'], 'output_sha256': review_sha})
+    if len(matches) != 1:
+        raise ValueError('missing or ambiguous review provenance')
+    return matches[0]
+
+
 def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=1800):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     try:
@@ -90,20 +121,15 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         for existing in sorted((root / 'learning/signoffs').glob('*.json')):
             try:
                 stored = dsl.load_dsl_json(existing.read_text(encoding='utf-8'))
-                if stored['signoff'].get('proposal_sha256') != hashes['proposal']:
+                if not isinstance(stored['signoff'], dict) or stored['signoff'].get('proposal_sha256') != hashes['proposal']:
                     continue
                 verify_bundle(root, proposal_path, stored['signoff'], existing.stem)
                 return {'status': 'signed', 'signoff': stored['signoff'], 'bundle_sha256': existing.stem}
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         # Dev corpus is summarised in the sealed proposal; do not expose unrelated files.
-        brief = ('Review registration eligibility only; no KEEP, deployment or model change. '
-                 'Use only the supplied material; do not read files, run commands or browse. '
-                 'Finish with exactly one line VERDICT: SHIP or VERDICT: FIX.\n' +
-                 json.dumps({'attachment_sha256': hashes, 'proposal': proposal,
-                             'power_result': json.loads(data['power']), 'family': json.loads(data['family']),
-                             'rules': data['rules'].decode(),
-                             'weights': json.loads(data['weights']) if 'weights' in data else None}, ensure_ascii=False))
+        brief = make_brief(proposal, data, hashes)
+        started = time.time() if runner is None else None
         result = (runner or _delegate)(brief, timeout)
         if not result: return {'status': 'pending'}
         model, text = result
@@ -113,7 +139,8 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         # Detect changes while Sol was reviewing.
         if attachments(proposal_path, root)[2] != hashes: return {'status': 'pending'}
         signed = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
-        signoff = {'reviewer_model': model, 'review_sha256': digest(text.encode()), 'verdict': decision,
+        provenance = find_provenance(root, model, digest(text.encode()), signed, digest(brief.encode()), earliest=started)
+        signoff = {'provenance': provenance, 'reviewer_model': model, 'review_sha256': digest(text.encode()), 'verdict': decision,
                    'signed_at': signed, 'proposal_sha256': hashes['proposal'], 'power_result_sha256': hashes['power']}
         if 'weights' in hashes: signoff['frozen_sha256'] = hashes['weights']
         bundle = {'signoff': signoff, 'review': text, 'attachments': hashes}
@@ -128,7 +155,7 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         except FileExistsError:
             if target.is_symlink() or target.read_bytes() != raw: raise ValueError('signoff collision')
         return {'status': 'signed' if decision == 'SHIP' else 'pending', 'signoff': signoff, 'bundle_sha256': sha}
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError):
         return {'status': 'pending'}
 
 
@@ -140,13 +167,15 @@ def verify_bundle(root, proposal_path, signoff, bundle_sha):
     try:
         raw = path.read_bytes()
         bundle = dsl.load_dsl_json(raw.decode())
-        _, _, hashes = attachments(proposal_path, root)
-        if (digest(raw) != bundle_sha or set(bundle) != {'signoff', 'review', 'attachments'}
+        proposal, data, hashes = attachments(proposal_path, root)
+        if not isinstance(signoff, dict): raise ValueError('invalid signoff')
+        provenance = find_provenance(root, signoff['reviewer_model'], signoff['review_sha256'], signoff['signed_at'], digest(make_brief(proposal, data, hashes).encode()))
+        if (provenance != signoff.get('provenance') or digest(raw) != bundle_sha or set(bundle) != {'signoff', 'review', 'attachments'}
                 or bundle['signoff'] != signoff or bundle['attachments'] != hashes
                 or digest(bundle['review'].encode()) != signoff['review_sha256']
                 or verdict(bundle['review']) != 'SHIP' or signoff['verdict'] != 'SHIP'):
             raise ValueError('signoff bundle mismatch')
-    except (OSError, KeyError, TypeError, UnicodeError) as exc:
+    except (OSError, KeyError, TypeError, UnicodeError, AttributeError, OverflowError) as exc:
         raise ValueError('invalid signoff bundle') from exc
 
 
@@ -157,9 +186,12 @@ def review_and_register(proposal_path, hypothesis_id, *, root=None, runner=None,
     result = review_proposal(proposal_path, root=root, runner=runner, now=now, timeout=timeout)
     if result['status'] != 'signed':
         return {'status': 'pending'}
-    candidate = dsl.load_dsl_json(Path(proposal_path).read_text(encoding='utf-8'))
-    package = {'metadata': candidate['metadata'], 'signoff': result['signoff'],
-               'bundle_sha256': result['bundle_sha256']}
-    manifest = learning_registry.register(candidate['dsl'], hypothesis_id, package,
-                                          proposal=proposal_path, root=root, now=now)
-    return {'status': 'registered', 'manifest_sha256': manifest}
+    try:
+        candidate = dsl.load_dsl_json(Path(proposal_path).read_text(encoding='utf-8'))
+        package = {'metadata': candidate['metadata'], 'signoff': result['signoff'],
+                   'bundle_sha256': result['bundle_sha256']}
+        manifest = learning_registry.register(candidate['dsl'], hypothesis_id, package,
+                                              proposal=proposal_path, root=root, now=now)
+        return {'status': 'registered', 'manifest_sha256': manifest}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return {'status': 'pending'}
