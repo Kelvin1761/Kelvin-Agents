@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -231,7 +232,7 @@ def _read_cache(folder):
         rows = []
         for row in data['entries']:
             if (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and isinstance(row[1], dict)
-                    and isinstance(row[1].get('sha'), str) and len(row[1]['sha']) == 64
+                    and isinstance(row[1].get('sha'), str) and re.fullmatch(r'[0-9a-f]{64}', row[1]['sha'])
                     and type(row[1].get('N')) is int and type(row[1].get('min_days')) is int):
                 rows.append([_clean_text(row[0]), row[1], _checked_state(row[2])])
             else:  # isolate one bad row; the other arms stay on the board

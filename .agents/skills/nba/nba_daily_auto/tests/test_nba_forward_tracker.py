@@ -497,3 +497,15 @@ def test_bad_arm_metadata_isolated_and_child_output_ascii(tmp_path, monkeypatch)
     assert [r for r in rows if r[0] == 'good'][0][2]['state'] == 'collecting'
     assert any(r[0] == 'registry' and 'bad' in r[2]['error'] for r in rows)
     assert 'ensure_ascii=True' in tracker._REGISTERED_CHILD
+
+
+def test_non_hex_sha_row_is_isolated(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    bad = ['bad', {'sha': '\ud800' + 'a' * 63, 'N': 1, 'min_days': 1}, {'state': 'collecting'}]
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [bad]}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert all(r[0] == 'registry' for r in rows)
