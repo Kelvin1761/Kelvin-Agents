@@ -119,6 +119,10 @@ def validate_manifest_unit(manifest):
                 or manifest.get('sample_unit') != obj['sample_unit']):
             raise ValueError('invalid HKJC version or sample unit; re-sign the proposal')
 
+    if obj.get('domain') == 'nba' and 'version' in obj:
+        if type(obj['version']) is not int or obj['version'] != 2 or obj.get('sample_unit') != 'leg' or manifest.get('sample_unit') != 'leg':
+            raise ValueError('invalid NBA version or sample unit; re-sign the proposal')
+
 
 def reconcile(root, rows):
     committed = []

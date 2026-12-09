@@ -160,8 +160,9 @@ def schema(families=None):
                              'required': list(t['params']), 'additionalProperties': False},
                      end_date={'type': 'string', 'format': 'date', 'pattern': r'^\d{4}-\d{2}-\d{2}$'})
         branches.append({'type': 'object', 'properties': props, 'required': list(FIELDS), 'additionalProperties': False})
-        if t['domain'] == 'hkjc':
-            v2 = dict(props, version={'const': 2}, sample_unit={'const': 'race: meeting|race'})
+        if t['domain'] == 'hkjc' or name == 'hyp_gap':
+            v2 = dict(props, version={'const': 2}, sample_unit={'const': 'leg' if t['domain'] == 'nba' else 'race: meeting|race'})
+            if name == 'hyp_gap': v2['ruler'] = {'const': 'paired_log_loss'}
             branches.append({'type': 'object', 'properties': v2, 'required': list(V2_FIELDS), 'additionalProperties': False})
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'oneOf': branches}
 
@@ -172,9 +173,12 @@ def validate_dsl(obj, registered_on, families=None):
     if not isinstance(obj, dict) or set(obj) not in (set(FIELDS), set(V2_FIELDS)):
         return False, ['DSL fields must match the closed schema']
     if set(obj) == set(V2_FIELDS) and (type(obj['version']) is not int or obj['version'] != 2
-                                       or obj['domain'] != 'hkjc' or obj['sample_unit'] != 'race: meeting|race'):
+                                       or (obj['domain'], obj['sample_unit']) not in (('hkjc', 'race: meeting|race'), ('nba', 'leg'))):
         return False, ['invalid DSL version or sample unit']
     t = TEMPLATES.get(obj.get('template_id')) if isinstance(obj.get('template_id'), str) else None
+    if t is not None and obj.get('domain') == 'nba' and obj.get('version') == 2:
+        if obj.get('template_id') != 'hyp_gap': return False, ['invalid NBA template version']
+        t = dict(t, ruler='paired_log_loss', min_quarter='2027Q1')
     if t is None:
         return False, ['unknown template']
     if t.get('template_status') == 'blocked_open_prefix':
