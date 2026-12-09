@@ -69,3 +69,53 @@ def test_fixed_red_flag_and_mock_telegram(tmp_path, monkeypatch):
     assert result['matched'][0]['fixed_reappeared'] is True
     assert '修咗但仲出現' in calls[0][0]
     assert calls[0][1] == {'audience': 'primary'}
+
+
+def test_telegram_dedup_force_and_failed_retry(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    calls = []
+    def send(text, **kwargs):
+        calls.append(text)
+        return {'ok': True}
+    monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=send))
+    day = '2026-01-02'
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: triage.run(day, tmp_path, telegram=True), range(4)))
+    assert len(calls) == 1
+    triage.run(day, tmp_path, telegram=True, force_telegram=True)
+    assert len(calls) == 2
+    monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=lambda *a, **k: {'ok': False}))
+    with pytest.raises(RuntimeError):
+        triage.run('2026-01-03', tmp_path, telegram=True)
+    assert '2026-01-03' not in json.loads((tmp_path / 'bugs/telegram_state.json').read_text())['sent_dates']
+    monkeypatch.setitem(sys.modules, 'racing_telegram', SimpleNamespace(send_message=send))
+    triage.run('2026-01-03', tmp_path, telegram=True)
+    assert len(calls) == 3
+
+
+def test_heartbeat_today_failure_and_historical_rerun(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo('Australia/Sydney')).date()
+    triage.run(today.isoformat(), tmp_path)
+    path = tmp_path / 'bugs/last_run.json'
+    initial = path.read_bytes()
+    assert json.loads(initial)['status'] == 'succeeded'
+    triage.run((today - timedelta(days=1)).isoformat(), tmp_path)
+    assert path.read_bytes() == initial
+    monkeypatch.setattr(triage, 'read_findings', lambda *args: (_ for _ in ()).throw(ValueError('bad input')))
+    with pytest.raises(ValueError):
+        triage.run(today.isoformat(), tmp_path)
+    assert json.loads(path.read_text())['status'] == 'failed'
+
+
+def test_problem_board_plist_logs_in_control_root():
+    import plistlib
+    central = PATH.parents[1] / 'central_wong_choi'
+    template = central / 'launchd/com.antigravity.central-wong-choi.problem-board.plist.template'
+    plist = plistlib.loads(template.read_bytes())
+    assert plist['StandardOutPath'] == '__LOG_DIR__/problem-board.out'
+    assert plist['StandardErrorPath'] == '__LOG_DIR__/problem-board.err'
+    installer = (central / 'install_problem_board.sh').read_text()
+    assert 'WongChoiData/WongChoiControl}/logs' in installer
+    assert "replace('__LOG_DIR__', escape(logs))" in installer

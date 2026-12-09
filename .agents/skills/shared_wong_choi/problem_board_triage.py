@@ -113,51 +113,73 @@ def render(result, limit=10):
         lines.append('・無')
     return '\n'.join(lines)
 
-def run(day, base, telegram=False):
+def run(day, base, telegram=False, force_telegram=False):
     day_date = date.fromisoformat(day)
     if day != day_date.isoformat():
         raise ValueError('日期必須為 YYYY-MM-DD')
     with locked(base):
-        findings, missing = read_findings(base, day)
-        data = registry(base)
-        counts = Counter()
-        groups = defaultdict(list)
-        for domain, item in findings:
-            bug = match_bug(data['bugs'], domain, item)
-            if bug:
-                counts[bug['id']] += 1
-            else:
-                claim = str(item.get('claim') or item.get('field') or '（無文字）')
-                groups[(domain, normalize(claim))].append(claim)
-        matched = []
-        for bug in data['bugs']:
-            # Reruns replace only available domains, keeping data from missing sources intact.
-            if bug['domain'] not in missing:
-                days = bug.setdefault('daily_counts', {})
-                if counts[bug['id']]:
-                    days[day] = counts[bug['id']]
-                else:
-                    days.pop(day, None)
-                bug['count'] = sum(days.values())
-                bug['first_seen'] = min(days, default=None)
-                bug['last_seen'] = max(days, default=None)
+        today = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+        heartbeat = base / 'bugs/last_run.json'
+        started = datetime.now(ZoneInfo('Australia/Sydney')).isoformat()
+        try:
+            result = _run_locked(day, base, telegram, force_telegram)
+        except Exception:
+            if day == today:
+                atomic_json(heartbeat, {'date': day, 'started_at': started,
+                                        'completed_at': datetime.now(ZoneInfo('Australia/Sydney')).isoformat(), 'status': 'failed'})
+            raise
+        if day == today:
+            atomic_json(heartbeat, {'date': day, 'started_at': started,
+                                    'completed_at': datetime.now(ZoneInfo('Australia/Sydney')).isoformat(), 'status': 'succeeded'})
+        return result
+
+def _run_locked(day, base, telegram, force_telegram):
+    day_date = date.fromisoformat(day)
+    findings, missing = read_findings(base, day)
+    data = registry(base)
+    counts = Counter()
+    groups = defaultdict(list)
+    for domain, item in findings:
+        bug = match_bug(data['bugs'], domain, item)
+        if bug:
+            counts[bug['id']] += 1
+        else:
+            claim = str(item.get('claim') or item.get('field') or '（無文字）')
+            groups[(domain, normalize(claim))].append(claim)
+    matched = []
+    for bug in data['bugs']:
+        # Reruns replace only available domains, keeping data from missing sources intact.
+        if bug['domain'] not in missing:
+            days = bug.setdefault('daily_counts', {})
             if counts[bug['id']]:
-                age = max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
-                matched.append(dict(id=bug['id'], title=bug['title'], status=bug['status'],
-                                    count=counts[bug['id']], open_days=age,
-                                    fixed_reappeared=bug['status'] == 'fixed'))
-        candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
-                             for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))[:10]
-        result = dict(date=day, total=len(findings), missing_domains=missing, matched=matched, candidates=candidates)
-        atomic_json(base / 'bugs/registry.json', data)
-        atomic_json(base / 'bugs/daily' / (day + '.json'), result)
-        (base / 'bugs/daily' / (day + '.md')).write_text(render(result) + '\n', encoding='utf-8')
-    if telegram:
+                days[day] = counts[bug['id']]
+            else:
+                days.pop(day, None)
+            bug['count'] = sum(days.values())
+            bug['first_seen'] = min(days, default=None)
+            bug['last_seen'] = max(days, default=None)
+        if counts[bug['id']]:
+            age = max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
+            matched.append(dict(id=bug['id'], title=bug['title'], status=bug['status'],
+                                count=counts[bug['id']], open_days=age,
+                                fixed_reappeared=bug['status'] == 'fixed'))
+    candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
+                         for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))[:10]
+    result = dict(date=day, total=len(findings), missing_domains=missing, matched=matched, candidates=candidates)
+    atomic_json(base / 'bugs/registry.json', data)
+    atomic_json(base / 'bugs/daily' / (day + '.json'), result)
+    (base / 'bugs/daily' / (day + '.md')).write_text(render(result) + '\n', encoding='utf-8')
+    state_path = base / 'bugs/telegram_state.json'
+    state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'sent_dates': []}
+    if telegram and (force_telegram or day not in state['sent_dates']):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared_racing/scripts'))
         import racing_telegram
         response = racing_telegram.send_message(render(result, 5), audience='primary')
         if not response.get('ok'):
             raise RuntimeError(f'Telegram 發送失敗：{response.get("status")}')
+        if day not in state['sent_dates']:
+            state['sent_dates'].append(day)
+        atomic_json(state_path, state)
     return result
 
 def main():
@@ -166,6 +188,7 @@ def main():
     p = sub.add_parser('run')
     p.add_argument('--date', default=datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat())
     p.add_argument('--telegram', action='store_true')
+    p.add_argument('--force-telegram', action='store_true', help='同一日期再次發送（需要 --telegram）')
     sub.add_parser('list')
     p = sub.add_parser('mark')
     p.add_argument('--id', required=True)
@@ -175,7 +198,9 @@ def main():
     args = parser.parse_args()
     base = root()
     if args.command == 'run':
-        print(render(run(args.date, base, args.telegram)))
+        if args.force_telegram and not args.telegram:
+            parser.error('--force-telegram 需要 --telegram')
+        print(render(run(args.date, base, args.telegram, args.force_telegram)))
         return
     with locked(base):
         data = registry(base)
