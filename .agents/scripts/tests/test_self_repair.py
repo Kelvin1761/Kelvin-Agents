@@ -820,6 +820,37 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(st.get("summary_sent"), self.today_of(NOW))   # 已送達嘅告警帶摘要 = 當日摘要
         self.assertIn("今日：", fake.telegrams[-1])
 
+    def test_alert_dedup_weekly_change_recovery_and_corruption(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake).run()
+        self.make(fake, now=NOW + 86400).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.make(fake, now=NOW + 7 * 86400).run()
+        self.assertIn("已知未修 7 日", fake.telegrams[-1])
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.make(fake, now=NOW + 7 * 86400 + 60).run()
+        self.assertIn("已恢復", fake.telegrams[-1])
+        self.fresh[SLOT] = {"fresh": True, "state": "failed"}
+        self.make(fake, now=NOW + 7 * 86400 + 120).run()
+        self.assertIn("唔識自己修", fake.telegrams[-1])
+        (self.control / "self_repair" / "alert_state.json").write_text("broken")
+        before = len(fake.telegrams)
+        self.make(fake, now=NOW + 7 * 86400 + 180).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+
+    def test_alert_new_error_class_and_increased_severity(self):
+        fake = FakeSystem(self.tmp, {})
+        def send(now, state, error):
+            repair = self.make(fake, now=now)
+            repair.report.unknown.append({"label": SLOT, "reason": "failure", "cause":
+                                          {"state": state, "error": error, "message": "failure"}})
+            repair.notify()
+        send(NOW, "partial", "ValueError")
+        send(NOW + 10, "failed", "ValueError")
+        send(NOW + 20, "failed", "TypeError")
+        self.assertEqual(len(fake.telegrams), 3)
+
     def today_of(self, ts):
         return datetime.fromtimestamp(ts).date().isoformat()
 

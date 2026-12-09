@@ -480,6 +480,17 @@ class SelfRepair:
         self.today = datetime.fromtimestamp(self.now).date().isoformat()
         self.control = control
         self.state_path = control / "self_repair_state.json"
+        self.alert_path = control / "self_repair" / "alert_state.json"
+        try:
+            self.alert_state = load_state(self.alert_path)
+            if any(not isinstance(v, dict) or not isinstance(v.get("last_sent"), (int, float))
+                   or not isinstance(v.get("first_seen"), (int, float))
+                   or not isinstance(v.get("severity"), (int, float))
+                   or not isinstance(v.get("fingerprint"), str) for v in self.alert_state.values()):
+                self.alert_state = {}
+        except StateCorrupt:
+            self.alert_state = {}
+        self.resolved_alerts = set()
         self.freshness = freshness
         self.allow_llm = allow_llm
         self.holder_records = HOLDER_RECORDS if holder_records is None else holder_records
@@ -667,6 +678,7 @@ class SelfRepair:
                 self._record_daily("benign", f"{label}:{fresh.get('run_at') or benign}")
                 self.report.skipped.append({"label": label, "reason": f"benign（{benign}）"})
                 self._resolve_llm(label)
+                self.resolved_alerts.add(label)
                 continue
             running_leftover = bool(not info.get("running")
                                     and state in (job_freshness.HEALTHY_STATES - job_freshness.COMPLETED_HEALTHY_STATES))
@@ -684,6 +696,7 @@ class SelfRepair:
             if fresh.get("fresh") and state not in job_freshness.FAILED_STATES:
                 self.state["incident_first_seen"].pop(label, None)
                 self._resolve_llm(label)
+                self.resolved_alerts.add(label)
                 continue
             if lock_blocked:
                 streak = self._lock_streak(label, fresh)
@@ -900,7 +913,11 @@ class SelfRepair:
         cause = {"label": label,
                  "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
-                 "error": error_class(fingerprint_err, fingerprint_out)}
+                 "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []), ensure_ascii=False))}
+        errors = data.get("errors") or []
+        error_lines = [line.strip() for line in ((fingerprint_err or "") + "\n" + (fingerprint_out or "")).splitlines()
+                       if _ERR_CLASS_RE.search(line)]
+        cause["message"] = (str(errors[0]) if errors else (error_lines[-1] if error_lines else reason))[:500]
         payload = {"label": label, "reason": reason, "cause": cause,
                    "at": datetime.fromtimestamp(self.now).isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
@@ -1162,6 +1179,7 @@ class SelfRepair:
                 self.state["summary_sent"] = self.today
             return
         counts = self.summary_counts()
+        counts["opus"] = counts["kelvin"] = 0  # persistent incidents have their own weekly reminder
         if not any(counts.values()) or datetime.fromtimestamp(self.now).hour < self.summary_hour:
             return
         msg = "📋 排程自動維修每日摘要\n" + summary_line
@@ -1184,7 +1202,27 @@ class SelfRepair:
         notified = self.state["notified"].setdefault(self.today, [])
         def notification_key(u):
             return u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
-        fresh = [u for u in self.report.unknown if notification_key(u) not in notified]
+        fresh = []
+        for u in self.report.unknown:
+            cause = u.get("cause") or {}
+            key = notification_key(u)
+            fingerprint = hashlib.sha256(json.dumps([key, cause.get("error"), cause.get("message") or u.get("reason")], ensure_ascii=False).encode()).hexdigest()
+            old = self.alert_state.get(key, {})
+            last = old.get("last_sent", 0)
+            first = old.get("first_seen", self.now)
+            severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3}.get(cause.get("state"), 0)
+            if old.get("fingerprint") != fingerprint or severity > old.get("severity", 0) or self.now - last >= 7 * 86400:
+                item = dict(u, _key=key, _fingerprint=fingerprint, _severity=severity,
+                            _first=first if old.get("fingerprint") == fingerprint else self.now,
+                            _weekly=bool(old.get("fingerprint") == fingerprint and severity <= old.get("severity", 0)))
+                fresh.append(item)
+        resolved = [label for label in self.resolved_alerts if label in self.alert_state]
+        if resolved and not self.dry_run:
+            result = self.sys.send_telegram("✅ 排程自動維修：已恢復 " + "、".join(resolved))
+            if self._sent_ok(result):
+                for label in resolved:
+                    self.alert_state.pop(label, None)
+                atomic_write(self.alert_path, self.alert_state)
         if not fresh:
             if self.allow_llm and self.state_ok and not self.dry_run:
                 for item in self.report.unknown:
@@ -1193,7 +1231,7 @@ class SelfRepair:
             self._maybe_daily_summary(summary_line, carried)
             return
         lines = [f"🛠️ 排程自動維修：{len(fresh)} 個問題唔識自己修"]
-        lines.extend(f"• {u['label']}（{'要 Kelvin' if u.get('bucket') == 'kelvin' else '要 Opus'}）：{u['reason']}" for u in fresh)
+        lines.extend(f"• {u['label']}（{'要 Kelvin' if u.get('bucket') == 'kelvin' else '要 Opus'}）：" + (f"已知未修 {int((self.now - u['_first']) // 86400)} 日" if u["_weekly"] else u["reason"]) for u in fresh)
         if self.report.actions:
             lines.append("已自動處理：" + "、".join(f"{a['kind']} {a['label']}（{a['result']}）" for a in self.report.actions))
         first = next((u for u in fresh if u.get("bundle")), None)
@@ -1213,6 +1251,9 @@ class SelfRepair:
         if self._sent_ok(result):
             # 送達咗先記已通知；帶咗摘要行嘅告警就當今日摘要（失敗／disabled／零 part 都唔算，下輪重試）
             notified.extend(notification_key(u) for u in fresh)
+            for u in fresh:
+                self.alert_state[u["_key"]] = {"fingerprint": u["_fingerprint"], "severity": u["_severity"], "first_seen": u["_first"], "last_sent": self.now}
+            atomic_write(self.alert_path, self.alert_state)
             if self.state_ok:
                 self._maybe_daily_summary(summary_line, True)
         else:
