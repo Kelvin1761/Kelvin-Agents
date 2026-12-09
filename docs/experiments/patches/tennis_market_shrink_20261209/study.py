@@ -1,3 +1,4 @@
+# 注意：依賴嘅 tennis_wc.select.shrink_evidence（報價早過定價時間檢查）已隨 shadow 一齊剷走（Opus 2026-12-09）；重跑要喺分支 terra-tennis-shrink-20261209 第一個 r2 狀態還原。
 import sqlite3,pathlib,json,collections,math
 from tennis_wc.select.featured import _utc,FAMILIES
 from tennis_wc.select.shrink_evidence import quote_before_price
