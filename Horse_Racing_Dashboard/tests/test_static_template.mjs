@@ -3368,3 +3368,31 @@ test('guest jockey combines trial and jockey signals into one tooltip', () => {
   assert.match(html, />客串・港績好</);
   assert.match(html, />好檔</);
 });
+
+
+test('guest jockey combines CSV tags including jockey trainer signal', () => {
+  const api = loadTemplateFunctions();
+  const guest = {low_record: true, class: 'strong', rides_365: 5, past_rides: 5, top3_rate: 20};
+  const summary = {tags: {good: [{label: '騎練訊號 +4.5', why: '組合表現', scored: true, impact: 4.5}]}};
+  const html = api.renderGuestJockey(guest, summary) + api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號 \+4.5/);
+});
+
+test('guest jockey combines Logic summary fallback without CSV', () => {
+  const api = loadTemplateFunctions();
+  const guest = {low_record: true, class: 'strong', rides_365: 5, past_rides: 5, top3_rate: 20};
+  const summary = {plus: [{label: '騎練訊號', impact: 4.5, why: '組合表現'}]};
+  const html = api.renderGuestJockey(guest, summary) + api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號/);
+  assert.doesNotMatch(html, />騎練訊號/);
+});
+
+test('multiple jockey signals merge when there is no guest label', () => {
+  const api = loadTemplateFunctions();
+  const summary = {tags: {good: [{label: '騎師擅此程', scored: true}, {label: '騎練訊號', why: '組合表現', scored: true}]}};
+  const html = api.renderVerdictChips({analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號[^"]*組合表現/);
+});

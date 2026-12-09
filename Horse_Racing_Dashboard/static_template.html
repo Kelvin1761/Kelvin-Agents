@@ -7349,7 +7349,14 @@ function shortenVerdict(line) {
 const TAG_LIMIT = { good: Infinity, bad: Infinity, note: Infinity };
 function renderTagChips(summary, opts = {}) {
   const sourceTags = summary.tags || {};
-  const tags = opts.guestJockey ? Object.fromEntries(Object.entries(sourceTags).map(([k, items]) => [k, Array.isArray(items) ? items.filter(t => !isJockeyTag(t)) : items])) : sourceTags;
+  let firstJockey = null;
+  const tags = Object.fromEntries(Object.entries(sourceTags).map(([k, items]) => [k, Array.isArray(items) ? items.flatMap(t => {
+    if (!isJockeyTag(t)) return [t];
+    if (opts.guestJockey) return [];
+    if (!firstJockey) { firstJockey = {...t}; return [firstJockey]; }
+    firstJockey.why = [firstJockey.why, t.label, t.why, t.scored ? (t.impact != null ? `入分 ${t.impact}` : '入分') : '未入分'].filter(Boolean).join('；');
+    return [];
+  }) : items]));
   const chip = t => {
     const tip = [t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${t.impact > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考']
       .filter(Boolean).join(' · ');
@@ -7369,7 +7376,14 @@ function renderTagChips(summary, opts = {}) {
       + `<span class="verdict__fold-hint">${items.length} 項${unscored ? ' · 未入分' : ''}</span></summary>`
       + `<span class="verdict__items">${items.map(chip).join('')}</span></details>`;
   };
-  const watch = (summary.watch || []).map(w => ({ label: w, scored: false, why: '' }));
+  const watch = (summary.watch || []).flatMap(w => {
+    const t = { label: w, scored: false, why: '' };
+    if (!isJockeyTag(t)) return [t];
+    if (opts.guestJockey) return [];
+    if (!firstJockey) { firstJockey = t; return [t]; }
+    firstJockey.why = [firstJockey.why, w, '未入分'].filter(Boolean).join('；');
+    return [];
+  });
   const gaps = (summary.gaps && summary.gaps.length) ? [{ label: `${summary.gaps.join('、')}（按中性）`, scored: false, why: '資料不足，按中性 60 處理' }] : [];
   const html = group('✅ 加分位', 'plus', tags.good, TAG_LIMIT.good)
     + group('⚠️ 扣分位', 'minus', tags.bad, TAG_LIMIT.bad)
@@ -7388,7 +7402,10 @@ function renderGuestJockey(g, summary = null) {
   const label = {strong: '客串・港績好', weak: '客串・港績弱', unknown: '客串・港績少'}[g.class];
   if (!label) return '';
   const rate = g.top3_rate == null ? '—' : `${Number(g.top3_rate).toFixed(1)}%`;
-  const signals = Object.values(summary?.tags || {}).flatMap(items => Array.isArray(items) ? items.filter(isJockeyTag) : [])
+  const candidates = summary?.tags ? Object.values(summary.tags).flatMap(items => Array.isArray(items) ? items : [])
+    : [...(summary?.plus || []), ...(summary?.minus || []), ...(summary?.watch || [])].map(t => typeof t === 'string' ? {label: t} : {...t, scored: t.impact != null});
+  if (summary?.tags) candidates.push(...(summary.watch || []).map(label => ({label})));
+  const signals = candidates.filter(isJockeyTag)
     .map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${Number(t.impact) > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考'].filter(Boolean).join(' · '));
   const tip = [`過往香港 ${g.past_rides} 次、前三率 ${rate}；365 日 ${g.rides_365} 次。未入分（探索性，EXP 待登記）`, ...signals].join('；');
   return `<div class="verdict verdict--note"><span class="verdict__chip verdict__chip--info" title="${esc(tip)}">${esc(label)}</span></div>`;
@@ -7439,7 +7456,18 @@ function renderVerdictChips(horse) {
     people.forEach(p => { if (!target.includes(p)) target.push(p); });
   }
 
-  const watch = (summary && summary.watch) || [];
+  const watch = [...((summary && summary.watch) || [])];
+  let firstJockey = null;
+  for (const items of [plus, minus, watch]) {
+    for (let i = 0; i < items.length;) {
+      const item = items[i];
+      if (!isJockeyTag({label: item})) { i++; continue; }
+      if (horse.guest_jockey?.low_record || firstJockey) {
+        if (firstJockey) reasons[firstJockey] = [reasons[firstJockey], item, reasons[item]].filter(Boolean).join('；');
+        items.splice(i, 1);
+      } else { firstJockey = item; i++; }
+    }
+  }
   const gaps = (summary && summary.gaps && summary.gaps.length) ? [`${summary.gaps.join('、')}（按中性）`] : [];
   if (!plus.length && !minus.length && !watch.length && !gaps.length) return '';
   const group = (label, cls, items) => items.length

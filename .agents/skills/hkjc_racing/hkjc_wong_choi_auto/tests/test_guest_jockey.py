@@ -68,5 +68,34 @@ def test_malformed_results_are_unavailable(tmp_path, monkeypatch):
         guest_jockey.load_results.cache_clear()
         assert guest_jockey.for_race('甲', '2026-12-09') is None
     guest_jockey.load_results.cache_clear()
-    assert guest_jockey.classify('甲', date(2026, 12, 9), [None]) is None
+    assert guest_jockey.classify('甲', date(2026, 12, 9), [None])['past_rides'] == 0
     assert guest_jockey.classify('甲', date(2026, 12, 9), None) is None
+
+
+def test_future_bad_files_do_not_change_prior_and_bad_rows_are_skipped(tmp_path, monkeypatch):
+    import json
+    from hkjc_racing_engine import performance_figure
+    monkeypatch.setattr(performance_figure, '_root', lambda: tmp_path)
+    folder = tmp_path / '_research_old_season_results'
+    folder.mkdir()
+    race = {'1': {'racedate': '2026-12-08', 'results': [
+        {'jockey': '甲', 'pos': p} for p in (1, 4, 4, 4, 4)] + [None, {'jockey': None, 'pos': 1}]}}
+    (folder / '2026-12-08.json').write_text(json.dumps(race))
+    guest_jockey.load_results.cache_clear()
+    expected = guest_jockey.for_race('甲', '2026-12-09')
+    assert expected['class'] == 'strong' and expected['past_rides'] == 5
+    for day in ('2026-12-09', '2026-12-10'):
+        path = folder / f'{day}.json'
+        path.write_text(json.dumps({'1': {'racedate': day, 'results': 42}}))
+    original_read = type(folder).read_text
+    def guarded_read(path, *args, **kwargs):
+        assert path.name not in ('2026-12-09.json', '2026-12-10.json')
+        return original_read(path, *args, **kwargs)
+    monkeypatch.setattr(type(folder), 'read_text', guarded_read)
+    guest_jockey.load_results.cache_clear()
+    assert guest_jockey.for_race('甲', '2026-12-09') == expected
+    # Even an undated legacy container must filter a future race before validation.
+    (folder / 'legacy.json').write_text(json.dumps({'1': {'racedate': '2026-12-10', 'results': 42}}))
+    guest_jockey.load_results.cache_clear()
+    assert guest_jockey.for_race('甲', '2026-12-09') == expected
+    guest_jockey.load_results.cache_clear()

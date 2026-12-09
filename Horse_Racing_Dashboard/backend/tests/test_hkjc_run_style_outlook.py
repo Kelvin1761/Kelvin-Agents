@@ -60,3 +60,12 @@ def test_prerace_odds_use_last_snapshot_still_selling(tmp_path: Path):
     odds, at = _load_prerace_odds(tmp_path / "Race_3_Auto_Analysis.md", 3)
     assert odds == {8: (2.8, 1.3)} and at.startswith("2026-11-18T19:30")
     assert _load_prerace_odds(tmp_path / "Race_3_Auto_Analysis.md", 4) == ({}, None)
+
+
+def test_parser_keeps_logic_summary_without_csv(tmp_path: Path):
+    summary = {"plus": [{"label": "騎練訊號", "impact": 4.5, "why": "組合表現"}]}
+    guest = {"low_record": True, "class": "strong"}
+    analysis = _race(tmp_path, {"1": {"python_auto": {"summary": summary, "guest_jockey": guest}}})
+    horse = parse_hkjc_analysis(str(analysis)).horses[0]
+    assert horse.analysis_summary["plus"] == summary["plus"]
+    assert horse.guest_jockey == guest
