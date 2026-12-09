@@ -686,3 +686,67 @@ def test_suspended_partial_sgm_tracking_matches_dashboard_proposal(root, tmp_pat
         'recommendations': [{'id': 'sgm', 'event_name': tag, 'bet_type': 'combo', 'legs': LEGS}]})
     proposal = settlement_exporter.export_nba_settlements(folder)['settlements'][0]
     assert rows and nba_tracking.settle_sgm(2.0, [r['outcome'] for r in rows])[0] == proposal['status'] == 'void'
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_settlement_timing_records_status_and_preserves_exception(raises):
+    import nba_daily_schedule as schedule
+
+    class Log:
+        def __init__(self):
+            self.steps = []
+
+        def step(self, name, status, **details):
+            self.steps.append((name, status, details))
+
+    log = Log()
+    if raises:
+        with pytest.raises(ValueError, match="synthetic"):
+            with schedule._timed_settlement(log, "synthetic"):
+                raise ValueError("synthetic")
+    else:
+        with schedule._timed_settlement(log, "synthetic"):
+            pass
+    name, status, details = log.steps[0]
+    assert name == "synthetic"
+    assert status == ("failed" if raises else "ok")
+    assert details["elapsed_s"] >= 0
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_deploy_timing_logs_failure_without_changing_exception(raises, capsys):
+    import nba_daily_schedule  # adds the hook directory to sys.path
+    import cloudflare_deploy_hook as hook
+
+    if raises:
+        with pytest.raises(ValueError, match="synthetic"):
+            with hook._timed_stage("synthetic"):
+                raise ValueError("synthetic")
+    else:
+        with hook._timed_stage("synthetic"):
+            pass
+    record = json.loads(capsys.readouterr().out)
+    assert record["stage"] == "synthetic"
+    assert record["status"] == ("failed" if raises else "ok")
+    assert record["elapsed_s"] >= 0
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_settlement_timing_write_failure_is_best_effort(raises, capsys):
+    import nba_daily_schedule as schedule
+
+    class BrokenLog:
+        def step(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    def work():
+        with schedule._timed_settlement(BrokenLog(), "synthetic"):
+            if raises:
+                raise ValueError("original")
+
+    if raises:
+        with pytest.raises(ValueError, match="original"):
+            work()
+    else:
+        work()
+    assert "Warning" in capsys.readouterr().err

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time as _time
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -901,6 +902,26 @@ def _restore_bytes(path: Path, content: bytes) -> None:
     temp.replace(path)
 
 
+@contextmanager
+def _timed_settlement(log: Any, name: str):
+    """Record diagnostic timings even when a settlement operation raises."""
+    started = _time.monotonic()
+    status = "ok"
+    try:
+        yield
+    except BaseException:
+        status = "failed"
+        raise
+    finally:
+        try:
+            log.step(name, status, elapsed_s=round(_time.monotonic() - started, 3))
+        except Exception as exc:  # Timing must never affect settlement.
+            try:
+                print(f"Warning: settlement timing could not be recorded: {type(exc).__name__}", file=sys.stderr)
+            except Exception:
+                pass
+
+
 def _market_ledger(log: Any, action: str, call) -> None:
     """Run one forward market-ledger write; it can never fail or alter a run."""
     try:
@@ -953,9 +974,12 @@ def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
         results = market_ledger.results_brief_for(archive, target_date)
         if not results.is_file():
             return {"status": "results_brief_missing", "path": results.name}
-        settled = market_ledger.settle(target_date, results, root=root)
-        report = market_ledger.evaluate(root=root)
-        market_ledger.write_evaluation(report, root=root)
+        with _timed_settlement(log, "settlement_ledger_settle"):
+            settled = market_ledger.settle(target_date, results, root=root)
+        with _timed_settlement(log, "settlement_ledger_evaluate"):
+            report = market_ledger.evaluate(root=root)
+        with _timed_settlement(log, "settlement_ledger_write_evaluation"):
+            market_ledger.write_evaluation(report, root=root)
         return {**settled, "verdict_status": report.get("verdict_status")}
 
     _market_ledger(log, "settle", call)
@@ -1767,7 +1791,8 @@ def _last_json_line(output: str) -> dict[str, Any] | None:
 
 def _record_settlement_evidence(archive: Path, target_date: str, log: RunLog) -> None:
     try:
-        artifacts = freeze_settlement_artifacts(folder=archive, event_id=target_date)
+        with _timed_settlement(log, "settlement_freeze_artifacts"):
+            artifacts = freeze_settlement_artifacts(folder=archive, event_id=target_date)
     except ValueError as exc:
         # Missing research provenance cannot undo a completed ordinary archive.
         settlement = {"status": "blocked", "reason": str(exc)}
@@ -1776,18 +1801,19 @@ def _record_settlement_evidence(archive: Path, target_date: str, log: RunLog) ->
         raise TemporaryFailure("settlement_capture_failed") from exc
     else:
         try:
-            settlement = record_settlement_for_event(
-                domain=Domain.NBA,
-                event_id=target_date,
-                evidence_root=Path(
-                    os.environ.get(
-                        "WONGCHOI_CONTROL_STATE_ROOT",
-                        Path.home() / "WongChoiData" / "WongChoiControl",
-                    )
-                ) / "evidence",
-                summary={"archive_status": "archived", "archive_path": str(archive)},
-                artifacts=artifacts,
-            )
+            with _timed_settlement(log, "settlement_record_evidence"):
+                settlement = record_settlement_for_event(
+                    domain=Domain.NBA,
+                    event_id=target_date,
+                    evidence_root=Path(
+                        os.environ.get(
+                            "WONGCHOI_CONTROL_STATE_ROOT",
+                            Path.home() / "WongChoiData" / "WongChoiControl",
+                        )
+                    ) / "evidence",
+                    summary={"archive_status": "archived", "archive_path": str(archive)},
+                    artifacts=artifacts,
+                )
         except Exception as exc:  # noqa: BLE001
             log.step("settlement_evidence", "failed", error=f"{type(exc).__name__}: {exc}")
             raise TemporaryFailure("settlement_evidence_failed") from exc
