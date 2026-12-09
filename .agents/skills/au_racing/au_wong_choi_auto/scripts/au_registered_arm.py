@@ -314,6 +314,8 @@ def fit_weights(compiled: CompiledArm, devdata_raw: bytes, *, fit_cutoff: str, b
                      else collect_races(arm, meetings))
     collected = [r for r in raw_collected
                  if (r["meeting"], int(r["race"]), r["date"]) in allowed and date.fromisoformat(r["date"]) < limit]
+    # A missing atom cannot be treated as an unexposed runner; preserve whole fields.
+    collected = [r for r in collected if all(row.get(compiled.term.name) is not None for row in r["rows"])]
     races = L.eligible(collected)
     if not races:
         raise ValueError("no eligible prerace-snapshot races in the dev whitelist")

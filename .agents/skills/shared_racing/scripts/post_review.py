@@ -367,7 +367,9 @@ def _generic(label: str) -> str:
 
 
 def _cohort_key(t: dict) -> str:
-    return "tag:" + _generic(t["label"]) if t.get("label") else f"tag:{t['key']}"
+    label = _generic(t["label"]) if t.get("label") else t["key"]
+    prefix = {"同場未上過名": "venue", "大幅縮程": "trip", "休後第三仗": "prep"}.get(label, "tag")
+    return f"{prefix}:{label}"
 
 
 def _explain(x: dict, over: bool) -> list[str]:

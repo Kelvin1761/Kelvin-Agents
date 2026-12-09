@@ -239,13 +239,13 @@ def test_au_new_atoms_use_engine_and_reject_leakage():
     entries = [{'date': d} for d in ('2026-11-01', '2026-10-10', '2026-04-01')]
     horse = {'_data': {'track_stats_line': '3:0-0-0', 'form_quality_runs': [{'date': '2026-11-01', 'distance': 1600}]}, 'python_auto': {'preparation_cycle': preparation_cycle(entries, '2026-12-01')}}
     for atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
-        assert au_atom_value(horse, race, meeting, atom)
+        assert au_atom_value(horse, race, meeting, atom, witnessed=True)
     with pytest.raises(ValueError):
         au_atom_value(horse, {**race, 'track_profile': {'venue': 'Flemington'}}, meeting, 'venue:同場未上過名')
     horse['_data']['form_quality_runs'][0]['date'] = '2026-12-01'
     for atom in ('venue:同場未上過名', 'trip:大幅縮程'):
         with pytest.raises(ValueError):
-            au_atom_value(horse, race, meeting, atom)
+            au_atom_value(horse, race, meeting, atom, witnessed=True)
     horse['python_auto']['preparation_cycle']['as_of'] = '2026-12-02'
     with pytest.raises(ValueError):
         au_atom_value(horse, race, meeting, 'prep:休後第三仗')

@@ -425,7 +425,7 @@ def _backfill_form_quality_runs(doc: dict, snapshot: Path, meeting_date: str, ra
 
 
 def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], meeting_dir: Path | None = None,
-                      reader=None) -> dict[int, dict]:
+                      reader=None, witnessed=False) -> dict[int, dict]:
     """→ {馬號: {field: 值或 None}}；冇 Logic 檔 = {}（之後成場唔要）。
     `meeting_dir` 有畀 + 該場有馬冇 `form_quality_runs` 欄 → 先喺記憶體補（歷史快照；live 新快照已存，唔會觸發）。"""
     if not fields:
@@ -442,13 +442,6 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
         doc = json.loads(p.read_text(encoding="utf-8"))
     horses = (doc.get("horses") or {})
     race = doc.get("race_analysis") if isinstance(doc.get("race_analysis"), dict) else {}
-    if reader is None and meeting_dir is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields) and any(
-            isinstance(h, dict) and "form_quality_runs" not in (h.get("_data") if isinstance(h.get("_data"), dict) else {})
-            for h in horses.values()):
-        try:
-            _backfill_form_quality_runs(doc, Path(snapshot), Path(meeting_dir).name[:10], race_num)
-        except Exception:  # noqa: BLE001 — 補唔到 = 冇值（唔喺組別），唔令成個場次死
-            pass
     out = {}
     for key, h in horses.items():
         try:
@@ -456,13 +449,13 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
         except (TypeError, ValueError):
             continue
         out[n] = {f: _logic_value(h, f, race) for f in fields}
-        if reader is not None and meeting_dir is not None:
+        if meeting_dir is not None:
             from learning_sealed_extract import au_atom_value
             atoms = {'venue_poor': 'venue:同場未上過名', 'prep_runs': 'prep:休後第三仗', 'trip_cut': 'trip:大幅縮程'}
             for f in set(fields) & atoms.keys():
                 try:
-                    matched = au_atom_value(h, race, Path(meeting_dir).name, atoms[f])
-                    out[n][f] = (2.0 if matched else 0.0) if f == 'prep_runs' else float(matched)
+                    matched = au_atom_value(h, race, Path(meeting_dir).name, atoms[f], witnessed=witnessed)
+                    out[n][f] = None if matched is None else ((2.0 if matched else 0.0) if f == 'prep_runs' else float(matched))
                 except (ValueError, TypeError, KeyError, AttributeError):
                     out[n][f] = None
     return out
@@ -508,8 +501,23 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
+        witnessed = False
+        if "venue_poor" in arm.logic_fields:
+            try:
+                manifest_raw = bounded_regular_read(Path(snapshot) / "manifest.json")
+                manifest = json.loads(manifest_raw)
+                names = {x["name"] for x in manifest["files"]}
+                sources = {n: bounded_regular_read(Path(snapshot) / n) for n in
+                           ("Race_Start_Times.sealed.json", "Race_Start_Times.json") if n in names}
+                ok, _, evidence = learning_sealed_extract.validate_sealed_extract(
+                    "au", None, {"meeting": meeting_dir.name, "race": int(race_num)},
+                    manifest_bytes=manifest_raw, sources=sources, extractor_id="au-v1")
+                witnessed = bool(ok and evidence.get("observed_at"))
+            except (OSError, ValueError, KeyError, TypeError):
+                witnessed = False
         logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir,
-                                  reader=getattr(core, "read_verified", None) if isinstance(core, StrictJudgeCore) else None)
+                                  reader=getattr(core, "read_verified", None) if isinstance(core, StrictJudgeCore) else None,
+                                  witnessed=witnessed)
         field = []
         for p in sorted(preds.get(race_num, []), key=lambda q: q["horse_no"]):
             fs = p.get("factor_scores") or {}
@@ -521,6 +529,9 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
             row.update({f: float(fs[f]) for f in arm.z_leaves})
             row.update(logic.get(p["horse_no"], {}))
             field.append(row)
+        if field and any(x.get(t.name) is None for x in field for t in arm.terms
+                         if t.kind == "ind" and (arm.registered or t.name in {"venue_poor", "trip_cut"})):
+            field = None
         if not field:
             info["skipped_races"] += 1
             continue

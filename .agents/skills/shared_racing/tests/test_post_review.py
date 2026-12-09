@@ -215,3 +215,15 @@ def test_missing_cutoff_excludes_snapshot(monkeypatch, tmp_path):
     assert detail == {} and recon["reason"] == "缺開跑時間"
     result = P._reconcile([recon], [], "2026-11-25")
     assert result["missing_races"] == 1 and not result["ok"]
+
+
+def test_new_atom_cohorts_reach_quarter_filter():
+    import post_review as review
+    keys = [review._cohort_key({'key': 'x', 'label': label}) for label in
+            ('同場未上過名（Randwick 2戰）', '大幅縮程（1600→1200米）', '休後第三仗')]
+    assert keys == ['venue:同場未上過名', 'trip:大幅縮程', 'prep:休後第三仗']
+    from quarterly_screen import evaluate
+    for key in keys:
+        result = evaluate(('au', (key,), 'model_over'),
+                          [{'cohorts': keys, 'date': '2026-12-01', 'p': 0.3, 'y': 0}], 1)
+        assert result['n'] == 1

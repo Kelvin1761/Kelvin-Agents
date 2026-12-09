@@ -374,9 +374,9 @@ def test_collect_reads_derived_fields_from_raw_snapshot(tmp_path):
               "3": {"horse_number": "3"}, "4": {"horse_number": "4"}}
     (snap / "Race_1_Logic.json").write_text(json.dumps({"race_analysis": RACE, "horses": horses}), encoding="utf-8")
     for aid, w in (("EXP-20261201-05", {"venue_poor": -2.0}), ("EXP-20261201-08", {"trip_cut": -2.0})):
-        (r,), info = F.collect_meeting(CORR[aid], m, FakeCore(snap), w)
+        races, info = F.collect_meeting(CORR[aid], m, FakeCore(snap), w)
         assert info["source"] == "snapshot"
-        assert [x["cand_ability"] for x in r["rows"]] == [59.0 + 0, 62.0, 63.0]   # 只有 1 號喺組別；2／3 號冇值 = 唔喺
+        assert races == [] and info["skipped_races"] == 1  # 缺封存身分／見證，不能當 0
 
 
 def test_backfill_form_quality_runs_keeps_persisted_horses(tmp_path):
@@ -388,7 +388,7 @@ def test_backfill_form_quality_runs_keeps_persisted_horses(tmp_path):
               "2": {"horse_number": "2", "_data": {}}}                    # 舊快照：冇存 form_quality_runs 嘅馬
     (snap / "Race_1_Logic.json").write_text(json.dumps({"race_analysis": RACE, "horses": horses}), encoding="utf-8")
     got = F.load_logic_fields(snap, 1, ("trip_cut",), m)                  # 冇 Formguide：補唔到 = 冇值，唔死
-    assert got[1]["trip_cut"] == 1.0 and got[2]["trip_cut"] is None
+    assert got[1]["trip_cut"] is None and got[2]["trip_cut"] is None
     assert F.load_logic_fields(snap, 1, ("trip_cut",))[1]["trip_cut"] == 1.0   # 唔畀 meeting_dir = 唔補
 
 
@@ -409,9 +409,9 @@ def test_backfill_uses_snapshot_and_explicit_meeting_date(tmp_path, monkeypatch)
         doc["horses"]["1"]["_data"] = {"form_quality_runs": [{"distance": int(source.read_text())}] if source.exists() else []}
     monkeypatch.setattr(data_prep, "refresh_form_quality", refresh)
     read = lambda: F.load_logic_fields(snap, 1, ("trip_cut",), meeting)[1]["trip_cut"]
-    assert read() == 1.0
+    assert read() is None
     (meeting / "09-05 Race 1 Formguide.md").write_text("1200")
-    assert read() == 1.0
+    assert read() is None
     archived.unlink()
     assert read() is None
 
@@ -710,3 +710,26 @@ def test_registered_selection_prefers_latest_witnessed_snapshot(tmp_path, monkey
     selected, _, _ = core.select_prerace_snapshot(meeting, registered_at='2026-12-01T00:00:00+00:00')
     assert selected.name == 'old'
     assert len(core.snapshot_candidates(meeting)) == 2
+
+
+def test_registered_sealed_and_fit_share_trip_and_require_venue_witness(tmp_path):
+    from learning_sealed_extract import au_atom_value
+    meeting = tmp_path / '2026-12-01 Randwick Race 1-8'
+    meeting.mkdir()
+    snap = tmp_path / 'snapshot'
+    snap.mkdir()
+    race = {'distance': '1200m', 'meeting_intelligence': {'date': '2026-12-01', 'venue': 'Randwick'}}
+    horse = {'horse_number': 1, '_data': {'track_stats_line': '2:0-0-0',
+             'form_quality_runs': [{'date': '2026-11-20', 'distance': 1600}]},
+             'python_auto': {'preparation_cycle': {'as_of': '2026-12-01', 'evidence_dates': ['2026-11-20']}}}
+    (snap / 'Race_1_Logic.json').write_text(json.dumps({'race_analysis': race, 'horses': {'1': horse}}))
+    fields = ('trip_cut', 'venue_poor')
+    result = F.load_logic_fields(snap, 1, fields, meeting)
+    verified = F.load_logic_fields(snap, 1, fields, meeting, reader=lambda p, n: (p / n).read_bytes())
+    assert result == verified == {1: {'trip_cut': 1.0, 'venue_poor': None}}
+    assert au_atom_value(horse, race, meeting.name, 'trip:大幅縮程') is True
+    assert au_atom_value(horse, race, meeting.name, 'venue:同場未上過名') is None
+    assert F.load_logic_fields(snap, 1, fields, meeting, witnessed=True)[1]['venue_poor'] == 1.0
+    del horse['_data']['form_quality_runs']
+    (snap / 'Race_1_Logic.json').write_text(json.dumps({'race_analysis': race, 'horses': {'1': horse}}))
+    assert F.load_logic_fields(snap, 1, fields, meeting)[1]['trip_cut'] is None

@@ -33,7 +33,7 @@ def _one(items, reason):
     return items[0]
 
 
-def au_atom_value(horse, race, meeting, atom):
+def au_atom_value(horse, race, meeting, atom, *, witnessed=False):
     """Derive closed AU atoms from sealed Logic; reject unsafe dependencies."""
     from datetime import date
     scripts = Path(__file__).resolve().parents[1] / 'au_racing/au_wong_choi_auto/scripts'
@@ -52,6 +52,8 @@ def au_atom_value(horse, race, meeting, atom):
         raise ValueError('entity_key_mismatch')
     data = horse.get('_data') or {}
     if atom == 'venue:同場未上過名':
+        if not witnessed:
+            return None
         prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
         if prep.get('as_of') != day or not isinstance(prep.get('evidence_dates'), list):
             raise ValueError('missing_atom_value')
@@ -127,7 +129,7 @@ def _racing(manifest, sources, key, atom):
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
     if manifest['domain'] == 'au' and atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
-        if not au_atom_value(horse, info, key['meeting'], atom):
+        if not au_atom_value(horse, info, key['meeting'], atom, witnessed=True):
             raise ValueError('atom_mismatch')
         label_atom = atom
     else:
@@ -465,6 +467,8 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         except Exception as exc:
             from learning_snapshot_observer import WitnessOffline
             raise WitnessOffline('witness lookup unavailable') from exc
+        if domain == 'au' and atom == 'venue:同場未上過名' and evidence['observed_at'] is None:
+            return False, ['no_witness'], None
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'
@@ -490,7 +494,7 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
             observation_root=observation_root, comparison_only=snapshot.get('comparison_only') is True,
             _partial_comparison=True)
         reason = None if ok else reasons[0]
-        if reason not in (None, 'no_seal', 'unavailable'):
+        if reason not in (None, 'no_seal', 'unavailable', 'no_witness'):
             reason = 'order' if reason == 'invalid_time_order' else 'unavailable'
         groups.setdefault(race, []).append((reason, evidence, snapshot.get('comparison_only') is True))
     meeting_cutoffs = {}
@@ -518,6 +522,8 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
             reason = 'no_seal'
         elif 'unavailable' in reasons:
             reason = 'unavailable'
+        elif 'no_witness' in reasons:
+            reason = 'no_witness'
         elif any(ev is not None and ev['observed_at'] is None for _, ev in entries):
             reason = 'no_witness'
         elif 'order' in reasons or any(
