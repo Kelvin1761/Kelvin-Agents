@@ -460,3 +460,145 @@ def test_investigator_order_stops_on_success(monkeypatch, tmp_path):
     monkeypatch.setattr(RI, '_run_hydrogen_raw', lambda *a: (_ for _ in ()).throw(AssertionError('must stop')))
     result, err = RI.run_hydrogen(tmp_path)
     assert result['_writer'] == 'terra' and not err and calls == ['analyze']
+
+
+def _tennis_db(path):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.executescript('''CREATE TABLE prop_tracker(id INTEGER, match_id INTEGER, match_date TEXT, match_label TEXT,
+        market_key TEXT, selection TEXT, line REAL, side TEXT, decimal_odds REAL, model_prob_raw REAL,
+        market_prob_fair REAL, priced_at TEXT, is_point_in_time INTEGER, pricing_evidence_json TEXT,
+        result_status TEXT, actual_value REAL);
+        CREATE TABLE featured_picks(id INTEGER, prop_id INTEGER, odds REAL, model_prob REAL, featured_at TEXT,
+        frozen_evidence_json TEXT, run_id TEXT);
+        CREATE TABLE market_odds_snapshots(id INTEGER, match_id INTEGER, market_key TEXT, market_name TEXT,
+        selection_name TEXT, line REAL, bookmaker TEXT, source_provider TEXT, odds REAL, fetched_at TEXT, created_at TEXT);''')
+    evidence = {"version": 1, "fixture": {"start_time_utc": "2026-12-09T12:00:00+00:00", "result": "LEAK"},
+                "features": [{"player_id": 1, "created_at": "2026-12-09T09:00:00+00:00", "data_quality_score": 80,
+                              "actual": "LEAK"}], "data_quality_score": 80, "quote": {"odds": 2.0, "market_key": "winner", "market_name": "Winner", "selection_name": "A", "line": None, "bookmaker": "SB", "source_provider": "sb"}}
+    prop = {"id": 7, "match_label": "A v B", "market_key": "match_winner", "selection": "A", "line": 0,
+            "side": "over", "decimal_odds": 2.0, "model_prob_raw": 0.7, "market_prob_fair": 0.5,
+            "priced_at": "2026-12-09T10:00:00+00:00", "pricing_evidence_json": json.dumps(evidence),
+            "actual_value": "LEAK"}
+    con.execute('INSERT INTO prop_tracker VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (7, 9, '2026-12-09', 'A v B', 'match_winner', 'A', 0, 'over', 8, .7, .5,
+                 '2026-12-09T10:00:00+00:00', 1, json.dumps(evidence), 'LOST', 999))
+    con.execute('INSERT INTO featured_picks VALUES (?,?,?,?,?,?,?)',
+                (1, 7, 2, .7, '2026-12-09T10:30:00+00:00', json.dumps({'prop': prop}), 'r1'))
+    con.execute('INSERT INTO featured_picks VALUES (?,?,?,?,?,?,?)',
+                (2, 7, 9, .7, '2026-12-09T13:30:00+00:00', json.dumps({'prop': prop}), 'r2'))
+    con.execute("INSERT INTO market_odds_snapshots VALUES (1,9,'winner','Winner','A',NULL,'SB','sb',2.0,'2026-12-09T10:00:00+00:00','2026-12-09T10:00:00+00:00')")
+    con.commit(); con.close()
+
+
+def test_tennis_packet_frozen_leakage_quote_and_cli(tmp_path, monkeypatch):
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    case = {'event': 'A v B', 'pick': '勝負：A', 'state': 'lost', 'miss': '模型判錯', 'actual': 'LEAK'}
+    pkt = RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db)
+    text = (pkt / 'pre' / 'PRE_pick.json').read_text()
+    assert 'LEAK' not in text and '999' not in text and '"odds": 2.0' in text
+    line = next(i for i, s in enumerate(text.splitlines(), 1) if 'match_label' in s)
+    finding = _f('pre_race_hint', 'PRE_pick.json', line, '"match_label": "A v B"')
+    assert len(RI.verify([finding], pkt / 'pre')[0]) == 1
+    assert len(RI.verify([_f('pre_race_hint', 'PRE_pick.json', line, '"match_label": "wrong"')], pkt / 'pre')[1]) == 1
+    out = tmp_path / 'reviews'; out.mkdir()
+    (out / '2026-12-09.json').write_text(json.dumps({'featured': [case], 'confident_misses': [case]}))
+    calls = []
+    def runner(packet, timeout, task):
+        calls.append(packet.name)
+        return {'findings': []}, ''
+    result = RI.investigate_day('tennis', '2026-12-09', out_dir=out, data_root=db, runner=runner)
+    assert result['summary']['cases'] == 1 and calls == ['pre', 'post']
+    monkeypatch.setattr(RI, 'investigate_day', lambda *a, **k: {'status': 'ok'})
+    assert RI.main(['daily', '--domain', 'tennis', '--date', '2026-12-09']) == 0
+
+
+def test_tennis_rejects_ambiguous_or_late_evidence(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    case = {'event': 'A v B', 'pick': '勝負：A'}
+    con = sqlite3.connect(db)
+    con.execute("UPDATE featured_picks SET featured_at='2026-12-09T13:00:00+00:00' WHERE id=1")
+    con.commit(); con.close()
+    with pytest.raises(RI.PacketBuildError):
+        RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db)
+
+
+def test_tennis_quote_timing_and_nonfeatured(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    case = {'event': 'A v B', 'pick': '勝負：A'}
+    con = sqlite3.connect(db)
+    con.execute("UPDATE market_odds_snapshots SET fetched_at='2026-12-09T12:01:00+00:00', created_at='2026-12-09T12:01:00+00:00'")
+    con.commit()
+    def packet():
+        pkt = RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db)
+        return json.loads((pkt / 'pre' / 'PRE_pick.json').read_text())
+    assert 'odds' not in packet() and packet()['odds_status'] == '賠率時點未核實'
+    con.execute("INSERT INTO market_odds_snapshots VALUES (2,9,'winner','Winner','A',NULL,'SB','sb',3.0,'2026-12-09T10:30:00+00:00','2026-12-09T10:30:00+00:00')")
+    con.execute("INSERT INTO market_odds_snapshots VALUES (3,9,'winner','Winner','A',NULL,'SB','sb',4.0,'2026-12-09T09:30:00+00:00','2026-12-09T09:30:00+00:00')")
+    con.commit()
+    assert packet()['odds'] == 4.0
+    con.execute('DELETE FROM featured_picks'); con.commit()
+    assert 'odds' not in packet()
+    case['decided_at'] = '2026-12-09T10:30:00+00:00'
+    assert packet()['odds'] == 4.0
+    con.close()
+
+
+def test_tennis_budget_between_phases_and_case_cap(tmp_path, monkeypatch):
+    out = tmp_path / 'reviews'; out.mkdir()
+    cases = [{'event': str(i), 'pick': 'pick', 'state': 'lost'} for i in range(10)]
+    (out / '2026-12-09.json').write_text(json.dumps({'featured': cases}))
+    def build(case, day, path, db):
+        (path / 'pre').mkdir(parents=True); (path / 'post').mkdir()
+    monkeypatch.setattr(RI, 'build_tennis_packet', build)
+    calls = []
+    def runner(path, timeout, task):
+        calls.append(path.name)
+        return {'findings': []}, ''
+    result = RI.investigate_day('tennis', '2026-12-09', out_dir=out, runner=runner)
+    assert result['summary']['cases'] == 8 and len(calls) == 16
+    now = [100.0]
+    monkeypatch.setattr(RI.time, 'time', lambda: now[0])
+    def slow(path, timeout, task):
+        now[0] += RI.TIME_BUDGET_SECONDS + 1
+        return {'findings': []}, ''
+    result = RI.investigate_day('tennis', '2026-12-09', out_dir=out, runner=slow, force=True)
+    assert result['status'] == 'partial' and result['stopped_reason'] == 'time_budget'
+    assert result['cases'][0]['partial']
+
+
+def test_tennis_review_archives_before_background_launch(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(RI.review_ai, 'daily', lambda *a: {'status': 'ok'})
+    monkeypatch.setattr(RI.review_ai, '_archive_after', lambda *a: events.append('archive'))
+    monkeypatch.setattr(RI.review_ai.subprocess, 'Popen', lambda *a, **k: events.append('launch'))
+    argv = ['daily', '--domain', 'tennis', '--date', '2026-12-09', '--output-dir', str(tmp_path)]
+    assert RI.review_ai.main(argv) == 0
+    assert events == ['archive']          # pytest 底下唔開背景程序
+    monkeypatch.delenv('PYTEST_CURRENT_TEST')
+    monkeypatch.delenv('WC_DISABLE_INVESTIGATOR', raising=False)
+    events.clear()
+    assert RI.review_ai.main(argv) == 0
+    assert events == ['archive', 'launch']
+    events.clear()
+    monkeypatch.setenv('WC_DISABLE_INVESTIGATOR', '1')
+    assert RI.review_ai.main(argv) == 0
+    assert events == ['archive']
+
+
+def test_tennis_budget_stops_fallbacks(monkeypatch, tmp_path):
+    monkeypatch.delenv('PYTEST_CURRENT_TEST')
+    now = [100.0]
+    monkeypatch.setattr(RI.time, 'time', lambda: now[0])
+    monkeypatch.setattr(RI.review_ai, '_safe_automation_order', lambda labels: ['hydrogen', 'luna'])
+    def first(*args):
+        now[0] = 111.0
+        return None, 'failed'
+    monkeypatch.setattr(RI, '_run_hydrogen_raw', first)
+    monkeypatch.setattr(RI, '_run_codex_packet', lambda *a, **k: pytest.fail('late fallback started'))
+    assert RI.run_hydrogen(tmp_path, deadline=110.0) == (None, 'time_budget')

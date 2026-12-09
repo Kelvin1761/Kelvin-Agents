@@ -1121,7 +1121,7 @@ def spawn_daily(domain: str, day: str) -> None:
 def _investigate_after(domain: str, day: str, output_dir: str | None) -> None:
     """AI 調查員（Kelvin 2026-11-29「reflection 要識諗」）：AI 解讀做完，同一個背景程序跟住跑（兩樣都用 Gemini，
     順序跑唔好並行）。Hydrogen 讀賽前原文搵線索、Python 核引文；只係線索，唔改模型。失敗唔影響覆盤。"""
-    if (domain not in ("au", "hkjc", "nba") or os.environ.get("PYTEST_CURRENT_TEST")
+    if (domain not in ("au", "hkjc", "nba", "tennis") or os.environ.get("PYTEST_CURRENT_TEST")
             or os.environ.get("WC_DISABLE_INVESTIGATOR")):
         return
     try:
@@ -1321,8 +1321,23 @@ def main(argv=None) -> int:
     if a.cmd == "daily":
         r = daily(a.domain, a.date, a.telegram, Path(a.output_dir) if a.output_dir else None, a.force)
         if r.get("status") != "busy":          # 另一個程序做緊同一日：唔好疊住開調查員（Sol 2026-11-29）
-            _investigate_after(a.domain, a.date, a.output_dir)
-            _archive_after(a.output_dir)
+            if a.domain == "tennis":
+                _archive_after(a.output_dir)
+                cmd = [sys.executable, str(HERE / "review_investigator.py"), "daily",
+                       "--domain", "tennis", "--date", a.date]
+                if a.output_dir:
+                    cmd += ["--output-dir", a.output_dir]
+                if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WC_DISABLE_INVESTIGATOR"):
+                    cmd = None                 # 測試／停用旗標：唔開背景調查員（Sol r2）
+                try:
+                    if cmd:
+                        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+                except OSError as exc:
+                    print(f"investigator 啟動失敗：{exc}", file=sys.stderr)
+            else:
+                _investigate_after(a.domain, a.date, a.output_dir)
+                _archive_after(a.output_dir)
     elif a.cmd == "weekly":
         r = weekly(a.telegram)
     elif a.cmd == "retry-pending":
