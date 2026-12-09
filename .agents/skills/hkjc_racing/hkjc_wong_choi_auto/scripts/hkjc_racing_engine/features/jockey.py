@@ -1,6 +1,50 @@
 from hkjc_racing_engine import scoring
 from hkjc_racing_engine.scoring import BaseScorer
 from hkjc_racing_engine.features.tier_loader import score_tier
+import os
+
+
+def guest_history_rating(raw_name, as_of_date, rows_by_jockey=None):
+    """Experimental pre-race rating; unavailable history fails closed."""
+    from hkjc_racing_engine import guest_jockey, live_priors
+    day = live_priors._parse_as_of_date(as_of_date)
+    name = str(raw_name or '').strip()
+    if day is None or not name:
+        return None
+    if rows_by_jockey is None:
+        rows_by_jockey = guest_jockey.load_results(day.isoformat())
+    if not isinstance(rows_by_jockey, dict):
+        return None
+    # Match the existing ratings lookup: exact name first, then substring alias.
+    key = name if name in rows_by_jockey else next(
+        (k for k in rows_by_jockey if k and (k in name or name in k)), name)
+    history = []
+    for rows in rows_by_jockey.values():
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            d = live_priors._parse_as_of_date(row.get('date'))
+            pos = str(row.get('pos') or '').strip()
+            if d is not None and live_priors._parse_as_of_date('2019-08-01') <= d < day and pos.isdigit() and int(pos) > 0:
+                history.append(row)
+    own = [r for r in history if str(r.get('jockey') or '').strip() == key]
+    classification = guest_jockey.classify(key, day, own)
+    if classification is None or not classification['low_record']:
+        return None
+    n = len(own)
+    if not n:
+        return 60.0, '香港舊績零仗，實績評分60.0'
+    p = live_priors.JT_RATING_PARAMS
+    gw = sum(int(r['pos']) == 1 for r in history) / len(history)
+    gp = sum(int(r['pos']) <= 3 for r in history) / len(history)
+    wins = sum(int(r['pos']) == 1 for r in own)
+    places = sum(int(r['pos']) <= 3 for r in own)
+    delta = 100 * (p['b_win'] * ((wins + p['k'] * gw) / (n + p['k']) - gw)
+                   + p['a_place'] * ((places + p['k'] * gp) / (n + p['k']) - gp))
+    if delta < 0:
+        delta *= p['jockey_neg_scale']
+    score = max(0.0, min(100.0, 60.0 + delta))
+    return score, f'香港全部舊績{n}仗，實績評分{score:.1f}'
 
 
 def real_overseas_rows(pdf_races):
@@ -53,6 +97,14 @@ def continuous_rating(group, raw_name, *, as_of_date=None):
 
 class JockeyScorer(BaseScorer):
     def compute(self):
+        if os.environ.get('WC_HKJC_GUEST_HISTORY') == '1':
+            guest = guest_history_rating(
+                self.horse_data.get('jockey', ''),
+                (self.race_context or {}).get('race_date'),
+            )
+            if guest is not None:
+                self.score, self.reason = guest
+                return guest
         rated = continuous_rating(
             "jockey",
             self.horse_data.get("jockey", ""),
