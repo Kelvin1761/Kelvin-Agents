@@ -587,3 +587,20 @@ def test_bad_progress_keeps_valid_verdict_and_bad_verdict_is_error():
     bad = tracker._checked_state({'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1},
                                   'judgment': {'state': 'evaluated', 'evaluations': [1]}})
     assert bad['judgment']['state'] == 'error'
+
+
+def test_one_bad_evaluation_keeps_other_arms_pass():
+    j = tracker._checked_judgment({'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}, 'b': [1]}})
+    assert j['evaluations']['a']['verdict'] == 'PASS' and j['evaluations']['b']['verdict'] is None
+
+
+def test_vanished_judged_arm_stays_visible(tmp_path, monkeypatch):
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [
+        ['arm', meta, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}, 'judgment': verdict}]]})
+    monkeypatch.setattr(tracker, '_registered_progress', lambda notify: [])
+    tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+    import json
+    rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+    assert rows[0][0] == 'arm' and rows[0][2]['judgment'] == verdict

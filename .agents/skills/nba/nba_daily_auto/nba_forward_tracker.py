@@ -155,7 +155,7 @@ for aid, arm in arms.items():
             if not isinstance(frozen, dict) or not isinstance(frozen.get("state"), str):
                 raise ValueError("frozen verdict is not a verdict object")
             evs = frozen.get("evaluations", {})
-            if not isinstance(evs, dict) or not all(isinstance(v, dict) for v in evs.values()):
+            if not isinstance(evs, dict):
                 raise ValueError("frozen verdict evaluations malformed")
             out["judgments"][aid] = frozen
     except Exception as exc:
@@ -290,8 +290,12 @@ def _checked_judgment(judgment):
         if not isinstance(judgment, dict) or not isinstance(judgment.get('state'), str):
             raise ValueError('not a verdict object')
         evaluations = judgment.get('evaluations', {})
-        if not isinstance(evaluations, dict) or not all(isinstance(v, dict) for v in evaluations.values()):
+        if not isinstance(evaluations, dict):
             raise ValueError('evaluations malformed')
+        # One arm's malformed evaluation must not hide the others: mark only that entry.
+        judgment = {**judgment, 'evaluations': {k: (v if isinstance(v, dict) else
+                                                    {'verdict': None, 'reason': '判決資料格式唔啱'})
+                                                for k, v in evaluations.items()}}
         json.dumps(judgment, ensure_ascii=False).encode('utf-8')
         return judgment
     except (TypeError, ValueError, UnicodeEncodeError) as exc:
@@ -348,6 +352,12 @@ def _scan_and_cache(folder, notify, at):
     if error is not None:
         # Whole scan failed (timeout, registry): keep the known arms visible as errors.
         entries = _as_error(previous, f'背景掃描失敗 {at}：{error}') + [['registry', _REGISTRY_ROW, {'error': error}]]
+    else:
+        # An arm with a verdict that is missing from this scan (e.g. manifest briefly rejected) stays visible.
+        present = {e[0] for e in entries}
+        vanished = [e for e in previous if e[0] not in present and e[0] != 'registry'
+                    and isinstance(e[2], dict) and isinstance(e[2].get('judgment'), dict)]
+        entries += _as_error(vanished, f'今次掃描冇呢個 arm（{at}）；顯示上次判決')
     _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
 
 
@@ -611,7 +621,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                     evaluation = (judgment.get('evaluations') or {}).get(aid, {})
                     if jstate == 'evaluated' and isinstance(evaluation, dict) and evaluation.get('verdict'):
                         verdict = evaluation['verdict']
-                        stats, holm, market = (evaluation.get(k) or {} for k in ('statistics', 'holm', 'market'))
+                        stats, holm, market = (evaluation.get(k) if isinstance(evaluation.get(k), dict) else {}
+                                               for k in ('statistics', 'holm', 'market'))
                         note += (f"；判決 {verdict}（PASS 為紙上改善，交 Kelvin 決定）；原因 {evaluation.get('reason')}"
                                  f"；Δ {stats.get('delta_logloss')}；CI {stats.get('ci_95')}；Holm p {holm.get('p_holm')}"
                                  f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
@@ -628,9 +639,14 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
                 print(f"NBA 自學 arm 總板列出錯 {aid}: {type(exc).__name__}: {exc}")
                 try:  # keep the arm visible as an error row (never silently dropped)
+                    judged = state.get('judgment') if isinstance(state, dict) else None
+                    ev = ((judged or {}).get('evaluations') or {}).get(aid) if isinstance(judged, dict) else None
+                    kept = _clean_text(ev.get('verdict')) if isinstance(ev, dict) and ev.get('verdict') else None
                     rows.append(fb.row(f"learn_{_clean_text(aid)}_{str(arm.get('sha', '0' * 64))[:12]}", 'NBA 自學登記 arm',
                                        _clean_text(aid), count=None, minimum=arm.get('N'), unit='腿', status='error',
-                                       note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}')))
+                                       note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}'
+                                                        + (f'；凍結判決 {kept}（交 Kelvin 決定）' if kept else '')),
+                                       verdict=kept))
                 except Exception as inner:  # noqa: BLE001
                     print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
         fb.publish("nba", rows)
