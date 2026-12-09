@@ -3450,6 +3450,24 @@ test('legacy jockey labels without keys merge with keyed signals', () => {
   }
 });
 
+test('legacy downtier-to-jockey and regular-jockey-chose labels merge as jockey chips', () => {
+  const api = loadTemplateFunctions();
+  for (const label of ['上仗甲贏今仗轉潘頓', '上仗艾兆禮贏、今仗轉潘頓', '上仗甲跑第2、今仗轉潘頓', '上仗甲贏、今仗轉布文']) {
+    const html = api.renderVerdictChips({analysis_summary: {tags: {note: [{key: 'first_ride', label: '首次策騎'}, {label}]}}});
+    assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1, label);
+    assert.ok(html.includes(`>${label}<`), label);
+    assert.match(html, /title="[^"]*首次策騎/);
+  }
+  for (const label of ['甲棄 3 號揀呢匹', '布文棄 12 號揀呢匹']) {
+    const html = api.renderVerdictChips({analysis_summary: {tags: {good: [{label: '騎師擅此程', scored: true}], note: [{label}]}}});
+    assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1, label);
+    assert.ok(html.includes(`>${label}<`), label);
+    assert.match(html, /title="[^"]*騎師擅此程/);
+  }
+  const separate = api.renderVerdictChips({analysis_summary: {tags: {note: [{label: '上仗甲贏、今仗轉潘頓'}, {label: '上仗未贏、今仗轉泥地'}]}}});
+  assert.equal((separate.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 2);
+});
+
 test('missing CSV keeps report ranking, score and grade', () => {
   const api = loadTemplateFunctions();
   const source = `**📊 全場綜合戰力排名**

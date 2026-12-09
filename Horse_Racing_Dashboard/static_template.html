@@ -7395,7 +7395,14 @@ function renderTagChips(summary, opts = {}) {
 
 // Ordered by display priority; keys follow hkjc_racing_engine/tags.py.
 const JOCKEY_TAG_PRIORITY = ['guest_jockey', 'purton_chose', 'purton_left', 'regular_jockey_chose', 'regular_jockey_left', 'purton_takeover_full_prep', 'downtier_win_purton', 'jockey_change', 'trainer:騎練組合', 'trainer:騎師同程', 'dim:trainer_signal', 'race_jockey_work', 'first_ride'];
-const JOCKEY_LABEL_CLASS = [[/潘頓揀咗呢匹/, "purton_chose"], [/潘頓.*棄騎/, "purton_left"], [/首次策騎/, "first_ride"], [/騎師|棄騎|人馬|騎練|換騎|親自(?:快操|試閘)/, "jockey_change"]];
+const JOCKEY_LABEL_CLASS = [
+  [/潘頓揀咗呢匹/, "purton_chose"],
+  [/潘頓.*棄騎/, "purton_left"],
+  [/.+?棄\s*\d+\s*號揀呢匹/, "regular_jockey_chose"],
+  [/上仗.+?(?:(?<!未)贏|跑第\s*\d+)[、，,\s]*今仗轉(?!場|泥地|草地|跑馬地|沙田|路程).+/, "downtier_win_purton"],
+  [/首次策騎/, "first_ride"],
+  [/騎師|棄騎|人馬|騎練|換騎|親自(?:快操|試閘)/, "jockey_change"],
+];
 function jockeyClass(t) {
   return JOCKEY_TAG_PRIORITY.includes(t?.key) ? t.key : (JOCKEY_LABEL_CLASS.find(([pattern]) => pattern.test(t?.label || "")) || [])[1];
 }
