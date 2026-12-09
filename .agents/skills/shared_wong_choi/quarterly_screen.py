@@ -259,8 +259,11 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         elif domain == "au":
             # 先按 family 決定要驗邊啲封存組別：冇用到嘅唔觸發見證，舊季唔會被無關見證阻斷。
             family_labels = {atom for _, cohort, _ in family['members'] for atom in cohort}
-            raw_rows = judge.racing_rows(domain, since, until, sealed_au_atoms=frozenset(
-                family_labels & (judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS()))))
+            sealed = judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS())
+            # family 存正規化名；用 mechanism_key 對返原名再交去驗證。
+            needed = frozenset(a for a in sealed
+                               if mechanism_key(domain, [a], 'model_over')[1][0] in family_labels)
+            raw_rows = judge.racing_rows(domain, since, until, sealed_au_atoms=needed)
         else:
             raw_rows = judge.rows_for(domain, since, until)
         def valid_date(row):

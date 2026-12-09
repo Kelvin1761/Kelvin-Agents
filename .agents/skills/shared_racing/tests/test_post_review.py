@@ -313,3 +313,17 @@ def test_build_keeps_report_when_witness_goes_offline_at_close(monkeypatch):
     monkeypatch.setattr(P, "_build", lambda *a, **k: {"day": "2026-12-01"})
     got = P.build("au", "2026-12-01")
     assert got == {"day": "2026-12-01", "atoms_witness": "pending"}
+
+
+def test_build_drops_new_atoms_when_witness_changes_at_close(monkeypatch):
+    import contextlib
+    import learning_snapshot_observer as obs
+
+    @contextlib.contextmanager
+    def changed_batch():
+        yield
+        raise obs.WitnessChanged("conflict")
+
+    monkeypatch.setattr(obs, "observation_batch", changed_batch)
+    monkeypatch.setattr(P, "_build", lambda *a, **k: {"skip": P._SKIP_NEW_ATOMS.get()})
+    assert P.build("au", "2026-12-01") == {"skip": True, "atoms_witness": "pending"}

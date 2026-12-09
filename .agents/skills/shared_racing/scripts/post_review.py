@@ -82,7 +82,13 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     return out
 
 
+from contextvars import ContextVar  # noqa: E402
+_SKIP_NEW_ATOMS = ContextVar("post_review_skip_new_atoms", default=False)
+
+
 def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int) -> list[str]:
+    if _SKIP_NEW_ATOMS.get():
+        return []
     from learning_sealed_extract import verified_au_atoms
     key = {"meeting": meeting, "race": race_num, "horse_no": horse_no}
     return sorted(verified_au_atoms(snapshot, key, AU_NEW_ATOMS))
@@ -264,9 +270,12 @@ def build(platform: str, day: str, root: Path | None = None, trail_days: int | N
         with observation_batch():
             result = _build(platform, day, root, trail_days, seed)
     except (WitnessOffline, WitnessChanged):
-        # 收尾見證離線／有新衝突：日報照出，但新組別標「待補」，唔當已驗證。
-        if result is None:
-            raise
+        # 收尾見證離線／有新衝突：唔用已失效嘅新組別 —— 剔走新組別重出日報，標「待補」。
+        token = _SKIP_NEW_ATOMS.set(True)
+        try:
+            result = _build(platform, day, root, trail_days, seed)
+        finally:
+            _SKIP_NEW_ATOMS.reset(token)
         result["atoms_witness"] = "pending"
     return result
 

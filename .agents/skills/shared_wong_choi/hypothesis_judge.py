@@ -85,7 +85,12 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     for m in M.meeting_list(platform, root):
         if m.name in meetings:
             if platform == "au" and sealed_au_atoms is not False:
-                got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                # 新組別唔喺覆盤度計（離線會被吞）；下面按 family 範圍直接由快照驗，離線即拋。
+                token = PR._SKIP_NEW_ATOMS.set(True)
+                try:
+                    got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                finally:
+                    PR._SKIP_NEW_ATOMS.reset(token)
             else:
                 got, _ = PR.meeting_detail(platform, m, core)
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
@@ -122,7 +127,10 @@ def verified_quarterly_au_cohorts(cohorts, snapshot, key, *, allowed=None):
     sealed = QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_NEW_ATOMS)
     present = labels & sealed
     labels -= present
-    candidates = present if allowed is None else present & frozenset(allowed)
+    new_atoms = frozenset(AU_NEW_ATOMS)
+    # 舊封存組別：由標籤嚟，要見到先驗；新組別：唔靠覆盤標籤，直接按範圍由快照驗。
+    scope = (QUARTERLY_SEALED_AU_ATOMS | new_atoms) if allowed is None else frozenset(allowed)
+    candidates = (present & scope - new_atoms) | (scope & new_atoms)
     if not candidates:
         return labels
     return labels | verified_au_atoms(snapshot, key, candidates)
