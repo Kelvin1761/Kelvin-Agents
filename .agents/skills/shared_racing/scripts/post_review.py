@@ -41,7 +41,7 @@ for _p in (str(HERE), str(SHARED), str(REPO)):
         sys.path.insert(0, _p)
 
 import model_probability as M  # noqa: E402
-from cohort_defs import days_bin  # noqa: E402
+from cohort_defs import days_bin, hkjc_days_from_logic  # noqa: E402
 
 VERSION = "post-review-v1"
 TRAIL_DAYS = {"au": 20, "hkjc": 10}
@@ -160,6 +160,8 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
         recon["incident_races"] = sum(1 for v in incidents.values() if v)
     out = {}
     for race_num in sorted(results):
+        logic_path = Path(snapshot) / f"Race_{race_num}_Logic.json"
+        race_info = (json.loads(logic_path.read_text(encoding="utf-8")).get("race_analysis") or {}) if platform == "hkjc" and logic_path.exists() else {}
         logic = _logic_horses(Path(snapshot), int(race_num))
         res = {r["horse_no"]: r for r in results[race_num].get("results") or [] if r.get("horse_no")}
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
@@ -173,7 +175,8 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
             cohorts = [_cohort_key(t) for t in _tags(pa)]
             if prep.get("label"):
                 cohorts.append(f"prep:{prep['label']}")
-            b = _days_bin(prep.get("days_since_last_run") if prep else horse.get("days_since_last"))
+            days = hkjc_days_from_logic(horse, race_info) if platform == "hkjc" else (prep.get("days_since_last_run") if prep else horse.get("days_since_last"))
+            b = _days_bin(days)
             if b:
                 cohorts.append(f"days:{b}")
             r = res.get(n) or {}

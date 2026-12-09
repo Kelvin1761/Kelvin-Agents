@@ -227,3 +227,26 @@ def test_new_atom_cohorts_reach_quarter_filter():
         result = evaluate(('au', (key,), 'model_over'),
                           [{'cohorts': keys, 'date': '2026-12-01', 'p': 0.3, 'y': 0}], 1)
         assert result['n'] == 1
+
+
+def test_meeting_detail_hkjc_dates_and_au_legacy(monkeypatch, tmp_path):
+    import json
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    (meeting / '全日賽果.json').write_text('{}')
+    horses = {'1': {'horse_number': 1, 'days_since_last': 20,
+                     '_data': {'recent_6_detail': '第1仗(26/04/2026 第三班): 5名'}},
+              '2': {'horse_number': 2, 'days_since_last': 20}}
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps({'race_analysis': {'race_date': '2026-09-06'}, 'horses': horses}))
+    class Core:
+        def find_existing_results_file(self, *args): return meeting / '全日賽果.json'
+        def load_structured_results(self, *args): return {1: {'results': []}}
+        def select_prerace_snapshot(self, *args): return meeting, 'published', 'cutoff'
+        def load_prediction_rows(self, *args): return {1: [{'horse_no': 1}, {'horse_no': 2}]}
+    monkeypatch.setattr(P, 'hkjc_incidents', lambda _: {})
+    hk, _ = P.meeting_detail('hkjc', meeting, Core())
+    assert hk[(1, 1)]['cohorts'] == ['days:休 ≥90 日']
+    assert hk[(1, 2)]['cohorts'] == []
+    au, _ = P.meeting_detail('au', meeting, Core())
+    assert au[(1, 1)]['cohorts'] == ['days:隔 15–35 日']
+    assert au[(1, 2)]['cohorts'] == ['days:隔 15–35 日']

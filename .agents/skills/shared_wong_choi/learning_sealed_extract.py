@@ -20,7 +20,7 @@ from learning_racing_time import sealed_race_times, valid_witness, parse_hkjc_ca
 _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
-from cohort_defs import days_bin
+from cohort_defs import days_bin, hkjc_days_from_logic
 
 
 
@@ -142,7 +142,7 @@ def _racing(manifest, sources, key, atom):
         label_atom = atom
     else:
         prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
-        days = prep.get('days_since_last_run') if prep else horse.get('days_since_last')
+        days = hkjc_days_from_logic(horse, info) if manifest['domain'] == 'hkjc' else (prep.get('days_since_last_run') if prep else horse.get('days_since_last'))
         if type(days) not in (int, float) or not math.isfinite(days):
             raise ValueError('missing_atom_value')
         label = days_bin(days)

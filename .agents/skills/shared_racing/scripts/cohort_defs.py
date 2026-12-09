@@ -24,3 +24,17 @@ def days_bin(d) -> str | None:
         if d <= upper:
             return label
     return DAYS_LONG_LABEL
+
+
+def hkjc_days_from_logic(horse, race_info):
+    """HKJC cohort uses the engine's date calculation, never legacy days."""
+    import sys
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[2] / 'hkjc_racing/hkjc_wong_choi_auto/scripts'
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine._facts import days_since_last_from_dates
+    detail = horse.get('recent_6_detail')
+    if detail in (None, ''):
+        detail = (horse.get('_data') or {}).get('recent_6_detail')
+    return days_since_last_from_dates(race_info.get('race_date'), detail)
