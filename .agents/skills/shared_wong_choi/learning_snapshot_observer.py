@@ -100,7 +100,7 @@ def _live_inventory(live):
         check(links)
         return result
 
-def manifests(data_root=None, scheduler_root=None):
+def manifests(data_root=None, scheduler_root=None, optional=(), missing=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
         raise ValueError('tests must inject data_root')
     base = Path(data_root) if data_root is not None else paths.DATA_ROOT
@@ -110,7 +110,12 @@ def manifests(data_root=None, scheduler_root=None):
              'tennis': base / 'Wong Choi Tennis Analysis'}
     if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS, 'tennis': paths.TENNIS_ANALYSIS}
     for domain, home in homes.items():
-        if not home.is_dir(): raise FileNotFoundError('snapshot source root missing: ' + str(home))
+        if not home.is_dir():
+            if domain in optional:
+                # Optional domain offline: report it, keep the other domains' witness running.
+                if missing is not None: missing.append(domain)
+                continue
+            raise FileNotFoundError('snapshot source root missing: ' + str(home))
         names = (('Learning_Snapshots',) if domain == 'tennis' else
                  ('_prediction_snapshots',) if domain == 'nba' else
                  ('_prediction_snapshots', 'Prediction_Snapshots'))
@@ -149,12 +154,14 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
         count = 0
         # Read the whole inventory before appending: an unreadable source is offline.
-        source = manifests(data_root)
+        missing = []
+        source = manifests(data_root, optional=('nba',), missing=missing)
         archive = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
                    for domain, path, relative in source]
         live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
         nba_status = {'state': 'succeeded'}
         try:
+            if 'nba' in missing: raise FileNotFoundError('NBA archive root missing')
             inventory = (_live_inventory(live) if live is not None else []) + archive
         except (OSError, ValueError) as exc:
             inventory = [item for item in archive if item[0] != 'nba']
@@ -235,10 +242,11 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
     from learning_arm_dsl import _utc
     try:
         root = _witness_root(root)
-        if domain == 'nba':
+        def nba_live_ok():
             status = json.loads(bounded_regular_read(Chain(root, 'snapshot_observations').dir / 'snapshot_observer_status.json'))
             if status.get('nba_live', {}).get('state') != 'succeeded':
                 raise WitnessOffline('NBA live witness offline')
+        if domain == 'nba': nba_live_ok()
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
         if rows is not None:
@@ -256,6 +264,12 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
         # A conflicting path quarantines both versions, including the original.
         conflicts = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
         matches = [r for r in matches if (domain, r.get('path')) not in conflicts]
+        if domain == 'nba':
+            # Live and archive copies share bytes but not names: a SHA quarantined at any path stays quarantined.
+            quarantined = {r.get('manifest_sha256') for r in rows
+                           if r.get('domain') == 'nba' and ('nba', r.get('path')) in conflicts}
+            if manifest_sha256 in quarantined: return None
+            nba_live_ok()  # status may have gone offline while rows were read
         if not matches: return None
         observed = min(_utc(r['observed_at']) for r in matches)
         decision = _utc(decision_at) if isinstance(decision_at, str) else decision_at

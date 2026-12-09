@@ -98,3 +98,45 @@ def test_swapped_directory_rejected(tmp_path, monkeypatch):
     status = json.loads((control / 'learning/snapshot_observer_status.json').read_text())
     assert switched and status['nba_live']['state'] == 'offline'
     assert observer.verified_observations() == []
+
+
+def test_missing_nba_archive_only_pauses_nba(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    put(data / 'Wong Choi Horse Race Analysis' / 'AU_Racing')
+    put(scheduler)
+    (data / 'Wong Choi NBA Analysis').rmdir()
+    assert observer.observe(data_root=data, scheduler_root=scheduler) == 1
+    status = json.loads((control / 'learning/snapshot_observer_status.json').read_text())
+    assert status['state'] == 'succeeded' and status['nba_live']['state'] == 'offline'
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert observer.first_observation('au', hashlib.sha256(b'X').hexdigest(), start)
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), start)
+
+
+def test_quarantined_live_sha_cannot_witness_via_unpaired_archive_name(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    live = put(scheduler, stamp='a', payload=b'X')
+    assert observer.observe(data_root=data, scheduler_root=scheduler) == 1
+    live.write_bytes(b'Y')  # live path changes: both versions quarantined
+    assert observer.observe(data_root=data, scheduler_root=scheduler) == 1
+    put(data / 'Wong Choi NBA Analysis', stamp='a-rerun', payload=b'X')  # archive copy under another name
+    observer.observe(data_root=data, scheduler_root=scheduler)
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), start) is None
+
+
+def test_nba_status_offline_after_rows_read_is_offline(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    put(scheduler)
+    observer.observe(data_root=data, scheduler_root=scheduler)
+    status_path = control / 'learning/snapshot_observer_status.json'
+    real = observer.verified_observations
+    def flip(**kwargs):
+        rows = real(**kwargs)
+        s = json.loads(status_path.read_text()); s['nba_live'] = {'state': 'offline', 'reason': 'test'}
+        status_path.write_text(json.dumps(s))
+        return rows
+    monkeypatch.setattr(observer, 'verified_observations', flip)
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), datetime.now(timezone.utc) + timedelta(hours=1))
