@@ -146,6 +146,11 @@ for aid, arm in arms.items():
     out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
+        if out["statuses"][aid].get("state") in ("ready", "expired"):
+            try:
+                runner.main(["judge", "--arm", aid])
+            except Exception as exc:
+                print("NBA judge error: " + type(exc).__name__ + ": " + str(exc), file=sys.stderr)
     except Exception as exc:
         out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
 print(json.dumps(out, ensure_ascii=True))  # ASCII only: no U+2028 can split the single output line
