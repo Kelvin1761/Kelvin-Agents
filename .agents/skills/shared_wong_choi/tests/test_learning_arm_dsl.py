@@ -54,6 +54,37 @@ def test_hkjc_v2_sample_unit_is_explicit_and_legacy_unchanged():
     assert not dsl.validate_dsl(dict(arm('days_ind'), version=2, sample_unit='race: meeting|race'), date(2026, 12, 8))[0]
 
 
+def test_family_reader_hong_kong_quarter_boundary(tmp_path):
+    import quarterly_screen as screen
+    from datetime import datetime, timezone
+    instant = datetime(2026, 12, 31, 14, tzinfo=timezone.utc)
+    directory = tmp_path / 'learning' / 'families'
+    directory.mkdir(parents=True, exist_ok=True)
+    for domain in ('hkjc', 'au'):
+        family = screen.make_family(domain, '2027Q1', instant)
+        (directory / (family['family_id'] + '.json')).write_text(json.dumps(family))
+        loaded = dsl.read_family(family['family_id'], domain, root=tmp_path)
+        assert (loaded is not None) == (domain == 'hkjc')
+        assert dsl.read_family(family['family_id'], domain, root=tmp_path, allow_exploratory=True) is not None
+
+
+def test_hkjc_quota_checks_versioned_manifest_unit():
+    import learning_quota as quota
+    unit = 'race: meeting|race'
+    manifest = {'dsl': {'domain': 'hkjc', 'version': 2, 'sample_unit': unit}, 'sample_unit': unit}
+    quota.validate_manifest_unit(manifest)
+    for field, value in [('version', True), ('version', 1), ('sample_unit', 'horse')]:
+        invalid = copy.deepcopy(manifest)
+        invalid['dsl'][field] = value
+        with pytest.raises(ValueError):
+            quota.validate_manifest_unit(invalid)
+    invalid = copy.deepcopy(manifest)
+    invalid['sample_unit'] = 'horse'
+    with pytest.raises(ValueError):
+        quota.validate_manifest_unit(invalid)
+    quota.validate_manifest_unit({'dsl': {'domain': 'hkjc'}, 'sample_unit': 'horse'})
+
+
 def test_priced_tennis_families_only():
     import generate_learning_cohort_atoms as gen
     catalogue = gen.generate()['atoms']['tennis']

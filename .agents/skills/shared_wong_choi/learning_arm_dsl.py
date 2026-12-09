@@ -105,7 +105,8 @@ def read_family(family_id, domain, not_after=None, *, allow_exploratory=False, r
             return None
         sealed = _utc(payload['sealed_at'])
         quarter = match.group(2)
-        start = datetime(int(quarter[:4]), 3 * int(quarter[-1]) - 2, 1, tzinfo=ZoneInfo('Australia/Sydney'))
+        zone = 'Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney'
+        start = datetime(int(quarter[:4]), 3 * int(quarter[-1]) - 2, 1, tzinfo=ZoneInfo(zone))
         late = sealed >= start
         if ('sealed_late' in payload and (type(payload['sealed_late']) is not bool or payload['sealed_late'] != late)) or (late and not allow_exploratory):
             return None

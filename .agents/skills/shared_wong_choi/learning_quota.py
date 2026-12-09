@@ -60,6 +60,12 @@ def validate_manifest_unit(manifest):
     if (manifest.get('dsl', {}).get('domain') == 'au' and
             manifest.get('sample_unit') != learning_proposer.RULES['au']['sample_unit']):
         raise ValueError('AU sample unit must be race; re-sign the proposal')
+    obj = manifest.get('dsl', {})
+    if obj.get('domain') == 'hkjc' and 'version' in obj:
+        if (type(obj['version']) is not int or obj['version'] != 2
+                or obj.get('sample_unit') != 'race: meeting|race'
+                or manifest.get('sample_unit') != obj['sample_unit']):
+            raise ValueError('invalid HKJC version or sample unit; re-sign the proposal')
 
 
 def reconcile(root, rows):
