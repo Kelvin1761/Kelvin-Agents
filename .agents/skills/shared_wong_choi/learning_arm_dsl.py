@@ -167,7 +167,7 @@ def schema(families=None):
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'oneOf': branches}
 
 
-def validate_dsl(obj, registered_on, families=None):
+def validate_dsl(obj, registered_on, families=None, *, root=None):
     """Return (accepted, reasons), checking the generated atoms and sealed family."""
     errors = []
     if not isinstance(obj, dict) or set(obj) not in (set(FIELDS), set(V2_FIELDS)):
@@ -186,7 +186,8 @@ def validate_dsl(obj, registered_on, families=None):
     for k in ('domain', 'direction', 'ruler', 'N', 'min_days'):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
-    family = read_family(obj['family'], t['domain'], registered_on if type(registered_on) is date else None)
+    args = (obj['family'], t['domain'], registered_on if type(registered_on) is date else None)
+    family = read_family(*args, root=root) if root is not None else read_family(*args)
     if t.get('min_quarter') and (not isinstance(obj['family'], str) or not FAMILY_PATTERN.fullmatch(obj['family']) or obj['family'][-6:] < t['min_quarter']):
         errors.append('template unavailable before next quarter')
     if family is None:

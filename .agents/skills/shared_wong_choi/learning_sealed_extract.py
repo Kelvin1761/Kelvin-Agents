@@ -199,7 +199,7 @@ def _racing(manifest, sources, key, atom):
             'event_start': event.isoformat(), 'cutoff': first.isoformat()}
 
 
-def _nba(manifest, sources, key, atom, *, time_only=False):
+def _nba(manifest, sources, key, atom, *, time_only=False, include_unmatched=False):
     fields = {'date', 'game', 'player', 'market', 'line', 'side'}
     if set(key) != fields or any(type(key[k]) is not str or not key[k] for k in fields - {'line'}) or type(key['line']) not in (int, float) or not math.isfinite(key['line']):
         raise ValueError('incomplete_entity_key')
@@ -303,6 +303,8 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
     if any(payload.get(flag) is not False for flag in ('backfilled', 'late_write', 'post_tip', 'tip_unknown') if flag in payload):
         raise ValueError('unsafe_status')
     matches = [leg for leg in payload['legs'] if all(leg.get(k, 'over' if k == 'side' else None) == key[k] for k in ('player', 'market', 'line', 'side'))]
+    if matches and all(item == matches[0] for item in matches):
+        matches = matches[:1]
     leg = _one(matches, 'entity_key_mismatch')
     if type(leg.get('line')) not in (int, float) or not math.isfinite(leg['line']):
         raise ValueError('entity_key_mismatch')
@@ -319,11 +321,15 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
     labels = {'band:模型 ' + _band(p), 'side:' + ('大' if key['side'] == 'over' else '細')}
     if type(price) in (int, float) and math.isfinite(price) and price > 1:
         labels.add('gap:' + _gap_band_open(p - 1 / price))
-    if atom not in labels:
+    if atom not in labels and not include_unmatched:
         raise ValueError('atom_mismatch')
     reconstructed = {'date': manifest['target_date'], 'game': name[len('Game_'):-len('_Full_Analysis.md.market_legs.json')],
                      'player': leg['player'], 'market': leg['market'], 'line': leg['line'], 'side': leg.get('side') or 'over'}
-    return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
+    result = {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
+    if include_unmatched:
+        result.update(group=atom in labels, p_final=p, price=price,
+                      probability_model_id=leg.get('probability_model_id'))
+    return result
 
 
 def _tennis(manifest, sources, key, atom, *, time_only=False):
@@ -461,7 +467,7 @@ def _verify_racing_timetable(domain, manifest, sources, recorded, *, allow_parti
         return complete
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False):
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False, _nba_include_unmatched=False):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
     Digests are not authentication.
@@ -531,6 +537,8 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                 raise ValueError('unavailable')
             extracted = {'entity_key': entity_key, 'atom': None, 'decision_at': manifest['created_at'],
                          'event_start': times[0].isoformat(), 'cutoff': times[1].isoformat()}
+        elif domain == 'nba' and _nba_include_unmatched:
+            extracted = _nba(manifest, verified_sources, entity_key, atom, include_unmatched=True)
         else:
             extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
@@ -687,6 +695,149 @@ def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None
             samples.extend(ev for _, ev in active)
     samples.sort(key=lambda ev: (_utc(ev['event_start']), ev['entity_key']['game'], ev['entity_key']['player'], ev['entity_key']['market'], ev['entity_key']['line'], ev['entity_key']['side']))
     return {'samples': samples, 'excluded': excluded}
+
+
+def select_nba_production_versions(snapshots, *, registered_at, observation_root=None):
+    """Select one witnessed production version per game before testing any leg.
+
+    Each input has entity_key, manifest_bytes and sources, as in
+    extract_nba_samples. Inputs with comparison_only participate in conflict
+    detection but cannot be selected. Witness errors propagate to the caller.
+    """
+    groups = {}
+    excluded = {'conflict': 0, 'no_seal': 0, 'unavailable': 0, 'no_witness': 0, 'order': 0}
+    for snapshot in snapshots:
+        key = snapshot['entity_key']
+        ok, reasons, ev = validate_sealed_extract(
+            'nba', None, key, manifest_bytes=snapshot['manifest_bytes'],
+            sources=snapshot['sources'], extractor_id='nba-v1',
+            observation_root=observation_root, comparison_only=True)
+        groups.setdefault((key['date'], key['game']), []).append(
+            (snapshot, ev if ok else None, None if ok else reasons[0]))
+
+    # Different game labels can describe the same ESPN or bookmaker event.
+    items = list(groups.values())
+    parent = list(range(len(items)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owners = {}
+    for i, entries in enumerate(items):
+        for _, ev, _ in entries:
+            if ev is None:
+                continue
+            for field in ('espn_event_id', 'sportsbet_event_id'):
+                identity = (field, ev.get(field))
+                if identity[1]:
+                    if identity in owners:
+                        parent[find(i)] = find(owners[identity])
+                    else:
+                        owners[identity] = i
+    clusters = {}
+    for i, entries in enumerate(items):
+        clusters.setdefault(find(i), []).extend(entries)
+
+    selected = []
+    for entries in clusters.values():
+        active = [(snap, ev, reason) for snap, ev, reason in entries
+                  if not snap.get('comparison_only')]
+        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None}
+        # A changed start can cross Sydney midnight, causing normal identity
+        # validation to reject that version before it returns time evidence.
+        # Unverified claims can only quarantine a game, never admit one.
+        for snap, _, _ in entries:
+            try:
+                seal = _json(snap['sources']['Tip_Off_Times.sealed.json'])
+                value = seal['games'][snap['entity_key']['game']]['start_utc']
+                starts.add(_utc(value))
+            except (KeyError, TypeError, ValueError, UnicodeError, AttributeError):
+                pass
+        inconsistent_candidates = False
+        for snap, ev, _ in entries:
+            if ev is None or not ev.get('candidate_only'):
+                continue
+            try:
+                seal = _json(snap['sources']['Tip_Off_Times.sealed.json'])
+                times = [_utc(v) for v in seal['candidates'][snap['entity_key']['game']]['times'].values()]
+                inconsistent_candidates |= bool(times) and (max(times) - min(times)).total_seconds() > 900
+            except (KeyError, TypeError, ValueError, UnicodeError, AttributeError):
+                pass
+        if len(starts) > 1 or inconsistent_candidates:
+            excluded['conflict'] += len(active)
+            continue
+        eligible = []
+        for snap, ev, reason in active:
+            if reason:
+                excluded['no_seal' if reason == 'no_seal' else 'unavailable'] += 1
+            elif ev.get('candidate_only'):
+                excluded['unavailable'] += 1
+            elif ev.get('observed_at') is None:
+                excluded['no_witness'] += 1
+            elif registered_at is None or not valid_witness(
+                    ev['decision_at'], ev['observed_at'], ev['event_start'], registered_at=registered_at):
+                excluded['order'] += 1
+            else:
+                try:
+                    manifest = _json(snap['manifest_bytes'])
+                    if manifest.get('snapshot_role') != 'production':
+                        raise ValueError('not production')
+                except (ValueError, KeyError, TypeError):
+                    excluded['unavailable'] += 1
+                    continue
+                eligible.append((snap, ev))
+        if eligible:
+            selected.append(min(eligible, key=lambda item: (
+                _utc(item[1]['decision_at']), item[1]['manifest_sha256'])))
+    return {'versions': selected, 'excluded': excluded}
+
+
+def extract_nba_forward(atom, snapshots, *, registered_at, observation_root=None):
+    """Extract legs only after the game version has been chosen, without outcomes."""
+    selected = select_nba_production_versions(
+        snapshots, registered_at=registered_at, observation_root=observation_root)
+    rows, excluded = [], selected['excluded']
+    for snapshot, timing in selected['versions']:
+        game = snapshot['entity_key']
+        name = f"Game_{game['game']}_Full_Analysis.md.market_legs.json"
+        try:
+            legs = _json(snapshot['sources'][name])['legs']
+            if not isinstance(legs, list):
+                raise ValueError('invalid legs')
+        except (KeyError, TypeError, ValueError, UnicodeError):
+            excluded['unavailable'] += 1
+            continue
+        seen_keys = set()
+        for leg in legs:
+            try:
+                key = {'date': game['date'], 'game': game['game'], 'player': leg['player'],
+                       'market': leg['market'], 'line': leg['line'], 'side': leg.get('side') or 'over'}
+                leg_key = tuple(key.values())
+                if leg_key in seen_keys:
+                    continue
+                seen_keys.add(leg_key)
+                ok, _, ev = validate_sealed_extract(
+                    'nba', atom, key, manifest_bytes=snapshot['manifest_bytes'],
+                    sources=snapshot['sources'], extractor_id='nba-v1', observation_root=observation_root,
+                    _nba_include_unmatched=True)
+                if not ok:
+                    raise ValueError('invalid leg')
+                if ev['manifest_sha256'] != timing['manifest_sha256']:
+                    raise ValueError('version mismatch')
+                if not isinstance(ev.get('probability_model_id'), str) or not ev['probability_model_id'].strip():
+                    raise ValueError('missing probability model')
+                if not 0 < ev['p_final'] < 1:
+                    raise ValueError('invalid probability')
+                if atom.startswith('gap:') and (type(ev.get('price')) not in (int, float)
+                        or not math.isfinite(ev['price']) or ev['price'] <= 1):
+                    raise ValueError('missing price')
+                rows.append({**ev['entity_key'], 'group': ev['group'], 'p_final': ev['p_final'],
+                             'price': ev['price'], 'probability_model_id': ev['probability_model_id'],
+                             'snapshot_sha256': ev['manifest_sha256']})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                excluded['unavailable'] += 1
+    return {'samples': rows, 'excluded': excluded}
 
 
 def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=None, tennis_db=None):

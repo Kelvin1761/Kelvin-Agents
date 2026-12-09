@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -128,6 +131,222 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
 )
+
+REGISTERED_TIMEOUT_SECONDS = 600
+_REGISTERED_CHILD = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import nba_registered_forward as runner
+arms, rejected, error = runner.registered()
+if error:
+    raise SystemExit(error)
+out = {"arms": {}, "rejected": rejected, "statuses": {}}
+for aid, arm in arms.items():
+    dsl = arm["manifest"]["dsl"]
+    out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    try:
+        out["statuses"][aid] = runner.main(["status", "--arm", aid])
+    except Exception as exc:
+        out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
+print(json.dumps(out, ensure_ascii=True))  # ASCII only: no U+2028 can split the single output line
+'''
+
+
+def _registered_child(timeout=REGISTERED_TIMEOUT_SECONDS):
+    shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
+    proc = subprocess.run([sys.executable, '-c', _REGISTERED_CHILD, shared], capture_output=True,
+                          text=True, encoding='utf-8', errors='replace', timeout=timeout)
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[-500:] or f'exit {proc.returncode}')
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def _registered_progress(notify):
+    try:
+        data = _registered_child()
+        entries = []
+        for aid, arm in data['arms'].items():
+            state = data['statuses'].get(aid, {})
+            if (state.get('arm_id') != aid or state.get('manifest_sha256') != arm['sha']
+                    or state.get('outcomes_visible') is not False
+                    or state.get('state') not in ('ready', 'collecting', 'paused', 'expired')):
+                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status')}))
+                continue
+            counts = state.get('counts', {})
+            if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days')):
+                entries.append((aid, arm, {'error': 'invalid counts'}))
+                continue
+            entries.append((aid, arm, state))
+            if state['state'] == 'ready':
+                try:
+                    notify(f"forward-ready:learn_{aid}_{arm['sha'][:12]}",
+                           f"🧪 NBA 自學 arm 盲期夠數：{aid}\n{counts['legs']} 腿、{counts['games']} 場、{counts['days']} 悉尼日；等待預先登記判決，不會自動改模型。")
+                except Exception as exc:
+                    print(f'NBA registered arm notification failed: {exc}')
+        for rejected in data.get('rejected', []):
+            print(f'NBA registered arm rejected: {rejected}')
+        return entries
+    except Exception as exc:
+        print(f'NBA registered arms unavailable: {type(exc).__name__}: {exc}')
+        return [('registry', {'sha': '0' * 64, 'N': 3205, 'min_days': 30},
+                 {'error': f'{type(exc).__name__}: {exc}'})]
+
+
+_CACHE_MAX_AGE_HOURS = 36
+_REGISTRY_ROW = {'sha': '0' * 64, 'N': 3205, 'min_days': 30}
+
+
+def _tracker_folder():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
+    from hypothesis_judge import control_root
+    return Path(control_root()) / 'learning' / 'forward' / 'nba'
+
+
+def _as_error(entries, message):
+    """Keep every known arm on the board, marked as an error (never stale numbers as if fresh)."""
+    return [[aid, arm, {'state': 'error', 'error': message}] for aid, arm, _ in entries if aid != 'registry']
+
+
+def _write_json_atomic(path, payload):
+    import os
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.tracker-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _write_cache(folder, payload):
+    _write_json_atomic(folder / 'tracker-cache.json', payload)  # one atomic file: status and entries together
+
+
+def _read_cache(folder):
+    try:
+        data = json.loads((folder / 'tracker-cache.json').read_text())
+        if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+            raise ValueError('invalid cache')
+        rows = []
+        for row in data['entries']:
+            if (isinstance(row, list) and len(row) == 3 and isinstance(row[0], str) and isinstance(row[1], dict)
+                    and isinstance(row[1].get('sha'), str) and re.fullmatch(r'[0-9a-f]{64}', row[1]['sha'])
+                    and type(row[1].get('N')) is int and type(row[1].get('min_days')) is int):
+                rows.append([_clean_text(row[0]), row[1], _checked_state(row[2])])
+            else:  # isolate one bad row; the other arms stay on the board
+                name = _clean_text(row[0]) if isinstance(row, list) and row else '?'
+                rows.append(['registry', _REGISTRY_ROW, {'state': 'error', 'error': f'arm 快取資料格式唔啱：{name}'}])
+        data['entries'] = rows
+        return data
+    except (OSError, ValueError):
+        return None
+
+
+def _clean_text(value):
+    """Board text must always encode as UTF-8 (lone surrogates would break the whole publish)."""
+    return str(value).encode('utf-8', 'replace').decode('utf-8')
+
+
+def _checked_state(state):
+    """A malformed cached state becomes an error row; it must never break the board."""
+    if not isinstance(state, dict):
+        return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    if 'error' in state and state.get('state', 'error') == 'error':
+        return {'state': 'error', 'error': _clean_text(state['error'])}
+    counts = state.get('counts')
+    if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
+            or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))
+            or not isinstance(counts.get('excluded', {}), dict) or not isinstance(state.get('sources', {}), dict)):
+        return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    try:
+        json.dumps(state, ensure_ascii=False).encode('utf-8')
+    except (TypeError, ValueError, UnicodeEncodeError):
+        return {'state': 'error', 'error': '快取狀態有唔可以編碼嘅文字'}
+    return state
+
+
+def _registered_background():
+    """Run in a separate process so the postgame job never waits for the scan."""
+    import fcntl
+    import os
+    from datetime import datetime, timezone
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        return
+    import nba_daily_schedule
+    folder = _tracker_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / '.tracker.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        _scan_and_cache(folder, lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'),
+                        datetime.now(timezone.utc).isoformat())
+
+
+def _scan_and_cache(folder, notify, at):
+    previous = (_read_cache(folder) or {}).get('entries', [])
+    try:
+        entries = [list(e) for e in _registered_progress(notify)]
+        error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
+    except Exception as exc:
+        entries, error = [], f'{type(exc).__name__}: {exc}'
+    if error is not None:
+        # Whole scan failed (timeout, registry): keep the known arms visible as errors.
+        entries = _as_error(previous, f'背景掃描失敗 {at}：{error}') + [['registry', _REGISTRY_ROW, {'error': error}]]
+    _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
+
+
+_SCAN_GRACE_HOURS = 2
+
+
+def _utc_or_none(value):
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return None
+    return at if at.utcoffset() is not None else None
+
+
+def _registered_cached_and_start(now=None):
+    from datetime import datetime, timezone, timedelta
+    folder = _tracker_folder()
+    data = _read_cache(folder)
+    now = now or datetime.now(timezone.utc)
+    at = launched = None
+    if data is None:
+        entries = [['registry', _REGISTRY_ROW, {'error': '未有背景掃描結果（首次或快取損壞）'}]]
+    else:
+        entries = data['entries']
+        at = _utc_or_none(data.get('at'))
+        try:
+            launched = _utc_or_none(json.loads((folder / 'tracker-launch.json').read_text()).get('at'))
+        except (OSError, ValueError, AttributeError):
+            launched = None
+        problem = None
+        if at is None or now - at > timedelta(hours=_CACHE_MAX_AGE_HOURS):
+            problem = f"背景掃描過期（上次 {data.get('at')}）"
+        elif launched is not None and launched > at and now - launched > timedelta(hours=_SCAN_GRACE_HOURS):
+            # A scan was started after this cache but never replaced it: write failed or worker died.
+            problem = f"上次背景掃描（{launched.isoformat()} 開始）冇寫到結果"
+        if problem:
+            entries = _as_error(entries, problem) + [['registry', _REGISTRY_ROW, {'error': problem}]]
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # Keep the FIRST launch that has not produced a newer cache: retries must not reset the clock.
+        if data is None or launched is None or (at is not None and launched <= at):
+            _write_json_atomic(folder / 'tracker-launch.json', {'at': now.isoformat()})
+        subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
+                         cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        problem = f'背景 worker 起唔到：{exc}'
+        entries = (_as_error(entries, problem) + [e for e in entries if e[0] == 'registry']
+                   + [['registry', _REGISTRY_ROW, {'error': problem}]])
+    return entries
 
 
 def _load(script: str):
@@ -319,9 +538,27 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
                f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
+    registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
+    for aid, arm, state in registered:
+        report[f"learn_{aid}_{arm['sha'][:12]}"] = state
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        fb.publish("nba", [_board_row(fb, t, report.get(t.key) or {}) for t in tests])
+        rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
+        for aid, arm, state in registered:
+            try:
+                counts = state.get('counts') or {}
+                name = state.get('state', 'error')
+                note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
+                        f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
+                if name in ('paused', 'expired'):
+                    note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+                rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
+                                   count=counts.get('legs') if state.get('counts_known', True) else None,
+                                   minimum=arm['N'], unit='腿',
+                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+            except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
+                print(f"NBA 自學 arm 總板列跳過 {aid}: {type(exc).__name__}: {exc}")
+        fb.publish("nba", rows)
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
     return report

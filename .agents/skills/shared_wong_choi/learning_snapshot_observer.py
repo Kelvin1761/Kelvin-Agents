@@ -195,24 +195,28 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
+def _check_heartbeat(chain):
+    status = json.loads(bounded_regular_read(chain.dir / "snapshot_observer_status.json"))
+    completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
+    now = datetime.now(timezone.utc)
+    if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(minutes=30):
+        raise WitnessOffline("witness heartbeat stale")
+
+
 def verified_observations(*, root=None):
     try:
         chain = Chain(_witness_root(root), 'snapshot_observations')
         if not chain.head.is_file() or not chain.backup.is_file():
             raise WitnessOffline('witness chain unavailable')
         rows = chain.verify()
-        status = json.loads(bounded_regular_read(chain.dir / "snapshot_observer_status.json"))
-        completed = datetime.fromisoformat(status["completed_at"].replace("Z", "+00:00"))
-        now = datetime.now(timezone.utc)
-        if status.get("state") != "succeeded" or completed.utcoffset() is None or not timedelta(0) <= now - completed <= timedelta(minutes=30):
-            raise WitnessOffline("witness heartbeat stale")
+        _check_heartbeat(chain)
         return rows
     except Exception as exc:
         raise WitnessOffline('witness chain unavailable') from exc
 
 @contextmanager
-def fixed_observations():
-    rows = verified_observations()
+def fixed_observations(*, root=None):
+    rows = verified_observations(root=root)
     token = _FIXED_ROWS.set(rows)
     try:
         yield
@@ -277,7 +281,11 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
         if rows is not None:
-            verified_observations(root=root)  # Existing fixed decisions require a live heartbeat.
+            if domain == 'nba':
+                # NBA runner checks the heartbeat per leg and re-verifies the chain before sealing.
+                _check_heartbeat(Chain(root, 'snapshot_observations'))
+            else:
+                verified_observations(root=root)  # AU／HKJC unchanged: full chain check per decision.
         else:
             batch = _BATCH_ROWS.get()
             if batch is not None:

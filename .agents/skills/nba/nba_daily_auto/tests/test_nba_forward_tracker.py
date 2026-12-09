@@ -9,6 +9,66 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import nba_forward_tracker as tracker  # noqa: E402
 
+
+def test_registered_child_timeout_does_not_block_other_tracking(monkeypatch):
+    import subprocess
+    called = []
+    def timeout(*args, **kwargs):
+        called.append(kwargs['timeout'])
+        raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+    monkeypatch.setattr(tracker.subprocess, 'run', timeout)
+    assert 'TimeoutExpired' in tracker._registered_progress(lambda *args: None)[0][2]['error']
+    assert called == [600]
+
+
+def test_registered_arm_reports_blind_progress_and_notifies_ready(monkeypatch):
+    sha = 'a' * 64
+    counts = {'legs': 3205, 'games': 100, 'days': 30, 'excluded': {}}
+    monkeypatch.setattr(tracker, '_registered_child', lambda: {
+        'arms': {'nba-test': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'rejected': [],
+        'statuses': {'nba-test': {'arm_id': 'nba-test', 'manifest_sha256': sha,
+                                  'outcomes_visible': False, 'state': 'ready', 'counts': counts}}})
+    sent = []
+    rows = tracker._registered_progress(lambda key, message: sent.append((key, message)))
+    assert rows[0][2]['counts'] == counts
+    assert len(sent) == 1 and sent[0][0].startswith('forward-ready:learn_nba-test_')
+
+
+def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    forward_board = tracker._forward_board()
+    sha = 'a' * 64
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_registered_child', lambda: {
+        'arms': {'nba-test': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'rejected': [],
+        'statuses': {'nba-test': {'arm_id': 'nba-test', 'manifest_sha256': sha,
+                                  'outcomes_visible': False, 'state': 'paused',
+                                  'counts': {'legs': 0, 'games': 0, 'days': 0, 'excluded': {}},
+                                  'sources': {'offline': ['witness']}}}})
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
+    published = []
+    fake = SimpleNamespace(row=forward_board.row, publish=lambda domain, rows: published.extend(rows))
+    monkeypatch.setattr(tracker, '_forward_board', lambda: fake)
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
+                  notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
+    assert len(published) == 1 and published[0]['status'] == 'error'
+    assert 'witness' in published[0]['note']
+
+
+def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30},
+               {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]]
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': cached}))
+    launched = []
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **kw: launched.append((a, kw)))
+    monkeypatch.setattr(tracker, '_registered_child', lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not wait')))
+    assert tracker._registered_cached_and_start(now=now) == cached
+    assert len(launched) == 1 and launched[0][1]['start_new_session']
+
 REPO = HERE.parents[4]
 SCRIPT = REPO / "docs/experiments/patches/nba_forward_mt/evaluate.py"
 
@@ -320,3 +380,132 @@ def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abc')) == 1
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abd')) == 0     # 同 sha、其餘係數唔同 = 另一段
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:33333333:abc')) == 0
+
+
+
+
+def _arm_entry():
+    return ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'legs': 9, 'games': 9, 'days': 1}}]
+
+
+def test_scan_timeout_keeps_arms_visible_as_errors(tmp_path, monkeypatch):
+    import json
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [_arm_entry()]})
+    monkeypatch.setattr(tracker, '_registered_progress',
+                        lambda notify: [('registry', {'sha': '0' * 64}, {'error': 'TimeoutExpired: 600'})])
+    tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+    data = json.loads((tmp_path / 'tracker-cache.json').read_text())
+    assert data['ok'] is False
+    arm = [e for e in data['entries'] if e[0] == 'arm'][0]
+    assert arm[2]['state'] == 'error' and 'TimeoutExpired' in arm[2]['error']
+
+
+def test_missing_stale_cache_and_worker_failure_show_errors(tmp_path, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    def no_worker(*a, **k): raise OSError('no fork')
+    monkeypatch.setattr(tracker.subprocess, 'Popen', no_worker)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    first = tracker._registered_cached_and_start(now=now)
+    assert any(e[0] == 'registry' and '未有' in e[2]['error'] for e in first)
+    assert any('worker' in e[2]['error'] for e in first)
+    tracker._write_cache(tmp_path, {'at': (now - timedelta(hours=48)).isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    stale = tracker._registered_cached_and_start(now=now)
+    assert [e for e in stale if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_unreplaced_cache_after_launch_and_naive_time_are_errors(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': (now - timedelta(hours=10)).isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    (tmp_path / 'tracker-launch.json').write_text(json.dumps({'at': (now - timedelta(hours=5)).isoformat()}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+    tracker._write_cache(tmp_path, {'at': '2026-12-10T00:00:00', 'ok': True, 'entries': [_arm_entry()]})
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_worker_failure_marks_arms_error(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    def no_worker(*a, **k): raise OSError('no fork')
+    monkeypatch.setattr(tracker.subprocess, 'Popen', no_worker)
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_retries_do_not_reset_missing_result_clock_and_bad_arm_rejected(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    t0 = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': t0.isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    tracker._registered_cached_and_start(now=t0 + timedelta(hours=1))           # launch 1, never writes
+    for hours in (2, 2.5, 3, 3.5):                                               # frequent retries
+        rows = tracker._registered_cached_and_start(now=t0 + timedelta(hours=hours))
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+    assert json.loads((tmp_path / 'tracker-launch.json').read_text())['at'] == (t0 + timedelta(hours=1)).isoformat()
+    tracker._write_cache(tmp_path, {'at': t0.isoformat(), 'ok': True, 'entries': [['arm', {}, {'state': 'collecting'}]]})
+    rows = tracker._registered_cached_and_start(now=t0 + timedelta(hours=1))
+    assert all(e[0] == 'registry' for e in rows)
+
+
+def test_malformed_cached_state_becomes_error_row(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    bad = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': None}]
+    tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [bad]})
+    rows = tracker._registered_cached_and_start(now=now)
+    assert rows[0][2] == {'state': 'error', 'error': '快取狀態格式唔啱'}
+
+
+def test_null_state_and_unencodable_text_only_mark_their_rows(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    arm = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    good = ['good', arm, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]
+    path = tmp_path / 'tracker-cache.json'
+    import json
+    path.write_text(json.dumps({'at': now.isoformat(), 'ok': True,
+                                'entries': [good, ['nul', arm, None], ['bad', arm, {'error': '\ud800'}]]}))
+    rows = {r[0]: r[2] for r in tracker._registered_cached_and_start(now=now)}
+    assert rows['good']['state'] == 'collecting' and rows['nul']['state'] == 'error'
+    rows['bad']['error'].encode('utf-8')
+
+
+def test_bad_arm_metadata_isolated_and_child_output_ascii(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    good = ['good', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]
+    bad = ['bad', {'sha': 'b' * 64, 'N': None, 'min_days': 30}, {'state': 'collecting'}]
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [good, bad]}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [r for r in rows if r[0] == 'good'][0][2]['state'] == 'collecting'
+    assert any(r[0] == 'registry' and 'bad' in r[2]['error'] for r in rows)
+    assert 'ensure_ascii=True' in tracker._REGISTERED_CHILD
+
+
+def test_non_hex_sha_row_is_isolated(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    bad = ['bad', {'sha': '\ud800' + 'a' * 63, 'N': 1, 'min_days': 1}, {'state': 'collecting'}]
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [bad]}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert all(r[0] == 'registry' for r in rows)
