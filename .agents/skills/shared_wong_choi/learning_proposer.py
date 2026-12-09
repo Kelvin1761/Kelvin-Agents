@@ -232,7 +232,9 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
     rows = [dsl.load_dsl_json(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
     watching = sum(1 for row in rows if row.get('domain') == domain and hypothesis_judge._effective_state(row) == 'watching')
     config_path = root / 'learning' / 'power_config.json'
-    config = dsl.load_dsl_json(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
+    # NBA is forward-only: it never uses the development power profile, so a bad config must not block it.
+    config = (dsl.load_dsl_json(config_path.read_text(encoding='utf-8'))
+              if config_path.exists() and domain != 'nba' else {})
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:

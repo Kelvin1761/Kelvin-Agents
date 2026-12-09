@@ -39,6 +39,7 @@ def test_nba_registration_and_revalidation(tmp_path, monkeypatch):
     split_path = proposer.learning_split._path(tmp_path, 'nba')
     split_path.parent.mkdir(parents=True, exist_ok=True)
     split_path.write_text('{corrupt')
+    (tmp_path / 'learning/power_config.json').write_text('{corrupt')  # forward-only NBA ignores dev power config
     monkeypatch.setattr(proposer.learning_split, 'optional_split', lambda *a: pytest.fail('split manifest read'))
     now = datetime(2027, 5, 1, tzinfo=timezone.utc)
     proposal = proposer.propose(quarter, 'nba', root=tmp_path, now=now)[0]
