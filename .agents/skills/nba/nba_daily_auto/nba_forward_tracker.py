@@ -357,13 +357,15 @@ def _registered_background():
 def _good_verdict(state, aid=None):
     """A verdict usable for this arm: family state not error and, once evaluated, a dict evaluation for the arm."""
     j = state.get('judgment') if isinstance(state, dict) else None
-    if not isinstance(j, dict) or j.get('state') in (None, 'error'):
+    if not isinstance(j, dict) or j.get('state') != 'evaluated':
+        return None  # only a finished verdict replaces a cached one (pending/waiting/error never do)
+    ev = j.get('evaluations')
+    if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or ev[aid].get('verdict') not in _VERDICTS:
         return None
-    if j.get('state') == 'evaluated':
-        ev = j.get('evaluations')
-        if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or not ev[aid].get('verdict'):
-            return None
     return j
+
+
+_VERDICTS = ('PASS', 'NO_PASS', 'UNDETERMINED')
 
 
 def _scan_and_cache(folder, notify, at):
