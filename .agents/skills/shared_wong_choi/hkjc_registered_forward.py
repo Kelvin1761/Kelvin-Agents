@@ -1,0 +1,356 @@
+"""HKJC registered forward blind progress collection (no outcome reads)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+from datetime import date
+from zoneinfo import ZoneInfo
+
+_RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
+if str(_RACING) not in sys.path:
+    sys.path.insert(0, str(_RACING))
+
+from model_probability import win_probs
+
+
+def paired_probabilities(rows, beta_win, delta_logit):
+    """Compute paired A/B win probabilities for an already verified full field.
+
+    The caller must validate registration, witness, atom and field completeness.
+    """
+    if (type(beta_win) not in (int, float) or not math.isfinite(beta_win) or beta_win <= 0
+            or type(delta_logit) not in (int, float) or not math.isfinite(delta_logit)
+            or delta_logit >= 0 or not isinstance(rows, list) or len(rows) < 2):
+        raise ValueError('invalid treatment or field')
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('invalid runner')
+        number, raw, group = row.get('horse_no'), row.get('raw'), row.get('group')
+        if (type(number) is not int or number < 1 or number in seen
+                or type(raw) not in (int, float) or not math.isfinite(raw)
+                or type(group) is not bool):
+            raise ValueError('invalid or unpaired runner')
+        seen.add(number)
+    raw = [row['raw'] for row in rows]
+    # Reuse the sole win-probability mapping. Adding delta/beta to raw is
+    # algebraically identical to adding delta to the group's win logit.
+    treated = [row['raw'] + (delta_logit / beta_win if row['group'] else 0)
+               for row in rows]
+    if any(not math.isfinite(value) for value in treated):
+        raise ValueError('nonfinite treated score')
+    a, b = win_probs(raw, beta_win), win_probs(treated, beta_win)
+    if not all(math.isfinite(float(x)) for x in (*a, *b)):
+        raise ValueError('nonfinite probability')
+    return [{'horse_no': row['horse_no'], 'group': row['group'],
+             'a': float(pa), 'b': float(pb)} for row, pa, pb in zip(rows, a, b)]
+
+
+def registered(root=None):
+    """Read verified HKJC v2 registrations; isolate invalid individual arms.
+
+    A broken chain stops the entire source. Nothing in this function reads races.
+    """
+    import learning_arm_dsl as dsl
+    import learning_proposer
+    import learning_quota
+    import learning_registry as registry
+    from learning_chain import Chain
+    from hypothesis_judge import control_root
+
+    try:
+        root = Path(root) if root is not None else Path(control_root())
+        chain = Chain(root, 'registrations')
+        arms, rejected = {}, []
+        with chain.locked():
+            rows = chain.verify()
+            counts = {}
+            for row in rows:
+                aid = row.get('arm_id')
+                if isinstance(aid, str):
+                    counts[aid] = counts.get(aid, 0) + 1
+            for row in rows:
+                aid, sha = row.get('arm_id'), row.get('manifest_sha256')
+                try:
+                    if (row.get('event') != 'register' or not isinstance(aid, str)
+                            or not registry.SAFE.fullmatch(aid) or counts[aid] != 1
+                            or not isinstance(sha, str) or not registry.SHA.fullmatch(sha)):
+                        raise ValueError('invalid or duplicate registration')
+                    folder = root / 'learning' / 'arms' / aid
+                    path = folder / (sha + '.json')
+                    if any(p.is_symlink() for p in (folder.parent.parent, folder.parent, folder, path)):
+                        raise ValueError('manifest symlink rejected')
+                    if list(folder.glob('*.json')) != [path]:
+                        raise ValueError('manifest missing or conflict')
+                    raw = path.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() != sha:
+                        raise ValueError('manifest hash mismatch')
+                    manifest = dsl.load_dsl_json(raw.decode('utf-8'))
+                    if manifest.get('arm_id') != aid or manifest.get('registered_at') != row.get('at'):
+                        raise ValueError('manifest registration mismatch')
+                    if 'family_id' in row and row['family_id'] != manifest.get('family_id'):
+                        raise ValueError('chain family differs from manifest')
+                    obj = manifest.get('dsl') or {}
+                    if obj.get('domain') != 'hkjc' or obj.get('version') != 2:
+                        continue
+                    learning_proposer.validate_hkjc_prob_mapping(manifest.get('prob_mapping'), manifest.get('proposed_at') or manifest['registered_at'])
+                    learning_quota.validate_manifest_unit(manifest)
+                    at = dsl._utc(manifest['registered_at'])
+                    family = dsl.read_family(manifest.get('family_id'), 'hkjc', at.date(), root=root)
+                    member = json.loads(json.dumps(dsl.mechanism_key('hkjc', obj['cohort'], obj['direction'])))
+                    template = dsl.TEMPLATES.get(obj.get('template_id'), {})
+                    if (not family or family['sha256'] != manifest.get('family_digest')
+                            or obj.get('family') != manifest.get('family_id') or member not in family['members']
+                            or obj.get('cohort') != [template.get('atom')]
+                            or any(obj.get(k) != template.get(k) for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params'))):
+                        raise ValueError('invalid or changed family or template')
+                    hk_day = at.astimezone(ZoneInfo('Asia/Hong_Kong')).date()
+                    if (set(obj) != set(dsl.V2_FIELDS) or type(obj['version']) is not int
+                            or date.fromisoformat(obj['end_date']) <= hk_day
+                            or (template.get('min_quarter') and manifest['family_id'][-6:] < template['min_quarter'])):
+                        raise ValueError('invalid HKJC v2 registration')
+                    registry.verify_registered_frozen(root, manifest)
+                    arms[aid] = {'manifest': manifest, 'manifest_sha256': sha, 'family': family}
+                except (OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:
+                    rejected.append({'arm_id': aid, 'reason': str(exc)})
+        return arms, rejected, None
+    except Exception as exc:  # fail closed if chain or lock is unavailable
+        return {}, [], f'{type(exc).__name__}: {exc}'
+
+
+def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
+    """Collect only authenticated pre-race data; never open results."""
+    import re
+    import learning_arm_dsl as dsl
+    import learning_sealed_extract as sealed
+    from immutable_snapshot import bounded_regular_read
+    from learning_snapshot_observer import WitnessOffline
+    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+
+    if core is None:
+        reflector = _RACING.parent / 'race_reflector' / 'scripts'
+        if str(reflector) not in sys.path:
+            sys.path.insert(0, str(reflector))
+        import unified_reflector_core as core
+    meeting_dir = Path(meeting_dir)
+    info = {'source': 'snapshot', 'excluded': {}}
+    def exclude(reason):
+        info['excluded'][reason] = info['excluded'].get(reason, 0) + 1
+    try:
+        for name in ('Prediction_Snapshots', '_prediction_snapshots'):
+            prediction_snapshot_dir(meeting_dir, name)
+        snapshot, created, cutoff = core.select_prerace_snapshot(meeting_dir, 'hkjc')
+    except SnapshotArchiveOffline as exc:
+        raise WitnessOffline(str(exc)) from exc
+    if snapshot is None or created is None or cutoff is None:
+        return [], dict(info, source='no_snapshot')
+    try:
+        snapshot = Path(snapshot)
+        manifest_raw = bounded_regular_read(snapshot / 'manifest.json')
+        manifest = json.loads(manifest_raw)
+        names = [entry['name'] for entry in manifest['files']]
+        # Only dependencies of the sealed extractor, never results files.
+        allowed = lambda n: (n in ('Race_Start_Times.sealed.json', 'Extraction_Readiness.json')
+                             or bool(re.fullmatch(r'Race_\d+_Logic\.json', n))
+                             or (n.endswith('排位表.md') and '/' not in n and '\\' not in n))
+        sources = {n: bounded_regular_read(snapshot / n) for n in names if allowed(n)}
+        numbers = sorted(int(m.group(1)) for n in sources if (m := re.fullmatch(r'Race_(\d+)_Logic\.json', n)))
+        races = []
+        if not numbers:
+            exclude('missing_logic')
+        for number in numbers:
+            key = {'meeting': meeting_dir.name, 'race': number}
+            ok, reasons, ev = sealed.validate_sealed_extract('hkjc', None, key, manifest_bytes=manifest_raw,
+                        sources=sources, extractor_id='hkjc-v1', observation_root=observation_root)
+            if not ok:
+                exclude(reasons[0]); continue
+            observed = ev.get('observed_at')
+            decision = ev.get('decision_at')
+            earliest = min(dsl._utc(ev['cutoff']), dsl._utc(cutoff.isoformat()))
+            # registered < decision <= witnessed < earliest cutoff: a snapshot
+            # built before registration must not count even if witnessed later.
+            if not observed or not decision:
+                exclude('no_witness'); continue
+            registered_at = dsl._utc(arm['manifest']['registered_at'])
+            decision_at = dsl._utc(decision)
+            if (decision_at != dsl._utc(created.isoformat())
+                    or not registered_at < decision_at <= dsl._utc(observed) < earliest):
+                exclude('order'); continue
+            doc = json.loads(sources[f'Race_{number}_Logic.json'])
+            horses = doc['horses']
+            if not isinstance(horses, dict) or len(horses) < 2:
+                exclude('invalid_field'); continue
+            rows = []
+            reason = None
+            for k, horse in horses.items():
+                try:
+                    n = int(horse.get('horse_number') or k)
+                    raw = horse['python_auto']['ability_score_raw']
+                    if type(raw) not in (int, float) or not math.isfinite(raw):
+                        raise ValueError('missing_raw')
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    reason = 'missing_raw'; break
+                ok, why, _ = sealed.validate_sealed_extract('hkjc', arm['manifest']['dsl']['cohort'][0],
+                    {**key, 'horse_no': n}, manifest_bytes=manifest_raw, sources=sources,
+                    extractor_id='hkjc-v1', observation_root=observation_root)
+                if not ok and why != ['atom_mismatch']:
+                    reason = why[0]; break
+                rows.append({'horse_no': n, 'raw': raw, 'group': ok})
+            if reason:
+                exclude(reason); continue
+            try:
+                paired = paired_probabilities(rows, arm['manifest']['prob_mapping']['beta_win'],
+                                              arm['manifest']['power_report']['frozen']['delta_logit'])
+            except (ValueError, KeyError, TypeError):
+                exclude('invalid_field'); continue
+            day = dsl._utc(ev['cutoff']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+            races.append({'date': day, 'meeting': meeting_dir.name, 'race': number,
+                          'snapshot_sha256': ev['manifest_sha256'], 'rows': paired})
+        return races, info
+    except WitnessOffline:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+        exclude('invalid_snapshot')
+        return [], info
+
+
+def collect(arm, meetings, core=None, observation_root=None):
+    from collections import Counter
+    from learning_snapshot_observer import WitnessOffline, verified_observations
+    races, sources, excluded, offline = [], Counter(), Counter(), []
+    try:
+        verified_observations(root=observation_root)
+    except WitnessOffline:
+        return [], {'meetings': {}, 'excluded': {}, 'offline': ['witness']}
+    for meeting in sorted(map(Path, meetings)):
+        try:
+            got, info = collect_meeting(arm, meeting, core, observation_root)
+        except WitnessOffline:
+            offline.append(meeting.name)
+            continue
+        sources[info['source']] += 1
+        excluded.update(info['excluded'])
+        races.extend(got)
+    return sorted(races, key=lambda r: (r['date'], r['meeting'], r['race'])), {
+        'meetings': dict(sources), 'excluded': dict(excluded), 'offline': offline}
+
+
+def forward_counts(arm, races):
+    from collections import Counter
+    counts = Counter(r['date'] for r in races)
+    cutoff = None
+    total = 0
+    for days, day in enumerate(sorted(counts), 1):
+        total += counts[day]
+        if total >= arm['manifest']['dsl']['N'] and days >= arm['manifest']['dsl']['min_days']:
+            cutoff = day
+            break
+    return {'races': len(races), 'days': len(counts),
+            'matched_horses': sum(sum(row['group'] for row in r['rows']) for r in races),
+            'cutoff': cutoff, 'races_at_cutoff': total if cutoff else None,
+            'days_at_cutoff': days if cutoff else None}
+
+
+def status(arm, races, sources, today=None):
+    from datetime import datetime, timezone
+    counts = forward_counts(arm, races)
+    paused = bool(sources['offline'])
+    today = today or datetime.now(ZoneInfo('Asia/Hong_Kong')).date()
+    expired = not paused and not counts['cutoff'] and today > date.fromisoformat(arm['manifest']['dsl']['end_date'])
+    state = 'paused' if paused else 'ready' if counts['cutoff'] else 'expired' if expired else 'collecting'
+    return {'arm_id': arm['manifest']['arm_id'], 'manifest_sha256': arm['manifest_sha256'],
+            'state': state, 'paused': paused, 'ready': state == 'ready', 'expired': expired,
+            'counts': counts, 'sources': sources, 'outcomes_visible': False,
+            'generated_at': datetime.now(timezone.utc).isoformat()}
+
+
+def seal_once(path, payload):
+    """Publish immutable JSON once; identical repeats are idempotent."""
+    import os
+    import tempfile
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(raw); fh.flush(); os.fsync(fh.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            if path.is_symlink() or path.read_bytes() != raw:
+                raise ValueError('immutable seal differs')
+    finally:
+        os.unlink(tmp)
+
+
+def main(argv=None):
+    import argparse
+    import os
+    import tempfile
+    from hypothesis_judge import control_root
+    from wongchoi_paths import HK_RACING
+    parser = argparse.ArgumentParser()
+    parser.add_argument('command', choices=['status'])
+    parser.add_argument('--arm', required=True)
+    args = parser.parse_args(argv)
+    root = Path(control_root())
+    arms, rejected, error = registered(root)
+    if error:
+        raise RuntimeError(error)
+    if args.arm not in arms:
+        raise ValueError(f'arm unavailable: {args.arm}; rejected={rejected}')
+    arm = arms[args.arm]
+    folder = root / 'learning' / 'forward' / 'hkjc'
+    seal_path = folder / (args.arm + '.sample.json')
+    if seal_path.is_symlink():
+        raise ValueError('invalid sample seal')
+    if not seal_path.exists():
+        import learning_arm_dsl as dsl
+        start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+        meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
+                    and p.name[:10] <= arm['manifest']['dsl']['end_date']]
+        races, sources = collect(arm, meetings)
+        state = status(arm, races, sources)
+        if state['ready']:
+            cutoff = state['counts']['cutoff']
+            selected = [r for r in races if r['date'] <= cutoff]
+            seal_once(seal_path, {
+                'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
+                'counts': forward_counts(arm, selected), 'sources': sources,
+                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
+                            for r in selected]})
+    # Once sealed, first run and every rerun report from the seal itself.
+    if seal_path.exists():
+        from datetime import datetime, timezone
+        seal = json.loads(seal_path.read_bytes())
+        if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']
+                or not isinstance(seal.get('samples'), list) or not seal['samples']):
+            raise ValueError('invalid sample seal')
+        days = {date.fromisoformat(sample['meeting'][:10]).isoformat() for sample in seal['samples']}
+        cutoff = date.fromisoformat(seal['cutoff_date']).isoformat()
+        if max(days) != cutoff:
+            raise ValueError('invalid sample cutoff')
+        counts = seal.get('counts') or {'races': len(seal['samples']), 'days': len(days),
+            'matched_horses': None, 'cutoff': cutoff, 'races_at_cutoff': len(seal['samples']),
+            'days_at_cutoff': len(days)}
+        state = {'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'],
+                 'state': 'ready', 'paused': False, 'ready': True, 'expired': False,
+                 'counts': counts, 'sources': seal.get('sources', {'sealed': True, 'offline': []}),
+                 'outcomes_visible': False, 'generated_at': datetime.now(timezone.utc).isoformat()}
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix='.' + args.arm, suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=2); fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, folder / (args.arm + '.json'))
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    return state
+
+
+if __name__ == '__main__':
+    main()
