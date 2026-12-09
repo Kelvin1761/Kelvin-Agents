@@ -626,7 +626,7 @@ class Round3Tests(unittest.TestCase):
         self.make(fake, allow_llm=True).run()
         self.make(fake, allow_llm=True, now=NOW + 1800).run()
         self.assertEqual(len(self.kinds(fake, "llm")), 1)
-        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 3000)}
         self.make(fake, allow_llm=True, now=NOW + 3600).run()
         self.assertFalse(self.state()["llm_by_label"])
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
@@ -747,7 +747,7 @@ class Round3Tests(unittest.TestCase):
         self.make(fake, allow_llm=True, now=NOW + 1800).run()         # 故障 B（不同 state）
         self.assertEqual(len(self.kinds(fake, "llm")), 2)
         self.assertEqual(len(self.state()["llm_by_label"][SLOT]), 2)
-        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 3000)}
         self.make(fake, allow_llm=True, now=NOW + 3600).run()         # 恢復
         self.assertFalse(self.state()["llm_by_label"])
         self.assertFalse(self.state()["llm_fingerprints"])
@@ -828,7 +828,7 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(len(fake.telegrams), 1)
         self.make(fake, now=NOW + 7 * 86400).run()
         self.assertIn("已知未修 7 日", fake.telegrams[-1])
-        self.fresh[SLOT] = {"fresh": True, "state": "succeeded"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 7 * 86400)}
         self.make(fake, now=NOW + 7 * 86400 + 60).run()
         self.assertIn("已恢復", fake.telegrams[-1])
         self.fresh[SLOT] = {"fresh": True, "state": "failed"}
@@ -850,6 +850,92 @@ class Round3Tests(unittest.TestCase):
         send(NOW + 10, "failed", "ValueError")
         send(NOW + 20, "failed", "TypeError")
         self.assertEqual(len(fake.telegrams), 3)
+
+    def test_r2_lock_streak_changes_do_not_repeat_and_success_recovers(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        for i in (5, 6):
+            self.fresh[SLOT] = {"fresh": True, "state": "blocked", "skipped_locked": True,
+                                "lock_streak": i, **span(NOW + (i - 5) * 60)}
+            self.make(fake, now=NOW + (i - 5) * 60 + 60).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 180)}
+        self.make(fake, now=NOW + 300).run()
+        self.assertIn("已恢復", fake.telegrams[-1])
+        self.assertFalse(json.loads((self.control / "self_repair/alert_state.json").read_text()))
+
+    def test_r2_benign_running_and_old_success_do_not_resolve(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake).run()
+        for fresh in ({"fresh": True, "state": "blocked", "benign": "superseded_blocked", **span(NOW + 60)},
+                      {"fresh": True, "state": "running", **span(NOW + 120)},
+                      {"fresh": True, "state": "succeeded", **span(NOW - 200)}):
+            self.fresh[SLOT] = fresh
+            self.make(fake, now=NOW + 300).run()
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+
+    def test_r2_exit_and_failed_step_change_alert(self):
+        fake = FakeSystem(self.tmp, {})
+        for exit_code, step in ((1, "extract"), (2, "extract"), (2, "publish")):
+            repair = self.make(fake, now=NOW + len(fake.telegrams) * 10)
+            repair.report.unknown.append({"label": SLOT, "reason": "failed", "cause":
+                {"state": "failed", "error": "none", "message": "failed", "exit": exit_code, "failed_step": step}})
+            repair.notify()
+        self.assertEqual(len(fake.telegrams), 3)
+
+    def test_r2_load_alert_inside_lock_and_isolate_bad_entries(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        path = self.control / "self_repair/alert_state.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"bad": {"fingerprint": "x", "last_sent": float("nan"), "first_seen": NOW, "severity": 1},
+                                    "good": {"fingerprint": "x", "last_sent": NOW, "first_seen": NOW, "severity": 1}}))
+        repair.run()
+        self.assertEqual(set(repair.alert_state), {"good"})
+
+    def test_r2_verification_failure_does_not_send_duplicate_alert(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.seed_pending()
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.assertIn("修正無效", fake.telegrams[0])
+
+    def test_r2_verification_failure_is_not_repeated_on_next_run(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.seed_pending()
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), 1)
+
+    def test_r2_run_reloads_primary_state_after_construction(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        (self.control / "self_repair_state.json").write_text(json.dumps({"notified": {}, "marker": "new"}))
+        repair.run()
+        self.assertEqual(self.state()["marker"], "new")
+
+    def test_r2_success_older_than_latest_failure_cannot_resolve(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 180)}
+        self.make(fake, now=NOW + 300).run()
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 60)}
+        self.make(fake, now=NOW + 400).run()
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+
+    def test_r2_repaired_state_before_lock_clears_stale_corruption(self):
+        fake = FakeSystem(self.tmp, {})
+        path = self.control / "self_repair_state.json"
+        path.write_text("broken")
+        repair = self.make(fake)
+        path.write_text("{}")
+        repair.run()
+        self.assertTrue(repair.state_ok)
+        self.assertIsNone(repair.frozen_reason)
+        self.assertFalse(any(u["label"] == "self_repair.state" for u in repair.report.unknown))
 
     def today_of(self, ts):
         return datetime.fromtimestamp(ts).date().isoformat()
