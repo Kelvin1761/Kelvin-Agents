@@ -1,0 +1,79 @@
+"""Freeze the fixture observations available when a featured run was decided."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tennis_wc.select.featured import _utc
+
+
+def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None:
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("aware decision time required")
+    if any(not value or Path(value).name != value or value in ('.', '..')
+           for value in (match_date, run_id)):
+        raise ValueError("unsafe snapshot path")
+    picks = []
+    for table, arm in (("featured_picks", "'live'"), ("featured_shadow_picks", "arm")):
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            continue
+        rows = conn.execute(
+            f"SELECT match_id, prop_id, selection, odds, match_label, {arm} AS arm "
+            f"FROM {table} WHERE run_id=? AND match_date=? ORDER BY match_id, prop_id, arm",
+            (run_id, match_date)).fetchall()
+        picks.extend({"event_id": r[0], "prop_id": r[1], "side": r[2], "price": r[3],
+                      "players": r[4], "arm": r[5]} for r in rows)
+    if not picks:
+        return None
+    events = []
+    for event_id in sorted({p['event_id'] for p in picks}):
+        observations = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_observations'").fetchone():
+            for oid, raw, observed in conn.execute(
+                "SELECT id, fixture_json, observed_at FROM fixture_observations WHERE match_id=?", (event_id,)):
+                timestamp = _utc(observed)
+                if timestamp is None or timestamp > now:
+                    continue
+                try:
+                    start = _utc(json.loads(raw).get('start_time_utc'))
+                except (ValueError, TypeError, AttributeError):
+                    start = None
+                if start is not None:
+                    observations.append((timestamp, oid, start, observed))
+        event = {"event_id": event_id, "players": next(p['players'] for p in picks if p['event_id'] == event_id),
+                 "start_utc": None, "status": "missing", "source_observation_id": None, "observed_at": None}
+        if observations:
+            latest_second = max(o[0].replace(microsecond=0) for o in observations)
+            latest = [o for o in observations if o[0].replace(microsecond=0) == latest_second]
+            starts = {o[2] for o in latest}
+            # At the decision second, replay cannot establish ordering against the prior value.
+            prior = [o for o in observations if o[0].replace(microsecond=0) < latest_second]
+            if latest_second == now.replace(microsecond=0) and prior:
+                prior_second = max(o[0].replace(microsecond=0) for o in prior)
+                starts.update(o[2] for o in prior if o[0].replace(microsecond=0) == prior_second)
+            if len(starts) != 1:
+                event['status'] = 'conflict'
+            else:
+                chosen = max(latest, key=lambda o: (o[0], o[1]))
+                event.update(start_utc=chosen[2].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                             status='ok', source_observation_id=chosen[1], observed_at=chosen[3])
+        events.append(event)
+    payload = {"run_id": run_id, "run_label": run_label, "match_date": match_date,
+               "decided_at": now.isoformat(), "events": events, "picks": picks}
+    output_root = Path(root) if root is not None else Path(os.environ.get(
+        'TENNIS_ANALYSIS_OUTPUT_ROOT') or '~/WongChoiData/Wong Choi Tennis Analysis').expanduser()
+    destination = (output_root / match_date / 'Learning_Snapshots' / run_id).resolve()
+    skills = Path(__file__).resolve().parents[4] / '.agents' / 'skills'
+    if str(skills) not in sys.path:
+        sys.path.insert(0, str(skills))
+    from shared_wong_choi.immutable_snapshot import create_immutable_snapshot
+    with tempfile.TemporaryDirectory(prefix='tennis-learning-seal-') as temporary:
+        source = Path(temporary)
+        (source / 'learning_seal.json').write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                                               indent=2) + '\n', encoding='utf-8')
+        return create_immutable_snapshot(source, domain='tennis', event_id=match_date,
+                                         patterns=['learning_seal.json'], root_name=str(destination), at=now)

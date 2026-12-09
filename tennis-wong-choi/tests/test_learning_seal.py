@@ -1,0 +1,81 @@
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+import pytest
+
+from tennis_wc.select.learning_seal import seal_run
+
+
+NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def conn():
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE featured_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date)')
+    db.execute('CREATE TABLE featured_shadow_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date, arm)')
+    db.execute('CREATE TABLE fixture_observations (id INTEGER PRIMARY KEY, match_id, fixture_json, observed_at)')
+    db.execute("INSERT INTO featured_picks VALUES (1, 10, 'A', 2.0, 'A v B', 'run1', '2026-12-09')")
+    db.execute("INSERT INTO featured_shadow_picks VALUES (1, 11, 'B', 3.0, 'A v B', 'run1', '2026-12-09', 'cap3')")
+    yield db
+    db.close()
+
+
+def observe(conn, oid, timestamp, start):
+    conn.execute('INSERT INTO fixture_observations VALUES (?, 1, ?, ?)',
+                 (oid, json.dumps({'start_time_utc': start}), timestamp))
+
+
+def read_seal(conn, root):
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
+    data = (path / 'learning_seal.json').read_bytes()
+    manifest = json.loads((path / 'manifest.json').read_text())
+    assert manifest['files'][0]['sha256'] == hashlib.sha256(data).hexdigest()
+    assert path.is_relative_to(root / '2026-12-09' / 'Learning_Snapshots' / 'run1')
+    return json.loads(data)
+
+
+def test_normal_and_late_observation(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T12:00:01Z', '2026-12-09T16:00:00Z')
+    data = read_seal(conn, tmp_path)
+    assert data['events'][0]['start_utc'] == '2026-12-09T15:00:00Z'
+    assert data['events'][0]['source_observation_id'] == 1
+    assert {p['arm'] for p in data['picks']} == {'live', 'cap3'}
+    assert data['events'][0]['status'] == 'ok'
+
+
+def test_conflicting_same_second(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00.100Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T11:00:00.200Z', '2026-12-09T16:00:00Z')
+    event = read_seal(conn, tmp_path)['events'][0]
+    assert event['status'] == 'conflict' and event['start_utc'] is None
+
+
+@pytest.mark.parametrize('future', [False, True])
+def test_missing_and_future_only(conn, tmp_path, future):
+    if future:
+        observe(conn, 1, '2026-12-09T12:00:01Z', '2026-12-09T16:00:00Z')
+    event = read_seal(conn, tmp_path)['events'][0]
+    assert event['status'] == 'missing' and event['start_utc'] is None
+
+
+def test_seal_failure_does_not_change_publish(monkeypatch, caplog):
+    from tennis_wc.publish import telegram
+    from tennis_wc.select import featured, featured_shadow, learning_seal
+    from tennis_wc.store import db
+
+    connection = sqlite3.connect(':memory:')
+    monkeypatch.setattr(db, 'get_connection', lambda: connection)
+    added = [{'prop_id': 1}]
+    monkeypatch.setattr(featured, 'record', lambda *a, **k: added)
+    monkeypatch.setattr(featured_shadow, 'record', lambda *a, **k: {})
+    monkeypatch.setattr(learning_seal, 'seal_run', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('broken')))
+    monkeypatch.setattr(featured, 'picks_with_results', lambda *a, **k: [])
+    monkeypatch.setattr(featured_shadow, 'old_rule_series', lambda *a: [])
+    monkeypatch.setattr(featured_shadow, 'gated_live_series', lambda *a: [])
+    assert telegram.publish_featured('2026-12-09', '23:00', main=True, send=False) == added
+    assert 'learning seal skipped' in caplog.text
+    connection.close()

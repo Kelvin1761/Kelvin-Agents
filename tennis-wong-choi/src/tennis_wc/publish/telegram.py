@@ -125,6 +125,11 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
             featured_shadow.record(conn, match_date, run_label, now=now, run_id=run_id)
         except Exception as exc:  # noqa: BLE001
             _LOG.warning("精選 shadow arms skipped: %s", exc)
+        try:
+            from tennis_wc.select.learning_seal import seal_run
+            seal_run(conn, match_date, run_label, run_id, now)
+        except Exception as exc:  # noqa: BLE001 - archival must never block publishing
+            _LOG.warning("精選 learning seal skipped: %s", exc)
         today = featured.picks_with_results(conn, since=match_date, until=match_date)
         from tennis_wc.select.visible_price import visible_price
         for pick in today:
