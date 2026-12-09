@@ -37,7 +37,7 @@ def arm(name):
 @pytest.mark.parametrize('name', dsl.TEMPLATES)
 def test_examples(name):
     accepted, reasons = dsl.validate_dsl(arm(name), date(2026, 12, 8), FAMILIES)
-    assert accepted == (name in ('days_ind', 'hyp_gap', 'exclude_game_hcp'))
+    assert accepted == (name in ('days_ind', 'venue_poor', 'third_up', 'trip_cut', 'hyp_gap', 'exclude_game_hcp'))
     if name == 'home_revert':
         assert any('blocked_open_prefix' in reason for reason in reasons)
     else:
@@ -228,3 +228,24 @@ def test_strict_json_rejects_overflowing_numbers():
         dsl.load_dsl_json('{"x": 1e999}')
     with pytest.raises(ValueError):
         dsl.load_dsl_json('{"x": {"y": -1e999}}')
+
+
+def test_au_new_atoms_use_engine_and_reject_leakage():
+    from learning_sealed_extract import au_atom_value
+    from au_racing_engine.preparation_cycle import preparation_cycle
+    import pytest
+    meeting = '2026-12-01 Randwick Race 1-8'
+    race = {'meeting_intelligence': {'date': '2026-12-01', 'venue': 'Randwick'}, 'track_profile': {'venue': 'Randwick'}, 'distance': '1200m'}
+    entries = [{'date': d} for d in ('2026-11-01', '2026-10-10', '2026-04-01')]
+    horse = {'_data': {'track_stats_line': '3:0-0-0', 'form_quality_runs': [{'date': '2026-11-01', 'distance': 1600}]}, 'python_auto': {'preparation_cycle': preparation_cycle(entries, '2026-12-01')}}
+    for atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
+        assert au_atom_value(horse, race, meeting, atom)
+    with pytest.raises(ValueError):
+        au_atom_value(horse, {**race, 'track_profile': {'venue': 'Flemington'}}, meeting, 'venue:同場未上過名')
+    horse['_data']['form_quality_runs'][0]['date'] = '2026-12-01'
+    for atom in ('venue:同場未上過名', 'trip:大幅縮程'):
+        with pytest.raises(ValueError):
+            au_atom_value(horse, race, meeting, atom)
+    horse['python_auto']['preparation_cycle']['as_of'] = '2026-12-02'
+    with pytest.raises(ValueError):
+        au_atom_value(horse, race, meeting, 'prep:休後第三仗')

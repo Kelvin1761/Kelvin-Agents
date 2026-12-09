@@ -33,6 +33,67 @@ def _one(items, reason):
     return items[0]
 
 
+def au_atom_value(horse, race, meeting, atom):
+    """Derive closed AU atoms from sealed Logic; reject unsafe dependencies."""
+    from datetime import date
+    scripts = Path(__file__).resolve().parents[1] / 'au_racing/au_wong_choi_auto/scripts'
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from au_racing_engine import tags, stability
+    from au_racing_engine.preparation_cycle import preparation_cycle
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) (.+) Race 1-([1-9]\d*)', meeting)
+    if not match:
+        raise ValueError('entity_key_mismatch')
+    day, venue = match[1], match[2]
+    date.fromisoformat(day)
+    mi = race.get('meeting_intelligence') or {}
+    profile = race.get('track_profile') or {}
+    if mi.get('date') != day or mi.get('venue') != venue or (profile.get('venue') and profile['venue'] != venue):
+        raise ValueError('entity_key_mismatch')
+    data = horse.get('_data') or {}
+    if atom == 'venue:同場未上過名':
+        prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
+        if prep.get('as_of') != day or not isinstance(prep.get('evidence_dates'), list):
+            raise ValueError('missing_atom_value')
+        if any(type(d) is not str or date.fromisoformat(d) >= date.fromisoformat(day) for d in prep['evidence_dates']):
+            raise ValueError('missing_atom_value')
+        runs = data.get('form_quality_runs')
+        if isinstance(runs, list):
+            for run in runs:
+                if isinstance(run, dict) and run.get('date') and date.fromisoformat(run['date']) >= date.fromisoformat(day):
+                    raise ValueError('missing_atom_value')
+        value = tags.venue_poor_from_raw(data.get('track_stats_line'), venue)
+    elif atom == 'prep:休後第三仗':
+        prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
+        dates = prep.get('evidence_dates')
+        if prep.get('as_of') != day or not isinstance(dates, list) or not dates or any(type(d) is not str or date.fromisoformat(d) >= date.fromisoformat(day) for d in dates):
+            raise ValueError('missing_atom_value')
+        rebuilt = preparation_cycle([{'date': d} for d in dates], day)
+        count = prep.get('completed_prep_runs')
+        if type(count) is not int or rebuilt['completed_prep_runs'] != count:
+            raise ValueError('missing_atom_value')
+        value = count == 2
+    elif atom == 'trip:大幅縮程':
+        runs = data.get('form_quality_runs')
+        if not isinstance(runs, list) or not runs or not isinstance(runs[0], dict):
+            raise ValueError('missing_atom_value')
+        last_date = runs[0].get('date')
+        if type(last_date) is not str or date.fromisoformat(last_date) >= date.fromisoformat(day):
+            raise ValueError('missing_atom_value')
+        today = stability.distance_m(race.get('distance'))
+        if not today:
+            raise ValueError('missing_atom_value')
+        _, change, last = stability.trip_change_from_runs(runs, today)
+        if not last or last <= 0:
+            raise ValueError('missing_atom_value')
+        value = change == '縮程'
+    else:
+        raise ValueError('unknown_atom_or_domain')
+    if value is None:
+        raise ValueError('missing_atom_value')
+    return bool(value)
+
+
 def _racing(manifest, sources, key, atom):
     if set(key) != {'meeting', 'race', 'horse_no'} or type(key['meeting']) is not str or type(key['race']) is not int or type(key['horse_no']) is not int:
         raise ValueError('incomplete_entity_key')
@@ -65,13 +126,19 @@ def _racing(manifest, sources, key, atom):
     horses = logic['horses']
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
-    prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
-    days = prep.get('days_since_last_run') if prep else horse.get('days_since_last')
-    if type(days) not in (int, float) or not math.isfinite(days):
-        raise ValueError('missing_atom_value')
-    label = days_bin(days)
-    if label is None or 'days:' + label != atom:
-        raise ValueError('atom_mismatch')
+    if manifest['domain'] == 'au' and atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
+        if not au_atom_value(horse, info, key['meeting'], atom):
+            raise ValueError('atom_mismatch')
+        label_atom = atom
+    else:
+        prep = (horse.get('python_auto') or {}).get('preparation_cycle') or {}
+        days = prep.get('days_since_last_run') if prep else horse.get('days_since_last')
+        if type(days) not in (int, float) or not math.isfinite(days):
+            raise ValueError('missing_atom_value')
+        label = days_bin(days)
+        if label is None or 'days:' + label != atom:
+            raise ValueError('atom_mismatch')
+        label_atom = 'days:' + label
     raw = sources.get('Race_Start_Times.sealed.json')
     if raw is None:
         raise ValueError('no_seal')
@@ -81,7 +148,7 @@ def _racing(manifest, sources, key, atom):
     event, first = times
     reconstructed = {'meeting': manifest['event_id'], 'race': int(name.split('_')[1]),
                      'horse_no': int(horse.get('horse_number') or next(k for k, h in horses.items() if h is horse))}
-    return {'entity_key': reconstructed, 'atom': 'days:' + label, 'decision_at': manifest['created_at'],
+    return {'entity_key': reconstructed, 'atom': label_atom, 'decision_at': manifest['created_at'],
             'event_start': event.isoformat(), 'cutoff': first.isoformat()}
 
 
@@ -228,7 +295,7 @@ def _fingerprint(domain):
     paths += ([base + 'shared_racing/scripts/cohort_defs.py', base + 'shared_wong_choi/learning_racing_time.py'] if domain in ('au', 'hkjc') else
               [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py', base + 'shared_wong_choi/nba_start_time.py'])
     if domain == 'au':
-        paths.append(base + 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py')
+        paths.extend(base + 'au_racing/au_wong_choi_auto/scripts/' + p for p in ('au_venue_state.py', 'au_racing_engine/tags.py', 'au_racing_engine/stability.py', 'au_racing_engine/preparation_cycle.py'))
     material = ''.join(f'{p} {hashlib.sha256((root / p).read_bytes()).hexdigest()}\n' for p in sorted(paths))
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 

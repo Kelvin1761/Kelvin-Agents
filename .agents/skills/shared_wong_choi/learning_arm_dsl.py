@@ -129,6 +129,9 @@ def read_family(family_id, domain, not_after=None, *, allow_exploratory=False, r
 TEMPLATES = {
     'days_ind': dict(domain='au', atom='days:隔 36–89 日', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60,
                      mapping='.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py:171; .agents/skills/au_racing/au_daily_auto/au_forward_tracker.py:124'),
+    'venue_poor': dict(domain='au', atom='venue:同場未上過名', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-05'),
+    'third_up': dict(domain='au', atom='prep:休後第三仗', direction='model_under', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-06'),
+    'trip_cut': dict(domain='au', atom='trip:大幅縮程', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-08'),
     'home_revert': dict(domain='hkjc', atom='tag:大幅增程但返首本', direction='model_over', params={}, ruler='harness_ab', N=400, min_days=30,
                         template_status='blocked_open_prefix',
                         mapping='.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py:124'),
@@ -170,6 +173,8 @@ def validate_dsl(obj, registered_on, families=None):
         if obj[k] != t[k] or type(obj[k]) is not type(t[k]):
             errors.append('invalid ' + k)
     family = read_family(obj['family'], t['domain'], registered_on if type(registered_on) is date else None)
+    if t.get('min_quarter') and (not isinstance(obj['family'], str) or not FAMILY_PATTERN.fullmatch(obj['family']) or obj['family'][-6:] < t['min_quarter']):
+        errors.append('template unavailable before next quarter')
     if family is None:
         errors.append('unknown family')
     elif json.loads(json.dumps(mechanism_key(t['domain'], [t['atom']], t['direction']))) not in family['members']:

@@ -15,7 +15,7 @@ class CompiledArm:
 
 
 def mappable_templates():
-    return ('days_ind',)
+    return ('days_ind', 'venue_poor', 'third_up', 'trip_cut')
 
 
 def compile_au_arm(manifest):
@@ -31,16 +31,21 @@ def compile_au_arm(manifest):
     cohort = obj.get('cohort')
     if not isinstance(cohort, list) or len(cohort) != 1:
         raise ValueError('exactly one cohort is required')
-    if cohort != ['days:隔 36–89 日']:
-        raise ValueError('unsupported days_ind cohort')
-    if obj.get('direction') != 'model_over' or obj.get('params') != {}:
-        raise ValueError('days_ind requires model_over and empty params')
+    mapping = {
+        'days_ind': ('days:隔 36–89 日', 'model_over', Term('days36_89', 'ind', 'days_since_last', bin='隔 36–89 日'), 'EXP-20261201-07'),
+        'venue_poor': ('venue:同場未上過名', 'model_over', Term('venue_poor', 'ind', 'venue_poor', '>=', 1.0), 'EXP-20261201-05'),
+        'third_up': ('prep:休後第三仗', 'model_under', Term('third_up', 'ind', 'prep_runs', '==', 2.0), 'EXP-20261201-06'),
+        'trip_cut': ('trip:大幅縮程', 'model_over', Term('trip_cut', 'ind', 'trip_cut', '>=', 1.0), 'EXP-20261201-08'),
+    }
+    atom, direction, term, shadow = mapping[obj['template_id']]
+    if cohort != [atom] or obj.get('direction') != direction or obj.get('params') != {}:
+        raise ValueError('invalid cohort, direction or params')
     arm_id = manifest.get('arm_id')
     from au_hypothesis_forward import ARMS
     if not isinstance(arm_id, str) or not arm_id or arm_id in ARMS:
         raise ValueError('new arm ID required; existing arms and verdicts cannot be reused')
-    return CompiledArm(arm_id, Term('days36_89', 'ind', 'days_since_last', bin='隔 36–89 日'),
-                       'EXP-20261201-07')
+    return CompiledArm(arm_id, term, shadow)
+
 
 
 # ---------------------------------------------------------------- frozen weights (SL-PR3c-1)
@@ -482,6 +487,9 @@ def registered_arms(root):
                 compiled = compile_au_arm(manifest)
                 registered_at = dsl._utc(manifest['registered_at'])
                 family = dsl.read_family(manifest.get('family_id'), 'au', registered_at.date(), root=root)
+                template = dsl.TEMPLATES.get(manifest['dsl'].get('template_id'), {})
+                if template.get('min_quarter') and (not isinstance(manifest.get('family_id'), str) or manifest['family_id'][-6:] < template['min_quarter']):
+                    raise ValueError('template unavailable before next quarter')
                 member = json.loads(json.dumps(dsl.mechanism_key('au', manifest['dsl']['cohort'],
                                                                  manifest['dsl']['direction'])))
                 if (not family or family['sha256'] != manifest.get('family_digest')

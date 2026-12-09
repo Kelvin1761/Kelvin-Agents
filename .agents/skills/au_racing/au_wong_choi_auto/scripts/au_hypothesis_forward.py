@@ -220,6 +220,8 @@ def registered(root: Path | None = None) -> tuple[dict[str, Arm], list[dict], st
         REGISTERED_FAMILIES[m.get("family_id")] = item["family"]
         try:
             aid, dsl, sha = m["arm_id"], m["dsl"], m["power_report"]["frozen"]["sha256"]
+            if c.same_mechanism_as in ('EXP-20261201-05', 'EXP-20261201-06', 'EXP-20261201-08') and c.same_mechanism_as in ARMS:
+                raise ValueError('same mechanism already running: ' + c.same_mechanism_as)
             if aid in ARMS or aid in arms:
                 raise ValueError("arm ID 撞咗")
             at = datetime.fromisoformat(m["registered_at"].replace("Z", "+00:00"))
@@ -428,8 +430,6 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
     `meeting_dir` 有畀 + 該場有馬冇 `form_quality_runs` 欄 → 先喺記憶體補（歷史快照；live 新快照已存，唔會觸發）。"""
     if not fields:
         return {}
-    if reader is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields):
-        raise ValueError("判決路徑唔支援要由 Facts 補算嘅欄位（未驗證來源）")
     p = Path(snapshot) / f"Race_{race_num}_Logic.json"
     if reader is not None:                       # 判決路徑：只讀已驗 bytes（Sol r8）
         raw = reader(Path(snapshot), p.name)
@@ -442,7 +442,7 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
         doc = json.loads(p.read_text(encoding="utf-8"))
     horses = (doc.get("horses") or {})
     race = doc.get("race_analysis") if isinstance(doc.get("race_analysis"), dict) else {}
-    if meeting_dir is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields) and any(
+    if reader is None and meeting_dir is not None and any(f in NEEDS_FORM_QUALITY_RUNS for f in fields) and any(
             isinstance(h, dict) and "form_quality_runs" not in (h.get("_data") if isinstance(h.get("_data"), dict) else {})
             for h in horses.values()):
         try:
@@ -456,6 +456,15 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
         except (TypeError, ValueError):
             continue
         out[n] = {f: _logic_value(h, f, race) for f in fields}
+        if reader is not None and meeting_dir is not None:
+            from learning_sealed_extract import au_atom_value
+            atoms = {'venue_poor': 'venue:同場未上過名', 'prep_runs': 'prep:休後第三仗', 'trip_cut': 'trip:大幅縮程'}
+            for f in set(fields) & atoms.keys():
+                try:
+                    matched = au_atom_value(h, race, Path(meeting_dir).name, atoms[f])
+                    out[n][f] = (2.0 if matched else 0.0) if f == 'prep_runs' else float(matched)
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    out[n][f] = None
     return out
 
 
