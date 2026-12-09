@@ -18,6 +18,14 @@
 
 ## 輸入核對（停止，未做 A/B）
 
+2026-12-09 第二階段盤點：外置碟已掛載。`hkjc-history/raw/horse` 有 4,526 個 HTML gzip、`horse_all` 有 224 個（224 個 ID 均已在前者），按檔名與已隔離 dev 存檔交叉，2,840 個有 dev 往績的馬匹 ID 全有對應 raw 檔。這是**檔名覆蓋**，不是 HTML 的 dev 日期、完整度或可用性核證；馬頁按馬匹儲存，可能包含 holdout 往績，今次沒有打開原始馬頁。資料根 `HK_Racing` 的頂層賽日資料夾可見由 2026 年開始；未對其他所有子資料夾或外置碟全部封存做窮盡搜尋，不能斷言沒有其他 dev HTML。
+
+`scratch/jchange3-colab/horses_dev.jsonl.gz` 的 3,334 馬中，2,840 馬有 dev 往績；2020-09-06 至 2024-07-14 共 361 日、40,836 條 dev 往績，`lbw` 全非空及非 `-`。目標原字串共 2,589 條、涉及 1,246 馬：頭位 353、頸位 1,314、鼻位 176、短馬頭位 746；馬頭位 0。這是往績條數，不是受影響出賽或分數比例。該檔的產生程式按日期剔除截止日後的 runs，但 3,334 筆均保留抓取當日 `snapshot`，不能直接視為賽前整份資料，更不可直接打包上載。
+
+原始 `lbw` 足以重新執行同義詞解析，卻未證明足以等價重建 live Facts：已解析存檔不保留 live scraper 的賽果 URL／race number／racecourse 等所有欄位及原始頁面內容。`filter_profile_as_of` 對可解析日期嚴格取賽日前，未知日期丟棄；但現有回放先讀及解析完整 raw，且保留其他 profile 欄位，不能單憑這個過濾宣稱整個流程無前視或符合不開 holdout。須先建立只含 dev／必要暖機往績、去除時變 snapshot 的隔離輸入，證明 adapter 同 live 等價及所有輸入按賽日前截斷；如無法證明，再評估只從 HKJC 官方免費頁限速重抓。重抓請求數及時間目前未估，因尚未確定所需頁面與完整覆蓋；今次沒有爬網。
+
+因此未建立兩臂重建、未試三個賽日、未量重建時間或分數變動，亦未執行功效預估或準備 Colab 包；不應以檔名匹配或原字串數量充當 A/B 證據。下一步由總指揮決定如何建立符合 holdout 限制的隔離輸入及等價性驗證。
+
 `hkjc_history_replay_eval.py`／`hkjc_history_replay_prun.py` 及 jchange3 的 `run_on_colab.py` 對現成 `Race_*_Logic.json` 評分；不會重跑 `inject_hkjc_fact_anchors.py` 生成 Facts。回放用的 `hkjc_history_replay_profile.py::_archive` 從已解析馬匹存檔重組 entries，只取日期、場地、距離、名次等，**沒有傳入 lbw／margin**；因此單改候選 parser 不會重建 Facts 或 margin trend。bundle 的 `horses_dev.jsonl.gz` 往績有 `lbw` 原文字串欄位，惟目前評分 adapter 丟棄它；不能因為欄位存在便聲稱候選已被測試。
 
 另一個 `hkjc_history_replay_run.py` 可由原始 HTML 經真 scraper、inject、skeleton 重建，但現有 dev bundle 建立腳本只封裝已生成的回放檔及已解析馬匹存檔，沒有封裝 raw horse HTML。要做有效 A/B，先建立只含截至 dev 截止日、可驗證賽前截斷的原始資料輸入及隔離重建流程（或經驗證保留 `lbw` 原文字串的等價 adapter），兩臂分別重新生成 Facts／Logic，核對同一馬的同義詞解析差異、其餘欄位及樣本一致，再執行預登記的功效、leakage 和配對比較。原始 HTML 可能含未來往績，不能原樣上載，須先證明逐仗嚴格截斷及資料授權。尚未證明該 adapter 與 live 等價，亦未估算重建時間。
