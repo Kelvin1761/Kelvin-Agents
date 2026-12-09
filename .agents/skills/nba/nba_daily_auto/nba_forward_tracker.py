@@ -140,12 +140,33 @@ import nba_registered_forward as runner
 arms, rejected, error = runner.registered()
 if error:
     raise SystemExit(error)
-out = {"arms": {}, "rejected": rejected, "statuses": {}}
+out = {"arms": {}, "rejected": rejected, "statuses": {}, "judgments": {}}
+from pathlib import Path
+from hypothesis_judge import control_root
 for aid, arm in arms.items():
     dsl = arm["manifest"]["dsl"]
     out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    # A frozen verdict is shown on its own, whatever the blind status (e.g. witness paused).
+    family = arm["manifest"].get("family_id")
+    try:
+        verdict = Path(control_root()) / "learning" / "forward" / "nba" / (str(family) + ".verdict.json")
+        if family and verdict.is_file() and not verdict.is_symlink():
+            frozen = json.loads(verdict.read_text())
+            if not isinstance(frozen, dict) or not isinstance(frozen.get("state"), str):
+                raise ValueError("frozen verdict is not a verdict object")
+            evs = frozen.get("evaluations", {})
+            if not isinstance(evs, dict):
+                raise ValueError("frozen verdict evaluations malformed")
+            out["judgments"][aid] = frozen
+    except Exception as exc:
+        out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__ + ": " + str(exc)}
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
+        if aid not in out["judgments"] and out["statuses"][aid].get("state") in ("ready", "expired"):
+            try:
+                out["judgments"][aid] = runner.main(["judge", "--arm", aid])
+            except Exception as exc:
+                out["judgments"][aid] = {"state": "error", "detail": type(exc).__name__ + ": " + str(exc)}
     except Exception as exc:
         out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
 print(json.dumps(out, ensure_ascii=True))  # ASCII only: no U+2028 can split the single output line
@@ -167,15 +188,19 @@ def _registered_progress(notify):
         entries = []
         for aid, arm in data['arms'].items():
             state = data['statuses'].get(aid, {})
+            frozen = data.get('judgments', {}).get(aid)
+            keep = {'judgment': frozen} if isinstance(frozen, dict) else {}  # verdict survives a bad blind status
             if (state.get('arm_id') != aid or state.get('manifest_sha256') != arm['sha']
                     or state.get('outcomes_visible') is not False
                     or state.get('state') not in ('ready', 'collecting', 'paused', 'expired')):
-                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status')}))
+                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status'), **keep}))
                 continue
             counts = state.get('counts', {})
             if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days')):
-                entries.append((aid, arm, {'error': 'invalid counts'}))
+                entries.append((aid, arm, {'error': 'invalid counts', **keep}))
                 continue
+            if aid in data.get('judgments', {}):
+                state = {**state, 'judgment': data['judgments'][aid]}
             entries.append((aid, arm, state))
             if state['state'] == 'ready':
                 try:
@@ -204,7 +229,15 @@ def _tracker_folder():
 
 def _as_error(entries, message):
     """Keep every known arm on the board, marked as an error (never stale numbers as if fresh)."""
-    return [[aid, arm, {'state': 'error', 'error': message}] for aid, arm, _ in entries if aid != 'registry']
+    out = []
+    for aid, arm, state in entries:
+        if aid == 'registry':
+            continue
+        row = {'state': 'error', 'error': message}
+        if isinstance(state, dict) and isinstance(state.get('judgment'), dict):
+            row['judgment'] = state['judgment']  # a frozen verdict stays visible; only progress is marked bad
+        out.append([aid, arm, row])
+    return out
 
 
 def _write_json_atomic(path, payload):
@@ -249,22 +282,57 @@ def _clean_text(value):
     return str(value).encode('utf-8', 'replace').decode('utf-8')
 
 
+def _deep_clean(value):
+    """Replace un-encodable text everywhere, so one bad string can never poison a verdict or the cache."""
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, dict):
+        return {_clean_text(k) if isinstance(k, str) else k: _deep_clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deep_clean(v) for v in value]
+    return value
+
+
+def _checked_judgment(judgment):
+    """Validate a verdict on its own; a malformed one becomes an explicit error verdict (never dropped)."""
+    if judgment is None:
+        return None
+    try:
+        if not isinstance(judgment, dict) or not isinstance(judgment.get('state'), str):
+            raise ValueError('not a verdict object')
+        judgment = _deep_clean(judgment)
+        evaluations = judgment.get('evaluations', {})
+        if not isinstance(evaluations, dict):
+            raise ValueError('evaluations malformed')
+        # One arm's malformed evaluation must not hide the others: mark only that entry.
+        judgment = {**judgment, 'evaluations': {k: (v if isinstance(v, dict) else
+                                                    {'verdict': None, 'reason': '判決資料格式唔啱'})
+                                                for k, v in evaluations.items()}}
+        json.dumps(judgment, ensure_ascii=False).encode('utf-8')
+        return judgment
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        return {'state': 'error', 'detail': _clean_text(f'判決資料格式唔啱：{exc}')}
+
+
 def _checked_state(state):
-    """A malformed cached state becomes an error row; it must never break the board."""
+    """Progress and verdict are validated separately: bad progress must never hide a frozen verdict."""
     if not isinstance(state, dict):
         return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    judgment = _checked_judgment(state.get('judgment'))
+    keep = {'judgment': judgment} if judgment is not None else {}
     if 'error' in state and state.get('state', 'error') == 'error':
-        return {'state': 'error', 'error': _clean_text(state['error'])}
+        return {'state': 'error', 'error': _clean_text(state['error']), **keep}
     counts = state.get('counts')
     if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
             or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))
             or not isinstance(counts.get('excluded', {}), dict) or not isinstance(state.get('sources', {}), dict)):
-        return {'state': 'error', 'error': '快取狀態格式唔啱'}
+        return {'state': 'error', 'error': '快取進度格式唔啱', **keep}
+    progress = {k: v for k, v in state.items() if k != 'judgment'}
     try:
-        json.dumps(state, ensure_ascii=False).encode('utf-8')
+        json.dumps(progress, ensure_ascii=False).encode('utf-8')
     except (TypeError, ValueError, UnicodeEncodeError):
-        return {'state': 'error', 'error': '快取狀態有唔可以編碼嘅文字'}
-    return state
+        return {'state': 'error', 'error': '快取進度有唔可以編碼嘅文字', **keep}
+    return {**progress, **keep}
 
 
 def _registered_background():
@@ -286,16 +354,43 @@ def _registered_background():
                         datetime.now(timezone.utc).isoformat())
 
 
+def _good_verdict(state, aid=None):
+    """A verdict usable for this arm: family state not error and, once evaluated, a dict evaluation for the arm."""
+    j = state.get('judgment') if isinstance(state, dict) else None
+    if not isinstance(j, dict) or j.get('state') != 'evaluated':
+        return None  # only a finished verdict replaces a cached one (pending/waiting/error never do)
+    ev = j.get('evaluations')
+    if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or ev[aid].get('verdict') not in _VERDICTS:
+        return None
+    return j
+
+
+_VERDICTS = ('PASS', 'NO_PASS', 'UNDETERMINED')
+
+
 def _scan_and_cache(folder, notify, at):
     previous = (_read_cache(folder) or {}).get('entries', [])
     try:
-        entries = [list(e) for e in _registered_progress(notify)]
+        entries = [_deep_clean(list(e)) for e in _registered_progress(notify)]
+        # Same arm and same manifest SHA: a verdict that failed to read this time keeps the last good one.
+        last = {(e[0], e[1].get('sha')): _good_verdict(e[2], e[0]) for e in previous if isinstance(e[1], dict)}
+        for e in entries:
+            if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2], e[0]) is None:
+                kept = last.get((e[0], e[1].get('sha')))
+                if kept is not None:
+                    e[2]['judgment'] = kept
         error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
     except Exception as exc:
         entries, error = [], f'{type(exc).__name__}: {exc}'
     if error is not None:
         # Whole scan failed (timeout, registry): keep the known arms visible as errors.
         entries = _as_error(previous, f'背景掃描失敗 {at}：{error}') + [['registry', _REGISTRY_ROW, {'error': error}]]
+    else:
+        # An arm with a verdict that is missing from this scan (e.g. manifest briefly rejected) stays visible.
+        present = {e[0] for e in entries}
+        vanished = [e for e in previous if e[0] not in present and e[0] != 'registry'
+                    and isinstance(e[2], dict) and isinstance(e[2].get('judgment'), dict)]
+        entries += _as_error(vanished, f'今次掃描冇呢個 arm（{at}）；顯示上次判決')
     _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
 
 
@@ -552,12 +647,41 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                         f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
                 if name in ('paused', 'expired'):
                     note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+                verdict = None
+                judgment = state.get('judgment')
+                if isinstance(judgment, dict):
+                    jstate = judgment.get('state', 'invalid')
+                    evaluation = (judgment.get('evaluations') or {}).get(aid, {})
+                    if jstate == 'evaluated' and isinstance(evaluation, dict) and evaluation.get('verdict'):
+                        verdict = evaluation['verdict']
+                        stats, holm, market = (evaluation.get(k) if isinstance(evaluation.get(k), dict) else {}
+                                               for k in ('statistics', 'holm', 'market'))
+                        note += (f"；判決 {verdict}（PASS 為紙上改善，交 Kelvin 決定）；原因 {evaluation.get('reason')}"
+                                 f"；Δ {stats.get('delta_logloss')}；CI {stats.get('ci_95')}；Holm p {holm.get('p_holm')}"
+                                 f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
+                                 f"，{market.get('legs')} 腿，覆蓋率 {market.get('coverage')}")
+                        name = 'decided'
+                    else:
+                        note += f"；判決狀態 {jstate}：{judgment.get('detail', judgment.get('reason', judgment.get('waiting_for', '')))}"
+                        if jstate in ('error', 'pending', 'registry_error', 'paused', 'invalid'):
+                            name = 'error'
                 rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
                                    count=counts.get('legs') if state.get('counts_known', True) else None,
                                    minimum=arm['N'], unit='腿',
-                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note, verdict=verdict))
             except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
-                print(f"NBA 自學 arm 總板列跳過 {aid}: {type(exc).__name__}: {exc}")
+                print(f"NBA 自學 arm 總板列出錯 {aid}: {type(exc).__name__}: {exc}")
+                try:  # keep the arm visible as an error row (never silently dropped)
+                    judged = state.get('judgment') if isinstance(state, dict) else None
+                    ev = ((judged or {}).get('evaluations') or {}).get(aid) if isinstance(judged, dict) else None
+                    kept = _clean_text(ev.get('verdict')) if isinstance(ev, dict) and ev.get('verdict') else None
+                    rows.append(fb.row(f"learn_{_clean_text(aid)}_{str(arm.get('sha', '0' * 64))[:12]}", 'NBA 自學登記 arm',
+                                       _clean_text(aid), count=None, minimum=arm.get('N'), unit='腿', status='error',
+                                       note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}'
+                                                        + (f'；凍結判決 {kept}（交 Kelvin 決定）' if kept else '')),
+                                       verdict=kept))
+                except Exception as inner:  # noqa: BLE001
+                    print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
         fb.publish("nba", rows)
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")

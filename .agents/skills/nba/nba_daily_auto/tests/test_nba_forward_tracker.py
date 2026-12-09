@@ -34,6 +34,23 @@ def test_registered_arm_reports_blind_progress_and_notifies_ready(monkeypatch):
     assert len(sent) == 1 and sent[0][0].startswith('forward-ready:learn_nba-test_')
 
 
+def test_registered_child_captures_judge_result_and_exception(monkeypatch, capsys):
+    from types import SimpleNamespace
+    arms = {aid: {'manifest': {'dsl': {'N': 3205, 'min_days': 30}}, 'manifest_sha256': 'a' * 64} for aid in ('a', 'b')}
+    def main(args):
+        if args[0] == 'status':
+            return {'state': 'ready'}
+        if args[-1] == 'b':
+            raise ValueError('broken judge')
+        return {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}}}
+    monkeypatch.setitem(sys.modules, 'nba_registered_forward', SimpleNamespace(registered=lambda: (arms, [], None), main=main))
+    monkeypatch.setattr(sys, 'argv', ['child', '/tmp'])
+    exec(tracker._REGISTERED_CHILD, {})
+    result = json.loads(capsys.readouterr().out)
+    assert result['judgments']['a']['evaluations']['a']['verdict'] == 'PASS'
+    assert result['judgments']['b'] == {'state': 'error', 'detail': 'ValueError: broken judge'}
+
+
 def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
     from types import SimpleNamespace
     forward_board = tracker._forward_board()
@@ -53,6 +70,30 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
                   notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
     assert len(published) == 1 and published[0]['status'] == 'error'
     assert 'witness' in published[0]['note']
+
+
+def test_registered_judgment_and_error_reach_board(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    fb = tracker._forward_board()
+    sha = 'a' * 64
+    base = {'arm_id': 'a', 'manifest_sha256': sha, 'outcomes_visible': False, 'state': 'ready',
+            'counts': {'legs': 3205, 'games': 100, 'days': 30, 'excluded': {}}}
+    data = {'arms': {'a': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'statuses': {'a': base}, 'rejected': []}
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_registered_child', lambda: data)
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
+    published = []
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(row=fb.row, publish=lambda domain, rows: published.extend(rows)))
+    data['judgments'] = {'a': {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS', 'reason': 'paper_improvement_kelvin_decides',
+        'statistics': {'delta_logloss': -.02, 'ci_95': [-.03, -.01]}, 'holm': {'p_holm': .01},
+        'market': {'legs': 100, 'coverage': .5, 'a_minus_market_logloss': .02, 'b_minus_market_logloss': 0}}}}}
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=())
+    row = published.pop()
+    assert row['status'] == 'decided' and row['verdict'] == 'PASS'
+    assert all(s in row['note'] for s in ('-0.02', '[-0.03, -0.01]', '0.01', '100 腿', '覆蓋率 0.5'))
+    data['judgments'] = {'a': {'state': 'error', 'detail': 'judge broke'}}
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=())
+    assert published[0]['status'] == 'error' and 'judge broke' in published[0]['note']
 
 
 def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_path, monkeypatch):
@@ -465,7 +506,7 @@ def test_malformed_cached_state_becomes_error_row(tmp_path, monkeypatch):
     bad = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': None}]
     tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [bad]})
     rows = tracker._registered_cached_and_start(now=now)
-    assert rows[0][2] == {'state': 'error', 'error': '快取狀態格式唔啱'}
+    assert rows[0][2] == {'state': 'error', 'error': '快取進度格式唔啱'}
 
 
 def test_null_state_and_unencodable_text_only_mark_their_rows(tmp_path, monkeypatch):
@@ -509,3 +550,96 @@ def test_non_hex_sha_row_is_isolated(tmp_path, monkeypatch):
     (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [bad]}))
     rows = tracker._registered_cached_and_start(now=now)
     assert all(r[0] == 'registry' for r in rows)
+
+
+def test_frozen_verdict_survives_paused_or_errored_blind_status(monkeypatch):
+    sha = 'a' * 64
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS', 'reason': 'r'}}}
+    for status in ({'arm_id': 'arm', 'manifest_sha256': sha, 'outcomes_visible': False, 'state': 'paused',
+                    'counts': {'legs': 1, 'games': 1, 'days': 1}}, {'error': 'witness offline'}):
+        monkeypatch.setattr(tracker, '_registered_child', lambda *a, s=status: {
+            'arms': {'arm': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'statuses': {'arm': s},
+            'judgments': {'arm': verdict}})
+        entries = tracker._registered_progress(lambda *a: None)
+        assert entries[0][2]['judgment'] == verdict
+        assert tracker._checked_state(dict(entries[0][2]))['judgment'] == verdict
+
+
+def test_whole_scan_failure_keeps_frozen_verdict(tmp_path):
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    arm = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30},
+           {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}, 'judgment': verdict}]
+    rows = tracker._as_error([arm], 'boom')
+    assert rows[0][2]['state'] == 'error' and rows[0][2]['judgment'] == verdict
+
+
+def test_null_verdict_file_reports_error(tmp_path):
+    import subprocess, sys, json
+    code = tracker._REGISTERED_CHILD
+    assert 'frozen verdict is not a verdict object' in code
+
+
+def test_bad_progress_keeps_valid_verdict_and_bad_verdict_is_error():
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    state = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1, 'excluded': [1]}, 'judgment': verdict}
+    out = tracker._checked_state(state)
+    assert out['state'] == 'error' and out['judgment'] == verdict
+    bad = tracker._checked_state({'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1},
+                                  'judgment': {'state': 'evaluated', 'evaluations': [1]}})
+    assert bad['judgment']['state'] == 'error'
+
+
+def test_one_bad_evaluation_keeps_other_arms_pass():
+    j = tracker._checked_judgment({'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}, 'b': [1]}})
+    assert j['evaluations']['a']['verdict'] == 'PASS' and j['evaluations']['b']['verdict'] is None
+
+
+def test_vanished_judged_arm_stays_visible(tmp_path, monkeypatch):
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [
+        ['arm', meta, {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}, 'judgment': verdict}]]})
+    monkeypatch.setattr(tracker, '_registered_progress', lambda notify: [])
+    tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+    import json
+    rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+    assert rows[0][0] == 'arm' and rows[0][2]['judgment'] == verdict
+
+
+def test_failed_verdict_read_keeps_last_good_and_bad_text_isolated(tmp_path, monkeypatch):
+    import json
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}, 'other': {'reason': '\ud800'}}}
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    progress = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [['arm', meta, {**progress, 'judgment': tracker._checked_judgment(verdict)}]]})
+    monkeypatch.setattr(tracker, '_registered_progress',
+                        lambda notify: [('arm', meta, {**progress, 'judgment': {'state': 'error', 'detail': 'unreadable'}})])
+    tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+    rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+    assert rows[0][2]['judgment']['evaluations']['arm']['verdict'] == 'PASS'
+
+
+def test_evaluated_family_with_broken_arm_entry_keeps_old_pass(tmp_path, monkeypatch):
+    import json
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    progress = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}
+    old = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [['arm', meta, {**progress, 'judgment': old}]]})
+    for broken in ({'state': 'evaluated', 'evaluations': {'arm': []}}, {'state': 'evaluated', 'evaluations': {}}):
+        monkeypatch.setattr(tracker, '_registered_progress', lambda notify, b=broken: [('arm', meta, {**progress, 'judgment': b})])
+        tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+        rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+        assert rows[0][2]['judgment'] == old
+
+
+def test_pending_or_odd_verdict_never_replaces_cached_pass(tmp_path, monkeypatch):
+    import json
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    progress = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}
+    old = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [['arm', meta, {**progress, 'judgment': old}]]})
+    for new in ({'state': 'pending', 'reason': 'data_unavailable'}, {'state': 'evaluated', 'evaluations': {'arm': {'verdict': True}}}):
+        monkeypatch.setattr(tracker, '_registered_progress', lambda notify, n=new: [('arm', meta, {**progress, 'judgment': n})])
+        tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+        rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+        assert rows[0][2]['judgment'] == old
