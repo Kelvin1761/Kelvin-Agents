@@ -89,6 +89,8 @@ def test_deadline_and_unsealed_conflict(tmp_path, monkeypatch):
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     write(outside + [result('P', 'hit', '2026-01-08T12:59:59Z'), result('P', 'miss', '2026-01-08T13:00:00Z')])
     assert judge.ledger_rows([row], tmp_path, cutoff_date='2026-01-01')[key]['settlement']['outcome'] == 'hit'
+    write(outside + [result('P', 'hit', None)])  # null settled_at = not settled, never a crash
+    assert judge.ledger_rows([row], tmp_path, cutoff_date='2026-01-01')[key]['settlement'] is None
     write(outside + [result('P', 'hit', '2026-01-08T13:00:00Z')])
     assert judge.ledger_rows([row], tmp_path, cutoff_date='2026-01-01')[key]['settlement'] is None
     monkeypatch.setattr(judge, 'verified_sample', lambda *a: {'samples': [row], 'cutoff_date': '2026-01-01'})

@@ -70,8 +70,8 @@ def ledger_rows(samples, root=None, *, cutoff_date=None):
                     at = datetime.fromisoformat(row['settled_at'].replace('Z', '+00:00'))
                     if at.utcoffset() is None or (deadline and at.astimezone(ZoneInfo('Australia/Sydney')).date() > deadline):
                         continue
-                except (KeyError, ValueError, TypeError, OverflowError):
-                    continue
+                except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+                    continue  # missing or malformed settled_at = not settled
                 if key in settlements and settlements[key] != row:
                     raise ValueError('conflicting_settlement')
                 settlements[key] = row

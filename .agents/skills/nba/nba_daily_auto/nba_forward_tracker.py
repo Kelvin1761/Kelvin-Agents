@@ -141,12 +141,22 @@ arms, rejected, error = runner.registered()
 if error:
     raise SystemExit(error)
 out = {"arms": {}, "rejected": rejected, "statuses": {}, "judgments": {}}
+from pathlib import Path
+from hypothesis_judge import control_root
 for aid, arm in arms.items():
     dsl = arm["manifest"]["dsl"]
     out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    # A frozen verdict is shown on its own, whatever the blind status (e.g. witness paused).
+    family = arm["manifest"].get("family_id")
+    try:
+        verdict = Path(control_root()) / "learning" / "forward" / "nba" / (str(family) + ".verdict.json")
+        if family and verdict.is_file() and not verdict.is_symlink():
+            out["judgments"][aid] = json.loads(verdict.read_text())
+    except Exception as exc:
+        out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__}
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
-        if out["statuses"][aid].get("state") in ("ready", "expired"):
+        if aid not in out["judgments"] and out["statuses"][aid].get("state") in ("ready", "expired"):
             try:
                 out["judgments"][aid] = runner.main(["judge", "--arm", aid])
             except Exception as exc:
@@ -172,14 +182,16 @@ def _registered_progress(notify):
         entries = []
         for aid, arm in data['arms'].items():
             state = data['statuses'].get(aid, {})
+            frozen = data.get('judgments', {}).get(aid)
+            keep = {'judgment': frozen} if isinstance(frozen, dict) else {}  # verdict survives a bad blind status
             if (state.get('arm_id') != aid or state.get('manifest_sha256') != arm['sha']
                     or state.get('outcomes_visible') is not False
                     or state.get('state') not in ('ready', 'collecting', 'paused', 'expired')):
-                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status')}))
+                entries.append((aid, arm, {'error': state.get('error', 'invalid blind status'), **keep}))
                 continue
             counts = state.get('counts', {})
             if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days')):
-                entries.append((aid, arm, {'error': 'invalid counts'}))
+                entries.append((aid, arm, {'error': 'invalid counts', **keep}))
                 continue
             if aid in data.get('judgments', {}):
                 state = {**state, 'judgment': data['judgments'][aid]}
@@ -261,7 +273,15 @@ def _checked_state(state):
     if not isinstance(state, dict):
         return {'state': 'error', 'error': '快取狀態格式唔啱'}
     if 'error' in state and state.get('state', 'error') == 'error':
-        return {'state': 'error', 'error': _clean_text(state['error'])}
+        out = {'state': 'error', 'error': _clean_text(state['error'])}
+        judgment = state.get('judgment')
+        if isinstance(judgment, dict):
+            try:
+                json.dumps(judgment, ensure_ascii=False).encode('utf-8')
+                out['judgment'] = judgment
+            except (TypeError, ValueError, UnicodeEncodeError):
+                pass
+        return out
     counts = state.get('counts')
     if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
             or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))

@@ -550,3 +550,16 @@ def test_non_hex_sha_row_is_isolated(tmp_path, monkeypatch):
     (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': [bad]}))
     rows = tracker._registered_cached_and_start(now=now)
     assert all(r[0] == 'registry' for r in rows)
+
+
+def test_frozen_verdict_survives_paused_or_errored_blind_status(monkeypatch):
+    sha = 'a' * 64
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS', 'reason': 'r'}}}
+    for status in ({'arm_id': 'arm', 'manifest_sha256': sha, 'outcomes_visible': False, 'state': 'paused',
+                    'counts': {'legs': 1, 'games': 1, 'days': 1}}, {'error': 'witness offline'}):
+        monkeypatch.setattr(tracker, '_registered_child', lambda *a, s=status: {
+            'arms': {'arm': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'statuses': {'arm': s},
+            'judgments': {'arm': verdict}})
+        entries = tracker._registered_progress(lambda *a: None)
+        assert entries[0][2]['judgment'] == verdict
+        assert tracker._checked_state(dict(entries[0][2]))['judgment'] == verdict
