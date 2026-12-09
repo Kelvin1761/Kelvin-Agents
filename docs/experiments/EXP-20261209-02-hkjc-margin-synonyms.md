@@ -31,3 +31,11 @@
 另一個 `hkjc_history_replay_run.py` 可由原始 HTML 經真 scraper、inject、skeleton 重建，但現有 dev bundle 建立腳本只封裝已生成的回放檔及已解析馬匹存檔，沒有封裝 raw horse HTML。要做有效 A/B，先建立只含截至 dev 截止日、可驗證賽前截斷的原始資料輸入及隔離重建流程（或經驗證保留 `lbw` 原文字串的等價 adapter），兩臂分別重新生成 Facts／Logic，核對同一馬的同義詞解析差異、其餘欄位及樣本一致，再執行預登記的功效、leakage 和配對比較。原始 HTML 可能含未來往績，不能原樣上載，須先證明逐仗嚴格截斷及資料授權。尚未證明該 adapter 與 live 等價，亦未估算重建時間。
 
 沒有 dev 表現、SP 差距變化或 dev 實際受影響比例；功效預估和判決均未執行。既有 27.61% 只係另一批近期 Facts 可見標籤比例，不能代替本實驗數字。
+
+## 2026-12-09 第三階段：隔離 adapter 初步驗證（未完成）
+
+總指揮指定以隔離往績逐場嚴格截斷作輸入。外置 scratch `hkjc-margin-ab/pit_adapter.py` 建立實驗性 adapter：先按往績日期 `< 賽事日期` 且 `< 2024-09-01` 篩選，再解析欄位；不使用 snapshot。`test_pit_adapter.py` 以合成資料測試，在一個例子附加同日、未來、2024-09-01 及無效日期後，baseline／candidate 的 adapter 輸出逐位元不變；亦檢查「頭位」由 baseline 的 None 變成 candidate 的 0.2。這只測 adapter，**不等於 Facts／Logic 不變性通過**；亦未證明 adapter 與 live 同等。
+
+現有 `hkjc_history_replay_run.py` 會先從整頁解析往績才過濾，不能直接符合本次先截斷要求。其 `run_meeting` 沒有傳 `--horse-ids`；抽樣的 2022-09-11 formguide 沒有馬匹編號，不能假定已啟用馬匹頁 enrichment。隔離存檔欠缺 live 賽果連結等欄位；adapter 目前亦只接了 profile 的 margin parser，未接候選 patch 的 `parse_margin_cn`／賽績線分支。因此尚未得到合格兩臂 Facts／Logic，未跑三日、計分、完整未來附加測試、功效或估算全程時間；沒有 Colab 包。`power_precheck` 的 gap 是預期入前三率差，並非分數變動幅度或覆蓋比例，不能從後者直接推算；需合理來源及固定假設。
+
+交總指揮：須完成賽前 ID 配對、兩個 parser 分支和賽績線資料接駁，驗證缺失欄位對 live 等價性影響，以及完整 Facts／Logic 逐位元不變性後，才可進行三日試跑；adapter 草稿不能作 A/B 成績證據。
