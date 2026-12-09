@@ -1183,6 +1183,8 @@ def test_tip_seal_uses_current_schedule_and_earliest_source(tmp_path):
     schedule._seal_tip_offs(tmp_path, tmp_path, day, [tag], {tag: cached - timedelta(hours=1)}, cached - timedelta(minutes=45), copied)
     seal = json.loads((tmp_path / 'Tip_Off_Times.sealed.json').read_text())
     assert seal['no_trusted_start'] == [tag] and not seal['games']
+    assert seal['candidates'][tag]['times'] == {'schedule': (cached - timedelta(hours=1)).isoformat(), 'espn': cached.isoformat(), 'sportsbet': cached.isoformat()}
+    assert seal['candidates'][tag]['sportsbet_event_id'] == '123'
     live = cached - timedelta(minutes=10)
     schedule._seal_tip_offs(tmp_path, tmp_path, day, [tag], {tag: live}, cached - timedelta(minutes=45), copied)
     game = json.loads((tmp_path / 'Tip_Off_Times.sealed.json').read_text())['games'][tag]

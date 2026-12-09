@@ -658,7 +658,7 @@ def test_nba_espn_id_joins_changed_bookmaker_ids_across_dates(monkeypatch, tmp_p
     from datetime import datetime, timezone
     import learning_snapshot_observer as observer
     atom, key, manifest, sources = _fixture('nba')
-    def version(day, start, book_id, created):
+    def version(day, start, book_id, created, espn_id='same-espn'):
         m, s = json.loads(_raw(manifest)), dict(sources)
         m['event_id'] = m['target_date'] = day
         m['created_at'] = created
@@ -667,10 +667,10 @@ def test_nba_espn_id_joins_changed_bookmaker_ids_across_dates(monkeypatch, tmp_p
         _replace_source(m, s, side_name, _raw(side))
         names = ('nba_game_data_A_B.json', 'Sportsbet_Odds_A_B.json')
         m['files'].extend({'name': n, 'sha256': '', 'bytes': 0} for n in names)
-        _replace_source(m, s, names[0], _raw({'meta': {'game_id': 'same-espn', 'date': start, 'away': {'abbr': 'A'}, 'home': {'abbr': 'B'}}}))
+        _replace_source(m, s, names[0], _raw({'meta': {'game_id': espn_id, 'date': start, 'away': {'abbr': 'A'}, 'home': {'abbr': 'B'}}}))
         _replace_source(m, s, names[1], _raw({'target_analysis_date': day, 'away_team': 'A', 'home_team': 'B', 'sportsbet_event_id': book_id, 'event_start_time': start}))
         seal = {'status': 'ok', 'decision_at': created, 'captured_at_utc': created,
-                'games': {'A_B': {'event_id': 'A_B', 'espn_event_id': 'same-espn', 'start_utc': start}},
+                'games': {'A_B': {'event_id': 'A_B', 'espn_event_id': espn_id, 'start_utc': start}},
                 'sources': {'A_B': {n: hashlib.sha256(s[n]).hexdigest() for n in names}}}
         _replace_source(m, s, 'Tip_Off_Times.sealed.json', _raw(seal))
         return {'entity_key': dict(key, date=day), 'manifest_bytes': _raw(m), 'sources': s}
@@ -679,4 +679,30 @@ def test_nba_espn_id_joins_changed_bookmaker_ids_across_dates(monkeypatch, tmp_p
     later = version('2026-12-09', '2026-12-09T05:00:00Z', '456', '2026-12-08T04:15:00Z')
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 4, 30, tzinfo=timezone.utc))
     result = sealed.extract_nba_samples(atom, [early, later], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert not result['samples'] and result['excluded']['conflict'] == 1
+
+    # An old version without ESPN ID still joins by its Sportsbet ID.
+    early = version('2026-12-08', '2026-12-08T04:00:00Z', '123', '2026-12-08T02:00:00Z', '')
+    early['comparison_only'] = True
+    later = version('2026-12-09', '2026-12-09T05:00:00Z', '123', '2026-12-08T04:15:00Z')
+    result = sealed.extract_nba_samples(atom, [early, later], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert not result['samples'] and result['excluded']['conflict'] == 1
+
+    # A rejected conflict retains its earlier live observation for the next version.
+    rejected = version('2026-12-08', '2026-12-08T05:00:00Z', '123', '2026-12-08T02:00:00Z')
+    m, sources = json.loads(rejected['manifest_bytes']), rejected['sources']
+    names = ('nba_game_data_A_B.json', 'Sportsbet_Odds_A_B.json')
+    candidate = {'times': {'espn': '2026-12-08T05:00:00Z', 'sportsbet': '2026-12-08T05:00:00Z', 'schedule': '2026-12-08T04:00:00Z'},
+                 'espn_event_id': 'same-espn', 'sportsbet_event_id': '123',
+                 'espn_sha256': hashlib.sha256(sources[names[0]]).hexdigest(),
+                 'sportsbet_sha256': hashlib.sha256(sources[names[1]]).hexdigest()}
+    doc = {'status': 'unavailable', 'decision_at': m['created_at'], 'captured_at_utc': m['created_at'],
+           'games': {}, 'no_trusted_start': ['A_B'], 'candidates': {'A_B': candidate}}
+    _replace_source(m, sources, 'Tip_Off_Times.sealed.json', _raw(doc))
+    rejected['manifest_bytes'] = _raw(m)
+    standalone = sealed.extract_nba_samples(None, [rejected], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert not standalone['samples'] and standalone['excluded']['unavailable'] == 1
+    rejected['comparison_only'] = True
+    later = version('2026-12-08', '2026-12-08T05:00:00Z', '123', '2026-12-08T04:15:00Z')
+    result = sealed.extract_nba_samples(atom, [rejected, later], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
     assert not result['samples'] and result['excluded']['conflict'] == 1

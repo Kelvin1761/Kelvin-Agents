@@ -97,13 +97,35 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
     if 'Tip_Off_Times.sealed.json' not in sources:
         raise ValueError('no_seal')
     seal = _json(sources['Tip_Off_Times.sealed.json'])
-    if seal.get('status') != 'ok':
+    if seal.get('status') not in (('ok', 'unavailable') if time_only else ('ok',)):
         raise ValueError('unavailable')
     if (_utc(seal['decision_at']) != _utc(manifest['created_at'])
             or _utc(seal['captured_at_utc']) < _utc(manifest['created_at'])):
         raise ValueError('unavailable')
     entry = seal.get('games', {}).get(key['game'])
     if not isinstance(entry, dict) or entry.get('event_id') != key['game']:
+        candidate = seal.get('candidates', {}).get(key['game'])
+        if time_only and key['game'] in seal.get('no_trusted_start', []) and isinstance(candidate, dict):
+            times = candidate.get('times', {})
+            if not isinstance(times, dict) or not times or set(times) - {'espn', 'sportsbet', 'schedule'}:
+                raise ValueError('unavailable')
+            for source, filename in (('espn', f"nba_game_data_{key['game']}.json"),
+                                     ('sportsbet', f"Sportsbet_Odds_{key['game']}.json")):
+                if source in times or candidate.get(source + '_event_id'):
+                    if hashlib.sha256(sources[filename]).hexdigest() != candidate.get(source + '_sha256'):
+                        raise ValueError('source_hash_mismatch')
+                    data = _json(sources[filename])
+                    data = data['meta'] if source == 'espn' else data
+                    field, ident = ('date', 'game_id') if source == 'espn' else ('event_start_time', 'sportsbet_event_id')
+                    if str(data.get(ident) or '') != candidate.get(source + '_event_id', ''):
+                        raise ValueError('entity_key_mismatch')
+                    if source in times and _utc(data[field]) != _utc(times[source]):
+                        raise ValueError('entity_key_mismatch')
+            earliest = min(_utc(t) for t in times.values()).isoformat()
+            return {'entity_key': key, 'atom': None, 'decision_at': manifest['created_at'],
+                    'event_start': earliest, 'cutoff': earliest, 'candidate_only': True,
+                    'sportsbet_event_id': candidate.get('sportsbet_event_id', ''),
+                    'espn_event_id': candidate.get('espn_event_id', '')}
         raise ValueError('no_trusted_start')
     if 'sources' in seal:
         from nba_start_time import trusted_game
@@ -459,22 +481,40 @@ def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None
             extractor_id='nba-v1', observation_root=observation_root, comparison_only=True)
         game = (key['date'], key['game'])
         reason = None if ok else reasons[0]
+        if ev is not None and ev.get('candidate_only'):
+            reason = 'unavailable'
         if reason not in (None, 'no_seal'):
             reason = 'unavailable'
         if time_ok:
             groups.setdefault(game, []).append((None, time_ev, True))
         groups.setdefault(game, []).append((reason, ev, comparison))
-    # Prefer the official event ID; older seals can only use the bookmaker ID.
-    clusters = []
-    for entries in groups.values():
-        ids = {('espn', ev['espn_event_id']) if ev.get('espn_event_id') else
-               ('sportsbet', ev['sportsbet_event_id']) for _, ev, _ in entries if ev is not None}
-        matching = [cluster for cluster in clusters if cluster[0] & ids]
-        for cluster in matching:
-            ids.update(cluster[0]); entries.extend(cluster[1]); clusters.remove(cluster)
-        clusters.append((ids, entries))
+    # Union both namespaces transitively, including versions with only one ID.
+    versions = list(groups.values())
+    parent = list(range(len(versions)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owners = {}
+    for i, entries in enumerate(versions):
+        for _, ev, _ in entries:
+            if ev is None:
+                continue
+            for field in ('espn_event_id', 'sportsbet_event_id'):
+                value = ev.get(field)
+                if value:
+                    identity = (field, value)
+                    if identity in owners:
+                        parent[find(i)] = find(owners[identity])
+                    else:
+                        owners[identity] = i
+    merged = {}
+    for i, entries in enumerate(versions):
+        merged.setdefault(find(i), []).extend(entries)
+    clusters = merged.values()
     samples = []
-    for _, entries in clusters:
+    for entries in clusters:
         starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None}
         active = [(reason, ev) for reason, ev, comparison in entries if not comparison]
         if len(starts) > 1:
