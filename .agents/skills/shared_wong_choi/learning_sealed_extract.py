@@ -303,6 +303,8 @@ def _nba(manifest, sources, key, atom, *, time_only=False, include_unmatched=Fal
     if any(payload.get(flag) is not False for flag in ('backfilled', 'late_write', 'post_tip', 'tip_unknown') if flag in payload):
         raise ValueError('unsafe_status')
     matches = [leg for leg in payload['legs'] if all(leg.get(k, 'over' if k == 'side' else None) == key[k] for k in ('player', 'market', 'line', 'side'))]
+    if matches and all(item == matches[0] for item in matches):
+        matches = matches[:1]
     leg = _one(matches, 'entity_key_mismatch')
     if type(leg.get('line')) not in (int, float) or not math.isfinite(leg['line']):
         raise ValueError('entity_key_mismatch')
@@ -806,10 +808,15 @@ def extract_nba_forward(atom, snapshots, *, registered_at, observation_root=None
         except (KeyError, TypeError, ValueError, UnicodeError):
             excluded['unavailable'] += 1
             continue
+        seen_keys = set()
         for leg in legs:
             try:
                 key = {'date': game['date'], 'game': game['game'], 'player': leg['player'],
                        'market': leg['market'], 'line': leg['line'], 'side': leg.get('side') or 'over'}
+                leg_key = tuple(key.values())
+                if leg_key in seen_keys:
+                    continue
+                seen_keys.add(leg_key)
                 ok, _, ev = validate_sealed_extract(
                     'nba', atom, key, manifest_bytes=snapshot['manifest_bytes'],
                     sources=snapshot['sources'], extractor_id='nba-v1', observation_root=observation_root,

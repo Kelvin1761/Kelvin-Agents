@@ -734,7 +734,8 @@ def test_nba_collect_reads_only_blind_snapshot_dependencies(tmp_path, monkeypatc
     (control / 'learning').mkdir(parents=True)
     (control / 'learning' / 'snapshot_observer_status.json').write_text(json.dumps({'nba_live': {'state': 'succeeded'}, 'rows': 0}))
     monkeypatch.setattr(observer, '_witness_root', lambda root: control)
-    monkeypatch.setattr(observer, 'verified_observations', lambda **kw: [])
+    verified = []
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kw: verified.append(1) or [])
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
     real_read = immutable_snapshot.bounded_regular_read
     def blind_read(path, *args, **kwargs):
@@ -746,6 +747,20 @@ def test_nba_collect_reads_only_blind_snapshot_dependencies(tmp_path, monkeypatc
            'treatment': treatment}
     rows, info = forward.collect(arm, (live, archive))
     assert len(rows) == 1 and rows[0]['group'] and not info['offline']
+    assert len(verified) == 1
+    # A damaged archive cannot hide a good live copy with the same manifest.
+    import shutil
+    bad = archive / '2026-12-08 NBA Analysis' / '_prediction_snapshots' / 'one'
+    shutil.copytree(folder, bad)
+    (bad / name).unlink()
+    rows, info = forward.collect(arm, (archive, live))
+    assert len(rows) == 1 and not info['offline']
+    assert forward.collect(arm, (archive,))[1]['offline']
+    (bad / name).write_text('{}')
+    rows, info = forward.collect(arm, (archive, live))
+    assert len(rows) == 1 and not info['offline']
+    assert forward.collect(arm, (archive,))[1]['offline']
+    shutil.rmtree(bad.parent.parent)
     snapshots = []
     def record_versions(_atom, versions, **kwargs):
         snapshots.extend(versions)
@@ -755,11 +770,34 @@ def test_nba_collect_reads_only_blind_snapshot_dependencies(tmp_path, monkeypatc
     forward.collect(arm, (live, archive))
     assert len(snapshots) == 1 and snapshots[0]['comparison_only'] is True
     assert name not in snapshots[0]['sources']
+    snapshots.clear()
+    arm['manifest']['registered_at'] = '2026-12-01T01:00:00Z'
+    arm['manifest']['dsl']['end_date'] = '2026-12-07'
+    forward.collect(arm, (live, archive))
+    assert len(snapshots) == 1 and snapshots[0]['comparison_only'] is True
     import wongchoi_paths
     def offline_archive(_day):
         raise wongchoi_paths.SnapshotArchiveOffline('offline')
     monkeypatch.setattr(wongchoi_paths, 'prediction_snapshot_dir', offline_archive)
     assert forward.collect(arm, (live, archive))[1]['offline']
+
+
+def test_nba_forward_duplicate_legs_keep_equal_and_quarantine_conflicting(monkeypatch):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    atom, key, manifest, sources = _fixture('nba')
+    name = 'Game_A_B_Full_Analysis.md.market_legs.json'
+    side = json.loads(sources[name])
+    side['legs'][0]['probability_model_id'] = 'model-v1'
+    side['legs'].append(dict(side['legs'][0]))
+    _replace_source(manifest, sources, name, _raw(side))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    def run():
+        return sealed.extract_nba_forward(atom, [{'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}], registered_at='2026-12-08T01:00:00Z')
+    assert len(run()['samples']) == 1
+    side['legs'][1]['p_final'] = 0.3
+    _replace_source(manifest, sources, name, _raw(side))
+    assert not run()['samples']
 
 
 def test_nba_reschedule_across_sydney_dates_quarantined(monkeypatch, tmp_path):
@@ -784,6 +822,9 @@ def test_nba_reschedule_across_sydney_dates_quarantined(monkeypatch, tmp_path):
     second = {'entity_key': new_key, 'manifest_bytes': _raw(other_m), 'sources': other_s}
     result = sealed.extract_nba_samples(atom, [first, second], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
     assert result['excluded']['conflict'] == 2 and not result['samples']
+    second['comparison_only'] = True  # rescheduled beyond the arm's cutoff
+    result = sealed.extract_nba_forward(atom, [first, second], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
+    assert result['excluded']['conflict'] == 1 and not result['samples']
 
 
 @pytest.mark.parametrize('role,other_atom', [('warmup', False), ('production', True)])

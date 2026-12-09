@@ -24,6 +24,23 @@ def test_fixed_rows_do_not_change_and_offline_raises(tmp_path, monkeypatch):
             observer.first_observation('au', 'x', datetime.now(timezone.utc) + timedelta(days=1), root=tmp_path)
 
 
+def test_fixed_batch_verifies_chain_once_for_100_lookups(tmp_path, monkeypatch):
+    from learning_chain import Chain
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path)
+    monkeypatch.setattr(observer, 'manifests', lambda root, **kwargs: iter(()))
+    observer.observe(root=tmp_path, data_root=tmp_path)
+    original = Chain.verify
+    calls = []
+    def verify(self, *args, **kwargs):
+        calls.append(1)
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Chain, 'verify', verify)
+    with observer.fixed_observations(root=tmp_path):
+        for _ in range(100):
+            observer.first_observation('au', 'x', datetime.now(timezone.utc) + timedelta(days=1), root=tmp_path)
+    assert len(calls) == 1
+
+
 def test_polling_deadline_and_changed_chain(tmp_path, monkeypatch):
     from learning_chain import Chain
     now = datetime(2026, 12, 8, 2, tzinfo=timezone.utc)

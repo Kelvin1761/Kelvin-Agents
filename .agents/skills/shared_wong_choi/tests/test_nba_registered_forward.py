@@ -95,7 +95,8 @@ def test_registered_loads_verified_nba_arm(tmp_path, monkeypatch):
     template = dsl.TEMPLATES['hyp_gap']
     obj = {key: None for key in dsl.V2_FIELDS}
     obj.update({key: template[key] for key in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params')})
-    obj.update(version=2, template_id='hyp_gap', cohort=[template['atom']], family='nba-2027Q1',
+    obj['ruler'] = 'paired_log_loss'
+    obj.update(version=2, template_id='hyp_gap', cohort=[template['atom']], family='nba-L4-2027Q1',
                end_date='2027-06-30', sample_unit='leg')
     member = json.loads(json.dumps(dsl.mechanism_key('nba', obj['cohort'], obj['direction'])))
     manifest = {'arm_id': 'nba-test', 'registered_at': '2027-01-01T00:00:00+00:00', 'dsl': obj,

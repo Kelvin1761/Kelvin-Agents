@@ -45,6 +45,7 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
                                   'outcomes_visible': False, 'state': 'paused',
                                   'counts': {'legs': 0, 'games': 0, 'days': 0, 'excluded': {}},
                                   'sources': {'offline': ['witness']}}}})
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
     published = []
     fake = SimpleNamespace(row=forward_board.row, publish=lambda domain, rows: published.extend(rows))
     monkeypatch.setattr(tracker, '_forward_board', lambda: fake)
@@ -52,6 +53,23 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
                   notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
     assert len(published) == 1 and published[0]['status'] == 'error'
     assert 'witness' in published[0]['note']
+
+
+def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_path, monkeypatch):
+    import hypothesis_judge
+    import json
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    folder = tmp_path / 'learning' / 'forward' / 'nba'
+    folder.mkdir(parents=True)
+    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting'}]]
+    (folder / 'tracker-cache.json').write_text(json.dumps(cached))
+    launched = []
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **kw: launched.append((a, kw)))
+    def must_not_wait(*args, **kwargs):
+        raise AssertionError('must not wait')
+    monkeypatch.setattr(tracker, '_registered_child', must_not_wait)
+    assert tracker._registered_cached_and_start() == cached
+    assert len(launched) == 1 and launched[0][1]['start_new_session']
 
 REPO = HERE.parents[4]
 SCRIPT = REPO / "docs/experiments/patches/nba_forward_mt/evaluate.py"

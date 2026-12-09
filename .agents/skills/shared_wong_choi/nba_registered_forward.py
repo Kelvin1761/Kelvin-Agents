@@ -125,17 +125,11 @@ def registered(root=None):
                     at = dsl._utc(manifest['registered_at'])
                     family = dsl.read_family(manifest.get('family_id'), 'nba', at.date(), root=root)
                     member = json.loads(json.dumps(dsl.mechanism_key('nba', obj['cohort'], obj['direction'])))
-                    template = dsl.TEMPLATES.get(obj.get('template_id'), {})
+                    valid, reasons = dsl.validate_dsl(obj, at.astimezone(ZoneInfo('Australia/Sydney')).date(), root=root)
                     if (not family or family['sha256'] != manifest.get('family_digest')
                             or obj.get('family') != manifest.get('family_id') or member not in family['members']
-                            or obj.get('cohort') != [template.get('atom')]
-                            or any(obj.get(k) != template.get(k) for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params'))):
-                        raise ValueError('invalid or changed family or template')
-                    hk_day = at.astimezone(ZoneInfo('Australia/Sydney')).date()
-                    if (set(obj) != set(dsl.V2_FIELDS) or type(obj['version']) is not int
-                            or date.fromisoformat(obj['end_date']) <= hk_day
-                            or (template.get('min_quarter') and manifest['family_id'][-6:] < template['min_quarter'])):
-                        raise ValueError('invalid NBA v2 registration')
+                            or not valid):
+                        raise ValueError('invalid or changed family or template: ' + str(reasons))
                     registry.verify_registered_frozen(root, manifest)
                     frozen = manifest['power_report']['frozen']
                     treatment = nba_registered_arm.load_fixed(root, aid, frozen['sha256'], obj['template_id'], frozen['delta_logit'])
@@ -149,20 +143,31 @@ def registered(root=None):
 
 def collect(arm, roots, *, observation_root=None):
     """Collect sealed sidecars from both live and archived snapshot directories."""
+    from learning_snapshot_observer import fixed_observations, _FIXED_ROWS, WitnessOffline
+    try:
+        if _FIXED_ROWS.get() is not None:
+            return _collect_fixed(arm, roots, observation_root=observation_root)
+        with fixed_observations(root=observation_root):
+            return _collect_fixed(arm, roots, observation_root=observation_root)
+    except WitnessOffline as exc:
+        return [], {'offline': [str(exc)], 'excluded': {}}
+
+
+def _collect_fixed(arm, roots, *, observation_root=None):
     import re
     import learning_sealed_extract as sealed
     import learning_arm_dsl as dsl
     from immutable_snapshot import bounded_regular_read
-    from learning_snapshot_observer import WitnessOffline, verified_observations
+    from learning_snapshot_observer import WitnessOffline, _FIXED_ROWS
     from learning_chain import Chain
     from learning_snapshot_observer import _witness_root
     from wongchoi_paths import prediction_snapshot_dir, SnapshotArchiveOffline
     try:
-        observations = verified_observations(root=observation_root)
+        observations = _FIXED_ROWS.get()
         witness = json.loads(bounded_regular_read(Chain(_witness_root(observation_root), 'snapshot_observations').dir / 'snapshot_observer_status.json'))
         if witness.get('nba_live', {}).get('state') != 'succeeded' or witness.get('rows') != len(observations):
             raise WitnessOffline('NBA live witness offline')
-        snapshots, seen, excluded = [], set(), Counter()
+        snapshots, seen, failed, excluded = [], set(), {}, Counter()
         start = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat()
         end = arm['manifest']['dsl']['end_date']
         allowed = re.compile(r'(?:Tip_Off_Times\.sealed\.json|NBA_Tip_Offs\.json|nba_game_data_[A-Za-z0-9_]+\.json|Sportsbet_Odds_[A-Za-z0-9_]+\.json|Game_[A-Za-z0-9_]+_Full_Analysis\.md\.market_legs\.json)\Z')
@@ -172,9 +177,7 @@ def collect(arm, roots, *, observation_root=None):
             for day in sorted(root.iterdir()):
                 if not day.is_dir() or day.is_symlink() or not re.fullmatch(r'\d{4}-\d{2}-\d{2} NBA Analysis', day.name):
                     continue
-                if day.name[:10] > end:
-                    continue
-                comparison = day.name[:10] < start
+                comparison = not start <= day.name[:10] <= end
                 folder = prediction_snapshot_dir(day)
                 if not folder.exists():
                     continue
@@ -185,25 +188,36 @@ def collect(arm, roots, *, observation_root=None):
                         continue
                     if version.is_symlink() or not version.is_dir():
                         raise WitnessOffline('invalid snapshot version')
+                    sha = None
                     try:
                         raw = bounded_regular_read(version / 'manifest.json')
                         sha = hashlib.sha256(raw).hexdigest()
                         if sha in seen:
                             continue
-                        seen.add(sha)
                         manifest = dsl.load_dsl_json(raw.decode('utf-8'))
                         names = [entry['name'] for entry in manifest['files'] if allowed.fullmatch(entry['name'])
                                  and (not comparison or not entry['name'].endswith('.market_legs.json'))]
                         sources = {name: bounded_regular_read(version / name) for name in names}
+                        for entry in manifest['files']:
+                            if entry['name'] in sources:
+                                data = sources[entry['name']]
+                                if hashlib.sha256(data).hexdigest() != entry['sha256']:
+                                    raise ValueError('snapshot dependency hash mismatch')
                         seal = dsl.load_dsl_json(sources['Tip_Off_Times.sealed.json'].decode('utf-8'))
                         games = (set(seal.get('games', {})) | set(seal.get('candidates', {}))
                                  | set(seal.get('no_trusted_start', [])))
+                        seen.add(sha)
                         for game in games:
                             key = {'date': day.name[:10], 'game': game, 'player': '_', 'market': '_', 'line': 0, 'side': 'over'}
                             snapshots.append({'entity_key': key, 'manifest_bytes': raw, 'sources': sources,
                                               'comparison_only': comparison})
-                    except (OSError, ValueError, TypeError, KeyError, UnicodeError):
-                        excluded['unavailable'] += 1
+                    except (OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:
+                        if sha is None:
+                            raise WitnessOffline(f'snapshot unavailable: {version}: {exc}') from exc
+                        failed[sha] = f'snapshot unavailable: {version}: {exc}'
+        for sha, reason in failed.items():
+            if sha not in seen:
+                raise WitnessOffline(reason)
         extracted = sealed.extract_nba_forward(arm['manifest']['dsl']['cohort'][0], snapshots,
                                                registered_at=arm['manifest']['registered_at'], observation_root=observation_root)
         excluded.update(extracted['excluded'])

@@ -191,6 +191,53 @@ def _registered_progress(notify):
                  {'error': f'{type(exc).__name__}: {exc}'})]
 
 
+def _registered_background():
+    """Run in a separate process so the postgame job never waits for the scan."""
+    import fcntl
+    import os
+    import tempfile
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        return
+    import nba_daily_schedule
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
+    from hypothesis_judge import control_root
+    folder = Path(control_root()) / 'learning' / 'forward' / 'nba'
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / '.tracker.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        entries = _registered_progress(lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'))
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.tracker-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w') as fh:
+                json.dump(entries, fh, ensure_ascii=False)
+            os.replace(tmp, folder / 'tracker-cache.json')
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def _registered_cached_and_start():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
+    from hypothesis_judge import control_root
+    path = Path(control_root()) / 'learning' / 'forward' / 'nba' / 'tracker-cache.json'
+    try:
+        entries = json.loads(path.read_text())
+        if not isinstance(entries, list):
+            raise ValueError('invalid cache')
+    except (OSError, ValueError):
+        entries = []
+    try:
+        subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
+                         cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        print(f'NBA registered arm worker unavailable: {exc}')
+    return entries
+
+
 def _load(script: str):
     path = REPO / script
     spec = importlib.util.spec_from_file_location(f"nba_forward_{path.parent.name}", path)
@@ -380,7 +427,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
                f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
-    registered = _registered_progress(notify) if tests is FORWARD_TESTS and loader is _load else []
+    registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
     for aid, arm, state in registered:
         report[f"learn_{aid}_{arm['sha'][:12]}"] = state
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
@@ -390,7 +437,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             counts = state.get('counts', {})
             name = state.get('state', 'error')
             note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
-                    f"排除 {counts.get('excluded', {})}") if name != 'error' else state.get('error', '')
+                    f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
             if name in ('paused', 'expired'):
                 note += f"；{name} {state.get('sources', {}).get('offline', '')}"
             rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
