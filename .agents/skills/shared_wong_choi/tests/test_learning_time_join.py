@@ -101,6 +101,23 @@ def _check(domain, atom, key, manifest, sources, observation_root=None):
     return sealed.validate_sealed_extract(domain, atom, key, manifest_bytes=manifest if isinstance(manifest, bytes) else _raw(manifest), sources=sources, extractor_id=domain + '-v1', observation_root=observation_root or Path('/nonexistent-learning-test-root'))
 
 
+def test_hkjc_draw_uses_only_verified_prerace_logic():
+    _, key, manifest, sources = _fixture('hkjc')
+    name = 'Race_1_Logic.json'
+    logic = json.loads(sources[name])
+    logic['horses']['1']['barrier'] = '1'
+    _replace_source(manifest, sources, name, _raw(logic))
+    assert _check('hkjc', 'draw:1檔', key, manifest, sources)[0]
+    altered = dict(sources, **{name: sources[name].replace(b'"1"', b'"2"')})
+    assert _check('hkjc', 'draw:1檔', key, manifest, altered)[1] == ['source_hash_mismatch']
+    logic['horses']['1']['barrier'] = '2'
+    _replace_source(manifest, sources, name, _raw(logic))
+    assert _check('hkjc', 'draw:1檔', key, manifest, sources)[1] == ['atom_mismatch']
+    del logic['horses']['1']['barrier']
+    _replace_source(manifest, sources, name, _raw(logic))
+    assert _check('hkjc', 'draw:1檔', key, manifest, sources)[1] == ['missing_atom_value']
+
+
 @pytest.mark.parametrize('domain', ['au', 'hkjc', 'nba'])
 def test_sealed_extract_accepts_consistent_snapshot(domain):
     atom, key, manifest, sources = _fixture(domain)
