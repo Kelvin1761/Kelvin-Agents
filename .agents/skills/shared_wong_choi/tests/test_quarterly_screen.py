@@ -380,3 +380,34 @@ def test_new_au_atoms_do_not_expand_missing_old_family():
     assert not any(atom in AU_NEW_ATOMS for _, cohort, _ in old for atom in cohort)
     assert all(list(q.mechanism_key('au', [atom], 'model_over')[1]) in [cohort for _, cohort, _ in new]
                for atom in AU_NEW_ATOMS)
+
+
+def test_new_atoms_require_seal_and_witness_in_quarterly(tmp_path, monkeypatch):
+    from learning_sealed_extract import AU_NEW_ATOMS
+    import learning_snapshot_observer as observer
+    from test_learning_time_join import _fixture, _raw
+    import hashlib
+    _, key, manifest, sources = _fixture('au')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['horses']['1'].update(career_race_starts=0, _data={'career_record_line': '0:0-0-0'})
+    sources['Race_1_Logic.json'] = _raw(logic)
+    manifest['files'] = [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in sources.items()]
+    (tmp_path / 'manifest.json').write_bytes(_raw(manifest))
+    for name, data in sources.items():
+        (tmp_path / name).write_bytes(data)
+    labels = set(AU_NEW_ATOMS) | {'days:other'}
+    assert q.judge.verified_quarterly_au_cohorts(labels, None, key) == {'days:other'}
+    monkeypatch.setattr(observer, 'first_observation', lambda *args, **kwargs: None)
+    assert q.judge.verified_quarterly_au_cohorts(labels, tmp_path, key) == {'days:other'}
+
+
+def test_old_quarter_hash_ignores_new_atoms(tmp_path):
+    from learning_sealed_extract import AU_NEW_ATOMS
+    now = datetime(2027, 1, 10, tzinfo=timezone.utc)
+    base = {'date': '2026-12-08', 'y': 1, 'p': .4, 'event_id': 'x', 'cohorts': {'days:other'}}
+    q.screen('au', '2026Q4', tmp_path / 'a', lambda *args: [base], now)
+    q.screen('au', '2026Q4', tmp_path / 'b', lambda *args: [dict(base, cohorts=base['cohorts'] | set(AU_NEW_ATOMS))], now)
+    def read(root):
+        return json.loads((tmp_path / root / 'learning/screens/2026Q4/au.json').read_text())
+    assert read('a')['input_sha256'] == read('b')['input_sha256']
+    assert read('a')['results'] == read('b')['results']

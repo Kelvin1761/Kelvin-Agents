@@ -106,29 +106,13 @@ QUARTERLY_SEALED_AU_ATOMS = frozenset({
 
 def verified_quarterly_au_cohorts(cohorts, snapshot, key):
     """Keep these labels only when the selected snapshot proves each atom."""
-    from learning_sealed_extract import validate_sealed_extract
+    from learning_sealed_extract import verified_au_atoms, AU_NEW_ATOMS
     labels = set(cohorts)
-    candidates = labels & QUARTERLY_SEALED_AU_ATOMS
+    candidates = labels & (QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_NEW_ATOMS))
     if not candidates:
         return labels
     labels -= candidates
-    try:
-        if snapshot is None:
-            return labels
-        manifest = (snapshot / "manifest.json").read_bytes()
-        names = (f"Race_{key['race']}_Logic.json", "Race_Start_Times.json",
-                 "Race_Start_Times.sealed.json")
-        sources = {name: (snapshot / name).read_bytes() for name in names}
-        for atom in candidates:
-            ok, _, _ = validate_sealed_extract(
-                "au", atom, key, manifest_bytes=manifest, sources=sources,
-                extractor_id="au-v1")
-            if ok:
-                labels.add(atom)
-    except (OSError, ValueError, TypeError):
-        # Missing/offline evidence cannot prove membership.
-        pass
-    return labels
+    return labels | verified_au_atoms(snapshot, key, candidates)
 
 
 def sports_rows(domain: str, since: str, until: str) -> list[dict]:

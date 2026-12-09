@@ -63,7 +63,16 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     if not p.exists():
         return {}
     out = {}
-    for key, h in (json.loads(p.read_text(encoding="utf-8")).get("horses") or {}).items():
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        horses = doc.get("horses") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(horses, dict):
+        return {}
+    for key, h in horses.items():
+        if not isinstance(h, dict):
+            continue
         try:
             n = int(float(h.get("horse_number") or key))
         except (TypeError, ValueError):
@@ -72,41 +81,10 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     return out
 
 
-def _sealed_au_logic(snapshot: Path, meeting: str, race_num: int) -> tuple[dict, dict]:
-    """Only use the exact Logic bytes listed in the selected snapshot manifest."""
-    try:
-        manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.get("event_id") != meeting or manifest.get("domain") != "au":
-            return {}, {}
-        name = f"Race_{race_num}_Logic.json"
-        entries = [x for x in manifest.get("files", []) if x.get("name") == name]
-        if len(entries) != 1:
-            return {}, {}
-        raw = (snapshot / name).read_bytes()
-        if len(raw) != entries[0].get("bytes") or hashlib.sha256(raw).hexdigest() != entries[0].get("sha256"):
-            return {}, {}
-        doc = json.loads(raw)
-        horses = {}
-        for key, horse in doc.get("horses", {}).items():
-            try:
-                horses[int(float(horse.get("horse_number") or key))] = horse
-            except (TypeError, ValueError, AttributeError):
-                continue
-        return horses, doc.get("race_analysis") or {}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {}, {}
-
-
-def _au_sealed_atoms(horse: dict, race: dict, meeting: str) -> list[str]:
-    from learning_sealed_extract import au_atom_value
-    out = []
-    for atom in AU_NEW_ATOMS:
-        try:
-            if au_atom_value(horse, race, meeting, atom, witnessed=True) is True:
-                out.append(atom)
-        except (ValueError, TypeError, KeyError):
-            continue
-    return out
+def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int) -> list[str]:
+    from learning_sealed_extract import verified_au_atoms
+    key = {"meeting": meeting, "race": race_num, "horse_no": horse_no}
+    return sorted(verified_au_atoms(snapshot, key, AU_NEW_ATOMS))
 
 
 def _tags(pa: dict) -> list[dict]:
@@ -200,7 +178,6 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
     out = {}
     for race_num in sorted(results):
         logic = _logic_horses(Path(snapshot), int(race_num))
-        sealed_horses, race_info = _sealed_au_logic(Path(snapshot), meeting_dir.name, int(race_num)) if platform == "au" else ({}, {})
         res = {r["horse_no"]: r for r in results[race_num].get("results") or [] if r.get("horse_no")}
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
         if not ranks:
@@ -212,7 +189,7 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
             prep = pa.get("preparation_cycle") or {}
             cohorts = [_cohort_key(t) for t in _tags(pa)]
             if platform == "au":
-                cohorts.extend(_au_sealed_atoms(sealed_horses.get(n, {}), race_info, meeting_dir.name))
+                cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
             if prep.get("label"):
                 cohorts.append(f"prep:{prep['label']}")
             b = _days_bin(prep.get("days_since_last_run") if prep else horse.get("days_since_last"))
@@ -468,7 +445,9 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
     today_c = defaultdict(list)
     trail_c = defaultdict(lambda: {"model": defaultdict(list), "market": defaultdict(list), "n": 0})
     for x in rows:
-        for c in set(x["cohorts"]):
+        old = set(c for c in x["cohorts"] if c not in AU_NEW_ATOMS)
+        new = sorted(set(x["cohorts"]) & set(AU_NEW_ATOMS))
+        for c in (*old, *new):
             if x["date"] == day:
                 today_c[c].append(x)
             else:   # 模型殘差計晒；市場殘差只計有市場價嘅（NBA 好多腿冇雙邊去水價）
@@ -477,6 +456,9 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                 if x.get("m_top3") is not None:
                     t["market"][x["date"]].append(x["hit3"] - x["m_top3"])
                 t["n"] += 1
+    # New atoms get their own stream without advancing the legacy bootstrap.
+    state = json.dumps(rng.bit_generator.state, sort_keys=True, default=str).encode()
+    new_rng = np.random.default_rng(int.from_bytes(hashlib.sha256(state).digest()[:8], 'big'))
     out = []
     for c, xs in today_c.items():
         if len(xs) < TODAY_MIN_N:
@@ -488,13 +470,14 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                  "today_model_expected": round(exp, 2), "today_resid_pp": round(100 * (hit - exp) / len(xs), 1),
                  "trail_n": t["n"] if t else 0}
         if t and t["n"] >= MIN_COHORT_N:
+            cohort_rng = new_rng if c in AU_NEW_ATOMS else rng
             mm = [v for d in t["model"].values() for v in d]
             km = [v for d in t["market"].values() for v in d]
             entry.update(trail_model_resid_pp=round(100 * float(np.mean(mm)), 1),
-                         trail_model_ci_pp=[round(100 * v, 1) for v in (_boot_ci(t["model"], rng) or [])] or None,
+                         trail_model_ci_pp=[round(100 * v, 1) for v in (_boot_ci(t["model"], cohort_rng) or [])] or None,
                          trail_market_n=len(km),
                          trail_market_resid_pp=round(100 * float(np.mean(km)), 1) if km else None,
-                         trail_market_ci_pp=([round(100 * v, 1) for v in (_boot_ci(t["market"], rng) or [])] or None)
+                         trail_market_ci_pp=([round(100 * v, 1) for v in (_boot_ci(t["market"], cohort_rng) or [])] or None)
                          if len(km) >= MIN_COHORT_N else None)
             entry["reading"] = _reading(entry)
         else:

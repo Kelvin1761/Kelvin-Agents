@@ -259,6 +259,9 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         rows = [r for r in raw_rows if valid_date(r) and valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
         invalid_market = sum(not valid_probability(r.get('p_mkt')) for r in rows)
         rows = [dict(r, p_mkt=r.get('p_mkt') if valid_probability(r.get('p_mkt')) else None) for r in rows]
+        if domain == 'au' and quarter < '2027Q1':
+            from learning_sealed_extract import AU_NEW_ATOMS
+            rows = [dict(r, cohorts=set(r.get('cohorts') or ()) - set(AU_NEW_ATOMS)) for r in rows]
         normalized = [clean_json(dict(r, cohorts=sorted(r.get('cohorts') or []))) for r in rows]
         normalized.sort(key=canonical)
         ids = sorted(r['event_id'] for r in rows if isinstance(r.get('event_id'), str) and r['event_id'])

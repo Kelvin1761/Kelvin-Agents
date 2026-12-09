@@ -42,6 +42,23 @@ def _tennis_before_decision(value, decision):
     return observed < decided and observed.replace(microsecond=0) != decided.replace(microsecond=0)
 
 
+def verified_au_atoms(snapshot, key, candidates):
+    """Return only memberships proven by the sealed Logic and race-time witness."""
+    try:
+        if snapshot is None:
+            return set()
+        snapshot = Path(snapshot)
+        manifest = (snapshot / 'manifest.json').read_bytes()
+        names = (f"Race_{key['race']}_Logic.json", 'Race_Start_Times.json',
+                 'Race_Start_Times.sealed.json')
+        sources = {name: (snapshot / name).read_bytes() for name in names}
+        return {atom for atom in candidates if validate_sealed_extract(
+            'au', atom, key, manifest_bytes=manifest, sources=sources,
+            extractor_id='au-v1')[0]}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return set()
+
+
 def au_atom_value(horse, race, meeting, atom, *, witnessed=False):
     """Derive closed AU atoms from sealed Logic; reject unsafe dependencies."""
     from datetime import date
@@ -521,7 +538,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         except Exception as exc:
             from learning_snapshot_observer import WitnessOffline
             raise WitnessOffline('witness lookup unavailable') from exc
-        if domain == 'au' and atom == 'venue:同場未上過名' and evidence['observed_at'] is None:
+        if domain == 'au' and (atom == 'venue:同場未上過名' or atom in AU_NEW_ATOMS) and evidence['observed_at'] is None:
             return False, ['no_witness'], None
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError, RecursionError) as exc:

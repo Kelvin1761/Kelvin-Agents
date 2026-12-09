@@ -1,5 +1,17 @@
 # EXP-20261209-07：AU 組別殘差試算
 
+**修正後只讀重算（2026-12-01 至 12-08）：** 五個組別喺每一日嘅合資格匹數均為 0；之前區間內 live 日嘅合資格匹數亦均為 0，所以今日及之前殘差均不可計。這不代表組別不存在或殘差等於零。 同期 50 個場次目錄檢查：49 個有選定快照，但都缺 `Race_Start_Times.json` 和 `Race_Start_Times.sealed.json`；另 1 個沒有選定快照。使用已存覆盤各日 walk-forward 參數，配對賽前快照及結果；組別須通過封存、時間表及獨立賽前觀察見證驗證。
+
+| 組別 | 每日匹數 | 之前匹數 | 今日及之前殘差 |
+|---|---:|---:|---|
+| 初出 | 0 | 0 | 無法計算 |
+| 一至兩仗 | 0 | 0 | 無法計算 |
+| 騎師 fallback | 0 | 0 | 無法計算 |
+| 段速缺失 | 0 | 0 | 無法計算 |
+| 官方同自家走位相差≥4 | 0 | 0 | 無法計算 |
+
+**以下舊試算作廢：** 未核實獨立賽前時間見證，不能用作新組別結果或判決；保留作方法追溯。
+
 只讀 2026-12-01 至 12-08 已結算場次及賽前快照，使用各日既有覆盤儲存的 walk-forward 參數；只比較區間內之前 live 日，並非原有覆盤的 20 日窗口。實際入前三減模型預期，單位百分點；小樣本只作描述，並非判決；表內亦列少於四匹的組別，正式覆盤則不顯示。
 
 | 日期 | 組別 | 今日匹數 | 今日殘差 pp | 之前匹數 | 之前殘差 pp |
@@ -49,6 +61,6 @@
 
 此分析沒有預先登記，亦沒有多重檢定，不能用作模型方向或 forward 判決。
 
-欄位核對：初出及一至兩仗使用 Logic `horse.career_race_starts`，並須與 `_data.career_record_line` 相符；騎師來源使用 `python_auto.score_provenance.jockey_score` 與 `feature_evidence_state.jockey_score`；段速使用同兩個映射中的 `sectional_score`、`pace_figure_score`；走位使用 `race_analysis.speed_map.official_settle`、`our_settle`，以馬號配對。以上欄位在檢查過的 AU 賽前快照存在，但並非每匹都有；來源或值不能確定則排除。覆盤新增組別時核對 Logic 的 manifest 長度及 SHA-256；這證明與清單一致，本身不證明清單有獨立時間見證。
+欄位核對：初出及一至兩仗使用 Logic `horse.career_race_starts`，並須與 `_data.career_record_line` 相符；騎師來源使用 `python_auto.score_provenance.jockey_score` 與 `feature_evidence_state.jockey_score`；段速使用同兩個映射中的 `sectional_score`、`pace_figure_score`；走位使用 `race_analysis.speed_map.official_settle`、`our_settle`，以馬號配對。以上欄位在檢查過的 AU 賽前快照存在，但並非每匹都有；來源或值不能確定則排除。覆盤現時共用封存驗證器，核對 Logic 與時間表的 SHA-256、賽前時間順序及獨立觀察見證；單靠 manifest 一致不能證明時間。
 
-HKJC 已檢查 2026-12-02 跑馬地 R1 賽前快照：有 `career_race_starts`、`starts`、`hk_starts` 及 `score_provenance`，但未核實生涯場數是否包括海外及缺值預設；同快照沒有 AU 的 `feature_evidence_state`，未建立等價來源語義。未納入 HKJC。AU 現有靜態 forward arms 比較固定權重修正模型與 live 模型，不支援無方向的雙側殘差假設；本改動沒有登記 forward 或接入其 milestone。須先由總指揮定義雙側檢定尺、樣本及多重比較規則，經獨立覆核後再登記。
+HKJC 已檢查 2026-12-02 跑馬地 R1 賽前快照：有 `career_race_starts`、`starts`、`hk_starts` 及 `score_provenance`，但未核實生涯場數是否包括海外及缺值預設；同快照沒有 AU 的 `feature_evidence_state`，未建立等價來源語義。未納入 HKJC。AU 現有靜態 forward arms 比較固定權重修正模型與 live 模型，不支援無方向的雙側殘差假設；本改動沒有登記 forward 或接入其 milestone。總指揮已決定雙側 forward 不登記，交季度 Holm 篩選。
