@@ -211,9 +211,11 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
     return result
 
 
-def rows_for(domain: str, since: str, until: str) -> list[dict]:
+def rows_for(domain: str, since: str, until: str, needed=None) -> list[dict]:
+    """needed：呢條假設要驗嘅 HKJC 封存組別；None＝驗晒（舊行為），空集＝唔觸發見證。"""
     if domain == "hkjc":
-        return racing_rows(domain, since, until, sealed_hkjc_atoms=True)
+        return racing_rows(domain, since, until,
+                           sealed_hkjc_atoms=True if needed is None else frozenset(needed))
     return racing_rows(domain, since, until) if domain == "au" else sports_rows(domain, since, until)
 
 
@@ -286,11 +288,16 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
     basis: dict[str, tuple] = {}
     for h in todo:
         today = hk_date if h.get("domain") == "hkjc" else default_today
-        key = (h.get("domain"), h["born"])
+        needed = (frozenset(h.get("cohort") or ()) & QUARTERLY_SEALED_HKJC_ATOMS
+                  if h.get("domain") == "hkjc" else None)
+        key = (h.get("domain"), h["born"], needed)
         basis[h["id"]] = _basis(h)
         if key not in cache:
             try:
-                cache[key] = rows_fn(h["domain"], h["born"], today)
+                # 只驗呢條假設用到嘅封存組別：見證離線唔會卡住無關假設。
+                cache[key] = (rows_for(h["domain"], h["born"], today, needed=needed)
+                              if rows_fn is rows_for and needed is not None
+                              else rows_fn(h["domain"], h["born"], today))
             except Exception as exc:  # noqa: BLE001 —— 一個 domain 讀唔到唔阻其他
                 updates[h["id"]] = {"last_error": f"{type(exc).__name__}: {exc}", "checked_at": today}
                 continue

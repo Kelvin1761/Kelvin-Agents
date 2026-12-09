@@ -338,6 +338,7 @@ def main(argv=None):
         parser.error('--due cannot be combined with --quarter or --force')
     if not args.due and not args.quarter:
         parser.error('--quarter required')
+    not_due = set()
     if not args.due:
         _, requested_end = quarter_bounds(args.quarter)
         for domain in (args.domain,) if args.domain else DOMAINS:
@@ -345,11 +346,19 @@ def main(argv=None):
             if args.command == 'seal' and args.quarter < quarter_of(today):
                 parser.error('cannot seal a past quarter')
             if args.command == 'run' and not args.force and today < requested_end + timedelta(days=7):
-                parser.error('screen is due on the eighth day after quarter end')
+                if args.domain:
+                    parser.error('screen is due on the eighth day after quarter end')
+                not_due.add(domain)  # 各域自己時區判到期：一個未到唔阻其他域
+        if not_due and not_due == set((args.domain,) if args.domain else DOMAINS):
+            parser.error('screen is due on the eighth day after quarter end')
     root = judge.control_root()
     statuses = {}
     manifests = {}
     for domain in (args.domain,) if args.domain else DOMAINS:
+        if domain in not_due:
+            statuses[domain] = {'status': 'not_due'}
+            manifests.setdefault(args.quarter, {})[domain] = statuses[domain]
+            continue
         today = now.astimezone(domain_zone(domain)).date()
         if args.due:
             start, end = quarter_bounds(quarter_of(today))

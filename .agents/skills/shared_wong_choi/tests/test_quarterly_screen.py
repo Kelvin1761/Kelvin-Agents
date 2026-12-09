@@ -541,3 +541,36 @@ def test_hkjc_quarter_boundary_uses_hong_kong_time():
     assert q.make_family('au', '2027Q1', instant)['sealed_late'] is True
     with pytest.raises(ValueError, match='not ended'):
         q.screen('hkjc', '2026Q4', now=instant, force=True)
+
+
+def test_rows_for_hkjc_scopes_sealed_atoms(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(q.judge, 'racing_rows', lambda d, s, u, **kw: seen.setdefault('kw', kw) and [])
+    q.judge.rows_for('hkjc', '2026-12-01', '2026-12-08', needed=frozenset())
+    assert seen['kw'] == {'sealed_hkjc_atoms': frozenset()}
+
+
+def test_register_hkjc_born_uses_hong_kong_date(monkeypatch, tmp_path):
+    import review_ai
+    captured = {}
+    monkeypatch.setattr(review_ai, 'ledger_path', lambda: tmp_path / 'h.jsonl')
+    monkeypatch.setattr(review_ai, '_register_locked', lambda path, domain, day, born, *a: captured.setdefault('born', born) and 0)
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    review_ai.register('hkjc', '2026-12-01', [])
+    assert captured['born'] == datetime.now(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+
+
+def test_one_domain_not_due_does_not_block_others(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 悉尼已過到期日，香港仲未（2026-10-07 14:30Z：悉尼 10-08 01:30，香港 10-07 22:30）
+            return cls(2026, 10, 7, 14, 30, tzinfo=timezone.utc)
+    ran = []
+    monkeypatch.setattr(q, 'datetime', Clock)
+    monkeypatch.setattr(q.judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(q, 'screen', lambda d, *a, **k: ran.append(d) or 'skipped')
+    q.main(['run', '--quarter', '2026Q3'])
+    assert 'hkjc' not in ran and 'au' in ran
