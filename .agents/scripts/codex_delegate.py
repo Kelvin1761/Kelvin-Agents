@@ -46,6 +46,7 @@ import re
 import subprocess
 import sys
 import time
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1860,7 +1861,7 @@ def cmd_run(args) -> int:
     entry = {
         "ts": started, "role": role, "model": model, "effort": args.effort or ROLES[role][1],
         "cwd": str(cwd), "ok": ok, "seconds": round(time.time() - started, 1),
-        "thread_id": thread_id, "budget_state": state, "forced": forced,
+        "thread_id": thread_id, "prompt_sha256": hashlib.sha256(task.encode()).hexdigest(), "output_sha256": hashlib.sha256(out_file.read_bytes()).hexdigest() if ok else None, "budget_state": state, "forced": forced,
         "input_tokens": usage.get("input_tokens"), "cached_input_tokens": usage.get("cached_input_tokens"),
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
         "weekly_pp": weekly_pp, "weekly_observation": observation,

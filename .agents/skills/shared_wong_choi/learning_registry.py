@@ -15,6 +15,7 @@ import learning_quota
 import learning_proposer
 import learning_split
 import learning_power
+import learning_signoff
 import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
@@ -139,6 +140,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
     proposal_path, relative = formal_proposal_path(proposal, root)
     chain = Chain(root, 'registrations')
     with chain.locked():
+        learning_signoff.verify_bundle(root, proposal_path, package.get('signoff', {}), package.get('bundle_sha256'))
         rows = chain.verify(repair_head=True)
         arm_id = package.get('metadata', {}).get('arm_id') if isinstance(package, dict) and isinstance(package.get('metadata'), dict) else None
         registered = [r for r in rows if r.get('arm_id') == arm_id]
@@ -158,6 +160,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             meta = package.get('metadata', {})
             if (prior.get('dsl') != obj or prior.get('hypothesis_id') != hypothesis_id or
                 prior.get('signoff') != package.get('signoff') or
+                prior.get('signoff_bundle_sha256') != package.get('bundle_sha256') or
                 any(prior.get(k) != v for k, v in meta.items()) or
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
@@ -265,6 +268,43 @@ def close_family(root, family_id, now=None, *, expect_seq=None, expect_members=N
         return doc
 
 
+def superseded_registrations(root, rows, obj, hypothesis_id, quarter):
+    """Only a final, family-bound verdict permits a later registration."""
+    previous = []
+    identity = dsl.mechanism_key(obj['domain'], obj['cohort'], obj['direction'])
+    for row in rows:
+        arm, sha = row.get('arm_id'), row.get('manifest_sha256')
+        if not isinstance(arm, str) or not SAFE.fullmatch(arm) or not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise ValueError('invalid registration row')
+        path = root / 'learning' / 'arms' / arm / (sha + '.json')
+        if path.is_symlink(): raise ValueError('manifest symlink rejected')
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha: raise ValueError('manifest hash mismatch')
+        prior = dsl.load_dsl_json(raw.decode())
+        learning_quota.validate_manifest_unit(prior)
+        old = prior['dsl']
+        same = prior.get('hypothesis_id') == hypothesis_id or dsl.mechanism_key(old['domain'], old['cohort'], old['direction']) == identity
+        if not same: continue
+        old_quarter = prior.get('quarter')
+        if not isinstance(old_quarter, str) or not re.fullmatch(r'\d{4}Q[1-4]', old_quarter):
+            raise ValueError('invalid prior quarter')
+        if old_quarter >= quarter: raise ValueError('canonical identity already registered or quarter not later')
+        family = prior['family_id']
+        if not dsl.FAMILY_PATTERN.fullmatch(family): raise ValueError('invalid family id')
+        verdict_path = root / 'forward_verdicts' / ('learning-' + family + '.json')
+        if verdict_path.is_symlink() or not verdict_path.is_file():
+            raise ValueError('previous registration has no frozen verdict')
+        verdict = dsl.load_dsl_json(verdict_path.read_text())
+        entry = verdict.get('arms', {}).get(arm, {})
+        if (verdict.get('family') != family or verdict.get('family_sha256') != prior.get('family_digest')
+                or entry.get('frozen_sha256') != (prior.get('power_report', {}).get('frozen') or {}).get('sha256')
+                or not entry.get('frozen_sha256')
+                or (entry.get('evaluation') or {}).get('verdict') not in ('PASS', 'FAIL', 'UNDETERMINED')):
+            raise ValueError('previous frozen verdict invalid')
+        previous.append({'arm_id': arm, 'manifest_sha256': sha})
+    return previous
+
+
 def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain, rows):
     if read_family_closure(root, obj.get('family')) is not None:
         raise ValueError('family closed: registration window ended')
@@ -288,7 +328,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if born > today: raise ValueError('hypothesis born in future')
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
-    signoff_keys = {'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
+    signoff_keys = {'provenance', 'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
     if obj.get('domain') == 'au': signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
     if not isinstance(signoff, dict) or set(signoff) != signoff_keys or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')
@@ -396,24 +436,14 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
             any(dev.get(k) != v for k, v in info.items())): raise ValueError('dev corpus mismatch')
     except (KeyError, TypeError, OSError) as exc:
         raise ValueError('incomplete power evidence') from exc
-    identity = (obj['domain'], obj['cohort'], obj['direction'], quarter)
-    content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'arm_id': arm_id}
+    content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'signoff_bundle_sha256': package.get('bundle_sha256'), 'arm_id': arm_id}
+    previous = superseded_registrations(root, rows, obj, hypothesis_id, quarter)
+    if previous:
+        content['supersedes'] = previous
     learning_quota.reconcile(root, rows)
     registered = [r for r in rows if r.get('arm_id') == arm_id]
     if len(registered) > 1: raise ValueError('duplicate arm ID')
     folder = root / 'learning' / 'arms' / arm_id
-    # Compare actual sealed manifests, including older records, before reserving.
-    for row in rows:
-        path = root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')
-        try: raw_prior = path.read_bytes()
-        except FileNotFoundError as exc: raise ValueError('registered manifest missing') from exc
-        if hashlib.sha256(raw_prior).hexdigest() != row['manifest_sha256']: raise ValueError('manifest hash mismatch')
-        prior = dsl.load_dsl_json(raw_prior.decode())
-        learning_quota.validate_manifest_unit(prior)
-        prior_dsl = prior['dsl']
-        prior_quarter = prior.get('quarter') or prior_dsl['family'].rsplit('-', 1)[-1]
-        prior_identity = (prior_dsl['domain'], prior_dsl['cohort'], prior_dsl['direction'], prior_quarter)
-        if row['arm_id'] != arm_id and prior_identity == identity: raise ValueError('canonical identity already registered')
     existing = list(folder.glob('*.json')) if folder.exists() else []
     if registered and not existing: raise ValueError('registered manifest missing')
     if existing:

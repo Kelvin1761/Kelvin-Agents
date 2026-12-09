@@ -33,6 +33,14 @@ def test_legacy_proposal_must_be_in_freeze_inventory(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _legacy_registration_unit_tests(monkeypatch):
+    # These pre-PR5 unit fixtures use synthetic review hashes; actual bundle
+    # verification is exercised separately in test_learning_signoff.py.
+    import learning_signoff
+    monkeypatch.setattr(learning_signoff, 'verify_bundle', lambda *args: None)
+
+
+@pytest.fixture(autouse=True)
 def isolate_witness_root(monkeypatch, tmp_path):
     monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'control')
     class FixedClock(datetime):
@@ -49,7 +57,7 @@ def setup(root):
     folder = root / 'learning' / 'families'; folder.mkdir(parents=True)
     (folder / (arm['family'] + '.json')).write_text(json.dumps(family))
     (root / 'learning' / 'hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2026-12-01', domain='au', cohort=arm['cohort'], direction=arm['direction'])) + '\n')
-    package = {'signoff': {'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': proposer.RULES['au']['sample_unit'], 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
+    package = {'signoff': {'provenance': {}, 'reviewer_model': 'gpt-6.2-sol', 'review_sha256': 'a'*64, 'verdict': 'SHIP', 'signed_at': '2026-12-08T01:00:00Z'}, 'metadata': {'arm_id': 'arm-1', 'baseline': str(root / 'dev.json'), 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': '2026-11-30', 'sample_unit': proposer.RULES['au']['sample_unit'], 'ordering': 'date then horse', 'cutoff_rule': 'before born'}}
     screen = {'generated_at': '2026-11-30T00:00:00Z', 'domain': 'au', 'quarter': '2026Q3', 'exploratory': False, 'presealed': True, 'family': family, 'nominations': [{'member': family['members'][0], 'nomination': 'candidate'}]}
     screen_path = root / 'learning' / 'screens' / '2026Q3' / 'au.json'
     screen_path.parent.mkdir(parents=True); screen_path.write_text(json.dumps(screen))
@@ -85,6 +93,16 @@ def setup(root):
     import learning_split
     learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
     return arm, package
+
+def signed_package(root, package):
+    import learning_signoff
+    path = root / 'learning/proposals/2026Q3/au/arm-1.json'
+    from test_learning_signoff import mock_runner
+    result = learning_signoff.review_proposal(path, root=root, now=NOW,
+        runner=mock_runner(root))
+    package.update(signoff=result['signoff'], bundle_sha256=result['bundle_sha256'])
+    return package
+
 
 def run(root, arm, package):
     registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
@@ -174,6 +192,7 @@ def test_interrupted_before_link(tmp_path, monkeypatch):
 
 def test_concurrent(tmp_path):
     arm, package = setup(tmp_path)
+    package = signed_package(tmp_path, package)
     processes = [multiprocessing.Process(target=run, args=(tmp_path, arm, package)) for _ in range(2)]
     for p in processes: p.start()
     for p in processes: p.join(20); assert p.exitcode == 0
@@ -540,3 +559,22 @@ def test_corrupted_witness_chain_is_offline(tmp_path, monkeypatch):
     chain.log.write_text('corrupt\n')
     with pytest.raises(observer.WitnessOffline):
         observer.first_observation('au', 'a' * 64, NOW)
+
+
+def test_new_quarter_requires_frozen_verdict_and_records_supersedes(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    rows = Chain(tmp_path, 'registrations').verify()
+    with pytest.raises(ValueError, match='no frozen verdict'):
+        registry.superseded_registrations(tmp_path, rows, arm, 'H-other', '2026Q4')
+    sha = rows[0]['manifest_sha256']
+    manifest = json.loads((tmp_path / 'learning/arms/arm-1' / (sha + '.json')).read_text())
+    verdict = {'family': arm['family'], 'family_sha256': manifest['family_digest'],
+               'arms': {'arm-1': {'frozen_sha256': manifest['power_report']['frozen']['sha256'],
+                                  'evaluation': {'verdict': 'FAIL'}}}}
+    target = tmp_path / 'forward_verdicts' / ('learning-' + arm['family'] + '.json')
+    target.parent.mkdir(); target.write_text(json.dumps(verdict))
+    assert registry.superseded_registrations(tmp_path, rows, arm, 'H-1', '2026Q4') == [
+        {'arm_id': 'arm-1', 'manifest_sha256': sha}]
+    with pytest.raises(ValueError, match='already registered'):
+        registry.superseded_registrations(tmp_path, rows, arm, 'H-1', '2026Q3')
