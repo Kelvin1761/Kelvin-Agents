@@ -196,7 +196,7 @@ def test_hypothesis_status_no_open_days_no_red_flag_and_separate_section(tmp_pat
     rendered = triage.render(result)
     bug_sec, rest = rendered.split('模型假設：', 1)
     hyp_sec, cand_sec = rest.split('未分類新候選：', 1)
-    assert 'AU-JOCKEY-FALLBACK' in bug_sec and '未修 1 日' in bug_sec
+    assert 'AU-JOCKEY-FALLBACK' not in bug_sec and 'AU-JOCKEY-FALLBACK' in hyp_sec
     assert 'AU-HYP-PACE-BARRIER-ONLY' not in bug_sec and 'HKJC-TRACKWORK-UNUSED' not in bug_sec
     assert 'AU-HYP-PACE-BARRIER-ONLY' in hyp_sec and 'HKJC-TRACKWORK-UNUSED' in hyp_sec
     assert '未修' not in hyp_sec and '🚩' not in hyp_sec
