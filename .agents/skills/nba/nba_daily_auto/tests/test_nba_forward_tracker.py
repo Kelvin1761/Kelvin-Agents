@@ -56,19 +56,16 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
 
 
 def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_path, monkeypatch):
-    import hypothesis_judge
     import json
-    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
-    folder = tmp_path / 'learning' / 'forward' / 'nba'
-    folder.mkdir(parents=True)
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
     cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting'}]]
-    (folder / 'tracker-cache.json').write_text(json.dumps(cached))
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': cached}))
     launched = []
     monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **kw: launched.append((a, kw)))
-    def must_not_wait(*args, **kwargs):
-        raise AssertionError('must not wait')
-    monkeypatch.setattr(tracker, '_registered_child', must_not_wait)
-    assert tracker._registered_cached_and_start() == cached
+    monkeypatch.setattr(tracker, '_registered_child', lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not wait')))
+    assert tracker._registered_cached_and_start(now=now) == cached
     assert len(launched) == 1 and launched[0][1]['start_new_session']
 
 REPO = HERE.parents[4]
@@ -384,15 +381,33 @@ def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:33333333:abc')) == 0
 
 
-def test_failed_background_scan_shows_error_not_stale_numbers(tmp_path, monkeypatch):
-    import hypothesis_judge
+
+
+def _arm_entry():
+    return ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'games': 9}}]
+
+
+def test_scan_timeout_keeps_arms_visible_as_errors(tmp_path, monkeypatch):
     import json
-    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
-    folder = tmp_path / 'learning' / 'forward' / 'nba'
-    folder.mkdir(parents=True)
-    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'games': 9}}]]
-    (folder / 'tracker-cache.json').write_text(json.dumps(cached))
-    (folder / 'tracker-status.json').write_text(json.dumps({'ok': False, 'error': 'boom', 'at': 'T'}))
-    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **kw: None)
-    entries = tracker._registered_cached_and_start()
-    assert entries[0][2]['state'] == 'error' and 'boom' in entries[0][2]['error']
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [_arm_entry()]})
+    monkeypatch.setattr(tracker, '_registered_progress',
+                        lambda notify: [('registry', {'sha': '0' * 64}, {'error': 'TimeoutExpired: 600'})])
+    tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+    data = json.loads((tmp_path / 'tracker-cache.json').read_text())
+    assert data['ok'] is False
+    arm = [e for e in data['entries'] if e[0] == 'arm'][0]
+    assert arm[2]['state'] == 'error' and 'TimeoutExpired' in arm[2]['error']
+
+
+def test_missing_stale_cache_and_worker_failure_show_errors(tmp_path, monkeypatch):
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    def no_worker(*a, **k): raise OSError('no fork')
+    monkeypatch.setattr(tracker.subprocess, 'Popen', no_worker)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    first = tracker._registered_cached_and_start(now=now)
+    assert any(e[0] == 'registry' and '未有' in e[2]['error'] for e in first)
+    assert any('worker' in e[2]['error'] for e in first)
+    tracker._write_cache(tmp_path, {'at': (now - timedelta(hours=48)).isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    stale = tracker._registered_cached_and_start(now=now)
+    assert [e for e in stale if e[0] == 'arm'][0][2]['state'] == 'error'

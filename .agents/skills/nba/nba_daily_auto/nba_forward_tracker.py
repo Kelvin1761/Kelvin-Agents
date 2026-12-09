@@ -191,66 +191,100 @@ def _registered_progress(notify):
                  {'error': f'{type(exc).__name__}: {exc}'})]
 
 
+_CACHE_MAX_AGE_HOURS = 36
+_REGISTRY_ROW = {'sha': '0' * 64, 'N': 3205, 'min_days': 30}
+
+
+def _tracker_folder():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
+    from hypothesis_judge import control_root
+    return Path(control_root()) / 'learning' / 'forward' / 'nba'
+
+
+def _as_error(entries, message):
+    """Keep every known arm on the board, marked as an error (never stale numbers as if fresh)."""
+    return [[aid, arm, {'state': 'error', 'error': message}] for aid, arm, _ in entries if aid != 'registry']
+
+
+def _write_cache(folder, payload):
+    import os
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix='.tracker-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, folder / 'tracker-cache.json')  # one atomic file: status and entries together
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _read_cache(folder):
+    try:
+        data = json.loads((folder / 'tracker-cache.json').read_text())
+        if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+            raise ValueError('invalid cache')
+        return data
+    except (OSError, ValueError):
+        return None
+
+
 def _registered_background():
     """Run in a separate process so the postgame job never waits for the scan."""
     import fcntl
     import os
-    import tempfile
+    from datetime import datetime, timezone
     if os.environ.get('PYTEST_CURRENT_TEST'):
         return
     import nba_daily_schedule
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
-    from hypothesis_judge import control_root
-    folder = Path(control_root()) / 'learning' / 'forward' / 'nba'
+    folder = _tracker_folder()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / '.tracker.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        from datetime import datetime, timezone
-        status_path = folder / 'tracker-status.json'
-        try:
-            entries = _registered_progress(lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'))
-        except Exception as exc:  # record the failure so the board shows it instead of stale numbers
-            status_path.write_text(json.dumps({'ok': False, 'error': f'{type(exc).__name__}: {exc}',
-                                               'at': datetime.now(timezone.utc).isoformat()}, ensure_ascii=False))
-            raise
-        status_path.write_text(json.dumps({'ok': True, 'at': datetime.now(timezone.utc).isoformat()}))
-        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.tracker-', suffix='.tmp')
-        try:
-            with os.fdopen(fd, 'w') as fh:
-                json.dump(entries, fh, ensure_ascii=False)
-            os.replace(tmp, folder / 'tracker-cache.json')
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        _scan_and_cache(folder, lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'),
+                        datetime.now(timezone.utc).isoformat())
 
 
-def _registered_cached_and_start():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_wong_choi'))
-    from hypothesis_judge import control_root
-    path = Path(control_root()) / 'learning' / 'forward' / 'nba' / 'tracker-cache.json'
+def _scan_and_cache(folder, notify, at):
+    previous = (_read_cache(folder) or {}).get('entries', [])
     try:
-        entries = json.loads(path.read_text())
-        if not isinstance(entries, list):
-            raise ValueError('invalid cache')
-    except (OSError, ValueError):
-        entries = []
+        entries = [list(e) for e in _registered_progress(notify)]
+        error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
+    except Exception as exc:
+        entries, error = [], f'{type(exc).__name__}: {exc}'
+    if error is not None:
+        # Whole scan failed (timeout, registry): keep the known arms visible as errors.
+        entries = _as_error(previous, f'背景掃描失敗 {at}：{error}') + [['registry', _REGISTRY_ROW, {'error': error}]]
+    _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
+
+
+def _registered_cached_and_start(now=None):
+    from datetime import datetime, timezone, timedelta
+    folder = _tracker_folder()
+    data = _read_cache(folder)
+    now = now or datetime.now(timezone.utc)
+    if data is None:
+        entries = [['registry', _REGISTRY_ROW, {'error': '未有背景掃描結果（首次或快取損壞）'}]]
+    else:
+        entries = data['entries']
+        try:
+            at = datetime.fromisoformat(str(data.get('at')).replace('Z', '+00:00'))
+            stale = now - at > timedelta(hours=_CACHE_MAX_AGE_HOURS)
+        except ValueError:
+            stale = True
+        if stale:
+            entries = _as_error(entries, f"背景掃描過期（上次 {data.get('at')}）") + [
+                ['registry', _REGISTRY_ROW, {'error': '背景掃描過期'}]]
     try:
-        status = json.loads((path.parent / 'tracker-status.json').read_text())
-    except (OSError, ValueError):
-        status = {}
-    if status.get('ok') is False:
-        # Last background scan failed: show the failure, never stale numbers as if fresh.
-        entries = [[aid, arm, {'state': 'error', 'error': f"背景掃描失敗 {status.get('at', '')}：{status.get('error', '')}"}]
-                   for aid, arm, _ in entries]
-    try:
+        folder.mkdir(parents=True, exist_ok=True)
         subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
                          cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
-        print(f'NBA registered arm worker unavailable: {exc}')
+        entries = list(entries) + [['registry', _REGISTRY_ROW, {'error': f'背景 worker 起唔到：{exc}'}]]
     return entries
 
 
