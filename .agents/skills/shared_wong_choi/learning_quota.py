@@ -78,6 +78,9 @@ def reconcile(root, rows):
         if hashlib.sha256(raw).hexdigest() != sha: raise ValueError('manifest hash mismatch')
         manifest = json.loads(raw)
         validate_manifest_unit(manifest)
+        if manifest.get('dsl', {}).get('domain') == 'hkjc' and manifest['dsl'].get('version') == 2:
+            import learning_registry
+            learning_registry.verify_registered_frozen(Path(root), manifest)
         at = manifest['registered_at']
         dt = datetime.fromisoformat(at.replace('Z', '+00:00'))
         if dt.tzinfo is None or manifest['arm_id'] != arm or row.get('at') != at: raise ValueError('invalid manifest registration')

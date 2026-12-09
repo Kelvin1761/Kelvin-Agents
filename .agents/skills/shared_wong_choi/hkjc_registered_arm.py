@@ -183,3 +183,31 @@ def freeze_once(root, arm_id, fit):
         finally:
             os.unlink(name)
         return sha, doc
+
+
+def fixed_offset(arm_id, template_id, delta_logit):
+    """Create a predeclared logit treatment, without using development data."""
+    if not isinstance(arm_id, str) or not SAFE_ID.fullmatch(arm_id) or template_id not in TEMPLATES:
+        raise ValueError('invalid HKJC arm identity')
+    if type(delta_logit) not in (int, float) or not math.isfinite(delta_logit) or delta_logit >= 0:
+        raise ValueError('model_over requires a finite negative logit offset')
+    return {'arm_id': arm_id, 'template_id': template_id, 'atom': TEMPLATES[template_id],
+            'direction': 'model_over', 'delta_logit': delta_logit,
+            'mode': 'forward_blind', 'version': 2,
+            'program_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+
+
+def load_fixed(root, arm_id, sha, template_id, delta_logit):
+    if not isinstance(arm_id, str) or not SAFE_ID.fullmatch(arm_id) or not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha):
+        raise ValueError('invalid frozen identity')
+    folder = Path(root) / 'learning' / 'frozen' / arm_id
+    path = folder / (sha + '.json')
+    if any(p.is_symlink() for p in (folder.parent.parent, folder.parent, folder, path)):
+        raise ValueError('frozen symlink rejected')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha:
+        raise ValueError('frozen digest mismatch')
+    doc = json.loads(raw)
+    if doc != fixed_offset(arm_id, template_id, delta_logit):
+        raise ValueError('frozen treatment mismatch')
+    return doc

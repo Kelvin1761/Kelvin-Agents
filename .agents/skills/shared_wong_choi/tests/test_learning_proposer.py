@@ -916,3 +916,37 @@ def test_hkjc_nomination_selects_domain_template_and_respects_min_quarter(tmp_pa
         if expected:
             assert result[0]['dsl']['template_id'] == 'hkjc_days_ind'
             assert result[0]['dsl']['domain'] == 'hkjc'
+
+
+def test_hkjc_forward_blind_requires_explicit_offset_and_no_dev(tmp_path, monkeypatch):
+    quarter = '2027Q1'
+    member = json.loads(json.dumps(dsl.mechanism_key('hkjc', ['days:隔 36–89 日'], 'model_over')))
+    family = {'family_id': f'hkjc-L4-{quarter}', 'members': [member]}
+    monkeypatch.setattr(dsl, 'read_family', lambda *a, **kw: family)
+    monkeypatch.setattr(proposer.learning_split, 'read_dev', lambda *a, **kw: pytest.fail('dev data read'))
+    folder = tmp_path / 'learning' / 'screens' / quarter
+    folder.mkdir(parents=True)
+    (folder / 'hkjc.json').write_text(json.dumps({'domain': 'hkjc', 'quarter': quarter, 'exploratory': False,
+        'presealed': True, 'family': family, 'nominations': [{'member': member, 'nomination': 'candidate'}]}))
+    now = datetime(2027, 5, 1, tzinfo=timezone.utc)
+    assert proposer.propose(quarter, 'hkjc', root=tmp_path, now=now)[0]['status'] == 'fixed_offset_required'
+    proposal = proposer.propose(quarter, 'hkjc', root=tmp_path, now=now, hkjc_offsets={'hkjc_days_ind': -.1})[0]
+    assert proposal['status'] == 'dev_unavailable'
+    assert proposal['power']['mode'] == 'forward_blind'
+    assert proposal['power']['frozen']['delta_logit'] == -.1
+    assert not list(tmp_path.rglob('*.devdata'))
+    import learning_signoff
+    family_path = tmp_path / 'learning' / 'families' / (family['family_id'] + '.json')
+    family_path.parent.mkdir(parents=True)
+    family_path.write_text(json.dumps(family))
+    path = tmp_path / 'learning' / 'proposals' / quarter / 'hkjc' / (proposal['arm_id'] + '.json')
+    signed_proposal, data, hashes = learning_signoff.attachments(path, tmp_path)
+    assert 'dev' not in data and hashes['weights'] == proposal['power']['frozen']['sha256']
+    assert 'delta_logit' in learning_signoff.make_brief(signed_proposal, data, hashes)
+    weights = tmp_path / 'learning' / 'frozen' / proposal['arm_id'] / (hashes['weights'] + '.json')
+    original = weights.read_bytes()
+    weights.write_text('{}')
+    with pytest.raises(ValueError): learning_signoff.attachments(path, tmp_path)
+    weights.write_bytes(original)
+    with pytest.raises(ValueError):
+        proposer.propose(quarter, 'hkjc', root=tmp_path, now=now, hkjc_offsets={'hkjc_days_ind': -.2})

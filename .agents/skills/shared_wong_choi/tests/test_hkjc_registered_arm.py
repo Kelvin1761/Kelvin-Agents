@@ -72,3 +72,20 @@ def test_pair_replay_groups_and_fail_closed():
     replay['field'] = 3
     with pytest.raises(ValueError):
         arm.attach_dev_groups(replay, logic, 'hkjc_days_ind', allowed_dates={'2021-01-01'})
+
+
+def test_fixed_logit_seal_rejects_changes(tmp_path):
+    import learning_registry
+    doc = arm.fixed_offset('hkjc-example', 'hkjc_draw_one', -.1)
+    sha, _ = arm.freeze_once(tmp_path, doc['arm_id'], lambda: doc)
+    assert arm.load_fixed(tmp_path, doc['arm_id'], sha, 'hkjc_draw_one', -.1) == doc
+    manifest = {'arm_id': doc['arm_id'], 'dsl': {'domain': 'hkjc', 'version': 2,
+                'sample_unit': 'race: meeting|race', 'template_id': 'hkjc_draw_one'},
+                'sample_unit': 'race: meeting|race', 'signoff': {'frozen_sha256': sha},
+                'power_report': {'status': 'dev_unavailable', 'mode': 'forward_blind',
+                                 'frozen': {'status': 'sealed', 'sha256': sha, 'delta_logit': -.1}}}
+    learning_registry.verify_registered_frozen(tmp_path, manifest)
+    manifest['power_report']['frozen']['delta_logit'] = -.2
+    with pytest.raises(ValueError): learning_registry.verify_registered_frozen(tmp_path, manifest)
+    for value in (None, 0, .1, float('nan'), True):
+        with pytest.raises(ValueError): arm.fixed_offset('hkjc-example', 'hkjc_draw_one', value)

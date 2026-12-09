@@ -39,7 +39,8 @@ def attachments(proposal_path, root):
     family = p['dsl']['family']
     if not all(isinstance(x, str) and SAFE.fullmatch(x) for x in (arm, domain, quarter, family)) or relative.parts != (quarter, domain, arm + '.json'):
         raise ValueError('invalid proposal identity')
-    if p.get('status') != 'power_ok' or p.get('power', {}).get('status') != 'power_ok':
+    expected_status = 'dev_unavailable' if domain == 'hkjc' and p['dsl'].get('version') == 2 else 'power_ok'
+    if p.get('status') != expected_status or p.get('power', {}).get('status') != expected_status:
         raise ValueError('proposal not power_ok')
     power = p['power']
     paths = {'proposal': path, 'power': root / 'learning/power' / arm / 'result.json',
@@ -47,19 +48,33 @@ def attachments(proposal_path, root):
              'screen': root / 'learning/screens' / quarter / (domain + '.json'),
              'family': root / 'learning/families' / (family + '.json'),
              'rules': dsl.ATOMS_PATH}
+    if expected_status == 'dev_unavailable':
+        paths.pop('dev')
+        if power.get('mode') != 'forward_blind': raise ValueError('invalid forward mode')
     frozen = power.get('frozen')
-    if domain == 'au':
+    if domain == 'au' or expected_status == 'dev_unavailable':
         sha = frozen['sha256']
         if not re.fullmatch(r'[0-9a-f]{64}', sha): raise ValueError('invalid frozen hash')
         paths['weights'] = root / 'learning/frozen' / arm / (sha + '.json')
+    if expected_status == 'dev_unavailable':
+        import hkjc_registered_arm as hkarm
+        hkarm.load_fixed(root, arm, frozen['sha256'], p['dsl']['template_id'], frozen['delta_logit'])
     data = {}
     for name, item in paths.items():
         if item.is_symlink(): raise ValueError('attachment symlink rejected')
         data[name] = read_json_bytes(item) if name in {'proposal', 'power', 'screen', 'family', 'weights'} else item.read_bytes()
+    if expected_status == 'dev_unavailable':
+        if (type(p['dsl'].get('version')) is not int or p['dsl']['version'] != 2
+                or p['dsl'].get('sample_unit') != 'race: meeting|race'
+                or p.get('metadata', {}).get('sample_unit') != 'race: meeting|race'
+                or set(power) != {'status', 'mode', 'result_sha256', 'frozen'}
+                or set(frozen) != {'status', 'sha256', 'delta_logit'} or frozen['status'] != 'sealed'
+                or dsl.load_dsl_json(data['power'].decode()) != {'status': 'dev_unavailable', 'mode': 'forward_blind'}):
+            raise ValueError('invalid HKJC blind proposal')
     hashes = {k: digest(v) for k, v in data.items()}
-    if (hashes['power'] != power.get('result_sha256') or hashes['dev'] != power.get('dev_corpus', {}).get('sha256')
+    if (hashes['power'] != power.get('result_sha256') or (expected_status != 'dev_unavailable' and hashes['dev'] != power.get('dev_corpus', {}).get('sha256'))
             or hashes['screen'] != p.get('screen_sha256') or hashes['rules'] != p['metadata']['source_atomic_sha256']
-            or (domain == 'au' and hashes['weights'] != frozen['sha256'])):
+            or ((domain == 'au' or expected_status == 'dev_unavailable') and hashes['weights'] != frozen['sha256'])):
         raise ValueError('attachment hash mismatch')
     return p, data, hashes
 
@@ -132,19 +147,19 @@ def _schema(fields):
 
 DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date') | {'cohort': [None], 'params': _schema('gap_pp')}
 META_SCHEMA = _schema('arm_id baseline source_atomic_sha256 fit_cutoff sample_unit ordering cutoff_rule')
-POWER_SCHEMA = _schema('status pass_rate gap_pp coverage seeds window result_sha256') | {
+POWER_SCHEMA = _schema('mode status pass_rate gap_pp coverage seeds window result_sha256') | {
     'baseline': _schema('window_end configured_window_end contract_dev_end window_end_clamped path sha256'),
     'dev_corpus': _schema('rows min_date max_date path sha256'),
     'inputs': _schema('gap_pp coverage'),
-    'frozen': _schema('status sha256 program_sha256') | {'weights': _schema('days36_89')},
+    'frozen': _schema('status sha256 program_sha256 delta_logit') | {'weights': _schema('days36_89')},
 }
 PROPOSAL_SCHEMA = _schema('arm_id domain quarter born status screen_sha256 proposal_sha256') | {
     'dsl': DSL_SCHEMA, 'metadata': META_SCHEMA, 'power': POWER_SCHEMA,
     'split': _schema('domain keys_sha256 version manifest_sha256')}
 FAMILY_SCHEMA = _schema('family_id domain quarter alpha correction sealed_at sealed_late sha256') | {'members': ['list']}
-RESULT_SCHEMA = _schema('arm_id domain gap_pp coverage dev_corpus_sha256') | {
+RESULT_SCHEMA = _schema('arm_id domain gap_pp coverage dev_corpus_sha256 status mode') | {
     'runs': {'runs': [_schema('seed verdict')]}}
-WEIGHTS_SCHEMA = _schema('arm_id same_mechanism_as program_sha256') | {
+WEIGHTS_SCHEMA = _schema('arm_id same_mechanism_as program_sha256 template_id atom direction delta_logit mode version') | {
     'terms': [_schema('key kind name op value lower_exclusive bin')],
     'weights': _schema('days36_89'),
     'fit': _schema('fit_cutoff devdata_sha256 limit_exclusive max_date source snapshot_sources_sha256 snapshot_meetings')}
