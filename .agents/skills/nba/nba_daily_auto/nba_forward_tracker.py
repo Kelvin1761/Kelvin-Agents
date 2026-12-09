@@ -230,7 +230,9 @@ def _read_cache(folder):
             raise ValueError('invalid cache')
         for row in data['entries']:
             if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
-                    or not isinstance(row[1], dict) or not isinstance(row[2], dict)):
+                    or not isinstance(row[1], dict) or not isinstance(row[2], dict)
+                    or not isinstance(row[1].get('sha'), str) or len(row[1]['sha']) != 64
+                    or type(row[1].get('N')) is not int or type(row[1].get('min_days')) is not int):
                 raise ValueError('invalid cache row')
         return data
     except (OSError, ValueError):
@@ -286,6 +288,7 @@ def _registered_cached_and_start(now=None):
     folder = _tracker_folder()
     data = _read_cache(folder)
     now = now or datetime.now(timezone.utc)
+    at = launched = None
     if data is None:
         entries = [['registry', _REGISTRY_ROW, {'error': '未有背景掃描結果（首次或快取損壞）'}]]
     else:
@@ -305,7 +308,9 @@ def _registered_cached_and_start(now=None):
             entries = _as_error(entries, problem) + [['registry', _REGISTRY_ROW, {'error': problem}]]
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        _write_json_atomic(folder / 'tracker-launch.json', {'at': now.isoformat()})
+        # Keep the FIRST launch that has not produced a newer cache: retries must not reset the clock.
+        if data is None or launched is None or (at is not None and launched <= at):
+            _write_json_atomic(folder / 'tracker-launch.json', {'at': now.isoformat()})
         subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
                          cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

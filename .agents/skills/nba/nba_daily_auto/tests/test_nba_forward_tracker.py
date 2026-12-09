@@ -437,3 +437,20 @@ def test_worker_failure_marks_arms_error(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker.subprocess, 'Popen', no_worker)
     rows = tracker._registered_cached_and_start(now=now)
     assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_retries_do_not_reset_missing_result_clock_and_bad_arm_rejected(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    t0 = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': t0.isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    tracker._registered_cached_and_start(now=t0 + timedelta(hours=1))           # launch 1, never writes
+    for hours in (2, 2.5, 3, 3.5):                                               # frequent retries
+        rows = tracker._registered_cached_and_start(now=t0 + timedelta(hours=hours))
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+    assert json.loads((tmp_path / 'tracker-launch.json').read_text())['at'] == (t0 + timedelta(hours=1)).isoformat()
+    tracker._write_cache(tmp_path, {'at': t0.isoformat(), 'ok': True, 'entries': [['arm', {}, {'state': 'collecting'}]]})
+    rows = tracker._registered_cached_and_start(now=t0 + timedelta(hours=1))
+    assert all(e[0] == 'registry' for e in rows)
