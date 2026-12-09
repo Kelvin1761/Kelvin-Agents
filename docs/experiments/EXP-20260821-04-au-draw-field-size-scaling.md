@@ -96,3 +96,9 @@ python3 au_draw_walkforward_audit.py --dataset-json "$S/runtime_dataset.json" \
 python3 au_draw_walkforward_audit.py --dataset-json "$S/runtime_dataset.json" \
   --results-csv "$R/AU_Historical_Raw_Race_Results.csv" --legacy-baseline
 ```
+
+## 2026-12-10 重評
+
+- 新資料盤點：2026-08-22 至 2026-12-09，AU 本地及 Archive 共 634 個場次目錄、110 個日期、4,917 個頂層 Logic 檔；未去重或核對賽果、PIT、holdout，並非可評估場數 N。
+- 功效未知：`power_precheck.py` 要求二元訊號入位率組別差和覆蓋率；原文跨場大小內外檔差距不是縮放候選的效應，不能直接代入。只檢查過工具用法，未跑出功效，亦未重跑候選。原 walkforward harness 已移除，現行引擎已移除該矩陣，不能當原 baseline。
+- 建議暫維持 REJECT；先核對 PIT、排除 holdout、恢復原 harness 和同版本 baseline，再預先指定有理據的功效假設。若功效低於 50%，建議開 forward，登記 AU `FORWARD_TESTS`，訂明固定候選、指標、樣本門檻及首次夠數通知。新資料會否改變結論仍未知。

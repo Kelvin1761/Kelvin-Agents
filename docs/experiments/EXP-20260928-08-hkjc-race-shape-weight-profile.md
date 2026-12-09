@@ -41,3 +41,9 @@
 **判決：REJECT_DEV。** 呢條 curve 證明 shape 減權有真實 continuous-ranking 收益，但同
 canonical「完整捉中頭三／頭二」形成 Pareto trade-off；唔可以將 ranking-first 結論冒充
 現有 primary 改善。
+
+## 2026-12-10 重評
+
+- 新資料盤點：2026-10-01 至 2026-12-09，HKJC 有 21 個日期目錄、210 個頂層 Logic 檔；未核對賽果配對、PIT、holdout，並非可評估場數 N。
+- 功效未知：功效工具要求二元訊號入位率組別差及覆蓋率，原權重 grid 無可直接套用的數值；HKJC 功效尺 dev 至 2024-07，2026-08 起屬 terminal，不能用空的 dev 窗或擅自開 terminal 冒充新窗功效。只檢查過工具用法，未跑出功效，亦未重跑候選。
+- 建議暫維持 REJECT_DEV；先排除 holdout，制定適用新窗的功效方案，保留原 grid 和切法。若功效低於 50%，建議登記 HKJC `FORWARD_TESTS`，預定 Gold／Good、ranking、樣本門檻及首次夠數通知。新資料會否改變結論仍未知。

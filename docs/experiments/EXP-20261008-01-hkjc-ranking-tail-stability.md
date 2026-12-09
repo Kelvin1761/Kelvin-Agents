@@ -92,3 +92,9 @@ development blocks 亦全部 primary 非負，但 Stage 4 一律判
 **REJECT，不接 live。** 問題唔係修正方向錯，而係只看極端 core/context 分歧會漏掉
 大部分 Top-5 邊界錯排。下一個實驗改測「鎖住現役 Top-2、只重排第 3–8 位」的
 point-in-time reranker；咁可以針對一兩匹高估／低估，同時直接保護 Good／Champion。
+
+## 2026-12-10 重評
+
+- 新資料盤點：2026-10-11 至 2026-12-09，HKJC 有 18 個日期目錄、179 個頂層 Logic 檔；未核對賽果配對、PIT、holdout，並非可評估場數 N。
+- 功效未知：原文 487 匹觸發並不等於工具所需的二元訊號入位率組別差，三個 arm 覆蓋率亦不同，不能憑空代值。HKJC 功效尺 dev 至 2024-07，2026-08 起屬 terminal，不能用空的 dev 窗或擅自開 terminal 冒充新窗功效。只檢查過工具用法，未跑出功效，亦未重跑候選。
+- 建議暫維持 REJECT；先排除 holdout、核實新窗 PIT，為三個固定 arm 制定適用功效方案。若功效低於 50%，建議登記 HKJC `FORWARD_TESTS`，預定原指標、tail guardrails、樣本門檻及首次夠數通知。新資料會否改變結論仍未知。
