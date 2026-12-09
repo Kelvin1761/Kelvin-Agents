@@ -358,6 +358,28 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
         return state
 
 
+def _complete_state(state, arm_id, manifest_sha256):
+    """Short lock/expiry/offline returns carry the full blind-status schema.
+
+    The tracker rejects anything without identity and integer counts, which
+    used to turn a paused or expired arm into `unknown` and drop the reason.
+    """
+    from datetime import datetime, timezone
+    if isinstance(state, dict) and 'arm_id' in state and 'counts' in state:
+        return state
+    state = dict(state or {})
+    name = state.get('state') if state.get('state') in ('paused', 'ready', 'expired', 'collecting') else 'paused'
+    reason = state.get('reason')
+    return {'arm_id': arm_id, 'manifest_sha256': manifest_sha256, 'state': name,
+            'paused': name == 'paused', 'ready': name == 'ready', 'expired': name == 'expired',
+            # Counts are unknown on these paths; 0 is reported with counts_known=False.
+            'counts': {'races': 0, 'days': 0, 'matched_horses': None, 'cutoff': None},
+            'counts_known': False,
+            'sources': {'offline': [reason] if reason else [], 'excluded': {}, 'meetings': {}},
+            'reason': reason, 'outcomes_visible': False,
+            'generated_at': datetime.now(timezone.utc).isoformat()}
+
+
 def resolve_arm(*args, **kwargs):
     from learning_snapshot_observer import fixed_observations, WitnessOffline, WitnessChanged
     try:
@@ -397,7 +419,7 @@ def main(argv=None):
     seal_path = folder / (args.arm + '.sample.json')
     if seal_path.is_symlink():
         raise ValueError('invalid sample seal')
-    state = resolve_arm(arm, folder, HK_RACING)
+    state = _complete_state(resolve_arm(arm, folder, HK_RACING), args.arm, arm['manifest_sha256'])
     # Once sealed, first run and every rerun report from the seal itself.
     if seal_path.exists():
         from datetime import datetime, timezone

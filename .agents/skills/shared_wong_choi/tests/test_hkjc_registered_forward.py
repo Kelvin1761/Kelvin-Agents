@@ -300,3 +300,33 @@ def test_sealed_status_does_not_rescan(tmp_path, monkeypatch):
     monkeypatch.setattr(forward, 'collect', lambda *a: (_ for _ in ()).throw(AssertionError('rescanned')))
     result = forward.main(['status', '--arm', 'hk'])
     assert result['state'] == 'ready' and result['counts']['races'] == 1
+
+
+import pytest
+
+
+@pytest.mark.parametrize('short', [
+    {'state': 'paused', 'reason': 'arm_lock_timeout'},
+    {'state': 'expired'},
+    {'state': 'paused', 'reason': 'witness offline'},
+])
+def test_short_states_keep_full_schema_for_tracker(tmp_path, monkeypatch, short):
+    # Sol r2: lock timeout / expiry rerun / offline used to drop identity and
+    # counts, so the tracker rejected them as `unknown` and lost the reason.
+    import hypothesis_judge
+    import wongchoi_paths
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00',
+                        'dsl': {'N': 400, 'min_days': 30, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a' * 64}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(forward, 'resolve_arm', lambda *a, **k: dict(short))
+    result = forward.main(['status', '--arm', 'hk'])
+    # Same acceptance rule as hkjc_forward_tracker._registered_tests.
+    assert result['arm_id'] == 'hk' and result['manifest_sha256'] == 'a' * 64
+    assert result['outcomes_visible'] is False
+    assert result['state'] in {'ready', 'collecting', 'paused', 'expired'}
+    assert all(type(result['counts'][k]) is int and result['counts'][k] >= 0 for k in ('races', 'days'))
+    assert result['state'] == short['state']
+    if short.get('reason'):
+        assert short['reason'] in result['sources']['offline']
