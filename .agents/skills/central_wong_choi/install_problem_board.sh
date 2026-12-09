@@ -3,7 +3,8 @@
 set -eu
 SKILL_DIR="${0:A:h}"
 PROJECT_ROOT="${SKILL_DIR:h:h:h}"
-LOG_DIR="${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}/logs"
+CONTROL_ROOT="${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}"
+LOG_DIR="$CONTROL_ROOT/logs"
 LABEL="com.antigravity.central-wong-choi.problem-board"
 TZ_NAME="$(readlink /etc/localtime | sed 's#.*/zoneinfo/##')"
 if [ "$TZ_NAME" != "Australia/Sydney" ]; then
@@ -11,13 +12,13 @@ if [ "$TZ_NAME" != "Australia/Sydney" ]; then
   exit 1
 fi
 mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
-/usr/bin/python3 - "$SKILL_DIR/launchd/$LABEL.plist.template" "$HOME/Library/LaunchAgents/$LABEL.plist" "$PROJECT_ROOT" "$LOG_DIR" <<'PY'
+/usr/bin/python3 - "$SKILL_DIR/launchd/$LABEL.plist.template" "$HOME/Library/LaunchAgents/$LABEL.plist" "$PROJECT_ROOT" "$LOG_DIR" "$CONTROL_ROOT" <<'PY'
 import plistlib, sys
 from pathlib import Path
-src, dest, project, logs = sys.argv[1:]
+src, dest, project, logs, control = sys.argv[1:]
 s = Path(src).read_text()
 from xml.sax.saxutils import escape
-s = s.replace('__PROJECT_ROOT__', escape(project)).replace('__LOG_DIR__', escape(logs))
+s = s.replace('__PROJECT_ROOT__', escape(project)).replace('__LOG_DIR__', escape(logs)).replace('__CONTROL_ROOT__', escape(control))
 plistlib.loads(s.encode())
 Path(dest).write_text(s)
 PY

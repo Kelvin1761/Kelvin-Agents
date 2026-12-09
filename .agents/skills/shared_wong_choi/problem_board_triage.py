@@ -177,6 +177,8 @@ def _run_locked(day, base, telegram, force_telegram):
         response = racing_telegram.send_message(render(result, 5), audience='primary')
         if not response.get('ok'):
             raise RuntimeError(f'Telegram 發送失敗：{response.get("status")}')
+        if response.get('status') in ('disabled', 'dry_run'):
+            return result  # 冇真發出：唔記已發，下次照推
         if day not in state['sent_dates']:
             state['sent_dates'].append(day)
         atomic_json(state_path, state)

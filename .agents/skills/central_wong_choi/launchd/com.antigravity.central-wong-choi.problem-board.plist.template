@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>Label</key><string>com.antigravity.central-wong-choi.problem-board</string>
 <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>__PROJECT_ROOT__/.agents/skills/shared_wong_choi/problem_board_triage.py</string><string>run</string><string>--telegram</string></array>
-<key>WorkingDirectory</key><string>__PROJECT_ROOT__</string>
+<key>EnvironmentVariables</key><dict><key>WONGCHOI_CONTROL_STATE_ROOT</key><string>__CONTROL_ROOT__</string></dict><key>WorkingDirectory</key><string>__PROJECT_ROOT__</string>
 <key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>30</integer></dict>
 <key>StandardOutPath</key><string>__LOG_DIR__/problem-board.out</string>
 <key>StandardErrorPath</key><string>__LOG_DIR__/problem-board.err</string>

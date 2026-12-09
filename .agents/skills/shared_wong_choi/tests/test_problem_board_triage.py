@@ -117,5 +117,20 @@ def test_problem_board_plist_logs_in_control_root():
     assert plist['StandardOutPath'] == '__LOG_DIR__/problem-board.out'
     assert plist['StandardErrorPath'] == '__LOG_DIR__/problem-board.err'
     installer = (central / 'install_problem_board.sh').read_text()
-    assert 'WongChoiData/WongChoiControl}/logs' in installer
+    assert 'WongChoiData/WongChoiControl}"' in installer and 'LOG_DIR="$CONTROL_ROOT/logs"' in installer
     assert "replace('__LOG_DIR__', escape(logs))" in installer
+
+
+def test_disabled_telegram_not_recorded_as_sent(tmp_path, monkeypatch):
+    fake = SimpleNamespace(send_message=lambda *a, **k: {"ok": True, "status": "disabled", "sent_parts": 0})
+    monkeypatch.setitem(sys.modules, 'racing_telegram', fake)
+    triage.run('2026-12-09', tmp_path, telegram=True)
+    state = tmp_path / 'bugs/telegram_state.json'
+    assert not state.exists() or '2026-12-09' not in json.loads(state.read_text())['sent_dates']
+
+
+def test_installer_passes_control_root_to_job():
+    base = Path(__file__).resolve().parents[2] / 'central_wong_choi'
+    tpl = (base / 'launchd/com.antigravity.central-wong-choi.problem-board.plist.template').read_text()
+    sh = (base / 'install_problem_board.sh').read_text()
+    assert 'WONGCHOI_CONTROL_STATE_ROOT' in tpl and '__CONTROL_ROOT__' in tpl and '__CONTROL_ROOT__' in sh
