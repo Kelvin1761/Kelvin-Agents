@@ -715,8 +715,15 @@ def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path,
                 'state': name if name == 'paused' else 'ready',
                 'counts': {'races': 400, 'days': 30},
                 'sources': {'offline': ['archive offline'] if name == 'paused' else []}}
-    monkeypatch.setitem(sys.modules, 'hkjc_registered_forward', types.SimpleNamespace(
-        registered=lambda: (arms, [], None), main=run))
+    def child(timeout):
+        statuses = {}
+        for name in arms:
+            try:
+                statuses[name] = run(['status', '--arm', name])
+            except Exception as exc:
+                statuses[name] = {'error': f'{type(exc).__name__}: {exc}'}
+        return ({n: {'manifest_sha256': sha, 'N': 400, 'min_days': 30} for n in arms}, [], statuses)
+    monkeypatch.setattr(tracker, '_registered_child', child)
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
     rows = []
     class Board:
@@ -737,3 +744,18 @@ def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path,
     assert any(r['status'] == 'error' and 'runner failed' in r['note'] for r in rows)
     assert 'runner failed' in capsys.readouterr().out
     assert '港日 30/30' in tracker.section(state, root=tmp_path, ledger_path=None)
+
+
+def test_registered_refresh_times_out_without_blocking_tracker(monkeypatch, tmp_path, capsys):
+    # Sol: a stuck registration/witness flock must not hold up postrace.
+    import subprocess
+    def stuck(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs.get('timeout'))
+    monkeypatch.setattr(tracker.subprocess, 'run', stuck)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    state = {tracker.STATE_KEY: {'registered_arms': {'learn_x_aaaaaaaaaaaa': {
+        'id': 'x', 'sha': 'a' * 64, 'minimum': 400, 'days_minimum': 30, 'status': 'collecting', 'count': 5, 'days': 1}}}}
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda msg: True)
+    entry = state[tracker.STATE_KEY]['registered_arms']['learn_x_aaaaaaaaaaaa']
+    assert entry['status'] == 'unknown' and 'TimeoutExpired' in entry['reason']
+    assert 'TimeoutExpired' in capsys.readouterr().out

@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import hashlib
@@ -481,28 +482,62 @@ def _frozen_races(frozen: dict) -> int | None:
     return int(m.group(1)) if m else None
 
 
+REGISTERED_TIMEOUT_SECONDS = 600
+
+_REGISTERED_CHILD = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import hkjc_registered_forward as runner
+arms, rejected, error = runner.registered()
+if error:
+    raise SystemExit("registry error: " + str(error))
+out = {"arms": {}, "rejected": [str(r) for r in rejected], "statuses": {}}
+for aid, arm in arms.items():
+    dsl = arm["manifest"]["dsl"]
+    out["arms"][aid] = {"manifest_sha256": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
+    try:
+        out["statuses"][aid] = runner.main(["status", "--arm", aid])
+    except Exception as exc:
+        out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
+print(json.dumps(out, ensure_ascii=False, default=str))
+"""
+
+
+def _registered_child(timeout: float):
+    """Run discovery + blind status in a child with a hard timeout.
+
+    The registration and witness chains take blocking flocks; a stuck lock
+    must not hold up the postrace tracker or older tests' notifications.
+    """
+    shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
+    proc = subprocess.run([sys.executable, "-c", _REGISTERED_CHILD, shared],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
+    if proc.returncode:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[-500:] or f"exit {proc.returncode}")
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    return data["arms"], data["rejected"], data["statuses"]
+
+
 def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTest, ...]:
     """Discover verified arms; isolate failures and retain only blind progress."""
     cache = state.setdefault(STATE_KEY, {}).setdefault("registered_arms", {})
     if refresh:
         try:
-            shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
-            if shared not in sys.path:
-                sys.path.insert(0, shared)
-            import hkjc_registered_forward as runner
-            arms, rejected, error = runner.registered()
-            if error:
-                raise RuntimeError(error)
+            arms, rejected, statuses = _registered_child(REGISTERED_TIMEOUT_SECONDS)
             for bad in rejected:
                 print(f"⚠️ HKJC registered arm rejected: {bad}")
             fresh = {}
             for aid, arm in arms.items():
-                manifest, sha = arm["manifest"], arm["manifest_sha256"]
-                dsl = manifest["dsl"]
+                sha = arm["manifest_sha256"]
                 key = f"learn_{aid}_{sha[:12]}"
-                entry = {"id": aid, "sha": sha, "minimum": dsl["N"], "days_minimum": dsl["min_days"]}
+                entry = {"id": aid, "sha": sha, "minimum": arm["N"], "days_minimum": arm["min_days"]}
                 try:
-                    result = runner.main(["status", "--arm", aid])
+                    result = statuses.get(aid)
+                    if isinstance(result, dict) and "error" in result:
+                        raise RuntimeError(result["error"])
+                    if not isinstance(result, dict):
+                        raise ValueError("missing blind status")
                     if (result.get("arm_id") != aid or result.get("manifest_sha256") != sha
                             or result.get("outcomes_visible") is not False
                             or result.get("state") not in {"ready", "collecting", "paused", "expired"}):
