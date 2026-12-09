@@ -55,6 +55,7 @@ import json
 import os
 import stat as stat_module
 from pathlib import Path
+from uuid import uuid4
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 
@@ -143,6 +144,134 @@ _hk_mirror = _resolve_root(
     "WONGCHOI_HK_MIRROR_ROOT", ".wongchoi_hk_mirror_root", _HK_MIRROR_UNSET
 )
 HK_RACING_MIRROR: Path | None = None if _hk_mirror == _HK_MIRROR_UNSET else _hk_mirror
+
+HKJC_DRAW_STATS_SEED: Path = PROJECT_ROOT / ".agents" / "scripts" / "hkjc_draw_stats.json"
+SB_ARCHIVE_MEETING_IDS_SEED: Path = (
+    PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "data" / "sb_archive_meeting_ids.json"
+)
+
+
+def control_state_root() -> Path:
+    """回傳 WongChoiControl 狀態目錄，確保排程執行期快取永遠寫喺 git 工作樹外面。
+
+    解析次序：
+    1. 環境變數 ``WONGCHOI_CONTROL_STATE_ROOT``
+    2. 環境變數 ``WONGCHOI_DATA_ROOT`` 下嘅 ``WongChoiControl``
+    3. ``<PROJECT_ROOT>/.wongchoi_data_root`` 標記檔下嘅 ``WongChoiControl``
+    4. 本機預設 ``~/WongChoiData/WongChoiControl``（唔跌返 ``PROJECT_ROOT``，避免令排程 checkout 變 dirty）
+    """
+    ctrl_env = os.environ.get("WONGCHOI_CONTROL_STATE_ROOT")
+    if ctrl_env and ctrl_env.strip():
+        return Path(ctrl_env.strip()).expanduser()
+    data_env = os.environ.get("WONGCHOI_DATA_ROOT")
+    if data_env and data_env.strip():
+        return Path(data_env.strip()).expanduser() / "WongChoiControl"
+    cfg = PROJECT_ROOT / ".wongchoi_data_root"
+    try:
+        if cfg.is_file():
+            line = cfg.read_text(encoding="utf-8").strip()
+            if line:
+                return Path(line).expanduser() / "WongChoiControl"
+    except OSError:
+        pass
+    return Path.home() / "WongChoiData" / "WongChoiControl"
+
+
+def runtime_cache_dir() -> Path:
+    """回傳排程執行期快取目錄（``<WongChoiControl>/runtime_cache``）。"""
+    return control_state_root() / "runtime_cache"
+
+
+def runtime_cache_path(filename: str) -> Path:
+    """回傳指定檔名喺執行期快取目錄內嘅寫入路徑（唔會主動建立目錄）。"""
+    return runtime_cache_dir() / filename
+
+
+def resolve_runtime_cache_read(cache_path: Path, seed_path: Path) -> Path:
+    """解析執行期快取讀取路徑：cache 存在且非空優先讀 cache，否則後備讀 repo seed。"""
+    cache = Path(cache_path)
+    try:
+        if cache.is_file() and cache.stat().st_size > 0:
+            return cache
+    except OSError:
+        pass
+    return Path(seed_path)
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> Path:
+    """用同目錄暫存檔加 ``os.replace`` 原子寫入文字檔，避免半寫損毀原有快取。"""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid4().hex}.tmp")
+    try:
+        tmp.write_text(content, encoding=encoding)
+        os.replace(tmp, target)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return target
+
+
+def hkjc_draw_stats_cache_path() -> Path:
+    """HKJC 檔位統計執行期快取寫入路徑（寫去資料根，唔再寫 repo 追蹤檔）。"""
+    return runtime_cache_path("hkjc_draw_stats.json")
+
+
+def hkjc_draw_stats_read_path(seed_path: Path | None = None) -> Path:
+    """HKJC 檔位統計讀取路徑：優先讀 runtime cache，冇就退返 repo seed。"""
+    cache = hkjc_draw_stats_cache_path()
+    if not cache.parent.parent.parent.is_dir():
+        print("⚠️ 檔位統計資料根不可用，改用 repo seed")
+    return resolve_runtime_cache_read(
+        cache,
+        seed_path or HKJC_DRAW_STATS_SEED,
+    )
+
+
+def sb_archive_meeting_ids_cache_path() -> Path:
+    """AU Sportsbet 場次對應表執行期快取寫入路徑（寫去資料根，唔再寫 repo 追蹤檔）。"""
+    return runtime_cache_path("sb_archive_meeting_ids.json")
+
+
+def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
+    """Validate the cache and repair incomplete entries against the repository seed."""
+    seed = Path(seed_path or SB_ARCHIVE_MEETING_IDS_SEED)
+    cache = sb_archive_meeting_ids_cache_path()
+    base = _read_sb_mapping(seed)
+    if not cache.exists():
+        return seed
+    try:
+        data = json.loads(cache.read_text(encoding="utf-8"))
+        valid = isinstance(data, dict) and all(_valid_sb_entry(k, v) for k, v in data.items())
+        if valid and len(data) >= len(base) and base.keys() <= data.keys():
+            return cache
+        partial = {k: v for k, v in data.items() if _valid_sb_entry(k, v)} if isinstance(data, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        partial = {}
+    print(f"⚠️ Sportsbet mapping cache 不完整或損毀：{cache}；合併 repo seed")
+    base.update(partial)
+    try:
+        atomic_write_text(cache, json.dumps(base, ensure_ascii=False, separators=(",", ":")))
+        return cache
+    except OSError as exc:
+        print(f"⚠️ 修復 cache 失敗，改用 seed：{exc}")
+        return seed
+
+
+def _valid_sb_entry(key, value) -> bool:
+    return (isinstance(key, str) and isinstance(value, dict)
+            and all(isinstance(value.get(k), str) for k in ("date", "slug", "meetingId"))
+            and isinstance(value.get("races"), list)
+            and all(isinstance(race, str) for race in value["races"]))
+
+
+def _read_sb_mapping(path: Path) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(_valid_sb_entry(k, v) for k, v in data.items()):
+        raise ValueError(f"Invalid Sportsbet mapping: {path}")
+    return data
 
 
 def au_historical_results_csv(root: Path | None = None) -> Path:

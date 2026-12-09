@@ -36,7 +36,7 @@ from cloudflare_deploy_hook import run_post_success_cloudflare_deploy
 from drift_monitor_hook import run_drift_advisory
 from au_racing_engine.source_alignment import validate_facts_horse_alignment, venue_from_meeting_name
 from subprocess_pool import bounded_workers, run_labeled_commands
-from wongchoi_paths import AU_RACING
+from wongchoi_paths import AU_RACING, sb_archive_meeting_ids_read_path
 
 PYTHON = sys.executable
 FACTS_INJECTOR = PROJECT_ROOT / ".agents" / "scripts" / "inject_fact_anchors.py"
@@ -158,10 +158,11 @@ def _default_race_workers() -> int:
 
 SPORTSBET_EXTRACTOR = (PROJECT_ROOT / ".agents" / "skills" / "au_racing"
                        / "claw_sportsbet_form.py")
-SPORTSBET_MEETING_IDS = (
+_DEFAULT_SPORTSBET_MEETING_IDS = (
     PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "data"
     / "sb_archive_meeting_ids.json"
 )
+SPORTSBET_MEETING_IDS = _DEFAULT_SPORTSBET_MEETING_IDS
 
 
 def _extract_meeting(url: str) -> Path:
@@ -215,7 +216,11 @@ def _sportsbet_meeting_spec(
     authoritative source for the date, venue, full race list and output folder;
     guessing those values would re-introduce race-order/data-alignment errors.
     """
-    mapping_path = mapping_path or SPORTSBET_MEETING_IDS
+    if mapping_path is None:
+        if SPORTSBET_MEETING_IDS != _DEFAULT_SPORTSBET_MEETING_IDS:
+            mapping_path = SPORTSBET_MEETING_IDS
+        else:
+            mapping_path = sb_archive_meeting_ids_read_path(SPORTSBET_MEETING_IDS)
     match = re.search(r"sportsbetform\.com\.au/(\d+)/(\d+)(?:/|$)", url, re.I)
     if not match:
         raise ValueError(f"Invalid SportsbetForm race URL: {url}")

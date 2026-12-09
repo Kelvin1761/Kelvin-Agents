@@ -27,7 +27,7 @@ from hkjc_schema import HKJC_SCHEMA_VERSION, HKJC_PLATFORM
 ROOT = Path(__file__).resolve().parents[5]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from wongchoi_paths import is_materialized_file
+from wongchoi_paths import hkjc_draw_stats_cache_path, is_materialized_file
 
 
 @lru_cache(maxsize=64)
@@ -1083,10 +1083,14 @@ def set_meeting_draw_stats_path(path) -> None:
 
 
 def _load_draw_stats_json():
-    """Load draw stats JSON — this meeting's copy first, then the shared file."""
+    """讀檔位統計 JSON：先讀本場副本，其次資料根 runtime cache，最後退返 repo seed。"""
     candidates = []
     if _MEETING_DRAW_STATS_PATH:
         candidates.append(_MEETING_DRAW_STATS_PATH)
+    try:
+        candidates.append(hkjc_draw_stats_cache_path())
+    except (OSError, RuntimeError) as exc:
+        print(f"⚠️ 檔位統計 cache 路徑不可用，改用 repo seed: {exc}")
     candidates.append(
         (Path(__file__).parent.parent.parent.parent.parent / 'scripts' / 'hkjc_draw_stats.json')
     )

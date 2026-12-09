@@ -47,7 +47,12 @@ sys.path.insert(0, str(REPO))
 
 from corpus_paths import meeting_dirs  # noqa: E402
 from eval_metrics import race_metrics  # noqa: E402
-from wongchoi_paths import AU_RACING, au_historical_results_csv, prediction_snapshot_dir  # noqa: E402
+from wongchoi_paths import (  # noqa: E402
+    AU_RACING,
+    au_historical_results_csv,
+    prediction_snapshot_dir,
+    sb_archive_meeting_ids_read_path,
+)
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from au_racing_engine.engine_core import _track_classification  # noqa: E402
@@ -674,14 +679,19 @@ def main(argv=None) -> int:
     ap.add_argument("--since", required=True)
     ap.add_argument("--until", required=True)
     ap.add_argument("--root", default=str(AU_RACING))
-    ap.add_argument("--mapping", default=str(SKILLS / "au_racing" / "data" / "sb_archive_meeting_ids.json"),
-                    help="排程嘅 meeting→raceId 對應表（攞開跑時間用）")
+    ap.add_argument("--mapping", default=None,
+                    help="排程嘅 meeting→raceId 對應表（攞開跑時間用；預設先讀 runtime cache 再退返 repo seed）")
     ap.add_argument("--sb-cache", default=str(SKILLS / "au_racing" / ".sportsbet_cache"))
     ap.add_argument("--out-json")
     ap.add_argument("--out-md")
     args = ap.parse_args(argv)
+    mapping_path = (
+        Path(args.mapping)
+        if args.mapping
+        else sb_archive_meeting_ids_read_path(SKILLS / "au_racing" / "data" / "sb_archive_meeting_ids.json")
+    )
     ds = build_dataset(Path(args.root), args.since, args.until,
-                       load_start_times(Path(args.mapping), Path(args.sb_cache)))
+                       load_start_times(mapping_path, Path(args.sb_cache)))
     if args.out_json:
         Path(args.out_json).write_text(json.dumps(ds, ensure_ascii=False), encoding="utf-8")
     md = render_md(ds)

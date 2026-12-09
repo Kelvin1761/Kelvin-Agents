@@ -53,7 +53,13 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from wongchoi_paths import AU_RACING, AU_RACING_MIRROR  # noqa: E402
+from wongchoi_paths import (  # noqa: E402
+    AU_RACING,
+    AU_RACING_MIRROR,
+    atomic_write_text,
+    sb_archive_meeting_ids_cache_path,
+    sb_archive_meeting_ids_read_path,
+)
 
 AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
 if str(AU_AUTO_SCRIPTS) not in sys.path:
@@ -211,7 +217,8 @@ WORK_DIR = HERE / "work"
 
 CLAW = AU_SKILL / "claw_sportsbet_form.py"
 SB_RESULTS = AU_SKILL / "sb_results.py"
-MEETING_IDS = AU_SKILL / "data" / "sb_archive_meeting_ids.json"
+_DEFAULT_MEETING_IDS = AU_SKILL / "data" / "sb_archive_meeting_ids.json"
+MEETING_IDS = _DEFAULT_MEETING_IDS
 AU_ORCH = AU_SKILL / "au_wong_choi" / "scripts" / "au_orchestrator.py"
 AU_AUTO_ORCH = AU_SKILL / "au_wong_choi_auto" / "scripts" / "au_auto_orchestrator.py"
 # Reports can be written before validation fails; only a successful retry clears this.
@@ -1070,23 +1077,41 @@ def meeting_key(day: str, venue: str, n_races: int) -> str:
 
 
 # ── meetingId 對應表 ────────────────────────────────────────────────────────
+def mapping_write_path() -> Path:
+    """回傳 Sportsbet 場次對應表寫入路徑：寫去資料根 runtime cache，唔再改 repo 追蹤檔。"""
+    if MEETING_IDS != _DEFAULT_MEETING_IDS:
+        return MEETING_IDS
+    return sb_archive_meeting_ids_cache_path()
+
+
+def mapping_read_path() -> Path:
+    """回傳 Sportsbet 場次對應表讀取路徑：先讀資料根 runtime cache，冇就退返 repo seed。"""
+    if MEETING_IDS != _DEFAULT_MEETING_IDS:
+        return MEETING_IDS
+    return sb_archive_meeting_ids_read_path(MEETING_IDS)
+
+
 def load_mapping() -> dict:
-    try:
-        return json.loads(MEETING_IDS.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    """載入 Sportsbet 場次對應表：優先讀資料根 runtime cache，冇或損毀先退返 repo seed。"""
+    candidates = (mapping_read_path(),)
+    for path in candidates:
+        try:
+            if path.is_file() and path.stat().st_size > 0:
+                return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return {}
 
 
 def save_mapping(mapping: dict) -> None:
-    """原子寫。呢個檔係 `sb_results.py` 攞賽果嘅唯一索引，寫崩就冇覆盤。
+    """用 temp + rename 原子寫去資料根 runtime cache（唔再寫 repo 檔）。呢個檔係 `sb_results.py` 攞賽果嘅唯一索引，寫崩就冇覆盤。
 
-    ⚠️ 保持原本嘅**單行 compact** 格式。改成 indent 之後每次加一個場次都會出成個
-    檔嘅 diff（1,540 行），真正嘅改動就淹死喺裡面。
+    ⚠️ 保持原本嘅**單行 compact** 格式，方便檢查同對比。
     """
-    tmp = MEETING_IDS.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(mapping, ensure_ascii=False,
-                              separators=(",", ":")), encoding="utf-8")
-    tmp.replace(MEETING_IDS)
+    existing = load_mapping()
+    existing.update(mapping)
+    payload = json.dumps(existing, ensure_ascii=False, separators=(",", ":"))
+    atomic_write_text(mapping_write_path(), payload, encoding="utf-8")
 
 
 def ensure_mapping(runlog: RunLog, key: str, day: str, slug: str,
@@ -1695,7 +1720,7 @@ def step_ingest_results(runlog: RunLog, *, from_date: str) -> bool:
     command = [sys.executable, str(RESULTS_INGEST), "--apply"]
     rc, out = run_cmd(
         [sys.executable, str(SB_RESULTS_CSV), "--out", str(sb_csv),
-         "--from-date", from_date, "--mapping", str(MEETING_IDS),
+         "--from-date", from_date, "--mapping", str(mapping_read_path()),
          # 逐場次 memo：cache 同解析 code 冇變就唔再 parse（輸出逐 byte 一樣）。
          # 冇呢個，每晚重 parse ~5,100 場，~15 分鐘 CPU 換嚟「new rows: 0」。
          "--memo", str(WORK_DIR / "results-ingest-sportsbet.memo.json")],

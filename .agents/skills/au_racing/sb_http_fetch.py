@@ -37,12 +37,20 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from claw_sportsbet_form import BASE  # noqa: E402
 from sb_browser_fetch import MIN_BYTES, cache_path  # noqa: E402
+from wongchoi_paths import (  # noqa: E402
+    sb_archive_meeting_ids_cache_path,
+    sb_archive_meeting_ids_read_path,
+)
 
 API = "https://www.sportsbet.com.au/apigw/sportsbook-racing/Sportsbook/Racing/"
-MEETING_IDS = Path(__file__).resolve().parent / "data" / "sb_archive_meeting_ids.json"
+_DEFAULT_MEETING_IDS = Path(__file__).resolve().parent / "data" / "sb_archive_meeting_ids.json"
+MEETING_IDS = _DEFAULT_MEETING_IDS
 RACE_URL = re.compile(r"^" + re.escape(BASE) + r"/(\d{5,7})/(\d{5,9})/$")
 TITLE = re.compile(r"<title>\s*([A-Z][A-Za-z' \-]+?)\s+Race\s+(\d+)\s*</title>")
 SYDNEY = timezone(timedelta(hours=10))   # 只用嚟揀「今日／聽日」；DST 差一個鐘唔影響
@@ -74,7 +82,7 @@ class HttpFetcher:
             session = requests.Session(impersonate="chrome120")
         self.session = session
         self.api_session = api_session or session
-        self.mapping_path = Path(mapping_path or MEETING_IDS)
+        self._explicit_mapping_path = Path(mapping_path) if mapping_path is not None else None
         self.requests_made = 0
         self.stop_reason: str | None = None
         self.network_reason: str | None = None
@@ -193,11 +201,34 @@ class HttpFetcher:
         self._allracing[day] = (time.time(), data)
         return data
 
+    @property
+    def mapping_path(self) -> Path:
+        """回傳場次對應表路徑：有明確指定用該檔，否則即時先讀資料根 runtime cache 再退返 repo seed。"""
+        if self._explicit_mapping_path is not None:
+            return self._explicit_mapping_path
+        if MEETING_IDS != _DEFAULT_MEETING_IDS:
+            return MEETING_IDS
+        return sb_archive_meeting_ids_read_path(MEETING_IDS)
+
+    @mapping_path.setter
+    def mapping_path(self, value: Path | str | None) -> None:
+        self._explicit_mapping_path = Path(value) if value is not None else None
+
     def _candidate_days(self, meeting_id: str) -> list[str]:
-        try:
-            mapping = json.loads(self.mapping_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            mapping = {}
+        if self._explicit_mapping_path is not None:
+            candidates = (self._explicit_mapping_path,)
+        elif MEETING_IDS != _DEFAULT_MEETING_IDS:
+            candidates = (MEETING_IDS,)
+        else:
+            candidates = (sb_archive_meeting_ids_read_path(MEETING_IDS),)
+        mapping = {}
+        for path in candidates:
+            try:
+                if path.is_file() and path.stat().st_size > 0:
+                    mapping = json.loads(path.read_text(encoding="utf-8"))
+                    break
+            except (OSError, ValueError):
+                continue
         for meta in mapping.values():
             if str(meta.get("meetingId")) == meeting_id and meta.get("date"):
                 return [meta["date"]]

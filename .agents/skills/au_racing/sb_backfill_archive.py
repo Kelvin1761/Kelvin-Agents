@@ -75,11 +75,23 @@ def archive_meetings():
     return out
 
 
-MEETING_IDS = Path(__file__).resolve().parent / "data" / "sb_archive_meeting_ids.json"
+_DEFAULT_MEETING_IDS = Path(__file__).resolve().parent / "data" / "sb_archive_meeting_ids.json"
+MEETING_IDS = _DEFAULT_MEETING_IDS
 
 
-def load_meeting_ids(path=MEETING_IDS):
+def default_meeting_ids_path() -> Path:
+    """回傳 Sportsbet 場次對應表預設讀取路徑：先讀資料根 runtime cache，冇就退返 repo seed。"""
+    if MEETING_IDS != _DEFAULT_MEETING_IDS:
+        return MEETING_IDS
+    from wongchoi_paths import sb_archive_meeting_ids_read_path
+    return sb_archive_meeting_ids_read_path(MEETING_IDS)
+
+
+def load_meeting_ids(path=None):
     """已解好嘅 {archive 目錄名: {date, slug, meetingId, races}}。
+
+    無指定 ``path`` 時優先讀資料根 runtime cache，冇或損毀先退返 repo seed；
+    明確傳入自訂 ``path`` 則只讀該檔。
 
     ⚠️ 之前呢度寫住「歷史 meetingId 冇公開索引可以反查」。**嗰句係錯嘅。**
     網站首頁「Previous Form Guides」個日曆行 `/{YYYY-MM-DD}/`，嗰版列晒當日
@@ -91,11 +103,27 @@ def load_meeting_ids(path=MEETING_IDS):
     parse 用 `claw_sportsbet_form.parse_date_index()`。
     """
     import json
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"❌ 讀唔到 meetingId 對應表 {path}：{exc}")
-        return {}
+    if path is not None:
+        candidates = (Path(path),)
+    elif MEETING_IDS != _DEFAULT_MEETING_IDS:
+        candidates = (MEETING_IDS,)
+    else:
+        candidates = (default_meeting_ids_path(),)
+    last_exc = None
+    last_path = candidates[-1]
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            last_exc = exc
+            last_path = candidate
+            continue
+    if last_exc is not None:
+        print(f"❌ 讀唔到 meetingId 對應表 {last_path}：{last_exc}")
+    elif not last_path.exists():
+        print(f"❌ 讀唔到 meetingId 對應表 {last_path}：檔案不存在")
+    return {}
 
 
 def scored_meeting_index(root: str | Path) -> dict[str, Path]:
@@ -191,7 +219,7 @@ def main():
                     help="只讀 cache，一個網絡請求都唔出（抽取行瀏覽器嗰陣用）")
     args = ap.parse_args()
 
-    ids = load_meeting_ids(args.mapping or MEETING_IDS)
+    ids = load_meeting_ids(args.mapping)
     if not ids:
         return 1
     rows = sorted(ids.items(), key=lambda kv: kv[1]["date"])

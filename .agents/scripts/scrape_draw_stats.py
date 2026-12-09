@@ -24,8 +24,24 @@ from pathlib import Path
 from datetime import datetime
 from bs4 import BeautifulSoup
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from wongchoi_paths import atomic_write_text, hkjc_draw_stats_cache_path  # noqa: E402
+
 
 URL = "https://racing.hkjc.com/zh-hk/local/information/draw"
+
+
+def default_output_path() -> Path:
+    """預設寫去資料根 runtime cache，唔再改寫 git 追蹤嘅 repo 檔。"""
+    return hkjc_draw_stats_cache_path()
+
+
+def write_draw_stats(out_path: Path, result: dict) -> Path:
+    """用 temp + rename 原子寫入檔位統計 JSON。"""
+    payload = json.dumps(result, ensure_ascii=False, indent=2)
+    return atomic_write_text(out_path, payload, encoding="utf-8")
 
 
 def fetch_html() -> str:
@@ -184,9 +200,8 @@ def main():
     html = fetch_html()
     result = parse_draw_tables(html)
 
-    # Output
-    script_dir = Path(__file__).parent
-    out_path = Path(args.output) if args.output else script_dir / "hkjc_draw_stats.json"
+    # Output：預設寫去資料根 runtime cache，避免令排程 checkout 變 dirty
+    out_path = Path(args.output) if args.output else default_output_path()
 
     n_races = len(result["races"])
     meeting = result["meta"].get("meeting", "N/A")
@@ -205,10 +220,9 @@ def main():
             print(f"[NO DATA] 檔位頁 0 場（休季／未出檔）— 保留舊檔 {kept_meeting}，唔覆蓋 {out_path.name}")
             return 3
 
-    with open(out_path, 'w', encoding='utf-8') as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    write_draw_stats(out_path, result)
 
-    print(f"[DONE] {meeting} — {n_races} races extracted → {out_path.name}")
+    print(f"[DONE] {meeting} — {n_races} races extracted → {out_path}")
     for r in result["races"][:3]:
         best = max(r["draws"], key=lambda d: d["win_pct"])
         worst = min(r["draws"], key=lambda d: d["win_pct"])
