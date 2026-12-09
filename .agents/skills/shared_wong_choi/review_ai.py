@@ -537,9 +537,8 @@ def register(domain: str, day: str, hyps: list[dict], today: str | None = None, 
     if today:
         born = today
     elif domain == "hkjc":
-        from datetime import datetime as _dt
-        from zoneinfo import ZoneInfo
-        born = _dt.now(ZoneInfo("Asia/Hong_Kong")).date().isoformat()  # HKJC 一律香港日期
+        from hypothesis_judge import hk_today
+        born = hk_today().isoformat()  # HKJC 一律香港日期（同一個 helper）
     else:
         born = Date.today().isoformat()
     lock = open(path.with_suffix(".lock"), "w")
