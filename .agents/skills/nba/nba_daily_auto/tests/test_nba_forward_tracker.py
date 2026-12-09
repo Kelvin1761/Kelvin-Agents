@@ -382,3 +382,17 @@ def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abc')) == 1
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:11111111:abd')) == 0     # 同 sha、其餘係數唔同 = 另一段
     assert len(ev.rows(tmp_path, 'nba_engine:ms2m3:33333333:abc')) == 0
+
+
+def test_failed_background_scan_shows_error_not_stale_numbers(tmp_path, monkeypatch):
+    import hypothesis_judge
+    import json
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    folder = tmp_path / 'learning' / 'forward' / 'nba'
+    folder.mkdir(parents=True)
+    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'games': 9}}]]
+    (folder / 'tracker-cache.json').write_text(json.dumps(cached))
+    (folder / 'tracker-status.json').write_text(json.dumps({'ok': False, 'error': 'boom', 'at': 'T'}))
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **kw: None)
+    entries = tracker._registered_cached_and_start()
+    assert entries[0][2]['state'] == 'error' and 'boom' in entries[0][2]['error']

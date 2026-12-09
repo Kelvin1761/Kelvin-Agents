@@ -197,6 +197,10 @@ def _collect_fixed(arm, roots, *, observation_root=None):
                         manifest = dsl.load_dsl_json(raw.decode('utf-8'))
                         names = [entry['name'] for entry in manifest['files'] if allowed.fullmatch(entry['name'])
                                  and (not comparison or not entry['name'].endswith('.market_legs.json'))]
+                        if 'Tip_Off_Times.sealed.json' not in names:
+                            # Older snapshots were never sealed with tip-off times: exclude, never pause.
+                            seen.add(sha); excluded['no_tipoff_seal'] += 1
+                            continue
                         sources = {name: bounded_regular_read(version / name) for name in names}
                         for entry in manifest['files']:
                             if entry['name'] in sources:

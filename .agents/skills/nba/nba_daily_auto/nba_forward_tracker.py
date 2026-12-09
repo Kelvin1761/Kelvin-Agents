@@ -208,7 +208,15 @@ def _registered_background():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        entries = _registered_progress(lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'))
+        from datetime import datetime, timezone
+        status_path = folder / 'tracker-status.json'
+        try:
+            entries = _registered_progress(lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'))
+        except Exception as exc:  # record the failure so the board shows it instead of stale numbers
+            status_path.write_text(json.dumps({'ok': False, 'error': f'{type(exc).__name__}: {exc}',
+                                               'at': datetime.now(timezone.utc).isoformat()}, ensure_ascii=False))
+            raise
+        status_path.write_text(json.dumps({'ok': True, 'at': datetime.now(timezone.utc).isoformat()}))
         fd, tmp = tempfile.mkstemp(dir=folder, prefix='.tracker-', suffix='.tmp')
         try:
             with os.fdopen(fd, 'w') as fh:
@@ -229,6 +237,14 @@ def _registered_cached_and_start():
             raise ValueError('invalid cache')
     except (OSError, ValueError):
         entries = []
+    try:
+        status = json.loads((path.parent / 'tracker-status.json').read_text())
+    except (OSError, ValueError):
+        status = {}
+    if status.get('ok') is False:
+        # Last background scan failed: show the failure, never stale numbers as if fresh.
+        entries = [[aid, arm, {'state': 'error', 'error': f"背景掃描失敗 {status.get('at', '')}：{status.get('error', '')}"}]
+                   for aid, arm, _ in entries]
     try:
         subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
                          cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,

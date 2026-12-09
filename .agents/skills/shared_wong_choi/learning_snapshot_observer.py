@@ -281,7 +281,11 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
         if rows is not None:
-            _check_heartbeat(Chain(root, 'snapshot_observations'))
+            if domain == 'nba':
+                # NBA runner checks the heartbeat per leg and re-verifies the chain before sealing.
+                _check_heartbeat(Chain(root, 'snapshot_observations'))
+            else:
+                verified_observations(root=root)  # AU／HKJC unchanged: full chain check per decision.
         else:
             batch = _BATCH_ROWS.get()
             if batch is not None:

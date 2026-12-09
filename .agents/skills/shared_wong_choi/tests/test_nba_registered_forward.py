@@ -134,3 +134,26 @@ def test_status_cli_writes_blind_state_to_control_root(tmp_path, monkeypatch):
     state = forward.main(['status', '--arm', 'nba-test'])
     saved = json.loads((tmp_path / 'learning' / 'forward' / 'nba' / 'nba-test.json').read_text())
     assert saved == state and saved['outcomes_visible'] is False
+
+
+def test_snapshot_without_tipoff_seal_is_excluded_not_offline(tmp_path, monkeypatch):
+    import hashlib
+    import learning_snapshot_observer as observer
+    import learning_sealed_extract as sealed
+    control = tmp_path / 'control'
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', control)
+    status = control / 'learning'; status.mkdir(parents=True)
+    (status / 'snapshot_observer_status.json').write_text(json.dumps({'nba_live': {'state': 'succeeded'}, 'rows': 0}))
+    version = tmp_path / 'live' / '2026-12-20 NBA Analysis' / '_prediction_snapshots' / 'old'
+    version.mkdir(parents=True)
+    body = b'{}'
+    (version / 'Sportsbet_Odds_A_B.json').write_bytes(body)
+    (version / 'manifest.json').write_text(json.dumps({'files': [{'name': 'Sportsbet_Odds_A_B.json', 'sha256': hashlib.sha256(body).hexdigest()}]}))
+    monkeypatch.setattr(sealed, 'extract_nba_forward', lambda *a, **k: {'samples': [], 'excluded': {}})
+    a = arm(); a['manifest']['registered_at'] = '2026-12-10T00:00:00Z'; a['manifest']['dsl']['cohort'] = ['x']; a['treatment'] = {}
+    token = observer._FIXED_ROWS.set([])
+    try:
+        rows, witness = forward._collect_fixed(a, (tmp_path / 'live',))
+    finally:
+        observer._FIXED_ROWS.reset(token)
+    assert witness['offline'] == [] and witness['excluded'].get('no_tipoff_seal') == 1

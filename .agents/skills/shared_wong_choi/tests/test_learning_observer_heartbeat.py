@@ -37,7 +37,7 @@ def test_fixed_batch_verifies_chain_once_for_100_lookups(tmp_path, monkeypatch):
     monkeypatch.setattr(Chain, 'verify', verify)
     with observer.fixed_observations(root=tmp_path):
         for _ in range(100):
-            observer.first_observation('au', 'x', datetime.now(timezone.utc) + timedelta(days=1), root=tmp_path)
+            observer.first_observation('nba', 'x', datetime.now(timezone.utc) + timedelta(days=1), root=tmp_path)
     assert len(calls) == 1
 
 
