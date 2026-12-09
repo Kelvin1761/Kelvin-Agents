@@ -26,6 +26,11 @@ def child_result(code=75, **changes):
 
 
 class MarketWaitingTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch("nba_espn_snapshots.take_daily", return_value={"status": "skipped"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_child_waiting_is_distinct_from_analysis_failure(self):
         log = mock.Mock()
         with mock.patch.object(schedule, "_run", return_value=child_result()):

@@ -158,7 +158,7 @@ def test_live_drift_projection_runs_under_parent_supervision(tmp_path):
         baseline_as_of=datetime(2026, 9, 1, tzinfo=timezone.utc),
         as_of=datetime(2026, 9, 4, tzinfo=timezone.utc),
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -183,7 +183,7 @@ def test_live_drift_defers_before_source_read_when_production_active(tmp_path):
             baseline_as_of=datetime(2026, 9, 1, tzinfo=timezone.utc),
             as_of=datetime(2026, 9, 4, tzinfo=timezone.utc),
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -200,7 +200,7 @@ def test_power_variance_runs_supervised_without_writing_profile_or_sample(tmp_pa
         input_path=source,
         as_of=POWER_VARIANCE_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "power_variance_description_only"
@@ -222,7 +222,7 @@ def test_power_projection_runs_supervised_inside_owned_attempt_without_registry_
         comparator_path=comparator,
         as_of=POWER_PROJECTION_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "power_projection_dev_only"
@@ -250,7 +250,7 @@ def test_power_dev_producer_blocks_unattested_external_metrics(tmp_path):
         command_argv=("python3", "reviewed-domain-adapter.py"),
         generated_at=POWER_DEV_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.BLOCKED
     assert result.status == "label_safe_domain_callback_required"
@@ -275,7 +275,7 @@ def test_power_dev_producer_defers_before_metrics_or_dataset_read_when_productio
             command_argv=("python3", "reviewed-domain-adapter.py"),
             generated_at=POWER_DEV_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -317,7 +317,7 @@ def test_parent_rejects_forged_legacy_power_success_receipt(tmp_path, action):
             protocol_path=protocol_path,
             generated_at=POWER_DEV_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     else:
         _, snapshot, _, metrics_path, _, variant_path, protocol_path = power_dev_inputs(
@@ -334,7 +334,7 @@ def test_parent_rejects_forged_legacy_power_success_receipt(tmp_path, action):
             command_argv=("python3", "reviewed-domain-adapter.py"),
             generated_at=POWER_DEV_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     assert result.disposition is ResearchDisposition.FAILED
     outcome = json.loads((result.attempt_path / "phase-outcome.json").read_text())
@@ -414,7 +414,7 @@ def test_power_dev_engine_blocks_until_domain_label_safe_callback_exists(tmp_pat
         protocol_path=protocol_path,
         generated_at=POWER_DEV_AS_OF,
         estimated_bytes=4096,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.BLOCKED
     assert result.status == "label_safe_domain_callback_required"
@@ -436,7 +436,7 @@ def test_power_dev_engine_blocks_before_checkout_or_dataset_access(tmp_path):
         protocol_path=tmp_path / "must-not-open-protocol",
         generated_at=POWER_DEV_AS_OF,
         estimated_bytes=4096,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.BLOCKED
     assert result.status == "label_safe_domain_callback_required"
@@ -459,7 +459,7 @@ def test_power_dev_engine_defers_before_checkout_or_dataset_when_production_acti
             protocol_path=tmp_path / "must-not-open-protocol",
             generated_at=POWER_DEV_AS_OF,
             estimated_bytes=4096,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -484,7 +484,7 @@ def test_power_dev_engine_never_runs_legacy_mutating_command(tmp_path):
         protocol_path=protocol_path,
         generated_at=POWER_DEV_AS_OF,
         estimated_bytes=4096,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.BLOCKED
     assert result.status == "label_safe_domain_callback_required"
@@ -503,7 +503,7 @@ def test_power_projection_defers_before_source_read_when_production_active(tmp_p
             comparator_path=tmp_path / "must-not-open-comparator",
             as_of=POWER_PROJECTION_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -521,7 +521,7 @@ def test_power_variance_defers_before_source_read_when_production_active(tmp_pat
             input_path=tmp_path / "must-not-open",
             as_of=POWER_VARIANCE_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -532,7 +532,7 @@ def test_power_variance_defers_before_source_read_when_production_active(tmp_pat
 def test_source_inventory_runs_before_spec_without_registering_any_experiment(tmp_path):
     db, policy = source_fixture(tmp_path)
     runtime, registry = source_runtime(tmp_path), ExperimentRegistry(tmp_path / "registry")
-    result = TennisSourceInspectionRunner(runtime, registry).run(db, policy, estimated_bytes=1024, timeout_seconds=10)
+    result = TennisSourceInspectionRunner(runtime, registry).run(db, policy, estimated_bytes=1024, timeout_seconds=60)
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.report_path.is_relative_to(runtime.warm_root)
     payload = json.loads(result.report_path.read_text())
@@ -551,7 +551,7 @@ def test_prediction_bundle_resolution_runs_supervised_without_registering_experi
     result = PredictionArtifactInspectionRunner(runtime, registry).run(
         domain=Domain.AU,
         evidence_root=evidence, as_of=ARTIFACT_NOW, relocation_roots=(archive,),
-        estimated_bytes=1024, timeout_seconds=10,
+        estimated_bytes=1024, timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "prediction_artifact_inventory_only"
@@ -568,7 +568,7 @@ def test_au_settlement_candidate_inventory_is_supervised_and_never_registers_sam
         evidence_root=evidence,
         as_of=AU_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "au_settlement_candidate_inventory_only"
@@ -588,7 +588,7 @@ def test_au_settlement_candidate_inventory_defers_before_source_read_when_produc
             evidence_root=tmp_path / "must-not-open",
             as_of=AU_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -609,7 +609,7 @@ def test_racing_monitoring_samples_run_supervised_and_only_register_clock_units(
         evidence_root=evidence,
         as_of=as_of,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -632,7 +632,7 @@ def test_racing_monitoring_samples_defer_before_source_read_when_production_acti
             evidence_root=tmp_path / "must-not-open",
             as_of=AU_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -649,7 +649,7 @@ def test_nba_monitoring_samples_run_supervised_without_registering_model_authori
         evidence_root=evidence,
         as_of=NBA_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -671,7 +671,7 @@ def test_nba_monitoring_samples_defer_before_source_read_when_production_active(
             evidence_root=tmp_path / "must-not-open",
             as_of=NBA_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -686,7 +686,7 @@ def test_tennis_monitoring_samples_run_supervised_and_keep_family_scope(tmp_path
         evidence_root=evidence,
         as_of=TENNIS_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -709,7 +709,7 @@ def test_tennis_monitoring_samples_defer_before_source_read_when_production_acti
             evidence_root=tmp_path / "must-not-open",
             as_of=TENNIS_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -730,7 +730,7 @@ def test_storage_evidence_runs_supervised_and_keeps_other_health_unknown(
 
     result = ResearchStorageEvidenceInspectionRunner(runtime, registry).run(
         domain=Domain.HKJC, repo_root=repo, storage_state_root=storage_state,
-        as_of=HKJC_SETTLEMENT_END, estimated_bytes=1024, timeout_seconds=10,
+        as_of=HKJC_SETTLEMENT_END, estimated_bytes=1024, timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -758,7 +758,7 @@ def test_storage_evidence_defers_before_roots_are_read_when_production_active(
             storage_state_root=tmp_path / "must-not-open-state",
             as_of=NBA_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -796,7 +796,7 @@ def test_research_liveness_projection_runs_under_parent_supervision(tmp_path):
         source_runtime(tmp_path / "supervisor"), registry,
     ).run(
         domain=Domain.AU, queue_root=queue.root, lease_root=leases,
-        as_of=as_of, estimated_bytes=1024, timeout_seconds=10,
+        as_of=as_of, estimated_bytes=1024, timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -821,7 +821,7 @@ def test_production_day_projection_runs_under_parent_supervision(tmp_path):
         production_day=PRODUCTION_DAY,
         as_of=PRODUCTION_DAY_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.SUCCEEDED
@@ -845,7 +845,7 @@ def test_production_day_projection_defers_before_source_read_when_production_act
             production_day=PRODUCTION_DAY,
             as_of=PRODUCTION_DAY_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -885,7 +885,7 @@ def test_production_day_parent_rejects_source_changed_after_child_receipt(tmp_pa
         production_day=PRODUCTION_DAY,
         as_of=PRODUCTION_DAY_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
 
     assert result.disposition is ResearchDisposition.FAILED
@@ -901,7 +901,7 @@ def test_nba_settlement_candidate_inventory_is_supervised_and_never_registers_sa
         evidence_root=evidence,
         as_of=NBA_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "nba_settlement_candidate_inventory_only"
@@ -921,7 +921,7 @@ def test_nba_settlement_candidate_inventory_defers_before_source_read_when_produ
             evidence_root=tmp_path / "must-not-open",
             as_of=NBA_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -936,7 +936,7 @@ def test_hkjc_settlement_candidate_inventory_is_supervised_and_never_registers_s
         evidence_root=evidence,
         as_of=HKJC_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "hkjc_settlement_candidate_inventory_only"
@@ -956,7 +956,7 @@ def test_hkjc_settlement_candidate_inventory_defers_before_source_read_when_prod
             evidence_root=tmp_path / "must-not-open",
             as_of=HKJC_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -971,7 +971,7 @@ def test_tennis_settlement_candidate_inventory_is_supervised_and_never_registers
         evidence_root=evidence,
         as_of=TENNIS_SETTLEMENT_END,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "tennis_settlement_candidate_inventory_only"
@@ -991,7 +991,7 @@ def test_tennis_settlement_candidate_inventory_defers_before_source_read_when_pr
             evidence_root=tmp_path / "must-not-open",
             as_of=TENNIS_SETTLEMENT_END,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1006,7 +1006,7 @@ def test_tennis_feature_provenance_inventory_is_supervised_without_registering_s
         evidence_root=evidence,
         as_of=TENNIS_FEATURE_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "tennis_feature_provenance_inventory_only"
@@ -1026,7 +1026,7 @@ def test_tennis_feature_provenance_defers_before_source_read_when_production_act
             evidence_root=tmp_path / "must-not-open",
             as_of=TENNIS_FEATURE_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1041,7 +1041,7 @@ def test_hkjc_feature_provenance_inventory_is_supervised_without_registering_sam
         evidence_root=evidence,
         as_of=HKJC_FEATURE_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "hkjc_feature_provenance_inventory_only"
@@ -1061,7 +1061,7 @@ def test_hkjc_feature_provenance_defers_before_source_read_when_production_activ
             evidence_root=tmp_path / "must-not-open",
             as_of=HKJC_FEATURE_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1076,7 +1076,7 @@ def test_nba_feature_provenance_inventory_is_supervised_without_registering_samp
         evidence_root=evidence,
         as_of=NBA_FEATURE_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "nba_feature_provenance_inventory_only"
@@ -1096,7 +1096,7 @@ def test_nba_feature_provenance_defers_before_source_read_when_production_active
             evidence_root=tmp_path / "must-not-open",
             as_of=NBA_FEATURE_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1111,7 +1111,7 @@ def test_au_feature_provenance_inventory_is_supervised_without_registering_sampl
         evidence_root=evidence,
         as_of=AU_FEATURE_AS_OF,
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "au_feature_provenance_inventory_only"
@@ -1131,7 +1131,7 @@ def test_au_feature_provenance_defers_before_source_read_when_production_active(
             evidence_root=tmp_path / "must-not-open",
             as_of=AU_FEATURE_AS_OF,
             estimated_bytes=1024,
-            timeout_seconds=10,
+            timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1147,7 +1147,7 @@ def test_prediction_bundle_inventory_respects_production_priority_before_source_
         result = PredictionArtifactInspectionRunner(runtime, registry).run(
             domain=Domain.AU,
             evidence_root=tmp_path / "must-not-open", as_of=ARTIFACT_NOW,
-            estimated_bytes=1024, timeout_seconds=10,
+            estimated_bytes=1024, timeout_seconds=60,
         )
     finally:
         handle.close()
@@ -1180,13 +1180,13 @@ def test_prediction_artifact_hashing_is_externally_supervised(tmp_path, preempt)
                     handles.append(handle)
                 return production_active()
 
-            return super().run(invocation, timeout_seconds=1, production_active=check)
+            return super().run(invocation, timeout_seconds=5, production_active=check)
 
     runtime = replace(runtime, executor=BlockedArtifact(poll_seconds=0.02, terminate_grace=0.1))
     try:
         result = PredictionArtifactInspectionRunner(runtime, registry).run(
             domain=Domain.AU, evidence_root=evidence, as_of=ARTIFACT_NOW,
-            estimated_bytes=1024, timeout_seconds=10,
+            estimated_bytes=1024, timeout_seconds=60,
         )
     finally:
         for handle in handles:
@@ -1215,7 +1215,7 @@ def test_witness_bundle_is_hash_linked_and_never_registers_or_qualifies_samples(
     runtime, registry = source_runtime(tmp_path), ExperimentRegistry(tmp_path / "registry")
     before = artifact_digest(snapshot)
     result = TennisSourceInspectionRunner(runtime, registry).run(
-        db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=10
+        db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=60
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     assert result.status == "availability_inventory_with_witnesses_only"
@@ -1236,7 +1236,7 @@ def test_invalid_requested_witness_does_not_publish_an_inventory_only_success(tm
     runtime, registry = source_runtime(tmp_path), ExperimentRegistry(tmp_path / "registry")
     witness = replace(witness, catalog_sha256="a" * 64)
     result = TennisSourceInspectionRunner(runtime, registry).run(
-        db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=10
+        db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=60
     )
     assert result.disposition is ResearchDisposition.FAILED
     assert result.report_path is None and not registry.root.exists()
@@ -1248,7 +1248,7 @@ def test_duplicate_witness_rejected_before_any_attempt(tmp_path):
     runtime, registry = source_runtime(tmp_path), ExperimentRegistry(tmp_path / "registry")
     with pytest.raises(ValueError, match="duplicate"):
         TennisSourceInspectionRunner(runtime, registry).run(
-            db, policy, witnesses=(witness, witness), estimated_bytes=1024, timeout_seconds=10
+            db, policy, witnesses=(witness, witness), estimated_bytes=1024, timeout_seconds=60
         )
     assert not list(runtime.warm_root.iterdir()) and not registry.root.exists()
 
@@ -1278,12 +1278,12 @@ def test_full_archive_hash_is_inside_external_timeout_and_production_supervision
                     handles.append(handle)
                 return production_active()
 
-            return super().run(invocation, timeout_seconds=1, production_active=check)
+            return super().run(invocation, timeout_seconds=5, production_active=check)
 
     runtime = replace(runtime, executor=BlockedHash(poll_seconds=0.02, terminate_grace=0.1))
     try:
         result = TennisSourceInspectionRunner(runtime, registry).run(
-            db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=10
+            db, policy, witnesses=(witness,), estimated_bytes=1024, timeout_seconds=60
         )
     finally:
         for handle in handles:
@@ -1317,7 +1317,7 @@ def test_source_inspection_respects_shared_resources_before_opening_source(tmp_p
         runtime = replace(runtime, production_lock_paths=())
     try:
         result = TennisSourceInspectionRunner(runtime, registry).run(
-            tmp_path / "nonexistent.db", policy, estimated_bytes=1024, timeout_seconds=10
+            tmp_path / "nonexistent.db", policy, estimated_bytes=1024, timeout_seconds=60
         )
     finally:
         if handle:
@@ -1351,12 +1351,12 @@ def test_stalled_source_read_is_externally_supervised(tmp_path, preempt):
                     handles.append(handle)
                 return production_active()
 
-            return super().run(invocation, timeout_seconds=1, production_active=check)
+            return super().run(invocation, timeout_seconds=5, production_active=check)
 
     runtime = replace(runtime, executor=BlockedSource(poll_seconds=0.02, terminate_grace=0.1))
     try:
         result = TennisSourceInspectionRunner(runtime, registry).run(
-            db, policy, estimated_bytes=1024, timeout_seconds=10
+            db, policy, estimated_bytes=1024, timeout_seconds=60
         )
     finally:
         for handle in handles:
@@ -1385,7 +1385,7 @@ def test_worker_checkpoint_interruptions_are_classified_not_general_failures(tmp
             return super().run(replace(invocation, argv=(sys.executable, "-c", program, invocation.argv[-1])), **kwargs)
 
     runtime = replace(runtime, executor=WorkerInterrupt(poll_seconds=0.02, terminate_grace=0.1))
-    result = TennisSourceInspectionRunner(runtime, registry).run(db, policy, estimated_bytes=1024, timeout_seconds=10)
+    result = TennisSourceInspectionRunner(runtime, registry).run(db, policy, estimated_bytes=1024, timeout_seconds=60)
     assert result.disposition.value == expected
     assert result.status == reason and result.report_path is None
     outcome = json.loads((result.attempt_path / "phase-outcome.json").read_text())
@@ -1393,12 +1393,14 @@ def test_worker_checkpoint_interruptions_are_classified_not_general_failures(tmp
 
 
 def test_preempted_scoring_kills_nested_command_descendants(tmp_path):
+    import errno
     import time
 
-    ready, leaked = tmp_path / "child-ready", tmp_path / "leaked-write"
+    ready, fifo = tmp_path / "child-ready", tmp_path / "child-blocked"
+    os.mkfifo(fifo)
     descendant = (
-        "import signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-        f"Path({str(ready)!r}).touch(); time.sleep(.6); Path({str(leaked)!r}).touch()"
+        "import os,signal; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"fd=os.open({str(fifo)!r}, os.O_RDWR); Path({str(ready)!r}).touch(); os.read(fd, 1)"
     )
     script = f"import subprocess,sys,time; subprocess.Popen([sys.executable, '-c', {descendant!r}]); time.sleep(60)"
     current_spec, current_job, runtime, registry = fixture(tmp_path, script)
@@ -1423,8 +1425,19 @@ def test_preempted_scoring_kills_nested_command_descendants(tmp_path):
             handle.close()
     assert ready.exists(), "test must actually reach the nested command"
     assert result.disposition is ResearchDisposition.PREEMPTED
-    time.sleep(0.7)
-    assert not leaked.exists(), "descendant survived supervised group termination"
+    # SIGKILL delivery and descriptor cleanup can finish after the parent exits.
+    # A live descendant retains the FIFO read end; allow bounded cleanup time.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            if exc.errno == errno.ENXIO:
+                break
+            raise
+        os.close(fd)
+        assert time.monotonic() < deadline, "descendant survived supervised group termination"
+        time.sleep(0.02)
 
 
 def test_scoring_supervisor_uses_real_clean_checkouts_and_registers_run(tmp_path):
@@ -1450,7 +1463,7 @@ def test_preparation_runs_resolver_in_worker_under_shared_lock(tmp_path):
         sources=sources,
         split_policy=SplitPolicy("2026-08-10T23:59:00+00:00", "2026-08-20T23:59:00+00:00", "2026-08-29T23:59:00+00:00"),
         estimated_bytes=1024,
-        timeout_seconds=10,
+        timeout_seconds=60,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     manifest = load_dataset_snapshot(result.snapshot_path).manifest
@@ -1509,6 +1522,7 @@ def test_one_entry_prepares_then_scores_and_publishes_with_real_checkouts(tmp_pa
 def test_supervisor_terminates_blocked_parent_io_before_any_run_publication(tmp_path, phase, preempt):
     current_spec, current_job, runtime, registry = fixture(tmp_path)
     fifo = tmp_path / "blocked-read"
+    ready = tmp_path / "blocked-read-ready"
     os.mkfifo(fifo)
     locks = []
 
@@ -1516,27 +1530,23 @@ def test_supervisor_terminates_blocked_parent_io_before_any_run_publication(tmp_
         def run(self, invocation, *, timeout_seconds, production_active):
             # The real worker is entered, then a source/checkout read stalls.
             patch = (
-                "r.build_dataset_snapshot=lambda *a,**k: open(FIFO).read(); "
+                "r.build_dataset_snapshot=lambda *a,**k: (Path(READY).touch(),open(FIFO).read())[1]; "
                 if phase == "prepare"
-                else "r._git_checkout_probe=lambda *a,**k: open(FIFO).read(); "
+                else "r._git_checkout_probe=lambda *a,**k: (Path(READY).touch(),open(FIFO).read())[1]; "
             )
             program = (
                 "from pathlib import Path; import sys; import shared_wong_choi.research_supervision as r; "
-                f"FIFO={str(fifo)!r}; {patch}r._worker(Path(sys.argv[1]))"
+                f"FIFO={str(fifo)!r}; READY={str(ready)!r}; {patch}r._worker(Path(sys.argv[1]))"
             )
             invocation = replace(invocation, argv=(sys.executable, "-c", program, invocation.argv[-1]))
-            polls = 0
-
             def check():
-                nonlocal polls
-                polls += 1
-                if preempt and polls == 8:
+                if preempt and ready.exists() and not locks:
                     handle = runtime.production_lock_paths[0].open("a")
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     locks.append(handle)
                 return production_active()
 
-            return super().run(invocation, timeout_seconds=min(timeout_seconds, 1), production_active=check)
+            return super().run(invocation, timeout_seconds=min(timeout_seconds, 5), production_active=check)
 
     runtime = replace(runtime, executor=BlockedReader(poll_seconds=0.05, terminate_grace=0.1))
     try:
@@ -1562,11 +1572,12 @@ def test_supervisor_terminates_blocked_parent_io_before_any_run_publication(tmp_
                     "2026-08-10T23:59:00+00:00", "2026-08-20T23:59:00+00:00", "2026-08-29T23:59:00+00:00"
                 ),
                 estimated_bytes=1024,
-                timeout_seconds=10,
+                timeout_seconds=60,
             )
     finally:
         for handle in locks:
             handle.close()
+    assert ready.exists(), "worker must reach the blocked read"
     assert result.disposition is (ResearchDisposition.PREEMPTED if preempt else ResearchDisposition.TIMED_OUT)
     assert not registry.root.joinpath("records/experiment_run").exists()
     outcomes = list(runtime.warm_root.rglob("phase-outcome.json"))

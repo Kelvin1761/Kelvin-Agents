@@ -84,7 +84,7 @@ class PreseasonHistoryTests(unittest.TestCase):
         game = {'name': 'Houston Rockets at Dallas Mavericks', 'date': '2026-10-09T12:10:00Z',
                 'away': {'name': 'Houston Rockets', 'abbreviation': 'HOU'},
                 'home': {'name': 'Dallas Mavericks', 'abbreviation': 'DAL'}}
-        with mock.patch.object(extractor, 'fetch_team_roster', return_value=[]) as roster, mock.patch.object(extractor, 'fetch_team_injuries', return_value={}):
+        with mock.patch('nba_minutes.game_context', return_value={}), mock.patch.object(extractor, 'fetch_team_roster', return_value=[]) as roster, mock.patch.object(extractor, 'fetch_team_injuries', return_value={}):
             package = extractor.extract_single_game(game, {}, {}, {}, {})
         self.assertTrue(all(c.args[1] == '2026-27' for c in roster.call_args_list))
         self.assertEqual(package['meta']['statistics_season'], '2025-26')

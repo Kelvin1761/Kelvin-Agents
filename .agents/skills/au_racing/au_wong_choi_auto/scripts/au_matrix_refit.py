@@ -222,11 +222,15 @@ def cmd_verify(ds, _args):
     mine = ds.ability(ds.dim_matrix(MATRIX_DISPLAY_GAINS), MATRIX_WEIGHTS)
     # 對照組：真正行一次 map_features_to_matrix_scores（唔用 numpy 捷徑）
     slow = np.array([
-        compose_matrix_score(map_features_to_matrix_scores(r["features"]))
-        + float(r["wet"] or 0.0)
-        + float(r.get("proven_class") or 0.0)
-        + float(r.get("full_time", r.get("full_time_speed_feature", 0)) or 0.0)
-        + float(r.get("draw", r.get("draw_feature", 0)) or 0.0)
+        round(compose_matrix_score(map_features_to_matrix_scores(r["features"]))
+              + float(r["wet"] or 0.0)
+              + (float(r.get("proven_class") or 0.0)
+                 + float(r.get("full_time", r.get("full_time_speed_feature", 0)) or 0.0)
+                 + float(r.get("draw", r.get("draw_feature", 0)) or 0.0)
+                 + float(r.get("old_horse") or 0.0)
+                 + float(r.get("trainer_residual") or 0.0)
+                 + float(r.get("people_prize") or 0.0)
+                 + float(r.get("speed") or 0.0)), 4)
         for r in ds.rows])
     for label, ref in (("真引擎存檔 ability", ds.engine_ability),
                        ("map_features_to_matrix_scores", slow)):

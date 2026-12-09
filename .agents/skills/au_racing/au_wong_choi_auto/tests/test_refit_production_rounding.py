@@ -44,3 +44,21 @@ def test_publication_rounding_preserves_python_half_cases_and_overlay_sum(tmp_pa
         pure = round(compose_matrix_score(matrices, ordered), 4)
         expected = round(pure + 0.00005 + 0.12345, 4)
         assert ds.ability(ds.dim_matrix(), weights)[0] == expected
+
+
+def test_verify_includes_all_fixed_overlays_and_rounds(tmp_path, capsys):
+    features = {'class_score': 57.7, 'rating_score': 57.7}
+    row = {'n': 1, 'features': features, 'wet': 0.12345,
+           'proven_class': 0.2, 'full_time': -0.4, 'draw': 0.3,
+           'old_horse': -1.5, 'trainer_residual': 0.4,
+           'people_prize': 0.6, 'speed': 0.7}
+    overlays = sum(row[k] for k in ('proven_class', 'full_time', 'draw',
+                                      'old_horse', 'trainer_residual', 'people_prize', 'speed'))
+    row['ability'] = round(compose_matrix_score(map_features_to_matrix_scores(features))
+                           + row['wet'] + overlays, 4)
+    path = tmp_path / 'fixture.json'
+    path.write_text(json.dumps({'races': [{'rows': [row]}]}))
+    refit.cmd_verify(refit.Dataset(path), None)
+    output = capsys.readouterr().out
+    assert len(output.splitlines()) == 2
+    assert all('max|Δ|=0.000000' in line for line in output.splitlines())

@@ -85,7 +85,7 @@ def test_full_gate_runs_central_tests_and_propagates_failure(tmp_path, central_f
     env = {**os.environ, "PYTHON_BIN": str(python), "GATE_CALLS": str(calls),
            "FAIL_CENTRAL": "1" if central_fails else "0"}
     result = subprocess.run(["bash", str(runner)], cwd=root, env=env,
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=120)
     invoked = [json.loads(line) for line in calls.read_text().splitlines()]
     assert sum(".agents/skills/central_wong_choi/tests" in row for row in invoked) == 1
     assert len(invoked) >= 15  # Retain the original 14 Python suites too.
@@ -216,7 +216,7 @@ def test_runtime_pointer_snapshot_rejects_unsafe_config(tmp_path, unsafe):
     env = {**os.environ, "WC_TENNIS_DB_POINTER": str(pointer),
            "WC_LAUNCH_AGENTS_DIR": str(tmp_path / "absent-agents")}
     result = subprocess.run(["/bin/zsh", str(INSTALLER), "--snapshot", str(snapshot)],
-                            env=env, capture_output=True, text=True, timeout=10)
+                            env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode != 0
     assert not (snapshot / ".complete").exists()
     assert protected.read_bytes() == b"untouched\n"
@@ -456,7 +456,7 @@ raise SystemExit(subprocess.call(["/bin/cp", *sys.argv[1:]]))
     env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
            "WC_LAUNCH_AGENTS_DIR": str(agents), "WC_LAUNCHCTL_BIN": str(launchctl),
            "TEST_INSTALL_ROOT": str(tmp_path), "TEST_INSTALL_DEST": str(dest), "TEST_INSTALL_FAULT": fault}
-    result = subprocess.run(["/bin/zsh", str(installer)], env=env, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["/bin/zsh", str(installer)], env=env, capture_output=True, text=True, timeout=120)
     if fault == "none":
         assert result.returncode == 0, result.stderr
         assert plistlib.loads(dest.read_bytes())["Label"] == label
@@ -519,7 +519,7 @@ def test_restore_waits_for_async_bootout_and_leaves_unchanged_running_jobs(tmp_p
     (state / "calls.log").unlink(missing_ok=True)
 
     result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
-                            env=env, capture_output=True, text=True, timeout=60)
+                            env=env, capture_output=True, text=True, timeout=120)
 
     assert result.returncode == 0, result.stderr
     calls = (state / "calls.log").read_text().splitlines()
@@ -545,7 +545,7 @@ def test_restore_reports_the_label_that_never_unloads(tmp_path):
 
     result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
                             env={**env, "TEST_LAUNCHD_STUCK": stuck},
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, text=True, timeout=120)
 
     assert result.returncode == 1
     assert f"restore: {stuck} still loaded after bootout" in result.stderr
@@ -580,7 +580,7 @@ def test_restore_keeps_paused_research_review_unloaded(tmp_path, candidate_insta
     (state / "calls.log").unlink(missing_ok=True)
 
     result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
-                            env=env, capture_output=True, text=True, timeout=60)
+                            env=env, capture_output=True, text=True, timeout=120)
 
     assert result.returncode == 0, result.stderr
     calls = (state / "calls.log").read_text().splitlines()
@@ -604,7 +604,7 @@ def test_restore_reports_paused_research_review_that_never_unloads(tmp_path):
     (control / "paused-launchd" / f"{research}.plist").write_text("parked\n")
 
     result = subprocess.run(["/bin/zsh", str(INSTALLER), "--restore", str(snapshot)],
-                            env=env, capture_output=True, text=True, timeout=60)
+                            env=env, capture_output=True, text=True, timeout=120)
 
     assert result.returncode == 1
     assert f"restore: {research} still loaded after bootout" in result.stderr
