@@ -1321,8 +1321,20 @@ def main(argv=None) -> int:
     if a.cmd == "daily":
         r = daily(a.domain, a.date, a.telegram, Path(a.output_dir) if a.output_dir else None, a.force)
         if r.get("status") != "busy":          # 另一個程序做緊同一日：唔好疊住開調查員（Sol 2026-11-29）
-            _investigate_after(a.domain, a.date, a.output_dir)
-            _archive_after(a.output_dir)
+            if a.domain == "tennis":
+                _archive_after(a.output_dir)
+                cmd = [sys.executable, str(HERE / "review_investigator.py"), "daily",
+                       "--domain", "tennis", "--date", a.date]
+                if a.output_dir:
+                    cmd += ["--output-dir", a.output_dir]
+                try:
+                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                except OSError as exc:
+                    print(f"investigator 啟動失敗：{exc}", file=sys.stderr)
+            else:
+                _investigate_after(a.domain, a.date, a.output_dir)
+                _archive_after(a.output_dir)
     elif a.cmd == "weekly":
         r = weekly(a.telegram)
     elif a.cmd == "retry-pending":
