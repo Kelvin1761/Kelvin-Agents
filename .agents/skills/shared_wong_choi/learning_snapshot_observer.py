@@ -39,11 +39,14 @@ def manifests(data_root=None):
     base = Path(data_root) if data_root is not None else paths.DATA_ROOT
     homes = {'au': base / 'Wong Choi Horse Race Analysis' / 'AU_Racing',
              'hkjc': base / 'Wong Choi Horse Race Analysis' / 'HK_Racing',
-             'nba': base / 'Wong Choi NBA Analysis'}
-    if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS}
+             'nba': base / 'Wong Choi NBA Analysis',
+             'tennis': base / 'Wong Choi Tennis Analysis'}
+    if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS, 'tennis': paths.TENNIS_ANALYSIS}
     for domain, home in homes.items():
         if not home.is_dir(): raise FileNotFoundError('snapshot source root missing: ' + str(home))
-        names = ('_prediction_snapshots', 'Prediction_Snapshots') if domain != 'nba' else ('_prediction_snapshots',)
+        names = (('Learning_Snapshots',) if domain == 'tennis' else
+                 ('_prediction_snapshots',) if domain == 'nba' else
+                 ('_prediction_snapshots', 'Prediction_Snapshots'))
         def scan_error(exc): raise exc
         for parent, dirs, _ in os.walk(home, onerror=scan_error, followlinks=False):
             candidates = [name for name in dirs if not name.startswith('.')
@@ -52,7 +55,7 @@ def manifests(data_root=None):
             dirs[:] = [name for name in candidates if name not in names]
             for dirname in sorted(set(candidates) & set(names)):
                 folder = Path(parent) / dirname
-                if domain != 'nba':
+                if domain in ('au', 'hkjc'):
                     # Never follow an offload marker, even when the archive is online.
                     if paths.snapshot_offload_marker(folder.parent, dirname).exists(): continue
                     if paths.prediction_snapshot_dir(folder.parent, dirname) != folder: continue

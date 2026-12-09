@@ -212,10 +212,41 @@ def _nba(manifest, sources, key, atom, *, time_only=False):
     return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
 
 
+def _tennis(manifest, sources, key, atom, *, time_only=False):
+    if set(key) != {'match_id', 'prop_id'} or any(type(key[k]) not in (int, str) or not str(key[k]) for k in key):
+        raise ValueError('incomplete_entity_key')
+    if 'learning_seal.json' not in sources:
+        raise ValueError('no_seal')
+    seal = _json(sources['learning_seal.json'])
+    if seal.get('match_date') != manifest.get('event_id') or _utc(seal['decided_at']) != _utc(manifest['created_at']):
+        raise ValueError('entity_key_mismatch')
+    event = _one([e for e in seal['events'] if type(e.get('event_id')) is type(key['match_id']) and e['event_id'] == key['match_id']], 'entity_key_mismatch')
+    picks = [p for p in seal['picks'] if type(p.get('event_id')) is type(key['match_id']) and p['event_id'] == key['match_id'] and type(p.get('prop_id')) is type(key['prop_id']) and p['prop_id'] == key['prop_id']]
+    if not picks:
+        raise ValueError('entity_key_mismatch')
+    status = event.get('status')
+    if status not in ('ok', 'conflict', 'missing'):
+        raise ValueError('unavailable')
+    start = event.get('start_utc')
+    if start is None:
+        raise ValueError('unavailable')
+    start = _utc(start).isoformat()
+    if not time_only:
+        if status != 'ok':
+            raise ValueError('unavailable')
+        if atom != 'featured:精選':
+            raise ValueError('atom_unsupported_no_seal')
+        if not any(p.get('arm') == 'live' for p in picks):
+            raise ValueError('atom_mismatch')
+    return {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
+            'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status}
+
+
 EXTRACTORS = {
     'au': (_racing, ('logic', 'race_start_times')),
     'hkjc': (_racing, ('logic', 'racecard')),
     'nba': (_nba, ('model_legs', 'tip_off')),
+    'tennis': (_tennis, ('learning_seal',)),
 }
 
 
@@ -316,11 +347,9 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
     """
     if type(domain) is not str or (atom is not None and type(atom) is not str) or type(extractor_id) is not str:
         return False, ['invalid_input'], None
-    if domain == 'tennis':
-        return False, ['no_independent_seal'], None
     if domain == 'nba' and isinstance(atom, str) and atom.split(':', 1)[0] == 'picked':
         return False, ['atom_unsupported_no_seal'], None
-    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc', 'nba')) or (atom is not None and atom not in atoms().get(domain, [])):
+    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc', 'nba', 'tennis')) or (atom is not None and atom not in atoms().get(domain, [])):
         return False, ['unknown_atom_or_domain'], None
     if extractor_id != domain + '-v1':
         return False, ['unknown_extractor'], None
@@ -365,7 +394,9 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                     partial['event_start'] = _utc(seal['races'][str(entity_key['race'])]).isoformat()
                 return False, ['unavailable'], partial
         available = _utc(manifest['created_at'])
-        if atom is None and domain == 'nba':
+        if atom is None and domain == 'tennis':
+            extracted = _tennis(manifest, verified_sources, entity_key, atom, time_only=True)
+        elif atom is None and domain == 'nba':
             extracted = _nba(manifest, verified_sources, entity_key, atom, time_only=True)
         elif atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
@@ -530,4 +561,41 @@ def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None
         else:
             samples.extend(ev for _, ev in active)
     samples.sort(key=lambda ev: (_utc(ev['event_start']), ev['entity_key']['game'], ev['entity_key']['player'], ev['entity_key']['market'], ev['entity_key']['line'], ev['entity_key']['side']))
+    return {'samples': samples, 'excluded': excluded}
+
+
+def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=None):
+    """Group all sealed versions by match ID and enforce the earliest known start."""
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0}
+    groups = {}
+    for snapshot in snapshots:
+        key = snapshot['entity_key']
+        args = dict(manifest_bytes=snapshot['manifest_bytes'], sources=snapshot['sources'],
+                    extractor_id='tennis-v1', observation_root=observation_root, comparison_only=True)
+        time_ok, _, time_ev = validate_sealed_extract('tennis', None, key, **args)
+        ok, reasons, ev = validate_sealed_extract('tennis', atom, key, **args)
+        group = groups.setdefault((type(key['match_id']).__name__, key['match_id']), [])
+        reason = None if ok else reasons[0]
+        if ev is not None and ev['status'] != 'ok':
+            reason = 'unavailable'
+        group.append((reason, ev, time_ev if time_ok else None,
+                      snapshot.get('comparison_only') is True))
+    samples = []
+    for entries in groups.values():
+        starts = [_utc(t['event_start']) for _, _, t, _ in entries if t is not None]
+        cutoff = min(starts) if starts else None
+        for reason, ev, _, comparison in entries:
+            if comparison:
+                continue
+            if reason:
+                excluded['no_seal' if reason == 'no_seal' else 'unavailable'] += 1
+            elif ev['observed_at'] is None:
+                excluded['no_witness'] += 1
+            elif registered_at is None or cutoff is None or not valid_witness(
+                    ev['decision_at'], ev['observed_at'], ev['event_start'],
+                    registered_at=registered_at, cutoff=cutoff) or _utc(ev['decision_at']) >= cutoff:
+                excluded['order'] += 1
+            else:
+                samples.append({**ev, 'cutoff': cutoff.isoformat()})
+    samples.sort(key=lambda ev: (_utc(ev['event_start']), str(ev['entity_key']['match_id']), str(ev['entity_key']['prop_id'])))
     return {'samples': samples, 'excluded': excluded}
