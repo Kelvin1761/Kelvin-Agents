@@ -44,6 +44,14 @@ DESIGN_EFFECT = 1.5      # 同場馬／同場波嘅腿互相相關（Sol）：�
 BOOT = 2000
 
 
+def hk_today():
+    scripts = REPO / ".agents" / "skills" / "hkjc_racing" / "hkjc_wong_choi_auto" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine.live_priors import hk_today as today
+    return today()
+
+
 def control_root() -> Path:
     for var in ("WONGCHOI_CONTROL_STATE_ROOT", "WC_TEST_CONTROL_ROOT"):
         override = os.environ.get(var, "").strip()
@@ -75,7 +83,8 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     root = M.default_root(platform)
     core = PR._core()
     nxt = (Date.fromisoformat(until) + timedelta(days=1)).isoformat()
-    races, _ = M.collect(platform, root, until=nxt)
+    kwargs = {"fail_offline": True} if platform == "hkjc" and sealed_hkjc_atoms else {}
+    races, _ = M.collect(platform, root, until=nxt, **kwargs)
     races = [r for r in races if r.get("published_at")]
     wf = M.walk_forward(races, platform)
     want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
@@ -263,17 +272,20 @@ def _effective_state(h: dict) -> str:
 
 def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledger: Path | None = None) -> dict:
     """先喺鎖外面計（讀成個窗口要幾分鐘，唔好阻住 review_ai.register），之後攞鎖重讀帳、只更新仲係 watching 嘅。"""
-    today = today or Date.today().isoformat()
+    default_today = today or Date.today().isoformat()
     path = Path(ledger) if ledger is not None else ledger_path()
     if not path.exists():
         return {"judged": [], "watching": 0}
-    todo = [h for h in _read_ledger(path)
-            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
+    entries = _read_ledger(path)
+    hk_date = today or (hk_today().isoformat() if any(h.get("domain") == "hkjc" for h in entries) else default_today)
+    todo = [h for h in entries
+            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < (hk_date if h.get("domain") == "hkjc" else default_today)
             and h.get("born")]
     cache: dict[tuple, list] = {}
     updates: dict[str, dict] = {}
     basis: dict[str, tuple] = {}
     for h in todo:
+        today = hk_date if h.get("domain") == "hkjc" else default_today
         key = (h.get("domain"), h["born"])
         basis[h["id"]] = _basis(h)
         if key not in cache:

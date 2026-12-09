@@ -30,6 +30,11 @@ from review_ai import mechanism_key
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 SYDNEY = ZoneInfo('Australia/Sydney')
+HONG_KONG = ZoneInfo('Asia/Hong_Kong')
+
+
+def domain_zone(domain):
+    return HONG_KONG if domain == 'hkjc' else SYDNEY
 NORMAL = NormalDist()
 ALPHA = .05
 SCREEN_MIN_DAYS = {"au": 30, "hkjc": 20, "nba": 30, "tennis": 30}
@@ -87,7 +92,7 @@ def make_family(domain, quarter, now):
     payload = dict(family_id=f'{domain}-L4-{quarter}', domain=domain, quarter=quarter,
                    alpha=ALPHA, correction='holm', members=build_members(domain, quarter),
                    sealed_at=now.astimezone(timezone.utc).isoformat(),
-                   sealed_late=now.astimezone(SYDNEY).date() >= quarter_bounds(quarter)[0])
+                   sealed_late=now.astimezone(domain_zone(domain)).date() >= quarter_bounds(quarter)[0])
     payload['sha256'] = dsl.family_digest(payload)
     return payload
 
@@ -228,9 +233,9 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     now = now or datetime.now(timezone.utc)
     custom_rows_fn = rows_fn
     start, end = quarter_bounds(quarter)
-    if end > now.astimezone(SYDNEY).date():
+    if end > now.astimezone(domain_zone(domain)).date():
         raise ValueError('quarter has not ended')
-    if not force and now.astimezone(SYDNEY).date() < end + timedelta(days=7):
+    if not force and now.astimezone(domain_zone(domain)).date() < end + timedelta(days=7):
         raise ValueError('screen is due on the eighth day after quarter end')
     formal_path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -252,7 +257,7 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         if path.exists() and not force:
             return 'skipped'
         presealed = (not family.get('sealed_late', False) and
-                     datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY))
+                     datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), domain_zone(domain)))
         since, until = (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat()
         if custom_rows_fn is not None:
             raw_rows = custom_rows_fn(domain, since, until)
@@ -329,25 +334,34 @@ def main(argv=None):
             p.add_argument('--force', action='store_true')
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
-    today = now.astimezone(SYDNEY).date()
-    if args.due:
-        if args.quarter or (args.command == 'run' and args.force):
-            parser.error('--due cannot be combined with --quarter or --force')
-        start, end = quarter_bounds(quarter_of(today))
-        quarter = quarter_of(start - timedelta(days=1)) if args.command == 'run' else quarter_of(end)
-    else:
-        if not args.quarter:
-            parser.error('--quarter required')
-        quarter = args.quarter
-    start, end = quarter_bounds(quarter)
-    if args.command == 'seal' and quarter < quarter_of(today):
-        parser.error('cannot seal a past quarter')
-    if args.command == 'run' and not args.force and today < end + timedelta(days=7):
-        parser.error('screen is due on the eighth day after quarter end')
+    if args.due and (args.quarter or (args.command == 'run' and args.force)):
+        parser.error('--due cannot be combined with --quarter or --force')
+    if not args.due and not args.quarter:
+        parser.error('--quarter required')
+    if not args.due:
+        _, requested_end = quarter_bounds(args.quarter)
+        for domain in (args.domain,) if args.domain else DOMAINS:
+            today = now.astimezone(domain_zone(domain)).date()
+            if args.command == 'seal' and args.quarter < quarter_of(today):
+                parser.error('cannot seal a past quarter')
+            if args.command == 'run' and not args.force and today < requested_end + timedelta(days=7):
+                parser.error('screen is due on the eighth day after quarter end')
     root = judge.control_root()
     statuses = {}
+    manifests = {}
     for domain in (args.domain,) if args.domain else DOMAINS:
+        today = now.astimezone(domain_zone(domain)).date()
+        if args.due:
+            start, end = quarter_bounds(quarter_of(today))
+            quarter = quarter_of(start - timedelta(days=1)) if args.command == 'run' else quarter_of(end)
+        else:
+            quarter = args.quarter
+        start, end = quarter_bounds(quarter)
         try:
+            if args.command == 'seal' and quarter < quarter_of(today):
+                raise ValueError('cannot seal a past quarter')
+            if args.command == 'run' and not args.force and today < end + timedelta(days=7):
+                raise ValueError('screen is due on the eighth day after quarter end')
             if args.command == 'seal':
                 family = seal(domain, quarter, root, now)
                 statuses[domain] = {'status': 'ok', 'sha256': family['sha256']}
@@ -362,7 +376,8 @@ def main(argv=None):
         except Exception as exc:
             statuses[domain] = {'status': 'failed', 'error': f'{type(exc).__name__}: {exc}'}
             print(domain, quarter, statuses[domain])
-    if not getattr(args, 'force', False):
+        manifests.setdefault(quarter, {})[domain] = statuses.get(domain, {'status': 'exploratory'})
+    for quarter, quarter_statuses in manifests.items() if not getattr(args, 'force', False) else ():
         folder = root / 'learning' / ('screens' if args.command == 'run' else 'seal_runs') / quarter
         manifest = folder / 'manifest.json'
         folder.mkdir(parents=True, exist_ok=True)
@@ -370,7 +385,7 @@ def main(argv=None):
             fcntl.flock(lock, fcntl.LOCK_EX)
             old = json.loads(manifest.read_text()) if manifest.exists() else {}
             merged = old.get('domains', {})
-            merged.update(statuses)
+            merged.update(quarter_statuses)
             for domain in DOMAINS:
                 merged.setdefault(domain, {'status': 'failed', 'error': 'not run'})
             payload = {'quarter': quarter, 'domains': merged, 'status': 'failed' if any(v['status'] == 'failed' for v in merged.values()) else 'ok', 'generated_at': now.isoformat()}

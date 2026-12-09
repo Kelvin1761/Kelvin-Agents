@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import quarterly_screen as q
 import learning_arm_dsl as dsl
+import learning_sealed_extract  # Load before tests monkeypatch the DSL catalogue.
 
 
 def test_holm_known_vector_and_missing():
@@ -532,3 +533,11 @@ def test_hkjc_family_scope_skips_unneeded_witness(tmp_path, monkeypatch):
     key = {'meeting': 'm', 'race': 1, 'horse_no': 1}
     assert q.judge.verified_quarterly_hkjc_cohorts(
         {'draw:1檔', 'other'}, tmp_path, key, allowed=frozenset()) == {'other'}
+
+
+def test_hkjc_quarter_boundary_uses_hong_kong_time():
+    instant = datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc)
+    assert q.make_family('hkjc', '2027Q1', instant)['sealed_late'] is False
+    assert q.make_family('au', '2027Q1', instant)['sealed_late'] is True
+    with pytest.raises(ValueError, match='not ended'):
+        q.screen('hkjc', '2026Q4', now=instant, force=True)

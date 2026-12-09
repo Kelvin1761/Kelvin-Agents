@@ -167,7 +167,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     start, end = screen.quarter_bounds(quarter)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    today = now.astimezone(SYDNEY).date()
+    today = now.astimezone(screen.domain_zone(domain)).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
     split = learning_split.optional_split(root, domain)
@@ -225,7 +225,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
     for nomination in data.get('nominations', []):
         member = nomination.get('member')
         if nomination.get('nomination') != 'candidate' or member not in family['members']: continue
-        template = next(((name, t) for name, t in dsl.TEMPLATES.items() if not t.get('template_status') and json.loads(json.dumps(dsl.mechanism_key(domain, [t['atom']], t['direction']))) == member and t['atom'] in dsl.atoms().get(domain, [])), None)
+        template = next(((name, t) for name, t in dsl.TEMPLATES.items() if t['domain'] == domain and quarter >= t.get('min_quarter', '') and not t.get('template_status') and json.loads(json.dumps(dsl.mechanism_key(domain, [t['atom']], t['direction']))) == member and t['atom'] in dsl.atoms().get(domain, [])), None)
         if not template: continue
         name, t = template
         arm_id = domain + '-' + hashlib.sha256(screen.canonical([domain, quarter, member[1], member[2]]).encode()).hexdigest()[:16]
@@ -309,7 +309,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
                     if blocked: power['status'] = blocked
         power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
-                    'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE},
+                    'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE if domain != 'hkjc' else 'through last event start on end_date in Asia/Hong_Kong'},
                     'status': 'l3_full' if watching >= 10 and not profile_error else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256'], 'version': learning_split.split_version(root, domain, split), 'manifest_sha256': split['manifest_sha256']} if split is not None else None}
         proposal['proposal_sha256'] = content_digest(proposal)

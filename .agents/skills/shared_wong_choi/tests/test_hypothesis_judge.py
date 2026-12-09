@@ -213,3 +213,25 @@ def test_changed_basis_during_compute_is_not_written(tmp_path, monkeypatch):
         row = json.loads(led.read_text())
         assert r["judged"] == [] and row["state"] == "watching" and "judged_at" not in row
         assert all(row[k] == v for k, v in change.items())
+
+
+def test_hkjc_sealed_collection_fails_on_offline_meeting(monkeypatch):
+    import pytest
+    import model_probability as M
+    from wongchoi_paths import SnapshotArchiveOffline
+    monkeypatch.setattr(M, '_core', lambda: object())
+    monkeypatch.setattr(M, 'default_root', lambda _: None)
+    monkeypatch.setattr(M, 'meeting_list', lambda *a: [SimpleNamespace(name='2026-12-01_Test')])
+    monkeypatch.setattr(M, 'collect_meeting', lambda *a: ([], 'offline'))
+    with pytest.raises(SnapshotArchiveOffline):
+        J.racing_rows('hkjc', '2026-11-01', '2026-12-02', sealed_hkjc_atoms=True)
+
+
+def test_default_judge_uses_hong_kong_date_for_hkjc(tmp_path, monkeypatch):
+    monkeypatch.setattr(J, 'hk_today', lambda: date(2026, 12, 9))
+    monkeypatch.setattr(J, 'Date', type('SydneyDate', (date,), {'today': classmethod(lambda cls: date(2026, 12, 10))}))
+    ledger = tmp_path / 'hypotheses.jsonl'
+    ledger.write_text(json.dumps(dict(H, domain='hkjc', born='2026-12-01')) + '\n')
+    seen = []
+    J.run(rows_fn=lambda domain, since, until: seen.append(until) or [], ledger=ledger)
+    assert seen == ['2026-12-09']
