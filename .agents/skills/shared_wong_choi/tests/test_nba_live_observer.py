@@ -140,3 +140,35 @@ def test_nba_status_offline_after_rows_read_is_offline(tmp_path, monkeypatch):
     monkeypatch.setattr(observer, 'verified_observations', flip)
     with pytest.raises(observer.WitnessOffline):
         observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), datetime.now(timezone.utc) + timedelta(hours=1))
+
+
+def test_unreadable_nba_archive_manifest_only_pauses_nba(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    put(data / 'Wong Choi Horse Race Analysis' / 'AU_Racing')
+    put(data / 'Wong Choi NBA Analysis', payload=b'')  # empty manifest: bounded read rejects it
+    assert observer.observe(data_root=data, scheduler_root=scheduler) == 1
+    status = json.loads((control / 'learning/snapshot_observer_status.json').read_text())
+    assert status['state'] == 'succeeded' and status['nba_live']['state'] == 'offline'
+
+
+def test_batch_rejects_new_sha_at_old_conflict_path(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    live = put(scheduler, stamp='a', payload=b'X')
+    observer.observe(data_root=data, scheduler_root=scheduler)
+    live.write_bytes(b'Y'); observer.observe(data_root=data, scheduler_root=scheduler)
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    with pytest.raises(observer.WitnessChanged):
+        with observer.observation_batch():
+            observer.first_observation('nba', hashlib.sha256(b'Z').hexdigest(), start)
+            live.write_bytes(b'Z'); observer.observe(data_root=data, scheduler_root=scheduler)
+
+
+def test_nba_status_from_newer_chain_version_is_offline(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    put(scheduler, stamp='a')
+    observer.observe(data_root=data, scheduler_root=scheduler)
+    old_rows = observer.verified_observations()
+    put(scheduler, stamp='b', payload=b'B'); observer.observe(data_root=data, scheduler_root=scheduler)
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kwargs: old_rows)
+    with pytest.raises(observer.WitnessOffline):
+        observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), datetime.now(timezone.utc) + timedelta(hours=1))

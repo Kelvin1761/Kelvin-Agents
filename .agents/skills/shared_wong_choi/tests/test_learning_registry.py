@@ -437,9 +437,12 @@ def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
         if path.parent.name == 'vanished': raise FileNotFoundError(path)
         return original(path, *args, **kwargs)
     monkeypatch.setattr(observer, 'bounded_regular_read', disappearing)
-    with pytest.raises(FileNotFoundError):
-        observer.observe(root=root, data_root=data, now=NOW)
-    assert not Chain(root, 'snapshot_observations').log.exists()
+    # A vanished NBA manifest pauses NBA only (no NBA rows written); other domains keep their heartbeat.
+    observer.observe(root=root, data_root=data, now=NOW)
+    rows = Chain(root, 'snapshot_observations').verify()
+    assert not [r for r in rows if r.get('domain') == 'nba']
+    status = json.loads((Chain(root, 'snapshot_observations').dir / 'snapshot_observer_status.json').read_text())
+    assert status['nba_live']['state'] == 'offline'
 
 
 def test_observation_query_is_read_only_and_fail_closed(tmp_path, monkeypatch):

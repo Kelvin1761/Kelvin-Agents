@@ -156,12 +156,18 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
         # Read the whole inventory before appending: an unreadable source is offline.
         missing = []
         source = manifests(data_root, optional=('nba',), missing=missing)
-        archive = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
-                   for domain, path, relative in source]
+        archive, nba_error = [], None
+        for domain, path, relative in source:
+            try:
+                archive.append((domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest()))
+            except (OSError, ValueError) as exc:
+                if domain != 'nba': raise
+                nba_error = exc  # an unreadable NBA archive pauses NBA only
         live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
         nba_status = {'state': 'succeeded'}
         try:
             if 'nba' in missing: raise FileNotFoundError('NBA archive root missing')
+            if nba_error is not None: raise nba_error
             inventory = (_live_inventory(live) if live is not None else []) + archive
         except (OSError, ValueError) as exc:
             inventory = [item for item in archive if item[0] != 'nba']
@@ -181,7 +187,7 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
             chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
             seen.add(key); paths_seen.add((domain, relative)); count += event != 'alias'
         chain.checkpoint(rows)  # heartbeat even when nothing new
-        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count, 'nba_live': nba_status}
+        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count, 'rows': len(rows), 'nba_live': nba_status}
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
@@ -221,7 +227,11 @@ def observation_batch():
         batch = _BATCH_ROWS.get()
         if batch:
             current = verified_observations()  # Check availability again; retain the fixed inventory.
-            conflicts = lambda rows: {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
+            def conflicts(rows):
+                paths = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
+                # Every SHA ever seen at a conflicted path is quarantined, including later versions.
+                return {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows
+                        if (r.get('domain'), r.get('path')) in paths}
             if conflicts(current) - conflicts(batch[0]):
                 # 讀緊期間出現新衝突：成批作廢，下次重試，唔接受舊見證。
                 raise WitnessChanged('witness conflict appeared during batch')
@@ -242,10 +252,13 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
     from learning_arm_dsl import _utc
     try:
         root = _witness_root(root)
-        def nba_live_ok():
+        def nba_live_ok(used=None):
             status = json.loads(bounded_regular_read(Chain(root, 'snapshot_observations').dir / 'snapshot_observer_status.json'))
             if status.get('nba_live', {}).get('state') != 'succeeded':
                 raise WitnessOffline('NBA live witness offline')
+            # The live status must describe the same chain version the rows came from.
+            if used is not None and status.get('rows') != len(used):
+                raise WitnessOffline('NBA live status does not match witness rows')
         if domain == 'nba': nba_live_ok()
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
@@ -269,7 +282,7 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
             quarantined = {r.get('manifest_sha256') for r in rows
                            if r.get('domain') == 'nba' and ('nba', r.get('path')) in conflicts}
             if manifest_sha256 in quarantined: return None
-            nba_live_ok()  # status may have gone offline while rows were read
+            nba_live_ok(rows)  # status may have gone offline while rows were read
         if not matches: return None
         observed = min(_utc(r['observed_at']) for r in matches)
         decision = _utc(decision_at) if isinstance(decision_at, str) else decision_at
