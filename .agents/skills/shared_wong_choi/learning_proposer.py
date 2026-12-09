@@ -163,6 +163,44 @@ def dev_snapshot(raw, domain, window_end, *, split=None):
     return output, {'rows': len(kept), 'min_date': min(dates).isoformat(), 'max_date': max(dates).isoformat()}
 
 
+def validate_hkjc_prob_mapping(mapping, born):
+    """Validate the mapping signed with an HKJC proposal; never consult live calibration."""
+    import re
+    keys = {'source', 'beta_win', 'beta_source', 'calibration_sha256', 'fit_until'}
+    if not isinstance(mapping, dict) or set(mapping) != keys:
+        raise ValueError('needs_resign: HKJC probability mapping missing')
+    beta = mapping['beta_win']
+    if (mapping['source'] != 'model_probability.v1'
+            or mapping['beta_source'] not in ('current_model', 'reference_all_models')
+            or type(beta) not in (int, float) or not math.isfinite(beta) or beta <= 0
+            or not isinstance(mapping['calibration_sha256'], str)
+            or not re.fullmatch(r'[0-9a-f]{64}', mapping['calibration_sha256'])):
+        raise ValueError('invalid HKJC probability mapping')
+    try:
+        fit_until = date.fromisoformat(mapping['fit_until'])
+        born_day = dsl._utc(born).astimezone(ZoneInfo('Asia/Hong_Kong')).date()
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError('invalid HKJC calibration date') from exc
+    if fit_until >= born_day:
+        raise ValueError('HKJC calibration must precede proposal')
+    return mapping
+
+
+def hkjc_prob_mapping(path, born):
+    raw = Path(path).read_bytes()
+    calibration = dsl.load_dsl_json(raw.decode('utf-8'))
+    current = calibration.get('status') == 'ok'
+    source = calibration if current else calibration.get('reference_all_models')
+    if not isinstance(source, dict) or source.get('status') != 'ok':
+        raise ValueError('HKJC probability calibration unavailable')
+    return validate_hkjc_prob_mapping({
+        'source': 'model_probability.v1', 'beta_win': source.get('beta_win'),
+        'beta_source': 'current_model' if current else 'reference_all_models',
+        'calibration_sha256': hashlib.sha256(raw).hexdigest(),
+        'fit_until': source.get('fit_until'),
+    }, born)
+
+
 def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None, hkjc_offsets=None):
     root = Path(root) if root is not None else hypothesis_judge.control_root()
     start, end = screen.quarter_bounds(quarter)
@@ -241,6 +279,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
                 out.with_suffix('.sha256').unlink()
                 out.unlink()
             else:
+                if domain == 'hkjc':
+                    validate_hkjc_prob_mapping(prior.get('prob_mapping'), prior['born'])
                 if domain == 'hkjc' and hkjc_offsets is not None and hkjc_offsets.get(prior['dsl']['template_id']) != prior['power']['frozen']['delta_logit']:
                     raise ValueError('existing fixed offset differs from proposal')
                 result.append(prior)
@@ -251,6 +291,12 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
             obj.update(version=2, sample_unit=RULES['hkjc']['sample_unit'])
         if domain == 'hkjc':
             import hkjc_registered_arm as hkarm
+            from wongchoi_paths import HK_RACING
+            try:
+                prob_mapping = hkjc_prob_mapping(Path(HK_RACING) / 'HKJC_Prob_Calibration.json', now.isoformat())
+            except (OSError, ValueError, TypeError) as exc:
+                result.append({'arm_id': arm_id, 'dsl': obj, 'status': 'prob_mapping_unavailable', 'reason': str(exc)})
+                continue
             offsets = hkjc_offsets or {}
             delta = offsets.get(name)
             try:
@@ -348,6 +394,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE if domain != 'hkjc' else 'through last event start on end_date in Asia/Hong_Kong'},
                     'status': 'l3_full' if watching >= 10 and (domain == 'hkjc' or not profile_error) else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256'], 'version': learning_split.split_version(root, domain, split), 'manifest_sha256': split['manifest_sha256']} if split is not None else None}
+        if domain == 'hkjc':
+            proposal['prob_mapping'] = prob_mapping
         proposal['proposal_sha256'] = content_digest(proposal)
         if proposal['status'] == 'l3_full' or power['status'] in ('power_profile_missing', 'power_error'):
             # A transient missing prerequisite must never reserve the immutable arm ID.

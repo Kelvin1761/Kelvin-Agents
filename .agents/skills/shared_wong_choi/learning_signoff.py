@@ -58,6 +58,7 @@ def attachments(proposal_path, root):
         paths['weights'] = root / 'learning/frozen' / arm / (sha + '.json')
     if expected_status == 'dev_unavailable':
         import hkjc_registered_arm as hkarm
+        learning_proposer.validate_hkjc_prob_mapping(p.get('prob_mapping'), p['born'])
         hkarm.load_fixed(root, arm, frozen['sha256'], p['dsl']['template_id'], frozen['delta_logit'])
     data = {}
     for name, item in paths.items():
@@ -156,6 +157,7 @@ POWER_SCHEMA = _schema('mode status pass_rate gap_pp coverage seeds window resul
 }
 PROPOSAL_SCHEMA = _schema('arm_id domain quarter born status screen_sha256 proposal_sha256') | {
     'dsl': DSL_SCHEMA, 'metadata': META_SCHEMA, 'power': POWER_SCHEMA,
+    'prob_mapping': _schema('source beta_win beta_source calibration_sha256 fit_until'),
     'split': _schema('domain keys_sha256 version manifest_sha256')}
 FAMILY_SCHEMA = _schema('family_id domain quarter alpha correction sealed_at sealed_late sha256') | {'members': ['list']}
 RESULT_SCHEMA = _schema('arm_id domain gap_pp coverage dev_corpus_sha256 status mode') | {

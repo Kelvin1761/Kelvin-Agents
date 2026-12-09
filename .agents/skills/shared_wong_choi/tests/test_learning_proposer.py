@@ -919,6 +919,9 @@ def test_hkjc_nomination_selects_domain_template_and_respects_min_quarter(tmp_pa
 
 
 def test_hkjc_forward_blind_requires_explicit_offset_and_no_dev(tmp_path, monkeypatch):
+    monkeypatch.setattr(proposer, 'hkjc_prob_mapping', lambda *args: {
+        'source': 'model_probability.v1', 'beta_win': .15, 'beta_source': 'reference_all_models',
+        'calibration_sha256': 'a' * 64, 'fit_until': '2027-04-30'})
     quarter = '2027Q1'
     member = json.loads(json.dumps(dsl.mechanism_key('hkjc', ['days:隔 36–89 日'], 'model_over')))
     family = {'family_id': f'hkjc-L4-{quarter}', 'members': [member]}

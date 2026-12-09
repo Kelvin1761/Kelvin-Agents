@@ -368,8 +368,11 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     start, end = screen.quarter_bounds(quarter)
     if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
     required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
-    if set(candidate) not in (required_candidate, required_candidate | {'split'}): raise ValueError('invalid proposer schema')
     hk_blind = obj['domain'] == 'hkjc' and obj.get('version') == 2
+    allowed = required_candidate | ({'prob_mapping'} if hk_blind else set())
+    if set(candidate) not in (allowed, allowed | {'split'}): raise ValueError('invalid proposer schema; needs_resign' if hk_blind else 'invalid proposer schema')
+    if hk_blind:
+        learning_proposer.validate_hkjc_prob_mapping(candidate['prob_mapping'], candidate['born'])
     split = validate_proposal_split(candidate, root, obj['domain'], proposal_sha, obj=obj)
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
@@ -478,6 +481,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if len(registered) > 1: raise ValueError('duplicate arm ID')
     folder = root / 'learning' / 'arms' / arm_id
     existing = list(folder.glob('*.json')) if folder.exists() else []
+    if hk_blind:
+        content['prob_mapping'] = candidate['prob_mapping']
     if registered and not existing: raise ValueError('registered manifest missing')
     if existing:
         if len(existing) != 1: raise ValueError('conflicting arm manifests')
