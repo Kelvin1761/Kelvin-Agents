@@ -242,7 +242,8 @@ def test_nba_live_witness_deduplicates_archive_across_sydney_midnight(tmp_path, 
     digest = hashlib.sha256(b'live').hexdigest()
     assert observer.observe(root=root, data_root=data, scheduler_root=scheduler, now=at) == 1
     rows = Chain(root, 'snapshot_observations').verify()
-    assert len(rows) == 1 and rows[0]['path'].startswith('scheduler/')
+    assert [row['event'] for row in rows] == ['observe', 'alias']
+    assert rows[0]['path'].startswith('scheduler/')
     monkeypatch.setattr(observer, 'verified_observations', lambda **kwargs: rows)
     assert observer.first_observation('nba', digest, at + timedelta(seconds=1), decision_at=at, root=root) == at
     assert observer.first_observation('nba', digest, at, decision_at=at, root=root) is None

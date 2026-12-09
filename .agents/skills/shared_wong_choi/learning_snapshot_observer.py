@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import sys
 import re
+import stat
+from contextlib import ExitStack
 
 REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
@@ -36,26 +38,72 @@ def _witness_root(root):
         raise ValueError("untrusted witness root")
     return WITNESS_ROOT
 
+def _live_inventory(live):
+    """Read through pinned descriptors; reject symlinks and renamed ancestors."""
+    live = Path(os.path.abspath(live))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        def opened(name, parent=None, owner=stack):
+            fd = os.open(name, flags, dir_fd=parent)
+            owner.callback(os.close, fd)
+            return fd
+        root = opened('/')
+        links = []
+        current = root
+        for part in live.parts[1:]:
+            child = opened(part, current); links.append((current, part, child)); current = child
+        def check(chain):
+            for parent, name, fd in chain:
+                actual = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                held = os.fstat(fd)
+                if not stat.S_ISDIR(actual.st_mode) or (actual.st_dev, actual.st_ino) != (held.st_dev, held.st_ino):
+                    raise OSError('snapshot directory changed: ' + name)
+        def entries(fd):
+            with os.scandir(fd) as it: return sorted((e.name for e in it))
+        result = []
+        for day in entries(current):
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2} NBA Analysis', day): continue
+            with ExitStack() as day_stack:
+                dayfd = opened(day, current, day_stack)
+                chain = links + [(current, day, dayfd)]
+                try: folderfd = opened('_prediction_snapshots', dayfd, day_stack)
+                except FileNotFoundError: continue
+                chain += [(dayfd, '_prediction_snapshots', folderfd)]
+                for stamp in entries(folderfd):
+                    if stamp.startswith('.') or stamp.endswith('.tmp'): continue
+                    mode = os.stat(stamp, dir_fd=folderfd, follow_symlinks=False).st_mode
+                    if not stat.S_ISDIR(mode) and not stat.S_ISLNK(mode): continue
+                    with ExitStack() as stamp_stack:
+                        stampfd = opened(stamp, folderfd, stamp_stack)
+                        subchain = chain + [(folderfd, stamp, stampfd)]
+                        try: fd = os.open('manifest.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=stampfd)
+                        except FileNotFoundError: continue
+                        try:
+                            before = os.fstat(fd)
+                            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 32 * 1024 * 1024:
+                                raise ValueError('expected bounded regular manifest')
+                            chunks = []
+                            while True:
+                                chunk = os.read(fd, 1024 * 1024)
+                                if not chunk: break
+                                chunks.append(chunk)
+                                if sum(map(len, chunks)) > 32 * 1024 * 1024: raise ValueError('manifest too large')
+                            after = os.fstat(fd)
+                            published = os.stat('manifest.json', dir_fd=stampfd, follow_symlinks=False)
+                            identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_mode)
+                            if identity(before) != identity(after) or identity(after) != identity(published):
+                                raise OSError('snapshot manifest changed')
+                            check(subchain)
+                            relative = f'scheduler/{day}/_prediction_snapshots/{stamp}/manifest.json'
+                            result.append(('nba', relative, hashlib.sha256(b''.join(chunks)).hexdigest()))
+                        finally: os.close(fd)
+        check(links)
+        return result
+
 def manifests(data_root=None, scheduler_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
         raise ValueError('tests must inject data_root')
     base = Path(data_root) if data_root is not None else paths.DATA_ROOT
-    live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
-    if live is not None:
-        if not live.is_dir(): raise FileNotFoundError('snapshot scheduler root missing: ' + str(live))
-        with os.scandir(live) as entries:
-            days = sorted((Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)
-                           and re.fullmatch(r'\d{4}-\d{2}-\d{2} NBA Analysis', e.name)), key=str)
-        for day in days:
-            folder = day / '_prediction_snapshots'
-            if folder.is_symlink() or not folder.exists(): continue
-            with os.scandir(folder) as entries:
-                snapshots = sorted((Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)
-                                    and not e.name.startswith('.') and not e.name.endswith('.tmp')), key=str)
-            for snapshot in snapshots:
-                path = snapshot / 'manifest.json'
-                if path.is_file() and not path.is_symlink():
-                    yield 'nba', path, 'scheduler/' + path.relative_to(live).as_posix()
     homes = {'au': base / 'Wong Choi Horse Race Analysis' / 'AU_Racing',
              'hkjc': base / 'Wong Choi Horse Race Analysis' / 'HK_Racing',
              'nba': base / 'Wong Choi NBA Analysis',
@@ -99,23 +147,34 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
         rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
-        nba_hashes = {r.get('manifest_sha256') for r in rows if r.get('domain') == 'nba'}
         count = 0
         # Read the whole inventory before appending: an unreadable source is offline.
-        source = manifests(data_root) if scheduler_root is None else manifests(data_root, scheduler_root)
-        inventory = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
-                     for domain, path, relative in source]
+        source = manifests(data_root)
+        archive = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
+                   for domain, path, relative in source]
+        live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
+        nba_status = {'state': 'succeeded'}
+        try:
+            inventory = (_live_inventory(live) if live is not None else []) + archive
+        except (OSError, ValueError) as exc:
+            inventory = [item for item in archive if item[0] != 'nba']
+            nba_status = {'state': 'offline', 'reason': str(exc)}
+        def counterpart(path):
+            prefix = 'Wong Choi NBA Analysis/'
+            if path.startswith('scheduler/'): return prefix + path[len('scheduler/'):]
+            if path.startswith(prefix): return 'scheduler/' + path[len(prefix):]
+            return None
         for domain, relative, sha in inventory:
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
             key = (domain, relative, sha)
             if key in seen: continue
-            if domain == 'nba' and sha in nba_hashes and (domain, relative) not in paths_seen: continue
-            event = 'conflict' if (domain, relative) in paths_seen else 'observe'
+            paired = counterpart(relative) if domain == 'nba' else None
+            event = ('conflict' if (domain, relative) in paths_seen else
+                     'alias' if paired and (domain, paired, sha) in seen else 'observe')
             chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
-            seen.add(key); paths_seen.add((domain, relative)); count += 1
-            if domain == 'nba': nba_hashes.add(sha)
+            seen.add(key); paths_seen.add((domain, relative)); count += event != 'alias'
         chain.checkpoint(rows)  # heartbeat even when nothing new
-        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
+        status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count, 'nba_live': nba_status}
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
         return count
 
@@ -176,6 +235,10 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
     from learning_arm_dsl import _utc
     try:
         root = _witness_root(root)
+        if domain == 'nba':
+            status = json.loads(bounded_regular_read(Chain(root, 'snapshot_observations').dir / 'snapshot_observer_status.json'))
+            if status.get('nba_live', {}).get('state') != 'succeeded':
+                raise WitnessOffline('NBA live witness offline')
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
         if rows is not None:
