@@ -29,6 +29,7 @@ class WitnessOffline(OSError):
 
 _FIXED_ROWS = ContextVar("fixed_witness_rows", default=None)
 _BATCH_ROWS = ContextVar("batch_witness_rows", default=None)
+_BATCH_NBA = ContextVar("batch_used_nba", default=None)
 
 WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
 SCHEDULER_ROOT = Path.home() / 'wongchoi-scheduler'
@@ -100,7 +101,7 @@ def _live_inventory(live):
         check(links)
         return result
 
-def manifests(data_root=None, scheduler_root=None, optional=(), missing=None):
+def manifests(data_root=None, scheduler_root=None, optional=(), missing=None, only=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
         raise ValueError('tests must inject data_root')
     base = Path(data_root) if data_root is not None else paths.DATA_ROOT
@@ -110,6 +111,7 @@ def manifests(data_root=None, scheduler_root=None, optional=(), missing=None):
              'tennis': base / 'Wong Choi Tennis Analysis'}
     if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS, 'tennis': paths.TENNIS_ANALYSIS}
     for domain, home in homes.items():
+        if only is not None and domain not in only: continue
         if not home.is_dir():
             if domain in optional:
                 # Optional domain offline: report it, keep the other domains' witness running.
@@ -155,14 +157,16 @@ def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
         count = 0
         # Read the whole inventory before appending: an unreadable source is offline.
         missing = []
-        source = manifests(data_root, optional=('nba',), missing=missing)
-        archive, nba_error = [], None
-        for domain, path, relative in source:
-            try:
-                archive.append((domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest()))
-            except (OSError, ValueError) as exc:
-                if domain != 'nba': raise
-                nba_error = exc  # an unreadable NBA archive pauses NBA only
+        others = ('au', 'hkjc', 'tennis')
+        archive = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
+                   for domain, path, relative in manifests(data_root, only=others)]
+        nba_error = None
+        try:
+            # Scan and read NBA separately: any NBA archive error pauses NBA only.
+            archive += [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
+                        for domain, path, relative in manifests(data_root, optional=('nba',), missing=missing, only=('nba',))]
+        except (OSError, ValueError) as exc:
+            nba_error = exc
         live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
         nba_status = {'state': 'succeeded'}
         try:
@@ -222,11 +226,16 @@ def observation_batch():
         yield
         return
     token = _BATCH_ROWS.set([])
+    nba_token = _BATCH_NBA.set([])
     try:
         yield
         batch = _BATCH_ROWS.get()
         if batch:
             current = verified_observations()  # Check availability again; retain the fixed inventory.
+            if _BATCH_NBA.get():
+                status = json.loads(bounded_regular_read(Chain(_witness_root(None), 'snapshot_observations').dir / 'snapshot_observer_status.json'))
+                if status.get('nba_live', {}).get('state') != 'succeeded':
+                    raise WitnessChanged('NBA live witness went offline during batch')
             def conflicts(rows):
                 paths = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
                 # Every SHA ever seen at a conflicted path is quarantined, including later versions.
@@ -237,6 +246,7 @@ def observation_batch():
                 raise WitnessChanged('witness conflict appeared during batch')
     finally:
         _BATCH_ROWS.reset(token)
+        _BATCH_NBA.reset(nba_token)
 
 @contextmanager
 def unchanged_observations():
@@ -259,7 +269,9 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
             # The live status must describe the same chain version the rows came from.
             if used is not None and status.get('rows') != len(used):
                 raise WitnessOffline('NBA live status does not match witness rows')
-        if domain == 'nba': nba_live_ok()
+        if domain == 'nba':
+            nba_live_ok()
+            if _BATCH_NBA.get() is not None: _BATCH_NBA.get().append(True)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
         rows = _FIXED_ROWS.get()
         if rows is not None:
@@ -281,8 +293,8 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
             # Live and archive copies share bytes but not names: a SHA quarantined at any path stays quarantined.
             quarantined = {r.get('manifest_sha256') for r in rows
                            if r.get('domain') == 'nba' and ('nba', r.get('path')) in conflicts}
+            nba_live_ok(rows)  # status may have gone offline, or moved on, while rows were read
             if manifest_sha256 in quarantined: return None
-            nba_live_ok(rows)  # status may have gone offline while rows were read
         if not matches: return None
         observed = min(_utc(r['observed_at']) for r in matches)
         decision = _utc(decision_at) if isinstance(decision_at, str) else decision_at

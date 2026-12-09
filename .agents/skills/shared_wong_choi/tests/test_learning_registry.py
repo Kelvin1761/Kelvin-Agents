@@ -361,14 +361,15 @@ def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
     (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     for domain in ('AU_Racing', 'HK_Racing'):
         (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
-    nba = data / 'Wong Choi NBA Analysis'; nba.mkdir(parents=True)
+    (data / 'Wong Choi NBA Analysis').mkdir(parents=True)
+    tennis = data / 'Wong Choi Tennis Analysis'  # non-NBA scan errors stay global (NBA errors pause NBA only)
     observer.observe(root=root, data_root=data, now=NOW)
     status = root / 'learning' / 'snapshot_observer_status.json'
     before = status.read_bytes()
     assert json.loads(before)['state'] == 'succeeded'
     original = observer.os.scandir
     def denied(path):
-        if Path(path) == nba: raise PermissionError('denied')
+        if Path(path) == tennis: raise PermissionError('denied')
         return original(path)
     monkeypatch.setattr(observer.os, 'scandir', denied)
     with pytest.raises(PermissionError): observer.observe(root=root, data_root=data, now=NOW + timedelta(seconds=1))
@@ -412,7 +413,8 @@ def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
     (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     for domain in ('AU_Racing', 'HK_Racing'):
         (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
-    snapshots = data / 'Wong Choi NBA Analysis' / 'meeting' / '_prediction_snapshots'
+    (data / 'Wong Choi NBA Analysis').mkdir(parents=True)
+    snapshots = data / 'Wong Choi Tennis Analysis' / 'meeting' / 'Learning_Snapshots'  # non-NBA: global failure
     snapshots.mkdir(parents=True)
     original = observer.os.scandir
     def denied(path):
