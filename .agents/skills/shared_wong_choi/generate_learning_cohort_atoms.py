@@ -48,7 +48,7 @@ def generate():
                   if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PRICED_FAMILIES' for t in n.targets))
     tennis |= {'family:' + sports.FAMILY_ZH.get(fam, fam) for fam in priced if fam != 'player_first_set_match'}
     return {'version': 1, 'source_sha256': source_hashes(),
-            'atoms': {'au': sorted(days), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
+            'atoms': {'au': sorted(days | {'venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'}), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
             'excluded_prefixes': {'au': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'hkjc': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'nba': {'market': 'unknown market is emitted unchanged'},

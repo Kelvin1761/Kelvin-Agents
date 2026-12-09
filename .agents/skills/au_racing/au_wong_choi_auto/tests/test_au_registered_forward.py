@@ -836,7 +836,7 @@ def test_logic_read_through_verified_bytes(tmp_path):
     (snap / "Race_1_Logic.json").write_text('{"horses": {}}')                  # 驗完先換
     with pytest.raises(ValueError, match="驗證後被改"):
         F.load_logic_fields(snap, 1, ("days_since_last",), meeting, reader=strict.read_verified)
-    with pytest.raises(ValueError, match="唔支援"):
+    with pytest.raises(ValueError, match="驗證後被改"):
         F.load_logic_fields(snap, 1, ("trip_cut",), meeting, reader=strict.read_verified)
 
 

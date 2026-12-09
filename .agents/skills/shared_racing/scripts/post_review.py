@@ -125,7 +125,7 @@ def hkjc_incidents(results_file: Path) -> dict[int, dict[int, dict]]:
     return out
 
 
-def meeting_detail(platform: str, meeting_dir: Path, core) -> tuple[dict, dict]:
+def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
     """→ ({(race, 馬號): detail}, 核數)。detail = 名、排名、tags、組別、名次、SP。只讀賽前快照。"""
     from wongchoi_paths import SnapshotArchiveOffline
 
@@ -148,6 +148,8 @@ def meeting_detail(platform: str, meeting_dir: Path, core) -> tuple[dict, dict]:
     if snapshot is None:
         recon["reason"] = "no_snapshot"
         return {}, recon
+    if snapshot_out is not None:
+        snapshot_out[meeting_dir.name] = Path(snapshot)
     preds = core.load_prediction_rows(Path(snapshot), platform)
     incidents = {}
     if platform == "hkjc":
@@ -367,7 +369,9 @@ def _generic(label: str) -> str:
 
 
 def _cohort_key(t: dict) -> str:
-    return "tag:" + _generic(t["label"]) if t.get("label") else f"tag:{t['key']}"
+    label = _generic(t["label"]) if t.get("label") else t["key"]
+    prefix = {"同場未上過名": "venue", "大幅縮程": "trip", "休後第三仗": "prep"}.get(label, "tag")
+    return f"{prefix}:{label}"
 
 
 def _explain(x: dict, over: bool) -> list[str]:

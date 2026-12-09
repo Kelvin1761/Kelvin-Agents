@@ -107,7 +107,7 @@ def test_due_selects_previous_quarter_and_skips(monkeypatch, tmp_path):
     monkeypatch.setattr(q, 'datetime', Clock)
     monkeypatch.setattr(q.judge, 'control_root', lambda: tmp_path)
     calls = []
-    monkeypatch.setattr(q.judge, 'rows_for', lambda *args: calls.append(args) or [])
+    monkeypatch.setattr(q.judge, 'racing_rows', lambda *args, **kwargs: calls.append(args) or [])
     assert q.main(['run', '--due', '--domain', 'au']) == 0
     assert q.main(['run', '--due', '--domain', 'au']) == 0
     assert calls == [('au', '2026-06-30', '2026-09-30')]
@@ -345,3 +345,29 @@ mock_launchctl() {
     other = agents / 'com.antigravity.central-wong-choi.quarterly-seal.plist'
     assert other.read_text().strip() == 'other', result.stderr
     assert not (agents / 'com.antigravity.central-wong-choi.quarterly-screen.plist').exists()
+
+
+def test_au_quarterly_sealed_atom_rejects_unproven_history(tmp_path, monkeypatch):
+    import hashlib
+    import learning_snapshot_observer as observer
+    from test_learning_time_join import _fixture, _raw
+
+    _, key, manifest, sources = _fixture('au')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['race_analysis']['distance'] = '1200m'
+    horse = logic['horses']['1']
+    horse['_data'] = {'track_stats_line': '2:0-0-0', 'form_quality_runs': [
+        {'date': '2026-12-08', 'distance': 1600}]}
+    horse['python_auto'] = {'preparation_cycle': {'as_of': '2026-12-08', 'evidence_dates': []}}
+    sources['Race_1_Logic.json'] = _raw(logic)
+    manifest['files'] = [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in sources.items()]
+    (tmp_path / 'manifest.json').write_bytes(_raw(manifest))
+    for name, data in sources.items():
+        (tmp_path / name).write_bytes(data)
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: None)
+    for atom in ('venue:同場未上過名', 'trip:大幅縮程'):
+        cohorts = q.judge.verified_quarterly_au_cohorts({atom, 'days:other'}, tmp_path, key)
+        assert cohorts == {'days:other'}
+        result = q.evaluate(['au', [atom], 'model_under'],
+                            [{'date': '2026-12-08', 'p': .4, 'y': 1, 'cohorts': cohorts}], 1)
+        assert result['n'] == 0

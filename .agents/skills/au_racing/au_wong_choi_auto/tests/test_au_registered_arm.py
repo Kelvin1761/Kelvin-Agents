@@ -19,14 +19,14 @@ def test_existing_mechanism_is_a_new_arm():
     assert result.term == ARMS['EXP-20261201-07'].terms[0]
     assert result.same_mechanism_as == 'EXP-20261201-07'
     assert result.arm_id != result.same_mechanism_as
-    assert mappable_templates() == ('days_ind',)
+    assert mappable_templates() == ('days_ind', 'venue_poor', 'third_up', 'trip_cut')
 
 
 @pytest.mark.parametrize(('changes', 'reason'), [
     ({'domain': 'hkjc'}, 'cross-domain'),
     ({'template_id': 'unknown'}, 'unsupported AU template'),
     ({'cohort': ['days:隔 36–89 日', 'other']}, 'exactly one cohort'),
-    ({'direction': 'model_under'}, 'model_over'),
+    ({'direction': 'model_under'}, 'direction'),
 ])
 def test_reject_unsupported(changes, reason):
     obj = copy.deepcopy(manifest())
@@ -476,3 +476,16 @@ def test_offloaded_snapshot_disconnect_during_verification_remains_retryable(tmp
     monkeypatch.setattr(_ra, 'verify_snapshot_dir', original)
     assert _ra.snapshot_races(_ra.as_arm(_compiled()), [name], sources) == [{'snapshot': 's1'}]
     assert len(sources) == 1
+
+
+@pytest.mark.parametrize(('template', 'atom', 'direction', 'shadow'), [
+    ('venue_poor', 'venue:同場未上過名', 'model_over', 'EXP-20261201-05'),
+    ('third_up', 'prep:休後第三仗', 'model_under', 'EXP-20261201-06'),
+    ('trip_cut', 'trip:大幅縮程', 'model_over', 'EXP-20261201-08'),
+])
+def test_new_templates_match_shadow(template, atom, direction, shadow):
+    obj = manifest()
+    obj['dsl'].update(template_id=template, cohort=[atom], direction=direction)
+    compiled = compile_au_arm(obj)
+    assert compiled.same_mechanism_as == shadow
+    assert compiled.term == ARMS[shadow].terms[0]
