@@ -74,12 +74,15 @@ def _run_record(run: dict) -> dict | None:
         finish = int(run["pos"]) if run.get("pos") else None
     except (TypeError, ValueError):
         finish = None
+    if finish is not None and finish <= 0:
+        return None
     try:
         starters = int(run["field"]) if run.get("field") else None
     except (TypeError, ValueError):
         starters = None
     return {"date": date, "date_full": date, "venue": venue, "finish": finish,
-            "starters": starters,
+            "starters": starters, "race_no": (run.get("header") or {}).get("race"),
+            "is_trial": bool(run.get("is_trial")) or bool(re.search(r"trial", venue, re.I)),
             "is_placed": finish is not None and 1 <= finish <= 3,
             "class": infer_class(venue)}
 
@@ -134,16 +137,25 @@ def _opponent_records(run):
             continue
         yield name, {"date": date, "date_full": date, "venue": venue,
                      "finish": finish, "starters": starters, "is_placed": True,
+                     "race_no": h.get("race"), "is_trial": bool(run.get("is_trial")) or bool(re.search(r"trial", venue, re.I)),
                      "class": infer_class(venue), "partial": True}
 
 
+def _identity(rec):
+    venue = re.sub(r"^First\s*Start\s+", "", rec.get("venue") or "", flags=re.I)
+    venue = re.sub(r"\s+", " ", venue).strip().casefold()
+    race = str(rec.get("race_no") or "").strip()
+    return rec.get("date"), venue, "" if race in {"?", "-"} else race
+
+
 def _merge(entry, rec):
-    """(date, venue) 去重。完整記錄永遠蓋過 partial 記錄。"""
-    key = (rec["date"], rec["venue"])
-    for i, r in enumerate(entry["runs"]):
-        if (r["date"], r["venue"]) == key:
-            if r.get("partial") and not rec.get("partial"):
-                entry["runs"][i] = rec       # 升級：見到完整嗰版就換走
+    """Same date and normalized venue; distinguish known race numbers."""
+    date, venue, race = _identity(rec)
+    for i, old in enumerate(entry["runs"]):
+        od, ov, on = _identity(old)
+        if (date, venue) == (od, ov) and bool(rec.get("is_trial")) == bool(old.get("is_trial")) and (not race or not on or race == on):
+            if old.get("partial") and not rec.get("partial"):
+                entry["runs"][i] = rec
                 return True
             return False
     entry["runs"].append(rec)

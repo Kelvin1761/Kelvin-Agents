@@ -1224,7 +1224,7 @@ def _parse_speed_map(text: str) -> dict:
         "track_bias": _normalize_speed_map_text(field("track_bias")),
         "tactical_nodes": _normalize_speed_map_text(field("tactical_nodes")),
         "collapse_point": _normalize_speed_map_text(field("collapse_point")),
-        "going": field("going"),
+        "going": "" if field("going") == "未知" else field("going"),
         "source": field("source"),
     }
 

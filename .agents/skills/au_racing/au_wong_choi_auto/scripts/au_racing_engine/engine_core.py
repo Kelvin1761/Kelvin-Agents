@@ -637,7 +637,7 @@ _HANDICAP_TITLE_RE = re.compile(r"\b(?:handicap|hcp|hcap|h'cap|benchmark|bm\s*\d
 _TRUNCATED_HANDICAP_RE = re.compile(r"\bh(?:a(?:n(?:d(?:i(?:c(?:a(?:p)?)?)?)?)?)?)\s*$", re.I)
 
 
-_FORMLINE_STATS_RE = re.compile(r"[(（|｜]?\s*強組比例.*$")
+_FORMLINE_STATS_RE = re.compile(r"[(（|｜]?\s*(?:強組比例|對手強度分／有效對手數).*$")
 
 
 def formline_headline(text) -> str:
@@ -2536,7 +2536,7 @@ class RacingEngine(NarrativeMixin):
     def _is_misleading_formline_headline(self, text):
         clean = str(text or "")
         return bool(
-            re.search(r"強組比例:\s*0(?:\.0)?/1", clean)
+            re.search(r"(?:強組比例|對手強度分／有效對手數)[:：]\s*0(?:\.0)?/1", clean)
             and any(token in formline_headline(clean) for token in ("強", "極強"))
             and self._formline_support_summary()[0] < 1.0
         )

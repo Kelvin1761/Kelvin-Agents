@@ -1048,7 +1048,18 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
         followups = []
 
         if 'runs' in opp_data:
-            for r in opp_data['runs']:
+            from sb_horse_index import _merge
+            deduped = {'runs': []}
+            for record in opp_data['runs']:
+                if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
+                    continue
+                try:
+                    if int(record.get('finish')) <= 0:
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                _merge(deduped, record)
+            for r in deduped['runs']:
                 try:
                     r_dt = datetime.strptime(r['date'], '%Y-%m-%d')
                     if not (q['date_dt'] and r_dt > q['date_dt']):
@@ -1854,7 +1865,7 @@ def _classify_pace_volatility(n_leaders: int, n_closers: int, field_size: int) -
 
 
 def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
-                             venue: str = '', going: str = '') -> tuple[str, dict]:
+                             venue: str = '', going: str = '', display_going=None) -> tuple[str, dict]:
     """V4: Build the first-class AU speed map at Facts generation time.
     Uses video/settled weighted run-style evidence, not finishing positions.
     """
@@ -1980,7 +1991,7 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
         f"- **our_settle:** {_fmt_map(speed_map['our_settle'])}",
         f"- **blended_settle:** {_fmt_map(speed_map['blended_settle'])}",
         f"- **style_evidence:** {'; '.join(speed_map['style_evidence'])}",
-        f"- **going:** {going}",
+        f"- **going:** {(going if display_going is None else display_going) or '未知'}",
         f"- **track_bias:** {speed_map['track_bias']}",
         f"- **tactical_nodes:** {speed_map['tactical_nodes']}",
         f"- **collapse_point:** {speed_map['collapse_point']}",
@@ -2327,7 +2338,7 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     # 用途：`_form_score` 個 class_mult 一直係全場統一常數（entry["class"] 呢個 key
     # 由來冇存在過），即係近績分完全冇班次調整。賽績表個「班次」欄 85% 係 fallback
     # "Maiden/SW"，但獎金喺 Formguide 每行都有，85,010 個 run 100% 密度。
-    lines.append("| # | 類型／歷史HC | 日期 | 場地 | 路程 | 場地狀況 | 檔位 | 名次 | 班次 | 跑位軌跡 | PI | 段速 | 早段步速 | L600/RT | 走位跑法 | 走位消耗 | 備註 | 寬恕認定 | 獎金 | Sportsbet原始班次 |")
+    lines.append("| # | 類型／歷史HC | 日期 | 場地 | 路程 | 場地狀況 | 檔位 | 名次 | 獎金升降（代理） | 跑位軌跡 | PI | 段速 | 早段步速 | L600/RT | 走位跑法 | 走位消耗 | 備註 | 寬恕認定 | 獎金 | Sportsbet原始班次 |")
     lines.append("|---|------|------|------|------|---------|------|------|------|---------|-----|------|---------|---------|---------|---------|------|----------|------|------------------|")
 
     for idx, entry in enumerate(display_entries):
@@ -2480,8 +2491,9 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     if form_lines['table_lines']:
         lines.append(f"")
         lines.append(f"- **🔗 賽績線 (近 5 場正式賽事，Top-3 對手追蹤):**")
-        lines.append(f"  - **綜合評估:** {form_lines['rating']} (強組比例: {form_lines['stats']})")
+        lines.append(f"  - **綜合評估:** {form_lines['rating']} (對手強度分／有效對手數: {form_lines['stats']})")
         lines.append(f"")
+        lines.append("  - 強度分按超強 2、強 1、中 0.5 加權；分母為有有效後續資料嘅對手數。")
         lines.append(f"| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |")
         lines.append(f"|---|------|------|----------|------|---------------|--------------|----------|")
         for tl in form_lines['table_lines']:
@@ -2551,6 +2563,7 @@ def main():
                         help='每匹馬顯示嘅最近賽績場次數（默認 5）')
     parser.add_argument('--venue', type=str, default='',
                         help='賽場名稱 (e.g. Randwick, Caulfield) — 自動載入賽場檔案')
+    parser.add_argument('--going', default='', help='與引擎相同時點的官方地況')
     args = parser.parse_args()
 
     racecard_path = args.racecard
@@ -2630,7 +2643,7 @@ def main():
             body_lines.append(tp_summary)
             body_lines.append('')
 
-    speed_map_block, speed_map = build_au_speed_map_block(horses, today_dist_m, args.venue)
+    speed_map_block, speed_map = build_au_speed_map_block(horses, today_dist_m, args.venue, args.going)
     body_lines.append(speed_map_block)
     body_lines.append('')
     print(f"   🗺️ 自動步速圖: {speed_map['expected_pace']} ({speed_map['source']})", file=sys.stderr)

@@ -1,0 +1,58 @@
+from datetime import datetime
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[5]
+sys.path[:0] = [str(ROOT / '.agents/scripts'), str(ROOT / '.agents/skills/au_racing'), str(Path(__file__).resolve().parents[1] / 'scripts')]
+import inject_fact_anchors as facts
+import sb_horse_index as idx
+from au_racing_engine.engine_core import formline_headline
+from au_racing_engine.data_prep import _parse_speed_map
+
+
+def test_going_display_without_pace_change():
+    old, a = facts.build_au_speed_map_block([], 1200, 'Launceston')
+    new, b = facts.build_au_speed_map_block([], 1200, 'Launceston', display_going='Soft 6')
+    assert '**going:** 未知' in old and '**going:** Soft 6' in new
+    assert a == b
+    assert _parse_speed_map(old)["going"] == ""
+    assert _parse_speed_map(new)["going"] == "Soft 6"
+
+
+def test_launceston_followups_exclude_trial_duplicates_and_negative(monkeypatch):
+    runs = [
+        {'date': '2026-09-22', 'venue': 'Barrier Trial Longford', 'finish': 1, 'class': '省賽'},
+        {'date': '2026-10-01', 'venue': 'Launceston', 'finish': 2, 'class': '省賽'},
+        {'date': '2026-10-01', 'venue': 'First Start Launceston', 'finish': 2, 'class': '省賽', 'partial': True},
+        {'date': '2026-10-02', 'venue': 'Launceston', 'finish': -3, 'class': '省賽'},
+    ]
+    monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {'climbeverymountain': {'runs': runs}})
+    monkeypatch.setattr(facts, '_AS_OF', '2026-12-09')
+    result = facts.compute_form_lines_via_api([{'is_trial': False, 'result_line': '1-Climbeverymountain (57kg)', 'finish_pos': 2, 'date_dt': datetime(2026, 9, 1)}])
+    assert len(result['evidence']['rows'][0]['followups']) == 1
+    assert '出 1 次: 0 勝' in result['table_lines'][0]
+
+
+def test_index_marks_trials_and_distinguishes_known_races():
+    run = {'header': {'track': 'Longford', 'date': '22/09/2026', 'race': '1'}, 'pos': '1', 'is_trial': True}
+    assert idx._run_record(run)['is_trial'] is True
+    assert idx._run_record({**run, 'pos': '-3'}) is None
+    entry = {'runs': []}
+    for venue, race in [('Launceston', '3'), ('First Start Launceston', '3'), ('Launceston', '4')]:
+        idx._merge(entry, {'date': '2026-12-09', 'venue': venue, 'race_no': race})
+    assert len(entry['runs']) == 2
+
+
+def test_formline_labels_are_compatible():
+    for label in ('強組比例', '對手強度分／有效對手數'):
+        assert formline_headline(f'❌ 弱 ({label}: 5.5/8)') == '❌ 弱'
+
+
+def test_launceston_r4_prize_proxy_label():
+    assert facts.compute_class_change(31000, 27000) == '='
+    horse = {'num': 1, 'name': "Sh'bourne Power", 'barrier': 1, 'weight': 57,
+             'last10_raw': '', 'last_finish': None, 'career': '', 'decoded': [],
+             'track_stats': '', 'dist_stats': '', 'trkdist_stats': '', 'good_stats': '',
+             'soft_stats': '', 'heavy_stats': '', 'first_up': '', 'second_up': ''}
+    block = facts.generate_full_block(horse)
+    assert '獎金升降（代理）' in block and 'Sportsbet原始班次' in block

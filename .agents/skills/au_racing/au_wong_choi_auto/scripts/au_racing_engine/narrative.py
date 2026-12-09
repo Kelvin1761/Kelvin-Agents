@@ -1015,7 +1015,7 @@ class NarrativeMixin:
             return self._formline_inferred_level() or text
         # 上游「強組比例 a/b」嘅 a 係分數加總（超強 2、強 1、中 0.5），唔係「幾多個強組」，
         # 可以大過 b（AU 標籤審計 2026-11-13 #2）。顯示改講真意思；Facts 原文唔郁。
-        return re.sub(r"強組比例[:：]\s*([\d.]+/\d+)", r"對手強度分 \1，超強2·強1·中0.5", text)
+        return re.sub(r"(?:強組比例|對手強度分／有效對手數)[:：]\s*([\d.]+/\d+)", r"對手強度分 \1，超強2·強1·中0.5", text)
 
     def _formline_support_text(self, support, valid):
         if valid <= 0:

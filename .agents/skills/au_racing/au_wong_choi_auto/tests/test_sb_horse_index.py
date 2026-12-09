@@ -54,7 +54,7 @@ class IndexTest(unittest.TestCase):
     def test_run_shape_matches_the_old_scraper(self):
         self._build()
         run = IDX.lookup(["Stage 'n' Screen"], self.path)["stage-n-screen"]["runs"][0]
-        self.assertEqual(set(run), RUN_KEYS)
+        self.assertEqual(set(run), RUN_KEYS | {"race_no", "is_trial"})
         self.assertEqual(run["finish"], 1)
         self.assertTrue(run["is_placed"])
 
