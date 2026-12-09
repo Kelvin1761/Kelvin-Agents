@@ -44,6 +44,7 @@ def _tennis_before_decision(value, decision):
 
 def verified_au_atoms(snapshot, key, candidates):
     """Return only memberships proven by the sealed Logic and race-time witness."""
+    from learning_snapshot_observer import WitnessOffline, observation_batch
     try:
         if snapshot is None:
             return set()
@@ -52,9 +53,12 @@ def verified_au_atoms(snapshot, key, candidates):
         names = (f"Race_{key['race']}_Logic.json", 'Race_Start_Times.json',
                  'Race_Start_Times.sealed.json')
         sources = {name: (snapshot / name).read_bytes() for name in names}
-        return {atom for atom in candidates if validate_sealed_extract(
-            'au', atom, key, manifest_bytes=manifest, sources=sources,
-            extractor_id='au-v1')[0]}
+        with observation_batch():
+            return {atom for atom in candidates if validate_sealed_extract(
+                'au', atom, key, manifest_bytes=manifest, sources=sources,
+                extractor_id='au-v1')[0]}
+    except WitnessOffline:
+        raise
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return set()
 

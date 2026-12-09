@@ -75,7 +75,7 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
             continue
         try:
             n = int(float(h.get("horse_number") or key))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         out[n] = h
     return out
@@ -89,10 +89,14 @@ def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int) -> li
 
 def _tags(pa: dict) -> list[dict]:
     """AU：python_auto.tags；HKJC：python_auto.summary.tags（同 dashboard chip 同一份）。"""
-    t = pa.get("tags") or (pa.get("summary") or {}).get("tags") or {}
+    pa = pa if isinstance(pa, dict) else {}
+    summary = pa.get("summary") if isinstance(pa.get("summary"), dict) else {}
+    t = pa.get("tags") or summary.get("tags") or {}
+    t = t if isinstance(t, dict) else {}
     rows = []
     for tone in ("good", "bad", "note", "info"):
-        for x in t.get(tone) or []:
+        entries = t.get(tone)
+        for x in entries if isinstance(entries, list) else []:
             if isinstance(x, dict) and x.get("key"):
                 rows.append({"key": x["key"], "label": x.get("label") or x["key"], "tone": tone,
                              "impact": x.get("impact"), "scored": bool(x.get("scored"))})
@@ -143,6 +147,12 @@ def hkjc_incidents(results_file: Path) -> dict[int, dict[int, dict]]:
 
 
 def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
+    from learning_snapshot_observer import observation_batch
+    with observation_batch():
+        return _meeting_detail(platform, meeting_dir, core, snapshot_out=snapshot_out)
+
+
+def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
     """→ ({(race, 馬號): detail}, 核數)。detail = 名、排名、tags、組別、名次、SP。只讀賽前快照。"""
     from wongchoi_paths import SnapshotArchiveOffline
 
@@ -185,8 +195,8 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
         recon["detail_races"] += 1
         for n, p in ranks.items():
             horse = logic.get(n, {})
-            pa = horse.get("python_auto") or {}
-            prep = pa.get("preparation_cycle") or {}
+            pa = horse.get("python_auto") if isinstance(horse.get("python_auto"), dict) else {}
+            prep = pa.get("preparation_cycle") if isinstance(pa.get("preparation_cycle"), dict) else {}
             cohorts = [_cohort_key(t) for t in _tags(pa)]
             if platform == "au":
                 cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
@@ -242,6 +252,12 @@ def _next_day(d: str) -> str:
 
 
 def build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:
+    from learning_snapshot_observer import observation_batch
+    with observation_batch():
+        return _build(platform, day, root, trail_days, seed)
+
+
+def _build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:
     root = Path(root) if root else M.default_root(platform)
     trail_days = trail_days or TRAIL_DAYS[platform]
     core = _core()

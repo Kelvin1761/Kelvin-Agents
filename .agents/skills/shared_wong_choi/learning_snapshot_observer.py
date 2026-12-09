@@ -25,6 +25,7 @@ class WitnessOffline(OSError):
     """Witness chain cannot be verified; do not treat it as an absent observation."""
 
 _FIXED_ROWS = ContextVar("fixed_witness_rows", default=None)
+_BATCH_ROWS = ContextVar("batch_witness_rows", default=None)
 
 WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
 
@@ -121,6 +122,20 @@ def fixed_observations():
         _FIXED_ROWS.reset(token)
 
 @contextmanager
+def observation_batch():
+    """Fix the first verified witness inventory for the whole read batch."""
+    if _BATCH_ROWS.get() is not None or _FIXED_ROWS.get() is not None:
+        yield
+        return
+    token = _BATCH_ROWS.set([])
+    try:
+        yield
+        if _BATCH_ROWS.get():
+            verified_observations()  # Check availability again; retain the fixed inventory.
+    finally:
+        _BATCH_ROWS.reset(token)
+
+@contextmanager
 def unchanged_observations():
     """Hold the observer lock through the irreversible write."""
     chain = Chain(_witness_root(None), 'snapshot_observations')
@@ -135,9 +150,17 @@ def first_observation(domain, manifest_sha256, event_start, *, decision_at=None,
     try:
         root = _witness_root(root)
         start = _utc(event_start) if isinstance(event_start, str) else event_start.astimezone(timezone.utc)
-        rows = verified_observations(root=root)
-        if _FIXED_ROWS.get() is not None:
-            rows = _FIXED_ROWS.get()
+        rows = _FIXED_ROWS.get()
+        if rows is not None:
+            verified_observations(root=root)  # Existing fixed decisions require a live heartbeat.
+        else:
+            batch = _BATCH_ROWS.get()
+            if batch is not None:
+                if not batch:
+                    batch.append(verified_observations(root=root))
+                rows = batch[0]
+            else:
+                rows = verified_observations(root=root)
         matches = [r for r in rows if r.get('event') == 'observe' and r.get('domain') == domain
                    and r.get('manifest_sha256') == manifest_sha256]
         # A conflicting path quarantines both versions, including the original.

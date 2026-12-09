@@ -62,6 +62,12 @@ def ledger_path() -> Path:
 # ---------------------------------------------------------------- 數據（同覆盤同一套組別定義）
 
 def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool = False) -> list[dict]:
+    from learning_snapshot_observer import observation_batch
+    with observation_batch():
+        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms)
+
+
+def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool = False) -> list[dict]:
     """born 之後（since 唔包）到 until 嘅每匹馬：hit3、p_top3、cohorts。同 post_review 同一套機率同組別。"""
     import model_probability as M
     import post_review as PR

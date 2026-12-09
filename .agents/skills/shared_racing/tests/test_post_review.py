@@ -283,3 +283,12 @@ def test_legacy_logic_and_bootstrap_isolation(tmp_path):
         row['cohorts'].insert(0, 'career:初出')
     after = P._cohorts(rows, '2026-12-08', [], np.random.default_rng(42))
     assert before == [c for c in after if c['cohort'] == 'tag:old']
+
+
+def test_bad_horse_numbers_and_nested_logic_do_not_abort(tmp_path):
+    import json
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'horse_number': float('inf')}, '2': {'python_auto': []}, '3': {'python_auto': {'summary': [], 'preparation_cycle': []}}}}))
+    horses = P._logic_horses(tmp_path, 1)
+    assert 1 not in horses
+    assert P._tags(horses[2]['python_auto']) == []
+    assert P._tags(horses[3]['python_auto']) == []
