@@ -44,6 +44,16 @@ def test_examples(name):
         assert reasons == []
 
 
+def test_hkjc_v2_sample_unit_is_explicit_and_legacy_unchanged():
+    legacy = arm('hkjc_draw_one')
+    assert dsl.validate_dsl(legacy, date(2026, 12, 8))[0]
+    new = dict(legacy, version=2, sample_unit='race: meeting|race')
+    assert dsl.validate_dsl(new, date(2026, 12, 8))[0]
+    for change in ({'sample_unit': 'horse: meeting|race|horse_no'}, {'version': True}, {'N': 399}, {'min_days': 29}):
+        assert not dsl.validate_dsl(dict(new, **change), date(2026, 12, 8))[0]
+    assert not dsl.validate_dsl(dict(arm('days_ind'), version=2, sample_unit='race: meeting|race'), date(2026, 12, 8))[0]
+
+
 def test_priced_tennis_families_only():
     import generate_learning_cohort_atoms as gen
     catalogue = gen.generate()['atoms']['tennis']

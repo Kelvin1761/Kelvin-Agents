@@ -53,7 +53,7 @@ def freeze_au_weights(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=
 
 RULES = {
     'au': {'sample_unit': 'race: meeting|race'},
-    'hkjc': {'sample_unit': 'horse: meeting|race|horse_no'},
+    'hkjc': {'sample_unit': 'race: meeting|race'},
     'nba': {'sample_unit': 'leg'},
     'tennis': {'sample_unit': 'bet'},
 }
@@ -151,7 +151,7 @@ def dev_snapshot(raw, domain, window_end, *, split=None):
             day = date.fromisoformat(record.get('date') or record.get('day') or record.get('match_date'))
         except (KeyError, TypeError, ValueError):
             continue
-        if day <= cutoff and (split is not None or domain != 'hkjc' or day >= date(2020, 9, 1)):
+        if day <= cutoff and (domain != 'hkjc' or date(2020, 9, 1) <= day <= date(2024, 7, 31)):
             kept.append(record); dates.append(day)
     if not kept or max(dates) > cutoff:
         raise ValueError('empty or invalid dev corpus')
@@ -238,6 +238,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
             continue
         obj = {k: t[k] for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params')}
         obj.update(template_id=name, family=family['family_id'], cohort=[t['atom']], end_date=(today + timedelta(days=t.get('duration_days', 365))).isoformat())
+        if domain == 'hkjc':
+            obj.update(version=2, sample_unit=RULES['hkjc']['sample_unit'])
         total = data.get('sample', {}).get('row_count')
         n, effect = nomination.get('n'), nomination.get('effect')
         try:
@@ -253,6 +255,10 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None)
         else:
             if profile_error:
                 power = {'status': 'power_profile_missing', 'error': profile_error}
+            elif domain == 'hkjc':
+                # The legacy synthetic full-dev runner does not measure the
+                # registered offset or the 400-race/30-day design. Fail closed.
+                power = {'status': 'power_profile_missing', 'error': 'HKJC v2 offset power runner unavailable'}
             elif watching >= 10:
                 power = {'status': 'l3_full'}
             elif domain in ('nba', 'tennis'):

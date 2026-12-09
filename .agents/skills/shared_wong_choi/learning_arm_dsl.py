@@ -143,6 +143,7 @@ TEMPLATES = {
                              mapping='tennis-wong-choi/src/tennis_wc/select/featured_shadow.py:68; excluded_families=player_game_handicap'),
 }
 FIELDS = ('domain', 'template_id', 'direction', 'ruler', 'family', 'cohort', 'params', 'N', 'min_days', 'end_date')
+V2_FIELDS = FIELDS + ('version', 'sample_unit')
 
 
 def schema(families=None):
@@ -158,14 +159,20 @@ def schema(families=None):
                              'required': list(t['params']), 'additionalProperties': False},
                      end_date={'type': 'string', 'format': 'date', 'pattern': r'^\d{4}-\d{2}-\d{2}$'})
         branches.append({'type': 'object', 'properties': props, 'required': list(FIELDS), 'additionalProperties': False})
+        if t['domain'] == 'hkjc':
+            v2 = dict(props, version={'const': 2}, sample_unit={'const': 'race: meeting|race'})
+            branches.append({'type': 'object', 'properties': v2, 'required': list(V2_FIELDS), 'additionalProperties': False})
     return {'$schema': 'https://json-schema.org/draft/2020-12/schema', 'oneOf': branches}
 
 
 def validate_dsl(obj, registered_on, families=None):
     """Return (accepted, reasons), checking the generated atoms and sealed family."""
     errors = []
-    if not isinstance(obj, dict) or set(obj) != set(FIELDS):
+    if not isinstance(obj, dict) or set(obj) not in (set(FIELDS), set(V2_FIELDS)):
         return False, ['DSL fields must match the closed schema']
+    if set(obj) == set(V2_FIELDS) and (type(obj['version']) is not int or obj['version'] != 2
+                                       or obj['domain'] != 'hkjc' or obj['sample_unit'] != 'race: meeting|race'):
+        return False, ['invalid DSL version or sample unit']
     t = TEMPLATES.get(obj.get('template_id')) if isinstance(obj.get('template_id'), str) else None
     if t is None:
         return False, ['unknown template']
