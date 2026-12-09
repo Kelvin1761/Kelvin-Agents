@@ -39,3 +39,10 @@
 現有 `hkjc_history_replay_run.py` 會先從整頁解析往績才過濾，不能直接符合本次先截斷要求。其 `run_meeting` 沒有傳 `--horse-ids`；抽樣的 2022-09-11 formguide 沒有馬匹編號，不能假定已啟用馬匹頁 enrichment。隔離存檔欠缺 live 賽果連結等欄位；adapter 目前亦只接了 profile 的 margin parser，未接候選 patch 的 `parse_margin_cn`／賽績線分支。因此尚未得到合格兩臂 Facts／Logic，未跑三日、計分、完整未來附加測試、功效或估算全程時間；沒有 Colab 包。`power_precheck` 的 gap 是預期入前三率差，並非分數變動幅度或覆蓋比例，不能從後者直接推算；需合理來源及固定假設。
 
 交總指揮：須完成賽前 ID 配對、兩個 parser 分支和賽績線資料接駁，驗證缺失欄位對 live 等價性影響，以及完整 Facts／Logic 逐位元不變性後，才可進行三日試跑；adapter 草稿不能作 A/B 成績證據。
+
+## 2026-12-09 Astra 設計覆核＋總指揮決定（Opus）
+
+- 入分路徑：實際只經 `finish_time_adj_level`（段速／健康）；`margin_trend_score` 已退出排名，`distance_suitability_v2` 只入 shadow，賽績線強度唔用對手 margin。
+- dev 隔離包實查（352 日、3,323 場、40,036 馬次）：36,309 條序列對得返；3,921 馬次最近有效仗有非勝同義詞；即使當每個詞最大增幅 0.04 秒，**最多 132 馬次（110 賽日）有機會跨分級界線**（寬鬆上限）。另 64 條名次 0 差異未解。
+- **決定：暫停，唔重建全歷史。** 預期最多 0.36% 馬次改分，閘門量唔到（MDE 遠大過效應）。下一步（低優先）：按 Astra 5 步只喺 Logic 層覆寫 `finish_time_adj_level`，量實際改分馬次；如果 ≈0 就當正確性修正交 Kelvin 決定，唔扮有排名改善。
+- 狀態：PAUSED（未判決，非 REJECT）。
