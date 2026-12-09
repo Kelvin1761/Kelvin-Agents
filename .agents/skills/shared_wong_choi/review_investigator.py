@@ -14,12 +14,14 @@ Python 負責抽封包、跑前向快照對齊、核實每一條引文同禁止�
 
 輸出：`<WongChoiControl>/reviews/<domain>/<date>.investigate.json`。
 
-    python3 review_investigator.py daily --domain au|hkjc|nba --date YYYY-MM-DD [--max-cases 30] [--force]
+    python3 review_investigator.py daily --domain au|hkjc|nba|tennis --date YYYY-MM-DD [--max-cases 30] [--force]
 """
 from __future__ import annotations
 
 import argparse
 import inspect
+import hashlib
+import sqlite3
 import json
 import os
 import re
@@ -55,7 +57,7 @@ LOCK_STALE_SECONDS = 4 * 3600
 MANIFEST = ".files"
 TRUNCATE_MARKER = "... [TRUNCATED: 超過 60KB 封包上限，已截斷餘下內容] ..."
 
-VALID_DOMAINS = ("au", "hkjc", "nba")
+VALID_DOMAINS = ("au", "hkjc", "nba", "tennis")
 PRE_ONLY_TYPES = frozenset({"pre_race_hint", "data_gap", "extraction_error", "model_misuse"})
 POST_ONLY_TYPES = frozenset({"post_race_explanation"})
 OTHER_TYPES = frozenset({"nothing_found"})
@@ -419,6 +421,107 @@ def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path |
     _write_phase(out / "post", {"CASE.json": _dump(case), "POST_box.md": "\n".join(post_lines) + "\n"})
     return out
 
+
+
+def _extract_tennis_cases(review: dict[str, Any]) -> list[dict[str, Any]]:
+    seen, result = set(), []
+    for row in list(review.get("featured") or []) + list(review.get("confident_misses") or []):
+        if not isinstance(row, dict) or ("state" in row and row["state"] != "lost"):
+            continue
+        key = (row.get("event"), row.get("pick"))
+        if all(key) and key not in seen:
+            seen.add(key)
+            result.append(row)
+    return result
+
+
+def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
+                        db: Path | str | None = None) -> Path:
+    # Match exactly as the review renderer does; never guess when labels collide.
+    import post_review_sports as sports
+    path = Path(db) if db is not None else sports.tennis_db()
+    con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        rows = con.execute("""SELECT p.*, f.id AS first_featured_id, f.odds AS first_odds,
+            f.model_prob AS first_prob, f.featured_at AS first_at,
+            f.frozen_evidence_json AS frozen, f.run_id AS first_run
+            FROM prop_tracker p LEFT JOIN featured_picks f ON f.id =
+            (SELECT MIN(f2.id) FROM featured_picks f2 WHERE f2.prop_id=p.id)
+            WHERE p.match_date=? AND p.match_label=?""", (day, case.get("event"))).fetchall()
+    finally:
+        con.close()
+    rows = [r for r in rows if f"{sports.FAMILY_ZH.get(sports._family(r['market_key']), sports._family(r['market_key']))}：{r['selection']}" == case.get("pick")]
+    if len(rows) != 1:
+        raise PacketBuildError(f"網球投注配對不唯一或不存在：{len(rows)}")
+    row = rows[0]
+    if row["is_point_in_time"] != 1:
+        raise PacketBuildError("缺少賽前 point-in-time 證據")
+    frozen = None
+    if row["first_featured_id"] is not None:
+        try:
+            frozen = json.loads(row["frozen"])["prop"]
+        except (TypeError, ValueError, KeyError):
+            raise PacketBuildError("精選缺少凍結證據")
+        if not isinstance(frozen, dict) or frozen.get("id") != row["id"] or frozen.get("decimal_odds") != row["first_odds"]:
+            raise PacketBuildError("精選凍結證據與首次價格不符")
+    source = frozen if frozen is not None else dict(row)
+    try:
+        evidence = json.loads(source.get("pricing_evidence_json") or "{}")
+    except (TypeError, ValueError):
+        raise PacketBuildError("定價證據格式無效")
+    if not isinstance(evidence, dict) or evidence.get("version") != 1:
+        raise PacketBuildError("缺少凍結定價證據")
+    def timestamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo is not None else None
+        except (ValueError, TypeError):
+            return None
+    fixture = evidence.get("fixture")
+    start = timestamp(fixture.get("start_time_utc")) if isinstance(fixture, dict) else None
+    priced = timestamp(source.get("priced_at"))
+    decided = timestamp(row["first_at"]) if frozen is not None else priced
+    if not start or not priced or not decided or priced > decided or decided >= start:
+        raise PacketBuildError("未能證明定價及決策時間早於開賽")
+    for feature in evidence.get("features") or []:
+        observed = timestamp(feature.get("created_at")) if isinstance(feature, dict) else None
+        if not observed or observed > priced:
+            raise PacketBuildError("球員資料時間不明或晚於定價")
+    # Explicit allowlists: never copy fixture, quote, arbitrary nested JSON or settlement fields.
+    keys = ("match_label", "market_key", "line", "selection", "side", "model_prob_raw", "market_prob_fair", "priced_at")
+    pre = {k: source.get(k) for k in keys}
+    # Non-featured prop_tracker can be repriced in place; its first price is not recoverable here.
+    if frozen is not None:
+        pre["odds"] = row["first_odds"]
+    pre["data_quality_score"] = evidence.get("data_quality_score")
+    pre["features"] = [{k: x.get(k) for k in ("player_id", "data_quality_score", "created_at")}
+                       for x in (evidence.get("features") or []) if isinstance(x, dict)]
+    # Existing seals are immutable, hash-checked and contain the decision-time fixture snapshot.
+    if frozen is not None and row["first_run"]:
+        root = Path(os.environ.get("TENNIS_ANALYSIS_OUTPUT_ROOT") or "~/WongChoiData/Wong Choi Tennis Analysis").expanduser()
+        seals = list((root / day / "Learning_Snapshots" / str(row["first_run"])).glob("*/learning_seal.json"))
+        if len(seals) > 1:
+            raise PacketBuildError("精選封存有多個版本")
+        if seals:
+            seal_path = seals[0]
+            raw = seal_path.read_bytes()
+            manifest = json.loads((seal_path.parent / "manifest.json").read_text())
+            if not any(f.get("name") == seal_path.name and f.get("sha256") == hashlib.sha256(raw).hexdigest() for f in manifest.get("files", [])):
+                raise PacketBuildError("精選封存雜湊不符")
+            seal = json.loads(raw)
+            picks = [p for p in seal.get("picks", []) if p.get("prop_id") == row["id"] and p.get("arm") == "live"]
+            if len(picks) != 1 or picks[0].get("price") != row["first_odds"] or seal.get("run_id") != row["first_run"]:
+                raise PacketBuildError("精選封存與首次價格不符")
+            events = [e for e in seal.get("events", []) if e.get("event_id") == row["match_id"]]
+            if len(events) == 1:
+                pre["sealed_fixture"] = {k: events[0].get(k) for k in ("start_utc", "status", "observed_at")}
+    out = Path(out_dir)
+    framing = {"kind": "tennis_pick", "event": case.get("event"), "pick": case.get("pick")}
+    _write_phase(out / "pre", {"CASE.json": _dump(framing), "PRE_pick.json": _dump(pre)})
+    _write_phase(out / "post", {"CASE.json": _dump(framing), "POST_result.md": "POST-MATCH: explanation only\n" +
+                 f"投注結果：落敗；賽後分類：{case.get('miss') or '未提供'}\n"})
+    return out
 
 _FRAMING = {
     "a": "我哋將 #{a} 排喺 #{b} 前面（#{a} 係我哋首選，#{b} 排第二而且係大熱）；結果 #{b} 贏咗。",
@@ -1085,7 +1188,7 @@ def investigate_day(
                     if stopped_reason is not None:
                         break
 
-            else:  # nba
+            elif domain == "nba":
                 nba_cases = _extract_nba_cases(review)[: max(0, max_cases)]
                 for idx, (combo, leg) in enumerate(nba_cases):
                     if time.time() > deadline:
@@ -1108,6 +1211,22 @@ def investigate_day(
                         timeout,
                         cases_out,
                     )
+                    _checkpoint("running")
+                    if stopped_reason is not None:
+                        break
+
+            else:  # tennis
+                for idx, case in enumerate(_extract_tennis_cases(review)[:max(0, max_cases)]):
+                    if time.time() > deadline:
+                        stopped_reason = "time_budget"
+                        break
+                    case_ref = {"event": case.get("event"), "pick": case.get("pick")}
+                    if json.dumps(case_ref, sort_keys=True, ensure_ascii=False) in done_refs:
+                        continue
+                    pkt_dir = tmp_root / f"case_{idx:03d}"
+                    stopped_reason = _run_case_into(case_ref,
+                        lambda c=case, p=pkt_dir: build_tennis_packet(c, day, p, data_root),
+                        pkt_dir, runner, timeout, cases_out)
                     _checkpoint("running")
                     if stopped_reason is not None:
                         break

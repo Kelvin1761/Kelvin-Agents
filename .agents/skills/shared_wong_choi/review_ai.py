@@ -1121,7 +1121,7 @@ def spawn_daily(domain: str, day: str) -> None:
 def _investigate_after(domain: str, day: str, output_dir: str | None) -> None:
     """AI 調查員（Kelvin 2026-11-29「reflection 要識諗」）：AI 解讀做完，同一個背景程序跟住跑（兩樣都用 Gemini，
     順序跑唔好並行）。Hydrogen 讀賽前原文搵線索、Python 核引文；只係線索，唔改模型。失敗唔影響覆盤。"""
-    if (domain not in ("au", "hkjc", "nba") or os.environ.get("PYTEST_CURRENT_TEST")
+    if (domain not in ("au", "hkjc", "nba", "tennis") or os.environ.get("PYTEST_CURRENT_TEST")
             or os.environ.get("WC_DISABLE_INVESTIGATOR")):
         return
     try:

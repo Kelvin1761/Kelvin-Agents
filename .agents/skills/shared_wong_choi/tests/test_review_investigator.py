@@ -460,3 +460,64 @@ def test_investigator_order_stops_on_success(monkeypatch, tmp_path):
     monkeypatch.setattr(RI, '_run_hydrogen_raw', lambda *a: (_ for _ in ()).throw(AssertionError('must stop')))
     result, err = RI.run_hydrogen(tmp_path)
     assert result['_writer'] == 'terra' and not err and calls == ['analyze']
+
+
+def _tennis_db(path):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.executescript('''CREATE TABLE prop_tracker(id INTEGER, match_id INTEGER, match_date TEXT, match_label TEXT,
+        market_key TEXT, selection TEXT, line REAL, side TEXT, decimal_odds REAL, model_prob_raw REAL,
+        market_prob_fair REAL, priced_at TEXT, is_point_in_time INTEGER, pricing_evidence_json TEXT,
+        result_status TEXT, actual_value REAL);
+        CREATE TABLE featured_picks(id INTEGER, prop_id INTEGER, odds REAL, model_prob REAL, featured_at TEXT,
+        frozen_evidence_json TEXT, run_id TEXT);''')
+    evidence = {"version": 1, "fixture": {"start_time_utc": "2026-12-09T12:00:00+00:00", "result": "LEAK"},
+                "features": [{"player_id": 1, "created_at": "2026-12-09T09:00:00+00:00", "data_quality_score": 80,
+                              "actual": "LEAK"}], "data_quality_score": 80, "quote": {"odds": 999}}
+    prop = {"id": 7, "match_label": "A v B", "market_key": "match_winner", "selection": "A", "line": 0,
+            "side": "over", "decimal_odds": 2.0, "model_prob_raw": 0.7, "market_prob_fair": 0.5,
+            "priced_at": "2026-12-09T10:00:00+00:00", "pricing_evidence_json": json.dumps(evidence),
+            "actual_value": "LEAK"}
+    con.execute('INSERT INTO prop_tracker VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (7, 9, '2026-12-09', 'A v B', 'match_winner', 'A', 0, 'over', 8, .7, .5,
+                 '2026-12-09T10:00:00+00:00', 1, json.dumps(evidence), 'LOST', 999))
+    con.execute('INSERT INTO featured_picks VALUES (?,?,?,?,?,?,?)',
+                (1, 7, 2, .7, '2026-12-09T10:30:00+00:00', json.dumps({'prop': prop}), 'r1'))
+    con.execute('INSERT INTO featured_picks VALUES (?,?,?,?,?,?,?)',
+                (2, 7, 9, .7, '2026-12-09T13:30:00+00:00', json.dumps({'prop': prop}), 'r2'))
+    con.commit(); con.close()
+
+
+def test_tennis_packet_frozen_leakage_quote_and_cli(tmp_path, monkeypatch):
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    case = {'event': 'A v B', 'pick': '勝負：A', 'state': 'lost', 'miss': '模型判錯', 'actual': 'LEAK'}
+    pkt = RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db)
+    text = (pkt / 'pre' / 'PRE_pick.json').read_text()
+    assert 'LEAK' not in text and '999' not in text and '"odds": 2.0' in text
+    line = next(i for i, s in enumerate(text.splitlines(), 1) if 'match_label' in s)
+    finding = _f('pre_race_hint', 'PRE_pick.json', line, '"match_label": "A v B"')
+    assert len(RI.verify([finding], pkt / 'pre')[0]) == 1
+    assert len(RI.verify([_f('pre_race_hint', 'PRE_pick.json', line, '"match_label": "wrong"')], pkt / 'pre')[1]) == 1
+    out = tmp_path / 'reviews'; out.mkdir()
+    (out / '2026-12-09.json').write_text(json.dumps({'featured': [case], 'confident_misses': [case]}))
+    calls = []
+    def runner(packet, timeout, task):
+        calls.append(packet.name)
+        return {'findings': []}, ''
+    result = RI.investigate_day('tennis', '2026-12-09', out_dir=out, data_root=db, runner=runner)
+    assert result['summary']['cases'] == 1 and calls == ['pre', 'post']
+    monkeypatch.setattr(RI, 'investigate_day', lambda *a, **k: {'status': 'ok'})
+    assert RI.main(['daily', '--domain', 'tennis', '--date', '2026-12-09']) == 0
+
+
+def test_tennis_rejects_ambiguous_or_late_evidence(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    case = {'event': 'A v B', 'pick': '勝負：A'}
+    con = sqlite3.connect(db)
+    con.execute("UPDATE featured_picks SET featured_at='2026-12-09T13:00:00+00:00' WHERE id=1")
+    con.commit(); con.close()
+    with pytest.raises(RI.PacketBuildError):
+        RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db)
