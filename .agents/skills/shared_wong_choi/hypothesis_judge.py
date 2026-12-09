@@ -61,7 +61,7 @@ def ledger_path() -> Path:
 
 # ---------------------------------------------------------------- 數據（同覆盤同一套組別定義）
 
-def racing_rows(platform: str, since: str, until: str) -> list[dict]:
+def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool = False) -> list[dict]:
     """born 之後（since 唔包）到 until 嘅每匹馬：hit3、p_top3、cohorts。同 post_review 同一套機率同組別。"""
     import model_probability as M
     import post_review as PR
@@ -74,9 +74,13 @@ def racing_rows(platform: str, since: str, until: str) -> list[dict]:
     want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
     meetings = {r["meeting"] for r in want}
     detail = {}
+    snapshots = {}
     for m in M.meeting_list(platform, root):
         if m.name in meetings:
-            got, _ = PR.meeting_detail(platform, m, core)
+            if platform == "au" and sealed_au_atoms:
+                got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+            else:
+                got, _ = PR.meeting_detail(platform, m, core)
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
     rows = []
     for r in want:
@@ -85,10 +89,46 @@ def racing_rows(platform: str, since: str, until: str) -> list[dict]:
             if d and d.get("rank"):
                 row = {"date": r["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(d.get("cohorts") or []),
                        "event_id": f'{platform}|{r["meeting"]}|{r["race"]}|{x["n"]}'}
+                if platform == "au" and sealed_au_atoms:
+                    row["cohorts"] = verified_quarterly_au_cohorts(
+                        row["cohorts"], snapshots.get(r["meeting"]),
+                        {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])})
                 if x.get("m_top3") is not None:
                     row["p_mkt"] = x["m_top3"]
                 rows.append(row)
     return rows
+
+
+QUARTERLY_SEALED_AU_ATOMS = frozenset({
+    "venue:同場未上過名", "prep:休後第三仗", "trip:大幅縮程",
+})
+
+
+def verified_quarterly_au_cohorts(cohorts, snapshot, key):
+    """Keep these labels only when the selected snapshot proves each atom."""
+    from learning_sealed_extract import validate_sealed_extract
+    labels = set(cohorts)
+    candidates = labels & QUARTERLY_SEALED_AU_ATOMS
+    if not candidates:
+        return labels
+    labels -= candidates
+    try:
+        if snapshot is None:
+            return labels
+        manifest = (snapshot / "manifest.json").read_bytes()
+        names = (f"Race_{key['race']}_Logic.json", "Race_Start_Times.json",
+                 "Race_Start_Times.sealed.json")
+        sources = {name: (snapshot / name).read_bytes() for name in names}
+        for atom in candidates:
+            ok, _, _ = validate_sealed_extract(
+                "au", atom, key, manifest_bytes=manifest, sources=sources,
+                extractor_id="au-v1")
+            if ok:
+                labels.add(atom)
+    except (OSError, ValueError, TypeError):
+        # Missing/offline evidence cannot prove membership.
+        pass
+    return labels
 
 
 def sports_rows(domain: str, since: str, until: str) -> list[dict]:

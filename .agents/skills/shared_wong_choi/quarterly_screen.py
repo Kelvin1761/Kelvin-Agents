@@ -217,7 +217,8 @@ def nominate(result, presealed):
 def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     root = Path(root) if root is not None else judge.control_root()
     now = now or datetime.now(timezone.utc)
-    rows_fn = rows_fn or judge.rows_for
+    rows_fn = rows_fn or (lambda d, since, until: judge.racing_rows(
+        d, since, until, sealed_au_atoms=True) if d == "au" else judge.rows_for(d, since, until))
     start, end = quarter_bounds(quarter)
     if end > now.astimezone(SYDNEY).date():
         raise ValueError('quarter has not ended')
