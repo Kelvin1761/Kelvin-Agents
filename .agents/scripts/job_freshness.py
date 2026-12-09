@@ -97,6 +97,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
     # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
+    "central-wong-choi.problem-board": ([f"{control_root()}/bugs/last_run.json"], 28),
     "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
     "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/runs/central/*/offsite-backup/attempt-*.json", f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
@@ -536,6 +537,10 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if quarterly:
         patterns = [p.replace("/*/manifest.json", f"/{expected_quarter}/manifest.json") for p in patterns]
     hit = newest(patterns)
+    if hit and label == "central-wong-choi.problem-board":
+        heartbeat = _read_json(hit[1])
+        timestamp = _parse_iso_ts(heartbeat.get("completed_at")) if heartbeat else None
+        hit = (timestamp, hit[1]) if timestamp is not None else None
     age = None if hit is None else (now - hit[0]) / 3600
     # 唔需要扣睡眠就唔呼叫 pmset；未知資料時保留原本牆鐘時間判斷。
     windows = sleep_windows() if age is not None and age > max_age else None

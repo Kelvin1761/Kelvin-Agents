@@ -40,6 +40,19 @@ class JobFreshnessTests(unittest.TestCase):
         jf.PLIST_DIR = self._plist_dir
         self.tmp.cleanup()
 
+    def test_problem_board_uses_heartbeat_timestamp_and_status(self):
+        label = 'central-wong-choi.problem-board'
+        self.assertTrue(self._reg[label][0][0].endswith('/bugs/last_run.json'))
+        path = self.t / 'last_run.json'
+        jf.REGISTRY[label] = ([str(path)], 28)
+        now = time.time()
+        path.write_text(json.dumps({'completed_at': datetime.fromtimestamp(now - 30 * 3600).astimezone().isoformat(), 'status': 'succeeded'}))
+        self.assertFalse(jf.check(label, now)['fresh'])
+        path.write_text(json.dumps({'completed_at': datetime.fromtimestamp(now).astimezone().isoformat(), 'status': 'failed'}))
+        self.assertEqual(jf.classify(label, 0, now)[0], 'bad')
+        path.write_text(json.dumps({'status': 'succeeded'}))
+        self.assertFalse(jf.check(label, now)['fresh'])
+
     def test_snapshot_observer_succeeded_recovers_old_exit_code(self):
         label = 'central-wong-choi.snapshot-observer'
         status = self.t / 'snapshot_observer_status.json'
