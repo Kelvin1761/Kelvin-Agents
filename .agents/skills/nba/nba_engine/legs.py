@@ -80,7 +80,7 @@ class Leg:
         return self.p_ms if self.p_ms is not None else self.p_c
 
     @property
-    def probability_model_id(self) -> str:
+    def probability_model_id(self) -> str | None:
         mode = model.minutes_mode()
         if mode == "m3" and self.p_ms4 is not None:
             return model.probability_model_id(mode="m3")
@@ -88,7 +88,9 @@ class Leg:
             return model.probability_model_id(mode="m2")
         if self.p_ms2 is not None:
             return model.probability_model_id(mode="v2")
-        return model.probability_model_id()
+        if self.p_ms is not None:
+            return model.legacy_probability_model_id()
+        return model.c_probability_model_id() if self.p_c is not None else None
 
     @property
     def label(self) -> str:

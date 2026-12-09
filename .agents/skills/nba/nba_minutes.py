@@ -53,14 +53,23 @@ class StarterSet(set):
 def starters(event_id: str, day: date, *, get=None) -> set[str]:
     """ESPN athlete ids that started one final game; cached for good once read."""
     path = _starters_path(str(event_id))
+    legacy = False
     try:
         cached = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(cached, dict) and cached.get("version") == 2:
+        if (isinstance(cached, dict) and isinstance(cached.get("started"), list)
+                and isinstance(cached.get("known"), list)
+                and all(isinstance(x, str) for x in cached["started"] + cached["known"])):
             return StarterSet(cached["started"], cached["known"])
+        legacy = isinstance(cached, list)
     except (OSError, ValueError, KeyError, TypeError):
         pass
     import nba_espn_lineups
-    summary = nba_espn_lineups.fetch_summary(str(event_id), day, get=get)
+    try:
+        summary = nba_espn_lineups.fetch_summary(str(event_id), day, get=get)
+    except Exception:
+        if legacy:
+            return StarterSet([], [])
+        raise
     found = sorted({str((a.get("athlete") or {}).get("id") or "")
                     for side in (summary.get("boxscore") or {}).get("players") or []
                     for a in ((side.get("statistics") or [{}])[0].get("athletes") or [])

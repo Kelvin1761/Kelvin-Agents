@@ -61,3 +61,20 @@ def test_legacy_starters_cache_is_rebuilt_with_known_flags(tmp_path, monkeypatch
     result = M.starters('game', date(2026, 12, 1))
     assert result == {'a'} and result.known == {'a', 'c'}
     assert json.loads(path.read_text())['version'] == 2
+
+
+def test_starter_cache_timeout_preserves_known_or_marks_legacy_unknown(tmp_path, monkeypatch):
+    import json
+    import nba_espn_lineups
+    path = tmp_path / 'game.json'
+    monkeypatch.setattr(M, '_starters_path', lambda _: path)
+    def timeout(*args, **kwargs):
+        raise TimeoutError('ESPN timeout')
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', timeout)
+    path.write_text(json.dumps({'started': ['a'], 'known': ['a', 'b']}))
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == {'a'} and result.known == {'a', 'b'}
+    path.write_text(json.dumps(['a']))
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == set() and result.known == set()
+    assert json.loads(path.read_text()) == ['a']

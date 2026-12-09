@@ -646,3 +646,6 @@ def test_sidecar_uses_each_leg_effective_model_identity(monkeypatch):
     assert m2.p_final == .7
     result = report.sidecar('', {'away_team': 'AAA', 'home_team': 'BBB'}, {}, [m3, m2], [], None, {})
     assert [x['probability_model_id'] for x in result['legs']] == [m3.probability_model_id, m2.probability_model_id]
+    legacy = leg('C', p_ms4=None, p_ms3=None, p_ms2=None, p_ms=.6)
+    assert legacy.p_final == .6
+    assert legacy.probability_model_id == model.legacy_probability_model_id()

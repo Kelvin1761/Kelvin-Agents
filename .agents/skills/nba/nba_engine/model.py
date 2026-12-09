@@ -86,6 +86,14 @@ def legacy_probability_model_id(cfg: dict | None = None) -> str:
     return f"nba_engine:ms:{hashlib.sha256(raw).hexdigest()[:16]}"
 
 
+def c_probability_model_id(cfg: dict | None = None) -> str:
+    """Identity of the C-only fallback probability."""
+    layer = (cfg or config())["c_layer"]
+    raw = json.dumps({"c_layer": {k: v for k, v in layer.items() if not k.startswith("_")}},
+                     sort_keys=True, allow_nan=False).encode()
+    return f"nba_engine:c:{hashlib.sha256(raw).hexdigest()[:16]}"
+
+
 def _logit(p: float) -> float:
     return math.log(p / (1.0 - p))
 
