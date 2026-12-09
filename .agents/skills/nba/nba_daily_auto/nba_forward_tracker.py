@@ -151,9 +151,12 @@ for aid, arm in arms.items():
     try:
         verdict = Path(control_root()) / "learning" / "forward" / "nba" / (str(family) + ".verdict.json")
         if family and verdict.is_file() and not verdict.is_symlink():
-            out["judgments"][aid] = json.loads(verdict.read_text())
+            frozen = json.loads(verdict.read_text())
+            if not isinstance(frozen, dict) or not isinstance(frozen.get("state"), str):
+                raise ValueError("frozen verdict is not a verdict object")
+            out["judgments"][aid] = frozen
     except Exception as exc:
-        out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__}
+        out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__ + ": " + str(exc)}
     try:
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
         if aid not in out["judgments"] and out["statuses"][aid].get("state") in ("ready", "expired"):
@@ -223,7 +226,15 @@ def _tracker_folder():
 
 def _as_error(entries, message):
     """Keep every known arm on the board, marked as an error (never stale numbers as if fresh)."""
-    return [[aid, arm, {'state': 'error', 'error': message}] for aid, arm, _ in entries if aid != 'registry']
+    out = []
+    for aid, arm, state in entries:
+        if aid == 'registry':
+            continue
+        row = {'state': 'error', 'error': message}
+        if isinstance(state, dict) and isinstance(state.get('judgment'), dict):
+            row['judgment'] = state['judgment']  # a frozen verdict stays visible; only progress is marked bad
+        out.append([aid, arm, row])
+    return out
 
 
 def _write_json_atomic(path, payload):

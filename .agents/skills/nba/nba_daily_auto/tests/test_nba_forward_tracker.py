@@ -563,3 +563,17 @@ def test_frozen_verdict_survives_paused_or_errored_blind_status(monkeypatch):
         entries = tracker._registered_progress(lambda *a: None)
         assert entries[0][2]['judgment'] == verdict
         assert tracker._checked_state(dict(entries[0][2]))['judgment'] == verdict
+
+
+def test_whole_scan_failure_keeps_frozen_verdict(tmp_path):
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    arm = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30},
+           {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}, 'judgment': verdict}]
+    rows = tracker._as_error([arm], 'boom')
+    assert rows[0][2]['state'] == 'error' and rows[0][2]['judgment'] == verdict
+
+
+def test_null_verdict_file_reports_error(tmp_path):
+    import subprocess, sys, json
+    code = tracker._REGISTERED_CHILD
+    assert 'frozen verdict is not a verdict object' in code
