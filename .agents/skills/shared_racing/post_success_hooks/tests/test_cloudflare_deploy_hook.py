@@ -138,3 +138,62 @@ def test_whoami_preflight_json_classification(tmp_path):
             e['CLOUDFLARE_ACCOUNT_ID'] = account
         result = subprocess.run([sys.executable, '-c', code], env=e, capture_output=True, text=True)
         assert result.returncode == expected, (payload, result.stderr)
+
+
+def test_timing_output_failure_keeps_lock_and_original_exception(monkeypatch, capsys):
+    import builtins
+    from contextlib import contextmanager
+    import pytest
+
+    events = []
+    @contextmanager
+    def lock():
+        events.append("acquired")
+        try:
+            yield
+        finally:
+            events.append("released")
+
+    original_print = builtins.print
+    def broken_timing(*args, **kwargs):
+        if args and isinstance(args[0], str) and args[0].startswith('{"stage"'):
+            raise OSError("output failure")
+        return original_print(*args, **kwargs)
+
+    monkeypatch.setattr(hook, "publication_lock", lock)
+    monkeypatch.setattr(builtins, "print", broken_timing)
+    @hook._timed_publication
+    def work():
+        events.append("work")
+        raise ValueError("original")
+    with pytest.raises(ValueError, match="original"):
+        work()
+    assert events == ["acquired", "work", "released"]
+    assert "Warning" in capsys.readouterr().err
+
+
+def test_snapshot_decision_only_checked_once_by_deploy(tmp_path, monkeypatch):
+    # Real _build_target_snapshot (not mocked): a flip-flopping scan must not
+    # let a failed snapshot fall through into deploy.
+    answers = iter([True, False, False])
+    calls = []
+    monkeypatch.setattr(hook, "_is_scored_meeting", lambda target: calls.append(target) or next(answers))
+    monkeypatch.setattr(hook, "DASHBOARD_FETCH_LIVE", tmp_path / "missing-fetch")
+    ran = []
+    monkeypatch.setattr(hook.subprocess, "run", lambda *a, **k: ran.append(a))
+    result = hook._run_deploy(source="test", target_dir=tmp_path, allow_failure=True, clear_queue_on_success=False)
+    assert not result.ok
+    assert calls == [tmp_path]
+    assert ran == []
+
+
+def test_early_exit_does_not_remove_inherited_wrangler_output(tmp_path):
+    import os
+    import subprocess
+    inherited = tmp_path / "inherited"
+    inherited.write_text("keep")
+    script = Path(__file__).resolve().parents[5] / "Horse_Racing_Dashboard/deploy.sh"
+    env = {**os.environ, "_WC_DASHBOARD_PUBLICATION_LOCK_HELD": "1", "wrangler_output": str(inherited)}
+    result = subprocess.run(["bash", str(script), "--invalid"], env=env, capture_output=True)
+    assert result.returncode == 1
+    assert inherited.read_text() == "keep"

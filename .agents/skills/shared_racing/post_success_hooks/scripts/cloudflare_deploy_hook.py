@@ -7,6 +7,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+from contextlib import ExitStack, contextmanager
+from functools import wraps
 from datetime import datetime
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +17,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(PROJECT_ROOT / ".agents/skills"))
-from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import publication_lock  # noqa: E402
 
 DEPLOY_SCRIPT = PROJECT_ROOT / "deploy.sh"
 DASHBOARD_ROOT = PROJECT_ROOT / "Horse_Racing_Dashboard"
@@ -116,7 +119,36 @@ def _flush_result(*, source: str, allow_failure: bool) -> DeployResult:
     return _run_deploy(source=source, target_dir=None, allow_failure=allow_failure, clear_queue_on_success=True)
 
 
-@serialized_publication
+@contextmanager
+def _timed_stage(name: str):
+    started = time.monotonic()
+    result = {"status": "ok"}
+    try:
+        yield result
+    except BaseException:
+        result["status"] = "failed"
+        raise
+    finally:
+        try:
+            print(json.dumps({"stage": name, "elapsed_s": round(time.monotonic() - started, 3), **result}))
+        except Exception as exc:
+            try:
+                print(f"Warning: deploy timing could not be recorded: {type(exc).__name__}", file=sys.stderr)
+            except Exception:
+                pass
+
+
+def _timed_publication(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with ExitStack() as stack:
+            with _timed_stage("publication_lock_wait"):
+                stack.enter_context(publication_lock())
+            return function(*args, **kwargs)
+    return wrapped
+
+
+@_timed_publication
 def _run_deploy(
     *,
     source: str,
@@ -138,8 +170,12 @@ def _run_deploy(
     print("=" * 68)
 
     deploy_env = os.environ.copy()
-    snapshot = _build_target_snapshot(target_dir)
-    if _is_scored_meeting(target_dir) and snapshot is None:
+    with _timed_stage("snapshot_generation") as timing:
+        scored_meeting = _is_scored_meeting(target_dir)
+        snapshot = _build_target_snapshot(target_dir, scored=scored_meeting)
+        if snapshot is None:
+            timing["status"] = "failed" if scored_meeting else "skipped"
+    if scored_meeting and snapshot is None:
         message = (
             "⚠️ Fresh meeting snapshot could not be built; refusing to "
             "report a successful stale Dashboard deploy"
@@ -202,7 +238,7 @@ def _is_scored_meeting(target_dir: Path | None) -> bool:
     return meeting.is_dir() and any(meeting.glob("Race_*_Auto_Analysis.md"))
 
 
-def _build_target_snapshot(target_dir: Path | None) -> Path | None:
+def _build_target_snapshot(target_dir: Path | None, *, scored: bool | None = None) -> Path | None:
     """Merge a freshly scored meeting into live before invoking deploy.sh.
 
     ``deploy.sh`` intentionally preserves the live projection when no scheduler
@@ -211,7 +247,8 @@ def _build_target_snapshot(target_dir: Path | None) -> Path | None:
     republishing the old card unchanged.  Build the same incremental snapshot
     used by the daily scheduler whenever the target is a scored meeting.
     """
-    if not _is_scored_meeting(target_dir):
+    # One scan decides both snapshot building and the stale-deploy refusal.
+    if not (_is_scored_meeting(target_dir) if scored is None else scored):
         return None
     meeting = Path(target_dir)
     if not DASHBOARD_FETCH_LIVE.exists() or not DASHBOARD_GENERATOR.exists():

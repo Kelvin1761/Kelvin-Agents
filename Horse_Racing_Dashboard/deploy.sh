@@ -19,6 +19,31 @@ if [ "${_WC_DASHBOARD_PUBLICATION_LOCK_HELD:-}" != "1" ]; then
         -- /bin/bash "$0" "$@"
 fi
 
+# Diagnostic timings only; never include command arguments or credentials.
+TIMING_STAGE=""
+TIMING_START=""
+WC_TIMING_WRANGLER_OUTPUT=""
+timing_start() {
+    TIMING_STAGE="$1"
+    TIMING_START="$(python3 -c 'import time; print(time.monotonic())' 2>/dev/null || true)"
+}
+timing_end() {
+    local status="$1"
+    if [ -n "$TIMING_STAGE" ] && [ -n "$TIMING_START" ]; then
+        python3 - "$TIMING_STAGE" "$TIMING_START" "$status" <<'PYTIMING' || true
+import json, sys, time
+print(json.dumps({"stage": sys.argv[1], "elapsed_s": round(time.monotonic() - float(sys.argv[2]), 3), "status": sys.argv[3]}))
+PYTIMING
+    fi
+    TIMING_STAGE=""
+}
+timing_exit() {
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then timing_end ok; else timing_end failed; fi
+    if [ -n "$WC_TIMING_WRANGLER_OUTPUT" ]; then rm -f "$WC_TIMING_WRANGLER_OUTPUT" || true; fi
+}
+trap timing_exit EXIT
+
 BUILD_ONLY=0
 KEEP_DIST=0
 PAGES_PROJECT="${WC_CLOUDFLARE_PAGES_PROJECT:-wongchoi-dashboard}"
@@ -167,6 +192,7 @@ mkdir -p "$DIST_DIR"
 #      權限。2026-08-09 晚更就係死喺呢度：四個 08-10 場次分析齊、剪走、合併、
 #      驗證全過，最後 `PermissionError: … /HK_Racing` 發佈唔到，成日賽事冇上線。
 # 有得用就直接用，唔好再掃一次。
+timing_start snapshot_generation
 if [ -n "${WC_DASHBOARD_BASE_SNAPSHOT:-}" ] && [ -f "${WC_DASHBOARD_BASE_SNAPSHOT}" ]; then
     echo "   📦 用排程砌好嘅 snapshot：${WC_DASHBOARD_BASE_SNAPSHOT}"
     "$PYTHON_BIN" generate_static.py \
@@ -199,6 +225,7 @@ else
         --output-manifest "$MANIFEST_OUT"
 fi
 
+timing_end ok
 if [ ! -f "$HTML_OUT" ]; then
     echo "❌ 錯誤：找不到 ${HTML_OUT}，請確認生成是否成功！"
     exit 1
@@ -236,6 +263,7 @@ fi
 # 令 dashboard 回退到舊版（無 評級矩陣 / 數據判讀，投注按鈕變返「匯出」）。
 # 呢個 guard 會喺推送前 fail-fast，唔畀舊版靜靜雞上線。
 # ==========================================
+timing_start guard
 echo "🛡️ 健康檢查：驗證 build 內容 (防止舊版誤發)..."
 
 # HTML 模板層必須帶新版區塊；缺任何一個 = 呢個 checkout 係舊版 → 中止
@@ -309,6 +337,7 @@ if [ "$GUARD_FAIL" -ne 0 ]; then
     echo "     WONGCHOI_DATA_ROOT=<Drive 資料路徑> ./Horse_Racing_Dashboard/deploy.sh"
     exit 1
 fi
+timing_end ok
 echo "   ✅ build 完整：評級矩陣 / 數據判讀 / 匯入投注記錄 / PWA 資源 齊全"
 
 echo "📦 第二步：Cloudflare deploy bundle 已準備完成"
@@ -358,7 +387,8 @@ echo "   - Commit Hash: $COMMIT_HASH"
 # "寫入 ROI 資料庫失敗". CF_PAGES_BRANCH=main + --branch main force a production
 # deploy so wongchoi-dashboard.pages.dev updates.
 wrangler_output="$(mktemp "${TMPDIR:-/tmp}/wc-wrangler.XXXXXX")"
-trap 'rm -f "$wrangler_output"' EXIT
+WC_TIMING_WRANGLER_OUTPUT="$wrangler_output"
+timing_start wrangler
 if (
     cd "$SCRIPT_DIR"
     env CI=1 CF_PAGES_BRANCH=main WRANGLER_VERSION="$WRANGLER_VERSION" CLOUDFLARE_ACCOUNT_ID="$RESOLVED_ACCOUNT_ID" npx "wrangler@${WRANGLER_VERSION}" pages deploy "$DIST_DIR" \
@@ -372,6 +402,7 @@ if (
 else
     rc=$?
 fi
+if [ "$rc" -eq 0 ]; then timing_end ok; else timing_end failed; fi
 # Only this invocation's output may classify this failure.
 if [ "$rc" -ne 0 ] && grep -Eiq 'not logged in|not authenticated|invalid api token|authentication (error|failed)' "$wrangler_output"; then
     rc=77
