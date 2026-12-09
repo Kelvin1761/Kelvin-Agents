@@ -80,8 +80,11 @@ def test_registered_accepts_verified_v2_arm(tmp_path, monkeypatch):
                family='hkjc-2027Q1', end_date='2027-06-30', sample_unit='race: meeting|race')
     member = json.loads(json.dumps(dsl.mechanism_key('hkjc', obj['cohort'], obj['direction'])))
     manifest = {'arm_id': 'hkjc-test', 'registered_at': '2027-01-01T00:00:00+00:00',
-                'born': '2026-12-31T00:00:00+00:00', 'dsl': obj,
-                'family_id': obj['family'], 'family_digest': 'digest', 'prob_mapping': {}}
+                'born': '2026-12-31', 'dsl': obj,
+                'family_id': obj['family'], 'family_digest': 'digest',
+                'prob_mapping': {'source': 'model_probability.v1', 'beta_win': .15,
+                                 'beta_source': 'current_model', 'calibration_sha256': 'a' * 64,
+                                 'fit_until': '2026-12-30'}}
     raw = json.dumps(manifest).encode(); sha = hashlib.sha256(raw).hexdigest()
     folder = tmp_path / 'learning' / 'arms' / 'hkjc-test'; folder.mkdir(parents=True)
     (folder / (sha + '.json')).write_bytes(raw)
@@ -91,7 +94,6 @@ def test_registered_accepts_verified_v2_arm(tmp_path, monkeypatch):
         def verify(self): return [{'event': 'register', 'arm_id': 'hkjc-test',
                                    'manifest_sha256': sha, 'at': manifest['registered_at']}]
     monkeypatch.setattr(learning_chain, 'Chain', FakeChain)
-    monkeypatch.setattr(learning_proposer, 'validate_hkjc_prob_mapping', lambda *a: None)
     monkeypatch.setattr(learning_quota, 'validate_manifest_unit', lambda *a: None)
     monkeypatch.setattr(learning_registry, 'verify_registered_frozen', lambda *a: None)
     monkeypatch.setattr(dsl, 'read_family', lambda *a, **kw: {'sha256': 'digest', 'members': [member]})
@@ -110,7 +112,7 @@ def test_collect_meeting_missing_raw_is_excluded(tmp_path, monkeypatch):
     class Core:
         def select_prerace_snapshot(self, *args):
             from datetime import datetime, timezone
-            return snapshot, datetime.now(timezone.utc), datetime.now(timezone.utc)
+            return snapshot, datetime(2026, 12, 10, 0, tzinfo=timezone.utc), datetime(2026, 12, 10, 3, tzinfo=timezone.utc)
         def load_structured_results(self, *args): raise AssertionError('results read')
     monkeypatch.setattr(sealed, 'validate_sealed_extract', lambda *a, **kw: (True, [], {
         'observed_at': '2026-12-10T01:00:00+00:00', 'cutoff': '2026-12-10T03:00:00+00:00', 'manifest_sha256': 'a'*64}))
@@ -152,6 +154,8 @@ def test_main_writes_status(tmp_path, monkeypatch):
     monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
     monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
     monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kw: [])
     assert forward.main(['status', '--arm', 'hk'])['state'] == 'collecting'
     assert (tmp_path / 'learning/forward/hkjc/hk.json').is_file()
 
@@ -191,7 +195,7 @@ def test_main_seals_at_threshold_idempotently(tmp_path, monkeypatch):
     arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00',
                         'dsl': {'N': 400, 'min_days': 30, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
     races = [{'date': (date(2026, 1, 1) + timedelta(days=i // 14)).isoformat(),
-              'meeting': f'm{i // 14}', 'race': i % 14 + 1, 'snapshot_sha256': 'b'*64,
+              'meeting': (date(2026, 1, 1) + timedelta(days=i // 14)).isoformat() + ' ShaTin', 'race': i % 14 + 1, 'snapshot_sha256': 'b'*64,
               'rows': [{'group': True}]} for i in range(420)]
     monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
     monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
@@ -202,3 +206,46 @@ def test_main_seals_at_threshold_idempotently(tmp_path, monkeypatch):
     first = seal.read_bytes()
     forward.main(['status', '--arm', 'hk'])
     assert seal.read_bytes() == first
+
+
+def test_earliest_meeting_cutoff_excludes_late_witness(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    import learning_sealed_extract as sealed
+    meeting = tmp_path / 'meeting'; meeting.mkdir()
+    snapshot = meeting / 'snapshot'; snapshot.mkdir()
+    (snapshot / 'Race_1_Logic.json').write_text('{}')
+    (snapshot / 'manifest.json').write_text(json.dumps({'files': [{'name': 'Race_1_Logic.json'}]}))
+    class Core:
+        def select_prerace_snapshot(self, *args):
+            return snapshot, datetime(2026, 12, 10, 1, tzinfo=timezone.utc), datetime(2026, 12, 10, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(sealed, 'validate_sealed_extract', lambda *a, **kw: (True, [], {
+        'observed_at': '2026-12-10T02:30:00+00:00', 'cutoff': '2026-12-10T03:00:00+00:00'}))
+    arm = {'manifest': {'registered_at': '2026-12-09T00:00:00+00:00'}}
+    rows, info = forward.collect_meeting(arm, meeting, Core())
+    assert not rows and info['excluded'] == {'order': 1}
+
+
+def test_empty_inventory_pauses_when_witness_offline(monkeypatch):
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kw: (_ for _ in ()).throw(observer.WitnessOffline('offline')))
+    arm = {'manifest': {'arm_id': 'hk', 'dsl': {'N': 2, 'min_days': 1, 'end_date': '2020-01-01'}}, 'manifest_sha256': 'a'}
+    races, sources = forward.collect(arm, [])
+    assert forward.status(arm, races, sources)['state'] == 'paused'
+
+
+def test_sealed_status_does_not_rescan(tmp_path, monkeypatch):
+    import json
+    import hypothesis_judge
+    import wongchoi_paths
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00',
+                        'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    folder = tmp_path / 'learning/forward/hkjc'; folder.mkdir(parents=True)
+    (folder / 'hk.sample.json').write_text(json.dumps({'arm_id': 'hk', 'manifest_sha256': 'a',
+        'cutoff_date': '2026-01-02', 'samples': [{'meeting': '2026-01-02 ShaTin', 'race': 1, 'snapshot_sha256': 'b' * 64}]}))
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path / 'missing')
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(forward, 'collect', lambda *a: (_ for _ in ()).throw(AssertionError('rescanned')))
+    result = forward.main(['status', '--arm', 'hk'])
+    assert result['state'] == 'ready' and result['counts']['races'] == 1

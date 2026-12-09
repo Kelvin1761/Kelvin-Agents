@@ -96,7 +96,7 @@ def registered(root=None):
                     obj = manifest.get('dsl') or {}
                     if obj.get('domain') != 'hkjc' or obj.get('version') != 2:
                         continue
-                    learning_proposer.validate_hkjc_prob_mapping(manifest.get('prob_mapping'), manifest['born'])
+                    learning_proposer.validate_hkjc_prob_mapping(manifest.get('prob_mapping'), manifest.get('proposed_at') or manifest['registered_at'])
                     learning_quota.validate_manifest_unit(manifest)
                     at = dsl._utc(manifest['registered_at'])
                     family = dsl.read_family(manifest.get('family_id'), 'hkjc', at.date(), root=root)
@@ -168,7 +168,9 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
             if not ok:
                 exclude(reasons[0]); continue
             observed = ev.get('observed_at')
-            if not observed or not dsl._utc(arm['manifest']['registered_at']) < dsl._utc(observed) < dsl._utc(ev['cutoff']):
+            earliest = min(dsl._utc(ev['cutoff']), dsl._utc(cutoff.isoformat()))
+            if (dsl._utc(created.isoformat()) >= earliest or not observed
+                    or not dsl._utc(arm['manifest']['registered_at']) < dsl._utc(observed) < earliest):
                 exclude('no_witness' if not observed else 'order'); continue
             doc = json.loads(sources[f'Race_{number}_Logic.json'])
             horses = doc['horses']
@@ -210,8 +212,12 @@ def collect_meeting(arm, meeting_dir, core=None, observation_root=None):
 
 def collect(arm, meetings, core=None, observation_root=None):
     from collections import Counter
-    from learning_snapshot_observer import WitnessOffline
+    from learning_snapshot_observer import WitnessOffline, verified_observations
     races, sources, excluded, offline = [], Counter(), Counter(), []
+    try:
+        verified_observations(root=observation_root)
+    except WitnessOffline:
+        return [], {'meetings': {}, 'excluded': {}, 'offline': ['witness']}
     for meeting in sorted(map(Path, meetings)):
         try:
             got, info = collect_meeting(arm, meeting, core, observation_root)
@@ -291,20 +297,42 @@ def main(argv=None):
     if args.arm not in arms:
         raise ValueError(f'arm unavailable: {args.arm}; rejected={rejected}')
     arm = arms[args.arm]
-    import learning_arm_dsl as dsl
-    start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
-    meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
-                and p.name[:10] <= arm['manifest']['dsl']['end_date']]
-    races, sources = collect(arm, meetings)
-    state = status(arm, races, sources)
     folder = root / 'learning' / 'forward' / 'hkjc'
-    if state['ready']:
-        cutoff = state['counts']['cutoff']
-        selected = [r for r in races if r['date'] <= cutoff]
-        seal_once(folder / (args.arm + '.sample.json'), {
-            'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
-            'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
-                        for r in selected]})
+    seal_path = folder / (args.arm + '.sample.json')
+    if seal_path.is_symlink():
+        raise ValueError('invalid sample seal')
+    if seal_path.exists():
+        from datetime import datetime, timezone
+        seal = json.loads(seal_path.read_bytes())
+        if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']
+                or not isinstance(seal.get('samples'), list) or not seal['samples']):
+            raise ValueError('invalid sample seal')
+        days = {date.fromisoformat(sample['meeting'][:10]).isoformat() for sample in seal['samples']}
+        cutoff = date.fromisoformat(seal['cutoff_date']).isoformat()
+        if max(days) != cutoff:
+            raise ValueError('invalid sample cutoff')
+        counts = seal.get('counts') or {'races': len(seal['samples']), 'days': len(days),
+            'matched_horses': None, 'cutoff': cutoff, 'races_at_cutoff': len(seal['samples']),
+            'days_at_cutoff': len(days)}
+        state = {'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'],
+                 'state': 'ready', 'paused': False, 'ready': True, 'expired': False,
+                 'counts': counts, 'sources': seal.get('sources', {'sealed': True, 'offline': []}),
+                 'outcomes_visible': False, 'generated_at': datetime.now(timezone.utc).isoformat()}
+    else:
+        import learning_arm_dsl as dsl
+        start_day = dsl._utc(arm['manifest']['registered_at']).astimezone(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+        meetings = [p for p in HK_RACING.iterdir() if p.is_dir() and p.name[:10] >= start_day
+                    and p.name[:10] <= arm['manifest']['dsl']['end_date']]
+        races, sources = collect(arm, meetings)
+        state = status(arm, races, sources)
+        if state['ready']:
+            cutoff = state['counts']['cutoff']
+            selected = [r for r in races if r['date'] <= cutoff]
+            seal_once(seal_path, {
+                'arm_id': args.arm, 'manifest_sha256': arm['manifest_sha256'], 'cutoff_date': cutoff,
+                'counts': forward_counts(arm, selected), 'sources': sources,
+                'samples': [{'meeting': r['meeting'], 'race': r['race'], 'snapshot_sha256': r['snapshot_sha256']}
+                            for r in selected]})
     folder.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix='.' + args.arm, suffix='.tmp')
     try:
