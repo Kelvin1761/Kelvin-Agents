@@ -134,7 +134,7 @@ def test_holm_both_candidates_and_market_pending():
 
 
 def test_nan_and_pending_screen(monkeypatch, tmp_path):
-    monkeypatch.setattr(q, 'build_members', lambda domain: [[domain, ['x'], 'model_under']])
+    monkeypatch.setattr(q, 'build_members', lambda domain, quarter=None: [[domain, ['x'], 'model_under']])
     monkeypatch.setitem(q.judge.MIN_N, 'au', 2)
     monkeypatch.setitem(q.SCREEN_MIN_DAYS, 'au', 2)
     q.seal('au', '2026Q3', tmp_path, datetime(2026, 6, 1, tzinfo=timezone.utc))
@@ -371,3 +371,128 @@ def test_au_quarterly_sealed_atom_rejects_unproven_history(tmp_path, monkeypatch
         result = q.evaluate(['au', [atom], 'model_under'],
                             [{'date': '2026-12-08', 'p': .4, 'y': 1, 'cohorts': cohorts}], 1)
         assert result['n'] == 0
+
+
+def test_new_au_atoms_do_not_expand_missing_old_family():
+    from learning_sealed_extract import AU_NEW_ATOMS
+    old = q.build_members('au', '2026Q4')
+    new = q.build_members('au', '2027Q1')
+    assert not any(atom in AU_NEW_ATOMS for _, cohort, _ in old for atom in cohort)
+    assert all(list(q.mechanism_key('au', [atom], 'model_over')[1]) in [cohort for _, cohort, _ in new]
+               for atom in AU_NEW_ATOMS)
+
+
+def test_new_atoms_require_seal_and_witness_in_quarterly(tmp_path, monkeypatch):
+    from learning_sealed_extract import AU_NEW_ATOMS
+    import learning_snapshot_observer as observer
+    from test_learning_time_join import _fixture, _raw
+    import hashlib
+    _, key, manifest, sources = _fixture('au')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['horses']['1'].update(career_race_starts=0, _data={'career_record_line': '0:0-0-0'})
+    sources['Race_1_Logic.json'] = _raw(logic)
+    manifest['files'] = [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in sources.items()]
+    (tmp_path / 'manifest.json').write_bytes(_raw(manifest))
+    for name, data in sources.items():
+        (tmp_path / name).write_bytes(data)
+    labels = set(AU_NEW_ATOMS) | {'days:other'}
+    assert q.judge.verified_quarterly_au_cohorts(labels, None, key) == {'days:other'}
+    monkeypatch.setattr(observer, 'first_observation', lambda *args, **kwargs: None)
+    assert q.judge.verified_quarterly_au_cohorts(labels, tmp_path, key) == {'days:other'}
+
+
+def test_old_quarter_hash_ignores_new_atoms(tmp_path):
+    from learning_sealed_extract import AU_NEW_ATOMS
+    now = datetime(2027, 1, 10, tzinfo=timezone.utc)
+    base = {'date': '2026-12-08', 'y': 1, 'p': .4, 'event_id': 'x', 'cohorts': {'days:other'}}
+    q.screen('au', '2026Q4', tmp_path / 'a', lambda *args: [base], now)
+    q.screen('au', '2026Q4', tmp_path / 'b', lambda *args: [dict(base, cohorts=base['cohorts'] | set(AU_NEW_ATOMS))], now)
+    def read(root):
+        return json.loads((tmp_path / root / 'learning/screens/2026Q4/au.json').read_text())
+    assert read('a')['input_sha256'] == read('b')['input_sha256']
+    assert read('a')['results'] == read('b')['results']
+
+
+def test_presealed_family_hash_ignores_later_atom(tmp_path):
+    from learning_sealed_extract import AU_NEW_ATOMS
+    for name in ('a', 'b'):
+        root = tmp_path / name
+        family = q.seal('au', '2027Q1', root, datetime(2026, 12, 1, tzinfo=timezone.utc))
+        new_members = {q.mechanism_key('au', [a], 'model_over')[1][0] for a in AU_NEW_ATOMS}
+        family['members'] = [m for m in family['members'] if not set(m[1]) & new_members]
+        family['sha256'] = dsl.family_digest(family)
+        (root / 'learning/families/au-L4-2027Q1.json').write_text(json.dumps(family))
+        row = {'date': '2027-01-08', 'y': 1, 'p': .4, 'event_id': 'x', 'cohorts': {'days:other'}}
+        if name == 'b': row['cohorts'].update(AU_NEW_ATOMS)
+        q.screen('au', '2027Q1', root, lambda *args: [row], datetime(2027, 4, 10, tzinfo=timezone.utc))
+    def read(name): return json.loads((tmp_path / name / 'learning/screens/2027Q1/au.json').read_text())
+    assert read('a')['input_sha256'] == read('b')['input_sha256']
+    assert read('a')['results'] == read('b')['results']
+
+
+def test_batch_witness_rows_do_not_reread(monkeypatch):
+    import learning_snapshot_observer as observer
+    calls = []
+    def observations(**kwargs):
+        calls.append(1)
+        return [] if len(calls) == 1 else [{'event': 'observe', 'domain': 'au', 'manifest_sha256': 'x', 'path': 'p', 'observed_at': '2026-12-08T02:01:00+00:00'}]
+    monkeypatch.setattr(observer, 'verified_observations', observations)
+    with observer.observation_batch():
+        for _ in range(2):
+            assert observer.first_observation('au', 'x', '2026-12-08T04:00:00+00:00', decision_at='2026-12-08T02:00:00+00:00') is None
+    assert len(calls) == 2
+
+
+def test_batch_fixes_observations_and_offline_aborts_screen(tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    calls = []
+    def observations(**kwargs):
+        calls.append(1)
+        return [] if len(calls) == 1 else [{'event': 'observe', 'domain': 'au', 'manifest_sha256': 'x', 'path': 'p', 'observed_at': '2026-12-08T02:01:00+00:00'}]
+    monkeypatch.setattr(observer, 'verified_observations', observations)
+    with observer.observation_batch():
+        for _ in range(2):
+            assert observer.first_observation('au', 'x', '2026-12-08T04:00:00+00:00', decision_at='2026-12-08T02:00:00+00:00') is None
+    assert len(calls) == 2
+    def offline(*args): raise observer.WitnessOffline('retry')
+    with pytest.raises(observer.WitnessOffline):
+        q.screen('au', '2026Q4', tmp_path, offline, datetime(2027, 1, 10, tzinfo=timezone.utc))
+    assert not list(tmp_path.rglob('*.json'))
+
+
+def test_offline_during_batch_aborts_without_screen_output(tmp_path, monkeypatch):
+    import learning_snapshot_observer as observer
+    calls = []
+    def observations(**kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise observer.WitnessOffline('retry')
+        return []
+    monkeypatch.setattr(observer, 'verified_observations', observations)
+    def rows(*args):
+        with observer.observation_batch():
+            observer.first_observation('au', 'x', '2026-12-08T04:00:00+00:00', decision_at='2026-12-08T02:00:00+00:00')
+        return []
+    with pytest.raises(observer.WitnessOffline):
+        q.screen('au', '2026Q4', tmp_path, rows, datetime(2027, 1, 10, tzinfo=timezone.utc))
+    assert not list(tmp_path.rglob('*.json'))
+
+
+def test_batch_rejects_conflict_that_appears_before_close(monkeypatch):
+    import learning_snapshot_observer as obs
+    calls = iter([[], [{'event': 'conflict', 'domain': 'au', 'path': 'x'}]])
+    monkeypatch.setattr(obs, 'verified_observations', lambda **_: next(calls))
+    with pytest.raises(obs.WitnessChanged):
+        with obs.observation_batch():
+            obs._BATCH_ROWS.get().append(obs.verified_observations())
+
+
+def test_family_without_new_atoms_skips_witness(monkeypatch):
+    import learning_sealed_extract as ext
+    def offline(*a, **k):
+        raise AssertionError('witness must not be touched')
+    monkeypatch.setattr(ext, 'verified_au_atoms', offline)
+    atom = sorted(ext.AU_NEW_ATOMS)[0]
+    key = {'meeting': 'm', 'race': 1, 'horse_no': 1}
+    got = q.judge.verified_quarterly_au_cohorts({atom, 'days:other'}, None, key, allowed=frozenset())
+    assert got == {'days:other'}

@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -36,12 +37,14 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 SHARED = HERE.parent
 REPO = HERE.parents[3]
-for _p in (str(HERE), str(SHARED), str(REPO)):
+for _p in (str(HERE), str(SHARED), str(REPO), str(SHARED.parent / "shared_wong_choi")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import model_probability as M  # noqa: E402
 from cohort_defs import days_bin, hkjc_days_from_logic  # noqa: E402
+from au_learning_atoms import ATOMS as AU_NEW_ATOMS  # noqa: E402
+from learning_snapshot_observer import WitnessChanged, WitnessOffline  # noqa: E402
 
 VERSION = "post-review-v1"
 TRAIL_DAYS = {"au": 20, "hkjc": 10}
@@ -61,23 +64,49 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     if not p.exists():
         return {}
     out = {}
-    for key, h in (json.loads(p.read_text(encoding="utf-8")).get("horses") or {}).items():
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        horses = doc.get("horses") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(horses, dict):
+        return {}
+    for key, h in horses.items():
+        if not isinstance(h, dict):
+            continue
         try:
             n = int(float(h.get("horse_number") or key))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         out[n] = h
     return out
 
 
+from contextvars import ContextVar  # noqa: E402
+_SKIP_NEW_ATOMS = ContextVar("post_review_skip_new_atoms", default=False)
+
+
+def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int) -> list[str]:
+    if _SKIP_NEW_ATOMS.get():
+        return []
+    from learning_sealed_extract import verified_au_atoms
+    key = {"meeting": meeting, "race": race_num, "horse_no": horse_no}
+    return sorted(verified_au_atoms(snapshot, key, AU_NEW_ATOMS))
+
+
 def _tags(pa: dict) -> list[dict]:
     """AU：python_auto.tags；HKJC：python_auto.summary.tags（同 dashboard chip 同一份）。"""
-    t = pa.get("tags") or (pa.get("summary") or {}).get("tags") or {}
+    pa = pa if isinstance(pa, dict) else {}
+    summary = pa.get("summary") if isinstance(pa.get("summary"), dict) else {}
+    t = pa.get("tags") or summary.get("tags") or {}
+    t = t if isinstance(t, dict) else {}
     rows = []
     for tone in ("good", "bad", "note", "info"):
-        for x in t.get(tone) or []:
-            if isinstance(x, dict) and x.get("key"):
-                rows.append({"key": x["key"], "label": x.get("label") or x["key"], "tone": tone,
+        entries = t.get(tone)
+        for x in entries if isinstance(entries, list) else []:
+            if isinstance(x, dict) and isinstance(x.get("key"), str) and x["key"]:
+                label = x.get("label") if isinstance(x.get("label"), str) and x.get("label") else x["key"]
+                rows.append({"key": x["key"], "label": label, "tone": tone,
                              "impact": x.get("impact"), "scored": bool(x.get("scored"))})
     return rows
 
@@ -126,6 +155,12 @@ def hkjc_incidents(results_file: Path) -> dict[int, dict[int, dict]]:
 
 
 def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
+    from learning_snapshot_observer import observation_batch
+    with observation_batch():
+        return _meeting_detail(platform, meeting_dir, core, snapshot_out=snapshot_out)
+
+
+def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
     """→ ({(race, 馬號): detail}, 核數)。detail = 名、排名、tags、組別、名次、SP。只讀賽前快照。"""
     from wongchoi_paths import SnapshotArchiveOffline
 
@@ -170,9 +205,15 @@ def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None)
         recon["detail_races"] += 1
         for n, p in ranks.items():
             horse = logic.get(n, {})
-            pa = horse.get("python_auto") or {}
-            prep = pa.get("preparation_cycle") or {}
+            pa = horse.get("python_auto") if isinstance(horse.get("python_auto"), dict) else {}
+            prep = pa.get("preparation_cycle") if isinstance(pa.get("preparation_cycle"), dict) else {}
             cohorts = [_cohort_key(t) for t in _tags(pa)]
+            if platform == "au":
+                try:
+                    cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
+                except (WitnessOffline, WitnessChanged):
+                    # 見證離線／變動：日報照出舊組別，新組別標待補（唔令成份覆盤中止）。
+                    recon["atoms_pending"] = recon.get("atoms_pending", 0) + 1
             if prep.get("label"):
                 cohorts.append(f"prep:{prep['label']}")
             days = hkjc_days_from_logic(horse, race_info) if platform == "hkjc" else (prep.get("days_since_last_run") if prep else horse.get("days_since_last"))
@@ -226,6 +267,23 @@ def _next_day(d: str) -> str:
 
 
 def build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:
+    from learning_snapshot_observer import observation_batch
+    result = None
+    try:
+        with observation_batch():
+            result = _build(platform, day, root, trail_days, seed)
+    except (WitnessOffline, WitnessChanged):
+        # 收尾見證離線／有新衝突：唔用已失效嘅新組別 —— 剔走新組別重出日報，標「待補」。
+        token = _SKIP_NEW_ATOMS.set(True)
+        try:
+            result = _build(platform, day, root, trail_days, seed)
+        finally:
+            _SKIP_NEW_ATOMS.reset(token)
+        result["atoms_witness"] = "pending"
+    return result
+
+
+def _build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:
     root = Path(root) if root else M.default_root(platform)
     trail_days = trail_days or TRAIL_DAYS[platform]
     core = _core()
@@ -429,7 +487,9 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
     today_c = defaultdict(list)
     trail_c = defaultdict(lambda: {"model": defaultdict(list), "market": defaultdict(list), "n": 0})
     for x in rows:
-        for c in set(x["cohorts"]):
+        old = set(c for c in x["cohorts"] if c not in AU_NEW_ATOMS)
+        new = sorted(set(x["cohorts"]) & set(AU_NEW_ATOMS))
+        for c in (*old, *new):
             if x["date"] == day:
                 today_c[c].append(x)
             else:   # 模型殘差計晒；市場殘差只計有市場價嘅（NBA 好多腿冇雙邊去水價）
@@ -438,6 +498,9 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                 if x.get("m_top3") is not None:
                     t["market"][x["date"]].append(x["hit3"] - x["m_top3"])
                 t["n"] += 1
+    # New atoms get their own stream without advancing the legacy bootstrap.
+    state = json.dumps(rng.bit_generator.state, sort_keys=True, default=str).encode()
+    new_rng = np.random.default_rng(int.from_bytes(hashlib.sha256(state).digest()[:8], 'big'))
     out = []
     for c, xs in today_c.items():
         if len(xs) < TODAY_MIN_N:
@@ -449,13 +512,14 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                  "today_model_expected": round(exp, 2), "today_resid_pp": round(100 * (hit - exp) / len(xs), 1),
                  "trail_n": t["n"] if t else 0}
         if t and t["n"] >= MIN_COHORT_N:
+            cohort_rng = new_rng if c in AU_NEW_ATOMS else rng
             mm = [v for d in t["model"].values() for v in d]
             km = [v for d in t["market"].values() for v in d]
             entry.update(trail_model_resid_pp=round(100 * float(np.mean(mm)), 1),
-                         trail_model_ci_pp=[round(100 * v, 1) for v in (_boot_ci(t["model"], rng) or [])] or None,
+                         trail_model_ci_pp=[round(100 * v, 1) for v in (_boot_ci(t["model"], cohort_rng) or [])] or None,
                          trail_market_n=len(km),
                          trail_market_resid_pp=round(100 * float(np.mean(km)), 1) if km else None,
-                         trail_market_ci_pp=([round(100 * v, 1) for v in (_boot_ci(t["market"], rng) or [])] or None)
+                         trail_market_ci_pp=([round(100 * v, 1) for v in (_boot_ci(t["market"], cohort_rng) or [])] or None)
                          if len(km) >= MIN_COHORT_N else None)
             entry["reading"] = _reading(entry)
         else:

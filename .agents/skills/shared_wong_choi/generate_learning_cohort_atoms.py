@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 RACING = HERE.parent / 'shared_racing' / 'scripts'
 sys.path.insert(0, str(RACING))
 import cohort_defs
+import au_learning_atoms
 import post_review_sports as sports
 
 OUTPUT = HERE / 'resources' / 'learning_cohort_atoms.json'
@@ -18,6 +19,7 @@ SOURCES = {
     'cohort_defs': (RACING / 'cohort_defs.py', ['days_bin', 'hkjc_days_from_logic']),
     'hkjc_facts': (HERE.parent / 'hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py',
                    ['_last_race_iso_from_detail', 'days_since_last_from_dates']),
+    'au_learning_atoms': (RACING / 'au_learning_atoms.py', ['atom_value']),
     'post_review_sports': (HERE / 'post_review_sports.py', ['nba_rows', 'tennis_rows', '_band', '_gap_band', '_gap_band_open', '_family']),
     'tennis_props': (HERE.parents[2] / 'tennis-wong-choi/src/tennis_wc/pricing/props.py', ['tier_of']),
 }
@@ -50,7 +52,7 @@ def generate():
                   if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PRICED_FAMILIES' for t in n.targets))
     tennis |= {'family:' + sports.FAMILY_ZH.get(fam, fam) for fam in priced if fam != 'player_first_set_match'}
     return {'version': 1, 'source_sha256': source_hashes(),
-            'atoms': {'au': sorted(days | {'venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'}), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
+            'atoms': {'au': sorted(days | set(au_learning_atoms.ATOMS) | {'venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'}), 'hkjc': sorted(days), 'nba': sorted(nba), 'tennis': sorted(tennis)},
             'excluded_prefixes': {'au': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'hkjc': {'tag': 'label and key are open input strings', 'prep': 'label is an open input string'},
                 'nba': {'market': 'unknown market is emitted unchanged'},

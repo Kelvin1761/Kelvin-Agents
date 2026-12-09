@@ -68,10 +68,14 @@ def quarter_of(day):
     return f'{day.year}Q{(day.month - 1) // 3 + 1}'
 
 
-def build_members(domain):
+def build_members(domain, quarter=None):
     catalog = dsl.atoms()
     if domain not in DOMAINS or domain not in catalog or not catalog[domain]:
         raise ValueError('missing domain atom catalogue')
+    # Newly introduced atoms cannot be added retroactively to a missing old family.
+    if domain == 'au' and quarter is not None and quarter < '2027Q1':
+        from learning_sealed_extract import AU_NEW_ATOMS
+        catalog = dict(catalog, au=[a for a in catalog['au'] if a not in AU_NEW_ATOMS])
     # PR2a schema has maxItems=1: no double-term template is legal yet.
     members = {mechanism_key(domain, [atom], direction)
                for atom in catalog[domain] for direction in dsl.DIRECTIONS}
@@ -81,7 +85,7 @@ def build_members(domain):
 def make_family(domain, quarter, now):
     quarter_bounds(quarter)
     payload = dict(family_id=f'{domain}-L4-{quarter}', domain=domain, quarter=quarter,
-                   alpha=ALPHA, correction='holm', members=build_members(domain),
+                   alpha=ALPHA, correction='holm', members=build_members(domain, quarter),
                    sealed_at=now.astimezone(timezone.utc).isoformat(),
                    sealed_late=now.astimezone(SYDNEY).date() >= quarter_bounds(quarter)[0])
     payload['sha256'] = dsl.family_digest(payload)
@@ -214,11 +218,15 @@ def nominate(result, presealed):
     return 'candidate', 'Holm and market check passed'
 
 
+def AU_FAMILY_ATOMS():
+    from learning_sealed_extract import AU_NEW_ATOMS
+    return AU_NEW_ATOMS
+
+
 def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     root = Path(root) if root is not None else judge.control_root()
     now = now or datetime.now(timezone.utc)
-    rows_fn = rows_fn or (lambda d, since, until: judge.racing_rows(
-        d, since, until, sealed_au_atoms=True) if d == "au" else judge.rows_for(d, since, until))
+    custom_rows_fn = rows_fn
     start, end = quarter_bounds(quarter)
     if end > now.astimezone(SYDNEY).date():
         raise ValueError('quarter has not ended')
@@ -245,7 +253,19 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
             return 'skipped'
         presealed = (not family.get('sealed_late', False) and
                      datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY))
-        raw_rows = rows_fn(domain, (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat())
+        since, until = (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat()
+        if custom_rows_fn is not None:
+            raw_rows = custom_rows_fn(domain, since, until)
+        elif domain == "au":
+            # 先按 family 決定要驗邊啲封存組別：冇用到嘅唔觸發見證，舊季唔會被無關見證阻斷。
+            family_labels = {atom for _, cohort, _ in family['members'] for atom in cohort}
+            sealed = judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS())
+            # family 存正規化名；用 mechanism_key 對返原名再交去驗證。
+            needed = frozenset(a for a in sealed
+                               if mechanism_key(domain, [a], 'model_over')[1][0] in family_labels)
+            raw_rows = judge.racing_rows(domain, since, until, sealed_au_atoms=needed)
+        else:
+            raw_rows = judge.rows_for(domain, since, until)
         def valid_date(row):
             try:
                 value = row.get('date')
@@ -255,6 +275,12 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         rows = [r for r in raw_rows if valid_date(r) and valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
         invalid_market = sum(not valid_probability(r.get('p_mkt')) for r in rows)
         rows = [dict(r, p_mkt=r.get('p_mkt') if valid_probability(r.get('p_mkt')) else None) for r in rows]
+        if domain == 'au':
+            from learning_sealed_extract import AU_NEW_ATOMS
+            family_atoms = {atom for _, cohort, _ in family['members'] for atom in cohort}
+            excluded_atoms = {atom for atom in AU_NEW_ATOMS
+                              if mechanism_key(domain, [atom], 'model_over')[1][0] not in family_atoms}
+            rows = [dict(r, cohorts=set(r.get('cohorts') or ()) - excluded_atoms) for r in rows]
         normalized = [clean_json(dict(r, cohorts=sorted(r.get('cohorts') or []))) for r in rows]
         normalized.sort(key=canonical)
         ids = sorted(r['event_id'] for r in rows if isinstance(r.get('event_id'), str) and r['event_id'])

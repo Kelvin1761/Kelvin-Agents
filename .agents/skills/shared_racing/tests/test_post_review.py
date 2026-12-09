@@ -282,3 +282,101 @@ def test_meeting_detail_ignores_appended_postrace_snapshot(monkeypatch, tmp_path
     after, _ = P.meeting_detail('hkjc', meeting, core)
     assert before[(1, 1)]['cohorts'] == ['days:隔 36–89 日']
     assert after == before
+def test_au_new_cohort_uses_only_selected_snapshot(tmp_path, monkeypatch):
+    import json
+    import hashlib
+    import sys
+    from datetime import datetime, timezone
+    sys.path.insert(0, str(P.REPO / '.agents/skills/shared_wong_choi/tests'))
+    from test_learning_time_join import _fixture, _raw
+    import learning_snapshot_observer as observer
+    _, key, manifest, sources = _fixture('au')
+    meeting = tmp_path / key['meeting']
+    meeting.mkdir()
+    snapshot = tmp_path / 'sealed'
+    snapshot.mkdir()
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['horses']['1'].update(career_race_starts=0, _data={'career_record_line': '0 : 0-0-0'})
+    sources['Race_1_Logic.json'] = _raw(logic)
+    manifest['files'] = [{'name': n, 'sha256': hashlib.sha256(b).hexdigest(), 'bytes': len(b)} for n, b in sources.items()]
+    (snapshot / 'manifest.json').write_bytes(_raw(manifest))
+    for name, data in sources.items():
+        (snapshot / name).write_bytes(data)
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 8, 2, 1, tzinfo=timezone.utc))
+
+    class Core:
+        def find_existing_results_file(self, *args): return meeting / 'results.json'
+        def load_structured_results(self, *args): return {1: {'results': [{'horse_no': 1, 'placing': 1}]}}
+        def select_prerace_snapshot(self, *args): return snapshot, 'before', 'start'
+        def load_prediction_rows(self, *args): return {1: [{'horse_no': 1, 'horse_name': 'A', 'rank': 1}]}
+
+    detail, _ = P.meeting_detail('au', meeting, Core())
+    assert 'career:初出' in detail[(1, 1)]['cohorts']
+    (meeting / 'Race_1_Logic.json').write_text('{"horses":{"1":{"career_race_starts":5}}}')
+    assert P.meeting_detail('au', meeting, Core())[0] == detail
+    rows = [_row('2026-12-08', 'm', 1, i, i + 1, 1, 5, cohorts=detail[(1, 1)]['cohorts']) for i in range(4)]
+    assert any(c['cohort'] == 'career:初出' for c in P._cohorts(rows, '2026-12-08', [], np.random.default_rng(1)))
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: None)
+    assert 'career:初出' not in P.meeting_detail('au', meeting, Core())[0][(1, 1)]['cohorts']
+    (snapshot / 'Race_Start_Times.sealed.json').unlink()
+    assert 'career:初出' not in P.meeting_detail('au', meeting, Core())[0][(1, 1)]['cohorts']
+
+
+def test_legacy_logic_and_bootstrap_isolation(tmp_path):
+    import json
+    for value in ([], None, {'horses': []}, {'horses': {'1': None}}):
+        (tmp_path / 'Race_1_Logic.json').write_text(json.dumps(value))
+        assert P._logic_horses(tmp_path, 1) == {}
+    rows = [_row(f'2026-11-{d:02}', 'm', 1, i, i + 1, (i % 4) + 1, 5,
+                 p3=.1 + i * .03, cohorts=['tag:old'])
+            for d in range(1, 7) for i in range(8)]
+    rows += [_row('2026-12-08', 'm', 1, i, i + 1, 1, 5, cohorts=['tag:old']) for i in range(4)]
+    before = P._cohorts(rows, '2026-12-08', [], np.random.default_rng(42))
+    for row in rows:
+        row['cohorts'].insert(0, 'career:初出')
+    after = P._cohorts(rows, '2026-12-08', [], np.random.default_rng(42))
+    assert before == [c for c in after if c['cohort'] == 'tag:old']
+
+
+def test_bad_horse_numbers_and_nested_logic_do_not_abort(tmp_path):
+    import json
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'horse_number': float('inf')}, '2': {'python_auto': []}, '3': {'python_auto': {'summary': [], 'preparation_cycle': []}}}}))
+    horses = P._logic_horses(tmp_path, 1)
+    assert 1 not in horses
+    assert P._tags(horses[2]['python_auto']) == []
+    assert P._tags(horses[3]['python_auto']) == []
+
+
+def test_tags_ignore_numeric_keys_and_labels():
+    pa = {"tags": {"good": [{"key": 7, "label": "x"}, {"key": "k", "label": 5}]}}
+    rows = P._tags(pa)
+    assert [(r["key"], r["label"]) for r in rows] == [("k", "k")]
+
+
+def test_build_keeps_report_when_witness_goes_offline_at_close(monkeypatch):
+    import contextlib
+    import learning_snapshot_observer as obs
+
+    @contextlib.contextmanager
+    def flaky_batch():
+        yield
+        raise obs.WitnessOffline("offline")
+
+    monkeypatch.setattr(obs, "observation_batch", flaky_batch)
+    monkeypatch.setattr(P, "_build", lambda *a, **k: {"day": "2026-12-01"})
+    got = P.build("au", "2026-12-01")
+    assert got == {"day": "2026-12-01", "atoms_witness": "pending"}
+
+
+def test_build_drops_new_atoms_when_witness_changes_at_close(monkeypatch):
+    import contextlib
+    import learning_snapshot_observer as obs
+
+    @contextlib.contextmanager
+    def changed_batch():
+        yield
+        raise obs.WitnessChanged("conflict")
+
+    monkeypatch.setattr(obs, "observation_batch", changed_batch)
+    monkeypatch.setattr(P, "_build", lambda *a, **k: {"skip": P._SKIP_NEW_ATOMS.get()})
+    assert P.build("au", "2026-12-01") == {"skip": True, "atoms_witness": "pending"}

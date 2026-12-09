@@ -249,3 +249,14 @@ def test_au_new_atoms_use_engine_and_reject_leakage():
     horse['python_auto']['preparation_cycle']['as_of'] = '2026-12-02'
     with pytest.raises(ValueError):
         au_atom_value(horse, race, meeting, 'prep:休後第三仗')
+
+
+def test_new_au_atom_requires_witness_and_original_record():
+    from learning_sealed_extract import au_atom_value
+    meeting = '2026-12-08 Darwin Race 1-5'
+    race = {'meeting_intelligence': {'date': '2026-12-08', 'venue': 'Darwin'}}
+    horse = {'career_race_starts': 0, '_data': {'career_record_line': '0 : 0-0-0'}}
+    assert au_atom_value(horse, race, meeting, 'career:初出') is None
+    assert au_atom_value(horse, race, meeting, 'career:初出', witnessed=True) is True
+    horse['_data'].pop('career_record_line')
+    assert au_atom_value(horse, race, meeting, 'career:初出', witnessed=True) is None

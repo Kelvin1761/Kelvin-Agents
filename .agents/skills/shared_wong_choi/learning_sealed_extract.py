@@ -21,6 +21,7 @@ _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
 if str(_RACING) not in sys.path:
     sys.path.insert(0, str(_RACING))
 from cohort_defs import days_bin, hkjc_days_from_logic
+from au_learning_atoms import ATOMS as AU_NEW_ATOMS, atom_value as au_new_atom_value
 
 
 
@@ -41,6 +42,27 @@ def _tennis_before_decision(value, decision):
     return observed < decided and observed.replace(microsecond=0) != decided.replace(microsecond=0)
 
 
+def verified_au_atoms(snapshot, key, candidates):
+    """Return only memberships proven by the sealed Logic and race-time witness."""
+    from learning_snapshot_observer import WitnessOffline, observation_batch
+    try:
+        if snapshot is None:
+            return set()
+        snapshot = Path(snapshot)
+        manifest = (snapshot / 'manifest.json').read_bytes()
+        names = (f"Race_{key['race']}_Logic.json", 'Race_Start_Times.json',
+                 'Race_Start_Times.sealed.json')
+        sources = {name: (snapshot / name).read_bytes() for name in names}
+        with observation_batch():
+            return {atom for atom in candidates if validate_sealed_extract(
+                'au', atom, key, manifest_bytes=manifest, sources=sources,
+                extractor_id='au-v1')[0]}
+    except WitnessOffline:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return set()
+
+
 def au_atom_value(horse, race, meeting, atom, *, witnessed=False):
     """Derive closed AU atoms from sealed Logic; reject unsafe dependencies."""
     from datetime import date
@@ -59,6 +81,10 @@ def au_atom_value(horse, race, meeting, atom, *, witnessed=False):
     if mi.get('date') != day or mi.get('venue') != venue or (profile.get('venue') and profile['venue'] != venue):
         raise ValueError('entity_key_mismatch')
     data = horse.get('_data') or {}
+    if atom in AU_NEW_ATOMS:
+        if not witnessed:
+            return None
+        return au_new_atom_value(horse, race, atom)
     if atom == 'venue:同場未上過名':
         if not witnessed:
             return None
@@ -136,8 +162,11 @@ def _racing(manifest, sources, key, atom):
     horses = logic['horses']
     candidates = [h for k, h in horses.items() if isinstance(h, dict) and str(h.get('horse_number') or k) == str(key['horse_no'])]
     horse = _one(candidates, 'entity_key_mismatch')
-    if manifest['domain'] == 'au' and atom in ('venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
-        if not au_atom_value(horse, info, key['meeting'], atom, witnessed=True):
+    if manifest['domain'] == 'au' and atom in (*AU_NEW_ATOMS, 'venue:同場未上過名', 'prep:休後第三仗', 'trip:大幅縮程'):
+        value = au_atom_value(horse, info, key['meeting'], atom, witnessed=True)
+        if value is None:
+            raise ValueError('missing_atom_value')
+        if not value:
             raise ValueError('atom_mismatch')
         label_atom = atom
     else:
@@ -513,7 +542,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         except Exception as exc:
             from learning_snapshot_observer import WitnessOffline
             raise WitnessOffline('witness lookup unavailable') from exc
-        if domain == 'au' and atom == 'venue:同場未上過名' and evidence['observed_at'] is None:
+        if domain == 'au' and (atom == 'venue:同場未上過名' or atom in AU_NEW_ATOMS) and evidence['observed_at'] is None:
             return False, ['no_witness'], None
         return True, [], evidence
     except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError, RecursionError) as exc:

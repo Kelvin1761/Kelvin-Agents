@@ -61,7 +61,14 @@ def ledger_path() -> Path:
 
 # ---------------------------------------------------------------- 數據（同覆盤同一套組別定義）
 
-def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool = False) -> list[dict]:
+def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
+    """sealed_au_atoms：False＝唔驗；True＝驗晒所有封存組別；集合＝只驗呢啲（其餘封存組別剔走，唔使見證）。"""
+    from learning_snapshot_observer import observation_batch
+    with observation_batch():
+        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms)
+
+
+def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
     """born 之後（since 唔包）到 until 嘅每匹馬：hit3、p_top3、cohorts。同 post_review 同一套機率同組別。"""
     import model_probability as M
     import post_review as PR
@@ -77,8 +84,13 @@ def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool 
     snapshots = {}
     for m in M.meeting_list(platform, root):
         if m.name in meetings:
-            if platform == "au" and sealed_au_atoms:
-                got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+            if platform == "au" and sealed_au_atoms is not False:
+                # 新組別唔喺覆盤度計（離線會被吞）；下面按 family 範圍直接由快照驗，離線即拋。
+                token = PR._SKIP_NEW_ATOMS.set(True)
+                try:
+                    got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                finally:
+                    PR._SKIP_NEW_ATOMS.reset(token)
             else:
                 got, _ = PR.meeting_detail(platform, m, core)
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
@@ -89,10 +101,11 @@ def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms: bool 
             if d and d.get("rank"):
                 row = {"date": r["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(d.get("cohorts") or []),
                        "event_id": f'{platform}|{r["meeting"]}|{r["race"]}|{x["n"]}'}
-                if platform == "au" and sealed_au_atoms:
+                if platform == "au" and sealed_au_atoms is not False:
                     row["cohorts"] = verified_quarterly_au_cohorts(
                         row["cohorts"], snapshots.get(r["meeting"]),
-                        {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])})
+                        {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])},
+                        allowed=None if sealed_au_atoms is True else frozenset(sealed_au_atoms))
                 if x.get("m_top3") is not None:
                     row["p_mkt"] = x["m_top3"]
                 rows.append(row)
@@ -104,31 +117,23 @@ QUARTERLY_SEALED_AU_ATOMS = frozenset({
 })
 
 
-def verified_quarterly_au_cohorts(cohorts, snapshot, key):
-    """Keep these labels only when the selected snapshot proves each atom."""
-    from learning_sealed_extract import validate_sealed_extract
+def verified_quarterly_au_cohorts(cohorts, snapshot, key, *, allowed=None):
+    """Keep these labels only when the selected snapshot proves each atom.
+
+    allowed：只驗呢啲封存組別（family 用到嘅）；其餘封存組別一律剔走、唔觸發見證，
+    所以見證離線唔會阻住冇用新組別嘅 family。"""
+    from learning_sealed_extract import verified_au_atoms, AU_NEW_ATOMS
     labels = set(cohorts)
-    candidates = labels & QUARTERLY_SEALED_AU_ATOMS
+    sealed = QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_NEW_ATOMS)
+    present = labels & sealed
+    labels -= present
+    new_atoms = frozenset(AU_NEW_ATOMS)
+    # 舊封存組別：由標籤嚟，要見到先驗；新組別：唔靠覆盤標籤，直接按範圍由快照驗。
+    scope = (QUARTERLY_SEALED_AU_ATOMS | new_atoms) if allowed is None else frozenset(allowed)
+    candidates = (present & scope - new_atoms) | (scope & new_atoms)
     if not candidates:
         return labels
-    labels -= candidates
-    try:
-        if snapshot is None:
-            return labels
-        manifest = (snapshot / "manifest.json").read_bytes()
-        names = (f"Race_{key['race']}_Logic.json", "Race_Start_Times.json",
-                 "Race_Start_Times.sealed.json")
-        sources = {name: (snapshot / name).read_bytes() for name in names}
-        for atom in candidates:
-            ok, _, _ = validate_sealed_extract(
-                "au", atom, key, manifest_bytes=manifest, sources=sources,
-                extractor_id="au-v1")
-            if ok:
-                labels.add(atom)
-    except (OSError, ValueError, TypeError):
-        # Missing/offline evidence cannot prove membership.
-        pass
-    return labels
+    return labels | verified_au_atoms(snapshot, key, candidates)
 
 
 def sports_rows(domain: str, since: str, until: str) -> list[dict]:
