@@ -137,3 +137,105 @@ def family_statistics(family, evaluations):
     adjusted = holm(pvalues, 0.05)
     return {arm_id: {'holm': adjusted[arm_id], 'verdict': 'UNDETERMINED',
                      'reason': 'guardrail_unavailable'} for arm_id in evaluations}
+
+
+def judge_family(family_id, root, meetings_root, *, today=None, core=None, observation_root=None):
+    """Close and judge a whole registered family once, without changing any model."""
+    import calendar
+    import fcntl
+    import os
+    import tempfile
+    import learning_registry as registry
+    from learning_snapshot_observer import fixed_observations, unchanged_observations
+
+    root = Path(root)
+    if not registry.SAFE.fullmatch(family_id):
+        raise ValueError('invalid family id')
+    folder = root / 'learning' / 'forward' / 'hkjc'
+    folder.mkdir(parents=True, exist_ok=True)
+    verdict_path = folder / (family_id + '.verdict.json')
+    lock_path = folder / (family_id + '.judge.lock')
+    if lock_path.is_symlink() or verdict_path.is_symlink():
+        raise ValueError('symlink rejected')
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    day = date.fromisoformat(today) if isinstance(today, str) else (today or datetime.now(ZoneInfo('Asia/Hong_Kong')).date())
+    with lock_path.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if verdict_path.is_symlink():
+            raise ValueError('symlink rejected')
+        if verdict_path.exists():
+            return json.loads(verdict_path.read_text())
+        with fixed_observations():
+            closure = registry.read_family_closure(root, family_id)
+            chain_members = closure['members'] if closure else registry.family_members(root, family_id)
+            arms, rejected, error = forward.registered(root)
+            if error:
+                return {'state': 'registry_error', 'error': error}
+            members = {aid: arms[aid] for aid in chain_members if aid in arms and arms[aid]['manifest'].get('family_id') == family_id}
+            if not members:
+                return {'state': 'registry_error', 'error': 'no valid family members'}
+            family = next(iter(members.values()))['family']
+            if any(a['family'] != family for a in members.values()) or len(chain_members) > len(family['members']):
+                return {'state': 'registry_error', 'error': 'inconsistent family'}
+            quarter = family['quarter']
+            year, q = int(quarter[:4]), int(quarter[-1])
+            month = q * 3
+            if day < date(year, month, calendar.monthrange(year, month)[1]):
+                return {'state': 'waiting_family', 'waiting_for': ['quarter_end']}
+            waiting, expired = [], []
+            for aid, arm in members.items():
+                sample = folder / (aid + '.sample.json')
+                if sample.is_symlink():
+                    raise ValueError('sample symlink rejected')
+                expiry = folder / (aid + '.expired.json')
+                if expiry.is_symlink():
+                    raise ValueError('expiry symlink rejected')
+                if not sample.exists() and not expiry.exists():
+                    if day <= date.fromisoformat(arm['manifest']['dsl']['end_date']):
+                        waiting.append(aid)
+                    else:
+                        expired.append(aid)
+            if expired:
+                def seal_expired():
+                    for aid in expired:
+                        forward.seal_once(folder / (aid + '.expired.json'),
+                                          {'arm_id': aid, 'manifest_sha256': members[aid]['manifest_sha256']})
+                with unchanged_observations():
+                    if not registry.run_if_family_unchanged(root, family_id, chain_members, seal_expired):
+                        return {'state': 'waiting_family', 'waiting_for': ['registrations_changed']}
+            if waiting:
+                return {'state': 'waiting_family', 'waiting_for': waiting}
+            if closure is None:
+                with unchanged_observations():
+                    closure = registry.close_family(root, family_id, expect_members=chain_members)
+                if closure is None:
+                    return {'state': 'waiting_family', 'waiting_for': ['registrations_changed']}
+            evaluations = {}
+            for aid, arm in members.items():
+                sample = folder / (aid + '.sample.json')
+                if (folder / (aid + '.expired.json')).exists() or not sample.exists():
+                    ev = {'verdict': 'UNDETERMINED', 'reason': 'expired_missing_sample'}
+                else:
+                    try:
+                        ev = evaluate_sealed(arm, sample, meetings_root, core=core, observation_root=observation_root)
+                    except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
+                        ev = {'verdict': 'UNDETERMINED', 'reason': 'data_unavailable', 'detail': str(exc)}
+                evaluations[aid] = ev
+            stats = family_statistics(family, evaluations)
+            for aid in evaluations:
+                evaluations[aid]['family'] = stats[aid]['holm']
+            result = {'state': 'evaluated', 'family_id': family_id, 'family_sha256': family['sha256'],
+                      'closure': closure, 'rejected': rejected, 'evaluations': evaluations}
+            with unchanged_observations():
+                fd, tmp = tempfile.mkstemp(dir=folder, prefix='.' + family_id, suffix='.tmp')
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                        json.dump(result, fh, ensure_ascii=False, sort_keys=True, allow_nan=False)
+                        fh.write('\n'); fh.flush(); os.fsync(fh.fileno())
+                    os.replace(tmp, verdict_path)
+                    registry.fsync_dir(folder)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+            return result

@@ -294,10 +294,20 @@ def main(argv=None):
     from hypothesis_judge import control_root
     from wongchoi_paths import HK_RACING
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['status'])
-    parser.add_argument('--arm', required=True)
+    parser.add_argument('command', choices=['status', 'judge'])
+    parser.add_argument('--arm')
+    parser.add_argument('--family')
     args = parser.parse_args(argv)
     root = Path(control_root())
+    if args.command == 'judge':
+        if not args.family or args.arm:
+            parser.error('judge requires --family and does not accept --arm')
+        from hkjc_forward_judge import judge_family
+        result = judge_family(args.family, root, HK_RACING)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return result
+    if not args.arm or args.family:
+        parser.error('status requires --arm and does not accept --family')
     arms, rejected, error = registered(root)
     if error:
         raise RuntimeError(error)

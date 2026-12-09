@@ -63,3 +63,44 @@ def test_family_keeps_missing_members_in_holm():
     out = judge.family_statistics(family, evaluations)
     assert out['hk']['holm']['p_holm'] == .03
     assert out['hk']['verdict'] == 'UNDETERMINED'
+
+
+def test_market_ruler_receives_paired_sealed_window(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    arm, path, _, core = fixture(tmp_path, monkeypatch)
+    def evaluate(a, b):
+        assert len(a) == len(b) == 1
+        assert a[0]['race'] == b[0]['race'] == 1
+        assert [r['sp'] for r in a[0]['rows']] == [2., 3.]
+        return {'common_races': 1, 'mismatched_races': [], 'fit_failures': [],
+                'paired': {'gap_change': {'dll_per_race': -.02}}}
+    monkeypatch.setitem(sys.modules, 'market_ruler', SimpleNamespace(evaluate=evaluate))
+    assert judge.evaluate_sealed(arm, path, tmp_path, core=core)['market']['gap_change'] == -.02
+
+
+def test_family_seal_result_and_idempotent_retry(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    import learning_registry as registry
+    import learning_snapshot_observer as observer
+    arm, path, seal, core = fixture(tmp_path, monkeypatch)
+    family_id = 'hkjc-2026Q4'
+    family = {'quarter': '2026Q4', 'members': [1, 2], 'alpha': .05,
+              'correction': 'holm', 'sha256': 'f' * 64}
+    arm['manifest']['family_id'] = family_id
+    arm['family'] = family
+    folder = tmp_path / 'learning' / 'forward' / 'hkjc'
+    folder.mkdir(parents=True)
+    judge.forward.seal_once(folder / 'hk.sample.json', seal)
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
+    monkeypatch.setattr(registry, 'read_family_closure', lambda *a: None)
+    monkeypatch.setattr(registry, 'family_members', lambda *a: ['hk'])
+    monkeypatch.setattr(registry, 'close_family', lambda *a, **kw: {'members': ['hk']})
+    monkeypatch.setattr(judge.forward, 'registered', lambda *a: ({'hk': arm}, [], None))
+    first = judge.judge_family(family_id, tmp_path, tmp_path, today='2027-01-01', core=core)
+    assert first['evaluations']['hk']['statistics']['delta_logloss'] == 0
+    assert first['evaluations']['hk']['verdict'] == 'UNDETERMINED'
+    monkeypatch.setattr(judge, 'evaluate_sealed', lambda *a, **kw: pytest.fail('re-evaluated'))
+    assert judge.judge_family(family_id, tmp_path, tmp_path, today='2027-01-01', core=core) == first
+    assert len(list(folder.glob('*.verdict.json'))) == 1
