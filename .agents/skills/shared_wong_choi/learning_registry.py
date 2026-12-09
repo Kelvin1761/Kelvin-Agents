@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from zoneinfo import ZoneInfo
 import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_quota
@@ -20,14 +19,15 @@ import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
 SHA = re.compile(r'^[0-9a-f]{64}$')
-SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
 
 def registration_day(domain, instant):
     return instant.astimezone(screen.domain_zone(domain)).date()
 
-def validate_proposal_split(candidate, root, domain, proposal_sha=None):
+def validate_proposal_split(candidate, root, domain, proposal_sha=None, *, obj=None):
+    if domain == 'hkjc' and (obj or {}).get('version') == 2:
+        return None
     split_ref = candidate.get('split')
     try:
         split = learning_split.optional_split(root, domain)
@@ -126,7 +126,17 @@ def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_bor
 
 def verify_registered_frozen(root, manifest):
     """Re-check a registered AU manifest's frozen file on verify/retry/lookup."""
-    if (manifest.get('dsl') or {}).get('domain') != 'au':
+    obj = manifest.get('dsl') or {}
+    if obj.get('domain') == 'hkjc' and obj.get('version') == 2:
+        import hkjc_registered_arm as hkarm
+        learning_quota.validate_manifest_unit(manifest)
+        power = manifest.get('power_report') or {}
+        frozen = power.get('frozen') or {}
+        if power.get('status') != 'dev_unavailable' or power.get('mode') != 'forward_blind' or frozen.get('status') != 'sealed' or (manifest.get('signoff') or {}).get('frozen_sha256') != frozen.get('sha256'):
+            raise ValueError('registered HKJC treatment not sealed')
+        hkarm.load_fixed(root, manifest['arm_id'], frozen.get('sha256'), obj['template_id'], frozen.get('delta_logit'))
+        return
+    if obj.get('domain') != 'au':
         return
     frozen = (manifest.get('power_report') or {}).get('frozen') or {}
     sha = frozen.get('sha256')
@@ -169,7 +179,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
                 raise ValueError('arm ID conflict')
-            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'], learning_proposer.proposal_digest(proposal_path))
+            validate_proposal_split(dsl.load_dsl_json(proposal_path.read_text(encoding='utf-8')), root, obj['domain'], learning_proposer.proposal_digest(proposal_path), obj=obj)
             # A retry must not report success while the quota ledger is inconsistent (Sol r6).
             learning_quota.reconcile(root, rows)
             return sha
@@ -333,7 +343,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
     signoff_keys = {'provenance', 'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
-    if obj.get('domain') == 'au': signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
+    if obj.get('domain') == 'au' or (obj.get('domain') == 'hkjc' and obj.get('version') == 2): signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
     if not isinstance(signoff, dict) or set(signoff) != signoff_keys or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')
     signed = dsl._utc(signoff['signed_at'])
@@ -359,7 +369,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
     required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
     if set(candidate) not in (required_candidate, required_candidate | {'split'}): raise ValueError('invalid proposer schema')
-    split = validate_proposal_split(candidate, root, obj['domain'], proposal_sha)
+    hk_blind = obj['domain'] == 'hkjc' and obj.get('version') == 2
+    split = validate_proposal_split(candidate, root, obj['domain'], proposal_sha, obj=obj)
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     screen_path = root / 'learning' / 'screens' / quarter / (obj['domain'] + '.json')
     screen_raw = screen_path.read_bytes()
@@ -374,72 +385,90 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         raise ValueError('screen candidate missing')
     if (candidate.get('dsl') != obj or candidate.get('domain') != obj['domain'] or
         candidate.get('arm_id') != arm_id or candidate.get('metadata') != metadata or
-        candidate.get('status') != 'power_ok' or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != 'power_ok'):
+        candidate.get('status') != ('dev_unavailable' if hk_blind else 'power_ok') or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != ('dev_unavailable' if hk_blind else 'power_ok')):
         raise ValueError('proposal mismatch or power not ok')
     power = candidate['power']
-    # Hashes and independent recomputation guard accidents and AI errors; a malicious
-    # actor with write access can forge all artifacts and is outside this threat model.
-    result_path = root / 'learning' / 'power' / arm_id / 'result.json'
-    try:
+    if hk_blind:
+        import hkjc_registered_arm as hkarm
+        if obj.get('sample_unit') != 'race: meeting|race' or metadata['sample_unit'] != obj['sample_unit']:
+            raise ValueError('invalid HKJC sample unit')
+        frozen = power.get('frozen') or {}
+        if set(power) != {'status', 'mode', 'result_sha256', 'frozen'} or power['mode'] != 'forward_blind' or set(frozen) != {'status', 'sha256', 'delta_logit'} or frozen['status'] != 'sealed':
+            raise ValueError('invalid HKJC blind power or frozen treatment')
+        result_path = root / 'learning' / 'power' / arm_id / 'result.json'
         if any(p.is_symlink() for p in (result_path, result_path.parent, result_path.parent.parent)):
             raise ValueError('power result symlink rejected')
-        result_raw = result_path.read_bytes()
-        result_sha = hashlib.sha256(result_raw).hexdigest()
-        result_doc = dsl.load_dsl_json(result_raw.decode('utf-8'))
-        if not isinstance(result_doc, dict) or set(result_doc) != {'arm_id', 'domain', 'gap_pp', 'coverage', 'dev_corpus_sha256', 'runs'}:
-            raise ValueError('invalid power result')
-        count, rate = learning_power.summarize_runs(result_doc['runs'])
-    except (OSError, KeyError, TypeError) as exc:
-        raise ValueError('missing or invalid power result') from exc
-    if (power.get('result_sha256') != result_sha or signoff.get('power_result_sha256') != result_sha
-            or signoff.get('proposal_sha256') != proposal_sha):
-        raise ValueError('signoff or power result digest mismatch')
-    if count != power.get('seeds') or rate != power.get('pass_rate') or rate < .8:
-        raise ValueError('power result mismatch')
-    if (result_doc['arm_id'] != arm_id or result_doc['domain'] != obj['domain'] or
-            result_doc['gap_pp'] != power.get('gap_pp') or result_doc['coverage'] != power.get('coverage') or
-            not isinstance(power.get('dev_corpus'), dict) or result_doc['dev_corpus_sha256'] != power['dev_corpus'].get('sha256')):
-        raise ValueError('power result not bound to proposal inputs')
-    if obj['domain'] == 'au':
-        verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
-    baseline = power.get('baseline')
-    import math
-    if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
-        type(power.get('coverage')) not in (int, float) or not math.isfinite(power['coverage']) or not 0 < power['coverage'] < .5 or
-        type(power.get('gap_pp')) not in (int, float) or not math.isfinite(power['gap_pp']) or not 0 < power['gap_pp'] < 50 or
-        type(power.get('seeds')) is not int or power['seeds'] < 100 or power.get('window') != 'dev' or not isinstance(baseline, dict) or
-        not isinstance(baseline.get('sha256'), str) or not SHA.fullmatch(baseline['sha256'])):
-        raise ValueError('incomplete power evidence')
-    try:
-        if date.fromisoformat(baseline['window_end']) >= start: raise ValueError('baseline window not prequarter')
-    except (KeyError, TypeError) as exc: raise ValueError('incomplete power baseline') from exc
-    try:
-        config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
-        base_path = Path(baseline['path'])
-        if split is not None:
-            version = learning_split.split_version(root, obj['domain'], split)
-            records, actual_sha = learning_split.read_dev(root, obj['domain'], with_digest=True, version=version)
-            raw_base = learning_split.dev_baseline(records, obj['domain'])
-            if base_path.resolve() != learning_split.dev_path(root, obj['domain'], version).resolve():
-                raise ValueError('baseline must be the sealed dev file')
-        else:
-            raw_base = base_path.read_bytes()
-            actual_sha = hashlib.sha256(raw_base).hexdigest()
-        if (metadata['baseline'] != baseline['path'] or actual_sha != baseline['sha256'] or
-            (split is None and (str(base_path.resolve()) != str(Path(config['base']).resolve()) or baseline['sha256'] != config['sha256']))):
-            raise ValueError('baseline artifact mismatch')
-        expected_window = learning_proposer.window_details(raw_base, obj['domain'], baseline['window_end'] if split is not None else config.get('window_end'), split=split)
-        if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
-            raise ValueError('baseline window mismatch')
-        dev = power['dev_corpus']
-        dev_path = proposal_path.with_suffix('.devdata')
-        if dev_path.is_symlink() or Path(dev['path']).resolve() != dev_path.resolve(): raise ValueError('dev corpus path mismatch')
-        raw_dev = dev_path.read_bytes()
-        expected, info = learning_proposer.dev_snapshot(raw_base, obj['domain'], baseline['window_end'], split=split)
-        if (raw_dev != expected or hashlib.sha256(raw_dev).hexdigest() != dev['sha256'] or
-            any(dev.get(k) != v for k, v in info.items())): raise ValueError('dev corpus mismatch')
-    except (KeyError, TypeError, OSError) as exc:
-        raise ValueError('incomplete power evidence') from exc
+        raw = result_path.read_bytes()
+        if (dsl.load_dsl_json(raw.decode()) != {'status': 'dev_unavailable', 'mode': 'forward_blind'}
+                or hashlib.sha256(raw).hexdigest() != power['result_sha256']
+                or signoff['power_result_sha256'] != power['result_sha256']
+                or signoff['proposal_sha256'] != proposal_sha or signoff['frozen_sha256'] != frozen['sha256']):
+            raise ValueError('HKJC signoff or power mismatch')
+        hkarm.load_fixed(root, arm_id, frozen['sha256'], obj['template_id'], frozen['delta_logit'])
+    else:
+        # Hashes and independent recomputation guard accidents and AI errors; a malicious
+        # actor with write access can forge all artifacts and is outside this threat model.
+        result_path = root / 'learning' / 'power' / arm_id / 'result.json'
+        try:
+            if any(p.is_symlink() for p in (result_path, result_path.parent, result_path.parent.parent)):
+                raise ValueError('power result symlink rejected')
+            result_raw = result_path.read_bytes()
+            result_sha = hashlib.sha256(result_raw).hexdigest()
+            result_doc = dsl.load_dsl_json(result_raw.decode('utf-8'))
+            if not isinstance(result_doc, dict) or set(result_doc) != {'arm_id', 'domain', 'gap_pp', 'coverage', 'dev_corpus_sha256', 'runs'}:
+                raise ValueError('invalid power result')
+            count, rate = learning_power.summarize_runs(result_doc['runs'])
+        except (OSError, KeyError, TypeError) as exc:
+            raise ValueError('missing or invalid power result') from exc
+        if (power.get('result_sha256') != result_sha or signoff.get('power_result_sha256') != result_sha
+                or signoff.get('proposal_sha256') != proposal_sha):
+            raise ValueError('signoff or power result digest mismatch')
+        if count != power.get('seeds') or rate != power.get('pass_rate') or rate < .8:
+            raise ValueError('power result mismatch')
+        if (result_doc['arm_id'] != arm_id or result_doc['domain'] != obj['domain'] or
+                result_doc['gap_pp'] != power.get('gap_pp') or result_doc['coverage'] != power.get('coverage') or
+                not isinstance(power.get('dev_corpus'), dict) or result_doc['dev_corpus_sha256'] != power['dev_corpus'].get('sha256')):
+            raise ValueError('power result not bound to proposal inputs')
+        if obj['domain'] == 'au':
+            verify_au_frozen(root, arm_id, obj, power, signoff, metadata, born)
+        baseline = power.get('baseline')
+        import math
+        if (type(power.get('pass_rate')) not in (int, float) or not math.isfinite(power['pass_rate']) or not .8 <= power['pass_rate'] <= 1 or
+            type(power.get('coverage')) not in (int, float) or not math.isfinite(power['coverage']) or not 0 < power['coverage'] < .5 or
+            type(power.get('gap_pp')) not in (int, float) or not math.isfinite(power['gap_pp']) or not 0 < power['gap_pp'] < 50 or
+            type(power.get('seeds')) is not int or power['seeds'] < 100 or power.get('window') != 'dev' or not isinstance(baseline, dict) or
+            not isinstance(baseline.get('sha256'), str) or not SHA.fullmatch(baseline['sha256'])):
+            raise ValueError('incomplete power evidence')
+        try:
+            if date.fromisoformat(baseline['window_end']) >= start: raise ValueError('baseline window not prequarter')
+        except (KeyError, TypeError) as exc: raise ValueError('incomplete power baseline') from exc
+        try:
+            config = dsl.load_dsl_json((root / 'learning' / 'power_config.json').read_text())[obj['domain']]
+            base_path = Path(baseline['path'])
+            if split is not None:
+                version = learning_split.split_version(root, obj['domain'], split)
+                records, actual_sha = learning_split.read_dev(root, obj['domain'], with_digest=True, version=version)
+                raw_base = learning_split.dev_baseline(records, obj['domain'])
+                if base_path.resolve() != learning_split.dev_path(root, obj['domain'], version).resolve():
+                    raise ValueError('baseline must be the sealed dev file')
+            else:
+                raw_base = base_path.read_bytes()
+                actual_sha = hashlib.sha256(raw_base).hexdigest()
+            if (metadata['baseline'] != baseline['path'] or actual_sha != baseline['sha256'] or
+                (split is None and (str(base_path.resolve()) != str(Path(config['base']).resolve()) or baseline['sha256'] != config['sha256']))):
+                raise ValueError('baseline artifact mismatch')
+            expected_window = learning_proposer.window_details(raw_base, obj['domain'], baseline['window_end'] if split is not None else config.get('window_end'), split=split)
+            if any(k not in baseline or baseline[k] != v for k, v in expected_window.items()):
+                raise ValueError('baseline window mismatch')
+            dev = power['dev_corpus']
+            dev_path = proposal_path.with_suffix('.devdata')
+            if dev_path.is_symlink() or Path(dev['path']).resolve() != dev_path.resolve(): raise ValueError('dev corpus path mismatch')
+            raw_dev = dev_path.read_bytes()
+            expected, info = learning_proposer.dev_snapshot(raw_base, obj['domain'], baseline['window_end'], split=split)
+            if (raw_dev != expected or hashlib.sha256(raw_dev).hexdigest() != dev['sha256'] or
+                any(dev.get(k) != v for k, v in info.items())): raise ValueError('dev corpus mismatch')
+        except (KeyError, TypeError, OSError) as exc:
+            raise ValueError('incomplete power evidence') from exc
     content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'signoff_bundle_sha256': package.get('bundle_sha256'), 'arm_id': arm_id}
     previous = superseded_registrations(root, rows, obj, hypothesis_id, quarter)
     if previous:
@@ -473,7 +502,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     watching = sum(1 for row in current_entries if row.get('domain') == obj['domain'] and hypothesis_judge._effective_state(row) == 'watching')
     if watching >= 10: raise ValueError('l3_full')
     folder.mkdir(parents=True, exist_ok=True)
-    month = dsl._utc(registered_at).astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m')
+    month = learning_quota.registration_month(obj['domain'], dsl._utc(registered_at))
     learning_quota.reserve(root, month, obj['domain'], arm_id, sha, registered_at)
     try:
         if existing:
@@ -550,7 +579,7 @@ def orphan_reservations(root=None):
     registered = set()
     for row in verify(root):
         manifest = dsl.load_dsl_json((root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')).read_text())
-        month = dsl._utc(manifest['registered_at']).astimezone(SYDNEY).strftime('%Y-%m')
+        month = learning_quota.registration_month(manifest['dsl']['domain'], dsl._utc(manifest['registered_at']))
         registered.add((manifest['dsl']['domain'], month, row['arm_id'], row['manifest_sha256']))
     return [s for s in learning_quota.slots(root) if (s['domain'], s['month'], s['arm_id'], s['manifest_sha256']) not in registered]
 

@@ -113,6 +113,8 @@ def power_check(proposal, *, base=None, runner=None, capture=None):
         return {'status': 'power_profile_missing'}
     if domain not in ('au', 'hkjc'):
         return {'status': 'power_error', 'error': 'unknown domain'}
+    if domain == 'hkjc' and proposal.get('version') == 2:
+        return {'status': 'power_profile_missing', 'error': 'HKJC v2 offset power runner unavailable'}
     try:
         if not base:
             return {'status': 'power_profile_missing'}

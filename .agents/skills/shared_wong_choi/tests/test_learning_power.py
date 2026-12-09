@@ -7,6 +7,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from learning_power import power_check
 
 
+def test_hkjc_v2_cannot_use_legacy_synthetic_runner():
+    def runner(*args):
+        pytest.fail('legacy runner must not execute')
+    result = power_check({'domain': 'hkjc', 'version': 2, 'gap_pp': 4, 'coverage': .2}, base='dev', runner=runner)
+    assert result['status'] == 'power_profile_missing'
+
+
 @pytest.mark.parametrize(('rate', 'status'), [(.499, 'rejected_power'), (.5, 'queued_power'),
                                                (.799, 'queued_power'), (.8, 'power_ok')])
 @pytest.mark.parametrize('domain', ['au', 'hkjc'])
