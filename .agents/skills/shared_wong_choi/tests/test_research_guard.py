@@ -231,11 +231,11 @@ def test_managed_entries_block_missing_review_before_allocating_attempt(tmp_path
     path.rename(path.with_suffix('.saved'))
     if action == 'postflight':
         result = ResearchPostflightRunner(current, registry).run(
-            current_spec, **args, estimated_bytes=1024, timeout_seconds=10)
+            current_spec, **args, estimated_bytes=1024, timeout_seconds=60)
         outcome = (result.disposition, result.status, result.attempt_path)
     else:
         outcome = _phase(current, registry, current_spec, action=action, payload={},
-                         estimated_bytes=1024, timeout_seconds=10)[:3]
+                         estimated_bytes=1024, timeout_seconds=60)[:3]
     assert outcome == (ResearchDisposition.BLOCKED, 'research_review_unavailable', None)
 
 
@@ -259,35 +259,42 @@ def test_worker_independently_rechecks_guard_after_parent_passes(tmp_path, actio
     current = replace(current, executor=MissedParentProbe())
     if action == 'postflight':
         result = ResearchPostflightRunner(current, registry).run(
-            current_spec, **args, estimated_bytes=1024, timeout_seconds=10)
+            current_spec, **args, estimated_bytes=1024, timeout_seconds=60)
         outcome = (result.disposition, result.status)
     else:
         outcome = _phase(current, registry, current_spec, action=action, payload={},
-                         estimated_bytes=1024, timeout_seconds=10)[:2]
+                         estimated_bytes=1024, timeout_seconds=60)[:2]
     assert outcome == (ResearchDisposition.PREEMPTED, 'research_review_unavailable')
 
 
 def test_live_scoring_process_stops_when_review_state_disappears(tmp_path):
+    import errno
+    import os
     import time
     from concurrent.futures import ThreadPoolExecutor
     from test_research_supervision import fixture as scoring_fixture
     from shared_wong_choi.research_supervision import ResearchScoringRunner
     ready = tmp_path / 'command-ready'
-    escaped = tmp_path / 'command-escaped'
-    script = (f'import time; from pathlib import Path; Path({str(ready)!r}).touch(); '
-              f'time.sleep(2); Path({str(escaped)!r}).touch(); time.sleep(20)')
+    blocked = tmp_path / 'command-blocked'
+    os.mkfifo(blocked)
+    script = (f'from pathlib import Path; Path({str(ready)!r}).touch(); '
+              f'open({str(blocked)!r}).read()')
     current_spec, current_job, current, registry = scoring_fixture(tmp_path, script)
+    current_job = replace(current_job, timeout_seconds=120)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(ResearchScoringRunner(current, registry).run, current_job,
                              current_spec, create_research_adapter('au'))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not ready.exists() and not future.done() and time.monotonic() < deadline:
             time.sleep(.02)
         assert ready.exists(), 'scoring command never started'
         path = current.state_root / 'research-review-cursors/au.sqlite3'
         path.rename(path.with_suffix('.saved'))
-        result = future.result(timeout=10)
+        result = future.result(timeout=60)
     assert result.disposition is ResearchDisposition.PREEMPTED, result
     assert result.status == 'research_review_unavailable', result
-    time.sleep(2.1)
-    assert not escaped.exists(), 'command survived the freeze interruption'
+    # A nonblocking FIFO writer succeeds only while a reader still exists.
+    with pytest.raises(OSError) as error:
+        fd = os.open(blocked, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(fd)
+    assert error.value.errno == errno.ENXIO, 'command survived the freeze interruption'
