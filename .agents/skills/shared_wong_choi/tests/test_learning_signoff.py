@@ -12,6 +12,18 @@ import learning_registry as registry
 from test_learning_registry import setup, NOW, isolate_witness_root
 
 
+@pytest.mark.parametrize(('domain', 'expected'), [
+    ('hkjc', 'c561a230fc35f0354afd320be6bf6e135fd173142ef7b1fa7029f186bdbab632'),
+    ('au', '057531a44a99080a229199cec08cbec1f193593d2ba2408b1e7770f3709af554'),
+])
+def test_legacy_brief_hash_unchanged(domain, expected):
+    proposal = {'domain': domain, 'dsl': {'domain': domain, 'version': 2,
+                'sample_unit': 'race: meeting|race', 'template_id': 'hkjc_draw_one'}}
+    data = {'power': b'{}', 'family': b'{}', 'rules': b'rules', 'weights': b'{}'}
+    brief = signoff.make_brief(proposal, data, {'proposal': 'a' * 64})
+    assert hashlib.sha256(brief.encode()).hexdigest() == expected
+
+
 def mock_runner(root, reply='VERDICT: SHIP'):
     def run(*args):
         row = {'ts': NOW.timestamp() - 1, 'role': 'review', 'ok': True,

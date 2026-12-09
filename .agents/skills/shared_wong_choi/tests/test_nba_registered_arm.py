@@ -36,13 +36,35 @@ def test_nba_registration_and_revalidation(tmp_path, monkeypatch):
     (folder / 'nba.json').write_text(json.dumps(screen))
     (tmp_path / 'learning/hypotheses.jsonl').write_text(json.dumps(dict(id='H-1', born='2027-04-01', domain='nba', cohort=[t['atom']], direction=t['direction'])) + '\n')
     monkeypatch.setattr(proposer.learning_split, 'read_dev', lambda *a, **k: pytest.fail('dev data read'))
+    split_path = proposer.learning_split._path(tmp_path, 'nba')
+    split_path.parent.mkdir(parents=True, exist_ok=True)
+    split_path.write_text('{corrupt')
+    monkeypatch.setattr(proposer.learning_split, 'optional_split', lambda *a: pytest.fail('split manifest read'))
     now = datetime(2027, 5, 1, tzinfo=timezone.utc)
     proposal = proposer.propose(quarter, 'nba', root=tmp_path, now=now)[0]
     path = tmp_path / 'learning/proposals' / quarter / 'nba' / (proposal['arm_id'] + '.json')
     reviewed, data, hashes = signoff.attachments(path, tmp_path)
     assert 'dev' not in data and 'delta_logit' in signoff.make_brief(reviewed, data, hashes)
-    package = dict(metadata=proposal['metadata'], signoff=dict(provenance={}, reviewer_model='gpt-6.2-sol', review_sha256='a'*64, verdict='SHIP', signed_at=now.isoformat(), proposal_sha256=hashes['proposal'], power_result_sha256=hashes['power'], frozen_sha256=hashes['weights']))
-    monkeypatch.setattr(signoff, 'verify_bundle', lambda *a: None)
+    def runner(brief, timeout):
+        reply = 'VERDICT: SHIP'
+        row = dict(ts=now.timestamp() - 1, role='review', ok=True, model='gpt-6.2-sol',
+                   thread_id='nba-test', output_sha256=hashlib.sha256(reply.encode()).hexdigest(),
+                   prompt_sha256=hashlib.sha256(brief.encode()).hexdigest())
+        (tmp_path / 'codex_delegations.jsonl').write_text(json.dumps(row) + '\n')
+        return row['model'], reply
+    signed = signoff.review_proposal(path, root=tmp_path, now=now, runner=runner)
+    assert signed['status'] == 'signed', signed
+    package = dict(metadata=proposal['metadata'], signoff=signed['signoff'], bundle_sha256=signed['bundle_sha256'])
+    with pytest.raises(ValueError, match='signoff'):
+        registry.register(proposal['dsl'], 'H-1', dict(metadata=proposal['metadata']), proposal=path, root=tmp_path, now=now)
+    with pytest.raises(ValueError, match='signoff'):
+        registry.register(proposal['dsl'], 'H-1', dict(package, bundle_sha256='0' * 64), proposal=path, root=tmp_path, now=now)
+    bundle = tmp_path / 'learning/signoffs' / (signed['bundle_sha256'] + '.json')
+    original = bundle.read_bytes()
+    bundle.write_bytes(original + b' ')
+    with pytest.raises(ValueError, match='signoff'):
+        registry.register(proposal['dsl'], 'H-1', package, proposal=path, root=tmp_path, now=now)
+    bundle.write_bytes(original)
     sha = registry.register(proposal['dsl'], 'H-1', package, proposal=path, root=tmp_path, now=now)
     assert registry.lookup(proposal['arm_id'], tmp_path) == sha
     manifest = json.loads((tmp_path / 'learning/arms' / proposal['arm_id'] / (sha + '.json')).read_text())

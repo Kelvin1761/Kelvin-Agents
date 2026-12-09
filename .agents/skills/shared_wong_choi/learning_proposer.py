@@ -208,7 +208,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
     today = now.astimezone(screen.domain_zone(domain)).date()
     if today < end + timedelta(days=7): raise ValueError('screen not yet due')
     if domain not in RULES: raise ValueError('unknown domain')
-    split = learning_split.optional_split(root, domain)
+    split = None if domain == 'nba' else learning_split.optional_split(root, domain)
     path = root / 'learning' / 'screens' / quarter / (domain + '.json')
     screen_raw = path.read_bytes()
     screen_sha = hashlib.sha256(screen_raw).hexdigest()

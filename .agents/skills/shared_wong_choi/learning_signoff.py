@@ -150,7 +150,8 @@ def _schema(fields):
     return dict.fromkeys(fields.split())
 
 
-DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date version sample_unit') | {'cohort': [None], 'params': _schema('gap_pp')}
+DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date') | {'cohort': [None], 'params': _schema('gap_pp')}
+NBA_DSL_SCHEMA = DSL_SCHEMA | _schema('version sample_unit')
 META_SCHEMA = _schema('arm_id baseline source_atomic_sha256 fit_cutoff sample_unit ordering cutoff_rule')
 POWER_SCHEMA = _schema('mode status pass_rate gap_pp coverage seeds window result_sha256') | {
     'baseline': _schema('window_end configured_window_end contract_dev_end window_end_clamped path sha256'),
@@ -173,8 +174,9 @@ WEIGHTS_SCHEMA = _schema('arm_id same_mechanism_as program_sha256 template_id at
 
 def make_brief(proposal, data, hashes):
     # Every object is rebuilt from its own schema, including nested objects.
+    proposal_schema = PROPOSAL_SCHEMA | {'dsl': NBA_DSL_SCHEMA} if proposal.get('domain') == 'nba' else PROPOSAL_SCHEMA
     safe = {'attachment_sha256': _select(hashes, _schema('proposal power dev screen family rules weights')),
-            'proposal': _select(proposal, PROPOSAL_SCHEMA),
+            'proposal': _select(proposal, proposal_schema),
             'power_result': _select(dsl.load_dsl_json(data['power'].decode()), RESULT_SCHEMA),
             'family': _select(dsl.load_dsl_json(data['family'].decode()), FAMILY_SCHEMA),
             'rules': data['rules'].decode(),
