@@ -134,3 +134,102 @@ def test_installer_passes_control_root_to_job():
     tpl = (base / 'launchd/com.antigravity.central-wong-choi.problem-board.plist.template').read_text()
     sh = (base / 'install_problem_board.sh').read_text()
     assert 'WONGCHOI_CONTROL_STATE_ROOT' in tpl and '__CONTROL_ROOT__' in tpl and '__CONTROL_ROOT__' in sh
+
+
+def test_existing_registry_merges_new_seeds_preserving_state(tmp_path):
+    legacy = {
+        'version': 1,
+        'bugs': [
+            {'id': 'AU-DATAGAP-NOISE', 'domain': 'au', 'title': 'Facts 空 going 被誤報',
+             'regex': r'(?=.*facts)(?=.*going)(?=.*(?:空|缺|missing|empty))', 'types': ['data_gap'],
+             'status': 'wontfix', 'commit': None, 'reason': 'noise', 'first_seen': None,
+             'last_seen': None, 'count': 0, 'daily_counts': {}},
+            {'id': 'AU-FACTS-GOING', 'domain': 'au', 'title': '步速圖缺地況',
+             'regex': r'going.*空', 'types': [], 'status': 'fixed', 'commit': '1234567',
+             'reason': None, 'first_seen': '2026-12-08', 'last_seen': '2026-12-08',
+             'count': 5, 'daily_counts': {'2026-12-08': 5}},
+        ],
+    }
+    triage.atomic_json(tmp_path / 'bugs/registry.json', legacy)
+    merged = triage.registry(tmp_path)
+    by_id = {b['id']: b for b in merged['bugs']}
+    assert len(merged['bugs']) == len(by_id) == len(triage.SEEDS)
+    assert by_id['AU-DATAGAP-NOISE']['status'] == 'wontfix'
+    assert by_id['AU-DATAGAP-NOISE']['reason'] == 'noise'
+    assert by_id['AU-FACTS-GOING']['status'] == 'fixed'
+    assert by_id['AU-FACTS-GOING']['commit'] == '1234567'
+    assert by_id['AU-FACTS-GOING']['count'] == 5
+    assert by_id['AU-JOCKEY-FALLBACK']['status'] == 'hypothesis'
+    assert by_id['HKJC-TRACKWORK-UNUSED']['domain'] == 'hkjc'
+    assert by_id['HKJC-TRACKWORK-UNUSED']['status'] == 'hypothesis'
+    persisted = json.loads((tmp_path / 'bugs/registry.json').read_text(encoding='utf-8'))
+    assert len(persisted['bugs']) == len(triage.SEEDS)
+
+
+def test_hypothesis_status_no_open_days_no_red_flag_and_separate_section(tmp_path):
+    au_findings = [
+        finding('#3 騎師未曾策騎該駒，jockey_horse_fit_score 退返 fallback 58.0', 'data_gap'),
+        finding('pace_map_score 只用 barrier_rank_big_field，忽略快步速', 'model_misuse'),
+        finding('全新未知異常項目', 'extraction_error'),
+    ]
+    hkjc_findings = [
+        finding('兩駒晨操已提取但模型 trackwork 及 trackwork_trend_score 同為 60.0', 'model_misuse'),
+    ]
+    write_review(tmp_path, 'au', '2026-12-08', au_findings)
+    write_review(tmp_path, 'hkjc', '2026-12-08', hkjc_findings)
+    triage.run('2026-12-08', tmp_path)
+
+    write_review(tmp_path, 'au', '2026-12-09', au_findings)
+    write_review(tmp_path, 'hkjc', '2026-12-09', hkjc_findings)
+    result = triage.run('2026-12-09', tmp_path)
+    assert result['total'] == 4
+    assert result['unmatched'] == 1
+    by_id = {m['id']: m for m in result['matched']}
+    assert by_id['AU-JOCKEY-FALLBACK']['status'] == 'hypothesis' and by_id['AU-JOCKEY-FALLBACK']['open_days'] is None
+    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['status'] == 'hypothesis'
+    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['open_days'] is None
+    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['fixed_reappeared'] is False
+    assert by_id['HKJC-TRACKWORK-UNUSED']['status'] == 'hypothesis'
+    assert by_id['HKJC-TRACKWORK-UNUSED']['open_days'] is None
+    assert by_id['HKJC-TRACKWORK-UNUSED']['fixed_reappeared'] is False
+
+    rendered = triage.render(result)
+    bug_sec, rest = rendered.split('模型假設：', 1)
+    hyp_sec, cand_sec = rest.split('未分類新候選：', 1)
+    assert 'AU-JOCKEY-FALLBACK' not in bug_sec and 'AU-JOCKEY-FALLBACK' in hyp_sec
+    assert 'AU-HYP-PACE-BARRIER-ONLY' not in bug_sec and 'HKJC-TRACKWORK-UNUSED' not in bug_sec
+    assert 'AU-HYP-PACE-BARRIER-ONLY' in hyp_sec and 'HKJC-TRACKWORK-UNUSED' in hyp_sec
+    assert '未修' not in hyp_sec and '🚩' not in hyp_sec
+    assert '全新未知異常項目' in cand_sec
+
+
+def test_new_seed_cluster_matching_and_regex_valid(tmp_path):
+    import re
+    bugs = triage.registry(tmp_path)['bugs']
+    for b in bugs:
+        re.compile(b['regex'], re.I)
+    cases = [
+        ('au', finding('#4 係初出馬，冇正式賽績，模型多項欄位退返 60.0', 'data_gap'), 'AU-DEBUT-NEUTRAL'),
+        ('au', finding('#3 僅得 1 場正式賽（EARLY_CAREER），退返 consistency_fallback', 'data_gap'), 'AU-DEBUT-NEUTRAL'),
+        ('au', finding('#6 同騎師合作 0:0-0-0，jockey_horse_fit_score 退返 fallback 58.0', 'data_gap'), 'AU-JOCKEY-FALLBACK'),
+        ('au', finding('兩駒賽績表 L600/RT 全缺，sectional_score 退返 60.0', 'data_gap'), 'AU-SECTIONAL-MISSING'),
+        ('au', finding('兩駒近 3 仗走位消耗全部「未知」，加權累積消耗退返 2.5/5.0', 'data_gap'), 'AU-EFFORT-UNKNOWN'),
+        ('au', finding('距離分佈同 Formguide 自相矛盾：同程紀錄唔一致', 'extraction_error'), 'AU-DISTANCE-MISMATCH'),
+        ('au', finding('步速圖 official_settle 誤將檔位 SpeedPos 當走位，與後上跑法矛盾', 'extraction_error'), 'AU-PACE-SETTLE-CONFLICT'),
+        ('au', finding('步速圖 predicted_pace 未明且 7 匹 unclassified', 'data_gap'), 'AU-PACE-UNCLASSIFIED'),
+        ('au', finding('欠缺官方評分，rating_score 以 class_proxy 退返 fallback', 'data_gap'), 'AU-RATING-FALLBACK'),
+        ('au', finding('Formguide 缺今仗班次（Class: -），class_score 退返中性 60.0', 'data_gap'), 'AU-CLASS-MISSING'),
+        ('au', finding('pace_map_score 僅用 barrier_rank_big_field，未反映快步速', 'model_misuse'), 'AU-HYP-PACE-BARRIER-ONLY'),
+        ('au', finding('pace_figure_score 採用全場 RaceL600 Delta，未校場地與敗距', 'model_misuse'), 'AU-HYP-PACE-FIG-CONTEXT'),
+        ('au', finding('觸發 class_drop_strong_formline 但 class_score 仍停中性 60.0', 'model_misuse'), 'AU-HYP-CLASS-WEIGHT-FLAT'),
+        ('au', finding('風險標記明言休前往績需與復出後表現分開睇，卻仍用休前賽績推高分數', 'model_misuse'), 'AU-HYP-SPELL-FORM-MIX'),
+        ('au', finding('近三仗大敗但 formline_score 仍達滿分 100', 'model_misuse'), 'AU-HYP-FORMLINE-WEIGHT'),
+        ('hkjc', finding('晨操加壓但 trackwork 及 trackwork_trend_score 劃一 60.0', 'model_misuse'), 'HKJC-TRACKWORK-UNUSED'),
+    ]
+    for domain, item, expected_id in cases:
+        hit = triage.match_bug(bugs, domain, item)
+        assert hit is not None and hit['id'] == expected_id
+    # Guard against false positives (e.g. '生涯10場' matching '[01]場', or wrong domain/type).
+    assert triage.match_bug(bugs, 'au', finding('生涯10場但缺其他記錄', 'data_gap')) is None
+    assert triage.match_bug(bugs, 'hkjc', finding('晨操檔練馬師欄位自相矛盾', 'extraction_error')) is None
+    assert triage.match_bug(bugs, 'au', finding('trackwork_trend_score 同為 60.0', 'model_misuse')) is None
