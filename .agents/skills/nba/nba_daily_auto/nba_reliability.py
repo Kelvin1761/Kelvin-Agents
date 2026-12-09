@@ -204,7 +204,8 @@ def selection_health(until: str, root: Path | None = None, window_days: int = 30
         for tag, candidates in models.items():
             chosen = ledger._choose_snapshot(candidates)
             selected = [r for r in candidates if chosen and r.get('snapshot_id') == chosen]
-            if not any((p := ledger._float(r.get('p_final'))) is not None and 0 <= p <= 1
+            if not identity or not any(ledger.probability_model_id(r) == identity
+                       and (p := ledger._float(r.get('p_final'))) is not None and 0 <= p <= 1
                        for r in selected):
                 continue
             analysed += 1
@@ -220,7 +221,7 @@ def selection_health(until: str, root: Path | None = None, window_days: int = 30
     return {'status': 'review_required' if streak >= 3 else ('observing' if days else 'insufficient_data'),
             'zero_banker_runs': streak, 'alert_after_runs': 3, 'days': days,
             'probability_model_id': identity,
-            'note': 'Complete priced-game coverage requires a valid probability per game; missing/warmup data breaks the streak. No parameter changes.'}
+            'note': 'Complete priced-game coverage requires a valid current-model probability per game; missing/legacy/warmup data breaks the streak. No parameter changes.'}
 
 
 def selection_message(health: dict) -> str:

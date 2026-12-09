@@ -110,7 +110,11 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
             if not p.get("espn_id") or p["MIN"] <= 0:
                 continue
             if started is None:
-                started = starters_of(game)
+                try:
+                    started = starters_of(game)
+                except Exception:
+                    # A malformed or unavailable box score leaves this game's role unknown.
+                    started = StarterSet([], [])
             history[p["espn_id"]].append((game["date"], p["team"], p["MIN"], (p["espn_id"] in started if not hasattr(started, "known") or p["espn_id"] in started.known else None)))
             if p["team"] == team:
                 played.add(p["espn_id"])

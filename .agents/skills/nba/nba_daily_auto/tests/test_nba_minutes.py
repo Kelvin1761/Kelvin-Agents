@@ -78,3 +78,18 @@ def test_starter_cache_timeout_preserves_known_or_marks_legacy_unknown(tmp_path,
     result = M.starters('game', date(2026, 12, 1))
     assert result == set() and result.known == set()
     assert json.loads(path.read_text()) == ['a']
+
+
+def test_malformed_legacy_boxscore_only_marks_that_game_unknown(tmp_path, monkeypatch):
+    import nba_espn_lineups
+    monkeypatch.setattr(M, '_starters_path', lambda event: tmp_path / f'{event}.json')
+    (tmp_path / '3.json').write_text('["p"]')
+    def fetch(event, *args, **kwargs):
+        stats = [None] if event == '3' else [{'athletes': [{'athlete': {'id': 'p'}, 'starter': True}]}]
+        return {'boxscore': {'players': [{'statistics': stats}]}}
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', fetch)
+    games = [_game(f'2026-11-0{i}', str(i), {'p': 30}) for i in range(1, 6)]
+    features = M.team_features(games, 'AAA', date(2026, 11, 6),
+                               lambda game: M.starters(game['event_id'], date.fromisoformat(game['date'])))['p']
+    assert features['games'] == 5 and features['start_known'] == 4
+    assert features['start_share'] == .8 and features['started_prev'] is True
