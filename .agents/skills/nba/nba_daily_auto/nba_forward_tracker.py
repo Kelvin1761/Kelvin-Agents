@@ -282,6 +282,17 @@ def _clean_text(value):
     return str(value).encode('utf-8', 'replace').decode('utf-8')
 
 
+def _deep_clean(value):
+    """Replace un-encodable text everywhere, so one bad string can never poison a verdict or the cache."""
+    if isinstance(value, str):
+        return _clean_text(value)
+    if isinstance(value, dict):
+        return {_clean_text(k) if isinstance(k, str) else k: _deep_clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_deep_clean(v) for v in value]
+    return value
+
+
 def _checked_judgment(judgment):
     """Validate a verdict on its own; a malformed one becomes an explicit error verdict (never dropped)."""
     if judgment is None:
@@ -289,6 +300,7 @@ def _checked_judgment(judgment):
     try:
         if not isinstance(judgment, dict) or not isinstance(judgment.get('state'), str):
             raise ValueError('not a verdict object')
+        judgment = _deep_clean(judgment)
         evaluations = judgment.get('evaluations', {})
         if not isinstance(evaluations, dict):
             raise ValueError('evaluations malformed')
@@ -342,10 +354,22 @@ def _registered_background():
                         datetime.now(timezone.utc).isoformat())
 
 
+def _good_verdict(state):
+    j = state.get('judgment') if isinstance(state, dict) else None
+    return j if isinstance(j, dict) and j.get('state') not in (None, 'error') else None
+
+
 def _scan_and_cache(folder, notify, at):
     previous = (_read_cache(folder) or {}).get('entries', [])
     try:
-        entries = [list(e) for e in _registered_progress(notify)]
+        entries = [_deep_clean(list(e)) for e in _registered_progress(notify)]
+        # Same arm and same manifest SHA: a verdict that failed to read this time keeps the last good one.
+        last = {(e[0], e[1].get('sha')): _good_verdict(e[2]) for e in previous if isinstance(e[1], dict)}
+        for e in entries:
+            if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2]) is None:
+                kept = last.get((e[0], e[1].get('sha')))
+                if kept is not None:
+                    e[2]['judgment'] = kept
         error = next((e[2]['error'] for e in entries if e[0] == 'registry' and 'error' in e[2]), None)
     except Exception as exc:
         entries, error = [], f'{type(exc).__name__}: {exc}'
