@@ -506,7 +506,7 @@ def test_malformed_cached_state_becomes_error_row(tmp_path, monkeypatch):
     bad = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': None}]
     tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [bad]})
     rows = tracker._registered_cached_and_start(now=now)
-    assert rows[0][2] == {'state': 'error', 'error': '快取狀態格式唔啱'}
+    assert rows[0][2] == {'state': 'error', 'error': '快取進度格式唔啱'}
 
 
 def test_null_state_and_unencodable_text_only_mark_their_rows(tmp_path, monkeypatch):
@@ -577,3 +577,13 @@ def test_null_verdict_file_reports_error(tmp_path):
     import subprocess, sys, json
     code = tracker._REGISTERED_CHILD
     assert 'frozen verdict is not a verdict object' in code
+
+
+def test_bad_progress_keeps_valid_verdict_and_bad_verdict_is_error():
+    verdict = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    state = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1, 'excluded': [1]}, 'judgment': verdict}
+    out = tracker._checked_state(state)
+    assert out['state'] == 'error' and out['judgment'] == verdict
+    bad = tracker._checked_state({'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1},
+                                  'judgment': {'state': 'evaluated', 'evaluations': [1]}})
+    assert bad['judgment']['state'] == 'error'

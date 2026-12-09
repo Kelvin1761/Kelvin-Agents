@@ -154,6 +154,9 @@ for aid, arm in arms.items():
             frozen = json.loads(verdict.read_text())
             if not isinstance(frozen, dict) or not isinstance(frozen.get("state"), str):
                 raise ValueError("frozen verdict is not a verdict object")
+            evs = frozen.get("evaluations", {})
+            if not isinstance(evs, dict) or not all(isinstance(v, dict) for v in evs.values()):
+                raise ValueError("frozen verdict evaluations malformed")
             out["judgments"][aid] = frozen
     except Exception as exc:
         out["judgments"][aid] = {"state": "error", "detail": "frozen verdict unreadable: " + type(exc).__name__ + ": " + str(exc)}
@@ -279,30 +282,41 @@ def _clean_text(value):
     return str(value).encode('utf-8', 'replace').decode('utf-8')
 
 
+def _checked_judgment(judgment):
+    """Validate a verdict on its own; a malformed one becomes an explicit error verdict (never dropped)."""
+    if judgment is None:
+        return None
+    try:
+        if not isinstance(judgment, dict) or not isinstance(judgment.get('state'), str):
+            raise ValueError('not a verdict object')
+        evaluations = judgment.get('evaluations', {})
+        if not isinstance(evaluations, dict) or not all(isinstance(v, dict) for v in evaluations.values()):
+            raise ValueError('evaluations malformed')
+        json.dumps(judgment, ensure_ascii=False).encode('utf-8')
+        return judgment
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        return {'state': 'error', 'detail': _clean_text(f'判決資料格式唔啱：{exc}')}
+
+
 def _checked_state(state):
-    """A malformed cached state becomes an error row; it must never break the board."""
+    """Progress and verdict are validated separately: bad progress must never hide a frozen verdict."""
     if not isinstance(state, dict):
         return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    judgment = _checked_judgment(state.get('judgment'))
+    keep = {'judgment': judgment} if judgment is not None else {}
     if 'error' in state and state.get('state', 'error') == 'error':
-        out = {'state': 'error', 'error': _clean_text(state['error'])}
-        judgment = state.get('judgment')
-        if isinstance(judgment, dict):
-            try:
-                json.dumps(judgment, ensure_ascii=False).encode('utf-8')
-                out['judgment'] = judgment
-            except (TypeError, ValueError, UnicodeEncodeError):
-                pass
-        return out
+        return {'state': 'error', 'error': _clean_text(state['error']), **keep}
     counts = state.get('counts')
     if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
             or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))
             or not isinstance(counts.get('excluded', {}), dict) or not isinstance(state.get('sources', {}), dict)):
-        return {'state': 'error', 'error': '快取狀態格式唔啱'}
+        return {'state': 'error', 'error': '快取進度格式唔啱', **keep}
+    progress = {k: v for k, v in state.items() if k != 'judgment'}
     try:
-        json.dumps(state, ensure_ascii=False).encode('utf-8')
+        json.dumps(progress, ensure_ascii=False).encode('utf-8')
     except (TypeError, ValueError, UnicodeEncodeError):
-        return {'state': 'error', 'error': '快取狀態有唔可以編碼嘅文字'}
-    return state
+        return {'state': 'error', 'error': '快取進度有唔可以編碼嘅文字', **keep}
+    return {**progress, **keep}
 
 
 def _registered_background():
@@ -612,7 +626,13 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                                    minimum=arm['N'], unit='腿',
                                    status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note, verdict=verdict))
             except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
-                print(f"NBA 自學 arm 總板列跳過 {aid}: {type(exc).__name__}: {exc}")
+                print(f"NBA 自學 arm 總板列出錯 {aid}: {type(exc).__name__}: {exc}")
+                try:  # keep the arm visible as an error row (never silently dropped)
+                    rows.append(fb.row(f"learn_{_clean_text(aid)}_{str(arm.get('sha', '0' * 64))[:12]}", 'NBA 自學登記 arm',
+                                       _clean_text(aid), count=None, minimum=arm.get('N'), unit='腿', status='error',
+                                       note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}')))
+                except Exception as inner:  # noqa: BLE001
+                    print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
         fb.publish("nba", rows)
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
