@@ -206,17 +206,21 @@ def _as_error(entries, message):
     return [[aid, arm, {'state': 'error', 'error': message}] for aid, arm, _ in entries if aid != 'registry']
 
 
-def _write_cache(folder, payload):
+def _write_json_atomic(path, payload):
     import os
     import tempfile
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix='.tracker-', suffix='.tmp')
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.tracker-', suffix='.tmp')
     try:
         with os.fdopen(fd, 'w') as fh:
             json.dump(payload, fh, ensure_ascii=False)
-        os.replace(tmp, folder / 'tracker-cache.json')  # one atomic file: status and entries together
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _write_cache(folder, payload):
+    _write_json_atomic(folder / 'tracker-cache.json', payload)  # one atomic file: status and entries together
 
 
 def _read_cache(folder):
@@ -224,6 +228,10 @@ def _read_cache(folder):
         data = json.loads((folder / 'tracker-cache.json').read_text())
         if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
             raise ValueError('invalid cache')
+        for row in data['entries']:
+            if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
+                    or not isinstance(row[1], dict) or not isinstance(row[2], dict)):
+                raise ValueError('invalid cache row')
         return data
     except (OSError, ValueError):
         return None
@@ -261,6 +269,18 @@ def _scan_and_cache(folder, notify, at):
     _write_cache(folder, {'at': at, 'ok': error is None, 'error': error, 'entries': entries})
 
 
+_SCAN_GRACE_HOURS = 2
+
+
+def _utc_or_none(value):
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return None
+    return at if at.utcoffset() is not None else None
+
+
 def _registered_cached_and_start(now=None):
     from datetime import datetime, timezone, timedelta
     folder = _tracker_folder()
@@ -270,21 +290,29 @@ def _registered_cached_and_start(now=None):
         entries = [['registry', _REGISTRY_ROW, {'error': '未有背景掃描結果（首次或快取損壞）'}]]
     else:
         entries = data['entries']
+        at = _utc_or_none(data.get('at'))
         try:
-            at = datetime.fromisoformat(str(data.get('at')).replace('Z', '+00:00'))
-            stale = now - at > timedelta(hours=_CACHE_MAX_AGE_HOURS)
-        except ValueError:
-            stale = True
-        if stale:
-            entries = _as_error(entries, f"背景掃描過期（上次 {data.get('at')}）") + [
-                ['registry', _REGISTRY_ROW, {'error': '背景掃描過期'}]]
+            launched = _utc_or_none(json.loads((folder / 'tracker-launch.json').read_text()).get('at'))
+        except (OSError, ValueError, AttributeError):
+            launched = None
+        problem = None
+        if at is None or now - at > timedelta(hours=_CACHE_MAX_AGE_HOURS):
+            problem = f"背景掃描過期（上次 {data.get('at')}）"
+        elif launched is not None and launched > at and now - launched > timedelta(hours=_SCAN_GRACE_HOURS):
+            # A scan was started after this cache but never replaced it: write failed or worker died.
+            problem = f"上次背景掃描（{launched.isoformat()} 開始）冇寫到結果"
+        if problem:
+            entries = _as_error(entries, problem) + [['registry', _REGISTRY_ROW, {'error': problem}]]
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        _write_json_atomic(folder / 'tracker-launch.json', {'at': now.isoformat()})
         subprocess.Popen([sys.executable, '-c', 'import nba_forward_tracker as t; t._registered_background()'],
                          cwd=str(Path(__file__).parent), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
-        entries = list(entries) + [['registry', _REGISTRY_ROW, {'error': f'背景 worker 起唔到：{exc}'}]]
+        problem = f'背景 worker 起唔到：{exc}'
+        entries = (_as_error(entries, problem) + [e for e in entries if e[0] == 'registry']
+                   + [['registry', _REGISTRY_ROW, {'error': problem}]])
     return entries
 
 

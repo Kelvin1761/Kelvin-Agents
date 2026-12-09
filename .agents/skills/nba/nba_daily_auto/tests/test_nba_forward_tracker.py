@@ -411,3 +411,29 @@ def test_missing_stale_cache_and_worker_failure_show_errors(tmp_path, monkeypatc
     tracker._write_cache(tmp_path, {'at': (now - timedelta(hours=48)).isoformat(), 'ok': True, 'entries': [_arm_entry()]})
     stale = tracker._registered_cached_and_start(now=now)
     assert [e for e in stale if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_unreplaced_cache_after_launch_and_naive_time_are_errors(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone, timedelta
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': (now - timedelta(hours=10)).isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    (tmp_path / 'tracker-launch.json').write_text(json.dumps({'at': (now - timedelta(hours=5)).isoformat()}))
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+    tracker._write_cache(tmp_path, {'at': '2026-12-10T00:00:00', 'ok': True, 'entries': [_arm_entry()]})
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
+
+
+def test_worker_failure_marks_arms_error(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [_arm_entry()]})
+    def no_worker(*a, **k): raise OSError('no fork')
+    monkeypatch.setattr(tracker.subprocess, 'Popen', no_worker)
+    rows = tracker._registered_cached_and_start(now=now)
+    assert [e for e in rows if e[0] == 'arm'][0][2]['state'] == 'error'
