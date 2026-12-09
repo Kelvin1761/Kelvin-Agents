@@ -127,3 +127,17 @@ def test_legacy_same_second_or_missing_fixture_time_is_excluded(monkeypatch, obs
     manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
     item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
     assert not run([item])['samples']
+
+
+def test_unsealed_past_start_excluded_and_db_unavailable_marked(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'tennis.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)', (1, json.dumps({'start_time_utc': '2026-12-09T12:30:00Z'}), '2026-12-09T12:05:00Z'))
+    kwargs = {'registered_at': '2026-12-09T10:00:00Z'}
+    result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=db, **kwargs)
+    assert result['excluded']['unverifiable'] == 1 and not result['samples']
+    result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=tmp_path / 'absent', **kwargs)
+    assert result['samples'][0]['fixture_db_check'] == 'db_unavailable'

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import sqlite3
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -577,10 +578,11 @@ def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None
     return {'samples': samples, 'excluded': excluded}
 
 
-def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=None):
+def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=None, tennis_db=None):
     """Group all sealed versions by match ID and enforce the earliest known start."""
-    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0}
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0, 'unverifiable': 0}
     groups = {}
+    sealed_starts = {}
     for snapshot in snapshots:
         key = snapshot['entity_key']
         args = dict(manifest_bytes=snapshot['manifest_bytes'], sources=snapshot['sources'],
@@ -588,13 +590,29 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
         time_ok, _, time_ev = validate_sealed_extract('tennis', None, key, **args)
         ok, reasons, ev = validate_sealed_extract('tennis', atom, key, **args)
         group = groups.setdefault((type(key['match_id']).__name__, key['match_id']), [])
+        if time_ok:
+            seal = _json(snapshot['sources']['learning_seal.json'])
+            event = next(e for e in seal['events'] if type(e.get('event_id')) is type(key['match_id']) and e['event_id'] == key['match_id'])
+            values = [event.get('start_utc'), *event.get('candidate_starts', [])]
+            sealed_starts.setdefault((type(key['match_id']).__name__, key['match_id']), set()).update(_utc(v) for v in values if v is not None)
         reason = None if ok else reasons[0]
         if ev is not None and ev['status'] != 'ok':
             reason = 'unavailable'
         group.append((reason, ev, time_ev if time_ok else None,
                       snapshot.get('comparison_only') is True))
     samples = []
-    for entries in groups.values():
+    db = None
+    try:
+        if tennis_db is None:
+            from learning_split import _tennis_db
+            tennis_db = _tennis_db()
+        db = sqlite3.connect(Path(tennis_db).resolve().as_uri() + '?mode=ro', uri=True)
+        db.execute('SELECT match_id, fixture_json, observed_at FROM fixture_observations LIMIT 0')
+    except (OSError, sqlite3.Error, ValueError):
+        if db is not None:
+            db.close()
+        db = None
+    for group_key, entries in groups.items():
         starts = [_utc(t['event_start']) for _, _, t, _ in entries if t is not None]
         cutoff = min(starts) if starts else None
         for reason, ev, _, comparison in entries:
@@ -609,6 +627,24 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                     registered_at=registered_at, cutoff=cutoff) or _utc(ev['decision_at']) >= cutoff:
                 excluded['order'] += 1
             else:
-                samples.append({**ev, 'cutoff': cutoff.isoformat()})
+                check = 'checked'
+                missed = False
+                if db is None:
+                    check = 'db_unavailable'
+                else:
+                    try:
+                        for raw, observed in db.execute('SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (group_key[1],)):
+                            observed_at = _utc(observed)
+                            start = _utc(_json(raw.encode('utf-8')).get('start_time_utc'))
+                            if observed_at <= _utc(ev['observed_at']) and start < _utc(ev['observed_at']) and start not in sealed_starts.get(group_key, set()):
+                                missed = True
+                    except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError):
+                        check = 'db_unavailable'
+                if missed:
+                    excluded['unverifiable'] += 1
+                else:
+                    samples.append({**ev, 'cutoff': cutoff.isoformat(), 'fixture_db_check': check})
+    if db is not None:
+        db.close()
     samples.sort(key=lambda ev: (_utc(ev['event_start']), str(ev['entity_key']['match_id']), str(ev['entity_key']['prop_id'])))
     return {'samples': samples, 'excluded': excluded}

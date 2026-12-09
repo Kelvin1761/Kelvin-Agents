@@ -6,7 +6,7 @@ import hashlib
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tennis_wc.select.featured import _utc
@@ -40,11 +40,10 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                 pass
             picks.append({"event_id": r[0], "prop_id": r[1], "side": r[2], "price": r[3],
                           "players": r[4], "arm": r[5], "priced_at": priced_at})
-    # Keep sealed events until their tracked props have all settled.
+    # Track recent sealed events independently of settlement, including corrections.
     event_players = {p['event_id']: p['players'] for p in picks}
-    event_props = {}
-    for pick in picks:
-        event_props.setdefault(pick['event_id'], set()).add(pick['prop_id'])
+    current_events = set(event_players)
+    previous = {}
     for file in output_root.glob('*/Learning_Snapshots/*/*/learning_seal.json'):
         try:
             raw = file.read_bytes()
@@ -53,22 +52,16 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                        for f in manifest['files']):
                 continue
             seal = json.loads(raw)
-            if _utc(seal['decided_at']) > now:
+            decided = _utc(seal['decided_at'])
+            if decided is None or not now - timedelta(days=14) <= decided <= now:
                 continue
-            for pick in seal.get('picks', []):
-                event_props.setdefault(pick['event_id'], set()).add(pick['prop_id'])
             for event in seal['events']:
-                event_players.setdefault(event['event_id'], event.get('players'))
+                event_id = event['event_id']
+                event_players.setdefault(event_id, event.get('players'))
+                if event_id not in previous or decided > previous[event_id][0]:
+                    previous[event_id] = (decided, event)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_tracker'").fetchone():
-        columns = {col[1] for col in conn.execute("PRAGMA table_info(prop_tracker)")}
-        if {'id', 'result_status', 'settled_at'} <= columns:
-            for event_id in list(event_players):
-                props = event_props.get(event_id, set())
-                statuses = [conn.execute("SELECT result_status, settled_at FROM prop_tracker WHERE id=?", (prop_id,)).fetchone() for prop_id in props]
-                if statuses and all(row and row[0] not in (None, 'PENDING') and row[1] for row in statuses):
-                    del event_players[event_id]
     events = []
     for event_id in sorted(event_players, key=str):
         observations = []
@@ -107,7 +100,10 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                 chosen = max(latest, key=lambda o: (o[0], o[1]))
                 event.update(start_utc=chosen[2].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
                              status='ok', source_observation_id=chosen[1], observed_at=chosen[3])
-        events.append(event)
+        old = previous.get(event_id)
+        fields = ('status', 'start_utc', 'candidate_starts')
+        if event_id in current_events or old is None or any(event.get(k) != old[1].get(k) for k in fields):
+            events.append(event)
     payload = {"run_id": run_id, "run_label": run_label, "match_date": match_date,
                "decided_at": now.isoformat(), "events": events, "picks": picks}
     destination = (output_root / match_date / 'Learning_Snapshots' / run_id).resolve()

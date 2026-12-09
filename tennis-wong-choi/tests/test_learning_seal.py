@@ -1,7 +1,7 @@
 import hashlib
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -112,13 +112,13 @@ def test_real_seal_is_observed_and_price_sealed(conn, tmp_path, monkeypatch):
     assert observer.observe(data_root=tmp_path, now=NOW) > 0
 
 
-def test_past_original_start_still_seals_correction_until_settled(conn, tmp_path):
+def test_settled_event_still_seals_correction(conn, tmp_path):
     from datetime import timedelta
     observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
     read_seal(conn, tmp_path)
     observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
     conn.execute('CREATE TABLE prop_tracker (id, result_status, settled_at)')
-    conn.executemany("INSERT INTO prop_tracker VALUES (?, 'PENDING', NULL)", [(10,), (11,), (99,)])
+    conn.executemany("INSERT INTO prop_tracker VALUES (?, 'WON', '2026-12-09T14:30:00Z')", [(10,), (11,), (99,)])
     path = seal_run(conn, '2026-12-09', 'later', 'run2', NOW + timedelta(hours=4), root=tmp_path)
     assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
     conn.execute("UPDATE prop_tracker SET result_status='WON', settled_at='2026-12-09T16:10:00Z' WHERE id IN (10, 11)")
@@ -137,3 +137,13 @@ def test_fixture_same_second_excluded_even_with_prior(conn, tmp_path):
     observe(conn, 2, '2026-12-09T12:00:00.500Z', '2026-12-09T12:30:00Z')
     path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW.replace(microsecond=100000), root=tmp_path)
     assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['status'] == 'conflict'
+
+
+@pytest.mark.parametrize('elapsed,tracked', [(timedelta(days=14), True), (timedelta(days=14, microseconds=1), False)])
+def test_tracking_window_boundary(conn, tmp_path, elapsed, tracked):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-23', 'later', 'boundary', NOW + elapsed, root=tmp_path)
+    events = json.loads((path / 'learning_seal.json').read_text())['events']
+    assert bool(events) is tracked
