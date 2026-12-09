@@ -6,24 +6,46 @@ ROOT = Path(__file__).resolve().parents[5]
 sys.path[:0] = [str(ROOT / '.agents/scripts'), str(ROOT / '.agents/skills/au_racing'), str(Path(__file__).resolve().parents[1] / 'scripts')]
 import inject_fact_anchors as facts
 import sb_horse_index as idx
-from au_racing_engine.engine_core import formline_headline
+from au_racing_engine.engine_core import formline_headline, RacingEngine
 from au_racing_engine.data_prep import _parse_speed_map
+from au_racing_engine.track_going import wet_overlay
 
 
 def test_going_display_without_pace_change():
     old, a = facts.build_au_speed_map_block([], 1200, 'Launceston')
     new, b = facts.build_au_speed_map_block([], 1200, 'Launceston', display_going='Soft 6')
-    assert '**going:** 未知' in old and '**going:** Soft 6' in new
+    assert '**going:** 未知' in old and '**going:** 未知' in new
+    assert '**場地狀況（顯示）:** Soft 6' in new
     assert a == b
     assert _parse_speed_map(old)["going"] == ""
-    assert _parse_speed_map(new)["going"] == "Soft 6"
+    assert _parse_speed_map(new)["going"] == ""
+    line = '3:1-0-0 | 軟地: 6:0-4-1 | 重地: 3:1-1-0'
+    def scored(block):
+        engine = RacingEngine({'_data': {'going_stats_line': line}},
+                              {'going': 'Good 4', 'speed_map': _parse_speed_map(block)})
+        return engine._track_score()[0], wet_overlay(engine._today_going(), line)
+    assert scored(old) == scored(new)
+    assert scored(old) != scored(new.replace('**going:** 未知', '**going:** Soft 6'))
+
+
+def test_unknown_race_does_not_consume_distinct_known_races():
+    entry = {'runs': []}
+    for race, partial in [('', True), ('1', True), ('5', False)]:
+        idx._merge(entry, {'date': '2026-12-09', 'venue': 'First Start Launceston',
+                           'race_no': race, 'finish': 1, 'partial': partial})
+    assert len(entry['runs']) == 3
+    entry = {'runs': []}
+    for race, partial in [('', True), ('1', False)]:
+        idx._merge(entry, {'date': '2026-12-09', 'venue': 'Launceston',
+                           'race_no': race, 'finish': 1, 'distance': '1200', 'partial': partial})
+    assert len(entry['runs']) == 1 and not entry['runs'][0]['partial']
 
 
 def test_launceston_followups_exclude_trial_duplicates_and_negative(monkeypatch):
     runs = [
         {'date': '2026-09-22', 'venue': 'Barrier Trial Longford', 'finish': 1, 'class': '省賽'},
-        {'date': '2026-10-01', 'venue': 'Launceston', 'finish': 2, 'class': '省賽'},
-        {'date': '2026-10-01', 'venue': 'First Start Launceston', 'finish': 2, 'class': '省賽', 'partial': True},
+        {'date': '2026-10-01', 'venue': 'Launceston', 'finish': 2, 'distance': '1200', 'class': '省賽'},
+        {'date': '2026-10-01', 'venue': 'First Start Launceston', 'finish': 2, 'distance': '1200', 'class': '省賽', 'partial': True},
         {'date': '2026-10-02', 'venue': 'Launceston', 'finish': -3, 'class': '省賽'},
     ]
     monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {'climbeverymountain': {'runs': runs}})

@@ -1991,7 +1991,8 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
         f"- **our_settle:** {_fmt_map(speed_map['our_settle'])}",
         f"- **blended_settle:** {_fmt_map(speed_map['blended_settle'])}",
         f"- **style_evidence:** {'; '.join(speed_map['style_evidence'])}",
-        f"- **going:** {(going if display_going is None else display_going) or '未知'}",
+        f"- **going:** {going or '未知'}",
+        *([f"- **場地狀況（顯示）:** {display_going}"] if display_going else []),
         f"- **track_bias:** {speed_map['track_bias']}",
         f"- **tactical_nodes:** {speed_map['tactical_nodes']}",
         f"- **collapse_point:** {speed_map['collapse_point']}",
@@ -2643,7 +2644,7 @@ def main():
             body_lines.append(tp_summary)
             body_lines.append('')
 
-    speed_map_block, speed_map = build_au_speed_map_block(horses, today_dist_m, args.venue, args.going)
+    speed_map_block, speed_map = build_au_speed_map_block(horses, today_dist_m, args.venue, display_going=args.going)
     body_lines.append(speed_map_block)
     body_lines.append('')
     print(f"   🗺️ 自動步速圖: {speed_map['expected_pace']} ({speed_map['source']})", file=sys.stderr)
