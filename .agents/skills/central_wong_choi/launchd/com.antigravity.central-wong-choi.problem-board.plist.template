@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.antigravity.central-wong-choi.problem-board</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>__PROJECT_ROOT__/.agents/skills/shared_wong_choi/problem_board_triage.py</string><string>run</string><string>--telegram</string></array>
+<key>WorkingDirectory</key><string>__PROJECT_ROOT__</string>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>30</integer></dict>
+<key>StandardOutPath</key><string>__SCRIPT_DIR__/logs/problem-board.out</string>
+<key>StandardErrorPath</key><string>__SCRIPT_DIR__/logs/problem-board.err</string>
+<key>ProcessType</key><string>Background</string>
+</dict></plist>

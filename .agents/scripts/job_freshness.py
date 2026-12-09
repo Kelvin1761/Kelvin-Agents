@@ -97,6 +97,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
     # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
+    "central-wong-choi.problem-board": ([f"{control_root()}/bugs/daily/*.json"], 28),
     "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
     "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/runs/central/*/offsite-backup/attempt-*.json", f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
