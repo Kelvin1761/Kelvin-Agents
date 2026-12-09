@@ -227,6 +227,27 @@ def test_observations_and_strict_boundary(tmp_path):
     assert not observer.observed_before('nba', sha, NOW + timedelta(seconds=1), root=root)
     assert not observer.observed_before('nba', hashlib.sha256(b'second').hexdigest(), NOW + timedelta(seconds=1), root=root)
 
+def test_nba_live_witness_deduplicates_archive_across_sydney_midnight(tmp_path, monkeypatch):
+    data = tmp_path / 'data'; root = tmp_path / 'control'; scheduler = tmp_path / 'scheduler'
+    scheduler.mkdir()
+    for folder in ('Wong Choi Tennis Analysis', 'Wong Choi NBA Analysis',
+                   'Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing'):
+        (data / folder).mkdir(parents=True)
+    # 13:00 UTC is midnight in Sydney on the following day in December.
+    at = datetime(2026, 12, 8, 13, 1, tzinfo=timezone.utc)
+    live = scheduler / '2026-12-08 NBA Analysis/_prediction_snapshots/one/manifest.json'
+    live.parent.mkdir(parents=True); live.write_bytes(b'live')
+    archive = data / 'Wong Choi NBA Analysis/2026-12-08 NBA Analysis/_prediction_snapshots/one/manifest.json'
+    archive.parent.mkdir(parents=True); archive.write_bytes(b'live')
+    digest = hashlib.sha256(b'live').hexdigest()
+    assert observer.observe(root=root, data_root=data, scheduler_root=scheduler, now=at) == 1
+    rows = Chain(root, 'snapshot_observations').verify()
+    assert len(rows) == 1 and rows[0]['path'].startswith('scheduler/')
+    monkeypatch.setattr(observer, 'verified_observations', lambda **kwargs: rows)
+    assert observer.first_observation('nba', digest, at + timedelta(seconds=1), decision_at=at, root=root) == at
+    assert observer.first_observation('nba', digest, at, decision_at=at, root=root) is None
+    assert observer.observe(root=root, data_root=data, scheduler_root=scheduler, now=at) == 0
+
 def test_first_observation_requires_decision_before_witness(tmp_path):
     data = tmp_path / 'data'; root = tmp_path / 'control'
     (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)

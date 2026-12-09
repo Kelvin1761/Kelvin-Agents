@@ -9,6 +9,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+import re
 
 REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path: sys.path.insert(0, str(REPO))
@@ -28,16 +29,33 @@ _FIXED_ROWS = ContextVar("fixed_witness_rows", default=None)
 _BATCH_ROWS = ContextVar("batch_witness_rows", default=None)
 
 WITNESS_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
+SCHEDULER_ROOT = Path.home() / 'wongchoi-scheduler'
 
 def _witness_root(root):
     if root is not None and Path(root).resolve() != WITNESS_ROOT.resolve():
         raise ValueError("untrusted witness root")
     return WITNESS_ROOT
 
-def manifests(data_root=None):
+def manifests(data_root=None, scheduler_root=None):
     if data_root is None and os.environ.get('PYTEST_CURRENT_TEST'):
         raise ValueError('tests must inject data_root')
     base = Path(data_root) if data_root is not None else paths.DATA_ROOT
+    live = Path(scheduler_root) if scheduler_root is not None else (SCHEDULER_ROOT if data_root is None else None)
+    if live is not None:
+        if not live.is_dir(): raise FileNotFoundError('snapshot scheduler root missing: ' + str(live))
+        with os.scandir(live) as entries:
+            days = sorted((Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)
+                           and re.fullmatch(r'\d{4}-\d{2}-\d{2} NBA Analysis', e.name)), key=str)
+        for day in days:
+            folder = day / '_prediction_snapshots'
+            if folder.is_symlink() or not folder.exists(): continue
+            with os.scandir(folder) as entries:
+                snapshots = sorted((Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)
+                                    and not e.name.startswith('.') and not e.name.endswith('.tmp')), key=str)
+            for snapshot in snapshots:
+                path = snapshot / 'manifest.json'
+                if path.is_file() and not path.is_symlink():
+                    yield 'nba', path, 'scheduler/' + path.relative_to(live).as_posix()
     homes = {'au': base / 'Wong Choi Horse Race Analysis' / 'AU_Racing',
              'hkjc': base / 'Wong Choi Horse Race Analysis' / 'HK_Racing',
              'nba': base / 'Wong Choi NBA Analysis',
@@ -73,7 +91,7 @@ def manifests(data_root=None):
                         except ValueError: raise ValueError('snapshot outside data root: ' + str(path))
                         yield domain, path, relative.as_posix()
 
-def observe(*, root=None, data_root=None, now=None):
+def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
     root = _witness_root(root)
     chain = Chain(root, 'snapshot_observations')
     with chain.locked():
@@ -81,17 +99,21 @@ def observe(*, root=None, data_root=None, now=None):
         rows = chain.verify(repair_head=True)
         seen = {(r.get('domain'), r.get('path'), r.get('manifest_sha256')) for r in rows}
         paths_seen = {(r.get('domain'), r.get('path')) for r in rows}
+        nba_hashes = {r.get('manifest_sha256') for r in rows if r.get('domain') == 'nba'}
         count = 0
         # Read the whole inventory before appending: an unreadable source is offline.
+        source = manifests(data_root) if scheduler_root is None else manifests(data_root, scheduler_root)
         inventory = [(domain, relative, hashlib.sha256(bounded_regular_read(path)).hexdigest())
-                     for domain, path, relative in manifests(data_root)]
+                     for domain, path, relative in source]
         for domain, relative, sha in inventory:
             at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
             key = (domain, relative, sha)
             if key in seen: continue
+            if domain == 'nba' and sha in nba_hashes and (domain, relative) not in paths_seen: continue
             event = 'conflict' if (domain, relative) in paths_seen else 'observe'
             chain.append(rows, {'event': event, 'domain': domain, 'path': relative, 'manifest_sha256': sha, 'observed_at': at, 'at': at})
             seen.add(key); paths_seen.add((domain, relative)); count += 1
+            if domain == 'nba': nba_hashes.add(sha)
         chain.checkpoint(rows)  # heartbeat even when nothing new
         status = {'state': 'succeeded', 'completed_at': (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(), 'count': count}
         atomic_replace(chain.dir / 'snapshot_observer_status.json', (canonical(status) + '\n').encode())
