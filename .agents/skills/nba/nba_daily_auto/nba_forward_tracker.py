@@ -140,7 +140,7 @@ import nba_registered_forward as runner
 arms, rejected, error = runner.registered()
 if error:
     raise SystemExit(error)
-out = {"arms": {}, "rejected": rejected, "statuses": {}}
+out = {"arms": {}, "rejected": rejected, "statuses": {}, "judgments": {}}
 for aid, arm in arms.items():
     dsl = arm["manifest"]["dsl"]
     out["arms"][aid] = {"sha": arm["manifest_sha256"], "N": dsl["N"], "min_days": dsl["min_days"]}
@@ -148,9 +148,9 @@ for aid, arm in arms.items():
         out["statuses"][aid] = runner.main(["status", "--arm", aid])
         if out["statuses"][aid].get("state") in ("ready", "expired"):
             try:
-                runner.main(["judge", "--arm", aid])
+                out["judgments"][aid] = runner.main(["judge", "--arm", aid])
             except Exception as exc:
-                print("NBA judge error: " + type(exc).__name__ + ": " + str(exc), file=sys.stderr)
+                out["judgments"][aid] = {"state": "error", "detail": type(exc).__name__ + ": " + str(exc)}
     except Exception as exc:
         out["statuses"][aid] = {"error": type(exc).__name__ + ": " + str(exc)}
 print(json.dumps(out, ensure_ascii=True))  # ASCII only: no U+2028 can split the single output line
@@ -181,6 +181,8 @@ def _registered_progress(notify):
             if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days')):
                 entries.append((aid, arm, {'error': 'invalid counts'}))
                 continue
+            if aid in data.get('judgments', {}):
+                state = {**state, 'judgment': data['judgments'][aid]}
             entries.append((aid, arm, state))
             if state['state'] == 'ready':
                 try:
@@ -557,10 +559,27 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                         f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
                 if name in ('paused', 'expired'):
                     note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+                verdict = None
+                judgment = state.get('judgment')
+                if isinstance(judgment, dict):
+                    jstate = judgment.get('state', 'invalid')
+                    evaluation = (judgment.get('evaluations') or {}).get(aid, {})
+                    if jstate == 'evaluated' and isinstance(evaluation, dict) and evaluation.get('verdict'):
+                        verdict = evaluation['verdict']
+                        stats, holm, market = (evaluation.get(k) or {} for k in ('statistics', 'holm', 'market'))
+                        note += (f"；判決 {verdict}（PASS 為紙上改善，交 Kelvin 決定）；原因 {evaluation.get('reason')}"
+                                 f"；Δ {stats.get('delta_logloss')}；CI {stats.get('ci_95')}；Holm p {holm.get('p_holm')}"
+                                 f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
+                                 f"，{market.get('legs')} 腿，覆蓋率 {market.get('coverage')}")
+                        name = 'decided'
+                    else:
+                        note += f"；判決狀態 {jstate}：{judgment.get('detail', judgment.get('reason', judgment.get('waiting_for', '')))}"
+                        if jstate in ('error', 'pending', 'registry_error', 'paused', 'invalid'):
+                            name = 'error'
                 rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
                                    count=counts.get('legs') if state.get('counts_known', True) else None,
                                    minimum=arm['N'], unit='腿',
-                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note, verdict=verdict))
             except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
                 print(f"NBA 自學 arm 總板列跳過 {aid}: {type(exc).__name__}: {exc}")
         fb.publish("nba", rows)

@@ -34,6 +34,23 @@ def test_registered_arm_reports_blind_progress_and_notifies_ready(monkeypatch):
     assert len(sent) == 1 and sent[0][0].startswith('forward-ready:learn_nba-test_')
 
 
+def test_registered_child_captures_judge_result_and_exception(monkeypatch, capsys):
+    from types import SimpleNamespace
+    arms = {aid: {'manifest': {'dsl': {'N': 3205, 'min_days': 30}}, 'manifest_sha256': 'a' * 64} for aid in ('a', 'b')}
+    def main(args):
+        if args[0] == 'status':
+            return {'state': 'ready'}
+        if args[-1] == 'b':
+            raise ValueError('broken judge')
+        return {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}}}
+    monkeypatch.setitem(sys.modules, 'nba_registered_forward', SimpleNamespace(registered=lambda: (arms, [], None), main=main))
+    monkeypatch.setattr(sys, 'argv', ['child', '/tmp'])
+    exec(tracker._REGISTERED_CHILD, {})
+    result = json.loads(capsys.readouterr().out)
+    assert result['judgments']['a']['evaluations']['a']['verdict'] == 'PASS'
+    assert result['judgments']['b'] == {'state': 'error', 'detail': 'ValueError: broken judge'}
+
+
 def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
     from types import SimpleNamespace
     forward_board = tracker._forward_board()
@@ -53,6 +70,30 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
                   notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
     assert len(published) == 1 and published[0]['status'] == 'error'
     assert 'witness' in published[0]['note']
+
+
+def test_registered_judgment_and_error_reach_board(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    fb = tracker._forward_board()
+    sha = 'a' * 64
+    base = {'arm_id': 'a', 'manifest_sha256': sha, 'outcomes_visible': False, 'state': 'ready',
+            'counts': {'legs': 3205, 'games': 100, 'days': 30, 'excluded': {}}}
+    data = {'arms': {'a': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'statuses': {'a': base}, 'rejected': []}
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_registered_child', lambda: data)
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
+    published = []
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(row=fb.row, publish=lambda domain, rows: published.extend(rows)))
+    data['judgments'] = {'a': {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS', 'reason': 'paper_improvement_kelvin_decides',
+        'statistics': {'delta_logloss': -.02, 'ci_95': [-.03, -.01]}, 'holm': {'p_holm': .01},
+        'market': {'legs': 100, 'coverage': .5, 'a_minus_market_logloss': .02, 'b_minus_market_logloss': 0}}}}}
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=())
+    row = published.pop()
+    assert row['status'] == 'decided' and row['verdict'] == 'PASS'
+    assert all(s in row['note'] for s in ('-0.02', '[-0.03, -0.01]', '0.01', '100 腿', '覆蓋率 0.5'))
+    data['judgments'] = {'a': {'state': 'error', 'detail': 'judge broke'}}
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=())
+    assert published[0]['status'] == 'error' and 'judge broke' in published[0]['note']
 
 
 def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_path, monkeypatch):

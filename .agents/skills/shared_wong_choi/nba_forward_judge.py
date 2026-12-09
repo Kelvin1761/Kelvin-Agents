@@ -45,7 +45,7 @@ def verified_sample(arm, path, roots):
     return seal
 
 
-def ledger_rows(samples, root=None):
+def ledger_rows(samples, root=None, *, cutoff_date=None):
     """Read only sealed dates; use ledger's established keys and price selection."""
     nba = Path(__file__).resolve().parents[1] / 'nba' / 'nba_daily_auto'
     if str(nba) not in sys.path:
@@ -53,6 +53,8 @@ def ledger_rows(samples, root=None):
     import nba_market_ledger as ledger
     root = root or ledger.ledger_root()
     output = {}
+    keys = {tuple(row[k] for k in KEY) for row in samples}
+    deadline = date.fromisoformat(cutoff_date) + timedelta(days=7) if cutoff_date else None
     for day in sorted({r['date'] for r in samples}):
         rows = ledger.read_rows(root, day)
         excluded = ledger.no_prediction_exclusions(rows)
@@ -61,7 +63,15 @@ def ledger_rows(samples, root=None):
             if ledger._excluded(row, excluded):
                 continue
             key = ledger._leg_key(row)
+            if key not in keys:
+                continue
             if row.get('row_type') == 'settlement':
+                try:
+                    at = datetime.fromisoformat(row['settled_at'].replace('Z', '+00:00'))
+                    if at.utcoffset() is None or (deadline and at.astimezone(ZoneInfo('Australia/Sydney')).date() > deadline):
+                        continue
+                except (KeyError, ValueError, TypeError, OverflowError):
+                    continue
                 if key in settlements and settlements[key] != row:
                     raise ValueError('conflicting_settlement')
                 settlements[key] = row
@@ -86,7 +96,7 @@ def ledger_rows(samples, root=None):
 
 def evaluate_sealed(arm, path, roots, *, today, ledger_root=None):
     seal = verified_sample(arm, path, roots)
-    linked = ledger_rows(seal['samples'], ledger_root)
+    linked = ledger_rows(seal['samples'], ledger_root, cutoff_date=seal['cutoff_date'])
     settled, void, missing = [], 0, 0
     for row in seal['samples']:
         link = linked.get(tuple(row[k] for k in KEY), {})
@@ -98,12 +108,13 @@ def evaluate_sealed(arm, path, roots, *, today, ledger_root=None):
             settled.append({**row, 'y': y, 'market_devig_close': link.get('market_devig_close')})
         else:
             missing += 1
-    counts = {'sealed': len(seal['samples']), 'void': void, 'unsettled': missing, 'settled': len(settled)}
+    days = len({row['date'] for row in settled})
+    counts = {'sealed': len(seal['samples']), 'void': void, 'unsettled': missing, 'settled': len(settled), 'settled_days': days}
     if missing:
         expired = today > date.fromisoformat(seal['cutoff_date']) + timedelta(days=7)
         return {'state': 'undetermined' if expired else 'waiting', 'reason': 'unsettled', 'counts': counts}
-    if not settled:
-        return {'state': 'undetermined', 'reason': 'no_nonvoid_legs', 'counts': counts}
+    if len(settled) < 2885 or days < 30:
+        return {'state': 'undetermined', 'reason': 'insufficient_nonvoid_sample', 'counts': counts}
     return {'state': 'evaluated', 'counts': counts, 'statistics': paired_logloss(settled),
             'market': market_comparison(settled)}
 

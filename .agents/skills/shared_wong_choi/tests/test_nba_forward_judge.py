@@ -20,7 +20,7 @@ def test_void_wait_expiry_and_aa(monkeypatch):
     rows = [sample(), {**sample(), 'player': 'Q'}]
     monkeypatch.setattr(judge, 'verified_sample', lambda *a: {'samples': rows, 'cutoff_date': '2026-01-01'})
     def run(outcome, today):
-        monkeypatch.setattr(judge, 'ledger_rows', lambda *a: {
+        monkeypatch.setattr(judge, 'ledger_rows', lambda *a, **k: {
             tuple(rows[0][k] for k in judge.KEY): {'settlement': {'outcome': 'void', 'y': None}},
             tuple(rows[1][k] for k in judge.KEY): {'settlement': outcome}})
         return judge.evaluate_sealed({}, '', [], today=date.fromisoformat(today))
@@ -28,8 +28,7 @@ def test_void_wait_expiry_and_aa(monkeypatch):
     assert run(None, '2026-01-09')['state'] == 'undetermined'
     ev = run({'outcome': 'hit', 'y': 1}, '2026-01-09')
     assert ev['counts']['void'] == 1
-    assert ev['statistics']['delta_logloss'] == 0
-    assert ev['statistics']['p_dlogloss_ge0_boot'] == 1
+    assert ev['reason'] == 'insufficient_nonvoid_sample'
 
 
 def test_holm_missing_member():
@@ -68,12 +67,48 @@ def test_ledger_uses_only_sealed_date_and_key(tmp_path):
     def settle(day, player, outcome):
         return {'row_type': 'settlement', 'target_date': day, 'game_tag': row['game'],
                 'player': player, 'market': row['market'], 'line': row['line'], 'side': row['side'],
-                'outcome': outcome, 'y': 1 if outcome == 'hit' else 0}
+                'outcome': outcome, 'y': 1 if outcome == 'hit' else 0, 'settled_at': '2026-01-02T00:00:00+11:00'}
     folder = tmp_path / 'ledger'; folder.mkdir()
     (folder / '2026-01-01.jsonl').write_text(json.dumps(settle('2026-01-01', 'P', 'hit')) + '\n')
     (folder / '2026-01-02.jsonl').write_text(json.dumps(settle('2026-01-02', 'P', 'miss')) + '\n')
     linked = judge.ledger_rows([row], tmp_path)
     assert linked[tuple(row[k] for k in judge.KEY)]['settlement']['outcome'] == 'hit'
+
+
+def test_deadline_and_unsealed_conflict(tmp_path, monkeypatch):
+    row = sample()
+    key = tuple(row[k] for k in judge.KEY)
+    def result(player, outcome, at):
+        return {'row_type': 'settlement', 'target_date': row['date'], 'game_tag': row['game'],
+                'player': player, 'market': row['market'], 'line': row['line'], 'side': row['side'],
+                'outcome': outcome, 'y': int(outcome == 'hit'), 'settled_at': at}
+    folder = tmp_path / 'ledger'; folder.mkdir()
+    path = folder / '2026-01-01.jsonl'
+    outside = [result('Q', 'hit', '2026-01-02T00:00:00+11:00'), result('Q', 'miss', '2026-01-02T01:00:00+11:00')]
+    def write(rows):
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    write(outside + [result('P', 'hit', '2026-01-08T12:59:59Z'), result('P', 'miss', '2026-01-08T13:00:00Z')])
+    assert judge.ledger_rows([row], tmp_path, cutoff_date='2026-01-01')[key]['settlement']['outcome'] == 'hit'
+    write(outside + [result('P', 'hit', '2026-01-08T13:00:00Z')])
+    assert judge.ledger_rows([row], tmp_path, cutoff_date='2026-01-01')[key]['settlement'] is None
+    monkeypatch.setattr(judge, 'verified_sample', lambda *a: {'samples': [row], 'cutoff_date': '2026-01-01'})
+    for today, state in [(date(2026, 1, 8), 'waiting'), (date(2026, 1, 9), 'undetermined'), (date(2026, 3, 31), 'undetermined')]:
+        ev = judge.evaluate_sealed({}, '', [], today=today, ledger_root=tmp_path)
+        assert ev['state'] == state and ev['counts']['unsettled'] == 1
+
+
+@pytest.mark.parametrize('legs,days,expected', [(2884, 30, 'undetermined'), (2885, 29, 'undetermined'), (2885, 30, 'evaluated')])
+def test_nonvoid_threshold(monkeypatch, legs, days, expected):
+    from datetime import timedelta
+    rows = [{**sample(), 'date': (date(2026, 1, 1) + timedelta(days=i % days)).isoformat(), 'player': str(i)} for i in range(legs)]
+    void_row = {**rows[0], 'player': 'void'}
+    monkeypatch.setattr(judge, 'verified_sample', lambda *a: {'samples': rows + [void_row], 'cutoff_date': '2026-01-30'})
+    monkeypatch.setattr(judge, 'ledger_rows', lambda *a, **k: {
+        **{tuple(r[k] for k in judge.KEY): {'settlement': {'outcome': 'hit', 'y': 1}} for r in rows},
+        tuple(void_row[k] for k in judge.KEY): {'settlement': {'outcome': 'void', 'y': None}}})
+    monkeypatch.setattr(judge, 'paired_logloss', lambda rows: {'delta_logloss': 0})
+    ev = judge.evaluate_sealed({}, '', [], today=date(2026, 2, 8))
+    assert ev['state'] == expected and ev['counts']['void'] == 1
 
 
 def test_family_waits_then_writes_once(tmp_path, monkeypatch):
