@@ -15,6 +15,7 @@ import learning_quota
 import learning_proposer
 import learning_split
 import learning_power
+import learning_signoff
 import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
@@ -139,6 +140,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
     proposal_path, relative = formal_proposal_path(proposal, root)
     chain = Chain(root, 'registrations')
     with chain.locked():
+        learning_signoff.verify_bundle(root, proposal_path, package.get('signoff', {}), package.get('bundle_sha256'))
         rows = chain.verify(repair_head=True)
         arm_id = package.get('metadata', {}).get('arm_id') if isinstance(package, dict) and isinstance(package.get('metadata'), dict) else None
         registered = [r for r in rows if r.get('arm_id') == arm_id]
@@ -158,6 +160,7 @@ def register(obj, hypothesis_id, package, *, proposal, root=None, now=None):
             meta = package.get('metadata', {})
             if (prior.get('dsl') != obj or prior.get('hypothesis_id') != hypothesis_id or
                 prior.get('signoff') != package.get('signoff') or
+                prior.get('signoff_bundle_sha256') != package.get('bundle_sha256') or
                 any(prior.get(k) != v for k, v in meta.items()) or
                 set(meta) != {'arm_id', 'baseline', 'source_atomic_sha256', 'fit_cutoff', 'sample_unit', 'ordering', 'cutoff_rule'} or
                 prior.get('proposal_sha256') != learning_proposer.proposal_digest(proposal)):
@@ -397,7 +400,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     except (KeyError, TypeError, OSError) as exc:
         raise ValueError('incomplete power evidence') from exc
     identity = (obj['domain'], obj['cohort'], obj['direction'], quarter)
-    content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'arm_id': arm_id}
+    content = {'proposal_sha256': proposal_sha, 'quarter': quarter, 'dsl': obj, 'hypothesis_id': hypothesis_id, 'born': born.isoformat(), 'family_id': obj['family'], 'family_digest': family['sha256'], 'baseline': metadata['baseline'], 'template': obj['template_id'], 'ruler': obj['ruler'], 'params': obj['params'], 'source_atomic_sha256': metadata['source_atomic_sha256'], 'fit_cutoff': metadata['fit_cutoff'], 'sample_unit': metadata['sample_unit'], 'ordering': metadata['ordering'], 'cutoff_rule': metadata['cutoff_rule'], 'power_report': candidate['power'], 'signoff': signoff, 'signoff_bundle_sha256': package.get('bundle_sha256'), 'arm_id': arm_id}
     learning_quota.reconcile(root, rows)
     registered = [r for r in rows if r.get('arm_id') == arm_id]
     if len(registered) > 1: raise ValueError('duplicate arm ID')

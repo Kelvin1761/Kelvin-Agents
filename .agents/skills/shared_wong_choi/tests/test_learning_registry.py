@@ -33,6 +33,14 @@ def test_legacy_proposal_must_be_in_freeze_inventory(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _legacy_registration_unit_tests(monkeypatch):
+    # These pre-PR5 unit fixtures use synthetic review hashes; actual bundle
+    # verification is exercised separately in test_learning_signoff.py.
+    import learning_signoff
+    monkeypatch.setattr(learning_signoff, 'verify_bundle', lambda *args: None)
+
+
+@pytest.fixture(autouse=True)
 def isolate_witness_root(monkeypatch, tmp_path):
     monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'control')
     class FixedClock(datetime):
@@ -85,6 +93,15 @@ def setup(root):
     import learning_split
     learning_split.freeze_split(root, 'au', ['2026-06-01'], 'test', {})
     return arm, package
+
+def signed_package(root, package):
+    import learning_signoff
+    path = root / 'learning/proposals/2026Q3/au/arm-1.json'
+    result = learning_signoff.review_proposal(path, root=root, now=NOW,
+        runner=lambda *args: ('gpt-6.2-sol', 'VERDICT: SHIP'))
+    package.update(signoff=result['signoff'], bundle_sha256=result['bundle_sha256'])
+    return package
+
 
 def run(root, arm, package):
     registry.register(arm, 'H-1', package, root=root, now=NOW, proposal=root / 'learning' / 'proposals' / '2026Q3' / 'au' / 'arm-1.json')
@@ -174,6 +191,7 @@ def test_interrupted_before_link(tmp_path, monkeypatch):
 
 def test_concurrent(tmp_path):
     arm, package = setup(tmp_path)
+    package = signed_package(tmp_path, package)
     processes = [multiprocessing.Process(target=run, args=(tmp_path, arm, package)) for _ in range(2)]
     for p in processes: p.start()
     for p in processes: p.join(20); assert p.exitcode == 0

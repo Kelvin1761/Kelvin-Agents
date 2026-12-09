@@ -12,7 +12,7 @@ import learning_proposer as proposer
 import learning_quota as quota
 import learning_registry as registry
 import quarterly_screen as screen
-from test_learning_registry import setup, NOW
+from test_learning_registry import setup, signed_package, NOW
 
 
 def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None):
@@ -29,6 +29,14 @@ def _stub_freeze(root, arm_id, obj, dev_raw, *, fit_cutoff, born, fit_rows=None)
            'program_sha256': au.program_sha256()}
     sha = au.seal_frozen(root, doc)
     return None, {'status': 'sealed', 'sha256': sha, 'weights': doc['weights'], 'program_sha256': doc['program_sha256']}
+
+
+@pytest.fixture(autouse=True)
+def _legacy_registration_unit_tests(monkeypatch):
+    # These pre-PR5 unit fixtures use synthetic review hashes; actual bundle
+    # verification is exercised separately in test_learning_signoff.py.
+    import learning_signoff
+    monkeypatch.setattr(learning_signoff, 'verify_bundle', lambda *args: None)
 
 
 @pytest.fixture(autouse=True)
@@ -106,6 +114,7 @@ def register_process(root, arm, package, out):
 
 def test_competing_processes_and_retry(tmp_path):
     arm, package = setup(tmp_path)
+    package = signed_package(tmp_path, package)
     other = json.loads(json.dumps(package))
     ctx = multiprocessing.get_context('spawn'); out = ctx.Queue()
     ps = [ctx.Process(target=register_process, args=(tmp_path, arm, p, out)) for p in (package, other)]
