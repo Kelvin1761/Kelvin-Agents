@@ -13,7 +13,7 @@ def test_replay_rejects_cutoff_before_opening(tmp_path):
         'guest_replay_dev', repo / 'docs/experiments/patches/hkjc_guest_history/replay_dev.py')
     replay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(replay)
-    meeting = tmp_path / '2024-07-01_ShaTin'
+    meeting = tmp_path / '2024-08-01_ShaTin'
     meeting.mkdir()
     with pytest.raises(ValueError, match='outside authorised'):
         replay.sample_hash([meeting])

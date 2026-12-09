@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """EXP-20261209-01 dev-only meeting discovery; replay is not yet implemented.
 
-The existing replay loader reads other seasons and a mixed-date profile archive.
-This entry point deliberately refuses to run that loader.  --scan-only inspects
+The existing replay loader reads the full results database and a mixed-date profile archive.
+This entry point refuses to run it until the inputs are isolated to dev.  --scan-only inspects
 directory names only, before opening any race file.
 """
 import argparse
@@ -14,9 +14,9 @@ from pathlib import Path
 import re
 
 DEV_HASH = '7e151beab7227a172a07961d773471324a6ffdfbeb6b7414c8e07608e75ad8df'
-DEV_START, DEV_END = '2020-09-01', '2024-06-30'
+DEV_START, DEV_END = '2020-09-01', '2024-07-31'
 WARMUP_START = '2019-08-01'
-CUTOFF = '2024-07-01'
+CUTOFF = '2024-08-01'
 MEETING = re.compile(r'^(\d{4}-\d{2}-\d{2})_(?:ShaTin|HappyValley)$')
 
 
@@ -95,7 +95,7 @@ def main():
     print(f'preflight sample hash: {digest}; {races} races, {days} days; target: {DEV_HASH}', flush=True)
     if digest != DEV_HASH:
         raise SystemExit('sample hash mismatch; replay stopped before scoring')
-    raise SystemExit('replay disabled: date-isolated PIT/profile loaders are not yet implemented')
+    raise SystemExit('replay blocked: harness reads the full results database and mixed-date profile archive; a verified dev-only bundle is required')
 
 
 if __name__ == '__main__':
