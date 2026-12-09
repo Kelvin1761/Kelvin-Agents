@@ -19,17 +19,62 @@ def connect(root):
     db = sqlite3.connect(path, timeout=30)
     db.execute('PRAGMA busy_timeout=30000')
     db.execute('PRAGMA journal_mode=WAL')
+    _recover_interrupted_migration(db)
     db.execute('CREATE TABLE IF NOT EXISTS slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, PRIMARY KEY(month, domain))')
     if "status" not in [r[1] for r in db.execute("PRAGMA table_info(slots)")]:
         db.execute("ALTER TABLE slots ADD COLUMN status TEXT NOT NULL DEFAULT 'committed'")
     columns = list(db.execute('PRAGMA table_info(slots)'))
     if [r[1] for r in sorted((r for r in columns if r[5]), key=lambda r: r[5])] == ['month', 'domain']:
-        with db:
+        # Explicit transaction: Python's sqlite3 does not open one for DDL, so
+        # an interruption after RENAME used to leave slots_legacy behind and
+        # wedge the shared ledger on the next connect.
+        db.execute('BEGIN IMMEDIATE')
+        try:
             db.execute('ALTER TABLE slots RENAME TO slots_legacy')
-            db.execute("CREATE TABLE slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, status TEXT NOT NULL DEFAULT 'committed', PRIMARY KEY(month, domain, arm_id))")
+            db.execute(_NEW_SLOTS_DDL)
             db.execute('INSERT INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, status FROM slots_legacy')
             db.execute('DROP TABLE slots_legacy')
+            db.execute('COMMIT')
+        except BaseException:
+            db.execute('ROLLBACK')
+            raise
     return db
+
+
+_NEW_SLOTS_DDL = ("CREATE TABLE slots (month TEXT, domain TEXT, arm_id TEXT, manifest_sha256 TEXT, registered_at TEXT, "
+                  "status TEXT NOT NULL DEFAULT 'committed', PRIMARY KEY(month, domain, arm_id))")
+
+
+def _recover_interrupted_migration(db):
+    """Finish a pre-transaction migration that stopped after the RENAME."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'slots_legacy' not in tables:
+        return
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        if 'slots' in tables:
+            pk = [r[1] for r in sorted((r for r in db.execute('PRAGMA table_info(slots)') if r[5]), key=lambda r: r[5])]
+            if pk != ['month', 'domain', 'arm_id']:
+                # A fresh old-shape table was created by a later connect; its
+                # rows (if any) are merged below, never dropped.
+                db.execute('ALTER TABLE slots RENAME TO slots_partial')
+                tables.add('slots_partial')
+                tables.discard('slots')
+        if 'slots' not in tables:
+            db.execute(_NEW_SLOTS_DDL)
+        legacy_cols = [r[1] for r in db.execute('PRAGMA table_info(slots_legacy)')]
+        status = 'status' if 'status' in legacy_cols else "'committed'"
+        db.execute(f'INSERT OR IGNORE INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, {status} FROM slots_legacy')
+        db.execute('DROP TABLE slots_legacy')
+        if 'slots_partial' in tables:
+            pcols = [r[1] for r in db.execute('PRAGMA table_info(slots_partial)')]
+            pstatus = 'status' if 'status' in pcols else "'committed'"
+            db.execute(f'INSERT OR IGNORE INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, {pstatus} FROM slots_partial')
+            db.execute('DROP TABLE slots_partial')
+        db.execute('COMMIT')
+    except BaseException:
+        db.execute('ROLLBACK')
+        raise
 
 
 def reserve(root, month, domain, arm, sha, registered_at):
@@ -110,10 +155,13 @@ def reconcile(root, rows):
                 raise ValueError('quota ledger conflict')
             db.execute("INSERT OR REPLACE INTO slots (month, domain, arm_id, manifest_sha256, registered_at, status) VALUES (?, ?, ?, ?, ?, 'committed')", (month, domain, arm, sha, at))
         for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots WHERE status='pending'").fetchall():
-            if (month, domain, arm, sha) in evidence:
-                db.execute("UPDATE slots SET status='committed' WHERE month=? AND domain=?", (month, domain))
+            key = (month, domain, arm, sha)
+            if key in evidence:
+                db.execute("UPDATE slots SET status='committed' WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=? AND status='pending'", key)
             else:
-                db.execute("DELETE FROM slots WHERE month=? AND domain=?", (month, domain))
+                # Scope to this arm/SHA: a same-month committed slot of another
+                # arm must never be cleared along with an orphan pending row.
+                db.execute("DELETE FROM slots WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=? AND status='pending'", key)
 
 def commit(root, month, domain, arm, sha):
     with connect(root) as db:
