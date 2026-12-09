@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import vm from "node:vm";
 import zlib from "node:zlib";
@@ -12,8 +13,8 @@ const EMPTY_DASHBOARD_DATA = {
   roi: {},
 };
 
-function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
-  let html = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
+function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
+  let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
   html = html.replace('"__DATA_PLACEHOLDER__"', JSON.stringify(dashboardData).replaceAll("<", "\\u003c"));
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, "static template script should exist");
@@ -64,7 +65,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3337,4 +3338,138 @@ test('learning board renders hypothesis context safely', () => {
   const html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   for (const text of ['舊 EXP', '樣本進度', '下一關', '卡住原因', 'EXP-20260101-01', '等數據']) assert.ok(html.includes(text));
   assert.ok(!html.includes('<REJECT>'));
+});
+
+
+test("guest jockey chip is display only and does not duplicate jockey tags", () => {
+  const api = loadTemplateFunctions();
+  const guest = { low_record: true, class: "strong", rides_365: 29, past_rides: 10, top3_rate: 20 };
+  const chip = api.renderGuestJockey(guest);
+  assert.match(chip, /客串・港績好/);
+  assert.match(chip, /未入分（探索性，EXP 待登記）/);
+  assert.equal(api.renderGuestJockey({ ...guest, low_record: false }), "");
+  const html = api.renderVerdictChips({ guest_jockey: guest, analysis_summary: { tags: {good: [{label: '騎師擅此程', scored: true}, {label: '好檔', scored: true}]}}});
+  assert.doesNotMatch(html, /騎師擅此程/);
+  assert.match(html, /好檔/);
+});
+
+
+test('guest jockey combines trial and jockey signals into one tooltip', () => {
+  const api = loadTemplateFunctions();
+  const guest = { low_record: true, class: 'strong', rides_365: 4, past_rides: 5, top3_rate: 20 };
+  const summary = {tags: {good: [
+    {key: 'race_jockey_work', label: '甲親自試閘 1 次', why: '近 21 日試閘', scored: false},
+    {label: '騎師擅此程', why: '同程表現', scored: true, impact: 1.5},
+    {label: '好檔', scored: true}
+  ]}};
+  const html = api.renderGuestJockey(guest, summary) + api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 2);
+  assert.match(html, /title="[^"<>]*甲親自試閘 1 次[^"<>]*近 21 日試閘/);
+  assert.match(html, /title="[^"<>]*騎師擅此程[^"<>]*入分（對綜合分 \+1.5）/);
+  assert.match(html, />客串・港績好</);
+  assert.match(html, />好檔</);
+});
+
+
+test('guest jockey combines CSV tags including jockey trainer signal', () => {
+  const api = loadTemplateFunctions();
+  const guest = {low_record: true, class: 'strong', rides_365: 5, past_rides: 5, top3_rate: 20};
+  const summary = {tags: {good: [{label: '騎練訊號 +4.5', why: '組合表現', scored: true, impact: 4.5}]}};
+  const html = api.renderGuestJockey(guest, summary) + api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號 \+4.5/);
+});
+
+test('guest jockey combines Logic summary fallback without CSV', () => {
+  const api = loadTemplateFunctions();
+  const guest = {low_record: true, class: 'strong', rides_365: 5, past_rides: 5, top3_rate: 20};
+  const summary = {plus: [{label: '騎練訊號', impact: 4.5, why: '組合表現'}]};
+  const html = api.renderVerdictChips({guest_jockey: guest, analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號/);
+  assert.doesNotMatch(html, />騎練訊號/);
+});
+
+test('multiple jockey signals merge when there is no guest label', () => {
+  const api = loadTemplateFunctions();
+  const summary = {tags: {good: [{label: '騎師擅此程', scored: true}, {label: '騎練訊號', why: '組合表現', scored: true}]}};
+  const html = api.renderVerdictChips({analysis_summary: summary});
+  assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+  assert.match(html, /title="[^"]*騎練訊號[^"]*組合表現/);
+});
+
+
+test('purton choice takes priority over first ride, in either order', () => {
+  const api = loadTemplateFunctions();
+  for (const tags of [[{key: 'first_ride', label: '首次策騎'}, {key: 'purton_chose', label: '潘頓揀咗呢匹'}], [{key: 'purton_chose', label: '潘頓揀咗呢匹'}, {key: 'first_ride', label: '首次策騎'}]]) {
+    const html = api.renderVerdictChips({analysis_summary: {tags: {note: tags}}});
+    assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+    assert.match(html, />潘頓揀咗呢匹</);
+    assert.match(html, /title="[^"]*首次策騎/);
+  }
+});
+
+test('ranking matches origin/main with missing, partial and complete CSV', () => {
+  const baseline = execFileSync('git', ['show', 'origin/main:Horse_Racing_Dashboard/static_template.html'], {encoding: 'utf8'});
+  const oldApi = loadTemplateFunctions(EMPTY_DASHBOARD_DATA, baseline);
+  const newApi = loadTemplateFunctions();
+  const report = `**📊 全場綜合戰力排名**
+
+| 排名 | 馬號 | 馬名 | 綜合戰力分 | Grade |
+|---:|---:|---|---:|---|
+| 1 | 2 | 馬乙 | 75.9 | A |
+| 2 | 1 | 馬甲 | 71.4 | B |`;
+  const summary = {tags: {note: [{label: '首次策騎'}]}};
+  const guest = {low_record: true, class: 'strong', past_rides: 5, rides_365: 5, top3_rate: 20};
+  const snapshots = [
+    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: null}],
+    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
+    [{horse_number: 1, horse_name: '馬甲', ability_score: 71.4, final_grade: 'B', analysis_summary: summary}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
+  ];
+  // Remove only the chip container: the remaining rendered ranking, including
+  // every row, position, score and Grade, must match the unmodified template.
+  const withoutChips = html => html.replace(/<div class="hkm-tags">[\s\S]*?(?=<\/article>)/g, '');
+  for (const horses of snapshots) {
+    horses[0].guest_jockey = guest;
+    const analysis = {race_number: 1};
+    const oldHtml = oldApi.renderBattlefieldOverview(report, horses, null, analysis);
+    const newHtml = newApi.renderBattlefieldOverview(report, horses, null, analysis);
+    assert.equal(withoutChips(newHtml), withoutChips(oldHtml));
+    const oldRows = oldHtml.match(/<article class="hkm-row|<tr class="battlefield-ranking__row/g) || [];
+    assert.equal(oldRows.length, 2);
+  }
+});
+
+test('legacy jockey labels without keys merge with keyed signals', () => {
+  const api = loadTemplateFunctions();
+  for (const tags of [[{label: '首次策騎'}, {label: '潘頓揀咗呢匹'}], [{key: 'first_ride', label: '首次策騎'}, {label: '潘頓揀咗呢匹'}]]) {
+    const html = api.renderVerdictChips({analysis_summary: {tags: {note: tags}}});
+    assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+    assert.match(html, />潘頓揀咗呢匹</);
+    assert.match(html, /title="[^"]*首次策騎/);
+  }
+});
+
+test('missing CSV keeps report ranking, score and grade', () => {
+  const api = loadTemplateFunctions();
+  const source = `**📊 全場綜合戰力排名**
+
+| 排名 | 馬號 | 馬名 | 綜合戰力分 | Grade | 資料完整度 | 風險分 | 情境標記 |
+|---:|---:|---|---:|---|---:|---:|---|
+| 1 | 2 | 馬乙 | 75.9 | A | 70 | 20 | |
+| 2 | 1 | 馬甲 | 71.4 | B | 65 | 25 | |`;
+  const horses = [{horse_number: 1, horse_name: '馬甲', ability_score: null, analysis_summary: null, guest_jockey: {low_record: true, class: 'strong'}}, {horse_number: 2, horse_name: '馬乙', ability_score: null, analysis_summary: null}];
+  const html = api.renderBattlefieldOverview(source, horses, {race_number: 1});
+  assert.ok(html.indexOf('馬乙') < html.indexOf('馬甲'));
+  for (const value of ['75.9', '71.4', 'A', 'B']) assert.ok(html.includes(value));
+  assert.doesNotMatch(html, />0\.0</);
+});
+
+
+test('guest tooltip retains jockey facts in legacy reports without CSV', () => {
+  const api = loadTemplateFunctions();
+  const html = api.renderVerdictChips({guest_jockey: {low_record: true, class: 'strong', past_rides: 5, rides_365: 5}, advantage: '騎師擅此程\n好檔'});
+  assert.match(html, /title="[^"]*騎師擅此程/);
+  assert.doesNotMatch(html, />騎師擅此程</);
+  assert.match(html, />客串・港績好</);
 });

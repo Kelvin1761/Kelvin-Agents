@@ -89,3 +89,12 @@ def test_hkjc_parser_carries_full_score_ledger(tmp_path: Path) -> None:
     assert horse.same_distance_starts == 6
     assert horse.scoring_breakdown["matrix_display"]["stability"] == 70
     assert "complete_strength" not in horse.scoring_breakdown
+
+
+def test_guest_jockey_logic_parser(tmp_path):
+    import json
+    from services.parser_hkjc import _load_logic_scoring_map
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    guest = {'low_record': True, 'class': 'strong', 'rides_365': 8, 'past_rides': 10, 'top3_rate': 20.0}
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'python_auto': {'ability_score': 60, 'guest_jockey': guest}}}}))
+    assert _load_logic_scoring_map(analysis)[1]['guest_jockey'] == guest

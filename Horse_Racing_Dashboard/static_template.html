@@ -6764,7 +6764,7 @@ function renderHkjcRanking(raceKey) {
       + `<span class="hkm-no">${esc(h.horse_number)}</span>${esc(h.horse_name)}${typeof ratingBadge === 'function' ? ratingBadge(h.final_grade || '') : ''}</div>`
       + `<div class="hkm-meta">${meta}</div></div>`
       + `<div class="hkm-num">${score}${odds}</div></div>`
-      + (summary && typeof renderTagChips === 'function' ? `<div class="hkm-tags">${renderTagChips(summary)}</div>` : '')
+      + `<div class="hkm-tags">${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
       + `</article>`;
   });
   html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ROI 頭兩選。</div></div>`;
@@ -7348,7 +7348,16 @@ function shortenVerdict(line) {
 // Kelvin 2026-11-16：全部標籤都要見到，唔再收埋做「+1／+2」。
 const TAG_LIMIT = { good: Infinity, bad: Infinity, note: Infinity };
 function renderTagChips(summary, opts = {}) {
-  const tags = summary.tags || {};
+  const sourceTags = summary.tags || {};
+  const jockeyTags = Object.values(sourceTags).flatMap(items => Array.isArray(items) ? items : []).filter(isJockeyTag);
+  jockeyTags.sort((a, b) => jockeyPriority(a) - jockeyPriority(b));
+  const primary = jockeyTags[0];
+  const merged = primary && {...primary, why: [primary.why, ...jockeyTags.slice(1).map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分 ${t.impact}` : '入分') : '未入分'].filter(Boolean).join('；'))].filter(Boolean).join('；')};
+  let firstJockey = merged || null;
+  const tags = Object.fromEntries(Object.entries(sourceTags).map(([k, items]) => [k, Array.isArray(items) ? items.flatMap(t => {
+    if (!isJockeyTag(t)) return [t];
+    return !opts.guestJockey && t === primary ? [merged] : [];
+  }) : items]));
   const chip = t => {
     const tip = [t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${t.impact > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考']
       .filter(Boolean).join(' · ');
@@ -7368,7 +7377,14 @@ function renderTagChips(summary, opts = {}) {
       + `<span class="verdict__fold-hint">${items.length} 項${unscored ? ' · 未入分' : ''}</span></summary>`
       + `<span class="verdict__items">${items.map(chip).join('')}</span></details>`;
   };
-  const watch = (summary.watch || []).map(w => ({ label: w, scored: false, why: '' }));
+  const watch = (summary.watch || []).flatMap(w => {
+    const t = { label: w, scored: false, why: '' };
+    if (!isJockeyTag(t)) return [t];
+    if (opts.guestJockey) return [];
+    if (!firstJockey) { firstJockey = t; return [t]; }
+    firstJockey.why = [firstJockey.why, w, '未入分'].filter(Boolean).join('；');
+    return [];
+  });
   const gaps = (summary.gaps && summary.gaps.length) ? [{ label: `${summary.gaps.join('、')}（按中性）`, scored: false, why: '資料不足，按中性 60 處理' }] : [];
   const html = group('✅ 加分位', 'plus', tags.good, TAG_LIMIT.good)
     + group('⚠️ 扣分位', 'minus', tags.bad, TAG_LIMIT.bad)
@@ -7377,8 +7393,36 @@ function renderTagChips(summary, opts = {}) {
   return html ? `<div class="verdicts">${html}</div>` : '';
 }
 
+// Ordered by display priority; keys follow hkjc_racing_engine/tags.py.
+const JOCKEY_TAG_PRIORITY = ['guest_jockey', 'purton_chose', 'purton_left', 'regular_jockey_chose', 'regular_jockey_left', 'purton_takeover_full_prep', 'downtier_win_purton', 'jockey_change', 'trainer:騎練組合', 'trainer:騎師同程', 'dim:trainer_signal', 'race_jockey_work', 'first_ride'];
+const JOCKEY_LABEL_CLASS = [[/潘頓揀咗呢匹/, "purton_chose"], [/潘頓.*棄騎/, "purton_left"], [/首次策騎/, "first_ride"], [/騎師|棄騎|人馬|騎練|換騎|親自(?:快操|試閘)/, "jockey_change"]];
+function jockeyClass(t) {
+  return JOCKEY_TAG_PRIORITY.includes(t?.key) ? t.key : (JOCKEY_LABEL_CLASS.find(([pattern]) => pattern.test(t?.label || "")) || [])[1];
+}
+function jockeyPriority(t) {
+  const index = JOCKEY_TAG_PRIORITY.indexOf(jockeyClass(t));
+  return index < 0 ? JOCKEY_TAG_PRIORITY.length : index;
+}
+function isJockeyTag(t) {
+  return !!jockeyClass(t);
+}
+
+function renderGuestJockey(g, summary = null) {
+  if (!g || !g.low_record) return '';
+  const label = {strong: '客串・港績好', weak: '客串・港績弱', unknown: '客串・港績少'}[g.class];
+  if (!label) return '';
+  const rate = g.top3_rate == null ? '—' : `${Number(g.top3_rate).toFixed(1)}%`;
+  const candidates = summary?.tags ? Object.values(summary.tags).flatMap(items => Array.isArray(items) ? items : [])
+    : [...(summary?.plus || []), ...(summary?.minus || []), ...(summary?.watch || [])].map(t => typeof t === 'string' ? {label: t} : {...t, scored: t.impact != null});
+  if (summary?.tags) candidates.push(...(summary.watch || []).map(label => ({label})));
+  const signals = candidates.filter(isJockeyTag)
+    .map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${Number(t.impact) > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考'].filter(Boolean).join(' · '));
+  const tip = [`過往香港 ${g.past_rides} 次、前三率 ${rate}；365 日 ${g.rides_365} 次。未入分（探索性，EXP 待登記）`, ...signals].join('；');
+  return `<div class="verdict verdict--note"><span class="verdict__chip verdict__chip--info" title="${esc(tip)}">${esc(label)}</span></div>`;
+}
+
 function renderVerdictChips(horse) {
-  if (horse.analysis_summary && horse.analysis_summary.tags) return renderTagChips(horse.analysis_summary, { foldNote: true });
+  if (horse.analysis_summary && horse.analysis_summary.tags) return renderTagChips(horse.analysis_summary, { foldNote: true, guestJockey: !!horse.guest_jockey?.low_record });
   const split = value => String(value || '').split('\n').map(x => x.trim()).filter(Boolean);
   const plus = split(cleanText(horse.advantage)).map(shortenVerdict);
   const minus = split(cleanText(horse.risk)).map(shortenVerdict);
@@ -7415,21 +7459,35 @@ function renderVerdictChips(horse) {
   const jt = (horse.dimension_details || []).find(d => /騎練/.test(d.name));
   if (jt && jt.score != null && dimFactor(jt) != null) {
     const impact = (jt.score - 60) * dimFactor(jt);
-    const people = [horse.jockey && `騎師 ${horse.jockey}`, horse.trainer && `練馬師 ${horse.trainer}`].filter(Boolean);
+    const people = [!horse.guest_jockey?.low_record && horse.jockey && `騎師 ${horse.jockey}`, horse.trainer && `練馬師 ${horse.trainer}`].filter(Boolean);
     const target = impact >= 0 ? plus : minus;
     // The trainer may already be listed via the 部署訊號 template, which
     // shortens to "練馬師 <name>" -- the same chip this would add.
     people.forEach(p => { if (!target.includes(p)) target.push(p); });
   }
 
-  const watch = (summary && summary.watch) || [];
+  const watch = [...((summary && summary.watch) || [])];
+  const legacySignals = [...plus, ...minus, ...watch].filter(item => isJockeyTag({label: item}))
+    .map(label => ({label, why: reasons[label]}));
+  const guestChip = renderGuestJockey(horse.guest_jockey, {tags: {note: legacySignals}});
+  let firstJockey = null;
+  for (const items of [plus, minus, watch]) {
+    for (let i = 0; i < items.length;) {
+      const item = items[i];
+      if (!isJockeyTag({label: item})) { i++; continue; }
+      if (horse.guest_jockey?.low_record || firstJockey) {
+        if (firstJockey) reasons[firstJockey] = [reasons[firstJockey], item, reasons[item]].filter(Boolean).join('；');
+        items.splice(i, 1);
+      } else { firstJockey = item; i++; }
+    }
+  }
   const gaps = (summary && summary.gaps && summary.gaps.length) ? [`${summary.gaps.join('、')}（按中性）`] : [];
-  if (!plus.length && !minus.length && !watch.length && !gaps.length) return '';
+  if (!plus.length && !minus.length && !watch.length && !gaps.length) return guestChip;
   const group = (label, cls, items) => items.length
     ? `<div class="verdict verdict--${cls}"><span class="verdict__label">${label}</span><span class="verdict__items">${
         items.map(i => `<span class="verdict__chip"${reasons[i] ? ` title="${esc(reasons[i])}"` : ''}>${esc(i)}</span>`).join('')}</span></div>`
     : '';
-  return `<div class="verdicts">${group('✅ 加分位', 'plus', plus)}${group('⚠️ 扣分位', 'minus', minus)}`
+  return guestChip + `<div class="verdicts">${group('✅ 加分位', 'plus', plus)}${group('⚠️ 扣分位', 'minus', minus)}`
     + `${group('👀 留意', 'minus', watch)}${group('❔ 資料不足', 'plus', gaps)}</div>`;
 }
 
@@ -7910,6 +7968,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
     html += `<div style="font-size:.75rem;line-height:1.6;color:var(--color-text-secondary);padding:8px 0">⏱️ ${esc(timeLabel)}</div>`;
   }
   html += renderTrackworkTimeline(horse);
+  if (horse.analysis_summary?.tags) html += renderGuestJockey(horse.guest_jockey, horse.analysis_summary);
   html += renderVerdictChips(horse);
   // 數據判讀 used to live here. It restated what the ranking matrix now shows
   // -- 主要支柱 / 最弱環節 / 數據信心 are the strip's top bar, bottom bar and
