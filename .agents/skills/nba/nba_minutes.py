@@ -55,10 +55,9 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
     path = _starters_path(str(event_id))
     try:
         cached = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and cached.get("version") == 2:
             return StarterSet(cached["started"], cached["known"])
-        return StarterSet(cached, cached)  # legacy cache did not preserve missing flags
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     import nba_espn_lineups
     summary = nba_espn_lineups.fetch_summary(str(event_id), day, get=get)
@@ -74,7 +73,7 @@ def starters(event_id: str, day: date, *, get=None) -> set[str]:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(f".tmp{os.getpid()}")
-            tmp.write_text(json.dumps({"started": found, "known": known}), encoding="utf-8")
+            tmp.write_text(json.dumps({"version": 2, "started": found, "known": known}), encoding="utf-8")
             os.replace(tmp, path)
         except OSError:
             pass

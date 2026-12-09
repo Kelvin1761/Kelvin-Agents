@@ -635,3 +635,14 @@ def test_malformed_m3_history_entry_is_skipped_in_every_mode(monkeypatch):
     monkeypatch.setenv("WC_NBA_MINUTES_MODEL", "m2")
     base, _ = build_legs(odds, _m2_game("Out")[1])
     assert _m2_fields(legs) == _m2_fields(base)
+
+
+def test_sidecar_uses_each_leg_effective_model_identity(monkeypatch):
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    m3 = leg('A', p_ms4=.8, p_ms3=.7)
+    m2 = leg('B', p_ms4=None, p_ms3=.7)
+    assert m3.probability_model_id.startswith('nba_engine:ms2m3:')
+    assert m2.probability_model_id.startswith('nba_engine:ms2m2:')
+    assert m2.p_final == .7
+    result = report.sidecar('', {'away_team': 'AAA', 'home_team': 'BBB'}, {}, [m3, m2], [], None, {})
+    assert [x['probability_model_id'] for x in result['legs']] == [m3.probability_model_id, m2.probability_model_id]

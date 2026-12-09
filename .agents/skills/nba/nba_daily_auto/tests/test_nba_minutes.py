@@ -44,3 +44,20 @@ def test_missing_starter_flags_are_unknown():
         return M.StarterSet([], ['p'] if int(g['event_id']) <= 2 else [])
     f = M.team_features(games, 'AAA', date(2026, 11, 6), lookup)['p']
     assert f['start_known'] == 2 and f['start_share'] == 0
+
+
+def test_legacy_starters_cache_is_rebuilt_with_known_flags(tmp_path, monkeypatch):
+    import json
+    import nba_espn_lineups
+    path = tmp_path / 'game.json'
+    path.write_text(json.dumps(['a', 'b']))
+    monkeypatch.setattr(M, '_starters_path', lambda _: path)
+    summary = {'boxscore': {'players': [{'statistics': [{'athletes': [
+        {'athlete': {'id': 'a'}, 'starter': True},
+        {'athlete': {'id': 'b'}},
+        {'athlete': {'id': 'c'}, 'starter': False},
+    ]}]}]}}
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', lambda *a, **kw: summary)
+    result = M.starters('game', date(2026, 12, 1))
+    assert result == {'a'} and result.known == {'a', 'c'}
+    assert json.loads(path.read_text())['version'] == 2

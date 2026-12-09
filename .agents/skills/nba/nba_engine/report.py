@@ -155,7 +155,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "two_way_legs": [{"player": c["player"], "team": c["team"], "market": c["market"],
                           "line": c["ou_line"], "side": c["side"], "price": c["price"],
                           "p_final": c["p_model"], "engine": ENGINE_ID,
-                          "probability_model_id": model_id}
+                          "probability_model_id": next((l.probability_model_id for l in legs if l.player == c["player"] and l.team == c["team"] and MARKET[l.stat] == c["market"] and l.line == c["milestone_line"]), model_id)}
                          for c in featured.candidates(odds, legs)],
         "sportsbet_event_id": odds.get("sportsbet_event_id"),
         "event_start_time": odds.get("event_start_time"),
@@ -169,7 +169,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
                   "p_s4": _round(l.p_s4), "p_ms4": _round(l.p_ms4), "p_ms2_m2": _round(l.p_ms2_m2), "minutes_ratio_m3": l.minutes_ratio_m3, "first_game_out_pool": l.first_game_out_pool, "returning_pool": l.returning_pool,
                   "p_s3": _round(l.p_s3), "p_ms3": _round(l.p_ms3), "minutes_ratio_m2": l.minutes_ratio_m2, "pool_persist": l.pool_persist,
                   "p_l10_base_rate": l.hit_l10, "hit_l5": l.hit_l5, "cov": l.cov, "availability": l.availability,
-                  "flags": l.flags, "engine": ENGINE_ID, "probability_model_id": model_id, "legacy_probability_model_id": model.legacy_probability_model_id(),
+                  "flags": l.flags, "engine": ENGINE_ID, "probability_model_id": l.probability_model_id, "legacy_probability_model_id": model.legacy_probability_model_id(),
                   # Display only (dashboard「點解揀」): what the leg was priced from.
                   "explain": {"opponent": l.opponent, "l10": l.l10, "avg": l.avg, "median": l.median,
                               "minutes_l10": l.minutes_l10, "expect": l.expect},

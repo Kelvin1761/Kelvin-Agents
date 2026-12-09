@@ -48,14 +48,14 @@ def m3_coefficient_sha() -> str | None:
         return None
 
 
-def probability_model_id(cfg: dict | None = None) -> str:
+def probability_model_id(cfg: dict | None = None, *, mode: str | None = None) -> str:
     """Identity of the published probability: every coefficient, no descriptive notes.
 
     M2 minutes (EXP-20261202-06) is published unless WC_NBA_MINUTES_MODEL=v2; M3 (EXP-20261203-01)
     on top unless =m2 or =v2; the id says which. Bad M3 coefficients never raise: warn and say M2.
     """
     c = cfg or config()
-    mode = minutes_mode()
+    mode = mode or minutes_mode()
     names = ("c_layer", "ms_layer", "ms2_layer", "season_rate", "minutes_v2")
     m2 = mode != "v2" and "minutes_m2" in c
     if m2:
