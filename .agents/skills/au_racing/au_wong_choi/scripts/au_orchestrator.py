@@ -121,9 +121,9 @@ def main():
 
         race_workers = bounded_workers(args.race_workers)
         print(f"⚙️ Race-level workers: {race_workers}")
-        _ensure_facts(meeting_dir, race_workers)
-        _ensure_logic(meeting_dir, race_workers)
         official_going = _resolve_official_going(meeting_dir, args.going)
+        _ensure_facts(meeting_dir, race_workers, official_going)
+        _ensure_logic(meeting_dir, race_workers)
         _run(_auto_command(meeting_dir, official_going))
         _run_data_health_gate(meeting_dir)
         _run_compliance_gate(meeting_dir)
@@ -253,7 +253,7 @@ def _sportsbet_meeting_spec(
     return dir_name, meeting
 
 
-def _ensure_facts(meeting_dir: Path, workers: int = 1) -> None:
+def _ensure_facts(meeting_dir: Path, workers: int = 1, going: str | None = None) -> None:
     racecards = sorted(meeting_dir.glob("*Racecard.md"))
     formguides = sorted(meeting_dir.glob("*Formguide.md"))
     if not racecards or not formguides:
@@ -277,6 +277,8 @@ def _ensure_facts(meeting_dir: Path, workers: int = 1) -> None:
         distance = _distance_for_race(racecard, formguide)
         print(f"🧩 Generating Facts for Race {race_num}...")
         cmd = [PYTHON, str(FACTS_INJECTOR), str(racecard), str(formguide), "--max-display", "5", "--venue", venue]
+        if going:
+            cmd.extend(["--going", going])
         if distance:
             cmd.extend(["--distance", str(distance)])
         tasks.append({"label": f"Generate Facts — Race {race_num}", "cmd": cmd})

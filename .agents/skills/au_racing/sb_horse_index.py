@@ -74,14 +74,20 @@ def _run_record(run: dict) -> dict | None:
         finish = int(run["pos"]) if run.get("pos") else None
     except (TypeError, ValueError):
         finish = None
+    if finish is not None and finish <= 0:
+        return None
     try:
         starters = int(run["field"]) if run.get("field") else None
     except (TypeError, ValueError):
         starters = None
-    return {"date": date, "date_full": date, "venue": venue, "finish": finish,
-            "starters": starters,
+    rec = {"date": date, "date_full": date, "venue": venue, "finish": finish,
+            "starters": starters, "race_no": (run.get("header") or {}).get("race"),
+            "is_trial": bool(run.get("is_trial")) or bool(re.search(r"trial", venue, re.I)),
             "is_placed": finish is not None and 1 <= finish <= 3,
             "class": infer_class(venue)}
+    if (run.get("header") or {}).get("dist"):
+        rec["distance"] = str(run["header"]["dist"]).strip()
+    return rec
 
 
 def load(path=DEFAULT_INDEX) -> dict:
@@ -132,18 +138,41 @@ def _opponent_records(run):
         name = (o.get("name") or "").strip()
         if not finish or not name:
             continue
-        yield name, {"date": date, "date_full": date, "venue": venue,
+        rec = {"date": date, "date_full": date, "venue": venue,
                      "finish": finish, "starters": starters, "is_placed": True,
+                     "race_no": h.get("race"), "is_trial": bool(run.get("is_trial")) or bool(re.search(r"trial", venue, re.I)),
                      "class": infer_class(venue), "partial": True}
+        if h.get("dist"):
+            rec["distance"] = str(h["dist"]).strip()
+        yield name, rec
+
+
+def _identity(rec):
+    venue = re.sub(r"^First\s*Start\s+", "", rec.get("venue") or "", flags=re.I)
+    venue = re.sub(r"\s+", " ", venue).strip().casefold()
+    race = str(rec.get("race_no") or "").strip()
+    return rec.get("date"), venue, "" if race in {"?", "-"} else race
+
+
+def _is_first_start(rec):
+    return bool(re.match(r"^First\s*Start\s+", rec.get("venue") or "", flags=re.I))
 
 
 def _merge(entry, rec):
-    """(date, venue) 去重。完整記錄永遠蓋過 partial 記錄。"""
-    key = (rec["date"], rec["venue"])
-    for i, r in enumerate(entry["runs"]):
-        if (r["date"], r["venue"]) == key:
-            if r.get("partial") and not rec.get("partial"):
-                entry["runs"][i] = rec       # 升級：見到完整嗰版就換走
+    """Merge only matching race numbers or matching known finish and distance."""
+    date, venue, race = _identity(rec)
+    for i, old in enumerate(entry["runs"]):
+        od, ov, on = _identity(old)
+        # 冇場次號就唔肯定係同一場：只合併「First Start 前綴版」同正常版（同一場嘅兩種寫法），
+        # 而且名次同距離一樣（Sol r2：兩場同距離同名次嘅唔同場次唔可以合併）。
+        first_start_pair = _is_first_start(rec) != _is_first_start(old)
+        same_race = race == on if race and on else (
+            first_start_pair
+            and rec.get("finish") is not None and rec.get("finish") == old.get("finish")
+            and bool(rec.get("distance")) and rec.get("distance") == old.get("distance"))
+        if (date, venue) == (od, ov) and bool(rec.get("is_trial")) == bool(old.get("is_trial")) and same_race:
+            if old.get("partial") and not rec.get("partial"):
+                entry["runs"][i] = rec
                 return True
             return False
     entry["runs"].append(rec)
@@ -154,7 +183,7 @@ def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
            opponents=True) -> dict:
     """把一場（或一個馬場）嘅 runner blocks 併入索引。回傳統計。
 
-    同一匹馬喺多場出現會逐次補；用 (date, venue) 做 key 去重，所以重跑係冪等。
+    同日同場只喺場次號相同，或缺場次號但名次及距離相同時去重。
 
     `opponents=True` 額外由每條往績行嘅對手名單砌記錄。實測呢個係最大嘅
     覆蓋來源：836 個 Formguide 引用咗 **15,713 隻**唯一對手，而由 runner

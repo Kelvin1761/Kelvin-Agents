@@ -54,7 +54,7 @@ class IndexTest(unittest.TestCase):
     def test_run_shape_matches_the_old_scraper(self):
         self._build()
         run = IDX.lookup(["Stage 'n' Screen"], self.path)["stage-n-screen"]["runs"][0]
-        self.assertEqual(set(run), RUN_KEYS)
+        self.assertEqual(set(run), RUN_KEYS | {"race_no", "is_trial", "distance"})
         self.assertEqual(run["finish"], 1)
         self.assertTrue(run["is_placed"])
 
@@ -248,3 +248,21 @@ class LiveBootstrapTests(unittest.TestCase):
         import inspect
         sig = inspect.signature(IDX.update)
         self.assertIs(sig.parameters["opponents"].default, True)
+
+
+def test_no_race_number_same_finish_distance_different_races_kept():
+    import sb_horse_index as m
+    entry = {"runs": []}
+    r1 = {"date": "2026-12-01", "venue": "Launceston", "finish": 1, "distance": "1200", "partial": True, "race_no": None}
+    r5 = {"date": "2026-12-01", "venue": "Launceston", "finish": 1, "distance": "1200", "partial": False, "race_no": None}
+    m._merge(entry, r1); m._merge(entry, r5)
+    assert len(entry["runs"]) == 2
+
+
+def test_first_start_variant_merged_without_race_number():
+    import sb_horse_index as m
+    entry = {"runs": []}
+    a = {"date": "2026-12-01", "venue": "First Start Launceston", "finish": 2, "distance": "1100", "partial": True, "race_no": None}
+    b = {"date": "2026-12-01", "venue": "Launceston", "finish": 2, "distance": "1100", "partial": False, "race_no": None}
+    m._merge(entry, a); m._merge(entry, b)
+    assert len(entry["runs"]) == 1 and not entry["runs"][0]["partial"]
