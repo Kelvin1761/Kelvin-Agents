@@ -28,6 +28,7 @@ import tempfile
 import time
 import hashlib
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -480,8 +481,67 @@ def _frozen_races(frozen: dict) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTest, ...]:
+    """Discover verified arms; isolate failures and retain only blind progress."""
+    cache = state.setdefault(STATE_KEY, {}).setdefault("registered_arms", {})
+    if refresh:
+        try:
+            shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
+            if shared not in sys.path:
+                sys.path.insert(0, shared)
+            import hkjc_registered_forward as runner
+            arms, rejected, error = runner.registered()
+            if error:
+                raise RuntimeError(error)
+            for bad in rejected:
+                print(f"⚠️ HKJC registered arm rejected: {bad}")
+            fresh = {}
+            for aid, arm in arms.items():
+                manifest, sha = arm["manifest"], arm["manifest_sha256"]
+                dsl = manifest["dsl"]
+                key = f"learn_{aid}_{sha[:12]}"
+                entry = {"id": aid, "sha": sha, "minimum": dsl["N"], "days_minimum": dsl["min_days"]}
+                try:
+                    result = runner.main(["status", "--arm", aid])
+                    if (result.get("arm_id") != aid or result.get("manifest_sha256") != sha
+                            or result.get("outcomes_visible") is not False
+                            or result.get("state") not in {"ready", "collecting", "paused", "expired"}):
+                        raise ValueError("invalid blind status identity or state")
+                    counts = result["counts"]
+                    if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ("races", "days")):
+                        raise ValueError("invalid counts")
+                    entry.update(status=result["state"], count=counts["races"], days=counts["days"],
+                                 reason=str((result.get("sources") or {}).get("offline") or ""))
+                except Exception as exc:  # one arm must not stop postrace or other arms
+                    entry.update(status="unknown", count=None, days=None, reason=f"{type(exc).__name__}: {exc}")
+                    print(f"⚠️ HKJC registered arm {aid}: {entry['reason']}")
+                fresh[key] = entry
+            cache.clear()
+            cache.update(fresh)
+        except Exception as exc:
+            print(f"⚠️ HKJC registered arm registry: {type(exc).__name__}: {exc}")
+            # Never report stale data as current after discovery fails.
+            for entry in cache.values():
+                entry.update(status="unknown", count=None, days=None, reason=f"registry: {type(exc).__name__}: {exc}")
+    return tuple(ForwardTest(key, "自學登記 arm", item["id"], "registered_arm", item["minimum"],
+                             action="夠數，等待預先登記評估；唔會自動改模型")
+                 for key, item in cache.items())
+
+
 def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dict:
     """{count, minimum, status, note} — status: collecting | ready | stalled | decided | unknown."""
+    if test.kind == "registered_arm":
+        item = state.get(STATE_KEY, {}).get("registered_arms", {}).get(test.key, {})
+        status = item.get("status", "unknown")
+        note = f"港日 {item.get('days') if item.get('days') is not None else '—'}/{item.get('days_minimum', 30)}"
+        if item.get("reason"):
+            note += f"；暫停／錯誤：{item['reason']}"
+        if status == "paused":
+            note += "；暫停"
+        if status == "expired":
+            note += "；已到期未夠數"
+        return {"count": item.get("count"), "minimum": test.minimum,
+                "status": {"paused": "unknown", "expired": "unknown"}.get(status, status), "note": note}
     if test.decided:
         return {"count": None, "minimum": test.minimum, "status": "decided", "note": test.decided}
     tracker = state.get(STATE_KEY) or {}
@@ -584,6 +644,8 @@ def _line(test: ForwardTest, item: dict) -> str:
     text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{count}/{item['minimum']}"
     if item["status"] == "ready":
         text += f" —— 夠數：{test.action}"
+        if test.kind == "registered_arm" and item["note"]:
+            text += f"｜{item['note']}"
     elif item["note"] and item["status"] in {"stalled", "decided", "unknown"}:
         text += f" —— {item['note']}"
     elif item["note"]:
@@ -595,7 +657,7 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
     ledger = _ledger_summary(ledger_path)
     lines = ["🧪 Forward 測試進度（夠數會另外 Telegram 提你；永遠唔會自動改模型）"]
     order = {"ready": 0, "stalled": 1, "collecting": 2, "unknown": 3, "decided": 4}
-    items = [(t, progress(t, root=root, ledger=ledger, state=state)) for t in FORWARD_TESTS]
+    items = [(t, progress(t, root=root, ledger=ledger, state=state)) for t in tuple(FORWARD_TESTS) + _registered_tests(state)]
     for test, item in sorted(items, key=lambda pair: order[pair[1]["status"]]):
         lines.append(_line(test, item))
     return "\n\n" + "\n".join(lines)
@@ -612,7 +674,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     sent = tracker.setdefault("notified", {})
     messages = []
     rows = []
-    for test in FORWARD_TESTS:
+    for test in tuple(FORWARD_TESTS) + _registered_tests(state, refresh=True):
         item = progress(test, root=root, ledger=ledger, state=state)
         rows.append((test, item))
         paired_sent = tracker.setdefault("paired_ready_notified", {})
@@ -645,9 +707,12 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                        f"要做：Kelvin 決定留／退（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
         elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
-                       f"要做：{test.action}"
-                       f"{'；需要 Claude 手動評估分級賽' if test.extra.get('count_filter') == 'group' else ''}\n"
-                       f"記錄：docs/experiments/{test.experiment}*.md")
+                       f"要做：{test.action}")
+            if test.kind == "registered_arm":
+                message += f"；{item['note']}"
+            else:
+                message += (f"{'；需要 Claude 手動評估分級賽' if test.extra.get('count_filter') == 'group' else ''}\n"
+                            f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
         if paired_notification:   # 先持久記低「達標待發」，發成功先清

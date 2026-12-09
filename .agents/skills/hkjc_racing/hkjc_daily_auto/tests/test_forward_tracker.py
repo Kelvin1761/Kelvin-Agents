@@ -699,3 +699,41 @@ def test_group_sent_but_not_saved_resends_at_least_once(tmp_path, monkeypatch):
     assert len(sent) == 2   # 寧可重發一次，唔會漏
     tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=lambda: None)
     assert len(sent) == 2
+
+
+def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path, capsys):
+    import sys
+    import types
+    sha = 'a' * 64
+    arms = {name: {'manifest_sha256': sha, 'manifest': {'dsl': {'N': 400, 'min_days': 30}}}
+            for name in ('ready', 'paused', 'broken')}
+    def run(argv):
+        name = argv[-1]
+        if name == 'broken':
+            raise RuntimeError('runner failed')
+        return {'arm_id': name, 'manifest_sha256': sha, 'outcomes_visible': False,
+                'state': name if name == 'paused' else 'ready',
+                'counts': {'races': 400, 'days': 30},
+                'sources': {'offline': ['archive offline'] if name == 'paused' else []}}
+    monkeypatch.setitem(sys.modules, 'hkjc_registered_forward', types.SimpleNamespace(
+        registered=lambda: (arms, [], None), main=run))
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    rows = []
+    class Board:
+        @staticmethod
+        def row(key, label, experiment, **kwargs):
+            return {'key': key, **kwargs}
+        @staticmethod
+        def publish(domain, data):
+            rows[:] = data
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board)
+    state, messages = {}, []
+    for _ in range(2):
+        tracker.remind(state, root=tmp_path, ledger_path=None,
+                       notify=lambda msg: messages.append(msg) or True)
+    assert len(messages) == 1 and 'ready' in messages[0]
+    assert len(rows) == 3
+    assert any('港日 30/30' in r['note'] and 'archive offline' in r['note'] for r in rows)
+    assert any(r['status'] == 'error' and 'runner failed' in r['note'] for r in rows)
+    assert 'runner failed' in capsys.readouterr().out
+    assert '港日 30/30' in tracker.section(state, root=tmp_path, ledger_path=None)
