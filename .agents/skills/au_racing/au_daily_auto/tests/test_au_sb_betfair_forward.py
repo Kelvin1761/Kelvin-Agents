@@ -72,6 +72,8 @@ def test_evaluate_pass_needs_both_overlay_profit_and_gap():
 
 
 def test_status_is_blind_until_target_then_frozen(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
     picks = tmp_path / "picks.jsonl"
     picks.write_text("")
     status_path = tmp_path / "status.json"

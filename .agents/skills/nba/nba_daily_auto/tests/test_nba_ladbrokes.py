@@ -222,7 +222,17 @@ def test_scheduler_ladbrokes_disabled_by_test_guard(tmp_path, monkeypatch):
     assert calls[0][0] == ('ladbrokes', 'skipped')
 
 
-def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
+@pytest.fixture
+def process_table_available():
+    import subprocess
+    try:
+        subprocess.run(["ps", "-axo", "pid=,ppid="], check=True,
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("process-tree integration requires an accessible ps process table")
+
+
+def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path, process_table_available):
     """2026-12-09：RuntimeLimit 喺 playwright greenlet 被食咗，空轉 25 個鐘。第二段要硬殺。"""
     import subprocess
     import sys
@@ -260,7 +270,7 @@ def test_runtime_limit_hard_kills_when_exception_is_swallowed(tmp_path):
         raise AssertionError('另一個 process group 嘅子孫冇被殺')
 
 
-def test_runtime_limit_kills_reparented_browser_after_driver_exits(tmp_path):
+def test_runtime_limit_kills_reparented_browser_after_driver_exits(tmp_path, process_table_available):
     """Sol r2：driver（node）喺寬限期先走、chromium 被重新收養，都要殺。"""
     import os
     import subprocess
