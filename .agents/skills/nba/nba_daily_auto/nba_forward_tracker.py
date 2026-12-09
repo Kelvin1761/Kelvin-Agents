@@ -234,9 +234,22 @@ def _read_cache(folder):
                     or not isinstance(row[1].get('sha'), str) or len(row[1]['sha']) != 64
                     or type(row[1].get('N')) is not int or type(row[1].get('min_days')) is not int):
                 raise ValueError('invalid cache row')
+        data['entries'] = [[aid, arm, _checked_state(state)] for aid, arm, state in data['entries']]
         return data
     except (OSError, ValueError):
         return None
+
+
+def _checked_state(state):
+    """A malformed cached state becomes an error row; it must never break the board."""
+    if 'error' in state and state.get('state', 'error') == 'error':
+        return {'state': 'error', 'error': str(state['error'])}
+    counts = state.get('counts')
+    if (state.get('state') not in ('ready', 'collecting', 'paused', 'expired') or not isinstance(counts, dict)
+            or any(type(counts.get(k)) is not int or counts[k] < 0 for k in ('legs', 'games', 'days'))
+            or not isinstance(counts.get('excluded', {}), dict) or not isinstance(state.get('sources', {}), dict)):
+        return {'state': 'error', 'error': '快取狀態格式唔啱'}
+    return state
 
 
 def _registered_background():
@@ -517,16 +530,19 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         fb = _forward_board()
         rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
         for aid, arm, state in registered:
-            counts = state.get('counts', {})
-            name = state.get('state', 'error')
-            note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
-                    f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
-            if name in ('paused', 'expired'):
-                note += f"；{name} {state.get('sources', {}).get('offline', '')}"
-            rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
-                               count=counts.get('legs') if state.get('counts_known', True) else None,
-                               minimum=arm['N'], unit='腿',
-                               status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+            try:
+                counts = state.get('counts') or {}
+                name = state.get('state', 'error')
+                note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
+                        f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
+                if name in ('paused', 'expired'):
+                    note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+                rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
+                                   count=counts.get('legs') if state.get('counts_known', True) else None,
+                                   minimum=arm['N'], unit='腿',
+                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note))
+            except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
+                print(f"NBA 自學 arm 總板列跳過 {aid}: {type(exc).__name__}: {exc}")
         fb.publish("nba", rows)
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")

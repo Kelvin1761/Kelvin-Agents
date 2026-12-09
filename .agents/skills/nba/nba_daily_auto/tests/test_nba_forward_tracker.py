@@ -59,7 +59,8 @@ def test_registered_child_runs_in_background_and_returns_cached_progress(tmp_pat
     import json
     from datetime import datetime, timezone
     monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
-    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting'}]]
+    cached = [['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30},
+               {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}]]
     now = datetime(2026, 12, 10, tzinfo=timezone.utc)
     (tmp_path / 'tracker-cache.json').write_text(json.dumps({'at': now.isoformat(), 'ok': True, 'entries': cached}))
     launched = []
@@ -384,7 +385,7 @@ def test_m3_evaluation_isolates_coefficient_versions(tmp_path, monkeypatch):
 
 
 def _arm_entry():
-    return ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'games': 9}}]
+    return ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': {'legs': 9, 'games': 9, 'days': 1}}]
 
 
 def test_scan_timeout_keeps_arms_visible_as_errors(tmp_path, monkeypatch):
@@ -454,3 +455,14 @@ def test_retries_do_not_reset_missing_result_clock_and_bad_arm_rejected(tmp_path
     tracker._write_cache(tmp_path, {'at': t0.isoformat(), 'ok': True, 'entries': [['arm', {}, {'state': 'collecting'}]]})
     rows = tracker._registered_cached_and_start(now=t0 + timedelta(hours=1))
     assert all(e[0] == 'registry' for e in rows)
+
+
+def test_malformed_cached_state_becomes_error_row(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    bad = ['arm', {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}, {'state': 'collecting', 'counts': None}]
+    tracker._write_cache(tmp_path, {'at': now.isoformat(), 'ok': True, 'entries': [bad]})
+    rows = tracker._registered_cached_and_start(now=now)
+    assert rows[0][2] == {'state': 'error', 'error': '快取狀態格式唔啱'}
