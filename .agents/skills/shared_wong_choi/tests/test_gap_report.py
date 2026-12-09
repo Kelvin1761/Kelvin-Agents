@@ -181,9 +181,39 @@ def test_tml_freshness_uses_success_not_content_or_failed_run(tmp_path):
     manifest('attempt-1.json', '2026-12-07T07:00:00Z', 'ok')
     manifest('attempt-2.json', '2026-12-07T08:00:00Z', 'failed')
     manifest('attempt-3.json', '2026-12-08T08:00:00Z', 'ok')
+    (folder / 'attempt-4.json').write_text(json.dumps({'completed_at': None}))
+    (folder / 'attempt-5.json').write_text(json.dumps({'completed_at': '2026-12-07T07:30:00Z', 'analysis': {
+        'stage_timings': [{'stage': 'history_lowtier', 'status': 'ok'}], 'warnings': [
+            {'source': 'history_lowtier', 'warning': 'identity_conflicts_summary', 'held_identity_conflicts': 7},
+            {'source': 'history_lowtier', 'warning': 'identity_conflict_held'}]}}))
     info = G.tml_freshness('2026-12-07', tmp_path, db)
     assert info['lag_days'] == 0 and info['latest_content_date'] == '2026-11-23'
-    assert info['last_success_at'].startswith('2026-12-07T07:00')
+    assert info['last_success_at'].startswith('2026-12-07T07:30')
+    assert info['held_identity_conflicts'] == 7
     assert G.tml_freshness('2026-12-06', tmp_path, db)['lag_days'] is None
     g = G.field_gaps([_wk('2026-W49', info['field'], 1, 'daily') | {'mean': 12}], today='2026-12-07')
     assert g['gaps_total'] == 0
+
+
+def test_tennis_profile_breakdown_counts_distinct_players_and_id2(tmp_path, monkeypatch):
+    import sqlite3
+    import sys
+    import types
+    db = tmp_path / 'tennis.db'
+    ev = {'profiles': {'serve_return': {
+        '10': {'surface': 'Hard', 'serve': {'hold_rate': .8, 'ace_count': 3}},
+        '2': {'surface': None, 'serve': {'hold_rate': None, 'ace_count': None}}}}}
+    with sqlite3.connect(db) as con:
+        con.execute('CREATE TABLE prop_tracker (id INTEGER, match_id INTEGER, match_date TEXT, priced_at TEXT, pricing_evidence_json TEXT)')
+        for i in (1, 2):
+            con.execute('INSERT INTO prop_tracker VALUES (?, 5, ?, ?, ?)',
+                        (i, '2026-12-01', '2026-11-30T00:00:00Z', json.dumps(ev)))
+    fake = types.ModuleType('tennis_wc.pricing.props')
+    fake._match_meta = lambda *args: {'surface': 'Hard', 'tournament_name': 'X', 'tournament_level': 'X'}
+    fake.tier_of = lambda *args: 'CHALLENGER'
+    monkeypatch.setitem(sys.modules, 'tennis_wc.pricing.props', fake)
+    result = G.tennis_profile_breakdown('2026-W49', db)['by_tier']['CHALLENGER']
+    assert result['players'] == 2 and result['id2_players'] == 1
+    assert result['id2_hold_available'] == 1
+    assert result['fixture_surface_known'] == 2 and result['used_surface'] == 1
+    assert result['insufficient_surface_samples'] == 1

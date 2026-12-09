@@ -194,14 +194,23 @@ def tml_freshness(today: str, root: Path | None = None, db: Path | None = None) 
                     if any(isinstance(s, dict) and s.get("stage") == "history_lowtier" and s.get("status") == "ok" for s in stages):
                         issues = (obj.get("errors") or []) + (obj.get("warnings") or [])
                         return not any(isinstance(x, dict) and x.get("source") == "history_lowtier"
-                                       and x.get("warning") != "identity_conflicts_summary" for x in issues)
+                                       and x.get("warning") not in ("identity_conflicts_summary", "identity_conflict_held") for x in issues)
                     return any(has_success(v) for v in obj.values())
                 return isinstance(obj, list) and any(has_success(v) for v in obj)
             if has_success(manifest):
-                successes.append(stamp)
-        except (OSError, ValueError, KeyError, TypeError):
+                successes.append((stamp, manifest))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    last = max(successes, default=None)
+    latest = max(successes, key=lambda x: x[0], default=None)
+    last = latest[0] if latest else None
+    def held_count(obj):
+        if isinstance(obj, dict):
+            if obj.get("source") == "history_lowtier" and obj.get("warning") == "identity_conflicts_summary":
+                return int(obj.get("held_identity_conflicts") or 0)
+            return max((held_count(v) for v in obj.values()), default=0)
+        if isinstance(obj, list):
+            return max((held_count(v) for v in obj), default=0)
+        return 0
     content = None
     try:
         con = sqlite3.connect(f"file:{db or tennis_db()}?mode=ro", uri=True)
@@ -216,8 +225,63 @@ def tml_freshness(today: str, root: Path | None = None, db: Path | None = None) 
     local_day = last.astimezone(ZoneInfo("Australia/Sydney")).date() if last else None
     return {"field": "source_lag.tennismylife_history", "last_success_at": last.isoformat() if last else None,
             "lag_days": (Date.fromisoformat(today) - local_day).days if local_day else None,
-            "latest_content_date": content,
-            "why": "以成功抓取 run 完成時間計；來源最新內容日期只供參考" if last else "冇搵到成功抓取紀錄；新鮮度未知"}
+            "latest_content_date": content, "held_identity_conflicts": held_count(latest[1]) if latest else None,
+            "why": "以成功抓取 run 完成時間計；最新內容日期為已匯入資料，未核實上游" if last else "冇搵到成功抓取紀錄；新鮮度未知"}
+
+
+def tennis_profile_breakdown(week: str, db: Path | None = None) -> dict:
+    """One observation per match/player; use the same as-of metadata resolver as pricing."""
+    from field_health_sports import tennis_db
+    sys.path.insert(0, str(REPO / "tennis-wong-choi" / "src"))
+    from tennis_wc.pricing.props import _match_meta, tier_of
+
+    start = _week_start(week)
+    end = start + timedelta(days=7)
+    con = sqlite3.connect(f"file:{db or tennis_db()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    counts = defaultdict(lambda: defaultdict(int))
+    try:
+        rows = con.execute("SELECT match_id, priced_at, pricing_evidence_json FROM prop_tracker "
+                           "WHERE match_date >= ? AND match_date < ? AND pricing_evidence_json IS NOT NULL ORDER BY id",
+                           (start.isoformat(), end.isoformat()))
+        seen = set()
+        for row in rows:
+            try:
+                ev = json.loads(row["pricing_evidence_json"])
+                profiles = ev.get("profiles", {}).get("serve_return", {})
+                asof = row["priced_at"] or ev.get("priced_at")
+                if not asof or not profiles:
+                    continue
+                meta = _match_meta(con, row["match_id"], asof)
+                if not meta:
+                    continue
+                tier = tier_of(meta.get("tournament_name"), meta.get("tournament_level"))
+                ordered_ids = sorted((pid for pid in profiles if str(pid).isdigit()), key=lambda x: int(x))
+                for pid, profile in profiles.items():
+                    key = (row["match_id"], pid)
+                    if key in seen or not isinstance(profile, dict):
+                        continue
+                    seen.add(key)
+                    requested, used = meta.get("surface"), profile.get("surface")
+                    bucket = counts[tier]
+                    bucket["players"] += 1
+                    bucket["hold_available"] += int(profile.get("serve", {}).get("hold_rate") is not None)
+                    bucket["ace_available"] += int(profile.get("serve", {}).get("ace_count") is not None)
+                    if len(ordered_ids) > 1 and pid == ordered_ids[1]:
+                        bucket["id2_players"] += 1
+                        bucket["id2_hold_available"] += int(profile.get("serve", {}).get("hold_rate") is not None)
+                    reason = ("used_surface" if used else "insufficient_surface_samples" if requested
+                              else "fixture_surface_unknown")
+                    bucket[reason] += 1
+                    bucket["fixture_surface_known"] += int(bool(requested))
+                    bucket["fixture_surface:" + str(requested or "unknown")] += 1
+                    bucket["adopted_surface:" + str(used or "all_or_unknown")] += 1
+            except (ValueError, TypeError, AttributeError):
+                continue
+    finally:
+        con.close()
+    return {"field": "tennis_profile_breakdown", "week": week, "by_tier": {k: dict(v) for k, v in sorted(counts.items())},
+            "why": "每場每球員一次；id2 按數字 ID 排序。用定價 metadata resolver 重建賽事場地及級別，部分 metadata 非時間快照，可能受其後更改影響；profile 記錄實際採用場地。"}
 
 
 DOMAIN_KEYS = {"au": (r"\bAU\b",), "hkjc": (r"HKJC",), "nba": (r"\bNBA\b",), "tennis": (r"Tennis", r"網球")}
@@ -341,6 +405,11 @@ def build(today: str | None = None) -> dict:
             if dom == "tennis":
                 freshness = tml_freshness(today)
                 domains[dom].setdefault("information", []).append(freshness)
+                if domains[dom].get("week"):
+                    try:
+                        domains[dom]["information"].append(tennis_profile_breakdown(domains[dom]["week"]))
+                    except (sqlite3.Error, ImportError, OSError) as exc:
+                        domains[dom]["information"].append({"field": "tennis_profile_breakdown", "error": str(exc)})
                 lag = freshness["lag_days"]
                 if lag is not None and lag >= 7:
                     domains[dom]["gaps"].append({"field": freshness["field"], "source": "run_manifest", "fill_rate": None,
