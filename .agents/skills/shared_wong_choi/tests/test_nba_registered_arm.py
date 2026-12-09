@@ -40,6 +40,11 @@ def test_nba_registration_and_revalidation(tmp_path, monkeypatch):
     split_path.parent.mkdir(parents=True, exist_ok=True)
     split_path.write_text('{corrupt')
     (tmp_path / 'learning/power_config.json').write_text('{corrupt')  # forward-only NBA ignores dev power config
+    real_exists = Path.exists
+    def no_probe(self, *args, **kwargs):
+        if self.name == 'power_config.json': raise PermissionError('NBA must not probe power config')
+        return real_exists(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'exists', no_probe)
     monkeypatch.setattr(proposer.learning_split, 'optional_split', lambda *a: pytest.fail('split manifest read'))
     now = datetime(2027, 5, 1, tzinfo=timezone.utc)
     proposal = proposer.propose(quarter, 'nba', root=tmp_path, now=now)[0]

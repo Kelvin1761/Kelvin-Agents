@@ -234,7 +234,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
     config_path = root / 'learning' / 'power_config.json'
     # NBA is forward-only: it never uses the development power profile, so a bad config must not block it.
     config = (dsl.load_dsl_json(config_path.read_text(encoding='utf-8'))
-              if config_path.exists() and domain != 'nba' else {})
+              if domain != 'nba' and config_path.exists() else {})
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:
