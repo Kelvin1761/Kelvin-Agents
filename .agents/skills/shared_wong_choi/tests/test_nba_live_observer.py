@@ -209,3 +209,20 @@ def test_batch_rejects_nba_going_offline_without_new_rows(tmp_path, monkeypatch)
             observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), datetime.now(timezone.utc) + timedelta(hours=1))
             s = json.loads(status_path.read_text()); s['nba_live'] = {'state': 'offline', 'reason': 't'}
             status_path.write_text(json.dumps(s))
+
+
+def test_batch_close_rejects_status_from_newer_chain(tmp_path, monkeypatch):
+    data, scheduler, control = setup_sources(tmp_path, monkeypatch)
+    live = put(scheduler, stamp='a')
+    observer.observe(data_root=data, scheduler_root=scheduler)
+    real = observer.verified_observations
+    calls = []
+    def stale_on_close(**kwargs):
+        rows = real(**kwargs); calls.append(1)
+        if len(calls) == 2:  # batch close: observer appends a conflict right after this read
+            live.write_bytes(b'Y'); observer.observe(data_root=data, scheduler_root=scheduler)
+        return rows
+    monkeypatch.setattr(observer, 'verified_observations', stale_on_close)
+    with pytest.raises(observer.WitnessChanged):
+        with observer.observation_batch():
+            observer.first_observation('nba', hashlib.sha256(b'X').hexdigest(), datetime.now(timezone.utc) + timedelta(hours=1))

@@ -236,6 +236,8 @@ def observation_batch():
                 status = json.loads(bounded_regular_read(Chain(_witness_root(None), 'snapshot_observations').dir / 'snapshot_observer_status.json'))
                 if status.get('nba_live', {}).get('state') != 'succeeded':
                     raise WitnessChanged('NBA live witness went offline during batch')
+                if status.get('rows') != len(current):
+                    raise WitnessChanged('witness chain moved while the batch closed')
             def conflicts(rows):
                 paths = {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
                 # Every SHA ever seen at a conflicted path is quarantined, including later versions.
