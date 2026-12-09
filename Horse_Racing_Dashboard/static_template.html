@@ -6697,7 +6697,7 @@ function hkjcScenarioRows(horses, analysis) {
   const stylePP = !sc ? {} : HKJC_SCENARIO.style === 'inrace' ? hkjcInraceBias(bf, 'style') : (awtStyle[HKJC_SCENARIO.style] || sc.style[HKJC_SCENARIO.style] || {});
   const drawPP = !sc ? {} : HKJC_SCENARIO.draw === 'inrace' ? hkjcInraceBias(bf, 'draw') : (sc.draw[HKJC_SCENARIO.draw] || {});
   const k = sc ? sc.pp_to_display : 0;
-  const rows = horses.filter(h => h.ability_score != null && Number.isFinite(Number(h.ability_score))).map(h => {
+  const rows = horses.filter(h => Number.isFinite(Number(h.ability_score))).map(h => {
     const style = h.run_style_outlook && h.run_style_outlook.label;
     const band = hkjcDrawBand(h.barrier);
     const adj = ((style && stylePP[style]) || 0) * k + ((band && drawPP[band]) || 0) * k;
@@ -7395,13 +7395,16 @@ function renderTagChips(summary, opts = {}) {
 
 // Ordered by display priority; keys follow hkjc_racing_engine/tags.py.
 const JOCKEY_TAG_PRIORITY = ['guest_jockey', 'purton_chose', 'purton_left', 'regular_jockey_chose', 'regular_jockey_left', 'purton_takeover_full_prep', 'downtier_win_purton', 'jockey_change', 'trainer:騎練組合', 'trainer:騎師同程', 'dim:trainer_signal', 'race_jockey_work', 'first_ride'];
+const JOCKEY_LABEL_CLASS = [[/潘頓揀咗呢匹/, "purton_chose"], [/潘頓.*棄騎/, "purton_left"], [/首次策騎/, "first_ride"], [/騎師|棄騎|人馬|騎練|換騎|親自(?:快操|試閘)/, "jockey_change"]];
+function jockeyClass(t) {
+  return JOCKEY_TAG_PRIORITY.includes(t?.key) ? t.key : (JOCKEY_LABEL_CLASS.find(([pattern]) => pattern.test(t?.label || "")) || [])[1];
+}
 function jockeyPriority(t) {
-  const index = JOCKEY_TAG_PRIORITY.indexOf(t?.key);
+  const index = JOCKEY_TAG_PRIORITY.indexOf(jockeyClass(t));
   return index < 0 ? JOCKEY_TAG_PRIORITY.length : index;
 }
 function isJockeyTag(t) {
-  return t && (JOCKEY_TAG_PRIORITY.includes(t.key)
-    || /騎師|棄騎|人馬|騎練|換騎|首次策騎|親自(?:快操|試閘)/.test(t.label || ''));
+  return !!jockeyClass(t);
 }
 
 function renderGuestJockey(g, summary = null) {

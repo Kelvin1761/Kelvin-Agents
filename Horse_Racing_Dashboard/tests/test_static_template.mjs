@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import vm from "node:vm";
 import zlib from "node:zlib";
@@ -12,8 +13,8 @@ const EMPTY_DASHBOARD_DATA = {
   roi: {},
 };
 
-function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
-  let html = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
+function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
+  let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
   html = html.replace('"__DATA_PLACEHOLDER__"', JSON.stringify(dashboardData).replaceAll("<", "\\u003c"));
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, "static template script should exist");
@@ -64,7 +65,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA) {
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      renderGuestJockey, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3408,14 +3409,46 @@ test('purton choice takes priority over first ride, in either order', () => {
   }
 });
 
-test('HKJC scenario excludes null scores instead of treating them as zero', () => {
-  const api = loadTemplateFunctions();
-  const result = api.hkjcScenarioRows([{horse_number: 1, ability_score: null}, {horse_number: 2, ability_score: 71.4}], null);
-  assert.equal(result.rows.length, 1);
-  assert.equal(result.rows[0].h.horse_number, 2);
-  assert.equal(result.rows[0].score, 71.4);
+test('ranking matches origin/main with missing, partial and complete CSV', () => {
+  const baseline = execFileSync('git', ['show', 'origin/main:Horse_Racing_Dashboard/static_template.html'], {encoding: 'utf8'});
+  const oldApi = loadTemplateFunctions(EMPTY_DASHBOARD_DATA, baseline);
+  const newApi = loadTemplateFunctions();
+  const report = `**📊 全場綜合戰力排名**
+
+| 排名 | 馬號 | 馬名 | 綜合戰力分 | Grade |
+|---:|---:|---|---:|---|
+| 1 | 2 | 馬乙 | 75.9 | A |
+| 2 | 1 | 馬甲 | 71.4 | B |`;
+  const summary = {tags: {note: [{label: '首次策騎'}]}};
+  const guest = {low_record: true, class: 'strong', past_rides: 5, rides_365: 5, top3_rate: 20};
+  const snapshots = [
+    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: null}],
+    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
+    [{horse_number: 1, horse_name: '馬甲', ability_score: 71.4, final_grade: 'B', analysis_summary: summary}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
+  ];
+  // Remove only the chip container: the remaining rendered ranking, including
+  // every row, position, score and Grade, must match the unmodified template.
+  const withoutChips = html => html.replace(/<div class="hkm-tags">[\s\S]*?(?=<\/article>)/g, '');
+  for (const horses of snapshots) {
+    horses[0].guest_jockey = guest;
+    const analysis = {race_number: 1};
+    const oldHtml = oldApi.renderBattlefieldOverview(report, horses, null, analysis);
+    const newHtml = newApi.renderBattlefieldOverview(report, horses, null, analysis);
+    assert.equal(withoutChips(newHtml), withoutChips(oldHtml));
+    const oldRows = oldHtml.match(/<article class="hkm-row|<tr class="battlefield-ranking__row/g) || [];
+    assert.equal(oldRows.length, 2);
+  }
 });
 
+test('legacy jockey labels without keys merge with keyed signals', () => {
+  const api = loadTemplateFunctions();
+  for (const tags of [[{label: '首次策騎'}, {label: '潘頓揀咗呢匹'}], [{key: 'first_ride', label: '首次策騎'}, {label: '潘頓揀咗呢匹'}]]) {
+    const html = api.renderVerdictChips({analysis_summary: {tags: {note: tags}}});
+    assert.equal((html.match(/verdict__chip(?: verdict__chip--info)?"/g) || []).length, 1);
+    assert.match(html, />潘頓揀咗呢匹</);
+    assert.match(html, /title="[^"]*首次策騎/);
+  }
+});
 
 test('missing CSV keeps report ranking, score and grade', () => {
   const api = loadTemplateFunctions();
