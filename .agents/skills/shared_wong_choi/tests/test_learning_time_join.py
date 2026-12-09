@@ -53,6 +53,10 @@ def _fixture(domain):
     info = {'race_number': 1, 'race_date': day, 'venue': '沙田'} if domain == 'hkjc' else {
         'race_number': 1, 'meeting_intelligence': {'date': day, 'venue': 'Randwick'}}
     logic = _raw({'race_analysis': info, 'horses': {'1': {'horse_number': 1, 'days_since_last': 40}}})
+    if domain == 'hkjc':
+        logic_obj = json.loads(logic)
+        logic_obj['horses']['1']['_data'] = {'recent_6_detail': '第1仗(29/10/2026 第四班): 5名'}
+        logic = _raw(logic_obj)
     if domain in ('au', 'hkjc'):
         key = {'meeting': meeting, 'race': 1, 'horse_no': 1}
         atom = 'days:隔 36–89 日'
@@ -706,3 +710,56 @@ def test_nba_espn_id_joins_changed_bookmaker_ids_across_dates(monkeypatch, tmp_p
     later = version('2026-12-08', '2026-12-08T05:00:00Z', '123', '2026-12-08T04:15:00Z')
     result = sealed.extract_nba_samples(atom, [rejected, later], registered_at='2026-12-08T01:30:00Z', observation_root=tmp_path)
     assert not result['samples'] and result['excluded']['conflict'] == 1
+
+
+def test_hkjc_days_uses_dates_and_rejects_missing():
+    atom, key, manifest, sources = _fixture('hkjc')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    horse = logic['horses']['1']
+    horse['days_since_last'] = 20
+    sources['Race_1_Logic.json'] = _raw(logic)
+    assert sealed._racing(manifest, sources, key, atom)['atom'] == atom
+    with pytest.raises(ValueError, match='atom_mismatch'):
+        sealed._racing(manifest, sources, key, 'days:隔 15–35 日')
+    del horse['_data']
+    sources['Race_1_Logic.json'] = _raw(logic)
+    with pytest.raises(ValueError, match='missing_atom_value'):
+        sealed._racing(manifest, sources, key, atom)
+    horse['_data'] = 'invalid'
+    sources['Race_1_Logic.json'] = _raw(logic)
+    with pytest.raises(ValueError, match='missing_atom_value'):
+        sealed._racing(manifest, sources, key, atom)
+
+
+def test_hkjc_days_prerace_snapshot_unchanged_by_later_snapshot(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    atom, key, manifest, sources = _fixture('hkjc')
+    early = {'entity_key': key, 'manifest_bytes': _raw(manifest), 'sources': sources}
+    batch = lambda items: sealed.extract_racing_samples('hkjc', atom, items, registered_at='2026-12-08T01:59:59Z', observation_root=tmp_path)
+    before = batch([early])
+    assert len(before['samples']) == 1 and before['samples'][0]['atom'] == atom
+    later_manifest = json.loads(json.dumps(manifest))
+    later_sources = dict(sources)
+    logic = json.loads(later_sources['Race_1_Logic.json'])
+    logic['horses']['1']['_data']['recent_6_detail'] = '第1仗(01/12/2026 第四班): 5名'
+    _replace_source(later_manifest, later_sources, 'Race_1_Logic.json', _raw(logic))
+    later_manifest['created_at'] = '2026-12-08T07:00:00Z'
+    seal = json.loads(later_sources['Race_Start_Times.sealed.json'])
+    seal['decision_at'] = later_manifest['created_at']
+    _replace_source(later_manifest, later_sources, 'Race_Start_Times.sealed.json', _raw(seal))
+    later = {'entity_key': key, 'manifest_bytes': _raw(later_manifest), 'sources': later_sources, 'comparison_only': True}
+    assert batch([early, later]) == before
+
+
+def test_au_days_keeps_preparation_and_legacy_behavior():
+    _, key, manifest, sources = _fixture('au')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    horse = logic['horses']['1']
+    horse['python_auto'] = {'preparation_cycle': {'days_since_last_run': 20}}
+    sources['Race_1_Logic.json'] = _raw(logic)
+    assert sealed._racing(manifest, sources, key, 'days:隔 15–35 日')['atom'] == 'days:隔 15–35 日'
+    del horse['python_auto']
+    sources['Race_1_Logic.json'] = _raw(logic)
+    assert sealed._racing(manifest, sources, key, 'days:隔 36–89 日')['atom'] == 'days:隔 36–89 日'
