@@ -11,11 +11,11 @@ def game_final_seen(game):
 
 
 def game_void_reason(game, *, now=None):
-    if game_final_seen(game):
-        return None
     reason = game.get('void_reason')
     if reason in {'game_postponed', 'game_canceled', 'no_result_48h'}:
         return reason
+    if game_final_seen(game):
+        return None
     status = ' '.join(str(game.get(key) or '') for key in ('status', 'espn_status', 'scoreboard_status_text')).lower().replace('_', ' ')
     if re.search(r'\b(postponed|postponement|suspended|suspension)\b', status):
         return 'game_postponed'
@@ -30,3 +30,19 @@ def game_void_reason(game, *, now=None):
     except (TypeError, ValueError):
         pass
     return None
+
+
+def combo_outcome(results) -> str:
+    """Shared NBA SGM settlement precedence (a void leg voids the ticket)."""
+    results = list(results)
+    if any(r == "void" for r in results):
+        state = "void"
+    elif any(r == "miss" for r in results):
+        state = "loss"
+    elif any(r == "unresolved" for r in results):
+        state = "pending"
+    elif all(r == "hit" for r in results):
+        state = "win"
+    else:
+        state = "loss"
+    return state

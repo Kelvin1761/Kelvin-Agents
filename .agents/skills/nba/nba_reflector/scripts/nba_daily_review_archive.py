@@ -63,6 +63,8 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
         games = brief["games"]
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
         return False, f"results_brief_unreadable:{exc}"
+    if brief.get("index_partial"):
+        return False, "results_index_partial"
     if brief.get("_version") != "RESULTS_BRIEF_V1" or not games:
         return False, "results_brief_empty_or_unsupported"
     pending = [

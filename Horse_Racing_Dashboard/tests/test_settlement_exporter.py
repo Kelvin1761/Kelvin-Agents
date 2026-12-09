@@ -195,3 +195,21 @@ def test_suspended_partial_box_sgm_matches_tracking(tmp_path, monkeypatch):
     tracking_state, _ = nba_tracking.settle_sgm(2.0, ['void' if reason else 'won'])
     assert proposal['status'] == tracking_state == 'void'
     assert proposal['reason'] == 'game_postponed'
+
+
+def test_nba_combo_dnp_matches_roi(tmp_path, monkeypatch):
+    from services import settlement_exporter
+    from nba_game_void import combo_outcome
+    folder = tmp_path / '2026-10-21 NBA Analysis'
+    folder.mkdir()
+    game = {'status': 'Final', 'away': {'team': 'BOS'}, 'home': {'team': 'DET'},
+            'players': [{'name': 'Player A', 'pts': 30, 'minutes': '20:00'},
+                        {'name': 'Player B', 'minutes': '0:00', 'comment': 'DNP'}]}
+    (folder / 'Results_Brief_2026-10-20.json').write_text(json.dumps({'games': [game]}))
+    legs = [{'player': 'Player A', 'stat': 'pts', 'market': 'pts', 'line': 10, 'selection': 'Player A'},
+            {'player': 'Player B', 'stat': 'pts', 'market': 'pts', 'line': 10, 'selection': 'Player B'}]
+    rec = {'id': 'sgm', 'event_name': 'BOS @ DET', 'bet_type': 'combo', 'legs': legs}
+    monkeypatch.setattr(settlement_exporter, 'export_nba_snapshot', lambda *a, **kw: {'recommendations': [rec]})
+    proposal = export_nba_settlements(folder)['settlements'][0]
+    assert proposal['status'] == combo_outcome(['hit', 'void']) == 'void'
+    assert [leg['status'] for leg in proposal['legs']] == ['won', 'void']

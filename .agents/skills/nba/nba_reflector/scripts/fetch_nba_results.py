@@ -578,31 +578,43 @@ def main():
                           if game_final_seen(g)}
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    def fail_unknown(failed_dates):
+        # Preserve established settlements, but prevent an old brief from
+        # passing the independent archive gate while either index is unknown.
+        try:
+            with open(old_path, encoding='utf-8') as existing:
+                partial = json.load(existing)
+            if partial.get('_version') == 'RESULTS_BRIEF_V1' and partial.get('date') == game_date_file:
+                partial['index_partial'] = True
+                partial['failed_index_dates'] = failed_dates
+                with open(old_path + '.tmp', 'w', encoding='utf-8') as output:
+                    json.dump(partial, output, ensure_ascii=False, indent=2)
+                os.replace(old_path + '.tmp', old_path)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        print(f"❌ ESPN 索引失敗，賽果未知: {failed_dates}")
+        sys.exit(1)
+
     if args.sydney_date:
         target = date.fromisoformat(args.sydney_date)
         dates = [(target - timedelta(days=1)).isoformat(), target.isoformat()]
         boards = [fetch_espn_events(day) for day in dates]
         failed_dates = [day for day, (_, ok) in zip(dates, boards) if not ok]
-        if failed_dates and not requested:
-            frozen_tags = _frozen_schedule(target_dir, args.sydney_date)
-            if not frozen_tags:
-                print(f"❌ 索引失敗 {failed_dates}，搵唔到凍結賽程")
-                sys.exit(1)
         if failed_dates:
-            print(f"⚠️ index_partial: true; failed index dates: {failed_dates}")
+            fail_unknown(failed_dates)
         by_tag = {}
         for index_day, (events, ok) in zip(dates, boards):
             if not ok:
                 continue
             for event in events:
                 if not isinstance(event, dict):
-                    sys.exit(1)
+                    fail_unknown([index_day])
                 day = event_sydney_date(event)
                 if day is None:
-                    sys.exit(1)
+                    fail_unknown([index_day])
                 matches = events_for_sydney_date({'events': [event]}, args.sydney_date)
                 if day == target and not matches:
-                    sys.exit(1)
+                    fail_unknown([index_day])
                 for tag in matches:
                     status = ((event.get('status') or {}).get('type') or {})
                     competition = (event.get('competitions') or [{}])[0]
@@ -620,6 +632,8 @@ def main():
         espn_events, espn_ok = list(by_tag.values()), True
     else:
         espn_events, espn_ok = fetch_espn_events(game_date_file)
+        if not espn_ok:
+            fail_unknown([game_date_file])
     espn = espn_index(espn_events) if espn_ok else None
     games = fetch_scoreboard(game_date_file, espn_events)
 
@@ -661,9 +675,9 @@ def main():
         source = {'status': game.get('gameStatusText'), 'espn_status': game.get('espnStatus'), 'final_seen': bool(previous_final)}
         source_void = game_void_reason(source)
         observed_final = game_final_seen(source)
-        result = (old_void if old_void and not (previous_final or observed_final) else
+        result = (old_void if old_void else
                   process_game(game, boxscore_may_settle=may_settle and not source_void, espn=espn, day=game_day))
-        if previous_final or observed_final:
+        if not old_void and (previous_final or observed_final):
             result['final_seen'] = True
             result.pop('void_reason', None)
         if source_void and not old_void:
@@ -702,12 +716,15 @@ def main():
         previous_final = old_finals.get(tuple(tag.split('_')))
         if previous_final and str(previous_final.get('espn_event_id') or str(previous_final.get('game_id', '')).removeprefix('espn:')) != str(sealed['espn_event_id']):
             previous_final = None
-        ghost = previous_final or old or {'game_id': 'espn:' + str(sealed['espn_event_id']), 'status': '',
+        ghost = old or previous_final or {'game_id': 'espn:' + str(sealed['espn_event_id']), 'status': '',
                         'original_start_time': sealed['start_utc'], 'away': {'team': away},
                         'home': {'team': home}, 'players': [], 'final_score': '?', 'blowout': False,
                         'sydney_date': args.sydney_date}
         reason = game_void_reason(ghost)
-        if previous_final:
+        if old:
+            results.append(ghost)
+            final_tags.add(tag)
+        elif previous_final:
             results.append(ghost)
             if re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(ghost.get('status') or '').strip(), re.I):
                 final_tags.add(tag)
@@ -736,7 +753,7 @@ def main():
                 fetched = {row.get('game_id') for row in results}
                 matchups = {_matchup(row) for row in results}
                 results = [row for row in previous.get('games', [])
-                           if (valid_ids is None or row.get('game_id') in valid_ids)
+                           if (row.get('void_reason') or valid_ids is None or row.get('game_id') in valid_ids)
                            and row.get('game_id') not in fetched
                            and _matchup(row) not in matchups] + results
         except (OSError, ValueError, TypeError, AttributeError):

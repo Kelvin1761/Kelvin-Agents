@@ -32,6 +32,7 @@ if str(NBA_SKILL) not in sys.path:
     sys.path.insert(0, str(NBA_SKILL))
 
 import nba_market_ledger as ledger
+from nba_game_void import combo_outcome
 
 COMBO_LABELS = {"1": "穩膽", "2": "價值膽", "3": "高倍率", "X": "Value Bomb"}
 LABEL_ORDER = ("1", "2", "3", "X")
@@ -111,16 +112,7 @@ def settle_combos(rows: list[dict], view: str = "latest") -> list[dict]:
                    for leg in combo.get("legs") or []]
         if not results:
             continue
-        if any(r == "void" for r in results):
-            state = "void"
-        elif any(r == "miss" for r in results):
-            state = "loss"
-        elif any(r == "unresolved" for r in results):
-            state = "pending"
-        elif all(r == "hit" for r in results):
-            state = "win"
-        else:
-            state = "loss"
+        state = combo_outcome(results)
         out.append({
             "target_date": combo.get("target_date"), "game_tag": combo.get("game_tag"),
             "combo_id": str(combo.get("combo_id")),

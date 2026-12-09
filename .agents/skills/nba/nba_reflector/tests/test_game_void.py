@@ -18,7 +18,7 @@ def test_status_and_48_hours():
     game['status'] = 'Final'
     assert game_void_reason(game, now=now) is None
     game['void_reason'] = 'game_postponed'
-    assert game_void_reason(game, now=now) is None
+    assert game_void_reason(game, now=now) == 'game_postponed'
 
 
 def test_void_legs_and_archive(tmp_path):

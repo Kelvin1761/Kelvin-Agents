@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from .multisport_exporter import export_nba_snapshot, nba_no_firewall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"))
-from nba_game_void import game_final_seen, game_void_reason
+from nba_game_void import combo_outcome, game_final_seen, game_void_reason
 
 
 SETTLED_MAP = {
@@ -376,6 +376,9 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
         results = json.loads(result_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         results = {}
+    if results.get("index_partial"):
+        return {"sport": "nba", "generated_at": _utc_now(), "validation_status": "unavailable",
+                "settlements": [], "warnings": ["nba_results_index_partial"]}
     # Settlement grades picks that were already frozen/published; it is not a
     # publication decision, so a later change to a firewall rule must not stop
     # a finished day from being graded.
@@ -406,10 +409,9 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
                 warnings.append(f"nba_combo_leg_unresolved:{recommendation.get('id')}")
                 continue
             legs = [leg for leg in resolved if leg is not None]
-            if any(leg.get("status") == "void" for leg in legs):
-                warnings.append(f"nba_combo_contains_void_leg:{recommendation.get('id')}")
-                continue
-            status = _derive_combo_status(legs)
+            outcomes = {"won": "hit", "lost": "miss", "void": "void", "pending": "unresolved"}
+            state = combo_outcome([outcomes.get(leg.get("status"), "unresolved") for leg in legs])
+            status = {"win": "won", "loss": "lost", "void": "void", "pending": "pending"}[state]
         else:
             contract = recommendation.get("settlement_contract") or {}
             leg = _settle_nba_leg(

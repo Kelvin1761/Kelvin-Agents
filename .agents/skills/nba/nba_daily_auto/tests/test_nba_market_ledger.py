@@ -638,7 +638,8 @@ def test_partial_index_does_not_settle_old_cross_day_game(root, tmp_path, monkey
     monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event], True) if day == '2026-10-21' else ([], False))
     monkeypatch.setattr(fetch, 'process_game', lambda game, **kw: {'game_id': game['gameId'], 'status': 'Final', 'final_score': 'ok', 'blowout': False, 'away': {'team': 'BOS'}, 'home': {'team': 'DET'}})
     monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-21', '--sydney-date', DAY, '--dir', str(tmp_path), '--games', 'BOS_DET'])
-    fetch.main()
+    with pytest.raises(SystemExit):
+        fetch.main()
     data = json.loads(brief.read_text())
     assert len(data['games']) == 1 and data['index_partial'] is True
     # Exercise the ledger's independent guard even if an old brief contains a stale row.
