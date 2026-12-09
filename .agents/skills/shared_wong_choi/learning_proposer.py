@@ -236,8 +236,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
     profile = config.get(domain) or {}
     base = profile.get('base')
     try:
-        if domain == 'hkjc':
-            raise ValueError('HKJC forward blind: no development power')
+        if domain in ('hkjc', 'nba'):
+            raise ValueError('forward blind: no development power')
         if split is not None:
             records, baseline_sha = learning_split.read_dev(root, domain, with_digest=True)
             baseline_raw = learning_split.dev_baseline(records, domain)
@@ -268,6 +268,9 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
         template = next(((name, t) for name, t in dsl.TEMPLATES.items() if t['domain'] == domain and quarter >= t.get('min_quarter', '') and not t.get('template_status') and json.loads(json.dumps(dsl.mechanism_key(domain, [t['atom']], t['direction']))) == member and t['atom'] in dsl.atoms().get(domain, [])), None)
         if not template: continue
         name, t = template
+        if domain == 'nba':
+            if quarter < '2027Q1': continue
+            t = dict(t, ruler='paired_log_loss')
         arm_id = domain + '-' + hashlib.sha256(screen.canonical([domain, quarter, member[1], member[2]]).encode()).hexdigest()[:16]
         out = root / 'learning' / 'proposals' / quarter / domain / (arm_id + '.json')
         if out.exists():
@@ -287,8 +290,8 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
                 continue
         obj = {k: t[k] for k in ('domain', 'direction', 'ruler', 'N', 'min_days', 'params')}
         obj.update(template_id=name, family=family['family_id'], cohort=[t['atom']], end_date=(today + timedelta(days=t.get('duration_days', 365))).isoformat())
-        if domain == 'hkjc':
-            obj.update(version=2, sample_unit=RULES['hkjc']['sample_unit'])
+        if domain in ('hkjc', 'nba'):
+            obj.update(version=2, sample_unit=RULES[domain]['sample_unit'])
         if domain == 'hkjc':
             import hkjc_registered_arm as hkarm
             from wongchoi_paths import HK_RACING
@@ -313,11 +316,21 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
             power = dict(result_doc, result_sha256=hashlib.sha256(result_path.read_bytes()).hexdigest(),
                          frozen={'status': 'sealed', 'sha256': sha, 'delta_logit': delta})
             inputs = None
+        elif domain == 'nba':
+            import nba_registered_arm as nba_arm
+            delta = -0.10 if t['direction'] == 'model_over' else 0.10
+            treatment = nba_arm.fixed_offset(arm_id, name, delta)
+            sha, _ = nba_arm.freeze_once(root, arm_id, lambda: treatment)
+            nba_arm.load_fixed(root, arm_id, sha, name, delta)
+            result_doc = {'status': 'dev_unavailable', 'mode': 'forward_blind'}
+            result_path = root / 'learning' / 'power' / arm_id / 'result.json'
+            if not _write_once(result_path, result_doc) and dsl.load_dsl_json(result_path.read_text()) != result_doc: raise ValueError('power result conflict')
+            power = dict(result_doc, result_sha256=hashlib.sha256(result_path.read_bytes()).hexdigest(), frozen={'status': 'sealed', 'sha256': sha, 'delta_logit': delta})
         else:
             power = None
         total = data.get('sample', {}).get('row_count')
         n, effect = nomination.get('n'), nomination.get('effect')
-        if domain != 'hkjc':
+        if domain not in ('hkjc', 'nba'):
             try:
                 coverage = n / total
                 gap_pp = abs(effect * 100) / (1 - coverage)
@@ -392,7 +405,7 @@ def propose(quarter, domain, *, root=None, now=None, runner=None, fit_rows=None,
             power['inputs'] = inputs
         proposal = {'arm_id': arm_id, 'domain': domain, 'quarter': quarter, 'born': now.isoformat(), 'dsl': obj,
                     'metadata': {'arm_id': arm_id, 'baseline': base or 'unconfigured', 'source_atomic_sha256': hashlib.sha256(dsl.ATOMS_PATH.read_bytes()).hexdigest(), 'fit_cutoff': (today - timedelta(days=1)).isoformat(), 'sample_unit': RULES[domain]['sample_unit'], 'ordering': ORDERING, 'cutoff_rule': CUTOFF_RULE if domain != 'hkjc' else 'through last event start on end_date in Asia/Hong_Kong'},
-                    'status': 'l3_full' if watching >= 10 and (domain == 'hkjc' or not profile_error) else power['status'], 'power': power, 'screen_sha256': screen_sha,
+                    'status': 'l3_full' if watching >= 10 and (domain in ('hkjc', 'nba') or not profile_error) else power['status'], 'power': power, 'screen_sha256': screen_sha,
                     'split': {'domain': domain, 'keys_sha256': split['keys_sha256'], 'version': learning_split.split_version(root, domain, split), 'manifest_sha256': split['manifest_sha256']} if split is not None else None}
         if domain == 'hkjc':
             proposal['prob_mapping'] = prob_mapping

@@ -39,7 +39,7 @@ def attachments(proposal_path, root):
     family = p['dsl']['family']
     if not all(isinstance(x, str) and SAFE.fullmatch(x) for x in (arm, domain, quarter, family)) or relative.parts != (quarter, domain, arm + '.json'):
         raise ValueError('invalid proposal identity')
-    expected_status = 'dev_unavailable' if domain == 'hkjc' and p['dsl'].get('version') == 2 else 'power_ok'
+    expected_status = 'dev_unavailable' if domain in ('hkjc', 'nba') and p['dsl'].get('version') == 2 else 'power_ok'
     if p.get('status') != expected_status or p.get('power', {}).get('status') != expected_status:
         raise ValueError('proposal not power_ok')
     power = p['power']
@@ -57,8 +57,11 @@ def attachments(proposal_path, root):
         if not re.fullmatch(r'[0-9a-f]{64}', sha): raise ValueError('invalid frozen hash')
         paths['weights'] = root / 'learning/frozen' / arm / (sha + '.json')
     if expected_status == 'dev_unavailable':
-        import hkjc_registered_arm as hkarm
-        learning_proposer.validate_hkjc_prob_mapping(p.get('prob_mapping'), p['born'])
+        if domain == 'hkjc':
+            import hkjc_registered_arm as hkarm
+            learning_proposer.validate_hkjc_prob_mapping(p.get('prob_mapping'), p['born'])
+        else:
+            import nba_registered_arm as hkarm
         hkarm.load_fixed(root, arm, frozen['sha256'], p['dsl']['template_id'], frozen['delta_logit'])
     data = {}
     for name, item in paths.items():
@@ -67,8 +70,8 @@ def attachments(proposal_path, root):
     if expected_status == 'dev_unavailable':
         data['weights'] = hkarm._canonical(dsl.load_dsl_json(data['weights'].decode()))
         if (type(p['dsl'].get('version')) is not int or p['dsl']['version'] != 2
-                or p['dsl'].get('sample_unit') != 'race: meeting|race'
-                or p.get('metadata', {}).get('sample_unit') != 'race: meeting|race'
+                or p['dsl'].get('sample_unit') != learning_proposer.RULES[domain]['sample_unit']
+                or p.get('metadata', {}).get('sample_unit') != learning_proposer.RULES[domain]['sample_unit']
                 or set(power) != {'status', 'mode', 'result_sha256', 'frozen'}
                 or set(frozen) != {'status', 'sha256', 'delta_logit'} or frozen['status'] != 'sealed'
                 or dsl.load_dsl_json(data['power'].decode()) != {'status': 'dev_unavailable', 'mode': 'forward_blind'}):
@@ -147,7 +150,7 @@ def _schema(fields):
     return dict.fromkeys(fields.split())
 
 
-DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date') | {'cohort': [None], 'params': _schema('gap_pp')}
+DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date version sample_unit') | {'cohort': [None], 'params': _schema('gap_pp')}
 META_SCHEMA = _schema('arm_id baseline source_atomic_sha256 fit_cutoff sample_unit ordering cutoff_rule')
 POWER_SCHEMA = _schema('mode status pass_rate gap_pp coverage seeds window result_sha256') | {
     'baseline': _schema('window_end configured_window_end contract_dev_end window_end_clamped path sha256'),

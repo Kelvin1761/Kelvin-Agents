@@ -26,7 +26,7 @@ def registration_day(domain, instant):
     return instant.astimezone(screen.domain_zone(domain)).date()
 
 def validate_proposal_split(candidate, root, domain, proposal_sha=None, *, obj=None):
-    if domain == 'hkjc' and (obj or {}).get('version') == 2:
+    if domain in ('hkjc', 'nba') and (obj or {}).get('version') == 2:
         return None
     split_ref = candidate.get('split')
     try:
@@ -127,14 +127,19 @@ def verify_au_frozen(root, arm_id, obj, power, signoff, metadata, hypothesis_bor
 def verify_registered_frozen(root, manifest):
     """Re-check a registered AU manifest's frozen file on verify/retry/lookup."""
     obj = manifest.get('dsl') or {}
-    if obj.get('domain') == 'hkjc' and obj.get('version') == 2:
-        import hkjc_registered_arm as hkarm
+    if obj.get('domain') in ('hkjc', 'nba') and obj.get('version') == 2:
+        if obj['domain'] == 'hkjc':
+            import hkjc_registered_arm as hkarm
+        else:
+            import nba_registered_arm as hkarm
         learning_quota.validate_manifest_unit(manifest)
         power = manifest.get('power_report') or {}
         frozen = power.get('frozen') or {}
         if power.get('status') != 'dev_unavailable' or power.get('mode') != 'forward_blind' or frozen.get('status') != 'sealed' or (manifest.get('signoff') or {}).get('frozen_sha256') != frozen.get('sha256'):
             raise ValueError('registered HKJC treatment not sealed')
-        hkarm.load_fixed(root, manifest['arm_id'], frozen.get('sha256'), obj['template_id'], frozen.get('delta_logit'))
+        treatment = hkarm.load_fixed(root, manifest['arm_id'], frozen.get('sha256'), obj['template_id'], frozen.get('delta_logit'))
+        if obj['domain'] == 'nba' and (obj.get('cohort') != [treatment['atom']] or obj.get('direction') != treatment['direction'] or obj.get('ruler') != 'paired_log_loss' or obj.get('N') != 3205 or obj.get('min_days') != 30):
+            raise ValueError('NBA manifest treatment mismatch')
         return
     if obj.get('domain') != 'au':
         return
@@ -343,7 +348,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if not isinstance(package, dict): raise ValueError('invalid registration package')
     signoff = package.get('signoff')
     signoff_keys = {'provenance', 'reviewer_model', 'review_sha256', 'verdict', 'signed_at', 'proposal_sha256', 'power_result_sha256'}
-    if obj.get('domain') == 'au' or (obj.get('domain') == 'hkjc' and obj.get('version') == 2): signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
+    if obj.get('domain') == 'au' or (obj.get('domain') in ('hkjc', 'nba') and obj.get('version') == 2): signoff_keys = signoff_keys | {'frozen_sha256'}   # SL-PR3c-1: Sol signs the frozen weights too
     if not isinstance(signoff, dict) or set(signoff) != signoff_keys or signoff['verdict'] != 'SHIP' or not isinstance(signoff['reviewer_model'], str) or not re.search(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])', signoff['reviewer_model']) or not isinstance(signoff['review_sha256'], str) or not SHA.fullmatch(signoff['review_sha256']):
         raise ValueError('invalid SHIP signoff')
     signed = dsl._utc(signoff['signed_at'])
@@ -369,6 +374,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if relative.parts != (quarter, obj['domain'], arm_id + '.json'): raise ValueError('invalid formal proposal path')
     required_candidate = {'arm_id', 'domain', 'quarter', 'born', 'dsl', 'metadata', 'status', 'power', 'screen_sha256', 'proposal_sha256'}
     hk_blind = obj['domain'] == 'hkjc' and obj.get('version') == 2
+    blind = obj['domain'] in ('hkjc', 'nba') and obj.get('version') == 2
     allowed = required_candidate | ({'prob_mapping'} if hk_blind else set())
     if set(candidate) not in (allowed, allowed | {'split'}): raise ValueError('invalid proposer schema; needs_resign' if hk_blind else 'invalid proposer schema')
     if hk_blind:
@@ -388,12 +394,15 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
         raise ValueError('screen candidate missing')
     if (candidate.get('dsl') != obj or candidate.get('domain') != obj['domain'] or
         candidate.get('arm_id') != arm_id or candidate.get('metadata') != metadata or
-        candidate.get('status') != ('dev_unavailable' if hk_blind else 'power_ok') or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != ('dev_unavailable' if hk_blind else 'power_ok')):
+        candidate.get('status') != ('dev_unavailable' if blind else 'power_ok') or not isinstance(candidate.get('power'), dict) or candidate['power'].get('status') != ('dev_unavailable' if blind else 'power_ok')):
         raise ValueError('proposal mismatch or power not ok')
     power = candidate['power']
-    if hk_blind:
-        import hkjc_registered_arm as hkarm
-        if obj.get('sample_unit') != 'race: meeting|race' or metadata['sample_unit'] != obj['sample_unit']:
+    if blind:
+        if hk_blind:
+            import hkjc_registered_arm as hkarm
+        else:
+            import nba_registered_arm as hkarm
+        if obj.get('sample_unit') != learning_proposer.RULES[obj['domain']]['sample_unit'] or metadata['sample_unit'] != obj['sample_unit']:
             raise ValueError('invalid HKJC sample unit')
         frozen = power.get('frozen') or {}
         if set(power) != {'status', 'mode', 'result_sha256', 'frozen'} or power['mode'] != 'forward_blind' or set(frozen) != {'status', 'sha256', 'delta_logit'} or frozen['status'] != 'sealed':
