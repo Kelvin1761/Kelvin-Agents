@@ -32,14 +32,19 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
             (run_id, match_date)).fetchall()
         for r in rows:
             priced_at = None
+            quote_at = None
             try:
                 prop = json.loads(r[6])['prop']
                 if prop['decimal_odds'] == r[3]:
                     priced_at = prop.get('priced_at')
-            except (TypeError, ValueError, KeyError):
+                    pricing = json.loads(prop.get('pricing_evidence_json') or '{}')
+                    quote = pricing.get('quote') or {}
+                    if quote.get('odds') == r[3]:
+                        quote_at = quote.get('created_at')
+            except (TypeError, ValueError, KeyError, AttributeError):
                 pass
             picks.append({"event_id": r[0], "prop_id": r[1], "side": r[2], "price": r[3],
-                          "players": r[4], "arm": r[5], "priced_at": priced_at})
+                          "players": r[4], "arm": r[5], "priced_at": priced_at, "quote_at": quote_at})
     # Track recent sealed events independently of settlement, including corrections.
     event_players = {p['event_id']: p['players'] for p in picks}
     current_events = set(event_players)

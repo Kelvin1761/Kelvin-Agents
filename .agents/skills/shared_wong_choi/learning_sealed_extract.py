@@ -250,7 +250,8 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         live = [p for p in picks if p.get('arm') == 'live']
         if not live:
             raise ValueError('atom_mismatch')
-        if not any(_tennis_before_decision(p.get('priced_at'), seal['decided_at']) for p in live):
+        if not any(_tennis_before_decision(p.get('priced_at'), seal['decided_at'])
+                   and _tennis_before_decision(p.get('quote_at'), seal['decided_at']) for p in live):
             raise ValueError('unavailable')
     return {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
             'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status}
@@ -633,14 +634,20 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                     check = 'db_unavailable'
                 else:
                     try:
-                        for raw, observed in db.execute('SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (group_key[1],)):
+                        rows = db.execute('SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
+                        if not rows:
+                            raise ValueError('missing fixture history')
+                        for raw, observed in rows:
                             observed_at = _utc(observed)
-                            start = _utc(_json(raw.encode('utf-8')).get('start_time_utc'))
+                            value = _json(raw.encode('utf-8')).get('start_time_utc')
+                            if value is None:
+                                continue
+                            start = _utc(value)
                             if observed_at <= _utc(ev['observed_at']) and start < _utc(ev['observed_at']) and start not in sealed_starts.get(group_key, set()):
                                 missed = True
                     except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError):
                         check = 'db_unavailable'
-                if missed:
+                if missed or check != 'checked':
                     excluded['unverifiable'] += 1
                 else:
                     samples.append({**ev, 'cutoff': cutoff.isoformat(), 'fixture_db_check': check})

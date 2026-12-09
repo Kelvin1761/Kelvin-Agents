@@ -102,13 +102,14 @@ def test_real_seal_is_observed_and_price_sealed(conn, tmp_path, monkeypatch):
                  'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
         (tmp_path / name).mkdir(parents=True)
     conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
-    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': {'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:59:59.500Z'}}),))
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': {'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:59:59.500Z', 'pricing_evidence_json': json.dumps({'quote': {'odds': 2.0, 'created_at': '2026-12-09T12:00:01Z'}})}}),))
     conn.execute('CREATE TABLE prop_tracker (id, priced_at)')
     conn.execute("INSERT INTO prop_tracker VALUES (10, '2026-12-09T12:00:01Z')")
     observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
     root = tmp_path / 'Wong Choi Tennis Analysis'
     path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
     assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['priced_at'] == '2026-12-09T11:59:59.500Z'
+    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['quote_at'] == '2026-12-09T12:00:01Z'
     assert observer.observe(data_root=tmp_path, now=NOW) > 0
 
 

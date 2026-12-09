@@ -1,6 +1,7 @@
 import hashlib
 import json
 import sys
+import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -11,11 +12,22 @@ import learning_sealed_extract as extract
 import learning_snapshot_observer as observer
 
 
+@pytest.fixture(autouse=True)
+def fixture_history(tmp_path, monkeypatch):
+    import learning_split
+    db = tmp_path / 'fixtures.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)',
+                     (1, json.dumps({'start_time_utc': '2026-12-09T15:00:00Z'}), '2026-12-09T11:00:00Z'))
+    monkeypatch.setattr(learning_split, '_tennis_db', lambda: db)
+
+
 def snapshot(start='2026-12-09T15:00:00Z', decision='2026-12-09T12:00:00Z', status='ok', comparison=False):
     key = {'match_id': 1, 'prop_id': 10}
     data = {'match_date': '2026-12-09', 'decided_at': decision,
             'events': [{'event_id': 1, 'status': status, 'start_utc': start, 'observed_at': '2026-12-09T11:00:00Z'}],
-            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live', 'priced_at': '2026-12-09T11:59:59Z'}]}
+            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live', 'priced_at': '2026-12-09T11:59:59Z', 'quote_at': '2026-12-09T11:59:58Z'}]}
     raw = json.dumps(data).encode()
     manifest = {'domain': 'tennis', 'event_id': data['match_date'], 'created_at': decision,
                 'append_only': True, 'files': [{'name': 'learning_seal.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}
@@ -140,4 +152,29 @@ def test_unsealed_past_start_excluded_and_db_unavailable_marked(tmp_path, monkey
     result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=db, **kwargs)
     assert result['excluded']['unverifiable'] == 1 and not result['samples']
     result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=tmp_path / 'absent', **kwargs)
-    assert result['samples'][0]['fixture_db_check'] == 'db_unavailable'
+    assert result['excluded']['unverifiable'] == 1 and not result['samples']
+
+
+def test_null_fixture_does_not_hide_earlier_correction(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'null.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        conn.executemany('INSERT INTO fixture_observations VALUES (1, ?, ?)', [
+            (json.dumps({'start_time_utc': None}), '2026-12-09T11:00:00Z'),
+            (json.dumps({'start_time_utc': '2026-12-09T12:30:00Z'}), '2026-12-09T12:05:00Z')])
+    result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=db, registered_at='2026-12-09T10:00:00Z')
+    assert result['excluded']['unverifiable'] == 1 and not result['samples']
+
+
+@pytest.mark.parametrize('quote_at', ['2026-12-09T12:00:01Z', '2026-12-09T12:00:00Z', None])
+def test_quote_time_must_precede_decision(monkeypatch, quote_at):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    item = snapshot()
+    data = json.loads(item['sources']['learning_seal.json'])
+    data['picks'][0]['quote_at'] = quote_at
+    raw = json.dumps(data).encode()
+    manifest = json.loads(item['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+    assert not run([item])['samples']
