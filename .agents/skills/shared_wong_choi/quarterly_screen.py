@@ -256,14 +256,15 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         since, until = (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat()
         if custom_rows_fn is not None:
             raw_rows = custom_rows_fn(domain, since, until)
-        elif domain == "au":
+        elif domain in ("au", "hkjc"):
             # 先按 family 決定要驗邊啲封存組別：冇用到嘅唔觸發見證，舊季唔會被無關見證阻斷。
             family_labels = {atom for _, cohort, _ in family['members'] for atom in cohort}
-            sealed = judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS())
+            sealed = (judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS())
+                      if domain == "au" else judge.QUARTERLY_SEALED_HKJC_ATOMS)
             # family 存正規化名；用 mechanism_key 對返原名再交去驗證。
             needed = frozenset(a for a in sealed
                                if mechanism_key(domain, [a], 'model_over')[1][0] in family_labels)
-            raw_rows = judge.racing_rows(domain, since, until, sealed_au_atoms=needed)
+            raw_rows = judge.racing_rows(domain, since, until, **{f"sealed_{domain}_atoms": needed})
         else:
             raw_rows = judge.rows_for(domain, since, until)
         def valid_date(row):
@@ -275,10 +276,11 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
         rows = [r for r in raw_rows if valid_date(r) and valid_probability(r.get('p')) and type(r.get('y')) in (int, float) and r['y'] in (0, 1)]
         invalid_market = sum(not valid_probability(r.get('p_mkt')) for r in rows)
         rows = [dict(r, p_mkt=r.get('p_mkt') if valid_probability(r.get('p_mkt')) else None) for r in rows]
-        if domain == 'au':
+        if domain in ('au', 'hkjc'):
             from learning_sealed_extract import AU_NEW_ATOMS
+            new_atoms = AU_NEW_ATOMS if domain == 'au' else judge.QUARTERLY_SEALED_HKJC_ATOMS
             family_atoms = {atom for _, cohort, _ in family['members'] for atom in cohort}
-            excluded_atoms = {atom for atom in AU_NEW_ATOMS
+            excluded_atoms = {atom for atom in new_atoms
                               if mechanism_key(domain, [atom], 'model_over')[1][0] not in family_atoms}
             rows = [dict(r, cohorts=set(r.get('cohorts') or ()) - excluded_atoms) for r in rows]
         normalized = [clean_json(dict(r, cohorts=sorted(r.get('cohorts') or []))) for r in rows]

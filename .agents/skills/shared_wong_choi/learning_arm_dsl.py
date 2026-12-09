@@ -132,6 +132,8 @@ TEMPLATES = {
     'venue_poor': dict(domain='au', atom='venue:同場未上過名', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-05'),
     'third_up': dict(domain='au', atom='prep:休後第三仗', direction='model_under', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-06'),
     'trip_cut': dict(domain='au', atom='trip:大幅縮程', direction='model_over', params={}, ruler='rank_v2_gap', N=2000, min_days=60, min_quarter='2027Q1', mapping='EXP-20261201-08'),
+    'hkjc_draw_one': dict(domain='hkjc', atom='draw:1檔', direction='model_over', params={}, ruler='harness_ab', N=400, min_days=30, min_quarter='2027Q1', mapping='sealed barrier'),
+    'hkjc_days_ind': dict(domain='hkjc', atom='days:隔 36–89 日', direction='model_over', params={}, ruler='harness_ab', N=400, min_days=30, min_quarter='2027Q1', mapping='hkjc_days_from_logic'),
     'home_revert': dict(domain='hkjc', atom='tag:大幅增程但返首本', direction='model_over', params={}, ruler='harness_ab', N=400, min_days=30,
                         template_status='blocked_open_prefix',
                         mapping='.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py:124'),

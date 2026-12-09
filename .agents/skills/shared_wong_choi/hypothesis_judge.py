@@ -61,14 +61,14 @@ def ledger_path() -> Path:
 
 # ---------------------------------------------------------------- 數據（同覆盤同一套組別定義）
 
-def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
+def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False, sealed_hkjc_atoms=False) -> list[dict]:
     """sealed_au_atoms：False＝唔驗；True＝驗晒所有封存組別；集合＝只驗呢啲（其餘封存組別剔走，唔使見證）。"""
     from learning_snapshot_observer import observation_batch
     with observation_batch():
-        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms)
+        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms, sealed_hkjc_atoms=sealed_hkjc_atoms)
 
 
-def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
+def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False, sealed_hkjc_atoms=False) -> list[dict]:
     """born 之後（since 唔包）到 until 嘅每匹馬：hit3、p_top3、cohorts。同 post_review 同一套機率同組別。"""
     import model_probability as M
     import post_review as PR
@@ -91,6 +91,11 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
                     got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
                 finally:
                     PR._SKIP_NEW_ATOMS.reset(token)
+            elif platform == "hkjc" and sealed_hkjc_atoms is not False:
+                got, recon = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                if recon.get("reason") == "offline" and sealed_hkjc_atoms:
+                    from wongchoi_paths import SnapshotArchiveOffline
+                    raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
             else:
                 got, _ = PR.meeting_detail(platform, m, core)
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
@@ -106,6 +111,11 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
                         row["cohorts"], snapshots.get(r["meeting"]),
                         {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])},
                         allowed=None if sealed_au_atoms is True else frozenset(sealed_au_atoms))
+                if platform == "hkjc" and sealed_hkjc_atoms is not False:
+                    row["cohorts"] = verified_quarterly_hkjc_cohorts(
+                        row["cohorts"], snapshots.get(r["meeting"]),
+                        {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])},
+                        allowed=None if sealed_hkjc_atoms is True else frozenset(sealed_hkjc_atoms))
                 if x.get("m_top3") is not None:
                     row["p_mkt"] = x["m_top3"]
                 rows.append(row)
@@ -115,6 +125,46 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
 QUARTERLY_SEALED_AU_ATOMS = frozenset({
     "venue:同場未上過名", "prep:休後第三仗", "trip:大幅縮程",
 })
+
+QUARTERLY_SEALED_HKJC_ATOMS = frozenset({
+    "draw:1檔", "days:隔 ≤14 日", "days:隔 15–35 日",
+    "days:隔 36–89 日", "days:休 ≥90 日",
+})
+
+
+def verified_quarterly_hkjc_cohorts(cohorts, snapshot, key, *, allowed=None):
+    """Rebuild enabled HKJC atoms from witnessed, byte-bound prerace evidence."""
+    from learning_sealed_extract import validate_sealed_extract
+    from learning_snapshot_observer import WitnessOffline
+    labels = set(cohorts) - QUARTERLY_SEALED_HKJC_ATOMS
+    candidates = QUARTERLY_SEALED_HKJC_ATOMS if allowed is None else QUARTERLY_SEALED_HKJC_ATOMS & frozenset(allowed)
+    if not candidates or snapshot is None:
+        return labels
+    try:
+        manifest = (snapshot / 'manifest.json').read_bytes()
+        seal = json.loads((snapshot / 'Race_Start_Times.sealed.json').read_bytes())
+        names = {f"Race_{key['race']}_Logic.json", 'Race_Start_Times.sealed.json', 'Extraction_Readiness.json'}
+        for entry in seal['source'].values():
+            name = entry['name']
+            if not isinstance(name, str) or Path(name).name != name:
+                return labels
+            names.add(name)
+        sources = {name: (snapshot / name).read_bytes() for name in names}
+        ok, _, evidence = validate_sealed_extract(
+            'hkjc', None, {'meeting': key['meeting'], 'race': key['race']},
+            manifest_bytes=manifest, sources=sources, extractor_id='hkjc-v1')
+        if not ok or evidence['observed_at'] is None:
+            return labels
+        for atom in candidates:
+            ok, _, evidence = validate_sealed_extract('hkjc', atom, key, manifest_bytes=manifest,
+                                                       sources=sources, extractor_id='hkjc-v1')
+            if ok and evidence['observed_at'] is not None:
+                labels.add(atom)
+    except WitnessOffline:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return labels
 
 
 def verified_quarterly_au_cohorts(cohorts, snapshot, key, *, allowed=None):
@@ -153,7 +203,9 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
 
 
 def rows_for(domain: str, since: str, until: str) -> list[dict]:
-    return racing_rows(domain, since, until) if domain in ("au", "hkjc") else sports_rows(domain, since, until)
+    if domain == "hkjc":
+        return racing_rows(domain, since, until, sealed_hkjc_atoms=True)
+    return racing_rows(domain, since, until) if domain == "au" else sports_rows(domain, since, until)
 
 
 # ---------------------------------------------------------------- 判
