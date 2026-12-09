@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from zoneinfo import ZoneInfo
 import hypothesis_judge
 import learning_arm_dsl as dsl
 import learning_quota
@@ -20,7 +19,6 @@ import quarterly_screen as screen
 from learning_chain import Chain, canonical, fsync_dir
 
 SHA = re.compile(r'^[0-9a-f]{64}$')
-SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
 
@@ -473,7 +471,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     watching = sum(1 for row in current_entries if row.get('domain') == obj['domain'] and hypothesis_judge._effective_state(row) == 'watching')
     if watching >= 10: raise ValueError('l3_full')
     folder.mkdir(parents=True, exist_ok=True)
-    month = dsl._utc(registered_at).astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m')
+    month = learning_quota.registration_month(obj['domain'], dsl._utc(registered_at))
     learning_quota.reserve(root, month, obj['domain'], arm_id, sha, registered_at)
     try:
         if existing:
@@ -550,7 +548,7 @@ def orphan_reservations(root=None):
     registered = set()
     for row in verify(root):
         manifest = dsl.load_dsl_json((root / 'learning' / 'arms' / row['arm_id'] / (row['manifest_sha256'] + '.json')).read_text())
-        month = dsl._utc(manifest['registered_at']).astimezone(SYDNEY).strftime('%Y-%m')
+        month = learning_quota.registration_month(manifest['dsl']['domain'], dsl._utc(manifest['registered_at']))
         registered.add((manifest['dsl']['domain'], month, row['arm_id'], row['manifest_sha256']))
     return [s for s in learning_quota.slots(root) if (s['domain'], s['month'], s['arm_id'], s['manifest_sha256']) not in registered]
 

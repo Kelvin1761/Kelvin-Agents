@@ -7,6 +7,12 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 
+def registration_month(domain, instant):
+    """Use the domain's local calendar for monthly registration limits."""
+    zone = 'Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney'
+    return instant.astimezone(ZoneInfo(zone)).strftime('%Y-%m')
+
+
 def connect(root):
     path = Path(root) / 'learning' / 'registrations.sqlite'
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,14 +75,21 @@ def reconcile(root, rows):
         at = manifest['registered_at']
         dt = datetime.fromisoformat(at.replace('Z', '+00:00'))
         if dt.tzinfo is None or manifest['arm_id'] != arm or row.get('at') != at: raise ValueError('invalid manifest registration')
-        committed.append((dt.astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m'), manifest['dsl']['domain'], arm, sha, at))
+        domain = manifest['dsl']['domain']
+        committed.append((registration_month(domain, dt), domain, arm, sha, at))
     evidence = {(month, domain, arm, sha) for month, domain, arm, sha, _ in committed}
     identities = {(arm, sha) for _, _, arm, sha in evidence}
     with connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
-        for month, domain, arm, sha in db.execute("SELECT month, domain, arm_id, manifest_sha256 FROM slots").fetchall():
+        for month, domain, arm, sha, stored_at in db.execute("SELECT month, domain, arm_id, manifest_sha256, registered_at FROM slots").fetchall():
             if (arm, sha) in identities and (month, domain, arm, sha) not in evidence:
-                raise ValueError('quota ledger inconsistency: slot identity mismatch')
+                # Migrate only the historical HKJC Sydney-month error, never a
+                # different domain, timestamp or arbitrary inconsistent slot.
+                match = next(row for row in committed if row[2:4] == (arm, sha))
+                old_month = datetime.fromisoformat(match[4].replace('Z', '+00:00')).astimezone(ZoneInfo('Australia/Sydney')).strftime('%Y-%m')
+                if domain != 'hkjc' or match[1] != domain or month != old_month or stored_at != match[4]:
+                    raise ValueError('quota ledger inconsistency: slot identity mismatch')
+                db.execute('DELETE FROM slots WHERE month=? AND domain=? AND arm_id=? AND manifest_sha256=?', (month, domain, arm, sha))
         for month, domain, arm, sha, at in committed:
             existing = db.execute('SELECT arm_id, manifest_sha256, registered_at FROM slots WHERE month=? AND domain=?', (month, domain)).fetchone()
             if existing and existing != (arm, sha, at): raise ValueError('quota ledger conflict')
