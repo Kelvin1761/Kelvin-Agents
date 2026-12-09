@@ -553,3 +553,22 @@ def test_corrupted_witness_chain_is_offline(tmp_path, monkeypatch):
     chain.log.write_text('corrupt\n')
     with pytest.raises(observer.WitnessOffline):
         observer.first_observation('au', 'a' * 64, NOW)
+
+
+def test_new_quarter_requires_frozen_verdict_and_records_supersedes(tmp_path):
+    arm, package = setup(tmp_path)
+    run(tmp_path, arm, package)
+    rows = Chain(tmp_path, 'registrations').verify()
+    with pytest.raises(ValueError, match='no frozen verdict'):
+        registry.superseded_registrations(tmp_path, rows, arm, 'H-other', '2026Q4')
+    sha = rows[0]['manifest_sha256']
+    manifest = json.loads((tmp_path / 'learning/arms/arm-1' / (sha + '.json')).read_text())
+    verdict = {'family': arm['family'], 'family_sha256': manifest['family_digest'],
+               'arms': {'arm-1': {'frozen_sha256': manifest['power_report']['frozen']['sha256'],
+                                  'evaluation': {'verdict': 'FAIL'}}}}
+    target = tmp_path / 'forward_verdicts' / ('learning-' + arm['family'] + '.json')
+    target.parent.mkdir(); target.write_text(json.dumps(verdict))
+    assert registry.superseded_registrations(tmp_path, rows, arm, 'H-1', '2026Q4') == [
+        {'arm_id': 'arm-1', 'manifest_sha256': sha}]
+    with pytest.raises(ValueError, match='already registered'):
+        registry.superseded_registrations(tmp_path, rows, arm, 'H-1', '2026Q3')

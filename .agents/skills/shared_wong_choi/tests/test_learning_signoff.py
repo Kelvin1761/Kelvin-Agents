@@ -106,8 +106,8 @@ def test_bad_existing_signoff_and_family_closure_pending(tmp_path):
         result = mock_runner(tmp_path)(*args)
         registry.close_family(tmp_path, 'au-L4-2026Q3', now=NOW)
         return result
-    assert signoff.review_and_register(path, 'H-1', root=tmp_path, now=NOW,
-                                      runner=close_during_review) == {'status': 'pending'}
+    result = signoff.review_and_register(path, 'H-1', root=tmp_path, now=NOW, runner=close_during_review)
+    assert result['status'] == 'pending' and 'family closed' in result['reason']
 
 
 def test_family_extra_fields_not_sent(tmp_path):
@@ -122,3 +122,43 @@ def test_family_extra_fields_not_sent(tmp_path):
         assert 'family_id' in brief
         return None
     assert signoff.review_proposal(path, root=tmp_path, now=NOW, runner=inspect)['status'] == 'pending'
+
+
+def test_duplicate_delegation_timestamp_rejected(tmp_path):
+    setup(tmp_path)
+    path = tmp_path / 'learning/proposals/2026Q3/au/arm-1.json'
+    def conflicting(*args):
+        result = mock_runner(tmp_path)(*args)
+        log = tmp_path / 'codex_delegations.jsonl'
+        row = json.loads(log.read_text())
+        row['ok'] = False
+        log.write_text(json.dumps(row) + '\n' + log.read_text())
+        return result
+    result = signoff.review_proposal(path, root=tmp_path, now=NOW, runner=conflicting)
+    assert result['status'] == 'pending' and 'duplicate' in result['reason']
+
+
+def test_deep_and_oversized_json_remain_pending(tmp_path):
+    setup(tmp_path)
+    path = tmp_path / 'learning/proposals/2026Q3/au/arm-1.json'
+    for raw in (b'[' * 2000 + b'0' + b']' * 2000, b' ' * (signoff.MAX_JSON_BYTES + 1)):
+        path.write_bytes(raw)
+        path.with_suffix('.sha256').write_text(hashlib.sha256(raw).hexdigest())
+        result = signoff.review_proposal(path, root=tmp_path, now=NOW)
+        assert result['status'] == 'pending' and result['reason']
+
+
+def test_nested_extra_fields_never_in_brief(tmp_path):
+    setup(tmp_path)
+    path = tmp_path / 'learning/proposals/2026Q3/au/arm-1.json'
+    proposal, data, hashes = signoff.attachments(path, tmp_path)
+    proposal['power']['dev_corpus']['secret'] = 'SECRET_NESTED'
+    result = json.loads(data['power'])
+    result['runs']['runs'][0]['secret'] = 'SECRET_RUN'
+    data['power'] = json.dumps(result).encode()
+    family = json.loads(data['family'])
+    family['extra'] = {'secret': 'SECRET_FAMILY'}
+    data['family'] = json.dumps(family).encode()
+    brief = signoff.make_brief(proposal, data, hashes)
+    assert 'SECRET_' not in brief
+    assert 'pass_rate' in brief and 'verdict' in brief

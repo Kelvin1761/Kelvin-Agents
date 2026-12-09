@@ -17,6 +17,7 @@ import learning_proposer
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'codex_delegate.py'
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 FAMILY_FIELDS = frozenset({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
+MAX_JSON_BYTES = 2 * 1024 * 1024
 SOL = re.compile(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])')
 
 
@@ -28,7 +29,7 @@ def attachments(proposal_path, root):
     # Construct paths ourselves; never follow proposal-provided corpus paths.
     import learning_registry
     path, relative = learning_registry.formal_proposal_path(proposal_path, root)
-    raw = path.read_bytes()
+    raw = read_json_bytes(path)
     if learning_proposer.proposal_digest(path) != digest(raw):
         raise ValueError('proposal seal mismatch')
     p = dsl.load_dsl_json(raw.decode())
@@ -54,7 +55,7 @@ def attachments(proposal_path, root):
     data = {}
     for name, item in paths.items():
         if item.is_symlink(): raise ValueError('attachment symlink rejected')
-        data[name] = item.read_bytes()
+        data[name] = read_json_bytes(item) if name in {'proposal', 'power', 'screen', 'family', 'weights'} else item.read_bytes()
     hashes = {k: digest(v) for k, v in data.items()}
     if (hashes['power'] != power.get('result_sha256') or hashes['dev'] != power.get('dev_corpus', {}).get('sha256')
             or hashes['screen'] != p.get('screen_sha256') or hashes['rules'] != p['metadata']['source_atomic_sha256']
@@ -84,21 +85,92 @@ def _delegate(brief, timeout):
         return match.group(1), output.read_text(encoding='utf-8')
 
 
+def read_json_bytes(path):
+    with path.open('rb') as handle:
+        raw = handle.read(MAX_JSON_BYTES + 1)
+    if len(raw) > MAX_JSON_BYTES:
+        raise ValueError('JSON exceeds size limit')
+    return raw
+
+
+def _select(obj, schema):
+    if not isinstance(obj, dict):
+        raise ValueError('expected object in brief')
+    out = {}
+    for key, subschema in schema.items():
+        if key not in obj:
+            continue
+        value = obj[key]
+        if value is None and key == 'split':
+            out[key] = None
+        elif subschema is None:
+            if not isinstance(value, (str, int, float, bool, type(None))):
+                raise ValueError('expected scalar in brief: ' + key)
+            out[key] = value
+        elif isinstance(subschema, list):
+            if not isinstance(value, list): raise ValueError('expected list in brief: ' + key)
+            out[key] = [_select(v, subschema[0]) if isinstance(subschema[0], dict) else
+                        _scalar_list(v) if subschema[0] == 'list' else _scalar(v) for v in value]
+        else:
+            out[key] = _select(value, subschema)
+    return out
+
+
+def _scalar(value):
+    if not isinstance(value, (str, int, float, bool, type(None))): raise ValueError('expected scalar')
+    return value
+
+
+def _scalar_list(value):
+    if isinstance(value, list): return [_scalar_list(v) for v in value]
+    return _scalar(value)
+
+
+def _schema(fields):
+    return dict.fromkeys(fields.split())
+
+
+DSL_SCHEMA = _schema('domain template_id direction ruler family N min_days end_date') | {'cohort': [None], 'params': _schema('gap_pp')}
+META_SCHEMA = _schema('arm_id baseline source_atomic_sha256 fit_cutoff sample_unit ordering cutoff_rule')
+POWER_SCHEMA = _schema('status pass_rate gap_pp coverage seeds window result_sha256') | {
+    'baseline': _schema('window_end configured_window_end contract_dev_end window_end_clamped path sha256'),
+    'dev_corpus': _schema('rows min_date max_date path sha256'),
+    'inputs': _schema('gap_pp coverage'),
+    'frozen': _schema('status sha256 program_sha256') | {'weights': _schema('days36_89')},
+}
+PROPOSAL_SCHEMA = _schema('arm_id domain quarter born status screen_sha256 proposal_sha256') | {
+    'dsl': DSL_SCHEMA, 'metadata': META_SCHEMA, 'power': POWER_SCHEMA,
+    'split': _schema('domain keys_sha256 version manifest_sha256')}
+FAMILY_SCHEMA = _schema('family_id domain quarter alpha correction sealed_at sealed_late sha256') | {'members': ['list']}
+RESULT_SCHEMA = _schema('arm_id domain gap_pp coverage dev_corpus_sha256') | {
+    'runs': {'runs': [_schema('seed verdict')]}}
+WEIGHTS_SCHEMA = _schema('arm_id same_mechanism_as program_sha256') | {
+    'terms': [_schema('key kind name op value lower_exclusive bin')],
+    'weights': _schema('days36_89'),
+    'fit': _schema('fit_cutoff devdata_sha256 limit_exclusive max_date source snapshot_sources_sha256 snapshot_meetings')}
+
+
 def make_brief(proposal, data, hashes):
+    # Every object is rebuilt from its own schema, including nested objects.
+    safe = {'attachment_sha256': _select(hashes, _schema('proposal power dev screen family rules weights')),
+            'proposal': _select(proposal, PROPOSAL_SCHEMA),
+            'power_result': _select(dsl.load_dsl_json(data['power'].decode()), RESULT_SCHEMA),
+            'family': _select(dsl.load_dsl_json(data['family'].decode()), FAMILY_SCHEMA),
+            'rules': data['rules'].decode(),
+            'weights': _select(dsl.load_dsl_json(data['weights'].decode()), WEIGHTS_SCHEMA) if 'weights' in data else None}
     return ('Review registration eligibility only; no KEEP, deployment or model change. '
-                 'Use only the supplied material; do not read files, run commands or browse. '
-                 'Finish with exactly one line VERDICT: SHIP or VERDICT: FIX.\n' +
-                 json.dumps({'attachment_sha256': hashes, 'proposal': proposal,
-                             'power_result': json.loads(data['power']), 'family': {k: v for k, v in json.loads(data['family']).items() if k in FAMILY_FIELDS},
-                             'rules': data['rules'].decode(),
-                             'weights': json.loads(data['weights']) if 'weights' in data else None}, ensure_ascii=False))
+            'Use only the supplied material; do not read files, run commands or browse. '
+            'Finish with exactly one line VERDICT: SHIP or VERDICT: FIX.\n' + json.dumps(safe, ensure_ascii=False))
 
 
 def find_provenance(root, model, review_sha, signed, prompt_sha, *, earliest=None):
     signed_ts = datetime.fromisoformat(signed.replace('Z', '+00:00')).timestamp()
     matches = []
+    rows = []
     for line in (root / 'codex_delegations.jsonl').read_text(encoding='utf-8').splitlines():
-        row = json.loads(line)
+        if len(line.encode('utf-8')) > MAX_JSON_BYTES: raise ValueError('delegation JSON exceeds size limit')
+        row = dsl.load_dsl_json(line)
+        rows.append(row)
         if not isinstance(row, dict):
             raise ValueError('invalid delegation row')
         ts = row.get('ts')
@@ -110,6 +182,8 @@ def find_provenance(root, model, review_sha, signed, prompt_sha, *, earliest=Non
             matches.append({'ts': ts, 'thread_id': row['thread_id'], 'output_sha256': review_sha})
     if len(matches) != 1:
         raise ValueError('missing or ambiguous review provenance')
+    if sum(1 for row in rows if row.get('ts') == matches[0]['ts']) != 1:
+        raise ValueError('duplicate delegation timestamp')
     return matches[0]
 
 
@@ -120,12 +194,12 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         # Reuse an intact SHIP for retries instead of creating conflicting signatures.
         for existing in sorted((root / 'learning/signoffs').glob('*.json')):
             try:
-                stored = dsl.load_dsl_json(existing.read_text(encoding='utf-8'))
+                stored = dsl.load_dsl_json(read_json_bytes(existing).decode('utf-8'))
                 if not isinstance(stored['signoff'], dict) or stored['signoff'].get('proposal_sha256') != hashes['proposal']:
                     continue
                 verify_bundle(root, proposal_path, stored['signoff'], existing.stem)
                 return {'status': 'signed', 'signoff': stored['signoff'], 'bundle_sha256': existing.stem}
-            except (OSError, ValueError, KeyError, TypeError):
+            except Exception:
                 continue
         # Dev corpus is summarised in the sealed proposal; do not expose unrelated files.
         brief = make_brief(proposal, data, hashes)
@@ -155,8 +229,8 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         except FileExistsError:
             if target.is_symlink() or target.read_bytes() != raw: raise ValueError('signoff collision')
         return {'status': 'signed' if decision == 'SHIP' else 'pending', 'signoff': signoff, 'bundle_sha256': sha}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError):
-        return {'status': 'pending'}
+    except Exception as exc:
+        return {'status': 'pending', 'reason': f'{type(exc).__name__}: {exc}'}
 
 
 def verify_bundle(root, proposal_path, signoff, bundle_sha):
@@ -165,7 +239,7 @@ def verify_bundle(root, proposal_path, signoff, bundle_sha):
     path = root / 'learning/signoffs' / (bundle_sha + '.json')
     if path.is_symlink() or path.parent.is_symlink(): raise ValueError('signoff symlink rejected')
     try:
-        raw = path.read_bytes()
+        raw = read_json_bytes(path)
         bundle = dsl.load_dsl_json(raw.decode())
         proposal, data, hashes = attachments(proposal_path, root)
         if not isinstance(signoff, dict): raise ValueError('invalid signoff')
@@ -175,8 +249,8 @@ def verify_bundle(root, proposal_path, signoff, bundle_sha):
                 or digest(bundle['review'].encode()) != signoff['review_sha256']
                 or verdict(bundle['review']) != 'SHIP' or signoff['verdict'] != 'SHIP'):
             raise ValueError('signoff bundle mismatch')
-    except (OSError, KeyError, TypeError, UnicodeError, AttributeError, OverflowError) as exc:
-        raise ValueError('invalid signoff bundle') from exc
+    except Exception as exc:
+        raise ValueError(f'invalid signoff bundle: {type(exc).__name__}: {exc}') from exc
 
 
 def review_and_register(proposal_path, hypothesis_id, *, root=None, runner=None, now=None, timeout=1800):
@@ -187,11 +261,11 @@ def review_and_register(proposal_path, hypothesis_id, *, root=None, runner=None,
     if result['status'] != 'signed':
         return {'status': 'pending'}
     try:
-        candidate = dsl.load_dsl_json(Path(proposal_path).read_text(encoding='utf-8'))
+        candidate = dsl.load_dsl_json(read_json_bytes(Path(proposal_path)).decode('utf-8'))
         package = {'metadata': candidate['metadata'], 'signoff': result['signoff'],
                    'bundle_sha256': result['bundle_sha256']}
         manifest = learning_registry.register(candidate['dsl'], hypothesis_id, package,
                                               proposal=proposal_path, root=root, now=now)
         return {'status': 'registered', 'manifest_sha256': manifest}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
-        return {'status': 'pending'}
+    except Exception as exc:
+        return {'status': 'pending', 'reason': f'{type(exc).__name__}: {exc}'}
