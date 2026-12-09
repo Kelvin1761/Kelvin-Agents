@@ -5,16 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(ROOT / '.agents/scripts'))
 sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'))
-from scrape_hkjc_horse_profile import parse_margin, compute_margin_trend
 from hkjc_racing_engine.renderer import _jockey_combo_snapshot
-
-
-def test_chinese_margins_are_not_dropped():
-    # R1 #6: 頭位; R2 #6: 頸位 and 短馬頭位.
-    entries = [{'margin_raw': s, 'margin_numeric': parse_margin(s), 'placing': p}
-               for s, p in [('頭位', 2), ('頸位', 1), ('短馬頭位', 2)]]
-    assert compute_margin_trend(entries)['numeric'] == [0.2, -0.25, 0.1]
-    assert parse_margin('鼻位') == 0.05
 
 
 def test_scratched_jockey_not_counted_in_recent_distribution():

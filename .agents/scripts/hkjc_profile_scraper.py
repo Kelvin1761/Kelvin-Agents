@@ -90,11 +90,6 @@ def parse_margin_cn(margin_str: str) -> Optional[float]:
         return 0.0  # Winner
     
     s = margin_str.strip()
-
-    # Use the profile parser's shared HKJC aliases and numeric convention.
-    shared = parse_margin(s)
-    if shared is not None:
-        return shared
     
     # Direct lookup
     if s in MARGIN_CN_MAP:

@@ -2520,9 +2520,11 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     unmatched_dates = [r.get('date', '') for r in races
                        if p_entries and not _profile_for_race(r, p_entries)]
     
-    # The racecard is the trainer for this meeting; the previous run's
-    # profile trainer may belong to the former stable after a transfer.
-    trainer = horse.get('trainer', '') or (profile_data.get('trainer', '') if profile_data else '')
+    # Prefer SSR trainer, but keep the formguide trainer as a fallback for
+    # debutants or runners without profile enrichment.
+    trainer = profile_data.get('trainer', '') if profile_data else ''
+    if not trainer:
+        trainer = horse.get('trainer', '')
     
     # Header
     header_parts = [f"### 馬號 {horse['num']} — {horse['name']}"]
