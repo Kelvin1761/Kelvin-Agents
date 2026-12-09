@@ -35,9 +35,11 @@ fi
 
 # nvm 唔會喺 launchd 底下 load，所以直接揀最新一個裝好嘅 node bin。
 NODE_BIN=""
-for candidate in "$HOME"/.nvm/versions/node/*/bin(N); do
+setopt null_glob
+for candidate in "$HOME"/.nvm/versions/node/*/bin; do
   NODE_BIN="$candidate"
 done
+unsetopt null_glob
 [ -n "$NODE_BIN" ] && PATH="$NODE_BIN:$PATH"
 PATH="/usr/local/bin:/opt/homebrew/bin:$PATH:/usr/bin:/bin:/usr/sbin:/sbin"
 export PATH
@@ -100,33 +102,41 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
       WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward；今次用現有版本，要人手合併 origin/main"
     else
-      MAP_BAK="$(mktemp -t wc_mapping)"
-      cp "$MAPPING" "$MAP_BAK" 2>/dev/null || true
+      # 新版對應表已經寫去資料根 runtime cache，唔再改 repo 檔；
+      # 只有舊式遺留（repo 檔本身 dirty）先做備份／checkout／並集合併，免得無故改寫 repo 檔變 dirty。
+      if git diff --quiet -- "$MAPPING" 2>/dev/null; then
+        if ! git merge --ff-only --quiet origin/main 2>/dev/null; then
+          WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
+        fi
+      else
+        MAP_BAK="$(mktemp -t wc_mapping)"
+        cp "$MAPPING" "$MAP_BAK" 2>/dev/null || true
 
-      restore_mapping() {
-        if [ -n "${MAP_BAK:-}" ] && [ -s "$MAP_BAK" ]; then
-          /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK" \
-            >/dev/null 2>&1 || cp "$MAP_BAK" "$MAPPING"
+        restore_mapping() {
+          if [ -n "${MAP_BAK:-}" ] && [ -s "$MAP_BAK" ]; then
+            /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK" \
+              >/dev/null 2>&1 || cp "$MAP_BAK" "$MAPPING"
+            rm -f "$MAP_BAK"
+            MAP_BAK=""
+          fi
+        }
+        trap restore_mapping EXIT HUP INT TERM
+
+        git checkout --quiet -- "$MAPPING" 2>/dev/null || true
+        if git merge --ff-only --quiet origin/main 2>/dev/null; then
+          if [ -s "$MAP_BAK" ] && ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK"; then
+            cp "$MAP_BAK" "$MAPPING"
+            print -r -- "FATAL: 更新 code 後合併 meeting-ID mapping 失敗；已還原本機 mapping，今次唔開工" >&2
+            exit 1
+          fi
           rm -f "$MAP_BAK"
           MAP_BAK=""
+        else
+          restore_mapping
+          WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
         fi
-      }
-      trap restore_mapping EXIT HUP INT TERM
-
-      git checkout --quiet -- "$MAPPING" 2>/dev/null || true
-      if git merge --ff-only --quiet origin/main 2>/dev/null; then
-        if [ -s "$MAP_BAK" ] && ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" "$MAPPING" "$MAP_BAK"; then
-          cp "$MAP_BAK" "$MAPPING"
-          print -r -- "FATAL: 更新 code 後合併 meeting-ID mapping 失敗；已還原本機 mapping，今次唔開工" >&2
-          exit 1
-        fi
-        rm -f "$MAP_BAK"
-        MAP_BAK=""
-      else
-        restore_mapping
-        WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
+        trap - EXIT HUP INT TERM
       fi
-      trap - EXIT HUP INT TERM
     fi
   fi
   if [ -n "$WC_AU_CODE_UPDATE_WARNING" ]; then
