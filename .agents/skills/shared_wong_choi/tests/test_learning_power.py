@@ -9,14 +9,15 @@ from learning_power import power_check
 
 @pytest.mark.parametrize(('rate', 'status'), [(.499, 'rejected_power'), (.5, 'queued_power'),
                                                (.799, 'queued_power'), (.8, 'power_ok')])
-def test_boundaries(rate, status):
+@pytest.mark.parametrize('domain', ['au', 'hkjc'])
+def test_boundaries(rate, status, domain):
     seen = []
     def runner(*args):
         seen.append(args)
         return {'runs': [{'seed': i, 'verdict': 'PASS' if i < round(rate * 1000) else 'REJECT'} for i in range(1000)]}
-    result = power_check({'domain': 'au', 'gap_pp': 4, 'coverage': .2}, base='dev.json', runner=runner)
+    result = power_check({'domain': domain, 'gap_pp': 4, 'coverage': .2}, base='dev.json', runner=runner)
     assert result['status'] == status
-    assert seen == [('au', 'dev.json', 4, .2)]
+    assert seen == [(domain, 'dev.json', 4, .2)]
 
 
 def test_missing_profile_and_runner_error():

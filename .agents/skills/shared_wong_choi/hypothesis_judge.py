@@ -44,6 +44,14 @@ DESIGN_EFFECT = 1.5      # 同場馬／同場波嘅腿互相相關（Sol）：�
 BOOT = 2000
 
 
+def hk_today():
+    scripts = REPO / ".agents" / "skills" / "hkjc_racing" / "hkjc_wong_choi_auto" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine.live_priors import hk_today as today
+    return today()
+
+
 def control_root() -> Path:
     for var in ("WONGCHOI_CONTROL_STATE_ROOT", "WC_TEST_CONTROL_ROOT"):
         override = os.environ.get(var, "").strip()
@@ -61,21 +69,22 @@ def ledger_path() -> Path:
 
 # ---------------------------------------------------------------- 數據（同覆盤同一套組別定義）
 
-def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
+def racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False, sealed_hkjc_atoms=False) -> list[dict]:
     """sealed_au_atoms：False＝唔驗；True＝驗晒所有封存組別；集合＝只驗呢啲（其餘封存組別剔走，唔使見證）。"""
     from learning_snapshot_observer import observation_batch
     with observation_batch():
-        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms)
+        return _racing_rows(platform, since, until, sealed_au_atoms=sealed_au_atoms, sealed_hkjc_atoms=sealed_hkjc_atoms)
 
 
-def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False) -> list[dict]:
+def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False, sealed_hkjc_atoms=False) -> list[dict]:
     """born 之後（since 唔包）到 until 嘅每匹馬：hit3、p_top3、cohorts。同 post_review 同一套機率同組別。"""
     import model_probability as M
     import post_review as PR
     root = M.default_root(platform)
     core = PR._core()
     nxt = (Date.fromisoformat(until) + timedelta(days=1)).isoformat()
-    races, _ = M.collect(platform, root, until=nxt)
+    kwargs = {"fail_offline": True} if platform == "hkjc" and sealed_hkjc_atoms else {}
+    races, _ = M.collect(platform, root, until=nxt, **kwargs)
     races = [r for r in races if r.get("published_at")]
     wf = M.walk_forward(races, platform)
     want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
@@ -91,6 +100,11 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
                     got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
                 finally:
                     PR._SKIP_NEW_ATOMS.reset(token)
+            elif platform == "hkjc" and sealed_hkjc_atoms is not False:
+                got, recon = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                if recon.get("reason") == "offline" and sealed_hkjc_atoms:
+                    from wongchoi_paths import SnapshotArchiveOffline
+                    raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
             else:
                 got, _ = PR.meeting_detail(platform, m, core)
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
@@ -106,6 +120,11 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
                         row["cohorts"], snapshots.get(r["meeting"]),
                         {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])},
                         allowed=None if sealed_au_atoms is True else frozenset(sealed_au_atoms))
+                if platform == "hkjc" and sealed_hkjc_atoms is not False:
+                    row["cohorts"] = verified_quarterly_hkjc_cohorts(
+                        row["cohorts"], snapshots.get(r["meeting"]),
+                        {"meeting": r["meeting"], "race": int(r["race"]), "horse_no": int(x["n"])},
+                        allowed=None if sealed_hkjc_atoms is True else frozenset(sealed_hkjc_atoms))
                 if x.get("m_top3") is not None:
                     row["p_mkt"] = x["m_top3"]
                 rows.append(row)
@@ -115,6 +134,46 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
 QUARTERLY_SEALED_AU_ATOMS = frozenset({
     "venue:同場未上過名", "prep:休後第三仗", "trip:大幅縮程",
 })
+
+QUARTERLY_SEALED_HKJC_ATOMS = frozenset({
+    "draw:1檔", "days:隔 ≤14 日", "days:隔 15–35 日",
+    "days:隔 36–89 日", "days:休 ≥90 日",
+})
+
+
+def verified_quarterly_hkjc_cohorts(cohorts, snapshot, key, *, allowed=None):
+    """Rebuild enabled HKJC atoms from witnessed, byte-bound prerace evidence."""
+    from learning_sealed_extract import validate_sealed_extract
+    from learning_snapshot_observer import WitnessOffline
+    labels = set(cohorts) - QUARTERLY_SEALED_HKJC_ATOMS
+    candidates = QUARTERLY_SEALED_HKJC_ATOMS if allowed is None else QUARTERLY_SEALED_HKJC_ATOMS & frozenset(allowed)
+    if not candidates or snapshot is None:
+        return labels
+    try:
+        manifest = (snapshot / 'manifest.json').read_bytes()
+        seal = json.loads((snapshot / 'Race_Start_Times.sealed.json').read_bytes())
+        names = {f"Race_{key['race']}_Logic.json", 'Race_Start_Times.sealed.json', 'Extraction_Readiness.json'}
+        for entry in seal['source'].values():
+            name = entry['name']
+            if not isinstance(name, str) or Path(name).name != name:
+                return labels
+            names.add(name)
+        sources = {name: (snapshot / name).read_bytes() for name in names}
+        ok, _, evidence = validate_sealed_extract(
+            'hkjc', None, {'meeting': key['meeting'], 'race': key['race']},
+            manifest_bytes=manifest, sources=sources, extractor_id='hkjc-v1')
+        if not ok or evidence['observed_at'] is None:
+            return labels
+        for atom in candidates:
+            ok, _, evidence = validate_sealed_extract('hkjc', atom, key, manifest_bytes=manifest,
+                                                       sources=sources, extractor_id='hkjc-v1')
+            if ok and evidence['observed_at'] is not None:
+                labels.add(atom)
+    except WitnessOffline:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return labels
 
 
 def verified_quarterly_au_cohorts(cohorts, snapshot, key, *, allowed=None):
@@ -152,8 +211,12 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
     return result
 
 
-def rows_for(domain: str, since: str, until: str) -> list[dict]:
-    return racing_rows(domain, since, until) if domain in ("au", "hkjc") else sports_rows(domain, since, until)
+def rows_for(domain: str, since: str, until: str, needed=None) -> list[dict]:
+    """needed：呢條假設要驗嘅 HKJC 封存組別；None＝驗晒（舊行為），空集＝唔觸發見證。"""
+    if domain == "hkjc":
+        return racing_rows(domain, since, until,
+                           sealed_hkjc_atoms=True if needed is None else frozenset(needed))
+    return racing_rows(domain, since, until) if domain == "au" else sports_rows(domain, since, until)
 
 
 # ---------------------------------------------------------------- 判
@@ -211,22 +274,30 @@ def _effective_state(h: dict) -> str:
 
 def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledger: Path | None = None) -> dict:
     """先喺鎖外面計（讀成個窗口要幾分鐘，唔好阻住 review_ai.register），之後攞鎖重讀帳、只更新仲係 watching 嘅。"""
-    today = today or Date.today().isoformat()
+    default_today = today or Date.today().isoformat()
     path = Path(ledger) if ledger is not None else ledger_path()
     if not path.exists():
         return {"judged": [], "watching": 0}
-    todo = [h for h in _read_ledger(path)
-            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < today
+    entries = _read_ledger(path)
+    hk_date = today or (hk_today().isoformat() if any(h.get("domain") == "hkjc" for h in entries) else default_today)
+    todo = [h for h in entries
+            if _effective_state(h) == "watching" and not h.get("judged_at") and str(h.get("born") or "") < (hk_date if h.get("domain") == "hkjc" else default_today)
             and h.get("born")]
     cache: dict[tuple, list] = {}
     updates: dict[str, dict] = {}
     basis: dict[str, tuple] = {}
     for h in todo:
-        key = (h.get("domain"), h["born"])
+        today = hk_date if h.get("domain") == "hkjc" else default_today
+        needed = (frozenset(h.get("cohort") or ()) & QUARTERLY_SEALED_HKJC_ATOMS
+                  if h.get("domain") == "hkjc" else None)
+        key = (h.get("domain"), h["born"], needed)
         basis[h["id"]] = _basis(h)
         if key not in cache:
             try:
-                cache[key] = rows_fn(h["domain"], h["born"], today)
+                # 只驗呢條假設用到嘅封存組別：見證離線唔會卡住無關假設。
+                cache[key] = (rows_for(h["domain"], h["born"], today, needed=needed)
+                              if rows_fn is rows_for and needed is not None
+                              else rows_fn(h["domain"], h["born"], today))
             except Exception as exc:  # noqa: BLE001 —— 一個 domain 讀唔到唔阻其他
                 updates[h["id"]] = {"last_error": f"{type(exc).__name__}: {exc}", "checked_at": today}
                 continue

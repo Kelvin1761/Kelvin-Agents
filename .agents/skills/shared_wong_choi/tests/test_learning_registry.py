@@ -578,3 +578,9 @@ def test_new_quarter_requires_frozen_verdict_and_records_supersedes(tmp_path):
         {'arm_id': 'arm-1', 'manifest_sha256': sha}]
     with pytest.raises(ValueError, match='already registered'):
         registry.superseded_registrations(tmp_path, rows, arm, 'H-1', '2026Q3')
+
+
+def test_registration_and_proposal_dates_follow_domain_timezone():
+    instant = datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc)
+    assert registry.registration_day('hkjc', instant).isoformat() == '2026-12-31'
+    assert registry.registration_day('au', instant).isoformat() == '2027-01-01'

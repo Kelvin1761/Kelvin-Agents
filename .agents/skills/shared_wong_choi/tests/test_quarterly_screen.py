@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import quarterly_screen as q
 import learning_arm_dsl as dsl
+import learning_sealed_extract  # Load before tests monkeypatch the DSL catalogue.
 
 
 def test_holm_known_vector_and_missing():
@@ -496,3 +497,80 @@ def test_family_without_new_atoms_skips_witness(monkeypatch):
     key = {'meeting': 'm', 'race': 1, 'horse_no': 1}
     got = q.judge.verified_quarterly_au_cohorts({atom, 'days:other'}, None, key, allowed=frozenset())
     assert got == {'days:other'}
+
+
+def test_hkjc_quarterly_atoms_are_witnessed_and_frozen(tmp_path, monkeypatch):
+    import hashlib
+    from datetime import datetime, timezone
+    import learning_snapshot_observer as observer
+    from test_learning_time_join import _fixture, _raw
+
+    _, key, manifest, sources = _fixture('hkjc')
+    logic = json.loads(sources['Race_1_Logic.json'])
+    logic['horses']['1']['barrier'] = 1
+    sources['Race_1_Logic.json'] = _raw(logic)
+    manifest['files'] = [{'name': n, 'sha256': hashlib.sha256(b).hexdigest()} for n, b in sources.items()]
+    (tmp_path / 'manifest.json').write_bytes(_raw(manifest))
+    for name, raw in sources.items():
+        (tmp_path / name).write_bytes(raw)
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc))
+    read = lambda: q.judge.verified_quarterly_hkjc_cohorts({'days:隔 36–89 日'}, tmp_path, key)
+    assert read() == {'draw:1檔', 'days:隔 36–89 日'}
+    (tmp_path / 'future.json').write_text('{"barrier": 12}')
+    assert read() == {'draw:1檔', 'days:隔 36–89 日'}
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **k: None)
+    assert read() == set()
+    def offline(*args, **kwargs):
+        raise observer.WitnessOffline('offline')
+    monkeypatch.setattr(observer, 'first_observation', offline)
+    with pytest.raises(observer.WitnessOffline):
+        read()
+
+
+def test_hkjc_family_scope_skips_unneeded_witness(tmp_path, monkeypatch):
+    import learning_sealed_extract as ext
+    monkeypatch.setattr(ext, 'validate_sealed_extract', lambda *a, **k: pytest.fail('unneeded witness'))
+    key = {'meeting': 'm', 'race': 1, 'horse_no': 1}
+    assert q.judge.verified_quarterly_hkjc_cohorts(
+        {'draw:1檔', 'other'}, tmp_path, key, allowed=frozenset()) == {'other'}
+
+
+def test_hkjc_quarter_boundary_uses_hong_kong_time():
+    instant = datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc)
+    assert q.make_family('hkjc', '2027Q1', instant)['sealed_late'] is False
+    assert q.make_family('au', '2027Q1', instant)['sealed_late'] is True
+    with pytest.raises(ValueError, match='not ended'):
+        q.screen('hkjc', '2026Q4', now=instant, force=True)
+
+
+def test_rows_for_hkjc_scopes_sealed_atoms(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(q.judge, 'racing_rows', lambda d, s, u, **kw: seen.setdefault('kw', kw) and [])
+    q.judge.rows_for('hkjc', '2026-12-01', '2026-12-08', needed=frozenset())
+    assert seen['kw'] == {'sealed_hkjc_atoms': frozenset()}
+
+
+def test_register_hkjc_born_uses_hong_kong_date(monkeypatch, tmp_path):
+    import review_ai
+    captured = {}
+    monkeypatch.setattr(review_ai, 'ledger_path', lambda: tmp_path / 'h.jsonl')
+    monkeypatch.setattr(review_ai, '_register_locked', lambda path, domain, day, born, *a: captured.setdefault('born', born) and 0)
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    review_ai.register('hkjc', '2026-12-01', [])
+    assert captured['born'] == datetime.now(ZoneInfo('Asia/Hong_Kong')).date().isoformat()
+
+
+def test_one_domain_not_due_does_not_block_others(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            # 悉尼已過到期日，香港仲未（2026-10-07 14:30Z：悉尼 10-08 01:30，香港 10-07 22:30）
+            return cls(2026, 10, 7, 14, 30, tzinfo=timezone.utc)
+    ran = []
+    monkeypatch.setattr(q, 'datetime', Clock)
+    monkeypatch.setattr(q.judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(q, 'screen', lambda d, *a, **k: ran.append(d) or 'skipped')
+    q.main(['run', '--quarter', '2026Q3'])
+    assert 'hkjc' not in ran and 'au' in ran

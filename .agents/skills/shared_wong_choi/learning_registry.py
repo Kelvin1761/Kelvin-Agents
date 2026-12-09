@@ -23,6 +23,10 @@ SHA = re.compile(r'^[0-9a-f]{64}$')
 SYDNEY = ZoneInfo('Australia/Sydney')
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 
+
+def registration_day(domain, instant):
+    return instant.astimezone(screen.domain_zone(domain)).date()
+
 def validate_proposal_split(candidate, root, domain, proposal_sha=None):
     split_ref = candidate.get('split')
     try:
@@ -309,7 +313,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if read_family_closure(root, obj.get('family')) is not None:
         raise ValueError('family closed: registration window ended')
     now = now or datetime.now(timezone.utc)
-    today = now.astimezone(ZoneInfo('Australia/Sydney')).date()
+    today = registration_day(obj['domain'], now)
     # read_family and validate_dsl currently obtain the root through this function.
     old = dsl.control_root
     try:
@@ -348,7 +352,7 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     if candidate.get('proposal_sha256') != learning_proposer.content_digest(candidate): raise ValueError('proposal content digest mismatch')
     proposal_time = dsl._utc(candidate['born'])
     if signed < proposal_time: raise ValueError('signoff before proposal born')
-    proposal_born = proposal_time.astimezone(SYDNEY).date()
+    proposal_born = registration_day(obj['domain'], proposal_time)
     if proposal_born > today or date.fromisoformat(metadata['fit_cutoff']) != proposal_born - timedelta(days=1): raise ValueError('invalid proposal fit cutoff')
     quarter = candidate.get('quarter')
     start, end = screen.quarter_bounds(quarter)

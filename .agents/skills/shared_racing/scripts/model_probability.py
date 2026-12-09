@@ -286,13 +286,16 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     return races, ("snapshot" if snapshot else "meeting_dir")
 
 
-def collect(platform: str, root: Path, until: str | None = None) -> tuple[list[dict], dict]:
+def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False) -> tuple[list[dict], dict]:
     core = _core()
     races, sources = [], defaultdict(int)
     for m in meeting_list(platform, root):
         if until and m.name[:10] >= until:
             continue
         got, src = collect_meeting(platform, m, core)
+        if fail_offline and src == "offline":
+            from wongchoi_paths import SnapshotArchiveOffline
+            raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
         sources[src] += 1
         races.extend(got)
     return races, dict(sources)
