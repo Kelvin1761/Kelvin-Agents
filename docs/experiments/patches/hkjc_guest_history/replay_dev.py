@@ -55,7 +55,7 @@ def sample_hash(meetings):
         if not match:
             raise ValueError(f'undated meeting: {meeting}')
         day = checked_date(match.group(1))
-        results = sorted(meeting.glob('*全日賽果.json'))
+        results = sorted(p for p in meeting.glob('*全日賽果.json') if not p.name.startswith('._'))
         if len(results) != 1:
             raise ValueError(f'expected one results file: {meeting}')
         data = json.loads(results[0].read_text(encoding='utf-8'))
