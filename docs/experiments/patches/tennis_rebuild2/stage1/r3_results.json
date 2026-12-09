@@ -1,0 +1,3087 @@
+{
+  "comment_counts_bo3": {
+    "2022": {
+      "Completed": 2042,
+      "Retired": 58,
+      "Walkover": 10
+    },
+    "2023": {
+      "Awarded": 1,
+      "Completed": 2118,
+      "Retired": 59,
+      "Walkover": 18
+    }
+  },
+  "matching_counts": {
+    "2022_eligible_odds": 2042,
+    "2022_fuzzy_matched": 197,
+    "2022_matched": 2029,
+    "2022_missing_points": 1,
+    "2022_no_name_pair": 11,
+    "2022_score_date_surface_mismatch": 1,
+    "2022_unmatched_or_ambiguous": 12,
+    "2023_eligible_odds": 2118,
+    "2023_fuzzy_matched": 254,
+    "2023_matched": 2098,
+    "2023_no_name_pair": 18,
+    "2023_score_date_surface_mismatch": 2,
+    "2023_unmatched_or_ambiguous": 20
+  },
+  "periods": {
+    "2022": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          0.0011056339861806378,
+          0.009126327996012689
+        ],
+        "estimate": 0.005042080197615359,
+        "groups": 187
+      },
+      "logloss": {
+        "market": 0.5964816860990558,
+        "residual": 0.6015237662966711
+      },
+      "n": 1563,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.027333333333333314,
+              0.3576801648517846
+            ],
+            "estimate": 0.16854545454545453,
+            "groups": 27
+          },
+          "selected": 110,
+          "settled": 110
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.12662891060038473,
+              0.03547187273840673
+            ],
+            "estimate": -0.04369736842105263,
+            "groups": 28
+          },
+          "selected": 760,
+          "settled": 760
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.050562692465112635,
+              0.12280640536056524
+            ],
+            "estimate": 0.03878947368421053,
+            "groups": 28
+          },
+          "selected": 760,
+          "settled": 760
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.12691756506767166,
+              0.033023569669247056
+            ],
+            "estimate": -0.04449999999999999,
+            "groups": 28
+          },
+          "selected": 760,
+          "settled": 760
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.14692171143119123,
+              0.062080699651652374
+            ],
+            "estimate": -0.04486388384754989,
+            "groups": 28
+          },
+          "selected": 551,
+          "settled": 551
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.16127026101703684,
+              -0.008007068015684467
+            ],
+            "estimate": -0.0864039408866995,
+            "groups": 28
+          },
+          "selected": 1218,
+          "settled": 1218
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.09719773276683025,
+              0.07205446848390823
+            ],
+            "estimate": -0.014909688013136278,
+            "groups": 28
+          },
+          "selected": 1218,
+          "settled": 1218
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13951665555851775,
+              0.018322787609312673
+            ],
+            "estimate": -0.06272577996715926,
+            "groups": 28
+          },
+          "selected": 1218,
+          "settled": 1218
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.15083320042841583,
+              0.006944874215969427
+            ],
+            "estimate": -0.07507518796992481,
+            "groups": 28
+          },
+          "selected": 798,
+          "settled": 798
+        }
+      }
+    },
+    "2022-03": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0018267892376539194,
+          0.029512946650057336
+        ],
+        "estimate": 0.013577600803525158,
+        "groups": 20
+      },
+      "logloss": {
+        "market": 0.562641489918915,
+        "residual": 0.5762190907224403
+      },
+      "n": 179,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.05624999999999997,
+              0.99
+            ],
+            "estimate": 0.4346153846153846,
+            "groups": 4
+          },
+          "selected": 13,
+          "settled": 13
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.08612903225806451,
+              0.08083333333333334
+            ],
+            "estimate": 0.017526881720430102,
+            "groups": 4
+          },
+          "selected": 93,
+          "settled": 93
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.009032258064516147,
+              0.16976744186046513
+            ],
+            "estimate": 0.10677419354838712,
+            "groups": 4
+          },
+          "selected": 93,
+          "settled": 93
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.07709677419354842,
+              0.07535353535353535
+            ],
+            "estimate": 0.019462365591397846,
+            "groups": 4
+          },
+          "selected": 93,
+          "settled": 93
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.28979999999999995,
+              0.1162857142857143
+            ],
+            "estimate": -0.12838709677419352,
+            "groups": 4
+          },
+          "selected": 93,
+          "settled": 93
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2536216216216216,
+              0.06414634146341464
+            ],
+            "estimate": -0.11329032258064517,
+            "groups": 4
+          },
+          "selected": 155,
+          "settled": 155
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.19508108108108102,
+              0.15585365853658534
+            ],
+            "estimate": -0.03651612903225802,
+            "groups": 4
+          },
+          "selected": 155,
+          "settled": 155
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22659459459459463,
+              0.10341463414634147
+            ],
+            "estimate": -0.08361290322580649,
+            "groups": 4
+          },
+          "selected": 155,
+          "settled": 155
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2774545454545455,
+              -0.036
+            ],
+            "estimate": -0.14224,
+            "groups": 4
+          },
+          "selected": 125,
+          "settled": 125
+        }
+      }
+    },
+    "2022-04": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.014331849311783204,
+          0.002346219919527237
+        ],
+        "estimate": -0.006040203659581271,
+        "groups": 29
+      },
+      "logloss": {
+        "market": 0.572790530266104,
+        "residual": 0.5667503266065228
+      },
+      "n": 232,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.16666666666666666,
+              0.9250000000000002
+            ],
+            "estimate": 0.6523076923076924,
+            "groups": 3
+          },
+          "selected": 13,
+          "settled": 13
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.3471153846153847,
+              0.07858208955223885
+            ],
+            "estimate": -0.11169354838709679,
+            "groups": 5
+          },
+          "selected": 124,
+          "settled": 124
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.28384615384615386,
+              0.16817391304347828
+            ],
+            "estimate": -0.0339516129032258,
+            "groups": 5
+          },
+          "selected": 124,
+          "settled": 124
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.34230769230769237,
+              0.07037313432835822
+            ],
+            "estimate": -0.11306451612903229,
+            "groups": 5
+          },
+          "selected": 124,
+          "settled": 124
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.28095238095238095,
+              0.296984126984127
+            ],
+            "estimate": 0.05370967741935487,
+            "groups": 4
+          },
+          "selected": 62,
+          "settled": 62
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1225954198473282,
+              0.06328
+            ],
+            "estimate": -0.03419540229885056,
+            "groups": 5
+          },
+          "selected": 174,
+          "settled": 174
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.06809160305343509,
+              0.14808000000000002
+            ],
+            "estimate": 0.038448275862068976,
+            "groups": 5
+          },
+          "selected": 174,
+          "settled": 174
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.10748091603053433,
+              0.08352000000000001
+            ],
+            "estimate": -0.013620689655172399,
+            "groups": 5
+          },
+          "selected": 174,
+          "settled": 174
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.19960396039603961,
+              0.12106382978723403
+            ],
+            "estimate": -0.01752380952380953,
+            "groups": 4
+          },
+          "selected": 105,
+          "settled": 105
+        }
+      }
+    },
+    "2022-05": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.008720885037969014,
+          0.014505032760958653
+        ],
+        "estimate": 0.003921325952279122,
+        "groups": 21
+      },
+      "logloss": {
+        "market": 0.6009349416262484,
+        "residual": 0.6048562675785275
+      },
+      "n": 161,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              0.5750000000000001
+            ],
+            "estimate": 0.10375000000000004,
+            "groups": 4
+          },
+          "selected": 8,
+          "settled": 8
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.36957446808510647,
+              -0.05441176470588236
+            ],
+            "estimate": -0.22137500000000002,
+            "groups": 4
+          },
+          "selected": 80,
+          "settled": 80
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.31042553191489364,
+              0.020588235294117654
+            ],
+            "estimate": -0.1565,
+            "groups": 4
+          },
+          "selected": 80,
+          "settled": 80
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.36670212765957444,
+              -0.050294117647058864
+            ],
+            "estimate": -0.221,
+            "groups": 4
+          },
+          "selected": 80,
+          "settled": 80
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18681818181818183,
+              0.3466666666666667
+            ],
+            "estimate": -0.0725,
+            "groups": 4
+          },
+          "selected": 56,
+          "settled": 56
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.16799999999999998,
+              0.08157894736842108
+            ],
+            "estimate": -0.0865040650406504,
+            "groups": 4
+          },
+          "selected": 123,
+          "settled": 123
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.11680000000000001,
+              0.15684210526315787
+            ],
+            "estimate": -0.015203252032520312,
+            "groups": 4
+          },
+          "selected": 123,
+          "settled": 123
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.15839999999999999,
+              0.10520833333333339
+            ],
+            "estimate": -0.055528455284552816,
+            "groups": 4
+          },
+          "selected": 123,
+          "settled": 123
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.10677419354838709,
+              0.2292857142857143
+            ],
+            "estimate": 0.026493506493506506,
+            "groups": 4
+          },
+          "selected": 77,
+          "settled": 77
+        }
+      }
+    },
+    "2022-06": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0031205197822867857,
+          0.028322079580578956
+        ],
+        "estimate": 0.013040172307160366,
+        "groups": 20
+      },
+      "logloss": {
+        "market": 0.6375134918341869,
+        "residual": 0.6505536641413474
+      },
+      "n": 162,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              0.4
+            ],
+            "estimate": 0.007692307692307699,
+            "groups": 3
+          },
+          "selected": 13,
+          "settled": 13
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.345,
+              0.13758620689655174
+            ],
+            "estimate": -0.10233333333333332,
+            "groups": 3
+          },
+          "selected": 90,
+          "settled": 90
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2793333333333333,
+              0.24034482758620693
+            ],
+            "estimate": -0.020666666666666642,
+            "groups": 3
+          },
+          "selected": 90,
+          "settled": 90
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.34833333333333333,
+              0.14103448275862068
+            ],
+            "estimate": -0.099,
+            "groups": 3
+          },
+          "selected": 90,
+          "settled": 90
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.21363636363636365,
+              0.041874999999999996
+            ],
+            "estimate": -0.12866666666666668,
+            "groups": 3
+          },
+          "selected": 60,
+          "settled": 60
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4079245283018868,
+              0.13926829268292681
+            ],
+            "estimate": -0.1841726618705036,
+            "groups": 3
+          },
+          "selected": 139,
+          "settled": 139
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.37320754716981136,
+              0.23146341463414632
+            ],
+            "estimate": -0.12956834532374098,
+            "groups": 3
+          },
+          "selected": 139,
+          "settled": 139
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4011320754716981,
+              0.18536585365853656
+            ],
+            "estimate": -0.16611510791366904,
+            "groups": 3
+          },
+          "selected": 139,
+          "settled": 139
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22193548387096776,
+              0.14919999999999997
+            ],
+            "estimate": -0.10036585365853659,
+            "groups": 3
+          },
+          "selected": 82,
+          "settled": 82
+        }
+      }
+    },
+    "2022-07": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.01187384672839987,
+          0.005164381886560794
+        ],
+        "estimate": -0.0032897980954957637,
+        "groups": 21
+      },
+      "logloss": {
+        "market": 0.6283404039247051,
+        "residual": 0.6250506058292092
+      },
+      "n": 183,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4749999999999999,
+              -0.09999999999999998
+            ],
+            "estimate": -0.25999999999999995,
+            "groups": 3
+          },
+          "selected": 15,
+          "settled": 15
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.050526315789473704,
+              0.21666666666666667
+            ],
+            "estimate": 0.12380434782608696,
+            "groups": 3
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.1747368421052631,
+              0.3129166666666667
+            ],
+            "estimate": 0.23065217391304346,
+            "groups": 3
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.057105263157894756,
+              0.2020833333333333
+            ],
+            "estimate": 0.12391304347826089,
+            "groups": 3
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.29,
+              0.6135294117647059
+            ],
+            "estimate": 0.24553191489361703,
+            "groups": 3
+          },
+          "selected": 47,
+          "settled": 47
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.10538461538461537,
+              0.22241935483870978
+            ],
+            "estimate": 0.09787234042553197,
+            "groups": 3
+          },
+          "selected": 141,
+          "settled": 141
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.0028205128205128285,
+              0.36000000000000004
+            ],
+            "estimate": 0.20531914893617023,
+            "groups": 3
+          },
+          "selected": 141,
+          "settled": 141
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.03974358974358978,
+              0.275
+            ],
+            "estimate": 0.1372340425531915,
+            "groups": 3
+          },
+          "selected": 141,
+          "settled": 141
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.19720000000000004,
+              0.32388888888888895
+            ],
+            "estimate": 0.12871794871794875,
+            "groups": 3
+          },
+          "selected": 78,
+          "settled": 78
+        }
+      }
+    },
+    "2022-08": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0027490627262701205,
+          0.02365830250938299
+        ],
+        "estimate": 0.010546711603810831,
+        "groups": 27
+      },
+      "logloss": {
+        "market": 0.6266495416567818,
+        "residual": 0.6371962532605927
+      },
+      "n": 218,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.5178571428571429,
+              0.8714285714285713
+            ],
+            "estimate": 0.3233333333333333,
+            "groups": 4
+          },
+          "selected": 15,
+          "settled": 15
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.06922330097087383,
+              0.19430000000000003
+            ],
+            "estimate": 0.13163043478260872,
+            "groups": 4
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.16738095238095238,
+              0.26539999999999997
+            ],
+            "estimate": 0.22065217391304345,
+            "groups": 4
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.08071428571428568,
+              0.1774725274725275
+            ],
+            "estimate": 0.13076086956521737,
+            "groups": 4
+          },
+          "selected": 92,
+          "settled": 92
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.146,
+              0.2719000000000001
+            ],
+            "estimate": 0.05234567901234571,
+            "groups": 4
+          },
+          "selected": 81,
+          "settled": 81
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13356164383561642,
+              0.16910828025477714
+            ],
+            "estimate": -0.002249999999999963,
+            "groups": 4
+          },
+          "selected": 160,
+          "settled": 160
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.08315068493150685,
+              0.23273885350318466
+            ],
+            "estimate": 0.06987499999999999,
+            "groups": 4
+          },
+          "selected": 160,
+          "settled": 160
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.12424657534246576,
+              0.1774522292993631
+            ],
+            "estimate": 0.019812500000000004,
+            "groups": 4
+          },
+          "selected": 160,
+          "settled": 160
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.27035714285714285,
+              0.23055555555555557
+            ],
+            "estimate": -0.02445454545454544,
+            "groups": 4
+          },
+          "selected": 110,
+          "settled": 110
+        }
+      }
+    },
+    "2022-09": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0112816845079584,
+          0.005263223040002619
+        ],
+        "estimate": -0.002244512407241772,
+        "groups": 12
+      },
+      "logloss": {
+        "market": 0.6173778039933526,
+        "residual": 0.6151332915861109
+      },
+      "n": 115,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.16666666666666666,
+              0.30444444444444446
+            ],
+            "estimate": 0.27,
+            "groups": 2
+          },
+          "selected": 12,
+          "settled": 12
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2519047619047619,
+              0.30962962962962953
+            ],
+            "estimate": 0.06395833333333328,
+            "groups": 2
+          },
+          "selected": 48,
+          "settled": 48
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1980952380952381,
+              0.3911111111111111
+            ],
+            "estimate": 0.1333333333333333,
+            "groups": 2
+          },
+          "selected": 48,
+          "settled": 48
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.26333333333333336,
+              0.2733333333333334
+            ],
+            "estimate": 0.03854166666666666,
+            "groups": 2
+          },
+          "selected": 48,
+          "settled": 48
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.26999999999999996,
+              0.43476190476190474
+            ],
+            "estimate": 0.3816129032258064,
+            "groups": 2
+          },
+          "selected": 31,
+          "settled": 31
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.20235294117647062,
+              0.2994444444444444
+            ],
+            "estimate": 0.055714285714285654,
+            "groups": 2
+          },
+          "selected": 70,
+          "settled": 70
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.14676470588235294,
+              0.3725
+            ],
+            "estimate": 0.12028571428571429,
+            "groups": 2
+          },
+          "selected": 70,
+          "settled": 70
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18941176470588242,
+              0.2825
+            ],
+            "estimate": 0.05328571428571423,
+            "groups": 2
+          },
+          "selected": 70,
+          "settled": 70
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.19733333333333336,
+              0.20291666666666663
+            ],
+            "estimate": 0.20076923076923078,
+            "groups": 2
+          },
+          "selected": 39,
+          "settled": 39
+        }
+      }
+    },
+    "2022-10": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          0.001307296285642359,
+          0.017009775862525927
+        ],
+        "estimate": 0.008931747345648722,
+        "groups": 31
+      },
+      "logloss": {
+        "market": 0.554227405137423,
+        "residual": 0.5631591524830718
+      },
+      "n": 273,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.454375,
+              0.40888888888888897
+            ],
+            "estimate": 0.014500000000000013,
+            "groups": 5
+          },
+          "selected": 20,
+          "settled": 20
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.3387532894736842,
+              0.2288888888888889
+            ],
+            "estimate": -0.10190082644628094,
+            "groups": 6
+          },
+          "selected": 121,
+          "settled": 121
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2927861842105263,
+              0.33366666666666667
+            ],
+            "estimate": -0.03247933884297521,
+            "groups": 6
+          },
+          "selected": 121,
+          "settled": 121
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.34795230263157895,
+              0.22988888888888886
+            ],
+            "estimate": -0.10768595041322315,
+            "groups": 6
+          },
+          "selected": 121,
+          "settled": 121
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4898717948717948,
+              -0.037984496124031014
+            ],
+            "estimate": -0.21185840707964596,
+            "groups": 6
+          },
+          "selected": 113,
+          "settled": 113
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4108743169398907,
+              -0.06970909090909089
+            ],
+            "estimate": -0.24631578947368418,
+            "groups": 6
+          },
+          "selected": 228,
+          "settled": 228
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.3734251968503937,
+              -0.0051320754716981075
+            ],
+            "estimate": -0.19570175438596493,
+            "groups": 6
+          },
+          "selected": 228,
+          "settled": 228
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.39700787401574805,
+              -0.05047272727272726
+            ],
+            "estimate": -0.2307456140350877,
+            "groups": 6
+          },
+          "selected": 228,
+          "settled": 228
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4002222222222222,
+              -0.16629807692307694
+            ],
+            "estimate": -0.2685294117647059,
+            "groups": 6
+          },
+          "selected": 170,
+          "settled": 170
+        }
+      }
+    },
+    "2022-11": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0015382918282052062,
+          0.01218778491987022
+        ],
+        "estimate": 0.005761712132585148,
+        "groups": 6
+      },
+      "logloss": {
+        "market": 0.6193627828871626,
+        "residual": 0.6251244950197478
+      },
+      "n": 40,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -1.0,
+            "groups": 1
+          },
+          "selected": 1,
+          "settled": 1
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.41550000000000004,
+            "groups": 1
+          },
+          "selected": 20,
+          "settled": 20
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.2925,
+            "groups": 1
+          },
+          "selected": 20,
+          "settled": 20
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.36350000000000005,
+            "groups": 1
+          },
+          "selected": 20,
+          "settled": 20
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -1.0,
+            "groups": 1
+          },
+          "selected": 8,
+          "settled": 8
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.23821428571428568,
+            "groups": 1
+          },
+          "selected": 28,
+          "settled": 28
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.11571428571428573,
+            "groups": 1
+          },
+          "selected": 28,
+          "settled": 28
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.17107142857142854,
+            "groups": 1
+          },
+          "selected": 28,
+          "settled": 28
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": null,
+            "estimate": -0.30250000000000005,
+            "groups": 1
+          },
+          "selected": 12,
+          "settled": 12
+        }
+      }
+    },
+    "2023": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0016385023495701335,
+          0.0027724476819840646
+        ],
+        "estimate": 0.0005813772551636416,
+        "groups": 237
+      },
+      "logloss": {
+        "market": 0.6022834084377707,
+        "residual": 0.6028647856929344
+      },
+      "n": 2090,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22132011471518986,
+              0.21509355620701323
+            ],
+            "estimate": -0.012270270270270266,
+            "groups": 36
+          },
+          "selected": 185,
+          "settled": 185
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13319864484597158,
+              0.022135334645669334
+            ],
+            "estimate": -0.05734223300970872,
+            "groups": 36
+          },
+          "selected": 824,
+          "settled": 824
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.07664718845816906,
+              0.08880618860401043
+            ],
+            "estimate": 0.004526699029126221,
+            "groups": 36
+          },
+          "selected": 824,
+          "settled": 824
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1470780020887282,
+              0.006559737784002516
+            ],
+            "estimate": -0.07146844660194175,
+            "groups": 36
+          },
+          "selected": 824,
+          "settled": 824
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.11311667012603638,
+              0.045197708471944986
+            ],
+            "estimate": -0.032278287461773705,
+            "groups": 36
+          },
+          "selected": 654,
+          "settled": 654
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 1,
+          "roi": {
+            "ci95": [
+              -0.09878293815343682,
+              0.049204716847168165
+            ],
+            "estimate": -0.030437622468974523,
+            "groups": 37
+          },
+          "selected": 1532,
+          "settled": 1531
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.043944232595794656,
+              0.12416733870967743
+            ],
+            "estimate": 0.03267624020887728,
+            "groups": 37
+          },
+          "selected": 1532,
+          "settled": 1532
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.08451587658051543,
+              0.07861311233819247
+            ],
+            "estimate": -0.010587467362924277,
+            "groups": 37
+          },
+          "selected": 1532,
+          "settled": 1532
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.16312051559535104,
+              0.07718934474616301
+            ],
+            "estimate": -0.0567062634989201,
+            "groups": 36
+          },
+          "selected": 926,
+          "settled": 926
+        }
+      }
+    },
+    "2023-01": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.009644636748331837,
+          0.004494316641099322
+        ],
+        "estimate": -0.002911221470359618,
+        "groups": 14
+      },
+      "logloss": {
+        "market": 0.6047608643797252,
+        "residual": 0.6018496429093656
+      },
+      "n": 105,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4,
+              -0.11500000000000003
+            ],
+            "estimate": -0.21000000000000002,
+            "groups": 2
+          },
+          "selected": 15,
+          "settled": 15
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2643478260869565,
+              -0.031428571428571424
+            ],
+            "estimate": -0.13647058823529412,
+            "groups": 2
+          },
+          "selected": 51,
+          "settled": 51
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22739130434782606,
+              0.04071428571428572
+            ],
+            "estimate": -0.08019607843137255,
+            "groups": 2
+          },
+          "selected": 51,
+          "settled": 51
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.28608695652173916,
+              -0.05249999999999999
+            ],
+            "estimate": -0.15784313725490198,
+            "groups": 2
+          },
+          "selected": 51,
+          "settled": 51
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.059374999999999956,
+              0.07153846153846152
+            ],
+            "estimate": 0.06482758620689652,
+            "groups": 2
+          },
+          "selected": 29,
+          "settled": 29
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.02810810810810811,
+              0.9099999999999998
+            ],
+            "estimate": 0.030410958904109584,
+            "groups": 3
+          },
+          "selected": 73,
+          "settled": 73
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.016486486486486485,
+              0.9899999999999999
+            ],
+            "estimate": 0.08643835616438357,
+            "groups": 3
+          },
+          "selected": 73,
+          "settled": 73
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.03594594594594586,
+              0.93
+            ],
+            "estimate": 0.023972602739726075,
+            "groups": 3
+          },
+          "selected": 73,
+          "settled": 73
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1447368421052631,
+              0.18235294117647058
+            ],
+            "estimate": 0.009722222222222236,
+            "groups": 2
+          },
+          "selected": 36,
+          "settled": 36
+        }
+      }
+    },
+    "2023-02": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.0021407385695110426,
+          0.008979300479930917
+        ],
+        "estimate": 0.0032243564226929417,
+        "groups": 23
+      },
+      "logloss": {
+        "market": 0.5744191891647655,
+        "residual": 0.5776435455874586
+      },
+      "n": 265,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.43939393939393945,
+              0.09714285714285717
+            ],
+            "estimate": -0.2636,
+            "groups": 4
+          },
+          "selected": 25,
+          "settled": 25
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2959782608695652,
+              -0.06383561643835617
+            ],
+            "estimate": -0.19615384615384615,
+            "groups": 4
+          },
+          "selected": 104,
+          "settled": 104
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.24967391304347825,
+              0.003013698630136971
+            ],
+            "estimate": -0.14500000000000002,
+            "groups": 4
+          },
+          "selected": 104,
+          "settled": 104
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.3072380952380952,
+              -0.07315068493150689
+            ],
+            "estimate": -0.20759615384615385,
+            "groups": 4
+          },
+          "selected": 104,
+          "settled": 104
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.182,
+              -0.027878787878787864
+            ],
+            "estimate": -0.10524390243902437,
+            "groups": 4
+          },
+          "selected": 82,
+          "settled": 82
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22311688311688307,
+              -0.06312169312169312
+            ],
+            "estimate": -0.13936842105263156,
+            "groups": 4
+          },
+          "selected": 190,
+          "settled": 190
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18259740259740262,
+              -0.009999999999999993
+            ],
+            "estimate": -0.09342105263157895,
+            "groups": 4
+          },
+          "selected": 190,
+          "settled": 190
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22545454545454544,
+              -0.04507936507936509
+            ],
+            "estimate": -0.13242105263157897,
+            "groups": 4
+          },
+          "selected": 190,
+          "settled": 190
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4775,
+              -0.039568345323741
+            ],
+            "estimate": -0.2843801652892562,
+            "groups": 4
+          },
+          "selected": 121,
+          "settled": 121
+        }
+      }
+    },
+    "2023-03": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.006886173109766218,
+          0.005268835446037123
+        ],
+        "estimate": -0.000797845841201745,
+        "groups": 27
+      },
+      "logloss": {
+        "market": 0.5597984940901144,
+        "residual": 0.5590006482489126
+      },
+      "n": 224,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.6923076923076923,
+              0.7787878787878825
+            ],
+            "estimate": 0.04176470588235294,
+            "groups": 5
+          },
+          "selected": 17,
+          "settled": 17
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.46959459459459457,
+              -0.07236363636363635
+            ],
+            "estimate": -0.23261363636363636,
+            "groups": 5
+          },
+          "selected": 88,
+          "settled": 88
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.43999999999999995,
+              -0.014272727272727255
+            ],
+            "estimate": -0.18602272727272728,
+            "groups": 5
+          },
+          "selected": 88,
+          "settled": 88
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.4771621621621621,
+              -0.099
+            ],
+            "estimate": -0.25034090909090906,
+            "groups": 5
+          },
+          "selected": 88,
+          "settled": 88
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2326666666666667,
+              0.3192452830188679
+            ],
+            "estimate": 0.011647058823529384,
+            "groups": 5
+          },
+          "selected": 85,
+          "settled": 85
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.34877906976744194,
+              0.03697478991596636
+            ],
+            "estimate": -0.13773480662983428,
+            "groups": 5
+          },
+          "selected": 181,
+          "settled": 181
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.32110465116279074,
+              0.0873109243697479
+            ],
+            "estimate": -0.0955801104972376,
+            "groups": 5
+          },
+          "selected": 181,
+          "settled": 181
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.34627906976744194,
+              0.03945378151260504
+            ],
+            "estimate": -0.1323204419889503,
+            "groups": 5
+          },
+          "selected": 181,
+          "settled": 181
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.42817073170731706,
+              -0.004255319148936181
+            ],
+            "estimate": -0.15632478632478633,
+            "groups": 5
+          },
+          "selected": 117,
+          "settled": 117
+        }
+      }
+    },
+    "2023-04": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.003177277987818611,
+          0.0075151126359158755
+        ],
+        "estimate": 0.0019749508110329297,
+        "groups": 28
+      },
+      "logloss": {
+        "market": 0.6005192498636084,
+        "residual": 0.6024942006746412
+      },
+      "n": 299,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.5711428571428571,
+              0.3780000000000001
+            ],
+            "estimate": -0.1269230769230769,
+            "groups": 4
+          },
+          "selected": 26,
+          "settled": 26
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.17922580645161296,
+              0.16827586206896555
+            ],
+            "estimate": -0.068,
+            "groups": 5
+          },
+          "selected": 110,
+          "settled": 110
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1270967741935484,
+              0.24017241379310345
+            ],
+            "estimate": -0.009909090909090907,
+            "groups": 5
+          },
+          "selected": 110,
+          "settled": 110
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18793548387096778,
+              0.1660344827586207
+            ],
+            "estimate": -0.07654545454545456,
+            "groups": 5
+          },
+          "selected": 110,
+          "settled": 110
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2955813953488372,
+              0.15377358490566043
+            ],
+            "estimate": -0.14367088607594936,
+            "groups": 5
+          },
+          "selected": 79,
+          "settled": 79
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22596066828370678,
+              0.16606382978723408
+            ],
+            "estimate": -0.08791878172588831,
+            "groups": 5
+          },
+          "selected": 197,
+          "settled": 197
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18540224856003534,
+              0.23085106382978718
+            ],
+            "estimate": -0.03553299492385788,
+            "groups": 5
+          },
+          "selected": 197,
+          "settled": 197
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.219446404835749,
+              0.18042553191489363
+            ],
+            "estimate": -0.07695431472081218,
+            "groups": 5
+          },
+          "selected": 197,
+          "settled": 197
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2143820224719101,
+              0.22075757575757576
+            ],
+            "estimate": -0.10163461538461535,
+            "groups": 5
+          },
+          "selected": 104,
+          "settled": 104
+        }
+      }
+    },
+    "2023-05": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.010622242310721852,
+          0.00224328061647902
+        ],
+        "estimate": -0.0033685796963422174,
+        "groups": 23
+      },
+      "logloss": {
+        "market": 0.6152749748553847,
+        "residual": 0.6119063951590427
+      },
+      "n": 162,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              1.0
+            ],
+            "estimate": -0.2333333333333333,
+            "groups": 4
+          },
+          "selected": 12,
+          "settled": 12
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.29894736842105263,
+              0.2700000000000001
+            ],
+            "estimate": -0.058358208955223846,
+            "groups": 4
+          },
+          "selected": 67,
+          "settled": 67
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2518947368421052,
+              0.3940909090909091
+            ],
+            "estimate": 0.016417910447761207,
+            "groups": 4
+          },
+          "selected": 67,
+          "settled": 67
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.31357894736842107,
+              0.28409090909090917
+            ],
+            "estimate": -0.06119402985074626,
+            "groups": 4
+          },
+          "selected": 67,
+          "settled": 67
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.21458333333333332,
+              0.48931034482758623
+            ],
+            "estimate": 0.0017777777777777694,
+            "groups": 4
+          },
+          "selected": 45,
+          "settled": 45
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13060606060606064,
+              0.8989189189189188
+            ],
+            "estimate": 0.2128333333333333,
+            "groups": 4
+          },
+          "selected": 120,
+          "settled": 120
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.07266666666666668,
+              1.1940540540540543
+            ],
+            "estimate": 0.34191666666666676,
+            "groups": 4
+          },
+          "selected": 120,
+          "settled": 120
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.11121212121212118,
+              1.1298901098901102
+            ],
+            "estimate": 0.2929166666666667,
+            "groups": 4
+          },
+          "selected": 120,
+          "settled": 120
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.17622448979591837,
+              2.1897959183673468
+            ],
+            "estimate": 0.4464179104477612,
+            "groups": 4
+          },
+          "selected": 67,
+          "settled": 67
+        }
+      }
+    },
+    "2023-06": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.01016067397883751,
+          0.002085726589454875
+        ],
+        "estimate": -0.003891178460929642,
+        "groups": 19
+      },
+      "logloss": {
+        "market": 0.6592560779366552,
+        "residual": 0.6553648994757256
+      },
+      "n": 165,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              0.06333333333333331
+            ],
+            "estimate": -0.5442857142857143,
+            "groups": 3
+          },
+          "selected": 14,
+          "settled": 14
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.42449999999999993,
+              0.3652173913043479
+            ],
+            "estimate": 0.1323188405797102,
+            "groups": 3
+          },
+          "selected": 69,
+          "settled": 69
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.3705,
+              0.4969230769230771
+            ],
+            "estimate": 0.23014492753623192,
+            "groups": 3
+          },
+          "selected": 69,
+          "settled": 69
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.42649999999999993,
+              0.3680769230769232
+            ],
+            "estimate": 0.1331884057971015,
+            "groups": 3
+          },
+          "selected": 69,
+          "settled": 69
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13374999999999998,
+              0.19545454545454544
+            ],
+            "estimate": 0.021724137931034487,
+            "groups": 3
+          },
+          "selected": 29,
+          "settled": 29
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.11549999999999998,
+              0.2745161290322581
+            ],
+            "estimate": 0.06853211009174312,
+            "groups": 3
+          },
+          "selected": 109,
+          "settled": 109
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.06249999999999998,
+              0.3729032258064517
+            ],
+            "estimate": 0.14990825688073398,
+            "groups": 3
+          },
+          "selected": 109,
+          "settled": 109
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.10524999999999998,
+              0.3238709677419355
+            ],
+            "estimate": 0.09458715596330278,
+            "groups": 3
+          },
+          "selected": 109,
+          "settled": 109
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.009999999999999948,
+              0.8515384615384616
+            ],
+            "estimate": 0.3362857142857143,
+            "groups": 3
+          },
+          "selected": 35,
+          "settled": 35
+        }
+      }
+    },
+    "2023-07": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.00321296606124505,
+          0.01154916080397857
+        ],
+        "estimate": 0.00395424826221148,
+        "groups": 16
+      },
+      "logloss": {
+        "market": 0.6208896158632734,
+        "residual": 0.6248438641254848
+      },
+      "n": 183,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.405,
+              1.6000000000000003
+            ],
+            "estimate": 0.722,
+            "groups": 3
+          },
+          "selected": 15,
+          "settled": 15
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.08297297297297296,
+              0.22092592592592591
+            ],
+            "estimate": 0.04701298701298701,
+            "groups": 4
+          },
+          "selected": 77,
+          "settled": 77
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.00540540540540541,
+              0.2868518518518519
+            ],
+            "estimate": 0.11389610389610388,
+            "groups": 4
+          },
+          "selected": 77,
+          "settled": 77
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.07621621621621624,
+              0.19018518518518518
+            ],
+            "estimate": 0.03103896103896102,
+            "groups": 4
+          },
+          "selected": 77,
+          "settled": 77
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.30111111111111105,
+              0.3600000000000001
+            ],
+            "estimate": 0.014468085106382986,
+            "groups": 3
+          },
+          "selected": 47,
+          "settled": 47
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 1,
+          "roi": {
+            "ci95": [
+              -0.1465,
+              0.09382978723404259
+            ],
+            "estimate": -0.03174242424242421,
+            "groups": 4
+          },
+          "selected": 133,
+          "settled": 132
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.09508196721311477,
+              0.15691489361702127
+            ],
+            "estimate": 0.019473684210526306,
+            "groups": 4
+          },
+          "selected": 133,
+          "settled": 133
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.13065573770491803,
+              0.10095744680851065
+            ],
+            "estimate": -0.02556390977443609,
+            "groups": 4
+          },
+          "selected": 133,
+          "settled": 133
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.19765957446808516,
+              0.08375000000000005
+            ],
+            "estimate": -0.07493333333333335,
+            "groups": 4
+          },
+          "selected": 75,
+          "settled": 75
+        }
+      }
+    },
+    "2023-08": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.007205593330632912,
+          0.0067644903755176055
+        ],
+        "estimate": 0.0002447291951667947,
+        "groups": 26
+      },
+      "logloss": {
+        "market": 0.6150596474485347,
+        "residual": 0.6153043766437015
+      },
+      "n": 227,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.38692307692307687,
+              0.9326086956521741
+            ],
+            "estimate": 0.6116666666666667,
+            "groups": 4
+          },
+          "selected": 24,
+          "settled": 24
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.041999999999999996,
+              0.34951219512195125
+            ],
+            "estimate": 0.15415730337078654,
+            "groups": 4
+          },
+          "selected": 89,
+          "settled": 89
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.006190476190476177,
+              0.42292682926829267
+            ],
+            "estimate": 0.21224719101123596,
+            "groups": 4
+          },
+          "selected": 89,
+          "settled": 89
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.058285714285714295,
+              0.32512195121951226
+            ],
+            "estimate": 0.1193258426966292,
+            "groups": 4
+          },
+          "selected": 89,
+          "settled": 89
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.14350000000000002,
+              0.309
+            ],
+            "estimate": 0.08274999999999999,
+            "groups": 4
+          },
+          "selected": 80,
+          "settled": 80
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.03326315789473684,
+              0.28853333333333336
+            ],
+            "estimate": 0.10870588235294118,
+            "groups": 4
+          },
+          "selected": 170,
+          "settled": 170
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.03325242718446605,
+              0.35413333333333336
+            ],
+            "estimate": 0.18117647058823533,
+            "groups": 4
+          },
+          "selected": 170,
+          "settled": 170
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.005048543689320372,
+              0.30327586206896556
+            ],
+            "estimate": 0.13288235294117648,
+            "groups": 4
+          },
+          "selected": 170,
+          "settled": 170
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.09606557377049184,
+              0.2177083333333334
+            ],
+            "estimate": 0.042612612612612615,
+            "groups": 4
+          },
+          "selected": 111,
+          "settled": 111
+        }
+      }
+    },
+    "2023-09": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.004722158131081027,
+          0.0028511615018171825
+        ],
+        "estimate": -0.0005862216213193171,
+        "groups": 11
+      },
+      "logloss": {
+        "market": 0.5429054557539202,
+        "residual": 0.5423192341326009
+      },
+      "n": 88,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              0.6000000000000001
+            ],
+            "estimate": -0.36,
+            "groups": 2
+          },
+          "selected": 5,
+          "settled": 5
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.43538461538461537,
+              -0.35727272727272724
+            ],
+            "estimate": -0.39958333333333335,
+            "groups": 2
+          },
+          "selected": 24,
+          "settled": 24
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.40923076923076923,
+              -0.32272727272727275
+            ],
+            "estimate": -0.3695833333333334,
+            "groups": 2
+          },
+          "selected": 24,
+          "settled": 24
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.44384615384615383,
+              -0.3709090909090909
+            ],
+            "estimate": -0.41041666666666665,
+            "groups": 2
+          },
+          "selected": 24,
+          "settled": 24
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.609,
+              -0.40499999999999997
+            ],
+            "estimate": -0.49,
+            "groups": 2
+          },
+          "selected": 24,
+          "settled": 24
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2703125,
+              -0.07694444444444443
+            ],
+            "estimate": -0.16794117647058823,
+            "groups": 2
+          },
+          "selected": 68,
+          "settled": 68
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.22000000000000003,
+              -0.01305555555555561
+            ],
+            "estimate": -0.11044117647058828,
+            "groups": 2
+          },
+          "selected": 68,
+          "settled": 68
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.24281250000000004,
+              -0.042222222222222196
+            ],
+            "estimate": -0.13661764705882354,
+            "groups": 2
+          },
+          "selected": 68,
+          "settled": 68
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.47695652173913045,
+              -0.1324
+            ],
+            "estimate": -0.29750000000000004,
+            "groups": 2
+          },
+          "selected": 48,
+          "settled": 48
+        }
+      }
+    },
+    "2023-10": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          -0.010580551867395423,
+          0.007543708204079583
+        ],
+        "estimate": -0.001727532577037552,
+        "groups": 31
+      },
+      "logloss": {
+        "market": 0.6273010042981135,
+        "residual": 0.625573471721076
+      },
+      "n": 283,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2743478260869565,
+              0.42300000000000004
+            ],
+            "estimate": 0.03260869565217393,
+            "groups": 6
+          },
+          "selected": 23,
+          "settled": 23
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1273404255319149,
+              0.304179104477612
+            ],
+            "estimate": 0.031900000000000005,
+            "groups": 6
+          },
+          "selected": 100,
+          "settled": 100
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.07159574468085102,
+              0.3895522388059701
+            ],
+            "estimate": 0.1023,
+            "groups": 6
+          },
+          "selected": 100,
+          "settled": 100
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.14244680851063832,
+              0.2823880597014925
+            ],
+            "estimate": 0.014199999999999964,
+            "groups": 6
+          },
+          "selected": 100,
+          "settled": 100
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              0.014532374100719414,
+              0.3007857142857144
+            ],
+            "estimate": 0.14391666666666666,
+            "groups": 6
+          },
+          "selected": 120,
+          "settled": 120
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.18569620253164557,
+              0.2375690607734806
+            ],
+            "estimate": 0.03204651162790698,
+            "groups": 6
+          },
+          "selected": 215,
+          "settled": 215
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.14088607594936708,
+              0.332817679558011
+            ],
+            "estimate": 0.10060465116279071,
+            "groups": 6
+          },
+          "selected": 215,
+          "settled": 215
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.1922784810126583,
+              0.2919337016574585
+            ],
+            "estimate": 0.057906976744186024,
+            "groups": 6
+          },
+          "selected": 215,
+          "settled": 215
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.2504391896024465,
+              0.3501724137931034
+            ],
+            "estimate": 0.028974358974358985,
+            "groups": 6
+          },
+          "selected": 156,
+          "settled": 156
+        }
+      }
+    },
+    "2023-11": {
+      "delta_residual_minus_market": {
+        "ci95": [
+          0.0034612833818290153,
+          0.02411356603065156
+        ],
+        "estimate": 0.013523169226376187,
+        "groups": 19
+      },
+      "logloss": {
+        "market": 0.5742272649255564,
+        "residual": 0.5877504341519328
+      },
+      "n": 89,
+      "strategies": {
+        "market_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -1.0,
+              0.6999999999999998
+            ],
+            "estimate": -0.44222222222222224,
+            "groups": 3
+          },
+          "selected": 9,
+          "settled": 9
+        },
+        "market_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.7125,
+              0.269
+            ],
+            "estimate": -0.18,
+            "groups": 3
+          },
+          "selected": 45,
+          "settled": 45
+        },
+        "market_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.6975000000000001,
+              0.30799999999999994
+            ],
+            "estimate": -0.12533333333333335,
+            "groups": 3
+          },
+          "selected": 45,
+          "settled": 45
+        },
+        "market_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.71375,
+              0.20800000000000002
+            ],
+            "estimate": -0.1882222222222222,
+            "groups": 3
+          },
+          "selected": 45,
+          "settled": 45
+        },
+        "market_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": null,
+          "selected": 0,
+          "settled": 0
+        },
+        "residual_select_B365_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.6166666666666667,
+              -0.4909090909090909
+            ],
+            "estimate": -0.5152941176470588,
+            "groups": 3
+          },
+          "selected": 34,
+          "settled": 34
+        },
+        "residual_select_Max_settle_B365": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.5321739130434783,
+              -0.166
+            ],
+            "estimate": -0.3007894736842105,
+            "groups": 3
+          },
+          "selected": 76,
+          "settled": 76
+        },
+        "residual_select_Max_settle_Max": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.5173913043478261,
+              -0.11099999999999999
+            ],
+            "estimate": -0.25105263157894736,
+            "groups": 3
+          },
+          "selected": 76,
+          "settled": 76
+        },
+        "residual_select_Max_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.5495652173913043,
+              -0.13199999999999998
+            ],
+            "estimate": -0.2830263157894737,
+            "groups": 3
+          },
+          "selected": 76,
+          "settled": 76
+        },
+        "residual_select_PS_settle_PS": {
+          "missing_price": 0,
+          "roi": {
+            "ci95": [
+              -0.631,
+              -0.035555555555555535
+            ],
+            "estimate": -0.36821428571428566,
+            "groups": 3
+          },
+          "selected": 56,
+          "settled": 56
+        }
+      }
+    }
+  },
+  "protocol": "README Stage 1 r3",
+  "replicates": 4000
+}

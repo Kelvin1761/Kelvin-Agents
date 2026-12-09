@@ -1,0 +1,2 @@
+{"base_sha256": "86c01ecbe46172ccbf295f8cca11b80b26399752a17073821722f2818c5b7179", "base_dev_last_date": "2026-10-27", "base_dev_dates": 150, "base_dev_races": 3818, "clean_eligible_dev_races": 3015, "rule": "base unique date latest ceil(15%) excluded; clean eligible subset only; historical clean not PIT guaranteed"}
+{"matched_cards": 3818, "missing_cards": 0, "runners": 48544, "missing_formguides": 0}

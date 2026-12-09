@@ -1,0 +1,16 @@
+subset,field,present,denominator,percent
+all_base_dev,distance,3777,3818,98.93
+all_base_dev,race_title,3575,3818,93.64
+all_base_dev,rail,802,3818,21.01
+all_base_dev,track,3765,3818,98.61
+all_base_dev,weather,756,3818,19.8
+clean_eligible_dev,distance,3015,3015,100.0
+clean_eligible_dev,race_title,2813,3015,93.3
+clean_eligible_dev,rail,0,3015,0.0
+clean_eligible_dev,track,3003,3015,99.6
+clean_eligible_dev,weather,0,3015,0.0
+older_or_ineligible_dev,distance,762,803,94.89
+older_or_ineligible_dev,race_title,762,803,94.89
+older_or_ineligible_dev,rail,802,803,99.88
+older_or_ineligible_dev,track,762,803,94.89
+older_or_ineligible_dev,weather,756,803,94.15

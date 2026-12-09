@@ -1,0 +1,691 @@
+{
+  "date": "2026-10-28",
+  "cutoff_utc": "2026-10-27T10:00:00+00:00",
+  "late_message_equal": true,
+  "rows": [
+    {
+      "game": "BKN_BOS",
+      "player": "Day'Ron Sharpe",
+      "line": 9.5,
+      "over": 1.74,
+      "under": 2.05,
+      "p_final": 0.483,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5408970976253298,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "1630549",
+      "team": "BKN",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:07+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Derrick White",
+      "line": 15.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Egor Demin",
+      "line": 10.5,
+      "over": 2.0,
+      "under": 1.78,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4708994708994709,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Jayson Tatum",
+      "line": 26.5,
+      "over": 1.78,
+      "under": 2.0,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5291005291005291,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Jordan Walsh",
+      "line": 4.5,
+      "over": 2.02,
+      "under": 1.76,
+      "p_final": 0.397,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4656084656084655,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "1641775",
+      "team": "BOS",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:07+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Julius Randle",
+      "line": 19.5,
+      "over": 2.0,
+      "under": 1.78,
+      "p_final": 0.39799999999999996,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4708994708994709,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "203944",
+      "team": "BKN",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:07+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Keon Ellis",
+      "line": 6.5,
+      "over": 1.74,
+      "under": 2.05,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5408970976253298,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Michael Porter Jr.",
+      "line": 21.5,
+      "over": 1.9,
+      "under": 1.86,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.49468085106382986,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Mitchell Robinson",
+      "line": 6.5,
+      "over": 2.0,
+      "under": 1.78,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4708994708994709,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Noah Clowney",
+      "line": 7.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Paul George",
+      "line": 19.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": 0.387,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "202331",
+      "team": "BOS",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:07+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "BKN_BOS",
+      "player": "Payton Pritchard",
+      "line": 17.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Ausar Thompson",
+      "line": 8.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Cade Cunningham",
+      "line": 23.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Duncan Robinson",
+      "line": 12.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Jalen Brunson",
+      "line": 24.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": 0.483,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "1628973",
+      "team": "NYK",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:08+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "DET_NYK",
+      "player": "John Collins",
+      "line": 15.5,
+      "over": 2.02,
+      "under": 1.76,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4656084656084655,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Josh Hart",
+      "line": 11.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Karl-Anthony Towns",
+      "line": 18.5,
+      "over": 1.76,
+      "under": 2.02,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5343915343915343,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Landry Shamet",
+      "line": 7.5,
+      "over": 2.02,
+      "under": 1.76,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4656084656084655,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Mikal Bridges",
+      "line": 11.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "OG Anunoby",
+      "line": 15.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "DET_NYK",
+      "player": "Paul Reed",
+      "line": 12.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Darius Acuff Jr.",
+      "line": 20.5,
+      "over": 1.84,
+      "under": 1.92,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5106382978723405,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "De'Aaron Fox",
+      "line": 15.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "De'Andre Hunter",
+      "line": 8.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Devin Vassell",
+      "line": 11.5,
+      "over": 1.8,
+      "under": 1.96,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.5212765957446808,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Domantas Sabonis",
+      "line": 16.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Dylan Harper",
+      "line": 17.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Julian Champagnie",
+      "line": 9.5,
+      "over": 2.02,
+      "under": 1.76,
+      "p_final": 0.43700000000000006,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4656084656084655,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "player_id": "1630577",
+      "team": "SAS",
+      "missing_reasons": [
+        "missing_m3_minutes_or_interval"
+      ],
+      "model_label": "skeleton_unfitted_nb",
+      "model_id": "calibrated:C-2026-10-22:06bc5c856a67409ff1d097ebfdc934e8b31ac1b003021068013fead9dad8e1b4",
+      "sidecar_schema": "nba-market-eval-legs/v1",
+      "snapshot_created_at": "2026-10-27T08:14:16.875753+00:00",
+      "price_captured_at": "2026-10-27T08:00:08+00:00",
+      "price_matches_snapshot": true,
+      "baseline_semantics": "matched_integer_milestone_not_necessarily_ou_price"
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Keldon Johnson",
+      "line": 10.5,
+      "over": 2.02,
+      "under": 1.76,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4656084656084655,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Precious Achiuwa",
+      "line": 10.5,
+      "over": 1.89,
+      "under": 1.87,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.49734042553191493,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Stephon Castle",
+      "line": 17.5,
+      "over": 2.0,
+      "under": 1.78,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4708994708994709,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Victor Wembanyama",
+      "line": 27.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    },
+    {
+      "game": "SAC_SAS",
+      "player": "Zach LaVine",
+      "line": 21.5,
+      "over": 1.96,
+      "under": 1.8,
+      "p_final": null,
+      "p_season": null,
+      "p_shots": null,
+      "p_injury": null,
+      "market_no_vig": 0.4787234042553191,
+      "minutes_m3": null,
+      "minutes_interval": null,
+      "expected_attempts": null,
+      "missing_reasons": [
+        "p_final_not_unique_or_missing"
+      ]
+    }
+  ]
+}

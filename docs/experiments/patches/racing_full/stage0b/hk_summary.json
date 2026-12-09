@@ -1,0 +1,34 @@
+{
+  "stats": {
+    "meetings": 26,
+    "races": 256,
+    "card_runners": 3194,
+    "actual_runners": 3167,
+    "missing_card": 0,
+    "card_not_started": 27,
+    "races_different": 23,
+    "draw_compression_mismatch": 110,
+    "draw_compared": 3167
+  },
+  "weight_actual_minus_announced_lb": {
+    "-10": 29,
+    "-7": 223,
+    "-6": 1,
+    "-3": 87,
+    "-2": 315,
+    "-1": 8,
+    "0": 2435,
+    "1": 43,
+    "2": 26
+  },
+  "draw_result_minus_card": {
+    "-1": 14,
+    "0": 3153
+  },
+  "inferred_compacted_slot_minus_card": {
+    "-2": 10,
+    "-1": 108,
+    "0": 3049
+  },
+  "exclusions": {}
+}
