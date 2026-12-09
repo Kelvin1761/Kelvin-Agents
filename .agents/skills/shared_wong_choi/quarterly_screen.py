@@ -218,11 +218,15 @@ def nominate(result, presealed):
     return 'candidate', 'Holm and market check passed'
 
 
+def AU_FAMILY_ATOMS():
+    from learning_sealed_extract import AU_NEW_ATOMS
+    return AU_NEW_ATOMS
+
+
 def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
     root = Path(root) if root is not None else judge.control_root()
     now = now or datetime.now(timezone.utc)
-    rows_fn = rows_fn or (lambda d, since, until: judge.racing_rows(
-        d, since, until, sealed_au_atoms=True) if d == "au" else judge.rows_for(d, since, until))
+    custom_rows_fn = rows_fn
     start, end = quarter_bounds(quarter)
     if end > now.astimezone(SYDNEY).date():
         raise ValueError('quarter has not ended')
@@ -249,7 +253,16 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
             return 'skipped'
         presealed = (not family.get('sealed_late', False) and
                      datetime.fromisoformat(family['sealed_at'].replace('Z', '+00:00')) < datetime.combine(start, datetime.min.time(), SYDNEY))
-        raw_rows = rows_fn(domain, (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat())
+        since, until = (start - timedelta(days=1)).isoformat(), (end - timedelta(days=1)).isoformat()
+        if custom_rows_fn is not None:
+            raw_rows = custom_rows_fn(domain, since, until)
+        elif domain == "au":
+            # 先按 family 決定要驗邊啲封存組別：冇用到嘅唔觸發見證，舊季唔會被無關見證阻斷。
+            family_labels = {atom for _, cohort, _ in family['members'] for atom in cohort}
+            raw_rows = judge.racing_rows(domain, since, until, sealed_au_atoms=frozenset(
+                family_labels & (judge.QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_FAMILY_ATOMS()))))
+        else:
+            raw_rows = judge.rows_for(domain, since, until)
         def valid_date(row):
             try:
                 value = row.get('date')

@@ -44,6 +44,7 @@ for _p in (str(HERE), str(SHARED), str(REPO), str(SHARED.parent / "shared_wong_c
 import model_probability as M  # noqa: E402
 from cohort_defs import days_bin  # noqa: E402
 from au_learning_atoms import ATOMS as AU_NEW_ATOMS  # noqa: E402
+from learning_snapshot_observer import WitnessChanged, WitnessOffline  # noqa: E402
 
 VERSION = "post-review-v1"
 TRAIL_DAYS = {"au": 20, "hkjc": 10}
@@ -97,8 +98,9 @@ def _tags(pa: dict) -> list[dict]:
     for tone in ("good", "bad", "note", "info"):
         entries = t.get(tone)
         for x in entries if isinstance(entries, list) else []:
-            if isinstance(x, dict) and x.get("key"):
-                rows.append({"key": x["key"], "label": x.get("label") or x["key"], "tone": tone,
+            if isinstance(x, dict) and isinstance(x.get("key"), str) and x["key"]:
+                label = x.get("label") if isinstance(x.get("label"), str) and x.get("label") else x["key"]
+                rows.append({"key": x["key"], "label": label, "tone": tone,
                              "impact": x.get("impact"), "scored": bool(x.get("scored"))})
     return rows
 
@@ -199,7 +201,11 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
             prep = pa.get("preparation_cycle") if isinstance(pa.get("preparation_cycle"), dict) else {}
             cohorts = [_cohort_key(t) for t in _tags(pa)]
             if platform == "au":
-                cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
+                try:
+                    cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
+                except (WitnessOffline, WitnessChanged):
+                    # 見證離線／變動：日報照出舊組別，新組別標待補（唔令成份覆盤中止）。
+                    recon["atoms_pending"] = recon.get("atoms_pending", 0) + 1
             if prep.get("label"):
                 cohorts.append(f"prep:{prep['label']}")
             b = _days_bin(prep.get("days_since_last_run") if prep else horse.get("days_since_last"))
@@ -253,8 +259,16 @@ def _next_day(d: str) -> str:
 
 def build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:
     from learning_snapshot_observer import observation_batch
-    with observation_batch():
-        return _build(platform, day, root, trail_days, seed)
+    result = None
+    try:
+        with observation_batch():
+            result = _build(platform, day, root, trail_days, seed)
+    except (WitnessOffline, WitnessChanged):
+        # 收尾見證離線／有新衝突：日報照出，但新組別標「待補」，唔當已驗證。
+        if result is None:
+            raise
+        result["atoms_witness"] = "pending"
+    return result
 
 
 def _build(platform: str, day: str, root: Path | None = None, trail_days: int | None = None, seed: int = 7) -> dict:

@@ -476,3 +476,23 @@ def test_offline_during_batch_aborts_without_screen_output(tmp_path, monkeypatch
     with pytest.raises(observer.WitnessOffline):
         q.screen('au', '2026Q4', tmp_path, rows, datetime(2027, 1, 10, tzinfo=timezone.utc))
     assert not list(tmp_path.rglob('*.json'))
+
+
+def test_batch_rejects_conflict_that_appears_before_close(monkeypatch):
+    import learning_snapshot_observer as obs
+    calls = iter([[], [{'event': 'conflict', 'domain': 'au', 'path': 'x'}]])
+    monkeypatch.setattr(obs, 'verified_observations', lambda **_: next(calls))
+    with pytest.raises(obs.WitnessChanged):
+        with obs.observation_batch():
+            obs._BATCH_ROWS.get().append(obs.verified_observations())
+
+
+def test_family_without_new_atoms_skips_witness(monkeypatch):
+    import learning_sealed_extract as ext
+    def offline(*a, **k):
+        raise AssertionError('witness must not be touched')
+    monkeypatch.setattr(ext, 'verified_au_atoms', offline)
+    atom = sorted(ext.AU_NEW_ATOMS)[0]
+    key = {'meeting': 'm', 'race': 1, 'horse_no': 1}
+    got = q.judge.verified_quarterly_au_cohorts({atom, 'days:other'}, None, key, allowed=frozenset())
+    assert got == {'days:other'}

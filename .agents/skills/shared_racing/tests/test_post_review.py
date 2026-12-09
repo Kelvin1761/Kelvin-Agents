@@ -292,3 +292,24 @@ def test_bad_horse_numbers_and_nested_logic_do_not_abort(tmp_path):
     assert 1 not in horses
     assert P._tags(horses[2]['python_auto']) == []
     assert P._tags(horses[3]['python_auto']) == []
+
+
+def test_tags_ignore_numeric_keys_and_labels():
+    pa = {"tags": {"good": [{"key": 7, "label": "x"}, {"key": "k", "label": 5}]}}
+    rows = P._tags(pa)
+    assert [(r["key"], r["label"]) for r in rows] == [("k", "k")]
+
+
+def test_build_keeps_report_when_witness_goes_offline_at_close(monkeypatch):
+    import contextlib
+    import learning_snapshot_observer as obs
+
+    @contextlib.contextmanager
+    def flaky_batch():
+        yield
+        raise obs.WitnessOffline("offline")
+
+    monkeypatch.setattr(obs, "observation_batch", flaky_batch)
+    monkeypatch.setattr(P, "_build", lambda *a, **k: {"day": "2026-12-01"})
+    got = P.build("au", "2026-12-01")
+    assert got == {"day": "2026-12-01", "atoms_witness": "pending"}

@@ -130,8 +130,13 @@ def observation_batch():
     token = _BATCH_ROWS.set([])
     try:
         yield
-        if _BATCH_ROWS.get():
-            verified_observations()  # Check availability again; retain the fixed inventory.
+        batch = _BATCH_ROWS.get()
+        if batch:
+            current = verified_observations()  # Check availability again; retain the fixed inventory.
+            conflicts = lambda rows: {(r.get('domain'), r.get('path')) for r in rows if r.get('event') == 'conflict'}
+            if conflicts(current) - conflicts(batch[0]):
+                # 讀緊期間出現新衝突：成批作廢，下次重試，唔接受舊見證。
+                raise WitnessChanged('witness conflict appeared during batch')
     finally:
         _BATCH_ROWS.reset(token)
 
