@@ -441,7 +441,7 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
         stats = "N/A"
     else:
         ratio = strong_score / total_valid
-        stats = f"{strong_score:.0f}/{total_valid}"
+        stats = f"{strong_score:g}/{total_valid}"
         if ratio >= 0.7:
             rating = "✅✅ 極強"
         elif ratio >= 0.5:
@@ -465,7 +465,7 @@ def format_form_lines_report(horse_name: str, form_lines: dict) -> str:
     """Format form lines result as markdown."""
     lines = []
     lines.append(f"🔗 **賽績線 — {horse_name}:**")
-    lines.append(f"  **綜合評估:** {form_lines['rating']} (強組比例: {form_lines['stats']})")
+    lines.append(f"  **綜合評估:** {form_lines['rating']} (對手強度分／有效對手數: {form_lines['stats']})")
     lines.append("")
     lines.append("| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |")
     lines.append("|---|------|------|----------|------|---------------|--------------|----------|")

@@ -246,3 +246,12 @@ def test_unverified_replacement_is_flagged_not_rendered_as_debut() -> None:
     block = inject.generate_horse_block(horse, '跑馬地', 1650, race_date='2026-10-07')
     assert '`HISTORY_UNVERIFIED`' in block
     assert '無往績記錄' not in block
+
+
+def test_unplaced_distances_are_separate_and_best_scoring_input_unchanged():
+    # 2026-12-06 R3 #7: fourth over 1000m, eighth over 1200m. 分開計；best_dist 係評分輸入，
+    # 零上名都照舊揀第一個（改佢會郁路程分，Sol r2，要另開 A/B）。
+    result = inject.compute_distance_aptitude([
+        {'distance': 1000, 'finish': 4}, {'distance': 1200, 'finish': 8}], 1200)
+    assert len(result['dist_lines']) == 2
+    assert result['best_dist'] == 1000

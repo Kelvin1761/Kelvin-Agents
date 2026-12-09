@@ -748,7 +748,8 @@ def format_profile_report(profile: dict, today_weight: int = 0, today_gear: str 
         # Weight trend
         wt = compute_weight_trend(entries, today_weight if today_weight else None)
         wt_vals = '→'.join(str(v) for v in wt['values'][:6])
-        lines.append(f"📊 **體重趨勢:** {wt_vals} → {wt['trend']} ({wt['detail']})")
+        scope = '今仗→舊仗' if wt['today_weight_known'] else '最新→舊仗'
+        lines.append(f"📊 **體重趨勢:** （{scope}）{wt_vals} → {wt['trend']} ({wt['detail']})")
         
         # Gear changes
         gc = detect_gear_changes(entries, today_gear if today_gear else None)

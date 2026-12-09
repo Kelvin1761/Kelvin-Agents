@@ -891,10 +891,9 @@ def _formline_table_lines(horse: dict) -> list[str]:
                    ("有基本背書" if validated == 1 else "暫未有對手後續勝出背書"))
         lines.insert(0, f"賽績線兌現度: {validated}/{n} 行對手（每場最多 3 行）其後再勝 → {verdict}")
         # 對手陣容強度（強組比例）——事實描述，補回逐場強組別嘅總覽（display-only）
-        ratio_m = re.search(r"強組比例:\s*(\d+)\s*/\s*(\d+)", str(data.get("formline_strength") or ""))
+        ratio_m = re.search(r"(?:強組比例|對手強度分／有效對手數)[:：]\s*(\d+(?:\.\d+)?)\s*/\s*(\d+)", str(data.get("formline_strength") or ""))
         if ratio_m:
-            # 官方「強組比例」= 強組對手數／仗數（一仗可遇多個強組對手，故可 >1）
-            lines.insert(1, f"對手陣容強度: 強組分數 {ratio_m.group(1)}／對手行數 {ratio_m.group(2)}（超強組計 2 分；強組＝對手之後跑過第一至三班或分級賽）")
+            lines.insert(1, f"對手陣容強度: 對手強度分 {ratio_m.group(1)}／有效對手數 {ratio_m.group(2)}（超強 2 分、強 1 分、中 0.5 分）")
     return lines
 
 
@@ -1091,7 +1090,12 @@ def _jockey_combo_snapshot(block: object) -> list[tuple[str, str, int]]:
         cols = _table_cols(line)
         if len(cols) < 4 or cols[0] in {"---", "#"}:
             continue
-        recent_names.append(cols[2])
+        try:
+            placing = int(cols[3])
+        except ValueError:
+            continue
+        if placing > 0:
+            recent_names.append(cols[2])
     if recent_names:
         counts = Counter(recent_names)
         summary = "、".join(f"{name}{count}次" for name, count in counts.items())

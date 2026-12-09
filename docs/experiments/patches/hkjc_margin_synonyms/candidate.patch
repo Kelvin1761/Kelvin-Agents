@@ -1,0 +1,95 @@
+diff --git b/.agents/scripts/hkjc_profile_scraper.py a/.agents/scripts/hkjc_profile_scraper.py
+index 75e72bce..5bc71e67 100644
+--- b/.agents/scripts/hkjc_profile_scraper.py
++++ a/.agents/scripts/hkjc_profile_scraper.py
+@@ -90,6 +90,11 @@ def parse_margin_cn(margin_str: str) -> Optional[float]:
+         return 0.0  # Winner
+     
+     s = margin_str.strip()
++
++    # Use the profile parser's shared HKJC aliases and numeric convention.
++    shared = parse_margin(s)
++    if shared is not None:
++        return shared
+     
+     # Direct lookup
+     if s in MARGIN_CN_MAP:
+diff --git b/.agents/scripts/inject_hkjc_fact_anchors.py a/.agents/scripts/inject_hkjc_fact_anchors.py
+index 6406e690..c7cc666c 100644
+--- b/.agents/scripts/inject_hkjc_fact_anchors.py
++++ a/.agents/scripts/inject_hkjc_fact_anchors.py
+@@ -2520,11 +2520,9 @@ def generate_horse_block(horse: dict, today_venue: str = '',
+     unmatched_dates = [r.get('date', '') for r in races
+                        if p_entries and not _profile_for_race(r, p_entries)]
+     
+-    # Prefer SSR trainer, but keep the formguide trainer as a fallback for
+-    # debutants or runners without profile enrichment.
+-    trainer = profile_data.get('trainer', '') if profile_data else ''
+-    if not trainer:
+-        trainer = horse.get('trainer', '')
++    # The racecard is the trainer for this meeting; the previous run's
++    # profile trainer may belong to the former stable after a transfer.
++    trainer = horse.get('trainer', '') or (profile_data.get('trainer', '') if profile_data else '')
+     
+     # Header
+     header_parts = [f"### 馬號 {horse['num']} — {horse['name']}"]
+diff --git b/.agents/scripts/scrape_hkjc_horse_profile.py a/.agents/scripts/scrape_hkjc_horse_profile.py
+index 3633cff3..dca92d17 100644
+--- b/.agents/scripts/scrape_hkjc_horse_profile.py
++++ a/.agents/scripts/scrape_hkjc_horse_profile.py
+@@ -71,9 +71,9 @@ _profile_cache = _load_profile_cache()
+ # ── HKJC Margin Format → Numeric Lengths ────────────────────────────────
+ MARGIN_MAP = {
+     '---': 0.0, '-': 0.0,       # Winner
+-    '鼻': 0.05, '短頭': 0.1, 'SH': 0.1,
+-    '頭': 0.2, '一頭': 0.2,
+-    '頸': 0.25, 'NK': 0.25, 'Nk': 0.25,
++    '鼻': 0.05, '鼻位': 0.05, '短頭': 0.1, '短馬頭位': 0.1, 'SH': 0.1,
++    '頭': 0.2, '頭位': 0.2, '馬頭位': 0.2, '一頭': 0.2,
++    '頸': 0.25, '頸位': 0.25, 'NK': 0.25, 'Nk': 0.25,
+     '半': 0.5,
+     '3/4': 0.75,
+ }
+diff --git b/.agents/scripts/test_hkjc_fact_source_alignment.py a/.agents/scripts/test_hkjc_fact_source_alignment.py
+index 34ae919c..bebb36c2 100644
+--- b/.agents/scripts/test_hkjc_fact_source_alignment.py
++++ a/.agents/scripts/test_hkjc_fact_source_alignment.py
+@@ -248,6 +248,15 @@ def test_unverified_replacement_is_flagged_not_rendered_as_debut() -> None:
+     assert '無往績記錄' not in block
+ 
+ 
++def test_racecard_trainer_takes_precedence_over_previous_stable():
++    # 2026-12-06 R6 威利金箭: racecard 方嘉柏, previous profile 桂福特.
++    horse = {'num': 2, 'name': '威利金箭', 'jockey': '麥文堅',
++             'trainer': '方嘉柏', 'weight': 134, 'barrier': 12, 'races': []}
++    block = inject.generate_horse_block(horse, '沙田', 1200,
++                                       profile_data={'trainer': '桂福特', 'entries': []})
++    assert '練馬師: 方嘉柏' in block.splitlines()[0]
++
++
+ def test_unplaced_distances_are_separate_and_neither_is_best():
+     # 2026-12-06 R3 #7: fourth over 1000m, eighth over 1200m.
+     result = inject.compute_distance_aptitude([
+diff --git b/.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_problem_board_20261209.py a/.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_problem_board_20261209.py
+index 3799e0bf..bdd42013 100644
+--- b/.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_problem_board_20261209.py
++++ a/.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_problem_board_20261209.py
+@@ -5,9 +5,18 @@ from pathlib import Path
+ ROOT = Path(__file__).resolve().parents[5]
+ sys.path.insert(0, str(ROOT / '.agents/scripts'))
+ sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'))
++from scrape_hkjc_horse_profile import parse_margin, compute_margin_trend
+ from hkjc_racing_engine.renderer import _jockey_combo_snapshot
+ 
+ 
++def test_chinese_margins_are_not_dropped():
++    # R1 #6: 頭位; R2 #6: 頸位 and 短馬頭位.
++    entries = [{'margin_raw': s, 'margin_numeric': parse_margin(s), 'placing': p}
++               for s, p in [('頭位', 2), ('頸位', 1), ('短馬頭位', 2)]]
++    assert compute_margin_trend(entries)['numeric'] == [0.2, -0.25, 0.1]
++    assert parse_margin('鼻位') == 0.05
++
++
+ def test_scratched_jockey_not_counted_in_recent_distribution():
+     block = '''近6場騎師歷史:
+ | # | 日期 | 騎師 | 名次 | 備注 |

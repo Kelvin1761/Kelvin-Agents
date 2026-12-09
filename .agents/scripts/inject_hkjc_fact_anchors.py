@@ -2930,7 +2930,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
 
         if i < 6:
             changed = '← 換騎' if prev_jockey_name and j_name != prev_jockey_name else ''
-            jockey_history.append({'date': date, 'jockey': j_name, 'placing': finish, 'changed': changed})
+            jockey_history.append({'date': date, 'jockey': j_name, 'placing': finish, 'changed': changed if finish > 0 else (changed + ' 非有效名次').strip()})
         prev_jockey_name = j_name
 
     if combo_stats:
@@ -3037,6 +3037,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     
     today_rec = dist_apt['today_record']
     today_total = sum(today_rec)
+    best_display = f"{dist_apt['best_dist']}m"
     
     low_sample_tag = ' [⚠️ 樣本不足 — LLM 可覆判]' if engine['confidence'] == '低' and '樣本' in ' '.join(engine['evidence']) else ''
     lines.append(f"🔧 **引擎 (速度分佈):**")
@@ -3052,13 +3053,13 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     
     if today_dist > 0:
         if today_total > 0:
-            lines.append(f"  最佳距離: {dist_apt['best_dist']}m | 今仗 {today_dist}m = {today_total}場 ({today_rec[0]}-{today_rec[1]}-{today_rec[2]})")
+            lines.append(f"  最佳距離: {best_display} | 今仗 {today_dist}m = {today_total}場 ({today_rec[0]}-{today_rec[1]}-{today_rec[2]})")
         elif dist_apt.get('close_wins'):
-            lines.append(f"  最佳距離: {dist_apt['best_dist']}m | 今仗 {today_dist}m = 未跑過，但有相近贏馬經驗 ({', '.join([str(x)+'m' for x in dist_apt['close_wins']])}) ✅")
+            lines.append(f"  最佳距離: {best_display} | 今仗 {today_dist}m = 未跑過，但有相近贏馬經驗 ({', '.join([str(x)+'m' for x in dist_apt['close_wins']])}) ✅")
         elif dist_apt.get('close_places'):
-            lines.append(f"  最佳距離: {dist_apt['best_dist']}m | 今仗 {today_dist}m = 未跑過，但有相近上名經驗 ({', '.join([str(x)+'m' for x in dist_apt['close_places']])})")
+            lines.append(f"  最佳距離: {best_display} | 今仗 {today_dist}m = 未跑過，但有相近上名經驗 ({', '.join([str(x)+'m' for x in dist_apt['close_places']])})")
         else:
-            lines.append(f"  最佳距離: {dist_apt['best_dist']}m | 今仗 {today_dist}m = 未跑過且無相近近績 (±100m) ⚠️")
+            lines.append(f"  最佳距離: {best_display} | 今仗 {today_dist}m = 未跑過且無相近上名紀錄 (±100m) ⚠️")
     
     # === NEW: Phase 1D Trend Dimensions (from scraper data) ===
     if p_entries and HAS_SCRAPER:
@@ -3074,7 +3075,8 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         wt = compute_weight_trend(p_entries, horse.get('body_weight'))
         if wt['values']:
             wt_vals = '→'.join(str(v) for v in wt['values'][:6])
-            lines.append(f"📊 **體重趨勢:** {wt_vals} → {wt['trend']} ({wt['detail']})")
+            scope = '今仗→舊仗' if wt['today_weight_known'] else '最新→舊仗'
+            lines.append(f"📊 **體重趨勢:** （{scope}）{wt_vals} → {wt['trend']} ({wt['detail']})")
         
         # Gear changes
         gc = detect_gear_changes(p_entries, horse.get('today_gear') or None)
@@ -3102,7 +3104,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     if p_entries and HAS_FORM_LINES and form_lines_data:
         lines.append(f"")
         lines.append(f"🔗 **賽績線:**")
-        lines.append(f"  **綜合評估:** {form_lines_data['rating']} (強組比例: {form_lines_data['stats']})")
+        lines.append(f"  **綜合評估:** {form_lines_data['rating']} (對手強度分／有效對手數: {form_lines_data['stats']})")
         lines.append(f"")
         lines.append(f"| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |")
         lines.append(f"|---|------|------|----------|------|---------------|--------------|----------|")
