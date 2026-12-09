@@ -1,0 +1,150 @@
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from tennis_wc.select.learning_seal import seal_run
+
+
+NOW = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def conn():
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE featured_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date)')
+    db.execute('CREATE TABLE featured_shadow_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date, arm)')
+    db.execute('CREATE TABLE fixture_observations (id INTEGER PRIMARY KEY, match_id, fixture_json, observed_at)')
+    db.execute("INSERT INTO featured_picks VALUES (1, 10, 'A', 2.0, 'A v B', 'run1', '2026-12-09')")
+    db.execute("INSERT INTO featured_shadow_picks VALUES (1, 11, 'B', 3.0, 'A v B', 'run1', '2026-12-09', 'cap3')")
+    yield db
+    db.close()
+
+
+def observe(conn, oid, timestamp, start):
+    conn.execute('INSERT INTO fixture_observations VALUES (?, 1, ?, ?)',
+                 (oid, json.dumps({'start_time_utc': start}), timestamp))
+
+
+def read_seal(conn, root):
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
+    data = (path / 'learning_seal.json').read_bytes()
+    manifest = json.loads((path / 'manifest.json').read_text())
+    assert manifest['files'][0]['sha256'] == hashlib.sha256(data).hexdigest()
+    assert path.is_relative_to(root / '2026-12-09' / 'Learning_Snapshots' / 'run1')
+    return json.loads(data)
+
+
+def test_normal_and_late_observation(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T12:00:01Z', '2026-12-09T16:00:00Z')
+    data = read_seal(conn, tmp_path)
+    assert data['events'][0]['start_utc'] == '2026-12-09T15:00:00Z'
+    assert data['events'][0]['source_observation_id'] == 1
+    assert {p['arm'] for p in data['picks']} == {'live', 'cap3'}
+    assert data['events'][0]['status'] == 'ok'
+
+
+def test_conflicting_same_second(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00.100Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T11:00:00.200Z', '2026-12-09T16:00:00Z')
+    event = read_seal(conn, tmp_path)['events'][0]
+    assert event['status'] == 'ok' and event['start_utc'] == '2026-12-09T16:00:00Z'
+
+
+@pytest.mark.parametrize('future', [False, True])
+def test_missing_and_future_only(conn, tmp_path, future):
+    if future:
+        observe(conn, 1, '2026-12-09T12:00:01Z', '2026-12-09T16:00:00Z')
+    event = read_seal(conn, tmp_path)['events'][0]
+    assert event['status'] == 'missing' and event['start_utc'] is None
+
+
+def test_seal_failure_does_not_change_publish(monkeypatch, caplog):
+    from tennis_wc.publish import telegram
+    from tennis_wc.select import featured, featured_shadow, learning_seal
+    from tennis_wc.store import db
+
+    connection = sqlite3.connect(':memory:')
+    monkeypatch.setattr(db, 'get_connection', lambda: connection)
+    added = [{'prop_id': 1}]
+    monkeypatch.setattr(featured, 'record', lambda *a, **k: added)
+    monkeypatch.setattr(featured_shadow, 'record', lambda *a, **k: {})
+    monkeypatch.setattr(learning_seal, 'seal_run', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('broken')))
+    monkeypatch.setattr(featured, 'picks_with_results', lambda *a, **k: [])
+    monkeypatch.setattr(featured_shadow, 'old_rule_series', lambda *a: [])
+    monkeypatch.setattr(featured_shadow, 'gated_live_series', lambda *a: [])
+    assert telegram.publish_featured('2026-12-09', '23:00', main=True, send=False) == added
+    assert 'learning seal skipped' in caplog.text
+    connection.close()
+
+
+def test_zero_pick_round_seals_rescheduled_prior_event(conn, tmp_path):
+    from datetime import timedelta
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-09', 'later', 'run2', NOW + timedelta(minutes=10), root=tmp_path)
+    data = json.loads((path / 'learning_seal.json').read_text())
+    assert data['picks'] == []
+    assert data['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
+
+
+def test_real_seal_is_observed_and_price_sealed(conn, tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.agents/skills/shared_wong_choi'))
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'witness')
+    for name in ('Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing',
+                 'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
+        (tmp_path / name).mkdir(parents=True)
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': {'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:59:59.500Z', 'pricing_evidence_json': json.dumps({'quote': {'odds': 2.0, 'created_at': '2026-12-09T12:00:01Z'}})}}),))
+    conn.execute('CREATE TABLE prop_tracker (id, priced_at)')
+    conn.execute("INSERT INTO prop_tracker VALUES (10, '2026-12-09T12:00:01Z')")
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    root = tmp_path / 'Wong Choi Tennis Analysis'
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
+    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['priced_at'] == '2026-12-09T11:59:59.500Z'
+    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['quote_at'] == '2026-12-09T12:00:01Z'
+    assert observer.observe(data_root=tmp_path, now=NOW) > 0
+
+
+def test_settled_event_still_seals_correction(conn, tmp_path):
+    from datetime import timedelta
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    conn.execute('CREATE TABLE prop_tracker (id, result_status, settled_at)')
+    conn.executemany("INSERT INTO prop_tracker VALUES (?, 'WON', '2026-12-09T14:30:00Z')", [(10,), (11,), (99,)])
+    path = seal_run(conn, '2026-12-09', 'later', 'run2', NOW + timedelta(hours=4), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
+    conn.execute("UPDATE prop_tracker SET result_status='WON', settled_at='2026-12-09T16:10:00Z' WHERE id IN (10, 11)")
+    path = seal_run(conn, '2026-12-09', 'later', 'run3', NOW + timedelta(hours=5), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'] == []
+
+
+def test_first_fixture_later_in_decision_second_is_missing(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T12:00:00.500Z', '2026-12-09T15:00:00Z')
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW.replace(microsecond=100000), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['status'] == 'missing'
+
+
+def test_fixture_same_second_excluded_even_with_prior(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T12:00:00.500Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW.replace(microsecond=100000), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['status'] == 'conflict'
+
+
+@pytest.mark.parametrize('elapsed,tracked', [(timedelta(days=14), True), (timedelta(days=14, microseconds=1), False)])
+def test_tracking_window_boundary(conn, tmp_path, elapsed, tracked):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-23', 'later', 'boundary', NOW + elapsed, root=tmp_path)
+    events = json.loads((path / 'learning_seal.json').read_text())['events']
+    assert bool(events) is tracked

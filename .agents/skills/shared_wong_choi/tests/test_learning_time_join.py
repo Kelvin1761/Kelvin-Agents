@@ -153,7 +153,7 @@ def _sync_nba_seal(manifest, sources):
 def test_reject_other_cases():
     atom, key, manifest, sources = _fixture('nba')
     assert _check('nba', 'picked:是', key, manifest, sources)[1] == ['atom_unsupported_no_seal']
-    assert _check('tennis', 'family:局數讓分', {}, manifest, sources)[1] == ['no_independent_seal']
+    assert _check('tennis', 'family:局數讓分', {}, manifest, sources)[1] == ['invalid_manifest']
     assert _check('nba', atom, dict(key, player='Other'), manifest, sources)[1] == ['entity_key_mismatch']
     assert _check('nba', 'band:模型 ≥80%', key, manifest, sources)[1] == ['atom_mismatch']
     manifest['created_at'] = '2026-12-08T05:00:00Z'

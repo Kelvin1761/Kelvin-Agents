@@ -190,6 +190,7 @@ def test_signoff_and_late_family(tmp_path):
 
 def test_observations_and_strict_boundary(tmp_path):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     manifest = data / 'Wong Choi NBA Analysis' / '2026-12-08' / '_prediction_snapshots' / 'one' / 'manifest.json'
     manifest.parent.mkdir(parents=True); manifest.write_bytes(b'first')
     for domain in ('AU_Racing', 'HK_Racing'):
@@ -209,6 +210,7 @@ def test_observations_and_strict_boundary(tmp_path):
 
 def test_first_observation_requires_decision_before_witness(tmp_path):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     manifest = data / 'Wong Choi NBA Analysis' / 'day' / '_prediction_snapshots' / 'one' / 'manifest.json'
     manifest.parent.mkdir(parents=True); manifest.write_bytes(b'manifest')
     for domain in ('AU_Racing', 'HK_Racing'):
@@ -315,6 +317,7 @@ def test_invalid_heads_never_repaired(tmp_path, bad):
 
 def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     for domain in ('AU_Racing', 'HK_Racing'):
         (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
     nba = data / 'Wong Choi NBA Analysis'; nba.mkdir(parents=True)
@@ -334,6 +337,7 @@ def test_scan_permission_error_preserves_status(tmp_path, monkeypatch):
 
 def test_observer_prunes_skipped_subtrees(tmp_path, monkeypatch):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     au = data / 'Wong Choi Horse Race Analysis' / 'AU_Racing'
     hk = data / 'Wong Choi Horse Race Analysis' / 'HK_Racing'
     nba = data / 'Wong Choi NBA Analysis'
@@ -364,6 +368,7 @@ def test_observer_prunes_skipped_subtrees(tmp_path, monkeypatch):
 
 def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     for domain in ('AU_Racing', 'HK_Racing'):
         (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
     snapshots = data / 'Wong Choi NBA Analysis' / 'meeting' / '_prediction_snapshots'
@@ -379,6 +384,7 @@ def test_observer_denied_snapshot_folder_fails(tmp_path, monkeypatch):
 
 def test_observer_ignores_unpublished_and_disappearing(tmp_path, monkeypatch):
     data = tmp_path / 'data'; root = tmp_path / 'control'
+    (data / 'Wong Choi Tennis Analysis').mkdir(parents=True)
     for domain in ('AU_Racing', 'HK_Racing'):
         (data / 'Wong Choi Horse Race Analysis' / domain).mkdir(parents=True)
     snapshots = data / 'Wong Choi NBA Analysis' / '_prediction_snapshots'
