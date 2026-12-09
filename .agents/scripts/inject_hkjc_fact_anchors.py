@@ -2229,7 +2229,7 @@ def compute_distance_aptitude(races: list, today_dist: int = 0) -> dict:
         if total == 0:
             continue
         rate = (w * 3 + p * 1.5) / total  # Weighted score
-        if rate > 0 and rate > best_rate:
+        if rate > best_rate:
             best_rate = rate
             best_dist = d
     
@@ -3037,7 +3037,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     
     today_rec = dist_apt['today_record']
     today_total = sum(today_rec)
-    best_display = f"{dist_apt['best_dist']}m" if dist_apt['best_dist'] else '未有上名紀錄'
+    best_display = f"{dist_apt['best_dist']}m"
     
     low_sample_tag = ' [⚠️ 樣本不足 — LLM 可覆判]' if engine['confidence'] == '低' and '樣本' in ' '.join(engine['evidence']) else ''
     lines.append(f"🔧 **引擎 (速度分佈):**")
