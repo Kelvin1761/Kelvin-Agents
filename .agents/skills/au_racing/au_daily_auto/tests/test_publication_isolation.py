@@ -167,11 +167,26 @@ def test_evening_uses_background_callbacks_or_explicit_batch_rollback(tmp_path, 
     monkeypatch.setattr(S, 'push_run_summary', lambda *a: None)
     monkeypatch.setattr(S, 'step_trainer_residual_table', lambda *a: None)
     monkeypatch.setattr(S, 'step_trainer_residual_shadow', lambda *a: None)
+    # These real nightly jobs read corpora and may publish or write state.
+    nightly = []
+    for name in ("step_speed_shadow", "step_speed_recency_shadow",
+                 "step_l600_recency_forward", "step_draw_forward",
+                 "step_overseas_proxy_forward", "step_heavy_h2_forward",
+                 "step_debut_neutral_forward", "step_lpos_forward",
+                 "step_age_upnil_forward", "step_pr1_shadow_forward",
+                 "step_fq_floor_forward", "step_speed_forward",
+                 "step_s2_forward", "step_h1_forward", "step_hyp_forward",
+                 "step_sb_betfair_forward", "step_forward_tracker",
+                 "step_calibration_shadow", "step_post_review"):
+        job = Mock(name=name)
+        monkeypatch.setattr(S, name, job)
+        nightly.append(job)
     monkeypatch.setattr(S, 'close_browser', lambda *a: None)
     args = SimpleNamespace(skip_review=True, skip_results_ingest=True, skip_speed_shadow=True,
                            skip_deploy=False, skip_analysis=False, max_meetings=0,
                            rounds=1, round_gap=0)
     assert S.run_evening(log,args,S.date(2026,10,23)) == 0
+    assert all(not job.called for job in nightly)
     if enabled:
         factory.assert_called_once()
         assert analyse.call_args.kwargs['on_complete'] == publisher.submit

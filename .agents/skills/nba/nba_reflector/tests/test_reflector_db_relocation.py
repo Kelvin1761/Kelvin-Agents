@@ -12,6 +12,12 @@ relocation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relocation)
 
 
+@pytest.fixture(autouse=True)
+def no_real_process_scan(monkeypatch):
+    # Relocation fixtures use a temporary DB, so the machine's producers are irrelevant.
+    monkeypatch.setattr(relocation, "assert_no_producer", lambda source: None)
+
+
 def fixture(tmp_path):
     source = tmp_path / "code/nba_reflector.db"
     source.parent.mkdir()
