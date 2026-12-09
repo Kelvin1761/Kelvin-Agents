@@ -71,9 +71,9 @@ _profile_cache = _load_profile_cache()
 # ── HKJC Margin Format → Numeric Lengths ────────────────────────────────
 MARGIN_MAP = {
     '---': 0.0, '-': 0.0,       # Winner
-    '鼻': 0.05, '短頭': 0.1, 'SH': 0.1,
-    '頭': 0.2, '一頭': 0.2,
-    '頸': 0.25, 'NK': 0.25, 'Nk': 0.25,
+    '鼻': 0.05, '鼻位': 0.05, '短頭': 0.1, '短馬頭位': 0.1, 'SH': 0.1,
+    '頭': 0.2, '頭位': 0.2, '馬頭位': 0.2, '一頭': 0.2,
+    '頸': 0.25, '頸位': 0.25, 'NK': 0.25, 'Nk': 0.25,
     '半': 0.5,
     '3/4': 0.75,
 }
@@ -748,7 +748,8 @@ def format_profile_report(profile: dict, today_weight: int = 0, today_gear: str 
         # Weight trend
         wt = compute_weight_trend(entries, today_weight if today_weight else None)
         wt_vals = '→'.join(str(v) for v in wt['values'][:6])
-        lines.append(f"📊 **體重趨勢:** {wt_vals} → {wt['trend']} ({wt['detail']})")
+        scope = '今仗→舊仗' if wt['today_weight_known'] else '最新→舊仗'
+        lines.append(f"📊 **體重趨勢:** （{scope}）{wt_vals} → {wt['trend']} ({wt['detail']})")
         
         # Gear changes
         gc = detect_gear_changes(entries, today_gear if today_gear else None)

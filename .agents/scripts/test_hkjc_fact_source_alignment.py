@@ -246,3 +246,21 @@ def test_unverified_replacement_is_flagged_not_rendered_as_debut() -> None:
     block = inject.generate_horse_block(horse, '跑馬地', 1650, race_date='2026-10-07')
     assert '`HISTORY_UNVERIFIED`' in block
     assert '無往績記錄' not in block
+
+
+def test_racecard_trainer_takes_precedence_over_previous_stable():
+    # 2026-12-06 R6 威利金箭: racecard 方嘉柏, previous profile 桂福特.
+    horse = {'num': 2, 'name': '威利金箭', 'jockey': '麥文堅',
+             'trainer': '方嘉柏', 'weight': 134, 'barrier': 12, 'races': []}
+    block = inject.generate_horse_block(horse, '沙田', 1200,
+                                       profile_data={'trainer': '桂福特', 'entries': []})
+    assert '練馬師: 方嘉柏' in block.splitlines()[0]
+
+
+def test_unplaced_distances_are_separate_and_neither_is_best():
+    # 2026-12-06 R3 #7: fourth over 1000m, eighth over 1200m.
+    result = inject.compute_distance_aptitude([
+        {'distance': 1000, 'finish': 4}, {'distance': 1200, 'finish': 8}], 1200)
+    assert len(result['dist_lines']) == 2
+    assert result['best_dist'] == 0
+    assert not any('最佳' in line for line in result['dist_lines'])
