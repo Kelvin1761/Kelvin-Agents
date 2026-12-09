@@ -53,3 +53,22 @@ def test_freeze_once_and_detect_tampering(tmp_path):
     assert sha == again
     (tmp_path / 'learning' / 'frozen' / doc['arm_id'] / (sha + '.json')).write_text('{}')
     with pytest.raises(ValueError): arm.freeze_once(tmp_path, doc['arm_id'], lambda: doc)
+
+
+def test_pair_replay_groups_and_fail_closed():
+    replay = {'date': '2021-01-01', 'meeting': '2021-01-01_ShaTin', 'race': 1,
+              'field': 2, 'horses': [{'n': 1}, {'n': 2}]}
+    logic = {'horses': {'1': {'barrier': 1, 'days_since_last': 45},
+                        '2': {'barrier': 2, 'days_since_last': 90}}}
+    for template in ('hkjc_draw_one', 'hkjc_days_ind'):
+        paired = arm.attach_dev_groups(replay, logic, template, allowed_dates={'2021-01-01'})
+        assert [h['group'] for h in paired['horses']] == [True, False]
+        assert 'group' not in replay['horses'][0]
+    with pytest.raises(ValueError):
+        arm.attach_dev_groups(replay, logic, 'hkjc_draw_one', allowed_dates=set())
+    logic['horses']['2']['barrier'] = None
+    with pytest.raises(ValueError):
+        arm.attach_dev_groups(replay, logic, 'hkjc_draw_one', allowed_dates={'2021-01-01'})
+    replay['field'] = 3
+    with pytest.raises(ValueError):
+        arm.attach_dev_groups(replay, logic, 'hkjc_days_ind', allowed_dates={'2021-01-01'})

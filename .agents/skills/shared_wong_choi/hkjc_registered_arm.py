@@ -21,6 +21,50 @@ TEMPLATES = {'hkjc_draw_one': 'draw:1檔', 'hkjc_days_ind': 'days:隔 36–89 �
 SAFE_ID = re.compile(r'hkjc-[a-zA-Z0-9_-]+\Z')
 
 
+def attach_dev_groups(replay, logic, template_id, *, allowed_dates):
+    """Pair one dev replay race with its pre-race Logic; reject incomplete fields.
+
+    The caller must verify the frozen split and the provenance of both inputs.
+    Nothing here opens the history corpus or reads a non-development race.
+    """
+    if template_id not in TEMPLATES:
+        raise ValueError('unknown HKJC template')
+    day = date.fromisoformat(replay['date'])
+    if not DEV_START <= day <= DEV_END or day.isoformat() not in allowed_dates:
+        raise ValueError('race outside frozen dev dates')
+    if not isinstance(replay.get('meeting'), str) or not replay['meeting'].startswith(day.isoformat() + '_'):
+        raise ValueError('meeting date mismatch')
+    horses = replay['horses']
+    source = logic['horses']
+    if not isinstance(source, dict) or not isinstance(horses, list):
+        raise ValueError('invalid race inputs')
+    ids = [h['n'] for h in horses]
+    if (any(type(n) is not int or n < 1 for n in ids) or len(set(ids)) != len(ids)
+            or replay.get('field') != len(ids) or set(map(str, ids)) != set(source)):
+        raise ValueError('incomplete or unpaired race')
+    import sys
+    scripts = Path(__file__).resolve().parents[1] / 'hkjc_racing' / 'hkjc_wong_choi_auto' / 'scripts'
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine.engine_core import RacingEngine
+
+    paired = []
+    for horse in horses:
+        facts = source[str(horse['n'])]
+        if template_id == 'hkjc_draw_one':
+            value = facts.get('barrier')
+            if type(value) is not int or value < 1:
+                raise ValueError('unknown barrier')
+            group = value == 1
+        else:
+            value = RacingEngine(facts, {'race_date': day.isoformat()})._days_since_last()
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError('unknown days since last')
+            group = 36 <= value <= 89
+        paired.append(dict(horse, group=group))
+    return dict(replay, horses=paired)
+
+
 def _canonical(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode('utf-8')
 
