@@ -178,3 +178,20 @@ class NbaNameMatchingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_suspended_partial_box_sgm_matches_tracking(tmp_path, monkeypatch):
+    from services import settlement_exporter, nba_tracking
+    folder = tmp_path / '2026-10-21 NBA Analysis'
+    folder.mkdir()
+    game = {'status': 'Suspended', 'away': {'team': 'BOS'}, 'home': {'team': 'DET'},
+            'players': [{'name': 'Player A', 'pts': 30, 'minutes': '20:00'}]}
+    (folder / 'Results_Brief_2026-10-20.json').write_text(json.dumps({'games': [game]}))
+    rec = {'id': 'sgm', 'event_name': 'BOS @ DET', 'bet_type': 'combo',
+           'legs': [{'player': 'Player A', 'stat': 'pts', 'line': 10, 'selection': 'Player A'}]}
+    monkeypatch.setattr(settlement_exporter, 'export_nba_snapshot', lambda *a, **kw: {'recommendations': [rec]})
+    proposal = export_nba_settlements(folder)['settlements'][0]
+    reason = settlement_exporter.game_void_reason(game)
+    tracking_state, _ = nba_tracking.settle_sgm(2.0, ['void' if reason else 'won'])
+    assert proposal['status'] == tracking_state == 'void'
+    assert proposal['reason'] == 'game_postponed'

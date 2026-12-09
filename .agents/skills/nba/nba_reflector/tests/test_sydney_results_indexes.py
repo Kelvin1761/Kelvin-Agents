@@ -157,3 +157,27 @@ def test_partial_missing_or_incomplete_manifest_preserves_brief(tmp_path, monkey
     with pytest.raises(SystemExit) as exc:
         fetch.main()
     assert exc.value.code == 1 and path.read_text() == 'original'
+
+
+@pytest.mark.parametrize("case", ["final_missing_box", "old_final_missing_board", "unknown"])
+def test_48h_final_evidence_and_unknown_status(tmp_path, monkeypatch, case):
+    event = json.loads((HERE / 'fixtures' / 'espn_scoreboard_20261020.json').read_text())['events'][0]
+    event['date'] = '2026-10-20T19:00Z'
+    event['status'] = {'type': {'name': 'STATUS_FINAL', 'state': 'post', 'completed': True, 'detail': 'Final'}} if case == 'final_missing_box' else {}
+    event['competitions'][0]['status'] = {}
+    sealed = {'BOS_DET': {'start_utc': '2026-10-20T19:00:00Z', 'espn_event_id': event['id']}}
+    monkeypatch.setattr(fetch, '_frozen_starts', lambda *args: sealed)
+    monkeypatch.setattr(fetch, 'fetch_espn_events', lambda day: ([event] if day == '2026-10-20' and case != 'old_final_missing_board' else [], True))
+    monkeypatch.setattr(fetch, 'fetch_boxscore', lambda *a, **kw: None)
+    monkeypatch.setattr(fetch, 'fetch_espn_summary', lambda *a, **kw: None)
+    path = tmp_path / 'Results_Brief_2026-10-20.json'
+    if case == 'old_final_missing_board':
+        path.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-10-20', 'games': [{'game_id': 'espn:' + event['id'], 'status': 'Final', 'away': {'team': 'BOS'}, 'home': {'team': 'DET'}}]}))
+    monkeypatch.setattr(sys, 'argv', ['fetch', '--date', '2026-10-20', '--sydney-date', '2026-10-21', '--dir', str(tmp_path)])
+    fetch.main()
+    game = json.loads(path.read_text())['games'][0]
+    if case == 'unknown':
+        assert game['void_reason'] == 'no_result_48h'
+    else:
+        assert not game.get('void_reason')
+        assert game['status'] == ('Unconfirmed' if case == 'final_missing_box' else 'Final')

@@ -57,7 +57,7 @@ def _upgrade(published_rule, refresh_rule, day, role):
 
 def settle_sgm(odds, states):
     """Apply the dashboard's whole-slip void and settlement policy."""
-    state = ('unpriced' if not _number(odds) else 'void' if 'void' in states
+    state = ('void' if 'void' in states else 'unpriced' if not _number(odds)
              else 'lost' if 'lost' in states else 'pending' if 'pending' in states else 'won')
     profit = round(odds - 1, 2) if state == 'won' else -1 if state == 'lost' else None
     return state, profit
@@ -163,7 +163,8 @@ def _featured_records(day, day_picks, actuals, sources=()):
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     'state': state, 'profit': profit,
-                    **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else {}),
+                    **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
+                       {'void_reason': row['void_reason']} if row.get('void_reason') else {}),
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual,

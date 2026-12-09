@@ -11,11 +11,15 @@ import json
 import re
 import unicodedata
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from .multisport_exporter import export_nba_snapshot, nba_no_firewall
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"))
+from nba_game_void import game_final_seen, game_void_reason
 
 
 SETTLED_MAP = {
@@ -386,7 +390,14 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
         if not game:
             warnings.append(f"nba_result_game_unmatched:{recommendation.get('id')}")
             continue
-        if recommendation.get("bet_type") == "combo":
+        game_void = game_void_reason(game)
+        if game_final_seen(game) and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I):
+            warnings.append(f"nba_result_unconfirmed:{recommendation.get('id')}")
+            continue
+        if game_void:
+            legs = []
+            status = "void"
+        elif recommendation.get("bet_type") == "combo":
             resolved = [
                 _settle_nba_leg(game, leg, result_path.name)
                 for leg in recommendation.get("legs") or []
@@ -424,7 +435,7 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
                 "legs": legs,
                 "source": "nba_reflector",
                 "source_ref": result_path.name,
-                "reason": "NBA Results Brief box-score settlement",
+                "reason": game_void or "NBA Results Brief box-score settlement",
                 "settled_at": _utc_now(),
                 "idempotency_key": (
                     f"nba:{date_match.group(1)}:{recommendation['id']}:{status}"

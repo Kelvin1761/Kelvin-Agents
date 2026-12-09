@@ -662,3 +662,25 @@ def test_postponed_void_is_immutable_on_later_final(root, tmp_path):
     assert all(r['outcome'] == 'void' and r['void_reason'] == 'game_postponed' for r in rows)
     brief.write_text(final)
     assert ledger.settle(DAY, brief, now=TIP + timedelta(days=5))['appended'] == 0
+
+
+def test_suspended_partial_sgm_tracking_matches_dashboard_proposal(root, tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path / 'live', role='production', created=TIP - timedelta(hours=12),
+                     extraction='2026-10-22 00:30:00', legs=LEGS)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=12))
+    folder = tmp_path / f'{DAY} NBA Analysis'
+    folder.mkdir()
+    brief = _brief(folder / 'Results_Brief_2026-10-21.json')
+    data = json.loads(brief.read_text())
+    data['games'][0]['status'] = 'Suspended'
+    brief.write_text(json.dumps(data))
+    ledger.settle(DAY, brief, now=TIP + timedelta(hours=2), root=root)
+    rows = [r for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement']
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5] / 'Horse_Racing_Dashboard' / 'backend'))
+    from services import settlement_exporter, nba_tracking
+    game = data['games'][0]
+    tag = f"{game['away']['team']} @ {game['home']['team']}"
+    monkeypatch.setattr(settlement_exporter, 'export_nba_snapshot', lambda *a, **kw: {
+        'recommendations': [{'id': 'sgm', 'event_name': tag, 'bet_type': 'combo', 'legs': LEGS}]})
+    proposal = settlement_exporter.export_nba_settlements(folder)['settlements'][0]
+    assert rows and nba_tracking.settle_sgm(2.0, [r['outcome'] for r in rows])[0] == proposal['status'] == 'void'

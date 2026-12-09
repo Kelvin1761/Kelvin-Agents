@@ -41,7 +41,7 @@ SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
 from nba_schedule import canonical_team_abbr, canonical_game_tag, events_for_sydney_date, event_sydney_date  # noqa: E402
-from nba_game_void import game_void_reason  # noqa: E402
+from nba_game_void import game_final_seen, game_void_reason  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 
@@ -568,11 +568,14 @@ def main():
     frozen_tags = set()
     starts = _frozen_starts(target_dir, args.sydney_date) if args.sydney_date else {}
     old_voids = {}
+    old_finals = {}
     old_path = os.path.join(target_dir, f'Results_Brief_{game_date_file}.json')
     try:
         old = json.load(open(old_path, encoding='utf-8'))
         if old.get('_version') == 'RESULTS_BRIEF_V1' and old.get('date') == game_date_file:
             old_voids = {_matchup(g): g for g in old.get('games', []) if g.get('void_reason')}
+            old_finals = {_matchup(g): g for g in old.get('games', [])
+                          if game_final_seen(g)}
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     if args.sydney_date:
@@ -607,8 +610,6 @@ def main():
                     if competition_status.get('name') == 'STATUS_FINAL' and competition_status.get('completed') is True:
                         status = competition_status
                         event = {**event, 'status': {**(event.get('status') or {}), 'type': status}}
-                    if not status.get('name') or not status.get('state'):
-                        sys.exit(1)
                     previous = by_tag.get(tag)
                     old_status = ((previous or {}).get('status') or {}).get('type') or {}
                     if previous is None or (status.get('name') == 'STATUS_FINAL' and old_status.get('name') != 'STATUS_FINAL'):
@@ -654,8 +655,17 @@ def main():
         # A different ESPN event is a new game, never the old bet's result.
         if sealed and event_id != str(sealed.get('espn_event_id')):
             continue
-        source_void = game_void_reason({'status': game.get('gameStatusText'), 'espn_status': game.get('espnStatus')})
-        result = old_void or process_game(game, boxscore_may_settle=may_settle and not source_void, espn=espn, day=game_day)
+        previous_final = old_finals.get(tuple(tag.split('_')))
+        if previous_final and sealed and str(previous_final.get('espn_event_id') or str(previous_final.get('game_id', '')).removeprefix('espn:')) != str(sealed.get('espn_event_id')):
+            previous_final = None
+        source = {'status': game.get('gameStatusText'), 'espn_status': game.get('espnStatus'), 'final_seen': bool(previous_final)}
+        source_void = game_void_reason(source)
+        observed_final = game_final_seen(source)
+        result = (old_void if old_void and not (previous_final or observed_final) else
+                  process_game(game, boxscore_may_settle=may_settle and not source_void, espn=espn, day=game_day))
+        if previous_final or observed_final:
+            result['final_seen'] = True
+            result.pop('void_reason', None)
         if source_void and not old_void:
             result['void_reason'] = source_void
         if sealed:
@@ -689,12 +699,19 @@ def main():
             continue
         old = old_voids.get(tuple(tag.split('_')))
         away, home = tag.split('_')
-        ghost = old or {'game_id': 'espn:' + str(sealed['espn_event_id']), 'status': '',
+        previous_final = old_finals.get(tuple(tag.split('_')))
+        if previous_final and str(previous_final.get('espn_event_id') or str(previous_final.get('game_id', '')).removeprefix('espn:')) != str(sealed['espn_event_id']):
+            previous_final = None
+        ghost = previous_final or old or {'game_id': 'espn:' + str(sealed['espn_event_id']), 'status': '',
                         'original_start_time': sealed['start_utc'], 'away': {'team': away},
                         'home': {'team': home}, 'players': [], 'final_score': '?', 'blowout': False,
                         'sydney_date': args.sydney_date}
         reason = game_void_reason(ghost)
-        if reason:
+        if previous_final:
+            results.append(ghost)
+            if re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(ghost.get('status') or '').strip(), re.I):
+                final_tags.add(tag)
+        elif reason:
             ghost['void_reason'] = reason
             results.append(ghost)
             final_tags.add(tag)
