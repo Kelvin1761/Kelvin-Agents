@@ -482,7 +482,8 @@ class SelfRepair:
         self.control = control
         self.state_path = control / "self_repair_state.json"
         self.alert_path = control / "self_repair" / "alert_state.json"
-        self.alert_state = self._load_alert_state()
+        self.alert_state = {}
+        self._alerts_loaded = False
         self.resolved_alerts = set()
         self.freshness = freshness
         self.allow_llm = allow_llm
@@ -508,6 +509,11 @@ class SelfRepair:
         except StateCorrupt:
             return {}
         def valid(v):
+            try:
+                return valid_entry(v)
+            except (OverflowError, ValueError, TypeError):
+                return False
+        def valid_entry(v):
             return (isinstance(v, dict) and isinstance(v.get("fingerprint"), str)
                     and all(isinstance(v.get(k), (int, float)) and not isinstance(v.get(k), bool)
                             and math.isfinite(v[k]) and v[k] >= 0
@@ -525,7 +531,7 @@ class SelfRepair:
     def _success_after_alert(self, label: str, fresh: dict, info: dict) -> bool:
         if (not fresh.get("fresh") or not fresh.get("current_run_evidence", True)
                 or (fresh.get("state") or "").lower() not in VERIFY_OK_STATES
-                or info.get("running") or not (info.get("last_exit") == 0 or
+                or info.get("running") or info.get("last_signal") or not (info.get("last_exit") == 0 or
                     (info.get("last_exit") == 1 and label in job_freshness.EXIT_1_BY_DESIGN))):
             return False
         entries = [v for k, v in self.alert_state.items() if k == label or k == label + ":lock_starvation"]
@@ -772,8 +778,19 @@ class SelfRepair:
             (self.state.get("llm_fingerprints") or {}).pop(fp, None)
 
     def _queue_event(self, kind: str, label: str, commit: str, why: str = "") -> None:
+        snapshots = {}
+        if kind == "fail":
+            for item in self.report.unknown:
+                if item.get("label") == label:
+                    key, fp, severity = self._alert_details(item)
+                    snapshots[key] = {"fingerprint": fp, "severity": severity,
+                                      "reason": str(item.get("reason") or "")[:500],
+                                      "cause": item.get("cause") or {}}
+        elif kind == "ok":
+            snapshots = {key: dict(value) for key, value in self.alert_state.items()
+                         if key in (label, label + ":lock_starvation")}
         self.state.setdefault("verification_outbox", []).append(
-            {"kind": kind, "label": label, "commit": commit, "why": why})
+            {"kind": kind, "label": label, "commit": commit, "why": why, "alerts": snapshots})
 
     def _drop_pending(self, label: str, why: str) -> None:
         pending = self.state.setdefault("pending_verification", {})
@@ -940,7 +957,10 @@ class SelfRepair:
         errors = data.get("errors") or []
         error_lines = [line.strip() for line in ((fingerprint_err or "") + "\n" + (fingerprint_out or "")).splitlines()
                        if _ERR_CLASS_RE.search(line)]
-        cause["message"] = (str(errors[0]) if errors else (error_lines[-1] if error_lines else reason))[:500]
+        first_error = errors[0] if errors and not historical else None
+        if isinstance(first_error, dict):
+            first_error = first_error.get("message") or first_error.get("error") or first_error.get("step")
+        cause["message"] = str(first_error or (error_lines[-1] if error_lines else reason))[:500]
         payload = {"label": label, "reason": reason, "cause": cause,
                    "at": datetime.fromtimestamp(self.now).isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
@@ -1088,11 +1108,11 @@ class SelfRepair:
             elif benign == "superseded_blocked":
                 _wait("新 run 撞鎖、被取代，唔算實跑")
                 continue
-            elif fresh_ok and (benign or state in VERIFY_OK_STATES):
+            elif fresh_ok and state in VERIFY_OK_STATES:
                 if last_exit is None:
                     _wait("退出碼未知")
                     continue
-                if not exit_ok:
+                if not exit_ok or (isinstance(info, dict) and info.get("last_signal")):
                     _wait(f"run {state} 但退出碼 {last_exit}")
                     continue
                 verdict = "ok"
@@ -1175,6 +1195,9 @@ class SelfRepair:
         key = u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
         message = cause.get("message") or u.get("reason") or ""
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
+        message = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>", message)
+        message = re.sub(r"(?i)\bpid[=: ]+\d+", "pid=<pid>", message)
+        message = re.sub(r"(?<![\w])/(?:[^\s/]+/)*[^\s/]+", "<path>", message)
         fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3}.get(cause.get("state"), 0)
         return key, fp, severity
@@ -1189,6 +1212,14 @@ class SelfRepair:
                 head += f"（commit {str(ev['commit'])[:7]}）"
             if ev.get("why"):
                 head += f"：{ev['why']}"
+            if ev.get("kind") == "fail":
+                for snapshot in (ev.get("alerts") or {}).values():
+                    if isinstance(snapshot, dict) and snapshot.get("reason"):
+                        head += "\n原因：" + snapshot["reason"]
+                    if isinstance(snapshot, dict) and isinstance(snapshot.get("cause"), dict):
+                        cause = snapshot["cause"]
+                        head += "\n故障：" + str(cause.get("error") or "unknown") + " " + str(cause.get("message") or "")[:500]
+                        head += f"（退出碼 {cause.get('exit')}，步驟 {cause.get('failed_step')}）"
             msg = f"{head}\n{summary_line}"
             if self.dry_run:
                 self.report.notes.append("dry-run：唔發 Telegram。會發：\n" + msg)
@@ -1197,18 +1228,27 @@ class SelfRepair:
             self.report.notes.append(f"Telegram primary：{result.get('status') or result.get('ok')}")
             if self._sent_ok(result):
                 outbox.remove(ev)
+                snapshots = ev.get("alerts") or {}
                 if ev.get("kind") == "fail":
-                    for item in self.report.unknown:
-                        if item.get("label") == ev.get("label"):
-                            key, fp, severity = self._alert_details(item)
-                            self.alert_state[key] = {"fingerprint": fp, "severity": severity,
-                                                     "first_seen": self.now, "last_seen": self.now, "last_sent": self.now}
-                            atomic_write(self.alert_path, self.alert_state)
+                    for key, snapshot in snapshots.items():
+                        if not isinstance(snapshot, dict) or not snapshot.get("fingerprint"):
+                            continue
+                        observed = [self._alert_details(item) for item in self.report.unknown
+                                    if self._alert_details(item)[0] == key]
+                        if observed and not any(fp == snapshot["fingerprint"] for _, fp, _ in observed):
+                            continue
+                        self.alert_state[key] = {"fingerprint": snapshot["fingerprint"],
+                                                 "severity": snapshot.get("severity", 0), "first_seen": self.now,
+                                                 "last_seen": self.now, "last_sent": self.now}
+                    if snapshots:
+                        atomic_write(self.alert_path, self.alert_state)
                 if ev.get("kind") == "ok":
-                    label = ev.get("label")
-                    for key in (label, str(label) + ":lock_starvation"):
-                        self.alert_state.pop(key, None)
-                    atomic_write(self.alert_path, self.alert_state)
+                    active = {self._alert_details(item)[0] for item in self.report.unknown}
+                    for key, snapshot in snapshots.items():
+                        if key not in active and self.alert_state.get(key) == snapshot:
+                            self.alert_state.pop(key, None)
+                    if snapshots:
+                        atomic_write(self.alert_path, self.alert_state)
                 sent_any = True
             else:
                 self.report.notes.append(f"驗證訊息發送失敗（{ev.get('label')}），保留喺 outbox 下輪重試")
@@ -1237,13 +1277,15 @@ class SelfRepair:
             self.state["summary_sent"] = self.today
 
     def notify(self) -> None:
+        if not self._alerts_loaded:
+            self.alert_state = self._load_alert_state()
+            self._alerts_loaded = True
         if self.state_ok:
             for u in self.report.unknown:
                 self._record_daily(u.get("bucket", "opus"), u["label"])
         summary_line = self.summary_line()
         self.report.summary = self.summary_counts()
         self.report.summary_line = summary_line
-        verification_labels = {e.get("label") for e in self.state.get("verification_outbox", []) if e.get("kind") == "fail"}
         carried = self._send_outbox(summary_line) if self.state_ok else False
         notified = self.state["notified"].setdefault(self.today, [])
         def notification_key(u):
@@ -1251,8 +1293,6 @@ class SelfRepair:
         fresh = []
         observed_changed = False
         for u in self.report.unknown:
-            if u["label"] in verification_labels:
-                continue
             key, fingerprint, severity = self._alert_details(u)
             old = self.alert_state.get(key, {})
             last = old.get("last_sent", 0)
@@ -1365,6 +1405,7 @@ class SelfRepair:
                 self.report.notes.append("另一個 self_repair 跑緊，今輪唔做")
                 return self.report
             self.alert_state = self._load_alert_state()
+            self._alerts_loaded = True
             try:
                 self.state = prune_state(load_state(self.state_path), self.today)
                 self.state_ok = True

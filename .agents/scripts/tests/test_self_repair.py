@@ -893,6 +893,52 @@ class Round3Tests(unittest.TestCase):
         repair.run()
         self.assertEqual(set(repair.alert_state), {"good"})
 
+    def test_r3_dynamic_error_details_are_stable(self):
+        a = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-10T12:30:00 pid=123 /tmp/run123 failed", "exit": 1, "failed_step": "extract"}}
+        b = {"label": SLOT, "reason": "failed", "cause": {"error": "ValueError", "message": "2026-12-11T13:31:00 pid=456 /tmp/run456 failed", "exit": 1, "failed_step": "extract"}}
+        self.assertEqual(sr.SelfRepair._alert_details(a)[1], sr.SelfRepair._alert_details(b)[1])
+
+    def test_r3_outbox_retry_does_not_swallow_new_failure(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        old = {"label": SLOT, "reason": "old", "cause": {"error": "OldError", "message": "old"}}
+        new = {"label": SLOT, "reason": "new", "cause": {"error": "NewError", "message": "new"}}
+        repair.report.unknown = [old]
+        repair._queue_event("fail", SLOT, "abc")
+        repair.report.unknown = [new]
+        repair.notify()
+        self.assertEqual(len(fake.telegrams), 2)
+        self.assertEqual(repair.alert_state[SLOT]["fingerprint"], repair._alert_details(new)[1])
+
+    def test_r3_old_success_does_not_clear_current_failure(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        repair._alerts_loaded = True
+        repair._queue_event("ok", SLOT, "abc")
+        item = {"label": SLOT, "reason": "new", "cause": {"error": "NewError", "message": "new"}}
+        key, fp, severity = repair._alert_details(item)
+        repair.alert_state[key] = {"fingerprint": fp, "severity": severity, "first_seen": NOW, "last_seen": NOW, "last_sent": NOW}
+        repair.report.unknown = [item]
+        repair.notify()
+        self.assertIn(key, repair.alert_state)
+
+    def test_r3_signal_and_benign_partial_do_not_verify(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        repair = self.make(fake)
+        self.assertFalse(repair._success_after_alert(SLOT, {"fresh": True, "state": "succeeded", **span(NOW)}, {"last_exit": 0, "last_signal": "SIGTERM"}))
+        self.seed_pending()
+        self.fresh[SLOT] = {"fresh": True, "state": "partial", "benign": "odds_degraded_only", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.assertIn(SLOT, self.state()["pending_verification"])
+
+    def test_r3_huge_integer_bad_state_is_isolated(self):
+        path = self.control / "self_repair/alert_state.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"bad": {"fingerprint": "x", "last_sent": 10**400, "first_seen": NOW, "severity": 1}, "good": {"fingerprint": "x", "last_sent": NOW, "first_seen": NOW, "severity": 1}}))
+        repair = self.make(FakeSystem(self.tmp, {}))
+        repair.run()
+        self.assertEqual(set(repair.alert_state), {"good"})
+
     def test_r2_verification_failure_does_not_send_duplicate_alert(self):
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         self.seed_pending()
