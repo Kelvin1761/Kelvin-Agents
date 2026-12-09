@@ -33,6 +33,13 @@ def _one(items, reason):
     return items[0]
 
 
+def _tennis_before_decision(value, decision):
+    if not value:
+        return False
+    observed, decided = _utc(value), _utc(decision)
+    return observed < decided and observed.replace(microsecond=0) != decided.replace(microsecond=0)
+
+
 def _racing(manifest, sources, key, atom):
     if set(key) != {'meeting', 'race', 'horse_no'} or type(key['meeting']) is not str or type(key['race']) is not int or type(key['horse_no']) is not int:
         raise ValueError('incomplete_entity_key')
@@ -234,12 +241,15 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
     if not time_only:
         if status != 'ok':
             raise ValueError('unavailable')
+        observed = event.get('observed_at')
+        if not _tennis_before_decision(observed, seal['decided_at']):
+            raise ValueError('unavailable')
         if atom != 'featured:精選':
             raise ValueError('atom_unsupported_no_seal')
         live = [p for p in picks if p.get('arm') == 'live']
         if not live:
             raise ValueError('atom_mismatch')
-        if not any(p.get('priced_at') and _utc(p['priced_at']) <= _utc(seal['decided_at']) for p in live):
+        if not any(_tennis_before_decision(p.get('priced_at'), seal['decided_at']) for p in live):
             raise ValueError('unavailable')
     return {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
             'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status}

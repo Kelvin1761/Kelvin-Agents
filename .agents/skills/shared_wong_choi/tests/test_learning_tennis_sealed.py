@@ -14,8 +14,8 @@ import learning_snapshot_observer as observer
 def snapshot(start='2026-12-09T15:00:00Z', decision='2026-12-09T12:00:00Z', status='ok', comparison=False):
     key = {'match_id': 1, 'prop_id': 10}
     data = {'match_date': '2026-12-09', 'decided_at': decision,
-            'events': [{'event_id': 1, 'status': status, 'start_utc': start}],
-            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live', 'priced_at': decision}]}
+            'events': [{'event_id': 1, 'status': status, 'start_utc': start, 'observed_at': '2026-12-09T11:00:00Z'}],
+            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live', 'priced_at': '2026-12-09T11:59:59Z'}]}
     raw = json.dumps(data).encode()
     manifest = {'domain': 'tennis', 'event_id': data['match_date'], 'created_at': decision,
                 'append_only': True, 'files': [{'name': 'learning_seal.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}
@@ -102,3 +102,28 @@ def test_future_or_missing_price_excluded(monkeypatch):
         manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
         item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
         assert not run([item])['samples']
+
+
+@pytest.mark.parametrize('price', ['2026-12-09T12:00:00.050Z', '2026-12-09T12:00:00.500Z'])
+def test_price_same_second_as_decision_is_excluded(monkeypatch, price):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    item = snapshot(decision='2026-12-09T12:00:00.100Z')
+    data = json.loads(item['sources']['learning_seal.json'])
+    data['picks'][0]['priced_at'] = price
+    raw = json.dumps(data).encode()
+    manifest = json.loads(item['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+    assert not run([item])['samples']
+
+@pytest.mark.parametrize('observed', ['2026-12-09T12:00:00.000Z', '2026-12-09T12:00:00.500Z', None])
+def test_legacy_same_second_or_missing_fixture_time_is_excluded(monkeypatch, observed):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    item = snapshot(decision='2026-12-09T12:00:00.100Z')
+    data = json.loads(item['sources']['learning_seal.json'])
+    data['events'][0]['observed_at'] = observed
+    raw = json.dumps(data).encode()
+    manifest = json.loads(item['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+    assert not run([item])['samples']

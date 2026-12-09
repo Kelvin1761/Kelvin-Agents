@@ -51,7 +51,7 @@ def test_conflicting_same_second(conn, tmp_path):
     observe(conn, 1, '2026-12-09T11:00:00.100Z', '2026-12-09T15:00:00Z')
     observe(conn, 2, '2026-12-09T11:00:00.200Z', '2026-12-09T16:00:00Z')
     event = read_seal(conn, tmp_path)['events'][0]
-    assert event['status'] == 'conflict' and event['start_utc'] is None
+    assert event['status'] == 'ok' and event['start_utc'] == '2026-12-09T16:00:00Z'
 
 
 @pytest.mark.parametrize('future', [False, True])
@@ -101,10 +101,39 @@ def test_real_seal_is_observed_and_price_sealed(conn, tmp_path, monkeypatch):
     for name in ('Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing',
                  'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
         (tmp_path / name).mkdir(parents=True)
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': {'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:59:59.500Z'}}),))
     conn.execute('CREATE TABLE prop_tracker (id, priced_at)')
     conn.execute("INSERT INTO prop_tracker VALUES (10, '2026-12-09T12:00:01Z')")
     observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
     root = tmp_path / 'Wong Choi Tennis Analysis'
     path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
-    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['priced_at'] == '2026-12-09T12:00:01Z'
+    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['priced_at'] == '2026-12-09T11:59:59.500Z'
     assert observer.observe(data_root=tmp_path, now=NOW) > 0
+
+
+def test_past_original_start_still_seals_correction_until_settled(conn, tmp_path):
+    from datetime import timedelta
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    conn.execute('CREATE TABLE prop_tracker (id, result_status, settled_at)')
+    conn.executemany("INSERT INTO prop_tracker VALUES (?, 'PENDING', NULL)", [(10,), (11,), (99,)])
+    path = seal_run(conn, '2026-12-09', 'later', 'run2', NOW + timedelta(hours=4), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
+    conn.execute("UPDATE prop_tracker SET result_status='WON', settled_at='2026-12-09T16:10:00Z' WHERE id IN (10, 11)")
+    path = seal_run(conn, '2026-12-09', 'later', 'run3', NOW + timedelta(hours=5), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'] == []
+
+
+def test_first_fixture_later_in_decision_second_is_missing(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T12:00:00.500Z', '2026-12-09T15:00:00Z')
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW.replace(microsecond=100000), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['status'] == 'missing'
+
+
+def test_fixture_same_second_excluded_even_with_prior(conn, tmp_path):
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    observe(conn, 2, '2026-12-09T12:00:00.500Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW.replace(microsecond=100000), root=tmp_path)
+    assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['status'] == 'conflict'
