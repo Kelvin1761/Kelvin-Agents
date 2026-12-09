@@ -674,15 +674,7 @@ FAMILY_ALPHA = 0.05
 LOW_POWER_ARMS: frozenset = frozenset({"EXP-20261201-05", "EXP-20261201-06", "EXP-20261201-07"})
 
 
-def holm(pvals: dict[str, float], alpha: float = FAMILY_ALPHA) -> dict[str, dict]:
-    """Holm step-down。→ {id: {"p", "p_holm", "reject"}}；m = len(pvals)。"""
-    m = len(pvals)
-    order = sorted(pvals, key=lambda k: (pvals[k], k))
-    out, run = {}, 0.0
-    for i, k in enumerate(order):
-        run = max(run, min(1.0, (m - i) * pvals[k]))
-        out[k] = {"p": pvals[k], "p_holm": run, "reject": run <= alpha}
-    return out
+from holm import holm  # shared calculation; retain the AU public API
 
 
 def family_verdicts(evals: dict[str, dict], alpha: float = FAMILY_ALPHA) -> dict[str, dict]:
