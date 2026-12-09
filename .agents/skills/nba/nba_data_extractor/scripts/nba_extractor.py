@@ -576,6 +576,7 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
     package = {
         "meta": {
             "game": game_info['name'],
+            "game_id": game_info.get('game_id'),
             "date": game_info['date'],
             **season_context,
             "l10_order": "newest_first",

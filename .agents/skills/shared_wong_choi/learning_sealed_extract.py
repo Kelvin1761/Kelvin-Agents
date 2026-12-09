@@ -85,21 +85,84 @@ def _racing(manifest, sources, key, atom):
             'event_start': event.isoformat(), 'cutoff': first.isoformat()}
 
 
-def _nba(manifest, sources, key, atom):
+def _nba(manifest, sources, key, atom, *, time_only=False):
     fields = {'date', 'game', 'player', 'market', 'line', 'side'}
     if set(key) != fields or any(type(key[k]) is not str or not key[k] for k in fields - {'line'}) or type(key['line']) not in (int, float) or not math.isfinite(key['line']):
         raise ValueError('incomplete_entity_key')
     if key['date'] != manifest.get('target_date') or key['date'] != manifest.get('event_id'):
         raise ValueError('entity_key_mismatch')
     name = f"Game_{key['game']}_Full_Analysis.md.market_legs.json"
-    if name not in sources:
+    if not time_only and name not in sources:
         raise ValueError('missing_sealed_dependency:model_legs')
-    if 'NBA_Tip_Offs.json' not in sources:
-        raise ValueError('missing_sealed_dependency:tip_off')
-    tips = _json(sources['NBA_Tip_Offs.json'])
-    if tips.get('date') != key['date'] or key['game'] not in tips.get('games', {}):
-        raise ValueError('no_event_start')
-    game = tips['games'][key['game']]
+    if 'Tip_Off_Times.sealed.json' not in sources:
+        raise ValueError('no_seal')
+    seal = _json(sources['Tip_Off_Times.sealed.json'])
+    if seal.get('status') not in (('ok', 'unavailable') if time_only else ('ok',)):
+        raise ValueError('unavailable')
+    if (_utc(seal['decision_at']) != _utc(manifest['created_at'])
+            or _utc(seal['captured_at_utc']) < _utc(manifest['created_at'])):
+        raise ValueError('unavailable')
+    entry = seal.get('games', {}).get(key['game'])
+    if not isinstance(entry, dict) or entry.get('event_id') != key['game']:
+        candidate = seal.get('candidates', {}).get(key['game'])
+        if time_only and key['game'] in seal.get('no_trusted_start', []) and isinstance(candidate, dict):
+            times = candidate.get('times', {})
+            if not isinstance(times, dict) or not times or set(times) - {'espn', 'sportsbet', 'schedule'}:
+                raise ValueError('unavailable')
+            for source, filename in (('espn', f"nba_game_data_{key['game']}.json"),
+                                     ('sportsbet', f"Sportsbet_Odds_{key['game']}.json")):
+                if source in times or candidate.get(source + '_event_id'):
+                    if hashlib.sha256(sources[filename]).hexdigest() != candidate.get(source + '_sha256'):
+                        raise ValueError('source_hash_mismatch')
+                    data = _json(sources[filename])
+                    data = data['meta'] if source == 'espn' else data
+                    field, ident = ('date', 'game_id') if source == 'espn' else ('event_start_time', 'sportsbet_event_id')
+                    if str(data.get(ident) or '') != candidate.get(source + '_event_id', ''):
+                        raise ValueError('entity_key_mismatch')
+                    if source in times and _utc(data[field]) != _utc(times[source]):
+                        raise ValueError('entity_key_mismatch')
+            earliest = min(_utc(t) for t in times.values()).isoformat()
+            return {'entity_key': key, 'atom': None, 'decision_at': manifest['created_at'],
+                    'event_start': earliest, 'cutoff': earliest, 'candidate_only': True,
+                    'sportsbet_event_id': candidate.get('sportsbet_event_id', ''),
+                    'espn_event_id': candidate.get('espn_event_id', '')}
+        raise ValueError('no_trusted_start')
+    if 'sources' in seal:
+        from nba_start_time import trusted_game
+        names = (f"nba_game_data_{key['game']}.json", f"Sportsbet_Odds_{key['game']}.json")
+        expected = {n: hashlib.sha256(sources[n]).hexdigest() for n in names}
+        if seal['sources'].get(key['game']) != expected:
+            raise ValueError('source_hash_mismatch')
+        game = trusted_game(sources[names[0]], sources[names[1]], key['game'], key['date'])
+    else:
+        if 'NBA_Tip_Offs.json' not in sources:
+            raise ValueError('missing_sealed_dependency:tip_off')
+        if seal.get('source') != {'name': 'NBA_Tip_Offs.json', 'sha256': hashlib.sha256(sources['NBA_Tip_Offs.json']).hexdigest()}:
+            raise ValueError('unavailable')
+        tips = _json(sources['NBA_Tip_Offs.json'])
+        if tips.get('date') != key['date'] or key['game'] not in tips.get('games', {}):
+            raise ValueError('no_event_start')
+        game = tips['games'][key['game']]
+    source_start = _utc(game['start'])
+    start = source_start
+    if 'sources' in seal and 'espn_event_id' in entry:
+        if entry['espn_event_id'] != game['espn_event_id']:
+            raise ValueError('entity_key_mismatch')
+        starts = [source_start, _utc(game['book_start'])]
+        if 'schedule_start_utc' in entry:
+            live = _utc(entry['schedule_start_utc'])
+            if any(abs((live - t).total_seconds()) > 900 for t in starts):
+                raise ValueError('no_trusted_start')
+            starts.append(live)
+        start = min(starts)
+    if (start != _utc(entry['start_utc']) or game.get('date') != key['date']
+            or key['game'] != game['away_abbr'] + '_' + game['home_abbr']
+            or start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date']):
+        raise ValueError('entity_key_mismatch')
+    if time_only:
+        return {'entity_key': key, 'atom': None, 'decision_at': manifest['created_at'],
+                'event_start': start.isoformat(), 'cutoff': start.isoformat(),
+                'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
     payload = _json(sources[name])
     try:
         sidecar_start = _utc(payload.get('game_date'))
@@ -119,8 +182,7 @@ def _nba(manifest, sources, key, atom):
             or payload.get('away') != game['away'] or payload.get('home') != game['home']
             or str(payload.get('sportsbet_event_id') or '') != game['event_id']):
         raise ValueError('entity_key_mismatch')
-    start = _utc(game['start'])
-    if start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date'] or start != sidecar_start:
+    if start.astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != key['date'] or source_start != sidecar_start:
         raise ValueError('entity_key_mismatch')
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('invalid_snapshot_role')
@@ -147,7 +209,7 @@ def _nba(manifest, sources, key, atom):
         raise ValueError('atom_mismatch')
     reconstructed = {'date': manifest['target_date'], 'game': name[len('Game_'):-len('_Full_Analysis.md.market_legs.json')],
                      'player': leg['player'], 'market': leg['market'], 'line': leg['line'], 'side': leg.get('side') or 'over'}
-    return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat()}
+    return {'entity_key': reconstructed, 'atom': atom, 'decision_at': manifest['created_at'], 'event_start': start.isoformat(), 'cutoff': start.isoformat(), 'sportsbet_event_id': game['event_id'], 'espn_event_id': entry.get('espn_event_id') or game.get('espn_event_id') or ''}
 
 
 EXTRACTORS = {
@@ -164,7 +226,7 @@ def _fingerprint(domain):
              base + 'shared_wong_choi/learning_arm_dsl.py',
              base + 'shared_wong_choi/resources/learning_cohort_atoms.json']
     paths += ([base + 'shared_racing/scripts/cohort_defs.py', base + 'shared_wong_choi/learning_racing_time.py'] if domain in ('au', 'hkjc') else
-              [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py'])
+              [base + 'shared_wong_choi/post_review_sports.py', base + 'shared_wong_choi/probability_gap.py', base + 'shared_wong_choi/nba_start_time.py'])
     if domain == 'au':
         paths.append(base + 'au_racing/au_wong_choi_auto/scripts/au_venue_state.py')
     material = ''.join(f'{p} {hashlib.sha256((root / p).read_bytes()).hexdigest()}\n' for p in sorted(paths))
@@ -258,7 +320,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
         return False, ['no_independent_seal'], None
     if domain == 'nba' and isinstance(atom, str) and atom.split(':', 1)[0] == 'picked':
         return False, ['atom_unsupported_no_seal'], None
-    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc')) or (atom is not None and atom not in atoms().get(domain, [])):
+    if domain not in EXTRACTORS or (atom is None and domain not in ('au', 'hkjc', 'nba')) or (atom is not None and atom not in atoms().get(domain, [])):
         return False, ['unknown_atom_or_domain'], None
     if extractor_id != domain + '-v1':
         return False, ['unknown_extractor'], None
@@ -303,7 +365,9 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
                     partial['event_start'] = _utc(seal['races'][str(entity_key['race'])]).isoformat()
                 return False, ['unavailable'], partial
         available = _utc(manifest['created_at'])
-        if atom is None:
+        if atom is None and domain == 'nba':
+            extracted = _nba(manifest, verified_sources, entity_key, atom, time_only=True)
+        elif atom is None:
             if (set(entity_key) != {'meeting', 'race'} or entity_key['meeting'] != manifest.get('event_id')
                     or type(entity_key['race']) is not int or entity_key['race'] < 1):
                 raise ValueError('entity_key_mismatch')
@@ -335,7 +399,7 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             from learning_snapshot_observer import WitnessOffline
             raise WitnessOffline('witness lookup unavailable') from exc
         return True, [], evidence
-    except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError) as exc:
+    except (KeyError, TypeError, ValueError, UnicodeError, OverflowError, AttributeError, IndexError, RecursionError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'[a-z_]+(?::[a-z_]+)?', str(exc)) else 'invalid_sealed_evidence'
         return False, [reason], None
 
@@ -399,4 +463,71 @@ def extract_racing_samples(domain, atom, snapshots, *, registered_at, observatio
             samples.extend(ev for _, ev in entries)
             continue
         excluded[reason] += input_count if reason == 'conflict' else len(entries)
+    return {'samples': samples, 'excluded': excluded}
+
+
+def extract_nba_samples(atom, snapshots, *, registered_at, observation_root=None):
+    """Quarantine every version of a game if its sealed start changes."""
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0}
+    groups = {}
+    for snapshot in snapshots:
+        key = snapshot['entity_key']
+        comparison = snapshot.get('comparison_only') is True
+        time_ok, _, time_ev = validate_sealed_extract(
+            'nba', None, key, manifest_bytes=snapshot['manifest_bytes'], sources=snapshot['sources'],
+            extractor_id='nba-v1', observation_root=observation_root, comparison_only=True)
+        ok, reasons, ev = validate_sealed_extract(
+            'nba', atom, key, manifest_bytes=snapshot['manifest_bytes'], sources=snapshot['sources'],
+            extractor_id='nba-v1', observation_root=observation_root, comparison_only=True)
+        game = (key['date'], key['game'])
+        reason = None if ok else reasons[0]
+        if ev is not None and ev.get('candidate_only'):
+            reason = 'unavailable'
+        if reason not in (None, 'no_seal'):
+            reason = 'unavailable'
+        if time_ok:
+            groups.setdefault(game, []).append((None, time_ev, True))
+        groups.setdefault(game, []).append((reason, ev, comparison))
+    # Union both namespaces transitively, including versions with only one ID.
+    versions = list(groups.values())
+    parent = list(range(len(versions)))
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    owners = {}
+    for i, entries in enumerate(versions):
+        for _, ev, _ in entries:
+            if ev is None:
+                continue
+            for field in ('espn_event_id', 'sportsbet_event_id'):
+                value = ev.get(field)
+                if value:
+                    identity = (field, value)
+                    if identity in owners:
+                        parent[find(i)] = find(owners[identity])
+                    else:
+                        owners[identity] = i
+    merged = {}
+    for i, entries in enumerate(versions):
+        merged.setdefault(find(i), []).extend(entries)
+    clusters = merged.values()
+    samples = []
+    for entries in clusters:
+        starts = {_utc(ev['event_start']) for _, ev, _ in entries if ev is not None}
+        active = [(reason, ev) for reason, ev, comparison in entries if not comparison]
+        if len(starts) > 1:
+            excluded['conflict'] += len(active)
+        elif any(reason == 'no_seal' for reason, _ in active):
+            excluded['no_seal'] += len(active)
+        elif any(reason for reason, _ in active):
+            excluded['unavailable'] += len(active)
+        elif any(ev['observed_at'] is None for _, ev in active):
+            excluded['no_witness'] += len(active)
+        elif any(registered_at is None or not valid_witness(ev['decision_at'], ev['observed_at'], ev['event_start'], registered_at=registered_at) for _, ev in active):
+            excluded['order'] += len(active)
+        else:
+            samples.extend(ev for _, ev in active)
+    samples.sort(key=lambda ev: (_utc(ev['event_start']), ev['entity_key']['game'], ev['entity_key']['player'], ev['entity_key']['market'], ev['entity_key']['line'], ev['entity_key']['side']))
     return {'samples': samples, 'excluded': excluded}

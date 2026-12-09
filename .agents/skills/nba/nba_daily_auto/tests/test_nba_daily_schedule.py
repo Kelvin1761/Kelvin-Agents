@@ -1121,3 +1121,71 @@ def test_espn_error_json_is_unknown(monkeypatch, payloads):
         responses.append(response)
     monkeypatch.setattr(nba_schedule.request, 'urlopen', mock.Mock(side_effect=responses))
     assert nba_schedule.load_espn_events('2026-12-07') == ({}, False)
+
+
+@pytest.mark.parametrize('day,start', [('2026-12-08', '2026-12-07T23:30:00+00:00'), ('2026-07-08', '2026-07-07T23:30:00+00:00')])
+def test_tip_seal_requires_official_start_and_matching_sidecar(tmp_path, day, start):
+    _complete_analysis(tmp_path, day)
+    tag = 'BOS_LAL'
+    official = datetime.fromisoformat(start)
+    espn = {'meta': {'date': start, 'away': {'abbr': 'BOS'}, 'home': {'abbr': 'LAL'}}}
+    odds = {'target_analysis_date': day, 'away_team': 'BOS', 'home_team': 'LAL',
+            'sportsbet_event_id': 123, 'event_start_time': (official + timedelta(minutes=10)).isoformat()}
+    (tmp_path / f'nba_game_data_{tag}.json').write_text(json.dumps(espn))
+    odds_path = tmp_path / f'Sportsbet_Odds_{tag}.json'
+    odds_path.write_text(json.dumps(odds))
+    side = {'game_date': start, 'away': 'BOS', 'home': 'LAL', 'sportsbet_event_id': '123'}
+    (tmp_path / f'Game_{tag}_Full_Analysis.md.market_legs.json').write_text(json.dumps(side))
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts={tag: official})
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['games'][tag]['event_id'] == tag
+    assert seal['no_trusted_start'] == []
+    assert len(seal['sources'][tag]) == 2
+    odds['event_start_time'] = (official + timedelta(minutes=16)).isoformat()
+    odds_path.write_text(json.dumps(odds))
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts={tag: official})
+    assert json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())['no_trusted_start'] == [tag]
+    del odds['event_start_time']
+    odds_path.write_text(json.dumps(odds))
+    snap = schedule.create_prediction_snapshot(tmp_path, day, [tag], event_starts={tag: official})
+    assert json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())['no_trusted_start'] == [tag]
+
+
+def test_deep_tip_source_does_not_block_snapshot(tmp_path):
+    _complete_analysis(tmp_path, '2026-10-21')
+    (tmp_path / 'nba_game_data_BOS_LAL.json').write_text('[' * 3000 + '0' + ']' * 3000)
+    (tmp_path / 'Sportsbet_Odds_BOS_LAL.json').write_text('{}')
+    snap = schedule.create_prediction_snapshot(tmp_path, '2026-10-21', ['BOS_LAL'])
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['status'] == 'unavailable'
+    assert seal['no_trusted_start'] == ['BOS_LAL']
+
+
+@pytest.mark.parametrize('content', [None, '{bad'])
+def test_tip_source_unavailable_does_not_block_snapshot(tmp_path, content):
+    _complete_analysis(tmp_path, '2026-10-21')
+    if content is not None:
+        (tmp_path / 'NBA_Tip_Offs.json').write_text(content)
+    snap = schedule.create_prediction_snapshot(tmp_path, '2026-10-21', ['BOS_LAL'])
+    seal = json.loads((snap / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['status'] == 'unavailable'
+    assert any(f['name'] == 'Tip_Off_Times.sealed.json' for f in json.loads((snap / 'manifest.json').read_text())['files'])
+
+
+def test_tip_seal_uses_current_schedule_and_earliest_source(tmp_path):
+    day, tag = '2026-12-08', 'BOS_LAL'
+    _complete_analysis(tmp_path, day)
+    cached = datetime.fromisoformat('2026-12-08T05:00:00+00:00')
+    (tmp_path / f'nba_game_data_{tag}.json').write_text(json.dumps({'meta': {'game_id': 'espn-1', 'date': cached.isoformat(), 'away': {'abbr': 'BOS'}, 'home': {'abbr': 'LAL'}}}))
+    (tmp_path / f'Sportsbet_Odds_{tag}.json').write_text(json.dumps({'target_analysis_date': day, 'away_team': 'BOS', 'home_team': 'LAL', 'sportsbet_event_id': 123, 'event_start_time': cached.isoformat()}))
+    (tmp_path / f'Game_{tag}_Full_Analysis.md.market_legs.json').write_text(json.dumps({'game_date': cached.isoformat(), 'away': 'BOS', 'home': 'LAL', 'sportsbet_event_id': '123'}))
+    copied = {}
+    schedule._seal_tip_offs(tmp_path, tmp_path, day, [tag], {tag: cached - timedelta(hours=1)}, cached - timedelta(minutes=45), copied)
+    seal = json.loads((tmp_path / 'Tip_Off_Times.sealed.json').read_text())
+    assert seal['no_trusted_start'] == [tag] and not seal['games']
+    assert seal['candidates'][tag]['times'] == {'schedule': (cached - timedelta(hours=1)).isoformat(), 'espn': cached.isoformat(), 'sportsbet': cached.isoformat()}
+    assert seal['candidates'][tag]['sportsbet_event_id'] == '123'
+    live = cached - timedelta(minutes=10)
+    schedule._seal_tip_offs(tmp_path, tmp_path, day, [tag], {tag: live}, cached - timedelta(minutes=45), copied)
+    game = json.loads((tmp_path / 'Tip_Off_Times.sealed.json').read_text())['games'][tag]
+    assert game['start_utc'] == live.isoformat() and game['espn_event_id'] == 'espn-1'

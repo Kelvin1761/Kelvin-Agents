@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime as _datetime
 import fcntl
 import hashlib
 import json
@@ -16,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time as _time
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -685,6 +686,72 @@ def latest_snapshot(
     return snapshots[-1] if snapshots else None
 
 
+def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, copied):
+    """Freeze only starts independently supplied by the official schedule."""
+    name = "NBA_Tip_Offs.json"
+    seal = {"status": "unavailable", "decision_at": decision_at.isoformat(),
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(), "games": {}, "no_trusted_start": sorted(tags)}
+    from shared_wong_choi.nba_start_time import trusted_game
+    seal["status"] = "ok"
+    seal["sources"] = {}
+    seal["candidates"] = {}
+    for tag in tags:
+        # Preserve each independently observed clock, including rejected conflicts.
+        candidate = {'times': {}, 'espn_event_id': '', 'sportsbet_event_id': ''}
+        for source, filename, time_key, id_key in (
+                ('espn', f'nba_game_data_{tag}.json', 'date', 'game_id'),
+                ('sportsbet', f'Sportsbet_Odds_{tag}.json', 'event_start_time', 'sportsbet_event_id')):
+            try:
+                raw = (temp / filename).read_bytes()
+                doc = json.loads(raw)
+                data = doc['meta'] if source == 'espn' else doc
+                candidate[source + '_sha256'] = hashlib.sha256(raw).hexdigest()
+                candidate[source + '_event_id'] = str(data.get(id_key) or '')
+                value = _datetime.datetime.fromisoformat(data[time_key].replace('Z', '+00:00'))
+                if value.utcoffset() is not None:
+                    candidate['times'][source] = value.astimezone(timezone.utc).isoformat()
+            except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, UnicodeError, RecursionError):
+                pass
+        live = (event_starts or {}).get(tag)
+        if isinstance(live, _datetime.datetime) and live.utcoffset() is not None:
+            candidate['times']['schedule'] = live.astimezone(timezone.utc).isoformat()
+        seal['candidates'][tag] = candidate
+        try:
+            espn_name = f"nba_game_data_{tag}.json"
+            odds_name = f"Sportsbet_Odds_{tag}.json"
+            espn_raw = (temp / espn_name).read_bytes()
+            odds_raw = (temp / odds_name).read_bytes()
+            game = trusted_game(espn_raw, odds_raw, tag, target_date)
+            side = json.loads((temp / f"Game_{tag}_Full_Analysis.md{market_ledger.SIDECAR_SUFFIX}").read_bytes())
+            start = datetime.fromisoformat(game['start'])
+            side_start = datetime.fromisoformat(side['game_date'].replace('Z', '+00:00'))
+            if (side_start != start or side.get('away') != game['away'] or side.get('home') != game['home']
+                    or str(side.get('sportsbet_event_id') or '') != game['event_id']):
+                continue
+            starts = [start, datetime.fromisoformat(game['book_start'])]
+            live = (event_starts or {}).get(tag)
+            if live is not None:
+                if live.utcoffset() is None or any(abs((live - t).total_seconds()) > 900 for t in starts):
+                    continue
+                starts.append(live)
+            entry = {'event_id': tag, 'start_utc': min(starts).astimezone(timezone.utc).isoformat(),
+                     'espn_event_id': game['espn_event_id']}
+            if live is not None:
+                entry['schedule_start_utc'] = live.astimezone(timezone.utc).isoformat()
+            seal['games'][tag] = entry
+            seal['sources'][tag] = {n: hashlib.sha256(raw).hexdigest() for n, raw in
+                                     ((espn_name, espn_raw), (odds_name, odds_raw))}
+            seal['no_trusted_start'].remove(tag)
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, UnicodeError, RecursionError):
+            continue
+    if not seal['games']:
+        seal['status'] = 'unavailable'
+    raw_seal = (json.dumps(seal, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+    name = "Tip_Off_Times.sealed.json"
+    (temp / name).write_bytes(raw_seal)
+    copied[name] = {"sha256": hashlib.sha256(raw_seal).hexdigest(), "bytes": len(raw_seal)}
+
+
 def create_prediction_snapshot(
     folder: Path,
     target_date: str,
@@ -728,6 +795,7 @@ def create_prediction_snapshot(
         copied[name] = {"sha256": _sha256(destination), "bytes": destination.stat().st_size}
 
     cutoff = datetime.now(SYDNEY)
+    _seal_tip_offs(folder, temp, target_date, tags, event_starts, cutoff, copied)
     research_status: dict[str, str] = {"status": "blocked"}
     try:
         if event_starts is None:
