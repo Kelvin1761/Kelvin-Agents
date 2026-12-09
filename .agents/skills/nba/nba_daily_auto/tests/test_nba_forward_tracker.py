@@ -617,3 +617,16 @@ def test_failed_verdict_read_keeps_last_good_and_bad_text_isolated(tmp_path, mon
     tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
     rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
     assert rows[0][2]['judgment']['evaluations']['arm']['verdict'] == 'PASS'
+
+
+def test_evaluated_family_with_broken_arm_entry_keeps_old_pass(tmp_path, monkeypatch):
+    import json
+    meta = {'sha': 'a' * 64, 'N': 3205, 'min_days': 30}
+    progress = {'state': 'collecting', 'counts': {'legs': 1, 'games': 1, 'days': 1}}
+    old = {'state': 'evaluated', 'evaluations': {'arm': {'verdict': 'PASS'}}}
+    tracker._write_cache(tmp_path, {'at': 'T0', 'ok': True, 'entries': [['arm', meta, {**progress, 'judgment': old}]]})
+    for broken in ({'state': 'evaluated', 'evaluations': {'arm': []}}, {'state': 'evaluated', 'evaluations': {}}):
+        monkeypatch.setattr(tracker, '_registered_progress', lambda notify, b=broken: [('arm', meta, {**progress, 'judgment': b})])
+        tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
+        rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
+        assert rows[0][2]['judgment'] == old

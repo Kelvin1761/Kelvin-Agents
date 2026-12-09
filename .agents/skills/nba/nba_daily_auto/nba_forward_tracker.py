@@ -354,9 +354,16 @@ def _registered_background():
                         datetime.now(timezone.utc).isoformat())
 
 
-def _good_verdict(state):
+def _good_verdict(state, aid=None):
+    """A verdict usable for this arm: family state not error and, once evaluated, a dict evaluation for the arm."""
     j = state.get('judgment') if isinstance(state, dict) else None
-    return j if isinstance(j, dict) and j.get('state') not in (None, 'error') else None
+    if not isinstance(j, dict) or j.get('state') in (None, 'error'):
+        return None
+    if j.get('state') == 'evaluated':
+        ev = j.get('evaluations')
+        if not isinstance(ev, dict) or not isinstance(ev.get(aid), dict) or not ev[aid].get('verdict'):
+            return None
+    return j
 
 
 def _scan_and_cache(folder, notify, at):
@@ -364,9 +371,9 @@ def _scan_and_cache(folder, notify, at):
     try:
         entries = [_deep_clean(list(e)) for e in _registered_progress(notify)]
         # Same arm and same manifest SHA: a verdict that failed to read this time keeps the last good one.
-        last = {(e[0], e[1].get('sha')): _good_verdict(e[2]) for e in previous if isinstance(e[1], dict)}
+        last = {(e[0], e[1].get('sha')): _good_verdict(e[2], e[0]) for e in previous if isinstance(e[1], dict)}
         for e in entries:
-            if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2]) is None:
+            if isinstance(e[1], dict) and isinstance(e[2], dict) and _good_verdict(e[2], e[0]) is None:
                 kept = last.get((e[0], e[1].get('sha')))
                 if kept is not None:
                     e[2]['judgment'] = kept
