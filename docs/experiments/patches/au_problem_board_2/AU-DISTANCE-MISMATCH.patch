@@ -1,0 +1,42 @@
+--- a/.agents/scripts/inject_fact_anchors.py
++++ b/.agents/scripts/inject_fact_anchors.py
+@@ -2002,6 +2002,10 @@
+ 
+ 
+ # ── Distance Aptitude ──────────────────────────────────────────────────────
++
++def _distance_stats_legend() -> str:
++    return "勝-亞季合計-其餘；按距離段合併，非精確同程紀錄。"
++
+ 
+ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dict:
+     """Compute distance aptitude from non-trial race history."""
+@@ -2525,6 +2529,7 @@
+     )
+     if dist_apt['dist_lines']:
+         lines.append(f"  - 距離分佈: {' | '.join(dist_apt['dist_lines'])}")
++        lines.append(f"  - 距離統計格式：{_distance_stats_legend()}")
+         
+     win_seq_str = " → ".join(dist_apt['win_seq']) if dist_apt['win_seq'] else "未有頭馬紀錄"
+     lines.append(f"  - 頭馬距離序列: {win_seq_str}")
+--- /dev/null
++++ b/.agents/scripts/tests/test_au_problem_board_distance_legend.py
+@@ -0,0 +1,18 @@
++"""Bendigo 2026-12-01 R3 #1: 1000m third, 1200m fourth."""
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++import inject_fact_anchors as facts
++
++
++def test_distance_band_not_win_second_third():
++    entries = [
++        {"is_trial": False, "dist_m": 1000, "finish_pos": 3},
++        {"is_trial": False, "dist_m": 1200, "finish_pos": 4},
++    ]
++    result = facts.compute_distance_aptitude(entries, 1000)
++    assert result["today_record"] == [0, 1, 0]
++    assert result["dist_lines"][0].startswith("≤1100m: 1場 (0-1-0)")
++    assert "勝-亞季合計-其餘" in facts._distance_stats_legend()
++    assert "非精確同程紀錄" in facts._distance_stats_legend()
