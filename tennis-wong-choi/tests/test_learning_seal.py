@@ -79,3 +79,32 @@ def test_seal_failure_does_not_change_publish(monkeypatch, caplog):
     assert telegram.publish_featured('2026-12-09', '23:00', main=True, send=False) == added
     assert 'learning seal skipped' in caplog.text
     connection.close()
+
+
+def test_zero_pick_round_seals_rescheduled_prior_event(conn, tmp_path):
+    from datetime import timedelta
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    read_seal(conn, tmp_path)
+    observe(conn, 2, '2026-12-09T12:05:00Z', '2026-12-09T12:30:00Z')
+    path = seal_run(conn, '2026-12-09', 'later', 'run2', NOW + timedelta(minutes=10), root=tmp_path)
+    data = json.loads((path / 'learning_seal.json').read_text())
+    assert data['picks'] == []
+    assert data['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
+
+
+def test_real_seal_is_observed_and_price_sealed(conn, tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.agents/skills/shared_wong_choi'))
+    import learning_snapshot_observer as observer
+    monkeypatch.setattr(observer, 'WITNESS_ROOT', tmp_path / 'witness')
+    for name in ('Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing',
+                 'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
+        (tmp_path / name).mkdir(parents=True)
+    conn.execute('CREATE TABLE prop_tracker (id, priced_at)')
+    conn.execute("INSERT INTO prop_tracker VALUES (10, '2026-12-09T12:00:01Z')")
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    root = tmp_path / 'Wong Choi Tennis Analysis'
+    path = seal_run(conn, '2026-12-09', '23:00', 'run1', NOW, root=root)
+    assert json.loads((path / 'learning_seal.json').read_text())['picks'][0]['priced_at'] == '2026-12-09T12:00:01Z'
+    assert observer.observe(data_root=tmp_path, now=NOW) > 0

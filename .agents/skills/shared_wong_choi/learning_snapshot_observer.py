@@ -61,6 +61,9 @@ def manifests(data_root=None):
                     if paths.prediction_snapshot_dir(folder.parent, dirname) != folder: continue
                 with os.scandir(folder) as entries:
                     snapshots = sorted((Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False)), key=str)
+                if domain == 'tennis':
+                    snapshots = [version for run in snapshots if not run.name.startswith('.') and not run.name.endswith('.tmp')
+                                 for version in sorted(run.iterdir()) if version.is_dir() and not version.is_symlink()]
                 for snapshot in snapshots:
                     if snapshot.name.startswith('.') or snapshot.name.endswith('.tmp'): continue
                     path = snapshot / 'manifest.json'

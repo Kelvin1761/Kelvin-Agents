@@ -222,22 +222,25 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         raise ValueError('entity_key_mismatch')
     event = _one([e for e in seal['events'] if type(e.get('event_id')) is type(key['match_id']) and e['event_id'] == key['match_id']], 'entity_key_mismatch')
     picks = [p for p in seal['picks'] if type(p.get('event_id')) is type(key['match_id']) and p['event_id'] == key['match_id'] and type(p.get('prop_id')) is type(key['prop_id']) and p['prop_id'] == key['prop_id']]
-    if not picks:
+    if not time_only and not picks:
         raise ValueError('entity_key_mismatch')
     status = event.get('status')
     if status not in ('ok', 'conflict', 'missing'):
         raise ValueError('unavailable')
-    start = event.get('start_utc')
-    if start is None:
+    candidates = [v for v in [event.get('start_utc'), *event.get('candidate_starts', [])] if v is not None]
+    if not candidates:
         raise ValueError('unavailable')
-    start = _utc(start).isoformat()
+    start = min(_utc(v) for v in candidates).isoformat()
     if not time_only:
         if status != 'ok':
             raise ValueError('unavailable')
         if atom != 'featured:精選':
             raise ValueError('atom_unsupported_no_seal')
-        if not any(p.get('arm') == 'live' for p in picks):
+        live = [p for p in picks if p.get('arm') == 'live']
+        if not live:
             raise ValueError('atom_mismatch')
+        if not any(p.get('priced_at') and _utc(p['priced_at']) <= _utc(seal['decided_at']) for p in live):
+            raise ValueError('unavailable')
     return {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
             'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status}
 

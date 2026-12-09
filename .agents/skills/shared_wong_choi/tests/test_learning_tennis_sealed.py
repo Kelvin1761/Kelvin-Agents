@@ -15,7 +15,7 @@ def snapshot(start='2026-12-09T15:00:00Z', decision='2026-12-09T12:00:00Z', stat
     key = {'match_id': 1, 'prop_id': 10}
     data = {'match_date': '2026-12-09', 'decided_at': decision,
             'events': [{'event_id': 1, 'status': status, 'start_utc': start}],
-            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live'}]}
+            'picks': [{'event_id': 1, 'prop_id': 10, 'arm': 'live', 'priced_at': decision}]}
     raw = json.dumps(data).encode()
     manifest = {'domain': 'tennis', 'event_id': data['match_date'], 'created_at': decision,
                 'append_only': True, 'files': [{'name': 'learning_seal.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}
@@ -56,7 +56,7 @@ def test_observer_discovers_tennis_manifest(tmp_path):
     for name in ('Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing',
                  'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
         (tmp_path / name).mkdir(parents=True)
-    manifest = tmp_path / 'Wong Choi Tennis Analysis/2026-12-09/Learning_Snapshots/run/manifest.json'
+    manifest = tmp_path / 'Wong Choi Tennis Analysis/2026-12-09/Learning_Snapshots/run/version/manifest.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{}')
     assert list(observer.manifests(tmp_path)) == [('tennis', manifest, manifest.relative_to(tmp_path).as_posix())]
@@ -68,7 +68,7 @@ def test_observer_records_first_tennis_witness(tmp_path, monkeypatch):
     for name in ('Wong Choi Horse Race Analysis/AU_Racing', 'Wong Choi Horse Race Analysis/HK_Racing',
                  'Wong Choi NBA Analysis', 'Wong Choi Tennis Analysis'):
         (tmp_path / name).mkdir(parents=True)
-    manifest = tmp_path / 'Wong Choi Tennis Analysis/2026-12-09/Learning_Snapshots/run/manifest.json'
+    manifest = tmp_path / 'Wong Choi Tennis Analysis/2026-12-09/Learning_Snapshots/run/version/manifest.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{}')
     now = datetime.now(timezone.utc)
@@ -76,3 +76,29 @@ def test_observer_records_first_tennis_witness(tmp_path, monkeypatch):
     assert observer.observe(data_root=tmp_path, now=now) == 0
     sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
     assert observer.first_observation('tennis', sha, now + timedelta(hours=1), decision_at=now) == now
+
+
+def test_zero_pick_correction_and_conflict_candidates_set_cutoff(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    correction = snapshot(comparison=True, status='conflict', start=None)
+    data = json.loads(correction['sources']['learning_seal.json'])
+    data['picks'] = []
+    data['events'][0]['candidate_starts'] = ['2026-12-09T12:30:00Z', '2026-12-09T15:00:00Z']
+    raw = json.dumps(data).encode()
+    manifest = json.loads(correction['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    correction.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+    assert run([snapshot(), correction])['excluded']['order'] == 1
+
+
+def test_future_or_missing_price_excluded(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    for price in ('2026-12-09T12:00:01Z', None):
+        item = snapshot()
+        data = json.loads(item['sources']['learning_seal.json'])
+        data['picks'][0]['priced_at'] = price
+        raw = json.dumps(data).encode()
+        manifest = json.loads(item['manifest_bytes'])
+        manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+        item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+        assert not run([item])['samples']
