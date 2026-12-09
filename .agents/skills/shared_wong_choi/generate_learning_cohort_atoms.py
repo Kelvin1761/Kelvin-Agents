@@ -15,7 +15,9 @@ OUTPUT = HERE / 'resources' / 'learning_cohort_atoms.json'
 SOURCES = {
     'post_review': (RACING / 'post_review.py', ['meeting_detail', '_cohort_key', '_generic', '_days_bin']),
     'probability_gap': (HERE / 'probability_gap.py', ['at_least']),
-    'cohort_defs': (RACING / 'cohort_defs.py', ['days_bin']),
+    'cohort_defs': (RACING / 'cohort_defs.py', ['days_bin', 'hkjc_days_from_logic']),
+    'hkjc_facts': (HERE.parent / 'hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py',
+                   ['_last_race_iso_from_detail', 'days_since_last_from_dates']),
     'post_review_sports': (HERE / 'post_review_sports.py', ['nba_rows', 'tennis_rows', '_band', '_gap_band', '_gap_band_open', '_family']),
     'tennis_props': (HERE.parents[2] / 'tennis-wong-choi/src/tennis_wc/pricing/props.py', ['tier_of']),
 }

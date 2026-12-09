@@ -14,6 +14,26 @@ from .scoring import (clip_score, parse_float, parse_record)
 
 
 
+def _last_race_iso_from_detail(detail):
+    m = re.search(r"第1仗\((\d{2})/(\d{2})/(\d{4})", str(detail or ""))
+    if not m:
+        return None
+    try:
+        return _dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+    except ValueError:
+        return None
+
+
+def days_since_last_from_dates(race_date, recent_detail):
+    """計算賽前已知日期差；資料缺失或無效時不使用舊日數欄位。"""
+    last = _last_race_iso_from_detail(recent_detail)
+    try:
+        delta = (_dt.date.fromisoformat(str(race_date or "").strip()) - _dt.date.fromisoformat(last)).days
+    except (ValueError, TypeError):
+        return None
+    return float(delta) if delta >= 0 else None
+
+
 class HorseFacts:
     def _distance_suitability_v2_component(self):
         """Parse the deterministic V2 payload transported by Facts to Logic."""
@@ -179,14 +199,7 @@ class HorseFacts:
 
     def _last_race_iso(self):
         """最近一仗日期（ISO）。recent_6_detail 係「第1仗(DD/MM/YYYY …)」。"""
-        m = re.search(r"第1仗\((\d{2})/(\d{2})/(\d{4})", self._text("recent_6_detail"))
-        if not m:
-            return None
-        d, mo, y = m.group(1), m.group(2), m.group(3)
-        try:
-            return _dt.date(int(y), int(mo), int(d)).isoformat()
-        except ValueError:
-            return None
+        return _last_race_iso_from_detail(self._text("recent_6_detail"))
 
     def _days_since_last(self):
         """距今日數 —— 一定要（今仗日期 − 上仗日期），唔可以信 Logic 個欄位。
@@ -205,15 +218,10 @@ class HorseFacts:
         `rescore_backtest.resolve_meeting_context` 注入）減 recent_6_detail
         第1仗日期。兩邊有一邊缺就退回舊欄位，唔靜靜當 0。
         """
-        as_of = str((self.race_context or {}).get("race_date") or "").strip()
-        last = self._last_race_iso()
-        if as_of and last:
-            try:
-                delta = (_dt.date.fromisoformat(as_of) - _dt.date.fromisoformat(last)).days
-            except ValueError:
-                delta = None
-            if delta is not None and delta >= 0:
-                return float(delta)
+        delta = days_since_last_from_dates((self.race_context or {}).get("race_date"),
+                                           self._text("recent_6_detail"))
+        if delta is not None:
+            return delta
         return parse_float(self._value("days_since_last") or self.horse_data.get("days_since_last"))
 
     def _official_injury_records(self):
