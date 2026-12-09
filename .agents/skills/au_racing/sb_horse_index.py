@@ -154,13 +154,21 @@ def _identity(rec):
     return rec.get("date"), venue, "" if race in {"?", "-"} else race
 
 
+def _is_first_start(rec):
+    return bool(re.match(r"^First\s*Start\s+", rec.get("venue") or "", flags=re.I))
+
+
 def _merge(entry, rec):
     """Merge only matching race numbers or matching known finish and distance."""
     date, venue, race = _identity(rec)
     for i, old in enumerate(entry["runs"]):
         od, ov, on = _identity(old)
+        # 冇場次號就唔肯定係同一場：只合併「First Start 前綴版」同正常版（同一場嘅兩種寫法），
+        # 而且名次同距離一樣（Sol r2：兩場同距離同名次嘅唔同場次唔可以合併）。
+        first_start_pair = _is_first_start(rec) != _is_first_start(old)
         same_race = race == on if race and on else (
-            rec.get("finish") is not None and rec.get("finish") == old.get("finish")
+            first_start_pair
+            and rec.get("finish") is not None and rec.get("finish") == old.get("finish")
             and bool(rec.get("distance")) and rec.get("distance") == old.get("distance"))
         if (date, venue) == (od, ov) and bool(rec.get("is_trial")) == bool(old.get("is_trial")) and same_race:
             if old.get("partial") and not rec.get("partial"):

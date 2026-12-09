@@ -38,7 +38,7 @@ def test_unknown_race_does_not_consume_distinct_known_races():
     for race, partial in [('', True), ('1', False)]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': 'Launceston',
                            'race_no': race, 'finish': 1, 'distance': '1200', 'partial': partial})
-    assert len(entry['runs']) == 1 and not entry['runs'][0]['partial']
+    assert len(entry['runs']) == 2  # 冇場次號又唔係 First Start 變體 = 唔肯定同一場，保守保留（Sol r2）
 
 
 def test_launceston_followups_exclude_trial_duplicates_and_negative(monkeypatch):
