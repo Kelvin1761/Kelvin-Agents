@@ -24,6 +24,11 @@ def registry(tmp):
     return {'job': ([str(tmp / '*.json')], 28)}
 
 
+def outcome(tmp):
+    out = [r for r in rows(tmp) if r['type'] == 'outcome']
+    return out[-1]['natural_recovered'] if out else None
+
+
 def rows(tmp):
     return shadow.ledger_rows(tmp / 'self_repair' / 'shadow_ledger.jsonl')
 
@@ -107,17 +112,17 @@ def test_outcome_deadline_success_freshness_and_slot(tmp_path, fresh, monkeypatc
     worker(tmp_path, first)
     manifest(later, 'failed', 'two', NOW + timedelta(hours=1))
     shadow.observe(tmp_path, [], NOW + timedelta(hours=2), registry(tmp_path))
-    assert rows(tmp_path)[-1]['natural_recovered'] is None
+    assert outcome(tmp_path) is None
     manifest(later, 'success', 'two', NOW + timedelta(hours=1), '11:00')
     shadow.observe(tmp_path, [], NOW + timedelta(hours=3), registry(tmp_path))
-    assert rows(tmp_path)[-1]['natural_recovered'] is None
+    assert outcome(tmp_path) is None
     manifest(later, 'success', 'two', NOW + timedelta(hours=1))
     monkeypatch.setattr(shadow.job_freshness, 'check', lambda *a, **k: {'manifest_path': str(later), 'fresh': False, 'fresh_manifest': True, 'current_run_evidence': True})
     shadow.observe(tmp_path, [], NOW + timedelta(hours=4), registry(tmp_path))
-    assert rows(tmp_path)[-1]['natural_recovered'] is None
+    assert outcome(tmp_path) is None
     monkeypatch.setattr(shadow.job_freshness, 'check', fresh)
     shadow.observe(tmp_path, [], NOW + timedelta(hours=5), registry(tmp_path))
-    assert rows(tmp_path)[-1]['natural_recovered'] is True
+    assert outcome(tmp_path) is True
     assert shadow.summarize(tmp_path / 'self_repair' / 'shadow_ledger.jsonl')['groups']['class']['unknown']['natural_recovery_rate'] == 1
 
 
@@ -190,3 +195,24 @@ def test_simulated_daily_limit_and_cooldown(tmp_path, fresh, monkeypatch):
         manifest(path, run=str(index), completed=at)
         shadow.observe(tmp_path, [('job', str(path))], at, registry(tmp_path))
     assert [r['simulated_reservation'] for r in rows(tmp_path) if r['type'] == 'candidate'] == [True, False, True, False]
+
+
+def test_sol_r2_shadow_statistics(tmp_path, fresh):
+    old = tmp_path / 'old.json'
+    manifest(old, completed=NOW - timedelta(hours=2))
+    shadow.observe(tmp_path, [('job', str(old))], NOW, registry(tmp_path))
+    assert any(r['type'] == 'candidate' for r in rows(tmp_path))          # 2h-old failure still recorded
+    ok = tmp_path / 'ok.json'
+    manifest(ok, 'success', 'two', NOW - timedelta(hours=1))
+    newer = tmp_path / 'z.json'
+    manifest(newer, 'failed', 'three', NOW - timedelta(minutes=30), '12:00')  # supersedes the success
+    shadow.observe(tmp_path, [], NOW, registry(tmp_path))
+    assert outcome(tmp_path) is True
+    cand = {'label': 'job', 'slot': None, 'completed_at': (NOW - timedelta(hours=25)).isoformat(),
+            'operation': 'predict', 'run_id': 'x'}
+    assert shadow.natural_result(cand, registry(tmp_path), [], NOW) == (None, 'closed:no_slot')
+    path = tmp_path / 'self_repair' / 'shadow_ledger.jsonl'
+    with path.open('a') as f:
+        f.write(json.dumps({'type': 'candidate', 'event_key': 'k', 'fingerprint': 'f', 'label': 'l', 'at': 'a',
+                            'sydney_day': 'd', 'class': [], 'candidate_action': 'report'}) + '\n')
+    shadow.summarize(path)   # malformed row skipped, no crash

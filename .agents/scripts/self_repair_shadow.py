@@ -67,8 +67,10 @@ def ledger_rows(path):
                     continue
                 if not isinstance(row.get('event_key'), str) or not row['event_key']:
                     continue
-                if row['type'] == 'candidate' and not all(isinstance(row.get(k), str) and row[k]
-                                                           for k in ('fingerprint', 'label', 'at', 'sydney_day')):
+                if row['type'] == 'candidate' and not (
+                        all(isinstance(row.get(k), str) and row[k]
+                            for k in ('fingerprint', 'label', 'at', 'sydney_day', 'class', 'candidate_action'))
+                        and isinstance(row.get('operation', ''), str)):
                     continue
                 if row['type'] == 'outcome' and row.get('natural_recovered') not in (True, False, None):
                     continue
@@ -138,14 +140,17 @@ def observe(control, observations, now=None, registry=None):
                     paths_by_label[label] = [p for pattern in registry.get(label, ([], 0))[0]
                                              for p in glob.iglob(pattern, recursive=True)]
                 outcome, proof = natural_result(candidate, registry, paths_by_label[label], now)
+                if previous is None and outcome is None and proof is None:
+                    continue  # still open: nothing to record yet
                 if previous is None or previous.get('natural_recovered') != outcome:
                     row = {'type': 'outcome', 'at': now.isoformat(), 'event_key': candidate['event_key'], 'natural_recovered': outcome, 'evidence_path': proof}
                     append(fd, row)
                     rows.append(row)
             for label, path in observations:
                 fresh = job_freshness.check(label, now=now.timestamp()) if label in registry else {}
-                if (not fresh.get('current_run_evidence') or not fresh.get('fresh_manifest')
-                        or fresh.get('manifest_path') != str(path)):
+                # Only the label's current (latest) manifest; age is bounded by the 24h window below,
+                # not by the job's freshness threshold (a 2h-old failure is still worth recording).
+                if fresh.get('manifest_path') != str(path):
                     continue
                 m = read_manifest(path)
                 end = timestamp(m.get('completed_at')) if m else None
@@ -189,9 +194,12 @@ def observe(control, observations, now=None, registry=None):
 
 def natural_result(candidate, registry, paths, now):
     slot, end = candidate.get('slot'), timestamp(candidate.get('completed_at'))
-    if not slot or not end or candidate['label'] not in registry:
-        return None, None
+    if not end:
+        return None, 'closed:no_completion_time'
     deadline = end + timedelta(hours=24)
+    if not slot or candidate['label'] not in registry:
+        # Cannot be attributed to a slot: close as undetermined once the window has passed.
+        return (None, 'closed:no_slot') if now >= deadline else (None, None)
     fresh = job_freshness.check(candidate['label'], now=now.timestamp())
     for path in paths:
         m = read_manifest(path)
@@ -200,10 +208,11 @@ def natural_result(candidate, registry, paths, now):
         other_end = timestamp(m.get('completed_at'))
         if not other_end or not end < other_end <= min(now, deadline) or m.get('run_id') == candidate['run_id']:
             continue
-        if (str(m.get('state') or m.get('status') or '').lower() in SUCCESS
-                and fresh.get('manifest_path') == str(path) and fresh.get('fresh_manifest')
-                and fresh.get('fresh') and fresh.get('current_run_evidence')):
-            return True, str(path)
+        if str(m.get('state') or m.get('status') or '').lower() in SUCCESS:
+            if fresh.get('manifest_path') != str(path):
+                return True, str(path)  # a later run has since superseded it; the success itself stands
+            if fresh.get('fresh_manifest') and fresh.get('fresh') and fresh.get('current_run_evidence'):
+                return True, str(path)
     return (False, None) if now >= deadline else (None, None)
 
 
@@ -214,8 +223,8 @@ def summarize(path):
     groups = {}
     for field in ('class', 'candidate_action', 'operation'):
         result = {}
-        for value in sorted({r.get(field, '') for r in candidates}):
-            subset = [r for r in candidates if r.get(field, '') == value]
+        for value in sorted({str(r.get(field) or '') for r in candidates}):
+            subset = [r for r in candidates if str(r.get(field) or '') == value]
             vals = [outcomes.get(r['event_key']) for r in subset]
             known = sum(v is not None for v in vals)
             counts = Counter(r['fingerprint'] for r in subset)
