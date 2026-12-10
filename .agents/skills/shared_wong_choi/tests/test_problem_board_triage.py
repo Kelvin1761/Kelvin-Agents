@@ -390,3 +390,38 @@ def test_late_domain_candidates_survive_truncation(tmp_path, monkeypatch):
     write_review(tmp_path, 'nba', '2026-12-09', [finding('籃球遲到異常')])
     triage.run(None, tmp_path, telegram=True)
     assert len(calls) == 2 and '籃球遲到異常' in calls[1][0]
+
+
+def test_new_domain_candidate_ranked_beyond_10_still_shown(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-09', [finding(f'獨特異常{chr(65 + i)}{i}') for i in range(3)])
+    triage.run(None, tmp_path, telegram=True)
+    # nba 候選字母序排尾、count 又細，排第 11+ 名
+    write_review(tmp_path, 'nba', '2026-12-09', [finding('籃球遲到異常')])
+    write_review(tmp_path, 'hkjc', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
+    triage.run(None, tmp_path, telegram=True)
+    msg = calls[-1][0]
+    assert '籃球遲到異常' in msg and '賽馬異常' in msg
+    assert len(json.loads((tmp_path / 'bugs/daily/2026-12-09.json').read_text())['candidates']) > 10
+
+
+def test_force_single_day_keeps_new_domain_candidate(tmp_path, monkeypatch):
+    calls = fake_telegram(monkeypatch)
+    triage.atomic_json(tmp_path / 'bugs/telegram_state.json', {'sent_domains': {'2026-12-09': ['au']}})
+    write_review(tmp_path, 'au', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
+    write_review(tmp_path, 'tennis', '2026-12-09', [finding('網球遲到異常')])
+    triage.run('2026-12-09', tmp_path, telegram=True, force_telegram=True)
+    assert '網球遲到異常' in calls[0][0] and '新到：tennis' in calls[0][0]
+
+
+def test_commit_date_converted_to_sydney(monkeypatch):
+    def fake(iso):
+        return lambda *a, **k: SimpleNamespace(returncode=0, stdout=iso + '\n')
+    # 2026-12-08 20:00 -05:00 = 2026-12-09 12:00 悉尼（夏令 +11）
+    monkeypatch.setattr(triage.subprocess, 'run', fake('2026-12-08T20:00:00-05:00'))
+    assert triage._commit_date('abc1234') == '2026-12-09'
+    monkeypatch.setattr(triage.subprocess, 'run', fake('2026-12-09T08:00:00+11:00'))
+    assert triage._commit_date('abc1234') == '2026-12-09'
+    monkeypatch.setattr(triage.subprocess, 'run', fake('garbage'))
+    assert triage._commit_date('abc1234') is None

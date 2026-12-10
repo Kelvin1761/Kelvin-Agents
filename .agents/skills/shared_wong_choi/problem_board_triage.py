@@ -211,12 +211,16 @@ def _commit_date(commit):
     if not commit:
         return None
     try:
-        out = subprocess.run(['git', '-C', str(Path(__file__).resolve().parents[3]), 'show', '-s', '--format=%cs', commit],
+        out = subprocess.run(['git', '-C', str(Path(__file__).resolve().parents[3]), 'show', '-s', '--format=%cI', commit],
                              capture_output=True, text=True, timeout=15)
     except (OSError, subprocess.SubprocessError):
         return None
-    text = out.stdout.strip()
-    return text if out.returncode == 0 and re.fullmatch(r'\d{4}-\d{2}-\d{2}', text) else None
+    if out.returncode != 0:
+        return None
+    try:  # 提交者時區可以同悉尼唔同日，轉返悉尼先取日期
+        return datetime.fromisoformat(out.stdout.strip()).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat()
+    except ValueError:
+        return None
 
 class LookbackResults(list):
     """回看結果；errors = {日: 錯誤訊息}。"""
@@ -259,7 +263,9 @@ def _run_day(day, base, telegram, force_telegram):
     if telegram:
         path, state = _load_state(base)
         if force_telegram or day not in state['sent_dates'] and day not in state['sent_domains']:
-            if not _send(render(result, 5)):
+            before = _sent_before(state, day)
+            new = [d for d in _available(result) if d not in before] if before else None
+            if not _send(render(result, 5, new_domains=new)):
                 return result  # 冇真發出：唔記已發，下次照推
             state['sent_domains'][day] = sorted(set(_available(result)) | _sent_before(state, day))
             atomic_json(path, state)
@@ -343,7 +349,7 @@ def _run_locked(day, base):
                                 count=counts[bug['id']], open_days=age,
                                 fixed_reappeared=reappeared, domain=bug['domain']))
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
-                         for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))[:10]
+                         for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))  # 唔喺度截：截斷只喺 render，先保到新到 domain
     unmatched = sum(len(v) for v in groups.values())
     result = dict(date=day, total=len(findings), unmatched=unmatched,
                   missing_domains=missing, matched=matched, candidates=candidates)
