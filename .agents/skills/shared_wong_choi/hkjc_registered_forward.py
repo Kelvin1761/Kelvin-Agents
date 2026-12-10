@@ -302,6 +302,14 @@ def seal_once(path, payload):
         except FileExistsError:
             if path.is_symlink() or path.read_bytes() != raw:
                 raise ValueError('immutable seal differs')
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            try:
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise RuntimeError('seal directory fsync failed') from exc
+        finally:
+            os.close(dir_fd)
     finally:
         os.unlink(tmp)
 
@@ -310,6 +318,7 @@ def seal_once(path, payload):
 def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observation_root=None, timeout=10):
     """Atomically decide sample versus expiry, using only blind observations."""
     import fcntl
+    import os
     import time
     import learning_arm_dsl as dsl
     from learning_snapshot_observer import WitnessOffline
@@ -320,6 +329,7 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
                                  ('.sample.json', '.expired.json', '.arm.lock'))
     if any(p.is_symlink() for p in (sample, expiry, lock_path)):
         raise ValueError('symlink rejected')
+    sample_preexisting = sample.exists()
     with lock_path.open('a') as lock:
         deadline = time.monotonic() + timeout
         while True:
@@ -332,7 +342,16 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
         if any(p.is_symlink() for p in (sample, expiry)):
             raise ValueError('symlink rejected')
-        if sample.exists():
+        if sample.exists() and sample_preexisting:
+            # 上次可能 link 咗但目錄 fsync 失敗：信之前先確認落盤
+            dir_fd = os.open(folder, os.O_RDONLY)
+            try:
+                try:
+                    os.fsync(dir_fd)
+                except OSError as exc:
+                    raise RuntimeError('seal directory fsync failed') from exc
+            finally:
+                os.close(dir_fd)
             return {'state': 'ready'}
         if expiry.exists():
             return {'state': 'expired'}
@@ -343,6 +362,8 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
         except (OSError, WitnessOffline) as exc:
             return {'state': 'paused', 'reason': str(exc)}
         state = status(arm, races, sources, today=today)
+        if sample.exists() and not sample_preexisting and not state['ready']:
+            raise ValueError('immutable seal differs')
         if state['ready']:
             cutoff = state['counts']['cutoff']
             selected = [r for r in races if r['date'] <= cutoff]
@@ -419,9 +440,22 @@ def main(argv=None):
     seal_path = folder / (args.arm + '.sample.json')
     if seal_path.is_symlink():
         raise ValueError('invalid sample seal')
+    seal_preexisting = seal_path.exists()
+    if seal_preexisting:
+        # 上次可能 link 咗但目錄 fsync 失敗：信封印之前先確認落盤
+        dir_fd = os.open(folder, os.O_RDONLY)
+        try:
+            try:
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise RuntimeError('seal directory fsync failed') from exc
+        finally:
+            os.close(dir_fd)
     state = _complete_state(resolve_arm(arm, folder, HK_RACING), args.arm, arm['manifest_sha256'])
-    # Once sealed, first run and every rerun report from the seal itself.
-    if seal_path.exists():
+    # Once sealed, first run and every rerun report from the seal itself —
+    # but a seal that only appeared during this run is trusted only if this run's
+    # resolver itself sealed it (ready); otherwise its durability was never confirmed.
+    if seal_path.exists() and (seal_preexisting or state.get('state') == 'ready'):
         from datetime import datetime, timezone
         seal = json.loads(seal_path.read_bytes())
         if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']
