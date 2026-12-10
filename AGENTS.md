@@ -185,6 +185,7 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
   `codex_delegate.py status --claude-weekly <%> --claude-resets <ISO>`。Claude 用得快過時間（≥10pp），或者 Codex 平均每日仲有 ≥8pp 而 Claude 唔係有大把（慢過時間 <15pp；Kelvin 2026-11-26：Codex 有額度就多 offload）
   = `offload-max`：實作同重活派 Terra、覆核派 Sol 唔開 Opus subagent、讀檔摘要派 Sonnet／Luna，Opus 只做計劃同判決。其他模式見 skill。
   派工以 `route` 為準；分工模式只係背景。
+  Claude 5 小時窗 ≥50% 都算 Claude 緊（offload-max、唔開 Sonnet／Opus subagent），≥80% 連 Sonnet／Haiku 都停派（Kelvin 2026-12-10）。
   Claude 自己嘅搜尋／讀 log subagent 用 `model: "sonnet"`／`"haiku"`；Sol review 要貼 diff、限定檔案，細改動用 `--effort medium`。
 - **Sonnet／Haiku 層（Kelvin 2026-11-30）**：Claude 嘅 Sonnet／Haiku subagent（Agent tool 傳 `model: "sonnet"`／`"haiku"`）係正式分工層，
   排喺 Gemini／Codex 之後、Opus 之前：查詢 → Haiku；讀大批資料、機械式改動、細 feature、重活 → Sonnet。`route` 會直接答

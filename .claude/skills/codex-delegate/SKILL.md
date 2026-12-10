@@ -9,10 +9,10 @@ Kelvin 2026-12-04 升級：**Claude Opus 繼續做預設總指揮**；訂咗 **G
 
 ## 1. 開工先睇四邊額度（Claude ＋ Codex ＋ Gemini Pro ＋ Colab CU）
 
-先用 `mcp__ccd_session_mgmt__get_usage` 攞 Claude「Weekly · all models」嘅 `percentUsed` 同 `resetsAt`，再跑：
+先用 `mcp__ccd_session_mgmt__get_usage` 攞 Claude「Weekly · all models」同「5-hour limit」各自嘅 `percentUsed` 同 `resetsAt`，再跑：
 
 ```bash
-python3 .agents/scripts/codex_delegate.py status --claude-weekly <percentUsed> --claude-resets <resetsAt>
+python3 .agents/scripts/codex_delegate.py status --claude-weekly <percentUsed> --claude-resets <resetsAt> --claude-5h <percentUsed> --claude-5h-resets <resetsAt>
 python3 .agents/scripts/colab_llm.py status
 ```
 
@@ -41,8 +41,8 @@ python3 .agents/scripts/colab_llm.py status
 
 ```bash
 # 預設：Claude Opus 做總指揮
-python3 .agents/scripts/codex_delegate.py route --claude-weekly <%> --claude-resets <ISO>
-python3 .agents/scripts/codex_delegate.py route <lookup|big-read|edit|feature|heavy|3d|review|design|arbitrate|compute> --claude-weekly <%> --claude-resets <ISO>
+python3 .agents/scripts/codex_delegate.py route --claude-weekly <%> --claude-resets <ISO> --claude-5h <%> --claude-5h-resets <ISO>
+python3 .agents/scripts/codex_delegate.py route <lookup|big-read|edit|feature|heavy|3d|review|design|arbitrate|compute> --claude-weekly <%> --claude-resets <ISO> --claude-5h <%> --claude-5h-resets <ISO>
 
 # 後備：Claude 爆額時，由 Gemini Orchestrator / Neon 做總指揮
 python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
