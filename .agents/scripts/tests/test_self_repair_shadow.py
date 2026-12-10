@@ -234,3 +234,16 @@ def test_sol_r3_supersede_by_completion_and_missing_fields(tmp_path, fresh):
             'completed_at': (NOW - timedelta(hours=3)).isoformat(), 'run_id': 'one'}
     res = shadow.natural_result(base, registry(tmp_path), [first, ok, older], NOW)   # no 'operation' key: no crash
     assert res[0] is not True
+
+
+def test_current_freshness_not_borrowed_by_other_success(tmp_path, monkeypatch):
+    first, ok, cur = tmp_path / 'one.json', tmp_path / 'ok.json', tmp_path / 'cur.json'
+    manifest(first, completed=NOW - timedelta(hours=3))
+    manifest(ok, 'success', 'two', NOW - timedelta(hours=1))
+    manifest(cur, 'failed', 'zero', NOW - timedelta(hours=2), '09:00')   # current, but completed before the success
+    monkeypatch.setattr(shadow.job_freshness, 'check', lambda *a, **k: {'manifest_path': str(cur), 'fresh': True,
+                                                                         'fresh_manifest': True, 'current_run_evidence': True})
+    m = json.loads(first.read_text())
+    cand = {'label': 'job', 'slot': shadow.identity(m), 'operation': shadow.operation(m),
+            'completed_at': (NOW - timedelta(hours=3)).isoformat(), 'run_id': 'one'}
+    assert shadow.natural_result(cand, registry(tmp_path), [first, ok, cur], NOW)[0] is not True

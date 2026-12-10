@@ -215,8 +215,9 @@ def natural_result(candidate, registry, paths, now):
             current_end = timestamp(current.get('completed_at')) if current else None
             if fresh.get('manifest_path') != str(path) and current_end and current_end > other_end:
                 return True, str(path)  # a run that completed later superseded it; the success itself stands
-            if fresh.get('fresh_manifest') and fresh.get('fresh') and fresh.get('current_run_evidence'):
-                return True, str(path)
+            if (fresh.get('manifest_path') == str(path) and fresh.get('fresh_manifest')
+                    and fresh.get('fresh') and fresh.get('current_run_evidence')):
+                return True, str(path)  # freshness flags describe this success only when it is the current manifest
     return (False, None) if now >= deadline else (None, None)
 
 
