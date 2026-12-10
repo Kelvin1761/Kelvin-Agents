@@ -91,3 +91,34 @@ def test_shadow_arm_enables_scoring(monkeypatch):
     horses = _field()
     assert bt.apply(horses, {'race_date': '2026-01-02'}) == 2
     assert horses['1']['python_auto']['ability_score_raw'] > 70.0 > horses['2']['python_auto']['ability_score_raw']
+
+
+def test_legacy_margin_parser_compatibility():
+    import re
+    def old(text):
+        raw = str(text or '').strip()
+        if not raw:
+            return 0.0
+        u = raw.upper().rstrip('L').strip()
+        abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .3, 'DH': 0.0}
+        if u in abbr:
+            return abbr[u]
+        for word, value in (('短馬頭位', .1), ('SHORT HEAD', .1), ('馬頭位', .2), ('頭位', .2), ('HEAD', .2), ('鼻位', .05), ('NOSE', .05), ('頸位', .3), ('NECK', .3)):
+            if word in u:
+                return value
+        m = re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u)
+        if not m:
+            return None
+        try:
+            return int(m[4]) / int(m[5]) if m[4] else int(m[1]) + (int(m[2]) / int(m[3]) if m[2] else 0.0)
+        except ZeroDivisionError:
+            return None
+
+    samples = [None, '', ' ', '-', 'ML', 'NK', '半', '1¼', '1-1/4lL', '1/2LL', '3lL',
+               'SH', 'S/H', 'N', 'NOSE', 'HD', 'NECK', 'DH', '短馬頭位', 'SHORT HEAD',
+               '馬頭位', '頭位', 'HEAD', '鼻位', 'NOSE', '頸位', 'NECK', '1/0', '1-1/0']
+    samples += [f'{prefix}{token}{suffix}' for prefix in ('', 'X') for suffix in ('', 'L', ' note')
+                for token in ('短馬頭位', 'HEAD', 'NOSE', '頸位', 'NECK', '1-1/4', '3/4')]
+    for sample in samples:
+        expected = old(sample)
+        assert bt.margin_lengths(sample) == (0.25 if expected == 0.3 else expected), repr(sample)

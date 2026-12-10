@@ -277,3 +277,14 @@ def test_race_names_never_leak_into_race_type(brand):
     for row in fsc.rows_from_text(_fixture(brand), '2026-11-04'):
         leftover = re.sub(r'\d?yo\+?|G[123]|\bL\b|^-', '', row['Race_Type'])
         assert not re.search(r'[A-Za-z]', leftover), row['Race_Type']
+
+
+def test_import_from_outside_repo(tmp_path):
+    import os
+    import subprocess
+    import sys
+    env = os.environ.copy()
+    env.pop('PYTHONPATH', None)
+    path = ROOT / '.agents/scripts/hkjc_overseas_formsheet.py'
+    subprocess.run([sys.executable, '-c', 'import runpy, sys; runpy.run_path(sys.argv[1])', str(path)],
+                   cwd=tmp_path, env=env, check=True, capture_output=True, text=True)

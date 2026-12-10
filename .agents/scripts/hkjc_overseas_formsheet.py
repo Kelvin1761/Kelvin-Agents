@@ -92,7 +92,7 @@ BARE_ALL_WEATHER_BY_COURSE = {
     ("IRE", "鄧多克"): "Polytrack", ("GB", "金頓"): "Polytrack",
     ("GB", "嶺飛"): "Polytrack", ("GB", "湛士福城"): "Polytrack", ("GB", "紐卡素"): "Tapeta",
 }
-_ENGINE_SCRIPTS = Path(__file__).resolve().parents[1] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+_ENGINE_SCRIPTS = Path(__file__).resolve().parents[2] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
 if str(_ENGINE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_ENGINE_SCRIPTS))
 from hkjc_racing_engine.margins import MARGIN_CODES as MARGIN_WORDS

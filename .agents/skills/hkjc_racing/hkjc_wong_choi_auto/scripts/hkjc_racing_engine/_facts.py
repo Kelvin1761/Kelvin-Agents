@@ -9,7 +9,6 @@ from .live_priors import (
     temporal_source_is_safe,
     EMBEDDED_LOGIC_PRIOR,
 )
-from .margins import to_lengths
 from . import scoring
 from .scoring import (clip_score, parse_float, parse_record)
 
@@ -637,9 +636,17 @@ class HorseFacts:
             return "neutral"
         return "unknown"
 
+    _MARGIN_FRACTIONS = {"1/2": 0.5, "1/4": 0.25, "3/4": 0.75, "1/8": 0.125,
+                         "3/8": 0.375, "5/8": 0.625, "7/8": 0.875}
+
     def _parse_margin_length(self, text):
-        """顯示用輸距趨勢。"""
-        return to_lengths(text)
+        """「4-1/4」「3/4」「2」→ 馬位。「-」「N/A」→ None。"""
+        raw = str(text or "").strip()
+        m = re.match(r"^(\d+)?\s*-?\s*(\d/\d)?$", raw)
+        if not m or (m.group(1) is None and m.group(2) is None):
+            return None
+        whole = float(m.group(1)) if m.group(1) else 0.0
+        return whole + self._MARGIN_FRACTIONS.get(m.group(2) or "", 0.0)
 
     def _margin_trend_signal(self):
         text = self._clean(self._margin_trend_display() or self._value("margin_trend") or "")

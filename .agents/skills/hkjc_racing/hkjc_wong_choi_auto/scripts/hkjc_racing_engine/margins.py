@@ -1,7 +1,7 @@
 """HKJC 顯示／抽取馬位標準；未知及開放式「多個馬位」回 None。
 
 待 PR-B（入分，要 A/B＋golden）：_facts._margin_to_float、
-_facts.margin_behind、hkjc_profile_scraper.parse_margin_cn、
+_facts._parse_margin_length、_facts.margin_behind、hkjc_profile_scraper.parse_margin_cn、
 _distance_v2_parse_margin；reflector 複本及研究語料亦須另行評估。
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ def to_lengths(text) -> float | None:
     raw = str(text if text is not None else "").strip().upper()
     if raw in MARGIN_TOKENS:
         return MARGIN_TOKENS[raw]
-    raw = re.sub(r"(?:馬位|L)$", "", raw).strip()
+    raw = re.sub(r"(?:馬位|L+)$", "", raw).strip()
     for char, fraction in _UNICODE_FRACTIONS.items():
         if char in raw:
             raw = raw.replace(char, ("-" if raw.index(char) else "") + fraction)
