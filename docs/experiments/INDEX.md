@@ -705,3 +705,4 @@
 - [EXP-20261203-01](EXP-20261203-01-nba-absence-return-scenario-study.md) — NBA 主力傷退／復出情境矩陣歷史量化（M3 第 1–2 步）：進行中。
 - [EXP-20261208-03](EXP-20261208-03-tennis-tml-wta-serve.md) — TML WTA 發球資料 flag 長窗量度；REJECT（log-loss +0.00056 CI 跨零、同市場差距擴大；code 留分支）。
 - [EXP-20261209-01](EXP-20261209-01-hkjc-guest-jockey-history.md) — HKJC 低紀錄（客串）騎師用全部香港舊績（單臂 flag）：預先登記（12-09），未回放。
+- [EXP-20261210-02](EXP-20261210-02-au-distance-unproven-residual.md) — AU 今仗距離 ±100m 冇近績（增程／縮程）描述性剩餘：增程 −1.18pp CI 跨零；縮程 −3.35pp 同現有 trip_cut arm 重疊 → 唔開新 arm。
