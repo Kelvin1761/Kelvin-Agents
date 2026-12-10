@@ -66,9 +66,11 @@ def row(**over):
 SEALED = datetime(2026, 12, 10, 8, 0, 5, tzinfo=timezone.utc)
 
 
-def seal(conn, rows, ids, root, run_id="r1", now=NOW, sealed_at=SEALED):
+def seal(conn, rows, ids, root, run_id="r1", now=NOW, sealed_at=SEALED, date=DATE, published=None):
     from tennis_wc.select.prop_seal import seal_priced_rows
-    return seal_priced_rows(conn, DATE, rows, ids, now, run_id, root=root, sealed_at=sealed_at)
+    clock = (lambda: published) if published else (lambda: sealed_at.replace(second=sealed_at.second + 1))
+    return seal_priced_rows(conn, date, rows, ids, now, run_id, root=root, sealed_at=sealed_at,
+                            published_clock=clock)
 
 
 def test_same_second_prediction_does_not_shift_the_witnessed_id(conn, tmp_path):
@@ -90,17 +92,20 @@ def test_b_side_subject_direction_and_line_sign(conn, tmp_path):
     observe(conn, "2026-12-10T07:30:00Z")
     rows = [row(market_key="player_total_games_2_9.5", prop_scope="player_games", subject_player_id=2,
                 line=9.5, side="under", selection="Under 9.5"),
+            # real _spread_rows format: line = -a_h on BOTH rows; A row = over, B row = under
             row(market_key="player_game_handicap_2.5", prop_scope="player_game_margin", subject_player_id=1,
-                line=2.5, side="under", selection="Bea (-2.5)"),
+                line=2.5, side="over", selection="Ann (-2.5)"),
             row(market_key="player_game_handicap_2.5", prop_scope="player_game_margin", subject_player_id=1,
-                line=-2.5, side="over", selection="Ann (+2.5)")]
+                line=2.5, side="under", selection="Bea (+2.5)"),
+            row(market_key="player_game_handicap_3.5", prop_scope="player_game_margin", subject_player_id=1,
+                line=-3.5, side="under", selection="Bea (-3.5)")]
     data = json.loads((seal(conn, rows, {}, tmp_path) / "prop_seal.json").read_text())
-    first, second, third = data["rows"]
+    first, a_fav, b_dog, b_fav = data["rows"]
     assert (first["player_position"], first["player_name"], first["side"], first["line"]) == ("B", "Bea", "under", 9.5)
-    # Spread rows both grade A's margin (subject A); the bet is on B when side == under.
-    assert (second["player_position"], second["player_name"], second["subject_position"]) == ("B", "Bea", "A")
-    assert (second["side"], second["line"]) == ("under", 2.5)
-    assert (third["player_position"], third["player_name"], third["side"], third["line"]) == ("A", "Ann", "over", -2.5)
+    assert (a_fav["player_position"], a_fav["player_name"], a_fav["line"]) == ("A", "Ann", 2.5)
+    assert (b_dog["player_position"], b_dog["player_name"], b_dog["subject_position"]) == ("B", "Bea", "A")
+    assert (b_dog["side"], b_dog["line"]) == ("under", 2.5)
+    assert (b_fav["player_position"], b_fav["player_name"], b_fav["line"]) == ("B", "Bea", -3.5)  # B gives games
     assert first["match_prediction_id"] is None  # never guessed
 
 
@@ -254,3 +259,38 @@ def test_witnessed_rows_equal_price_date_on_a_real_pricing_run(conn):
     assert ids == {1: latest}
     assert ids[1] == conn.execute("SELECT MAX(id) FROM predictions WHERE match_id=1").fetchone()[0]
     assert all(json.loads(r["pricing_evidence_json"])["quote"]["id"] for r in plain)
+
+
+def test_start_between_write_and_publish_is_not_eligible(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")  # start 10:00
+    seal(conn, [row()], {}, tmp_path, run_id="x", sealed_at=datetime(2026, 12, 10, 9, 59, 58, tzinfo=timezone.utc),
+         published=datetime(2026, 12, 10, 10, 0, 3, tzinfo=timezone.utc))  # kick-off falls in between
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+    seal(conn, [row()], {}, tmp_path, run_id="y", sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc),
+         published=datetime(2026, 12, 10, 9, 0, 2, tzinfo=timezone.utc))
+    assert [r["run_id"] for r in first_sealed_rows(tmp_path, DATE, DATE)] == ["y"]
+
+
+def test_seal_without_a_valid_receipt_is_ineligible(conn, tmp_path):
+    import shutil
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")
+    seal(conn, [row()], {}, tmp_path)
+    assert len(first_sealed_rows(tmp_path, DATE, DATE)) == 1
+    shutil.rmtree(next(tmp_path.glob("*/Prop_Seal_Receipt")))
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_first_seal_outside_window_is_not_a_new_first_inside_it(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")
+    seal(conn, [row()], {}, tmp_path, run_id="a", date="2026-12-09",
+         sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))  # first seen, dated before the window
+    seal(conn, [row(decimal_odds=1.9)], {}, tmp_path, run_id="b", date=DATE,
+         sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))  # re-seal inside the window
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+    assert [r["run_id"] for r in first_sealed_rows(tmp_path, "2026-12-09", DATE)] == ["a"]
