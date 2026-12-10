@@ -812,7 +812,13 @@ class RacingEngine(NarrativeMixin):
         ts_score, ts_note = self._merged_trial_speed()
         feature_scores["trial_speed_score"] = ts_score
         feature_notes["trial_speed_score"] = ts_note
-        self.provenance["trial_speed_score"] = "trial_pf_own_l600_field_relative"
+        self.provenance["trial_speed_score"] = (
+            "trial_pf_own_l600_field_relative" if self.trial_speed_detail["applies"]
+            else "disabled_neutral"
+        )
+        self.evidence_state["trial_speed_score"] = self._feature_evidence_state(
+            "trial_speed_score", self.provenance["trial_speed_score"]
+        )
         feature_notes["form_quality_score"] = fq_note
         self.provenance["form_quality_score"] = fq_source
         self.evidence_state["form_quality_score"] = (
@@ -1037,7 +1043,9 @@ class RacingEngine(NarrativeMixin):
         no-data fallbacks intentionally use non-60 priors. Numeric equality is
         therefore not a valid completeness test.
         """
-        if source in {"missing_neutral", "disabled_neutral"}:
+        if source == "disabled_neutral":
+            return "disabled"
+        if source == "missing_neutral":
             return "missing"
         if name == "form_score":
             return "observed" if (getattr(self, "form_detail", {}) or {}).get("rows") else "fallback"
@@ -1098,7 +1106,7 @@ class RacingEngine(NarrativeMixin):
         missing = [
             key
             for key in self._COVERAGE_FEATURES
-            if self.evidence_state.get(key, "missing") not in {"observed", "derived"}
+            if self.evidence_state.get(key, "missing") not in {"observed", "derived", "disabled"}
         ]
         total = len(self._COVERAGE_FEATURES)
         present = total - len(missing)
