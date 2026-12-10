@@ -309,13 +309,25 @@ def main(argv=None):
     from wongchoi_paths import NBA_ANALYSIS
     from learning_snapshot_observer import SCHEDULER_ROOT
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=['status'])
-    parser.add_argument('--arm', required=True)
+    parser.add_argument('command', choices=['status', 'judge'])
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--arm')
+    group.add_argument('--family')
     args = parser.parse_args(argv)
     root = Path(control_root())
     arms, rejected, error = registered(root)
     if error:
         raise RuntimeError(error)
+    if args.command == 'judge':
+        import nba_forward_judge
+        family = args.family
+        if args.arm:
+            if args.arm not in arms:
+                raise ValueError(f'arm unavailable: {args.arm}; rejected={rejected}')
+            family = arms[args.arm]['manifest']['family_id']
+        return nba_forward_judge.judge_family(family, root, (NBA_ANALYSIS, SCHEDULER_ROOT))
+    if not args.arm:
+        parser.error('status requires --arm')
     if args.arm not in arms:
         raise ValueError(f'arm unavailable: {args.arm}; rejected={rejected}')
     arm = arms[args.arm]
