@@ -302,6 +302,14 @@ class OffloadModeTest(unittest.TestCase):
     def test_claude_critical_even_if_late_in_week(self):
         self.assertEqual(self.mode("normal", self.codex(50, 4), 88, 0.5), "offload-max")
 
+    def test_five_hour_tight_and_pace_override_weekly(self):
+        for used, reset in ((58, self.NOW + 261 * 60), (30, self.NOW + 4.5 * 3600)):
+            mode, pace = cd.offload_mode("normal", self.codex(70, 4), 10,
+                                         self.NOW + 4 * self.DAY, now=self.NOW,
+                                         claude_5h=used, claude_5h_resets_at=reset)
+            self.assertEqual(mode, "offload-max")
+            self.assertIn("分鐘後重置", pace)
+
     def test_status_prints_mode(self):
         import io, contextlib
         buf = io.StringIO()
@@ -673,6 +681,23 @@ class RouteTest(unittest.TestCase):
              mock.patch.object(cd, "latest_model", side_effect=lambda f: cd.FALLBACK_MODELS[f]), \
              mock.patch.object(cd, "latest_gemini", side_effect=lambda eff, slugs=None, tier=None: f"gemini-4-{tier or 'hydrogen'}-{eff}"):
             return cd.route(task, self.lim(), state, gem, claude, orchestrator=orchestrator, colab_available=colab)
+
+    def test_five_hour_reorders_and_stops_with_fallback(self):
+        now = time.time()
+        with mock.patch.object(cd, "candidate_problem", return_value=None), \
+             mock.patch.object(cd, "read_agy_usage", return_value={}), \
+             mock.patch.object(cd, "read_colab_usage", return_value=None):
+            args = ("big-read", self.lim(), "normal", None, 40, now + 2 * 86400)
+            baseline = cd.route(*args, now=now)
+            tight = cd.route(*args, now=now, claude_5h=50)
+            stopped = cd.route(*args, now=now, claude_5h=80)
+            self.assertEqual(baseline["role"], "sonnet")
+            self.assertNotEqual(tight["role"], "sonnet")
+            self.assertIn("押後", tight["notice"])
+            self.assertNotEqual(stopped["role"], "sonnet")
+            self.assertTrue(any("暫停派遣" in item for item in stopped["skipped"]))
+            with mock.patch.object(cd, "candidate_problem", side_effect=lambda role, *a, **kw: None if role == "sonnet" else "unavailable"):
+                self.assertEqual(cd.route(*args, now=now, claude_5h=80)["role"], "sonnet")
 
     def test_default_chain_first_choice(self):
         # Kelvin 2026-12-04：四方均衡，Gemini Pro 重開入日常（Hydrogen quick/scan/chore, Neon sprint）
