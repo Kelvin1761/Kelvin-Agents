@@ -304,7 +304,10 @@ def seal_once(path, payload):
                 raise ValueError('immutable seal differs')
         dir_fd = os.open(path.parent, os.O_RDONLY)
         try:
-            os.fsync(dir_fd)
+            try:
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise RuntimeError('seal directory fsync failed') from exc
         finally:
             os.close(dir_fd)
     finally:
@@ -325,6 +328,7 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
                                  ('.sample.json', '.expired.json', '.arm.lock'))
     if any(p.is_symlink() for p in (sample, expiry, lock_path)):
         raise ValueError('symlink rejected')
+    sample_preexisting = sample.exists()
     with lock_path.open('a') as lock:
         deadline = time.monotonic() + timeout
         while True:
@@ -337,7 +341,7 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
         if any(p.is_symlink() for p in (sample, expiry)):
             raise ValueError('symlink rejected')
-        if sample.exists():
+        if sample.exists() and sample_preexisting:
             return {'state': 'ready'}
         if expiry.exists():
             return {'state': 'expired'}
@@ -348,6 +352,8 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
         except (OSError, WitnessOffline) as exc:
             return {'state': 'paused', 'reason': str(exc)}
         state = status(arm, races, sources, today=today)
+        if sample.exists() and not sample_preexisting and not state['ready']:
+            raise ValueError('immutable seal differs')
         if state['ready']:
             cutoff = state['counts']['cutoff']
             selected = [r for r in races if r['date'] <= cutoff]

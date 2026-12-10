@@ -763,10 +763,10 @@ def test_registered_refresh_times_out_without_blocking_tracker(monkeypatch, tmp_
 
 def test_registered_refresh_precedes_old_progress(monkeypatch, tmp_path):
     events = []
-    monkeypatch.setattr(tracker, '_registered_tests', lambda state, refresh=False: events.append('refresh') or ())
+    monkeypatch.setattr(tracker, '_registered_tests', lambda state, refresh=False: events.append(('refresh', refresh)) or ())
     monkeypatch.setattr(tracker, 'progress', lambda *a, **kw: events.append('progress') or {'status': 'collecting'})
     tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
-    assert events[0:2] == ['refresh', 'progress']
+    assert events[0:2] == [('refresh', True), 'progress']
 
 
 def test_unknown_arm_count_renders_dash():
@@ -774,3 +774,35 @@ def test_unknown_arm_count_renders_dash():
     line = tracker._line(test, {'count': None, 'minimum': 0, 'status': 'unknown', 'note': ''})
     assert '：—' in line
     assert '/0' not in line
+
+
+def test_paused_real_runner_shape_renders_unknown_counts(monkeypatch, tmp_path):
+    from shared_wong_choi.hkjc_registered_forward import _complete_state
+    sha = 'a' * 64
+    result = _complete_state({'state': 'paused', 'reason': 'arm_lock_timeout'}, 'hk', sha)
+    monkeypatch.setattr(tracker, '_registered_child', lambda timeout: ({'hk': {'manifest_sha256': sha, 'N': 400, 'min_days': 30}}, [], {'hk': result}))
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    state = {}
+    tracker._registered_tests(state, refresh=True)
+    line = tracker.section(state, root=tmp_path, ledger_path=None)
+    assert '—/400' in line and '港日 —/30' in line
+    assert '0/400' not in line and '港日 0/30' not in line
+
+
+def test_tracker_real_process_flock_timeout(monkeypatch, tmp_path):
+    import subprocess
+    import os
+    lock = tmp_path / 'lock'
+    script = "import fcntl,sys; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); sys.stdin.readline()"
+    proc = subprocess.Popen([sys.executable, '-c', script, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == 'locked'
+        monkeypatch.setattr(tracker, '_REGISTERED_CHILD', "import fcntl,sys; f=open(" + repr(str(lock)) + ", 'a'); fcntl.flock(f, fcntl.LOCK_EX)")
+        monkeypatch.setattr(tracker, 'REGISTERED_TIMEOUT_SECONDS', .2)
+        monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+        state = {tracker.STATE_KEY: {'registered_arms': {'x': {'id':'x','sha':'a','minimum':1,'days_minimum':1,'status':'collecting','count':1,'days':1}}}}
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+        assert state[tracker.STATE_KEY]['registered_arms']['x']['status'] == 'unknown'
+        assert 'TimeoutExpired' in state[tracker.STATE_KEY]['registered_arms']['x']['reason']
+    finally:
+        proc.stdin.write('\n'); proc.stdin.flush(); proc.wait(timeout=5)

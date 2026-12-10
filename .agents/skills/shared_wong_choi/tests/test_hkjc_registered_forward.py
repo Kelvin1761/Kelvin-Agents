@@ -366,3 +366,47 @@ def test_resolve_arm_real_process_lock_timeout(tmp_path):
         proc.stdin.write('\n')
         proc.stdin.flush()
         proc.wait(timeout=5)
+
+
+def test_runner_competing_seal_different_content_errors(tmp_path, monkeypatch):
+    import fcntl
+    import hypothesis_judge
+    import wongchoi_paths
+    import learning_snapshot_observer as observer
+    from contextlib import nullcontext
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00', 'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
+    races = [{'date':'2026-01-02', 'meeting':'2026-01-02 ShaTin', 'race':1, 'snapshot_sha256':'b'*64, 'rows':[{'group':True}]}]
+    monkeypatch.setattr(forward, 'collect', lambda *args: (races, {'offline': [], 'excluded': {}, 'meetings': {}}))
+    real_flock = fcntl.flock
+    def compete(fd, flags):
+        real_flock(fd, flags)
+        (tmp_path / 'learning/forward/hkjc/hk.sample.json').write_text('{"different":true}')
+    monkeypatch.setattr(fcntl, 'flock', compete)
+    with pytest.raises(ValueError, match='immutable seal differs'):
+        forward.main(['status', '--arm', 'hk'])
+
+
+def test_runner_directory_fsync_failure_is_error(tmp_path, monkeypatch):
+    import os, stat
+    import hypothesis_judge, wongchoi_paths
+    import learning_snapshot_observer as observer
+    from contextlib import nullcontext
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00', 'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
+    monkeypatch.setattr(forward, 'collect', lambda *args: ([{'date':'2026-01-02','meeting':'2026-01-02 ShaTin','race':1,'snapshot_sha256':'b'*64,'rows':[{'group':True}]}], {'offline': [], 'excluded': {}, 'meetings': {}}))
+    real = os.fsync
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode): raise OSError('disk error')
+        return real(fd)
+    monkeypatch.setattr(os, 'fsync', fsync)
+    with pytest.raises(RuntimeError, match='directory fsync'):
+        forward.main(['status', '--arm', 'hk'])

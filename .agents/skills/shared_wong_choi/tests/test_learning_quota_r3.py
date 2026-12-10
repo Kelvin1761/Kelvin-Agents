@@ -81,3 +81,16 @@ def test_recovery_records_conflicting_sha_without_overwriting(tmp_path):
         quota.connect(tmp_path).close()
     assert quota.slots(tmp_path)[0]['manifest_sha256'] == B
     assert quota.migration_warnings(tmp_path) == [('slots_legacy', '2026-11', 'au', 'arm-au', B, A)]
+
+@pytest.mark.parametrize('current,legacy', [(None, A), (A, None)])
+def test_migration_null_sha_conflict_preserves_sha(tmp_path, current, legacy):
+    db = _legacy_db(tmp_path)
+    db.execute('UPDATE slots SET manifest_sha256=?', (legacy,))
+    db.execute('ALTER TABLE slots RENAME TO slots_legacy')
+    db.execute(quota._NEW_SLOTS_DDL)
+    db.execute("INSERT INTO slots VALUES ('2026-11','au','arm-au',?, '2026-11-03','committed')", (current,))
+    db.commit(); db.close()
+    with pytest.warns(RuntimeWarning, match='migration conflicts'):
+        quota.connect(tmp_path).close()
+    assert quota.slots(tmp_path)[0]['manifest_sha256'] == A
+    assert quota.migration_warnings(tmp_path)[0][-2:] == (A, None)

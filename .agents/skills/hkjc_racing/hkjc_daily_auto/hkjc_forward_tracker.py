@@ -545,7 +545,7 @@ def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTes
                     counts = result["counts"]
                     if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ("races", "days")):
                         raise ValueError("invalid counts")
-                    entry.update(status=result["state"], count=counts["races"], days=counts["days"],
+                    entry.update(status=result["state"], count=counts["races"] if result.get("counts_known", True) else None, days=counts["days"] if result.get("counts_known", True) else None,
                                  reason=str((result.get("sources") or {}).get("offline") or ""))
                 except Exception as exc:  # one arm must not stop postrace or other arms
                     entry.update(status="unknown", count=None, days=None, reason=f"{type(exc).__name__}: {exc}")

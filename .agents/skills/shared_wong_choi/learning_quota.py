@@ -85,7 +85,8 @@ def _recover_interrupted_migration(db):
 
 
 def _record_migration_conflicts(db, source):
-    db.execute(f"INSERT INTO migration_warnings SELECT ?, incoming.month, incoming.domain, incoming.arm_id, current.manifest_sha256, incoming.manifest_sha256 FROM {source} incoming JOIN slots current ON current.month=incoming.month AND current.domain=incoming.domain AND current.arm_id=incoming.arm_id WHERE current.manifest_sha256 != incoming.manifest_sha256", (source,))
+    db.execute(f"INSERT INTO migration_warnings SELECT ?, incoming.month, incoming.domain, incoming.arm_id, COALESCE(current.manifest_sha256, incoming.manifest_sha256), CASE WHEN current.manifest_sha256 IS NULL THEN NULL ELSE incoming.manifest_sha256 END FROM {source} incoming JOIN slots current ON current.month=incoming.month AND current.domain=incoming.domain AND current.arm_id=incoming.arm_id WHERE current.manifest_sha256 IS NOT incoming.manifest_sha256", (source,))
+    db.execute(f"UPDATE slots SET manifest_sha256=(SELECT incoming.manifest_sha256 FROM {source} incoming WHERE incoming.month=slots.month AND incoming.domain=slots.domain AND incoming.arm_id=slots.arm_id) WHERE manifest_sha256 IS NULL AND EXISTS (SELECT 1 FROM {source} incoming WHERE incoming.month=slots.month AND incoming.domain=slots.domain AND incoming.arm_id=slots.arm_id AND incoming.manifest_sha256 IS NOT NULL)")
 
 
 def migration_warnings(root):
