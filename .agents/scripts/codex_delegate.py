@@ -536,6 +536,8 @@ def role_allowed(role: str, state: str) -> bool:
 # ── 分工模式（Kelvin 2026-11-24：按兩邊額度調整 offload 幾多）──────────────
 # Claude 嘅額度 Codex 腳本讀唔到；Claude 開工前用 mcp__ccd_session_mgmt__get_usage 睇
 # 「Weekly · all models」嘅 percentUsed 同 resetsAt，再傳 `status --claude-weekly --claude-resets`。
+CLAUDE_5H_TIGHT = 50
+CLAUDE_5H_STOP = 80
 CLAUDE_WEEK_SECONDS = 7 * 86400
 CLAUDE_AHEAD_PP = 10.0     # Claude 用得快過時間 ≥ 呢個 pp = 盡量 offload
 CLAUDE_BEHIND_PP = -20.0   # Claude 慢過時間 ≥ 20pp 而 Codex 又緊 = Claude 自己做多啲
@@ -674,10 +676,17 @@ def claude_pace(used: float, resets_at: float, now: float) -> tuple[float, float
 
 
 def offload_mode(codex_state: str, codex: Limits | None, claude_used: float,
-                 claude_resets_at: float, now: float | None = None) -> tuple[str, str]:
+                 claude_resets_at: float, now: float | None = None,
+                 claude_5h: float | None = None, claude_5h_resets_at: float | None = None) -> tuple[str, str]:
     now = time.time() if now is None else now
     elapsed, ahead = claude_pace(claude_used, claude_resets_at, now)
     pace = f"Claude 本週 {claude_used:.0f}%（時間過咗 {elapsed:.0f}%，{ahead:+.0f}pp）"
+    if claude_5h is not None:
+        remaining = max(0, round((claude_5h_resets_at - now) / 60)) if claude_5h_resets_at else None
+        pace += f"；Claude 5 小時窗 {claude_5h:g}%（{f'{remaining} 分鐘後重置' if remaining is not None else '重置時間未知'}）"
+        elapsed_5h = max(0.0, min(100.0, 100 * (1 - (claude_5h_resets_at - now) / (5 * 3600)))) if claude_5h_resets_at and claude_5h_resets_at > now else None
+        if claude_5h >= CLAUDE_5H_TIGHT or (elapsed_5h is not None and claude_5h - elapsed_5h >= CLAUDE_AHEAD_PP):
+            return "offload-max", pace
     if codex_state == "stop":
         return "claude-only", pace
     codex_extra = codex_surplus(codex, now) if codex_state in ("normal", "unknown") else None
@@ -961,7 +970,8 @@ def cmd_status(args) -> int:
                   f"input {row['input']:,} / output {row['output']:,} tokens")
     out = {"state": state, "reason": why, "colab": colab, "colab_surplus": colab_surplus(colab)}
     if args.claude_weekly is not None and args.claude_resets:
-        mode, pace = offload_mode(state, limits, args.claude_weekly, _parse_ts(args.claude_resets))
+        mode, pace = offload_mode(state, limits, args.claude_weekly, _parse_ts(args.claude_resets),
+                                  claude_5h=args.claude_5h, claude_5h_resets_at=_parse_ts(args.claude_5h_resets) if args.claude_5h_resets else None)
         print(f"分工模式：{mode} —— {pace}")
         print(f"  {MODES[mode]}")
         extras = [x for x in (codex_surplus(limits) if state in ("normal", "unknown") else None,
@@ -1412,7 +1422,8 @@ def archive_write_dir() -> Path | None:
 
 def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str | None,
           claude_used: float | None = None, claude_resets_at: float | None = None, now: float | None = None,
-          orchestrator: str = "claude", colab_available: bool | None = None, writer: str | None = None) -> dict:
+          orchestrator: str = "claude", colab_available: bool | None = None, writer: str | None = None,
+          claude_5h: float | None = None) -> dict:
     table = GEMINI_ORCH_ROUTES if orchestrator == "gemini" else ROUTES
     risk, chain, desc = table[task]
     extra = {}
@@ -1437,14 +1448,28 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         chain = _pace_sort(chain, lambda c: _pool(*c), limits, claude_used, claude_resets_at, now, colab_usage if task == "compute" else read_colab_usage(), compute=task == "compute")
     if task in DAILY_TASKS and "claude" not in extra:
         chain = sorted(chain, key=lambda c: _pool(*c) == "claude")
+    tight_5h = claude_5h is not None and claude_5h >= CLAUDE_5H_TIGHT
+    if tight_5h:
+        chain = sorted(chain, key=lambda c: 2 if c == ("opus", "") else 1 if c[1] == "claude" and c[0] in CLAUDE_SUBAGENTS else 0)
     skipped = []
+    stop_5h = claude_5h is not None and claude_5h >= CLAUDE_5H_STOP
+    other_available = stop_5h and any(
+        candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
+                          colab_available=colab_available) is None
+        for role, provider in chain if not (provider == "claude" and role in CLAUDE_SUBAGENTS))
+    if stop_5h and other_available:
+        skipped.extend(f"{role}（claude）：Claude 5 小時窗 {claude_5h:g}% ≥ {CLAUDE_5H_STOP}%，暫停派遣"
+                       for role, provider in chain if provider == "claude" and role in CLAUDE_SUBAGENTS)
     for role, provider in chain:
+        if stop_5h and other_available and provider == "claude" and role in CLAUDE_SUBAGENTS:
+            continue
         problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
                                     colab_available=colab_available)
         if problem is None:
             pool = _pool(role, provider)
             return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
                     "orchestrator": orchestrator, "skipped": skipped,
+                    **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
                     "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
         skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
     return {"task": task, "risk": risk, "role": None, "provider": None, "orchestrator": orchestrator,
@@ -1486,10 +1511,12 @@ def cmd_route(args) -> int:
     for task in tasks:
         r = route(task, limits, state, gem, args.claude_weekly,
                   _parse_ts(args.claude_resets) if args.claude_resets else None,
-                  orchestrator=orch, writer=getattr(args, "writer", None))
+                  orchestrator=orch, writer=getattr(args, "writer", None), claude_5h=args.claude_5h)
         out.append(r)
         risk, _, desc = table[task]
         print(f"{task:<10}[{risk}] → {_route_label(r)}    ｜{desc}")
+        if r.get("notice"):
+            print(f"              {r['notice']}")
         for why in r["skipped"]:
             print(f"{'':<14}跳過 {why}")
     if args.json:
@@ -1980,6 +2007,8 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("status")
     st.add_argument("--json", action="store_true")
     st.add_argument("--claude-weekly", type=float, help="Claude 每週已用 %%（get_usage 嘅 Weekly · all models）")
+    st.add_argument("--claude-5h", type=float, help="Claude 5 小時窗已用 %%")
+    st.add_argument("--claude-5h-resets", help="Claude 5 小時窗重置時間（ISO）")
     st.add_argument("--claude-resets", help="Claude 每週重置時間（ISO，例如 2026-11-30T07:59:59Z）")
     st.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
                     help="總指揮模型（預設 claude；Claude 爆額時可用 gemini）")
@@ -2008,6 +2037,8 @@ def main(argv: list[str] | None = None) -> int:
     ro = sub.add_parser("route", help="按 Claude／Codex／Gemini／Colab 額度揀邊個做")
     ro.add_argument("task", nargs="?", choices=sorted(ROUTES), help="唔填 = 列晒所有工作類型")
     ro.add_argument("--claude-weekly", type=float, help="Claude 每週已用 %%（get_usage）")
+    ro.add_argument("--claude-5h", type=float, help="Claude 5 小時窗已用 %%")
+    ro.add_argument("--claude-5h-resets", help="Claude 5 小時窗重置時間（ISO）")
     ro.add_argument("--claude-resets", help="Claude 每週重置時間（ISO）；有先計到 Claude 用得慢")
     ro.add_argument("--orchestrator", choices=["claude", "gemini"], default="claude",
                     help="總指揮（claude 預設 / gemini 後備）")
