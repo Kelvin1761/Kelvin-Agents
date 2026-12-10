@@ -168,3 +168,21 @@ def test_v2_freezes_raw_probability_and_quote_from_pick(conn, tmp_path):
     assert pick['quote']['odds'] == 2.0 and pick['sportsbet_event_id'] == 'event-1'
     conn.execute('UPDATE featured_picks SET model_prob=0.7')
     assert read_seal(conn, tmp_path / 'other')['picks'][0]['model_prob_raw'] is None
+
+
+def test_receipt_event_id_is_recovered_only_from_matching_immutable_row(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    conn.execute('CREATE TABLE market_odds_snapshots (id, event_id, match_id, market_key, market_name, selection_name, line, odds, fetched_at, created_at)')
+    quote = dict(id=7, match_id=1, market_key='m', market_name='total', selection_name='Over 20', line=20, odds=2.0, fetched_at='2026-12-09T11:40:00Z', created_at='2026-12-09T11:41:00Z')
+    conn.execute('INSERT INTO market_odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                 (7, 'event-1', *[quote[k] for k in ('match_id', 'market_key', 'market_name', 'selection_name', 'line', 'odds', 'fetched_at', 'created_at')]))
+    prop = dict(model_prob_raw=0.6, decimal_odds=2.0, pricing_evidence_json=json.dumps({'quote': quote}))
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, json.dumps({'prop': prop})))
+    pick = read_seal(conn, tmp_path)['picks'][0]
+    assert pick['quote']['event_id'] == 'event-1' and pick['model_prob_raw'] == 0.6
+    conn.execute('UPDATE market_odds_snapshots SET odds=3.0')
+    pick = read_seal(conn, tmp_path / 'other')['picks'][0]
+    assert pick['quote']['event_id'] is None and pick['model_prob_raw'] == 0.6
+    conn.execute('DELETE FROM market_odds_snapshots')
+    assert read_seal(conn, tmp_path / 'missing')['picks'][0]['quote']['event_id'] is None

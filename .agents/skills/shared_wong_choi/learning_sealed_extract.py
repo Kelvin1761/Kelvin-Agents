@@ -332,6 +332,32 @@ def _nba(manifest, sources, key, atom, *, time_only=False, include_unmatched=Fal
     return result
 
 
+def _tennis_quote_direction(p, q):
+    """Accept only directions that can be proven from the frozen selection."""
+    side = p.get('direction')
+    selection = str(p.get('selection') or '').strip().lower()
+    receipt = str(q.get('selection_name') or '').strip().lower()
+    if side not in ('over', 'under') or not receipt:
+        return False
+    if selection.startswith(('over ', 'under ')):
+        return (selection.split()[0] == side and receipt.split()[0] == side
+                and p.get('line') == p.get('feed_line'))
+    if selection == 'yes':
+        return side == 'over' and receipt.split()[-1] == 'yes'
+    # Player markets are accepted only when the receipt is exactly the frozen
+    # selection and the direction can be established from frozen positions.
+    if selection != receipt:
+        return False
+    a = str(p.get('player_a_name') or '').strip().lower()
+    b = str(p.get('player_b_name') or '').strip().lower()
+    if not a or not b or a == b:
+        return False
+    if p.get('prop_scope') in ('player_game_margin', 'player_set_margin'):
+        name = a if side == 'over' else b
+        return receipt.startswith(name + ' ') and p.get('feed_line') == ( -p['line'] if side == 'over' else p['line'])
+    return side == 'over' and receipt in (a, b)
+
+
 def _tennis(manifest, sources, key, atom, *, time_only=False):
     if set(key) != {'match_id', 'prop_id'} or any(type(key[k]) not in (int, str) or not str(key[k]) for k in key):
         raise ValueError('incomplete_entity_key')
@@ -382,7 +408,8 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
                     or not selected.get('feed_market_key') or not selected.get('feed_market_name')
                     or not selected.get('feed_selection_name')
                     or not selected.get('market_key') or selected.get('line') is None
-                    or not selected.get('direction')
+                    or not _tennis_quote_direction(selected, q)
+                    or not _tennis_before_decision(selected.get('prediction_at'), seal['decided_at'])
                     or q.get('market_key') != selected.get('feed_market_key')
                     or q.get('market_name') != selected.get('feed_market_name')
                     or q.get('selection_name') != selected.get('feed_selection_name')
@@ -391,7 +418,8 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
                     or selected.get('selection') != selected.get('side')
                     or selected.get('is_point_in_time') != 1
                     or not _tennis_before_decision(q.get('fetched_at'), seal['decided_at'])
-                    or not all(_tennis_before_decision(t, seal['decided_at']) for t in selected.get('dependency_times', []))):
+                    or not selected.get('dependency_times')
+                    or not all(_tennis_before_decision(t, seal['decided_at']) for t in selected['dependency_times'])):
                 raise ValueError('unavailable')
     result = {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
               'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status,
@@ -906,7 +934,7 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
             from learning_split import _tennis_db
             tennis_db = _tennis_db()
         db = sqlite3.connect(Path(tennis_db).resolve().as_uri() + '?mode=ro', uri=True)
-        db.execute('SELECT match_id, fixture_json, observed_at FROM fixture_observations LIMIT 0')
+        db.execute('SELECT match_id, fixture_json, observed_at, observation_kind FROM fixture_observations LIMIT 0')
     except (OSError, sqlite3.Error, ValueError):
         if db is not None:
             db.close()
@@ -932,12 +960,16 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                     check = 'db_unavailable'
                 else:
                     try:
-                        rows = db.execute('SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
+                        rows = db.execute('SELECT fixture_json, observed_at, observation_kind FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
                         if not rows:
                             raise ValueError('missing fixture history')
-                        for raw, observed in rows:
+                        for raw, observed, kind in rows:
+                            if kind not in ('CREATED', 'REFRESH'):
+                                missed = True
                             observed_at = _utc(observed)
                             fixture = _json(raw.encode('utf-8'))
+                            if fixture.get('fixture_status', 'ACTIVE') != 'ACTIVE':
+                                missed = True
                             if ev.get('seal_version') == 2:
                                 ids = [fixture.get('player_a_id'), fixture.get('player_b_id')]
                                 if all(v is not None for v in ids) and ids != ev['player_ids']:

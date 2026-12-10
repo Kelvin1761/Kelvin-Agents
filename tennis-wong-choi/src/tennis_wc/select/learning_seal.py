@@ -5,6 +5,7 @@ import json
 import hashlib
 import math
 import os
+import sqlite3
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,19 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                 fixture = pricing.get('fixture') or {}
                 match = frozen.get('match') or {}
                 quote = pricing.get('quote') or {}
+                # Only recover identity from the immutable row referenced by the frozen receipt.
+                # Never substitute a later quote for missing or inconsistent evidence.
+                quote_event_id = None
+                try:
+                    row = conn.execute('SELECT event_id, match_id, market_key, market_name, '
+                                       'selection_name, line, odds, fetched_at, created_at '
+                                       'FROM market_odds_snapshots WHERE id=?', (quote.get('id'),)).fetchone()
+                    fields = ('match_id', 'market_key', 'market_name', 'selection_name',
+                              'line', 'odds', 'fetched_at', 'created_at')
+                    if row and all(quote.get(k) == row[i + 1] for i, k in enumerate(fields)):
+                        quote_event_id = row[0]
+                except sqlite3.Error:
+                    pass
                 probability = prop.get('model_prob_raw')
                 if (type(probability) not in (int, float) or not math.isfinite(probability)
                         or not 0 < probability < 1 or probability != r[7]):
@@ -52,6 +66,8 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                     'is_point_in_time': prop.get('is_point_in_time'),
                     'market_key': prop.get('market_key'), 'line': prop.get('line'),
                     'direction': prop.get('side'), 'selection': prop.get('selection'),
+                    'prop_scope': prop.get('prop_scope'), 'subject_player_id': prop.get('subject_player_id'),
+                    'prediction_at': pricing.get('priced_at'),
                     'feed_market_key': prop.get('feed_market_key'),
                     'feed_market_name': prop.get('feed_market_name'),
                     'feed_selection_name': prop.get('feed_selection_name'),
@@ -60,10 +76,11 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                     'player_a_id': match.get('player_a_id'), 'player_b_id': match.get('player_b_id'),
                     'fixture_player_a_id': fixture.get('player_a_id'),
                     'fixture_player_b_id': fixture.get('player_b_id'),
+                    'player_a_name': match.get('player_a_name'), 'player_b_name': match.get('player_b_name'),
                     'dependency_times': [f.get('created_at') for f in pricing.get('features', [])],
                     'quote': {k: quote.get(k) for k in ('event_id', 'match_id', 'market_key',
-                              'market_name', 'selection_name', 'selection_side', 'line', 'odds',
-                              'source_provider', 'bookmaker', 'fetched_at', 'created_at')},
+                              'market_name', 'selection_name', 'line', 'odds',
+                              'source_provider', 'bookmaker', 'fetched_at', 'created_at')} | {'event_id': quote_event_id},
                 }
                 if prop['decimal_odds'] == r[3]:
                     priced_at = prop.get('priced_at')

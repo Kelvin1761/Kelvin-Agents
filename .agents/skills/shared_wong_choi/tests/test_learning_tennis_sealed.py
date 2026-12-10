@@ -17,8 +17,8 @@ def fixture_history(tmp_path, monkeypatch):
     import learning_split
     db = tmp_path / 'fixtures.db'
     with sqlite3.connect(db) as conn:
-        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
-        conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)',
+        conn.execute("CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind DEFAULT 'REFRESH')")
+        conn.execute('INSERT INTO fixture_observations (match_id, fixture_json, observed_at) VALUES (?, ?, ?)',
                      (1, json.dumps({'start_time_utc': '2026-12-09T15:00:00Z'}), '2026-12-09T11:00:00Z'))
     monkeypatch.setattr(learning_split, '_tennis_db', lambda: db)
 
@@ -146,8 +146,8 @@ def test_unsealed_past_start_excluded_and_db_unavailable_marked(tmp_path, monkey
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     db = tmp_path / 'tennis.db'
     with sqlite3.connect(db) as conn:
-        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
-        conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)', (1, json.dumps({'start_time_utc': '2026-12-09T12:30:00Z'}), '2026-12-09T12:05:00Z'))
+        conn.execute("CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind DEFAULT 'REFRESH')")
+        conn.execute('INSERT INTO fixture_observations (match_id, fixture_json, observed_at) VALUES (?, ?, ?)', (1, json.dumps({'start_time_utc': '2026-12-09T12:30:00Z'}), '2026-12-09T12:05:00Z'))
     kwargs = {'registered_at': '2026-12-09T10:00:00Z'}
     result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=db, **kwargs)
     assert result['excluded']['unverifiable'] == 1 and not result['samples']
@@ -159,8 +159,8 @@ def test_null_fixture_does_not_hide_earlier_correction(tmp_path, monkeypatch):
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     db = tmp_path / 'null.db'
     with sqlite3.connect(db) as conn:
-        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
-        conn.executemany('INSERT INTO fixture_observations VALUES (1, ?, ?)', [
+        conn.execute("CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind DEFAULT 'REFRESH')")
+        conn.executemany('INSERT INTO fixture_observations (match_id, fixture_json, observed_at) VALUES (1, ?, ?)', [
             (json.dumps({'start_time_utc': None}), '2026-12-09T11:00:00Z'),
             (json.dumps({'start_time_utc': '2026-12-09T12:30:00Z'}), '2026-12-09T12:05:00Z')])
     result = extract.extract_tennis_samples('featured:精選', [snapshot()], tennis_db=db, registered_at='2026-12-09T10:00:00Z')
@@ -185,15 +185,15 @@ def v2_snapshot(**changes):
     data = json.loads(item['sources']['learning_seal.json'])
     data['schema_version'] = 2
     pick = data['picks'][0]
-    pick.update(side='A', selection='A', price=2.0, model_prob_raw=0.6,
+    pick.update(side='Over 20', selection='Over 20', price=2.0, model_prob_raw=0.6,
                 model_version='test', is_point_in_time=1, sportsbet_event_id='event-1',
-                market_key='m', line=0, direction='over',
+                market_key='m', line=20, direction='over', prediction_at='2026-12-09T11:58:00Z',
                 player_a_id=3, player_b_id=4, fixture_player_a_id=3, fixture_player_b_id=4,
-                feed_market_key='m', feed_market_name='Market', feed_selection_name='A', feed_line=None,
+                feed_market_key='m', feed_market_name='Market', feed_selection_name='Over 20', feed_line=20,
                 dependency_times=['2026-12-09T11:30:00Z'],
                 quote={'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape',
-                       'market_key': 'm', 'market_name': 'Market', 'selection_name': 'A',
-                       'line': None, 'odds': 2.0, 'fetched_at': '2026-12-09T11:55:00Z'})
+                       'market_key': 'm', 'market_name': 'Market', 'selection_name': 'Over 20',
+                       'line': 20, 'odds': 2.0, 'fetched_at': '2026-12-09T11:55:00Z'})
     pick.update(changes)
     raw = json.dumps(data).encode()
     manifest = json.loads(item['manifest_bytes'])
@@ -220,8 +220,8 @@ def test_v2_fixture_opponent_change_quarantines(tmp_path, monkeypatch):
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     db = tmp_path / 'changed.db'
     with sqlite3.connect(db) as conn:
-        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
-        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?)',
+        conn.execute("CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind DEFAULT 'REFRESH')")
+        conn.execute('INSERT INTO fixture_observations (match_id, fixture_json, observed_at) VALUES (1, ?, ?)',
                      (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'player_a_id': 3, 'player_b_id': 9}), '2026-12-09T14:00:00Z'))
     result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
                                            registered_at='2026-12-09T10:00:00Z')
@@ -242,12 +242,33 @@ def test_two_events_with_same_players_stay_separate(tmp_path, monkeypatch):
                   sources={'learning_seal.json': raw})
     db = tmp_path / 'two.db'
     with sqlite3.connect(db) as conn:
-        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        conn.execute("CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind DEFAULT 'REFRESH')")
         for mid in (1, 2):
-            conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)',
+            conn.execute('INSERT INTO fixture_observations (match_id, fixture_json, observed_at) VALUES (?, ?, ?)',
                          (mid, json.dumps({'start_time_utc': '2026-12-09T15:00:00Z',
                                           'player_a_id': 3, 'player_b_id': 4,
                                           'market_event_id': f'event-{mid}'}), '2026-12-09T11:00:00Z'))
     result = extract.extract_tennis_samples('featured:精選', [first, second], tennis_db=db,
                                            registered_at='2026-12-09T10:00:00Z')
     assert {s['entity_key']['match_id'] for s in result['samples']} == {1, 2}
+
+
+@pytest.mark.parametrize('kind,status', [('SUPERSEDED', 'ACTIVE'), ('EVENT_PAIR_CONFLICT', 'ACTIVE'), ('REFRESH', 'DISPUTED'), ('REFRESH', 'NOT_LISTED')])
+def test_transition_or_nonactive_quarantines_whole_match(tmp_path, monkeypatch, kind, status):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'transition.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind)')
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': status}), '2026-12-09T14:00:00Z', kind))
+    result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db, registered_at='2026-12-09T10:00:00Z')
+    assert not result['samples'] and result['excluded']['unverifiable'] == 1
+
+
+@pytest.mark.parametrize('changes', [dict(direction='under'), dict(line=21), dict(feed_market_key='wrong'),
+                                      dict(dependency_times=[]), dict(prediction_at=None),
+                                      dict(prediction_at='2026-12-09T12:00:01Z'),
+                                      dict(prediction_at='2026-12-09T12:00:00Z'), dict(quote={})])
+def test_v2_rejects_bad_dependencies_and_mismatched_receipt(monkeypatch, changes):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert not run([v2_snapshot(**changes)])['samples']
