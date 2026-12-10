@@ -60,7 +60,7 @@ def test_atomic_write_preserves_existing_file_on_replace_failure(tmp_path, monke
 
 def test_fixed_red_flag_and_mock_telegram(tmp_path, monkeypatch):
     bugs = triage.registry(tmp_path)
-    bugs['bugs'][1].update(status='fixed', commit='abcdef0')
+    bugs['bugs'][1].update(status='fixed', commit='abcdef0', fixed_on='2026-12-08')
     triage.atomic_json(tmp_path / 'bugs/registry.json', bugs)
     write_review(tmp_path, 'au', '2026-12-09', [finding('步速圖缺地況')])
     calls = []
@@ -276,6 +276,8 @@ def test_lookback_telegram_resends_only_for_new_domain(tmp_path, monkeypatch):
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('某網球異常')])
     triage.run(None, tmp_path, telegram=True)
     assert len(calls) == 2
+    assert '某網球異常' in calls[1][0] and '新到：tennis' in calls[1][0]
+    assert '試閘負名次' not in calls[1][0].split('新到：tennis', 1)[0]
     state = json.loads((tmp_path / 'bugs/telegram_state.json').read_text())
     assert state['sent_domains']['2026-12-09'] == ['au', 'tennis']
     triage.run(None, tmp_path, telegram=True)
@@ -313,6 +315,78 @@ def test_lookback_heartbeat_is_sydney_today(tmp_path, monkeypatch):
     hb = json.loads((tmp_path / 'bugs/last_run.json').read_text())
     assert hb['date'] == '2026-12-10' and hb['status'] == 'succeeded'
     monkeypatch.setattr(triage, 'read_findings', lambda *a: (_ for _ in ()).throw(ValueError('x')))
-    with pytest.raises(ValueError):
-        triage.run(None, tmp_path)
+    out = triage.run(None, tmp_path)
+    assert len(out.errors) == 4
     assert json.loads((tmp_path / 'bugs/last_run.json').read_text())['status'] == 'failed'
+
+
+def test_lookback_bad_json_day_does_not_stop_others(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    bad = tmp_path / 'reviews/au/2026-12-08.investigate.json'
+    bad.parent.mkdir(parents=True)
+    bad.write_text('{broken', encoding='utf-8')
+    write_review(tmp_path, 'hkjc', '2026-12-09', [finding('某異常')])
+    out = triage.run(None, tmp_path, telegram=True)
+    assert list(out.errors) == ['2026-12-08']
+    assert (tmp_path / 'bugs/daily/2026-12-09.json').exists()
+    assert len(calls) == 1 and '某異常' in calls[0][0]
+    assert json.loads((tmp_path / 'bugs/last_run.json').read_text())['status'] == 'failed'
+    with pytest.raises(json.JSONDecodeError):
+        triage.run('2026-12-08', tmp_path)
+
+
+def test_fixed_reappeared_only_after_fixed_on(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    data = triage.registry(tmp_path)
+    data['bugs'][1].update(status='fixed', commit='abcdef0', fixed_on='2026-12-09')
+    bug_id = data['bugs'][1]['id']
+    triage.atomic_json(tmp_path / 'bugs/registry.json', data)
+    write_review(tmp_path, 'au', '2026-12-08', [finding('步速圖缺地況')])
+    write_review(tmp_path, 'au', '2026-12-10', [finding('步速圖缺地況')])
+    by_day = {r['date']: r for r in triage.run(None, tmp_path)}
+    assert by_day['2026-12-08']['matched'][0]['id'] == bug_id
+    assert by_day['2026-12-08']['matched'][0]['fixed_reappeared'] is False
+    assert '修咗但仲出現' not in triage.render(by_day['2026-12-08'])
+    assert by_day['2026-12-10']['matched'][0]['fixed_reappeared'] is True
+
+
+def test_fixed_without_fixed_on_uses_commit_date_or_stays_quiet(tmp_path, monkeypatch):
+    data = triage.registry(tmp_path)
+    data['bugs'][1].update(status='fixed', commit='abcdef0')
+    data['bugs'][1].pop('fixed_on', None)
+    triage.atomic_json(tmp_path / 'bugs/registry.json', data)
+    write_review(tmp_path, 'au', '2026-12-09', [finding('步速圖缺地況')])
+    monkeypatch.setattr(triage, '_commit_date', lambda c: None)
+    assert triage.run('2026-12-09', tmp_path)['matched'][0]['fixed_reappeared'] is False
+    monkeypatch.setattr(triage, '_commit_date', lambda c: '2026-12-08')
+    assert triage.run('2026-12-09', tmp_path)['matched'][0]['fixed_reappeared'] is True
+    assert triage.registry(tmp_path)['bugs'][1]['fixed_on'] == '2026-12-08'
+
+
+def test_mark_fixed_records_fixed_on(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    monkeypatch.setattr(triage, 'root', lambda: tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['x', 'mark', '--id', 'AU-FACTS-GOING', '--status', 'fixed', '--commit', 'abcdef0'])
+    triage.main()
+    bug = next(b for b in triage.registry(tmp_path)['bugs'] if b['id'] == 'AU-FACTS-GOING')
+    assert bug['fixed_on'] == '2026-12-10'
+
+
+def test_force_telegram_unions_sent_domains(tmp_path, monkeypatch):
+    fake_telegram(monkeypatch)
+    triage.atomic_json(tmp_path / 'bugs/telegram_state.json', {'sent_domains': {'2026-12-09': ['au', 'hkjc']}})
+    write_review(tmp_path, 'tennis', '2026-12-09', [finding('某網球異常')])
+    triage.run('2026-12-09', tmp_path, telegram=True, force_telegram=True)
+    state = json.loads((tmp_path / 'bugs/telegram_state.json').read_text())
+    assert state['sent_domains']['2026-12-09'] == ['au', 'hkjc', 'tennis']
+
+
+def test_late_domain_candidates_survive_truncation(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-09', [finding(f'獨特異常項目{chr(65 + i)}{i}') for i in range(8)])
+    triage.run(None, tmp_path, telegram=True)
+    write_review(tmp_path, 'nba', '2026-12-09', [finding('籃球遲到異常')])
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 2 and '籃球遲到異常' in calls[1][0]

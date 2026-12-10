@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 from zoneinfo import ZoneInfo
@@ -169,8 +170,10 @@ def read_findings(base, day):
                     found.append((domain, item))
     return found, missing
 
-def render(result, limit=10):
+def render(result, limit=10, new_domains=None):
     lines = [f"每日問題板 {result['date']}：新發現 {result['total']} 條"]
+    if new_domains:
+        lines.insert(0, '新到：' + '、'.join(new_domains))
     if result['missing_domains']:
         lines.append('未有調查檔：' + '、'.join(result['missing_domains']))
     bugs = [b for b in result['matched'] if b.get('status') != 'hypothesis']
@@ -178,7 +181,7 @@ def render(result, limit=10):
     lines.append('已知問題：')
     for bug in bugs:
         suffix = f"，未修 {bug['open_days']} 日" if bug['status'] == 'open' else ''
-        if bug['status'] == 'fixed':
+        if bug['status'] == 'fixed' and bug.get('fixed_reappeared'):
             suffix = '，🚩修咗但仲出現'
         lines.append(f"・{bug['id']} {bug['title']}：{bug['count']} 條（{bug['status']}{suffix}）")
     if not bugs:
@@ -189,13 +192,35 @@ def render(result, limit=10):
     if not hyps:
         lines.append('・無')
     lines.append('未分類新候選：')
-    for group in result['candidates'][:limit]:
+    candidates = result['candidates']
+    if new_domains:
+        # 新到 domain 至少各保一條，再排喺前面，免被截斷搞到「已發」但睇唔到。
+        firsts = [next(g for g in candidates if g['domain'] == d) for d in new_domains
+                  if any(g['domain'] == d for g in candidates)]
+        candidates = firsts + [g for g in candidates if g not in firsts]
+    for group in candidates[:max(limit, len(new_domains or ()))]:
         lines.append(f"・{group['domain']} {group['example']}：{group['count']} 條")
     if not result['candidates']:
         lines.append('・無')
     return '\n'.join(lines)
 
 LOOKBACK_DAYS = 3
+
+def _commit_date(commit):
+    """舊 fixed bug 冇 fixed_on：用 commit 日期（YYYY-MM-DD）補；攞唔到就 None（唔標 reappeared）。"""
+    if not commit:
+        return None
+    try:
+        out = subprocess.run(['git', '-C', str(Path(__file__).resolve().parents[3]), 'show', '-s', '--format=%cs', commit],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = out.stdout.strip()
+    return text if out.returncode == 0 and re.fullmatch(r'\d{4}-\d{2}-\d{2}', text) else None
+
+class LookbackResults(list):
+    """回看結果；errors = {日: 錯誤訊息}。"""
+    errors = None
 
 def _sydney_now():
     return datetime.now(ZoneInfo('Australia/Sydney'))
@@ -236,7 +261,7 @@ def _run_day(day, base, telegram, force_telegram):
         if force_telegram or day not in state['sent_dates'] and day not in state['sent_domains']:
             if not _send(render(result, 5)):
                 return result  # 冇真發出：唔記已發，下次照推
-            state['sent_domains'][day] = _available(result)
+            state['sent_domains'][day] = sorted(set(_available(result)) | _sent_before(state, day))
             atomic_json(path, state)
     return result
 
@@ -244,12 +269,19 @@ def _run_lookback(today, base, telegram):
     """冇 --date：處理今日前 LOOKBACK_DAYS 日＋今日（舊到新）；多日合併成一條 Telegram。"""
     today_date = date.fromisoformat(today)
     days = [(today_date - timedelta(days=n)).isoformat() for n in range(LOOKBACK_DAYS, -1, -1)]
-    results = [_run_locked(day, base) for day in days]
+    results = LookbackResults()
+    results.errors = {}
+    for day in days:
+        try:
+            results.append(_run_locked(day, base))
+        except Exception as exc:  # 一日壞檔唔好拖死其他日
+            results.errors[day] = f'{type(exc).__name__}: {exc}'
     if telegram:
         path, state = _load_state(base)
-        due = [r for r in results if set(_available(r)) - _sent_before(state, r['date'])]
-        if due and _send('\n\n'.join(render(r, 5) for r in due)):
-            for r in due:
+        due = [(r, [d for d in _available(r) if d not in _sent_before(state, r['date'])]) for r in results]
+        due = [(r, new) for r, new in due if new]
+        if due and _send('\n\n'.join(render(r, 5, new_domains=new) for r, new in due)):
+            for r, _new in due:
                 state['sent_domains'][r['date']] = sorted(set(_available(r)) | _sent_before(state, r['date']))
             atomic_json(path, state)
     return results
@@ -271,7 +303,7 @@ def run(day, base, telegram=False, force_telegram=False):
                 _write_heartbeat(base, today, started, 'failed')
             raise
         if day is None or day == today:
-            _write_heartbeat(base, today, started, 'succeeded')
+            _write_heartbeat(base, today, started, 'failed' if day is None and out.errors else 'succeeded')
         return out
 
 def _run_locked(day, base):
@@ -300,11 +332,16 @@ def _run_locked(day, base):
             bug['first_seen'] = min(days, default=None)
             bug['last_seen'] = max(days, default=None)
         if counts[bug['id']]:
+            reappeared = False
+            if bug['status'] == 'fixed':
+                if not bug.get('fixed_on'):
+                    bug['fixed_on'] = _commit_date(bug.get('commit'))
+                reappeared = bool(bug.get('fixed_on')) and day > bug['fixed_on']
             is_hyp = bug.get('status') == 'hypothesis'
             age = None if is_hyp else max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
             matched.append(dict(id=bug['id'], title=bug['title'], status=bug['status'],
                                 count=counts[bug['id']], open_days=age,
-                                fixed_reappeared=bug['status'] == 'fixed'))
+                                fixed_reappeared=reappeared, domain=bug['domain']))
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
                          for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))[:10]
     unmatched = sum(len(v) for v in groups.values())
@@ -337,6 +374,9 @@ def main():
             parser.error('--force-telegram 需要 --date（只限單日模式）')
         out = run(args.date, base, args.telegram, args.force_telegram)
         print('\n\n'.join(render(r) for r in out) if isinstance(out, list) else render(out))
+        if isinstance(out, LookbackResults) and out.errors:
+            print('\n處理失敗嘅日子：\n' + '\n'.join(f'・{d}：{e}' for d, e in out.errors.items()))
+            sys.exit(1)
         return
     with locked(base):
         data = registry(base)
@@ -351,6 +391,7 @@ def main():
         if bug is None:
             parser.error('未知 bug id')
         bug.update(status=args.status, commit=args.commit if args.status == 'fixed' else None,
+                   fixed_on=_sydney_now().date().isoformat() if args.status == 'fixed' else None,
                    reason=args.reason if args.status == 'wontfix' else None)
         atomic_json(base / 'bugs/registry.json', data)
         print(f"{bug['id']}: {bug['status']}")
