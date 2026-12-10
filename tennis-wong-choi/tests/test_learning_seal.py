@@ -203,3 +203,36 @@ def test_match_prediction_clock_is_latest_row_before_pricing(conn, tmp_path):
         (2, '2026-12-09T11:40:00Z', 'v2')
     conn.execute('DELETE FROM predictions WHERE id < 3')
     assert read_seal(conn, tmp_path / 'none')['picks'][0]['match_prediction_id'] is None
+
+
+def _frozen_db(frozen_ids=(1, 2)):
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE featured_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date, '
+               'frozen_evidence_json, model_prob)')
+    db.execute('CREATE TABLE featured_shadow_picks (match_id, prop_id, selection, odds, match_label, run_id, '
+               'match_date, arm)')
+    db.execute('CREATE TABLE fixture_observations (id INTEGER PRIMARY KEY, match_id, fixture_json, observed_at)')
+    db.execute('CREATE TABLE players (id INTEGER PRIMARY KEY, name)')
+    db.execute('CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id, player_b_id)')
+    db.execute("INSERT INTO players VALUES (1, 'Ann Lee'), (2, 'Bea Kim')")
+    db.execute('INSERT INTO matches VALUES (1, 1, 2)')
+    frozen = {'prop': {'model_prob_raw': 0.6, 'decimal_odds': 2.0, 'market_key': 'player_game_handicap_2.5',
+                       'line': 2.5, 'side': 'under', 'selection': 'Bea Kim (+2.5)',
+                       'prop_scope': 'player_game_margin', 'subject_player_id': 1,
+                       'pricing_evidence_json': json.dumps({'priced_at': '2026-12-09T11:00:00Z'})},
+              'match': {'player_a_id': frozen_ids[0], 'player_b_id': frozen_ids[1]}}
+    db.execute("INSERT INTO featured_picks VALUES (1, 10, 'Bea Kim (+2.5)', 2.0, 'A v B', 'run1', '2026-12-09', ?, 0.6)",
+               (json.dumps(frozen),))
+    return db
+
+
+def test_pick_projection_carries_pricing_time_player_names(tmp_path):
+    data = read_seal(_frozen_db(), tmp_path)
+    pick = data['picks'][0]
+    assert (pick['player_a_name'], pick['player_b_name']) == ('Ann Lee', 'Bea Kim')
+    assert pick['direction'] == 'under' and pick['subject_player_id'] == 1  # B-side spread keeps A as subject
+
+
+def test_names_are_not_guessed_when_ids_disagree_with_the_frozen_match(tmp_path):
+    pick = read_seal(_frozen_db(frozen_ids=(1, 3)), tmp_path)['picks'][0]
+    assert pick['player_a_name'] is None and pick['player_b_name'] is None

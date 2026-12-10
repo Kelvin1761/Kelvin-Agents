@@ -353,6 +353,9 @@ def _tennis_subject(p):
     return None
 
 
+_TENNIS_MARGIN_SCOPES = ('player_game_margin', 'player_first_set_game_margin', 'player_set_margin')
+
+
 def _tennis_quote_direction(p, q):
     """Accept only a receipt proven to be the frozen market, player, line and direction."""
     side = p.get('direction')
@@ -362,7 +365,14 @@ def _tennis_quote_direction(p, q):
     if side not in ('over', 'under') or not receipt:
         return False
     scoped = p.get('subject_player_id') is not None or str(p.get('prop_scope') or '').startswith('player_')
-    who = _tennis_subject(p) if scoped else None
+    margin = p.get('prop_scope') in _TENNIS_MARGIN_SCOPES
+    if margin:
+        # Spread rows all carry subject A; the bet is on A for 'over', on B for 'under'.
+        a = str(p.get('player_a_name') or '').strip().lower()
+        b = str(p.get('player_b_name') or '').strip().lower()
+        who = None if not a or not b or a == b or a in b or b in a else ((a, b) if side == 'over' else (b, a))
+    else:
+        who = _tennis_subject(p) if scoped else None
     if scoped and who is None:
         return False  # cannot prove which player the receipt belongs to
     if who is not None:
@@ -382,7 +392,7 @@ def _tennis_quote_direction(p, q):
     b = str(p.get('player_b_name') or '').strip().lower()
     if not a or not b or a == b:
         return False
-    if p.get('prop_scope') in ('player_game_margin', 'player_set_margin'):
+    if margin:
         name = a if side == 'over' else b
         return receipt.startswith(name + ' ') and p.get('feed_line') == (-p['line'] if side == 'over' else p['line'])
     return side == 'over' and receipt in (a, b)
@@ -1008,11 +1018,17 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                         rows = db.execute('SELECT fixture_json, observed_at, observation_kind FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
                         if not rows:
                             raise ValueError('missing fixture history')
+                        decided = _utc(ev['decision_at'])
                         for raw, observed, kind in rows:
-                            if kind not in ('CREATED', 'REFRESH'):
-                                missed = True
                             observed_at = _utc(observed)
                             fixture = _json(raw.encode('utf-8'))
+                            if (observed_at > decided
+                                    and (kind == 'NOT_LISTED' or fixture.get('fixture_status') == 'NOT_LISTED')):
+                                # A normal Sportsbet delisting seen AFTER the seal must not change
+                                # whether an already-sealed sample qualifies (post-decision leakage).
+                                continue
+                            if kind not in ('CREATED', 'REFRESH'):
+                                missed = True
                             if fixture.get('fixture_status', 'ACTIVE') != 'ACTIVE':
                                 missed = True
                             if ev.get('seal_version') == 2:

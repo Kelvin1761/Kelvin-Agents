@@ -14,6 +14,23 @@ from pathlib import Path
 from tennis_wc.select.featured import _utc
 
 
+def _player_names(conn, match_id, a_id, b_id):
+    """(A name, B name) from matches/players, only if the row still has the frozen player ids.
+
+    The seal runs right after pricing, so this is the pricing-time identity; a mismatch gives
+    (None, None) rather than a guess.
+    """
+    try:
+        row = conn.execute('SELECT m.player_a_id, m.player_b_id, pa.name, pb.name FROM matches m '
+                           'JOIN players pa ON pa.id = m.player_a_id JOIN players pb ON pb.id = m.player_b_id '
+                           'WHERE m.id=?', (match_id,)).fetchone()
+    except sqlite3.Error:
+        return None, None
+    if not row or a_id is None or b_id is None or (row[0], row[1]) != (a_id, b_id):
+        return None, None
+    return row[2], row[3]
+
+
 def default_output_root(root=None) -> Path:
     return Path(root) if root is not None else Path(os.environ.get(
         'TENNIS_ANALYSIS_OUTPUT_ROOT') or '~/WongChoiData/Wong Choi Tennis Analysis').expanduser()
@@ -86,6 +103,7 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
             priced_at = None
             quote_at = None
             projection = {}
+            names = (None, None)
             try:
                 frozen = json.loads(r[6])
                 prop = frozen['prop']
@@ -120,6 +138,7 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                                            and _utc(x[1]) <= priced), None)
                 except sqlite3.Error:
                     prediction = None
+                names = _player_names(conn, r[0], match.get('player_a_id'), match.get('player_b_id'))
                 probability = prop.get('model_prob_raw')
                 if (type(probability) not in (int, float) or not math.isfinite(probability)
                         or not 0 < probability < 1 or probability != r[7]):
@@ -142,7 +161,7 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                     'player_a_id': match.get('player_a_id'), 'player_b_id': match.get('player_b_id'),
                     'fixture_player_a_id': fixture.get('player_a_id'),
                     'fixture_player_b_id': fixture.get('player_b_id'),
-                    'player_a_name': match.get('player_a_name'), 'player_b_name': match.get('player_b_name'),
+                    'player_a_name': names[0], 'player_b_name': names[1],
                     'dependency_times': [f.get('created_at') for f in pricing.get('features', [])],
                     'quote': {k: quote.get(k) for k in ('event_id', 'match_id', 'market_key',
                               'market_name', 'selection_name', 'line', 'odds',

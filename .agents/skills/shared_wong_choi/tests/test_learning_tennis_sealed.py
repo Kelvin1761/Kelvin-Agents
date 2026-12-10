@@ -256,13 +256,14 @@ def test_two_events_with_same_players_stay_separate(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('kind,status', [('SUPERSEDED', 'ACTIVE'), ('EVENT_PAIR_CONFLICT', 'ACTIVE'), ('REFRESH', 'DISPUTED'), ('REFRESH', 'NOT_LISTED')])
+
 def test_transition_or_nonactive_quarantines_whole_match(tmp_path, monkeypatch, kind, status):
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     db = tmp_path / 'transition.db'
     with sqlite3.connect(db) as conn:
         conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind)')
         conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',
-                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': status}), '2026-12-09T14:00:00Z', kind))
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': status}), '2026-12-09T11:30:00Z', kind))
     result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db, registered_at='2026-12-09T10:00:00Z')
     assert not result['samples'] and result['excluded']['unverifiable'] == 1
 
@@ -303,3 +304,86 @@ def test_v2_accepts_subject_player_receipt(monkeypatch):
     out = run([v2_snapshot(subject_player_id=3, prop_scope='player_total_games', player_a_name='Ann Lee',
                            player_b_name='Bea Kim', feed_market_name='Ann Lee Total Games', quote=quote)])
     assert out['samples'] and out['samples'][0]['model_prob_raw'] == 0.6
+
+
+@pytest.mark.parametrize('kind,status', [('NOT_LISTED', 'ACTIVE'), ('REFRESH', 'NOT_LISTED'), ('NOT_LISTED', 'NOT_LISTED')])
+def test_delisting_seen_only_after_the_seal_does_not_drop_the_sample(tmp_path, monkeypatch, kind, status):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'delist.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind)')
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': 'ACTIVE'}),
+                      '2026-12-09T11:00:00Z', 'CREATED'))
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',  # after the 12:00 decision
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': status}),
+                      '2026-12-09T14:00:00Z', kind))
+    result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
+                                            registered_at='2026-12-09T10:00:00Z')
+    assert len(result['samples']) == 1 and not result['excluded']['unverifiable']
+
+
+def test_delisting_known_before_the_seal_still_quarantines(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'delist2.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind)')
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z'}), '2026-12-09T11:30:00Z', 'NOT_LISTED'))
+    result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
+                                            registered_at='2026-12-09T10:00:00Z')
+    assert not result['samples'] and result['excluded']['unverifiable'] == 1
+
+
+NAMES = dict(player_a_name='Ann Lee', player_b_name='Bea Kim')
+
+
+def _quote(market, selection, line=None):
+    return {'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape', 'market_key': 'm',
+            'market_name': market, 'selection_name': selection, 'line': line, 'odds': 2.0,
+            'fetched_at': '2026-12-09T11:55:00Z', 'created_at': '2026-12-09T11:55:00Z'}
+
+
+def _formal(market, selection, *, scope, subject, direction, line, feed_line, pick_selection=None,
+            feed_line_for_quote=None):
+    quote = _quote(market, selection, feed_line)
+    return v2_snapshot(
+        prop_scope=scope, subject_player_id=subject, direction=direction, line=line, feed_line=feed_line,
+        feed_market_name=market, feed_selection_name=selection, selection=pick_selection or selection,
+        side=pick_selection or selection, quote=quote, **NAMES)
+
+
+CASES = {
+    'total_games': dict(market='Ann Lee Total Games', selection='Over 20', scope='player_games', subject=3,
+                        direction='over', line=20, feed_line=20),
+    'win_a_set': dict(market='Ann Lee To Win At Least One Set', selection='Ann Lee Yes',
+                      scope='player_win_set', subject=3, direction='over', line=0.5, feed_line=None,
+                      pick_selection='Yes'),
+    'first_set_winner_a': dict(market='Set 1 Winner', selection='Ann Lee', scope='player_first_set', subject=3,
+                               direction='over', line=0.5, feed_line=None),
+    'first_set_winner_b': dict(market='Set 1 Winner', selection='Bea Kim', scope='player_first_set', subject=4,
+                               direction='over', line=0.5, feed_line=None),
+}
+for _scope in ('player_game_margin', 'player_first_set_game_margin', 'player_set_margin'):
+    # A gives games: A row over, B row under, line = -a_h on both rows (pricing._spread_rows).
+    CASES[_scope + '_A_lays_A'] = dict(market='Game Handicap', selection='Ann Lee (-2.5)', scope=_scope,
+                                       subject=3, direction='over', line=2.5, feed_line=-2.5)
+    CASES[_scope + '_A_lays_B'] = dict(market='Game Handicap', selection='Bea Kim (+2.5)', scope=_scope,
+                                       subject=3, direction='under', line=2.5, feed_line=2.5)
+    # B gives games.
+    CASES[_scope + '_B_lays_A'] = dict(market='Game Handicap', selection='Ann Lee (+2.5)', scope=_scope,
+                                       subject=3, direction='over', line=-2.5, feed_line=2.5)
+    CASES[_scope + '_B_lays_B'] = dict(market='Game Handicap', selection='Bea Kim (-2.5)', scope=_scope,
+                                       subject=3, direction='under', line=-2.5, feed_line=-2.5)
+
+
+@pytest.mark.parametrize('case', sorted(CASES))
+def test_every_formal_family_and_spread_direction_is_accepted(monkeypatch, case):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert run([_formal(**CASES[case])])['samples']
+
+
+def test_spread_receipt_for_the_wrong_player_is_rejected(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    wrong = dict(CASES['player_game_margin_A_lays_B'], selection='Ann Lee (+2.5)')  # under row but A's receipt
+    assert not run([_formal(**wrong)])['samples']
