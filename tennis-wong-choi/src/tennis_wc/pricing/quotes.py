@@ -30,7 +30,7 @@ def rows_for_date(conn, match_date: str) -> list:
     from tennis_wc.store.odds_source_reads import OddsSourceReader
 
     selected = conn.execute(f"""
-        SELECT mo.match_id, mo.market_key, mo.market_name, mo.selection_name,
+        SELECT mo.event_id, mo.match_id, mo.market_key, mo.market_name, mo.selection_name,
                mo.line, mo.odds, mo.id, mo.bookmaker, mo.source_provider,
                mo.raw_response_id, mo.fetched_at, mo.created_at
         FROM market_odds_snapshots mo JOIN matches m ON m.id = mo.match_id

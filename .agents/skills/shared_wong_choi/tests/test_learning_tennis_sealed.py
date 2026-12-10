@@ -178,3 +178,76 @@ def test_quote_time_must_precede_decision(monkeypatch, quote_at):
     manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
     item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
     assert not run([item])['samples']
+
+
+def v2_snapshot(**changes):
+    item = snapshot()
+    data = json.loads(item['sources']['learning_seal.json'])
+    data['schema_version'] = 2
+    pick = data['picks'][0]
+    pick.update(side='A', selection='A', price=2.0, model_prob_raw=0.6,
+                model_version='test', is_point_in_time=1, sportsbet_event_id='event-1',
+                market_key='m', line=0, direction='over',
+                player_a_id=3, player_b_id=4, fixture_player_a_id=3, fixture_player_b_id=4,
+                feed_market_key='m', feed_market_name='Market', feed_selection_name='A', feed_line=None,
+                dependency_times=['2026-12-09T11:30:00Z'],
+                quote={'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape',
+                       'market_key': 'm', 'market_name': 'Market', 'selection_name': 'A',
+                       'line': None, 'odds': 2.0, 'fetched_at': '2026-12-09T11:55:00Z'})
+    pick.update(changes)
+    raw = json.dumps(data).encode()
+    manifest = json.loads(item['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw})
+    return item
+
+
+def test_v2_probability_and_v1_missing_a(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert run([v2_snapshot()])['samples'][0]['model_prob_raw'] == 0.6
+    assert run([snapshot()])['samples'][0]['model_prob_raw'] is None
+    assert run([v2_snapshot(model_prob_raw=None)])['samples'][0]['model_prob_raw'] is None
+
+
+@pytest.mark.parametrize('field,value', [('quote_at', '2026-12-09T12:00:00Z'),
+                                         ('fixture_player_b_id', 9), ('sportsbet_event_id', 'other')])
+def test_v2_rejects_ambiguous_quote_and_identity(monkeypatch, field, value):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert not run([v2_snapshot(**{field: value})])['samples']
+
+
+def test_v2_fixture_opponent_change_quarantines(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'changed.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?)',
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'player_a_id': 3, 'player_b_id': 9}), '2026-12-09T14:00:00Z'))
+    result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
+                                           registered_at='2026-12-09T10:00:00Z')
+    assert not result['samples'] and result['excluded']['unverifiable'] == 1
+
+
+def test_two_events_with_same_players_stay_separate(tmp_path, monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    first, second = v2_snapshot(), v2_snapshot()
+    data = json.loads(second['sources']['learning_seal.json'])
+    data['events'][0]['event_id'] = 2
+    data['picks'][0].update(event_id=2, prop_id=20, sportsbet_event_id='event-2')
+    data['picks'][0]['quote'].update(event_id='event-2', match_id=2)
+    raw = json.dumps(data).encode()
+    manifest = json.loads(second['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    second.update(entity_key={'match_id': 2, 'prop_id': 20}, manifest_bytes=json.dumps(manifest).encode(),
+                  sources={'learning_seal.json': raw})
+    db = tmp_path / 'two.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at)')
+        for mid in (1, 2):
+            conn.execute('INSERT INTO fixture_observations VALUES (?, ?, ?)',
+                         (mid, json.dumps({'start_time_utc': '2026-12-09T15:00:00Z',
+                                          'player_a_id': 3, 'player_b_id': 4,
+                                          'market_event_id': f'event-{mid}'}), '2026-12-09T11:00:00Z'))
+    result = extract.extract_tennis_samples('featured:精選', [first, second], tennis_db=db,
+                                           registered_at='2026-12-09T10:00:00Z')
+    assert {s['entity_key']['match_id'] for s in result['samples']} == {1, 2}

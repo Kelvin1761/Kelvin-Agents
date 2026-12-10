@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 import sys
 import tempfile
@@ -26,25 +27,53 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
             continue
         columns = {col[1] for col in conn.execute(f"PRAGMA table_info({table})")}
         evidence = 'frozen_evidence_json' if 'frozen_evidence_json' in columns else 'NULL'
+        model_prob = 'model_prob' if 'model_prob' in columns else 'NULL'
         rows = conn.execute(
-            f"SELECT match_id, prop_id, selection, odds, match_label, {arm} AS arm, {evidence} "
+            f"SELECT match_id, prop_id, selection, odds, match_label, {arm} AS arm, {evidence}, {model_prob} "
             f"FROM {table} WHERE run_id=? AND match_date=? ORDER BY match_id, prop_id, arm",
             (run_id, match_date)).fetchall()
         for r in rows:
             priced_at = None
             quote_at = None
+            projection = {}
             try:
-                prop = json.loads(r[6])['prop']
+                frozen = json.loads(r[6])
+                prop = frozen['prop']
+                pricing = json.loads(prop.get('pricing_evidence_json') or '{}')
+                fixture = pricing.get('fixture') or {}
+                match = frozen.get('match') or {}
+                quote = pricing.get('quote') or {}
+                probability = prop.get('model_prob_raw')
+                if (type(probability) not in (int, float) or not math.isfinite(probability)
+                        or not 0 < probability < 1 or probability != r[7]):
+                    probability = None
+                projection = {
+                    'model_prob_raw': probability, 'model_version': prop.get('model_version'),
+                    'is_point_in_time': prop.get('is_point_in_time'),
+                    'market_key': prop.get('market_key'), 'line': prop.get('line'),
+                    'direction': prop.get('side'), 'selection': prop.get('selection'),
+                    'feed_market_key': prop.get('feed_market_key'),
+                    'feed_market_name': prop.get('feed_market_name'),
+                    'feed_selection_name': prop.get('feed_selection_name'),
+                    'feed_line': prop.get('feed_line'),
+                    'sportsbet_event_id': fixture.get('market_event_id'),
+                    'player_a_id': match.get('player_a_id'), 'player_b_id': match.get('player_b_id'),
+                    'fixture_player_a_id': fixture.get('player_a_id'),
+                    'fixture_player_b_id': fixture.get('player_b_id'),
+                    'dependency_times': [f.get('created_at') for f in pricing.get('features', [])],
+                    'quote': {k: quote.get(k) for k in ('event_id', 'match_id', 'market_key',
+                              'market_name', 'selection_name', 'selection_side', 'line', 'odds',
+                              'source_provider', 'bookmaker', 'fetched_at', 'created_at')},
+                }
                 if prop['decimal_odds'] == r[3]:
                     priced_at = prop.get('priced_at')
-                    pricing = json.loads(prop.get('pricing_evidence_json') or '{}')
-                    quote = pricing.get('quote') or {}
                     if quote.get('odds') == r[3]:
                         quote_at = quote.get('created_at')
             except (TypeError, ValueError, KeyError, AttributeError):
                 pass
             picks.append({"event_id": r[0], "prop_id": r[1], "side": r[2], "price": r[3],
-                          "players": r[4], "arm": r[5], "priced_at": priced_at, "quote_at": quote_at})
+                          "players": r[4], "arm": r[5], "priced_at": priced_at, "quote_at": quote_at,
+                          **projection})
     # Track recent sealed events independently of settlement, including corrections.
     event_players = {p['event_id']: p['players'] for p in picks}
     current_events = set(event_players)
@@ -109,7 +138,7 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
         fields = ('status', 'start_utc', 'candidate_starts')
         if event_id in current_events or old is None or any(event.get(k) != old[1].get(k) for k in fields):
             events.append(event)
-    payload = {"run_id": run_id, "run_label": run_label, "match_date": match_date,
+    payload = {"schema_version": 2, "run_id": run_id, "run_label": run_label, "match_date": match_date,
                "decided_at": now.isoformat(), "events": events, "picks": picks}
     destination = (output_root / match_date / 'Learning_Snapshots' / run_id).resolve()
     skills = Path(__file__).resolve().parents[4] / '.agents' / 'skills'

@@ -148,3 +148,23 @@ def test_tracking_window_boundary(conn, tmp_path, elapsed, tracked):
     path = seal_run(conn, '2026-12-23', 'later', 'boundary', NOW + elapsed, root=tmp_path)
     events = json.loads((path / 'learning_seal.json').read_text())['events']
     assert bool(events) is tracked
+
+
+def test_v2_freezes_raw_probability_and_quote_from_pick(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    prop = {'model_prob_raw': 0.6, 'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:50:00Z',
+            'is_point_in_time': 1, 'pricing_evidence_json': json.dumps({
+                'fixture': {'market_event_id': 'event-1', 'player_a_id': 3, 'player_b_id': 4},
+                'quote': {'event_id': 'event-1', 'odds': 2.0, 'created_at': '2026-12-09T11:49:00Z'}})}
+    frozen = json.dumps({'prop': prop, 'match': {'player_a_id': 3, 'player_b_id': 4}})
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, frozen))
+    conn.execute('CREATE TABLE prop_tracker (id, model_prob_raw, decimal_odds)')
+    conn.execute('INSERT INTO prop_tracker VALUES (10, 0.2, 4.0)')
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    data = read_seal(conn, tmp_path)
+    pick = next(p for p in data['picks'] if p['arm'] == 'live')
+    assert data['schema_version'] == 2 and pick['model_prob_raw'] == 0.6
+    assert pick['quote']['odds'] == 2.0 and pick['sportsbet_event_id'] == 'event-1'
+    conn.execute('UPDATE featured_picks SET model_prob=0.7')
+    assert read_seal(conn, tmp_path / 'other')['picks'][0]['model_prob_raw'] is None
