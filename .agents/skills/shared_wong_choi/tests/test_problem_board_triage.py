@@ -415,6 +415,14 @@ def test_force_single_day_keeps_new_domain_candidate(tmp_path, monkeypatch):
     assert '網球遲到異常' in calls[0][0] and '新到：tennis' in calls[0][0]
 
 
+def test_first_single_day_send_keeps_every_domain_candidate(tmp_path, monkeypatch):
+    # Sol r3：冇任何舊紀錄嘅首次單日推送都要保位
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
+    write_review(tmp_path, 'tennis', '2026-12-09', [finding('網球遲到異常')])
+    triage.run('2026-12-09', tmp_path, telegram=True)
+    assert '網球遲到異常' in calls[0][0]
+
 def test_commit_date_converted_to_sydney(monkeypatch):
     def fake(iso):
         return lambda *a, **k: SimpleNamespace(returncode=0, stdout=iso + '\n')

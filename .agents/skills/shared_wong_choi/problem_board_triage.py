@@ -264,7 +264,7 @@ def _run_day(day, base, telegram, force_telegram):
         path, state = _load_state(base)
         if force_telegram or day not in state['sent_dates'] and day not in state['sent_domains']:
             before = _sent_before(state, day)
-            new = [d for d in _available(result) if d not in before] if before else None
+            new = [d for d in _available(result) if d not in before]
             if not _send(render(result, 5, new_domains=new)):
                 return result  # 冇真發出：唔記已發，下次照推
             state['sent_domains'][day] = sorted(set(_available(result)) | _sent_before(state, day))
