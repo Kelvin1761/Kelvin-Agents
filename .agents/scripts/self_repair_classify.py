@@ -95,14 +95,64 @@ def _positive_int(value):
     return type(value) is int and value > 0
 
 
-def _action_permitted(action, label, operation, resource, manifest, step, text, lock, disk, now, log=''):
-    """Positive structured proof only; every gap or conflict means 'report'."""
-    label, operation, resource = _str(label), _str(operation), _str(resource)
-    if not (label and operation and resource):
+_TIMEOUT_TEXT = re.compile(r'(?:(?:request|read|connect|upstream|source|deploy(?:ment)?)\s+)?(?:timed out|timeout)'
+                           r'(?:\s+after\s+\d+(?:\.\d+)?\s*s(?:econds)?)?\.?', re.I)
+_ID_KEYS = {'label', 'resource', 'operation', 'target', 'volume'}
+_TIME_KEYS = {'started_at', 'completed_at', 'observed_at', 'created_at'}
+_RETRY_MAX_AGE = 6 * 3600
+
+
+def _walk(value, path=()):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _walk(v, path + (k,))
+    elif isinstance(value, (list, tuple)):
+        for n, v in enumerate(value):
+            yield from _walk(v, path + (n,))
+    else:
+        yield path, value
+
+
+def _identity_consistent(manifest, resource):
+    """Every nested target/resource/volume field anywhere in the run names the same resource."""
+    return all(v == resource for path, v in _walk(manifest)
+               if path and isinstance(path[-1], str) and path[-1] in {'target', 'resource', 'volume'})
+
+
+def _retry_input_whitelisted(manifest, step, log):
+    """Fail closed: the whole run must match the known transient shape, nothing else."""
+    if log not in ('', None):
+        return False  # log-based retries are not supported; free text could hide any cause
+    allowed_top = {'label', 'resource', 'operation', 'state', 'status', 'started_at', 'completed_at',
+                   'failed_step', 'run_id', 'slot', 'date'}
+    if set(manifest) - allowed_top:
+        return False
+    for key in ('run_id', 'slot', 'date'):
+        if key in manifest and not _str(manifest[key]):
+            return False
+    allowed_step = {'kind', 'target', 'http_status', 'exception', 'error'}
+    if not isinstance(step, dict) or set(step) - allowed_step or step.get('kind') not in ('source', 'deploy'):
+        return False
+    if 'error' in step and not (isinstance(step['error'], str) and _TIMEOUT_TEXT.fullmatch(step['error'].strip())):
+        return False
+    status, exc = step.get('http_status'), step.get('exception')
+    if 'http_status' in step and not (type(status) is int and status in _TRANSIENT_STATUS):
+        return False
+    if 'exception' in step and exc not in _TIMEOUT_EXC:
+        return False
+    return 'http_status' in step or 'exception' in step
+
+
+def _action_permitted(action, label, operation, resource, manifest, step, text, lock, disk, now, log='',
+                      expected_operation=None):
+    """Positive structured proof only; every gap, conflict or unknown shape means 'report'."""
+    if not (_str(label) and _str(operation) and _str(resource) and _str(expected_operation)):
+        return False
+    if operation != expected_operation:
         return False
     if manifest.get('label') != label or manifest.get('resource') != resource or manifest.get('operation') != operation:
         return False  # identity must be stated by the run itself, never filled in by the caller
-    if 'target' in step and step.get('target') != resource:
+    if not _identity_consistent(manifest, resource):
         return False
     if action == 'clean_temp':
         free = disk.get('free_bytes')
@@ -110,39 +160,22 @@ def _action_permitted(action, label, operation, resource, manifest, step, text, 
                 and _fresh(disk.get('observed_at'), now))
     if action == 'archive_holder':
         return (lock.get('target') == resource and _positive_int(lock.get('inode'))
-                and lock.get('inode') == lock.get('original_inode')
-                and _positive_int(lock.get('device')) and lock.get('device') == lock.get('original_device')
-                and _fresh(lock.get('observed_at'), now))
-    # recover_slot / retry_deployment
+                and _positive_int(lock.get('original_inode')) and lock['inode'] == lock['original_inode']
+                and _positive_int(lock.get('device')) and _positive_int(lock.get('original_device'))
+                and lock['device'] == lock['original_device'] and _fresh(lock.get('observed_at'), now))
+    # recover_slot / retry_deployment: a recent, explicitly failed run of the exact known transient shape.
     start, end, n = _time(manifest.get('started_at')), _time(manifest.get('completed_at')), _time(now)
-    if start is None or end is None or n is None or not start <= end <= n:
+    if start is None or end is None or n is None or not start <= end <= n or n - end > _RETRY_MAX_AGE:
         return False
     states = [manifest.get(k) for k in ('state', 'status') if k in manifest]
     if not states or any(not isinstance(v, str) or v.lower() not in _FAILED for v in states):
-        return False  # explicit terminal failure on every state field
-    blob = json.dumps(manifest, ensure_ascii=False, default=str) + '\n' + text
-    if re.search(r'"(?:ok|verified|no[-_]change|success|succeeded)"\s*:\s*true|"(?:no[-_]change|verified|succeeded)"', blob, re.I):
         return False
-    status = step.get('http_status')
-    exc = step.get('exception')
-    if status is not None and not (type(status) is int and status in _TRANSIENT_STATUS):
-        return False
-    if exc is not None and exc not in _TIMEOUT_EXC:
-        return False
-    if status is None and exc is None:
-        return False
-    if any(code not in {str(c) for c in _TRANSIENT_STATUS} for code in re.findall(r'(?<![\d.])([1-5]\d\d)(?![\d.])', blob)
-           if re.search(r'(?:http|status|code)\W{0,12}' + code, blob, re.I)):
-        return False
-    if re.search(r'exit_code"\s*:\s*"?77', blob) or _VETO.search(blob):
-        return False
-    if isinstance(log, str) and log.strip() and any(not _TIMESTAMP.match(l) for l in log.splitlines() if l.strip()):
-        return False  # untimestamped continuation lines may hide another cause
-    return all(name in _TIMEOUT_EXC for name in _NAMES.findall(blob))
+    return _retry_input_whitelisted(manifest, step, log)
 
 
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
-             lock: dict | None = None, disk: dict | None = None, now: str | None = None) -> dict:
+             lock: dict | None = None, disk: dict | None = None, now: str | None = None,
+             expected_operation: str | None = None) -> dict:
     """Classify one run. `lock`/`disk` are independently observed facts.
 
     lock_stale requires expired holder, dead PID and exclusive flock on the
@@ -156,8 +189,8 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
         ops = manifest.get('operations')
         if isinstance(ops, list) and len(ops) == 1 and isinstance(ops[0], dict):
             operation = str(ops[0].get('operation') or '')
-    resource = str(resource or '')
-    requested = resource  # the caller's target; the disk branch below may relabel `resource`
+    requested = resource  # raw caller target (never coerced) for the action gate
+    resource = str(resource or '')  # the caller's target; the disk branch below may relabel `resource`
     current_log = _current_log(manifest, log)
     lock = lock if isinstance(lock, dict) else {}
     disk = disk if isinstance(disk, dict) else {}
@@ -232,6 +265,6 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                                              separators=(',', ':')).encode()).hexdigest()
     action = _ACTION.get(cls, 'report')
     if action in _GATED and not _action_permitted(action, label, operation, requested, manifest, step, text,
-                                                  lock, disk, now, log):
+                                                  lock, disk, now, log, expected_operation):
         action = 'report'
     return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}

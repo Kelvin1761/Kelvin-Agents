@@ -83,7 +83,7 @@ def test_only_error_fields_and_http_status_count():
 def test_disk_volume_binding():
     disk = {'volume': '/volume-b', 'free_bytes': 1, 'observed_at': '2026-12-10T01:00:00Z'}
     mismatch = classify('job', run(), resource='/volume-a', disk=disk, now='2026-12-10T01:05:00Z')
-    matched = classify('job', run(label='job', resource='/volume-b'), resource='/volume-b', disk=disk, now='2026-12-10T01:05:00Z')
+    matched = classify('job', run(label='job', resource='/volume-b'), resource='/volume-b', disk=disk, now='2026-12-10T01:05:00Z', expected_operation='daily')
     assert mismatch['class'] == 'disk_full' and mismatch['allowed_action'] == 'report'
     assert '/volume-b' in mismatch['evidence'][0]
     assert matched['allowed_action'] == 'clean_temp' and mismatch['class'] == matched['class']
@@ -133,7 +133,7 @@ def test_sol_r4_regressions():
         out = c.classify('au', {**base, 'error': err, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
         assert out['allowed_action'] == 'report', (err, out)
     out = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'exception': 'requests.ReadTimeout',
-                                                   'error': 'request timed out'}}, resource='x', now=NOW)
+                                                   'error': 'request timed out'}}, resource='x', now=NOW, expected_operation='deploy')
     assert out['allowed_action'] == 'retry_deployment'
 
 
@@ -146,7 +146,7 @@ def test_sol_r5_regressions():
               'failed_step': {'kind': 'deploy', 'error': 'timed out'}}]
     for m in cases:
         assert c.classify('au', {**base, **m}, resource='x')['allowed_action'] == 'report', m
-    ok = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'http_status': 503, 'error': 'ReadTimeout: timed out'}}, resource='x', now=NOW)
+    ok = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'http_status': 503, 'exception': 'ReadTimeout', 'error': 'timed out'}}, resource='x', now=NOW, expected_operation='deploy')
     assert ok['allowed_action'] == 'retry_deployment'
 
 
@@ -162,7 +162,7 @@ def test_sol_r7_actions_need_structured_fresh_evidence():
     import self_repair_classify as c
     base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
     step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
-    good = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': step}, resource='x', now=NOW)
+    good = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': step}, resource='x', now=NOW, expected_operation='deploy')
     assert good['allowed_action'] == 'retry_deployment'
     bad = [
         ({**base, 'failed_step': {**step, 'http_status': '409.0'}}, 'x'),               # odd status format
@@ -181,12 +181,12 @@ def test_sol_r7_actions_need_structured_fresh_evidence():
     for disk in ({'volume': '/v', 'free_bytes': -1, 'observed_at': '2026-12-10T01:00:00Z'},
                  {'volume': '/v', 'free_bytes': 1, 'observed_at': '2026-12-09T01:00:00Z'},
                  {'volume': '/v', 'free_bytes': 1}):
-        assert c.classify('au', base, resource='/v', disk=disk, now=now)['allowed_action'] == 'report', disk
+        assert c.classify('au', base, resource='/v', disk=disk, now=now, expected_operation='deploy')['allowed_action'] == 'report', disk
     lock = {'holder_expired': True, 'pid_alive': False, 'original_inode_locked': True, 'flock_held': False}
-    assert c.classify('au', base, resource='/l', lock=lock, now=now)['allowed_action'] == 'report'
+    assert c.classify('au', base, resource='/l', lock=lock, now=now, expected_operation='deploy')['allowed_action'] == 'report'
     lock_ok = {**lock, 'target': '/l', 'inode': 5, 'original_inode': 5, 'observed_at': '2026-12-10T01:04:00Z'}
     lock_ok.update(device=1, original_device=1)
-    assert c.classify('au', {**base, **ident('au', '/l')}, resource='/l', lock=lock_ok, now=now)['allowed_action'] == 'archive_holder'
+    assert c.classify('au', {**base, **ident('au', '/l')}, resource='/l', lock=lock_ok, now=now, expected_operation='deploy')['allowed_action'] == 'archive_holder'
 
 
 def test_sol_r8_gate_vetoes():
@@ -195,19 +195,44 @@ def test_sol_r8_gate_vetoes():
             'label': 'au', 'resource': 'x', 'state': 'failed'}
     step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
     ok = {**base, 'failed_step': step}
-    assert c.classify('au', ok, resource='x', now=NOW)['allowed_action'] == 'retry_deployment'
+    assert c.classify('au', ok, resource='x', now=NOW, expected_operation='deploy')['allowed_action'] == 'retry_deployment'
     bad = [{**ok, 'label': None}, {**ok, 'operation': ' '}, {**ok, 'failed_step': {**step, 'target': 'y'}},
            {**ok, 'state': 'ready'}, {**ok, 'state': 'failed', 'status': 'complete'},
            {**ok, 'completed_at': '2027-01-01T00:00:00Z'}, {**ok, 'verified': {'ok': True}},
            {**ok, 'result': {'no-change': 1}}, {**ok, 'detail': {'error': 'StopIteration'}},
            {**ok, 'detail': 'auth failed'}, {**ok, 'exit_code': '77'}, {**ok, 'detail': 'HTTP 501'}]
     for m in bad:
-        assert c.classify('au', m, resource='x', now=NOW)['allowed_action'] == 'report', m
+        assert c.classify('au', m, resource='x', now=NOW, expected_operation='deploy')['allowed_action'] == 'report', m
     log = '2026-12-10T00:30:00Z start\n  continuation line'
-    assert c.classify('au', ok, log, resource='x', now=NOW)['allowed_action'] == 'report'
+    assert c.classify('au', ok, log, resource='x', now=NOW, expected_operation='deploy')['allowed_action'] == 'report'
     now = '2026-12-10T01:05:00Z'
     lock = {'holder_expired': True, 'pid_alive': False, 'original_inode_locked': True, 'flock_held': False,
             'target': 'x', 'observed_at': '2026-12-10T01:04:00Z', 'device': 1, 'original_device': 1}
     for inode in (True, 1.0, 0, -1):
-        assert c.classify('au', base, resource='x', lock={**lock, 'inode': inode, 'original_inode': inode}, now=now)['allowed_action'] == 'report'
-    assert c.classify('au', base, resource='x', lock={**lock, 'inode': 5, 'original_inode': 5, 'original_device': 2}, now=now)['allowed_action'] == 'report'
+        assert c.classify('au', base, resource='x', lock={**lock, 'inode': inode, 'original_inode': inode}, now=now, expected_operation='deploy')['allowed_action'] == 'report'
+    assert c.classify('au', base, resource='x', lock={**lock, 'inode': 5, 'original_inode': 5, 'original_device': 2}, now=now, expected_operation='deploy')['allowed_action'] == 'report'
+
+
+def test_sol_r9_fail_closed():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z',
+            'label': 'au', 'resource': 'x', 'state': 'failed'}
+    step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
+    ok = {**base, 'failed_step': step}
+    kw = dict(resource='x', now=NOW, expected_operation='deploy')
+    assert c.classify('au', ok, **kw)['allowed_action'] == 'retry_deployment'
+    bad = [{**ok, 'extra': {'success': 1}}, {**ok, 'failed_step': {**step, 'error': 'HTTP/2 501 timed out'}},
+           {**ok, 'failed_step': {**step, 'http_status': 503.0}}, {**ok, 'failed_step': {**step, 'detail': 'x'}},
+           {**ok, 'failed_step': {**step, 'error': 'invalid_grant timed out'}},
+           {**ok, 'failed_step': {**step, 'exception': 'socket.gaierror'}},
+           {**ok, 'completed_at': '2026-12-09T00:00:00Z', 'started_at': '2026-12-08T23:00:00Z'},   # stale failure
+           {**ok, 'nested': {'target': 'y'}}]
+    for m in bad:
+        assert c.classify('au', m, **kw)['allowed_action'] == 'report', m
+    assert c.classify('au', ok, '2026-12-10T00:30:00Z exit_code:77', **kw)['allowed_action'] == 'report'
+    assert c.classify('au', ok, resource='x', now=NOW)['allowed_action'] == 'report'            # no caller operation
+    assert c.classify('au', {**ok, 'resource': 1}, resource=1, now=NOW, expected_operation='deploy')['allowed_action'] == 'report'
+    lock = {'target': 'x', 'observed_at': '2026-12-10T01:59:00Z', 'inode': 5, 'device': 1, 'original_device': 1}
+    for orig in (5.0, True):
+        assert c.classify('au', base, resource='x', lock={**lock, 'original_inode': orig, 'holder_expired': True,
+                          'pid_alive': False, 'original_inode_locked': True, 'flock_held': False}, **{k: v for k, v in kw.items() if k != 'resource'})['allowed_action'] == 'report'
