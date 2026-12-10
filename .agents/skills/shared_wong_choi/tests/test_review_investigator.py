@@ -602,3 +602,69 @@ def test_tennis_budget_stops_fallbacks(monkeypatch, tmp_path):
     monkeypatch.setattr(RI, '_run_hydrogen_raw', first)
     monkeypatch.setattr(RI, '_run_codex_packet', lambda *a, **k: pytest.fail('late fallback started'))
     assert RI.run_hydrogen(tmp_path, deadline=110.0) == (None, 'time_budget')
+
+
+# ---------------------------------------------------------------- 減噪音（2026-12-10）
+
+def test_prompt_lists_known_definitions():
+    for needle in ("加權分", "未觸發", "surface_transfer_unverified", "weight_score", "distance_score",
+                   "sectional_score", "disabled_neutral", "檔位分", "TRACKWORK_SCORING", "policy_neutral", "devig_p"):
+        assert needle in RI.PRE_TASK
+
+
+def test_extraction_error_needs_two_distinct_source_quotes(tmp_path):
+    pkt = _verify_pkt(tmp_path)
+    (pkt / "PRE_facts.md").write_text("- 上仗喺同程軟地造出快末段 共 3 次\n", encoding="utf-8")
+    (pkt / RI.MANIFEST).write_text("PRE_horse_5.md\nPRE_facts.md\nCASE.json\nPOST_result.md\n", encoding="utf-8")
+    one = _f("extraction_error", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段")
+    two = _f("extraction_error", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段")
+    two["evidence"].append({"file": "PRE_facts.md", "line": 1, "quote": "上仗喺同程軟地造出快末段 共 3 次"})
+    kept, dropped = RI.verify([one, two], pkt, "pre")
+    assert [k["type"] for k in kept] == ["extraction_error"] and len(kept[0]["evidence"]) == 2
+    assert len(dropped) == 1 and "兩份" in dropped[0]["reason"]
+    # 其他類型單一引文照收
+    assert len(RI.verify([_f("model_misuse", "PRE_horse_5.md", 2, "上仗喺同程軟地造出快末段")], pkt, "pre")[0]) == 1
+
+
+def _nba_pkt(tmp_path, leg_extra):
+    combo = {"id": "c1", "event": "BKN @ MIL", "diagnosis": {}, "legs": []}
+    leg = {"selection": "A REB 4+", "player": "A", "line": 4, "side": "over", "model_p": 0.7, "price": 1.5,
+           "implied_p": 0.6667, "exp_minutes": 29}
+    leg.update(leg_extra)
+    return RI.build_nba_packet(combo, leg, tmp_path / "n") / "pre"
+
+
+def test_nba_vigged_implied_gap_is_not_a_hint_but_devig_gap_is(tmp_path):
+    pre = _nba_pkt(tmp_path / "a", {})
+    data = json.loads((pre / "PRE_leg.json").read_text(encoding="utf-8"))
+    assert "implied_p" not in data and data["implied_p_raw_vigged"] == 0.6667 and data["devig_p"] is None
+    lines = (pre / "PRE_leg.json").read_text(encoding="utf-8").splitlines()
+    n = next(i for i, l in enumerate(lines, 1) if "implied_p_raw_vigged" in l)
+    hint = {"type": "pre_race_hint", "claim": "model_p 低過 implied_p", "field": "model_p", "confidence": "high",
+            "evidence": [{"file": "PRE_leg.json", "line": n, "quote": '"implied_p_raw_vigged": 0.6667'}]}
+    kept, dropped = RI.verify([hint], pre, "pre")
+    assert kept == [] and "去水" in dropped[0]["reason"]
+    # 有對面價 → devig_p 用現成 helper（1/1.5 對 1/2.5 → 0.625）
+    pre2 = _nba_pkt(tmp_path / "b", {"complement_price": 2.5})
+    d2 = json.loads((pre2 / "PRE_leg.json").read_text(encoding="utf-8"))
+    assert d2["devig_p"] == pytest.approx(0.625)
+    lines2 = (pre2 / "PRE_leg.json").read_text(encoding="utf-8").splitlines()
+    n2 = next(i for i, l in enumerate(lines2, 1) if "devig_p" in l)
+    ok = dict(hint, claim="model_p 高過去水機率", evidence=[{"file": "PRE_leg.json", "line": n2, "quote": '"devig_p": 0.625'}])
+    assert len(RI.verify([ok], pre2, "pre")[0]) == 1
+
+
+def test_merge_duplicate_findings_same_field_topic():
+    ev = lambda n: [{"file": "PRE_a.md", "line": n, "quote": f"quote number {n} xx"}]
+    f = lambda claim, field, n, t="data_gap", ph="pre": {"type": t, "phase": ph, "claim": claim, "field": field,
+                                                          "evidence": ev(n), "confidence": "low"}
+    items = [f("馬 3 段速缺失", "sectional_score", 1), f("馬 5 段速缺失", "sectional_score", 2),
+             f("馬 3 班次缺", None, 3), f("馬 5 班次缺", None, 4), f("另一樣", "form_score", 5),
+             {"type": "nothing_found", "phase": "pre", "claim": "x", "field": None, "evidence": [], "confidence": "low"}]
+    out = RI.merge_duplicate_findings(items)
+    assert [o["count"] for o in out if o["type"] != "nothing_found"] == [2, 2, 1]
+    assert out[0]["merged_claims"] == ["馬 5 段速缺失"] and len(out[0]["evidence"]) == 2
+    again = RI.merge_duplicate_findings(out)           # 冪等：再合併唔改 count
+    assert [o.get("count") for o in again if o["type"] != "nothing_found"] == [2, 2, 1]
+    # 不同 phase／類型唔合併
+    assert len(RI.merge_duplicate_findings([f("a", "x", 1), f("a", "x", 2, t="model_misuse")])) == 2
