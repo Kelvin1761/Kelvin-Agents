@@ -545,7 +545,7 @@ def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTes
                     counts = result["counts"]
                     if any(type(counts.get(k)) is not int or counts[k] < 0 for k in ("races", "days")):
                         raise ValueError("invalid counts")
-                    entry.update(status=result["state"], count=counts["races"], days=counts["days"],
+                    entry.update(status=result["state"], count=counts["races"] if result.get("counts_known", True) else None, days=counts["days"] if result.get("counts_known", True) else None,
                                  reason=str((result.get("sources") or {}).get("offline") or ""))
                 except Exception as exc:  # one arm must not stop postrace or other arms
                     entry.update(status="unknown", count=None, days=None, reason=f"{type(exc).__name__}: {exc}")
@@ -676,7 +676,9 @@ ICON = {"collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "�
 
 def _line(test: ForwardTest, item: dict) -> str:
     count = "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
-    text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{count}/{item['minimum']}"
+    minimum = "—" if item["minimum"] is None or (item["status"] == "unknown" and not item["minimum"]) else str(item["minimum"])
+    display = "—" if count == "—" and minimum == "—" else f"{count}/{minimum}"
+    text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{display}"
     if item["status"] == "ready":
         text += f" —— 夠數：{test.action}"
         if test.kind == "registered_arm" and item["note"]:

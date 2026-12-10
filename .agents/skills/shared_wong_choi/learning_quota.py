@@ -2,6 +2,7 @@
 import sqlite3
 import hashlib
 import json
+import warnings
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -62,19 +63,37 @@ def _recover_interrupted_migration(db):
                 tables.discard('slots')
         if 'slots' not in tables:
             db.execute(_NEW_SLOTS_DDL)
+        db.execute('CREATE TABLE IF NOT EXISTS migration_warnings (source TEXT, month TEXT, domain TEXT, arm_id TEXT, kept_sha256 TEXT, discarded_sha256 TEXT)')
         legacy_cols = [r[1] for r in db.execute('PRAGMA table_info(slots_legacy)')]
         status = 'status' if 'status' in legacy_cols else "'committed'"
+        _record_migration_conflicts(db, 'slots_legacy')
         db.execute(f'INSERT OR IGNORE INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, {status} FROM slots_legacy')
         db.execute('DROP TABLE slots_legacy')
         if 'slots_partial' in tables:
             pcols = [r[1] for r in db.execute('PRAGMA table_info(slots_partial)')]
             pstatus = 'status' if 'status' in pcols else "'committed'"
+            _record_migration_conflicts(db, 'slots_partial')
             db.execute(f'INSERT OR IGNORE INTO slots SELECT month, domain, arm_id, manifest_sha256, registered_at, {pstatus} FROM slots_partial')
             db.execute('DROP TABLE slots_partial')
+        conflicts = db.execute('SELECT source, month, domain, arm_id, kept_sha256, discarded_sha256 FROM migration_warnings').fetchall()
         db.execute('COMMIT')
     except BaseException:
         db.execute('ROLLBACK')
         raise
+    if conflicts:
+        warnings.warn(f'quota migration conflicts recorded: {conflicts}', RuntimeWarning)
+
+
+def _record_migration_conflicts(db, source):
+    db.execute(f"INSERT INTO migration_warnings SELECT ?, incoming.month, incoming.domain, incoming.arm_id, COALESCE(current.manifest_sha256, incoming.manifest_sha256), CASE WHEN current.manifest_sha256 IS NULL THEN NULL ELSE incoming.manifest_sha256 END FROM {source} incoming JOIN slots current ON current.month=incoming.month AND current.domain=incoming.domain AND current.arm_id=incoming.arm_id WHERE current.manifest_sha256 IS NOT incoming.manifest_sha256", (source,))
+    db.execute(f"UPDATE slots SET manifest_sha256=(SELECT incoming.manifest_sha256 FROM {source} incoming WHERE incoming.month=slots.month AND incoming.domain=slots.domain AND incoming.arm_id=slots.arm_id) WHERE manifest_sha256 IS NULL AND EXISTS (SELECT 1 FROM {source} incoming WHERE incoming.month=slots.month AND incoming.domain=slots.domain AND incoming.arm_id=slots.arm_id AND incoming.manifest_sha256 IS NOT NULL)")
+
+
+def migration_warnings(root):
+    with sqlite3.connect(Path(root) / 'learning' / 'registrations.sqlite') as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_warnings'").fetchone():
+            return []
+        return db.execute('SELECT source, month, domain, arm_id, kept_sha256, discarded_sha256 FROM migration_warnings').fetchall()
 
 
 def reserve(root, month, domain, arm, sha, registered_at):
