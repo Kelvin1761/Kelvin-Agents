@@ -54,7 +54,7 @@ from hkjc_racing_engine import draw_style
 from hkjc_racing_engine import incident_history, distance_move
 from hkjc_racing_engine import surface_move
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
-from hkjc_racing_engine import thin_evidence, excuse_streak
+from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
 from wongchoi_paths import is_materialized_file
 
@@ -594,6 +594,10 @@ def _parse_racecard_meta(text):
             horse_id = re.search(r"^HKJC馬匹ID:\s*(HK_\d{4}_[A-HJ-Z]\d{3})", block, re.M | re.I)
             profile_url = re.search(r"^官方馬匹資料:\s*(\S+)", block, re.M)
             horse_code = re.search(r"^烙號:\s*([A-HJ-Z]\d{3})", block, re.M | re.I)
+            international_rating = re.search(r"^國際評分:[ \t]*(\d+)[ \t]*$", block, re.M)
+            hk_rating = re.search(r"^評分[（(]港分[）)]:[ \t]*(\d+)[ \t]*$", block, re.M)
+            visiting = re.search(r"^訪港類別:[ \t]*([^\r\n]*)", block, re.M)
+            import_type = re.search(r"^進口類別:[ \t]*([^\r\n]*)", block, re.M)
             jockey_text = jockey.group(1).strip() if jockey else ""
             claim_match = re.search(r"\(\s*(-\d+)\s*\)\s*$", jockey_text)
             claim = abs(int(claim_match.group(1))) if claim_match else 0
@@ -610,6 +614,10 @@ def _parse_racecard_meta(text):
                 "barrier": int(barrier.group(1)) if barrier else None,
                 "jockey_claim": claim,
                 "rating": int(rt.group(1)) if rt else None,
+                "international_rating": int(international_rating.group(1)) if international_rating else None,
+                "hk_rating": int(hk_rating.group(1)) if hk_rating else (int(rt.group(1)) if rt else None),
+                "visiting_category": visiting.group(1).strip() if visiting else None,
+                "import_category": import_type.group(1).strip() if import_type else None,
                 "change": int(ch.group(1)) if ch else None,
                 "horse_code": horse_code.group(1).upper() if horse_code else None,
                 "hkjc_horse_id": horse_id.group(1).upper() if horse_id else None,
@@ -827,6 +835,13 @@ def _align_runner_headers(logic_path, race_context, horses):
             info = rc_info.get(str(horse_num)) or rc_info.get(horse_obj.get("horse_name"))
             if not info:
                 continue
+            horse_obj["foreign_assessment"] = {
+                "international_rating": info.get("international_rating"),
+                "hk_rating": info.get("hk_rating"),
+                "visiting_category": info.get("visiting_category"),
+                "import_category": info.get("import_category"),
+                "status": "inputs_only",
+            }
             for field in ("horse_name", "jockey", "trainer", "weight", "barrier"):
                 if info.get(field) not in (None, ""):
                     horse_obj[field] = info[field]
@@ -1222,6 +1237,10 @@ class HKJCAutoOrchestrator:
         ensure_verdict(logic_data)
         self._finalize_shadow_profiles(logic_data)
         # 白話重點（純顯示，排名之後先做）：點解排呢度、要留意乜、邊度冇資料。
+        try:  # 外隊馬 shadow 只係顯示，壞咗唔可以拖死評分 run
+            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠️ 外隊馬 shadow 計唔到（唔影響評分）：{type(exc).__name__}: {exc}")
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 

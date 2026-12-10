@@ -43,6 +43,17 @@ def test_class_line_value():
     assert race_class == "第三班"
 
 
+def test_optional_foreign_assessment_fields_and_missing_values():
+    _, info = orch._parse_racecard_meta(
+        '馬號: 1\n馬名: 甲\n評分: -\n國際評分: 121\n評分（港分）: 110\n'
+        '訪港類別: VIS\n進口類別: VIS\n馬號: 2\n馬名: 乙\n評分: 90\n國際評分: -\n')
+    assert (info['1']['international_rating'], info['1']['hk_rating'],
+            info['1']['visiting_category'], info['1']['import_category']) == (121, 110, 'VIS', 'VIS')
+    assert info['2']['international_rating'] is None
+    assert info['2']['hk_rating'] == 90
+    assert info['2']['visiting_category'] is None
+
+
 def test_reserve_id_does_not_leak_to_previous_runner():
     _, info = orch._parse_racecard_meta(
         '馬號: 1\n馬名: 正選\n馬號: S1\n馬名: 後備\nHKJC馬匹ID: HK_2024_K205\n')
