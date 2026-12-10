@@ -125,4 +125,8 @@ def test_system_provenance_xattr_added_by_aa_is_ignored(monkeypatch, tmp_path):
     assert not c._xattrs_match(out, src)
     attrs[src]["com.apple.provenance"] = b"\x02"
     attrs[out]["user.x"] = b"1"
-    assert not c._xattrs_match(out, src)  # source 本身有就要一樣
+    assert c._xattrs_match(out, src)  # 原檔已有 provenance、值唔同（寫檔程式唔同）都照收
+    del attrs[out]["com.apple.provenance"]
+    assert c._xattrs_match(out, src)
+    attrs[src]["user.y"] = b"3"
+    assert not c._xattrs_match(out, src)  # 其他屬性照要一樣

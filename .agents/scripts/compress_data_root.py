@@ -104,15 +104,18 @@ def _xattrs(path: Path) -> dict[str, bytes]:
     ).stdout.decode("ascii")) for name in names.decode("utf-8").splitlines()}
 
 
-# `aa extract` 會為新檔加系統管理嘅 provenance 屬性（唔影響內容，用戶程式讀唔到亦改唔到）。
-# 2026-12-11 首次真跑：10,384／20,684 檔因此被當「metadata 唔同」放棄換檔。
-SYSTEM_ADDED_XATTRS = {"com.apple.provenance"}
+# `aa extract` 會為新檔寫系統管理嘅 provenance 屬性（記錄邊個程式寫檔，唔影響內容，
+# 用戶程式改唔到）。2026-12-11 首次真跑：10,384／20,684 檔因 aa 加咗佢而被放棄；
+# 原檔本身已有 provenance 嘅，值（寫檔程式）同 aa 寫嘅唔同，抽樣仍約 3% 失敗。
+# 資料檔唔靠佢，所以兩邊都唔比。
+SYSTEM_XATTRS = {"com.apple.provenance"}
 
 
 def _xattrs_match(compressed: Path, source: Path) -> bool:
     new, old = _xattrs(compressed), _xattrs(source)
-    for name in SYSTEM_ADDED_XATTRS - set(old):
+    for name in SYSTEM_XATTRS:
         new.pop(name, None)
+        old.pop(name, None)
     return new == old
 
 
