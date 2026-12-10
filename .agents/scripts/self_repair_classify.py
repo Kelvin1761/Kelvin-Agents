@@ -185,7 +185,7 @@ def _action_permitted(action, label, operation, resource, manifest, step, text, 
     return _retry_input_whitelisted(manifest, step, log, operation, resource)
 
 
-def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
+def _classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
              lock: dict | None = None, disk: dict | None = None, now: str | None = None,
              expected_operation: str | None = None) -> dict:
     """Classify one run. `lock`/`disk` are independently observed facts.
@@ -280,4 +280,21 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     if action in _GATED and not _action_permitted(action, label, operation, requested, manifest, step, text,
                                                   lock, disk, now, log, expected_operation):
         action = 'report'
-    return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}
+    return {'class': cls, 'evidence': evidence, 'candidate_action': action, 'fingerprint': fingerprint}
+
+
+def classify(label, manifest, log='', **kwargs):
+    """Shadow-only classification (E2 PR1, Opus 12-10 decision).
+
+    `candidate_action` is what a later, separately reviewed executor *might* do; it is a
+    measurement for the shadow ledger, never a permission. `allowed_action` is therefore
+    always 'report' or 'wait': PR1 can never authorise a repair. Malformed input of any
+    shape yields class 'unknown' instead of raising.
+    """
+    try:
+        out = _classify(label, manifest, log, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - classification must never break the sweep
+        return {'class': 'unknown', 'evidence': [f'unclassifiable input: {type(exc).__name__}'],
+                'candidate_action': 'report', 'allowed_action': 'report', 'fingerprint': None}
+    out['allowed_action'] = 'wait' if out['candidate_action'] == 'wait' else 'report'
+    return out

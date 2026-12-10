@@ -86,7 +86,7 @@ def test_disk_volume_binding():
     matched = classify('job', run(label='job', resource='/volume-b'), resource='/volume-b', disk=disk, now='2026-12-10T01:05:00Z', expected_operation='daily')
     assert mismatch['class'] == 'disk_full' and mismatch['allowed_action'] == 'report'
     assert '/volume-b' in mismatch['evidence'][0]
-    assert matched['allowed_action'] == 'clean_temp' and mismatch['class'] == matched['class']
+    assert matched['candidate_action'] == 'clean_temp' and mismatch['class'] == matched['class']
     assert classify('job', run(error='ENOSPC'), resource='/volume-a')['allowed_action'] == 'report'
 
 
@@ -134,7 +134,7 @@ def test_sol_r4_regressions():
         assert out['allowed_action'] == 'report', (err, out)
     out = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'target': 'x', 'exception': 'requests.exceptions.ReadTimeout',
                                                    'error': 'request timed out'}}, resource='x', now=NOW, expected_operation='deploy')
-    assert out['allowed_action'] == 'retry_deployment'
+    assert out['candidate_action'] == 'retry_deployment'
 
 
 def test_sol_r5_regressions():
@@ -147,7 +147,7 @@ def test_sol_r5_regressions():
     for m in cases:
         assert c.classify('au', {**base, **m}, resource='x')['allowed_action'] == 'report', m
     ok = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'exception': 'requests.exceptions.ReadTimeout', 'error': 'timed out'}}, resource='x', now=NOW, expected_operation='deploy')
-    assert ok['allowed_action'] == 'retry_deployment'
+    assert ok['candidate_action'] == 'retry_deployment'
 
 
 def test_sol_r6_regressions():
@@ -163,7 +163,7 @@ def test_sol_r7_actions_need_structured_fresh_evidence():
     base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
     step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     good = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': step}, resource='x', now=NOW, expected_operation='deploy')
-    assert good['allowed_action'] == 'retry_deployment'
+    assert good['candidate_action'] == 'retry_deployment'
     bad = [
         ({**base, 'failed_step': {**step, 'http_status': '409.0'}}, 'x'),               # odd status format
         ({**base, 'failed_step': {**step, 'http_status': 501}}, 'x'),                   # 501 not transient
@@ -186,7 +186,7 @@ def test_sol_r7_actions_need_structured_fresh_evidence():
     assert c.classify('au', base, resource='/l', lock=lock, now=now, expected_operation='deploy')['allowed_action'] == 'report'
     lock_ok = {**lock, 'target': '/l', 'inode': 5, 'original_inode': 5, 'observed_at': '2026-12-10T01:04:00Z'}
     lock_ok.update(device=1, original_device=1)
-    assert c.classify('au', {**base, **ident('au', '/l')}, resource='/l', lock=lock_ok, now=now, expected_operation='deploy')['allowed_action'] == 'archive_holder'
+    assert c.classify('au', {**base, **ident('au', '/l')}, resource='/l', lock=lock_ok, now=now, expected_operation='deploy')['candidate_action'] == 'archive_holder'
 
 
 def test_sol_r8_gate_vetoes():
@@ -195,7 +195,7 @@ def test_sol_r8_gate_vetoes():
             'label': 'au', 'resource': 'x', 'state': 'failed'}
     step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     ok = {**base, 'failed_step': step}
-    assert c.classify('au', ok, resource='x', now=NOW, expected_operation='deploy')['allowed_action'] == 'retry_deployment'
+    assert c.classify('au', ok, resource='x', now=NOW, expected_operation='deploy')['candidate_action'] == 'retry_deployment'
     bad = [{**ok, 'label': None}, {**ok, 'operation': ' '}, {**ok, 'failed_step': {**step, 'target': 'y'}},
            {**ok, 'state': 'ready'}, {**ok, 'state': 'failed', 'status': 'complete'},
            {**ok, 'completed_at': '2027-01-01T00:00:00Z'}, {**ok, 'verified': {'ok': True}},
@@ -220,7 +220,7 @@ def test_sol_r9_fail_closed():
     step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     ok = {**base, 'failed_step': step}
     kw = dict(resource='x', now=NOW, expected_operation='deploy')
-    assert c.classify('au', ok, **kw)['allowed_action'] == 'retry_deployment'
+    assert c.classify('au', ok, **kw)['candidate_action'] == 'retry_deployment'
     bad = [{**ok, 'extra': {'success': 1}}, {**ok, 'failed_step': {**step, 'error': 'HTTP/2 501 timed out'}},
            {**ok, 'failed_step': {**step, 'http_status': 503.0}}, {**ok, 'failed_step': {**step, 'detail': 'x'}},
            {**ok, 'failed_step': {**step, 'error': 'invalid_grant timed out'}},
@@ -259,5 +259,18 @@ def test_sol_r10_more_fail_closed():
     now = '2026-12-10T01:05:00Z'
     disk = {'volume': 'x', 'free_bytes': 1, 'observed_at': '2026-12-10T01:00:00Z'}
     out = c.classify('au', {**base, 'state': 'success'}, resource='x', disk=disk, now=now, expected_operation='deploy')
-    assert out['allowed_action'] == 'clean_temp'                                   # env fact, independent of run state
+    assert out['candidate_action'] == 'clean_temp'                                   # env fact, independent of run state
     assert c.classify('au', base, resource='x', disk={**disk, 'target': 'y'}, now=now, expected_operation='deploy')['allowed_action'] == 'report'
+
+
+def test_pr1_never_authorises_and_never_raises():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z',
+            'label': 'au', 'resource': 'x', 'state': 'failed',
+            'failed_step': {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}}
+    out = c.classify('au', base, resource='x', now=NOW, expected_operation='deploy')
+    assert out['candidate_action'] == 'retry_deployment' and out['allowed_action'] == 'report'
+    loop = {}; loop['self'] = loop
+    for weird in ({'failed_step': loop}, {'operations': 5}, {'reasons': {'a': object()}}, {'label': '\ud800'}):
+        r = c.classify('au', {**base, **weird}, resource='x', now=NOW, expected_operation='deploy')
+        assert r['allowed_action'] in ('report', 'wait')
