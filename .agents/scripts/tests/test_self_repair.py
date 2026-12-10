@@ -1437,6 +1437,165 @@ class StaleWorktreeTests(unittest.TestCase):
             self.assertTrue(any("not_detached" in n for n in r.report.notes))
 
 
+class E1FollowupTests(unittest.TestCase):
+    """Sol 覆核 4b5b388b 三個跟進細項：引號後綴、含空格暫存路徑、舊成功重試不重覆告警。"""
+    setUp = SelfRepairTests.setUp
+    tearDown = SelfRepairTests.tearDown
+    freshness = SelfRepairTests.freshness
+    make = SelfRepairTests.make
+
+    def seed_pending(self, label=SLOT, **over):
+        state_path = self.control / "self_repair_state.json"
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        pinfo = {"since": sr._iso(NOW), "commit": "fix1234567", "deployed_at": sr._iso(NOW)}
+        pinfo.update(over)
+        state.setdefault("pending_verification", {})[label] = pinfo
+        state_path.write_text(json.dumps(state))
+
+    def test_e1_quoted_hyphen_id_suffix_normalized_without_overmasking(self):
+        fp = lambda msg, label="x": sr.SelfRepair._alert_details(  # noqa: E731
+            {"label": label, "reason": msg, "cause": {"message": msg}}
+        )[1]
+        self.assertEqual(fp('foo-123456"'), fp('foo-987654"'))
+        self.assertEqual(fp('missing "/tmp/foo-123456"'), fp('missing "/tmp/foo-987654"'))
+        self.assertEqual(fp("missing '/tmp/dir/foo-123456'"), fp("missing '/tmp/dir/foo-987654'"))
+        self.assertEqual(fp('missing /tmp/foo-123456"'), fp('missing /tmp/foo-987654"'))
+        self.assertEqual(fp('missing "/tmp/foo-123456.json"'), fp('missing "/tmp/foo-987654.json"'))
+        # 唔好過度遮：有意義嘅 exit code、短編號、唔同檔名前綴照留
+        self.assertNotEqual(fp("exit code -1"), fp("exit code -2"))
+        self.assertNotEqual(fp("rc=-15"), fp("rc=-9"))
+        self.assertNotEqual(fp("exit code 1"), fp("exit code 2"))
+        self.assertNotEqual(fp("missing /tmp/x/Race-1"), fp("missing /tmp/x/Race-2"))
+        self.assertNotEqual(fp('missing "/tmp/foo-123456"'), fp('missing "/tmp/bar-123456"'))
+
+    def test_e1_spaced_paths_and_temp_filenames_normalized_and_writable(self):
+        fp = lambda msg, label="x": sr.SelfRepair._alert_details(  # noqa: E731
+            {"label": label, "reason": msg, "cause": {"message": msg}}
+        )[1]
+        self.assertEqual(
+            fp("missing '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 1/tmpab cd12'"),
+            fp("missing '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 2/tmpzz yy99'"),
+        )
+        self.assertEqual(
+            fp("missing /Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 1/tmpab cd12"),
+            fp("missing /Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 2/tmpzz yy99"),
+        )
+        self.assertEqual(
+            fp("missing /Volumes/Kelvin Hardisk 1/work/tmpab cd12"),
+            fp("missing /Volumes/Kelvin Hardisk 1/work/tmpzz yy99"),
+        )
+        self.assertEqual(
+            fp("missing '/tmp/my dir/out.json'"),
+            fp("missing '/tmp/other dir/out.json'"),
+        )
+        self.assertEqual(
+            fp("missing /tmp/my dir/tmpab12cd34 failed"),
+            fp("missing /tmp/other dir/tmpzz98yy76 failed"),
+        )
+        self.assertNotEqual(
+            fp("missing '/Volumes/Kelvin Hardisk 1/data/Racecard.md'"),
+            fp("missing '/Volumes/Kelvin Hardisk 1/data/Results.md'"),
+        )
+        self.assertNotEqual(
+            fp("missing '/tmp/my dir/my file 1.json'"),
+            fp("missing '/tmp/my dir/my file 2.json'"),
+        )
+        self.assertNotEqual(
+            fp("missing /tmp/x/Race1 (1/2)"),
+            fp("missing /tmp/x/Race2 (1/2)"),
+        )
+        spaced_file = self.tmp / "Kelvin Hardisk 1" / "tmpab cd12" / "alert state.json"
+        sr.atomic_write(spaced_file, {"ok": True})
+        self.assertEqual(json.loads(spaced_file.read_text(encoding="utf-8")), {"ok": True})
+
+    def test_e1_old_ok_retry_does_not_double_notify_recovery(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+
+        # 修正驗證成功，但 Telegram 暫時失敗 → ok 留喺 outbox
+        self.seed_pending()
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+
+        # 下一輪 outbox 重試再失敗時，resolved 唔可以搶先發「已恢復」導致下輪多報一次
+        sent_before = len(fake.telegrams)
+        results = iter([{"ok": False, "status": "network_error"}, {"ok": True, "status": "sent"}])
+        orig_send = fake.send_telegram
+
+        def flaky_send(text):
+            fake.telegrams.append(text)
+            return next(results, {"ok": True, "status": "sent"})
+
+        fake.send_telegram = flaky_send
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), sent_before + 1)
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+
+        # Telegram 恢復：只發一次「修正已驗證」，清走 alert_state，唔再補發「已恢復」
+        fake.send_telegram = orig_send
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before_ok = len(fake.telegrams)
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before_ok + 1)
+        self.assertIn("修正已驗證", fake.telegrams[-1])
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+
+        # 再下一輪仍然健康：唔再報
+        self.make(fake, now=NOW + 9000).run()
+        self.assertEqual(len(fake.telegrams), before_ok + 1)
+
+        # 直到再次失敗先重新報
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 10000)}
+        self.make(fake, now=NOW + 10800).run()
+        self.assertEqual(len(fake.telegrams), before_ok + 2)
+        self.assertIn("唔識自己修", fake.telegrams[-1])
+
+    def test_e1_old_ok_retry_clears_alert_after_last_seen_drift_on_recovery(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.seed_pending()
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        # outbox 未送出期間再見過一次失敗 → alert_state.last_seen 更新咗
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 4000)}
+        self.make(fake, now=NOW + 4500).run()
+        # 之後恢復＋Telegram 正常：只發一次「修正已驗證」，唔會同輪補發「已恢復」
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 5000)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+        self.assertIn("修正已驗證", fake.telegrams[-1])
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+        # 再下一輪唔會重報
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+
+    def test_e1_old_fail_retry_after_recovery_does_not_reopen_alert(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.seed_pending()
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 4000)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+        self.assertIn("修正無效", fake.telegrams[-1])
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams))
+        alert_file = self.control / "self_repair/alert_state.json"
+        if alert_file.exists():
+            self.assertEqual(json.loads(alert_file.read_text()), {})
+
+
 if __name__ == "__main__":
     unittest.main()
 

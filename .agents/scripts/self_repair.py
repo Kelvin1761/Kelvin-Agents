@@ -1195,19 +1195,37 @@ class SelfRepair:
         "dropped": "⚠️ {label} 修正驗證取消，恢復正常告警",
     }
 
-    @staticmethod
-    def _alert_details(u: dict) -> tuple[str, str, int]:
+    _TMP_ROOT_RE = r"/(?:(?:private/)?(?:tmp|var/folders)|Volumes/[^/\"'\n]+/(?:(?:WongChoi-Archive/)?scratch|tmp))/"
+    _TMP_QUOTED_RE = re.compile(r"""(["'])""" + _TMP_ROOT_RE + r"""([^"'\n]*)\1""")
+    _TMP_UNQUOTED_RE = re.compile(
+        r"(?<![\w])"
+        + _TMP_ROOT_RE
+        + r"((?:[^\s/\"'<>()\[\]{},;:=]+(?: (?!/)[^\s/\"'<>()\[\]{},;:=]+){0,2}/)*"
+        + r"(?:tmp[a-z0-9_]{6,}|tmp[a-z0-9_]{1,5} [a-z0-9_]*\d[a-z0-9_]*|[^\s/\"'<>()\[\]{},;:]*))"
+    )
+    _TMP_BASENAME_RE = re.compile(r"(?<=/)(?:tmp[a-z0-9_]{6,}|tmp[a-z0-9_]{1,5} [a-z0-9_]*\d[a-z0-9_]*)")
+    _TMP_ID_RE = re.compile(r"^tmp(?:[a-z0-9_]{6,}|(?=[a-z0-9_ ]*\d)[a-z0-9_ ]{5,}(?<![ ]))|[0-9a-f]{8,}|(?<=-)\d{6,}\b")
+    _DASH_ID_RE = re.compile(r"(?<=-)\d{6,}\b")
+
+    @classmethod
+    def _mask_tmp_path(cls, body: str) -> str:
+        trimmed = body.rstrip("/")
+        name = trimmed.rsplit("/", 1)[-1] if trimmed else ""
+        return "<tmp>/" + cls._TMP_ID_RE.sub("<id>", name)
+
+    @classmethod
+    def _alert_details(cls, u: dict) -> tuple[str, str, int]:
         cause = u.get("cause") or {}
         key = u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
         message = cause.get("message") or u.get("reason") or ""
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
         message = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>", message)
         message = re.sub(r"(?i)\bpid[=: ]+\d+", "pid=<pid>", message)
-        # 只正規化暫存路徑（tmp／var/folders），保留穩定檔名，唔同檔缺失唔會被當同一故障。
-        # 暫存路徑：目錄部分係隨機，剔走；保留檔名，只遮檔名入面嘅數字／hex 隨機片段。
-        message = re.sub(r"(?<![\w])/(?:private/)?(?:tmp|var/folders)/\S*",
-                         lambda m: "<tmp>/" + re.sub(r"^tmp[a-z0-9_]{6,}|[0-9a-f]{8,}|(?<=-)\d{6,}$", "<id>", m.group(0).rsplit("/", 1)[-1]),
-                         message)
+        # 只正規化暫存路徑（tmp／var/folders／外置 scratch），保留穩定檔名；支援引號／含空格路徑同暫存檔名。
+        message = cls._TMP_QUOTED_RE.sub(lambda m: m.group(1) + cls._mask_tmp_path(m.group(2)) + m.group(1), message)
+        message = cls._TMP_UNQUOTED_RE.sub(lambda m: cls._mask_tmp_path(m.group(1)), message)
+        message = cls._TMP_BASENAME_RE.sub("<id>", message)
+        message = cls._DASH_ID_RE.sub("<id>", message)
         if key == "disk":
             # 低磁碟：餘量只供顯示，唔入指紋（其他告警嘅數值照計）。
             message = re.sub(r"\d+(?:\.\d+)?\s*(?:GB|MB|%)", "<n>", message)
@@ -1243,6 +1261,7 @@ class SelfRepair:
                 outbox.remove(ev)
                 snapshots = ev.get("alerts") or {}
                 if ev.get("kind") == "fail":
+                    changed = False
                     for key, snapshot in snapshots.items():
                         if not isinstance(snapshot, dict) or not snapshot.get("fingerprint"):
                             continue
@@ -1250,17 +1269,27 @@ class SelfRepair:
                                     if self._alert_details(item)[0] == key]
                         if observed and not any(fp == snapshot["fingerprint"] for _, fp, _ in observed):
                             continue
+                        if not observed and ev.get("label") in self.resolved_alerts:
+                            continue
                         self.alert_state[key] = {"fingerprint": snapshot["fingerprint"],
                                                  "severity": snapshot.get("severity", 0), "first_seen": self.now,
                                                  "last_seen": self.now, "last_sent": self.now}
-                    if snapshots:
+                        changed = True
+                    if changed:
                         atomic_write(self.alert_path, self.alert_state)
                 if ev.get("kind") == "ok":
                     active = {self._alert_details(item)[0] for item in self.report.unknown}
+                    label = ev.get("label")
+                    changed = False
                     for key, snapshot in snapshots.items():
                         if key not in active and self.alert_state.get(key) == snapshot:
                             self.alert_state.pop(key, None)
-                    if snapshots:
+                            changed = True
+                    if label in self.resolved_alerts:
+                        for key in (label, f"{label}:lock_starvation"):
+                            if key not in active and self.alert_state.pop(key, None) is not None:
+                                changed = True
+                    if changed:
                         atomic_write(self.alert_path, self.alert_state)
                 sent_any = True
             else:
@@ -1320,7 +1349,10 @@ class SelfRepair:
                 fresh.append(item)
         if observed_changed:
             atomic_write(self.alert_path, self.alert_state)
-        resolved = [key for label in self.resolved_alerts for key in (label, label + ":lock_starvation") if key in self.alert_state]
+        pending_ok = {ev.get("label") for ev in (self.state.get("verification_outbox") or []) if ev.get("kind") == "ok"}
+        resolved = [key for label in self.resolved_alerts
+                    if label not in pending_ok
+                    for key in (label, label + ":lock_starvation") if key in self.alert_state]
         if resolved and not self.dry_run:
             result = self.sys.send_telegram("✅ 排程自動維修：已恢復 " + "、".join(resolved))
             if self._sent_ok(result):
