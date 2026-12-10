@@ -113,3 +113,16 @@ class CompressDataRootTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_system_provenance_xattr_added_by_aa_is_ignored(monkeypatch, tmp_path):
+    import compress_data_root as c
+    src, out = tmp_path / "a", tmp_path / "b"
+    attrs = {src: {"user.x": b"1"}, out: {"user.x": b"1", "com.apple.provenance": b"\x01"}}
+    monkeypatch.setattr(c, "_xattrs", lambda p: dict(attrs[p]))
+    assert c._xattrs_match(out, src)
+    attrs[out]["user.x"] = b"2"
+    assert not c._xattrs_match(out, src)
+    attrs[src]["com.apple.provenance"] = b"\x02"
+    attrs[out]["user.x"] = b"1"
+    assert not c._xattrs_match(out, src)  # source 本身有就要一樣

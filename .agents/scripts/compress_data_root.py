@@ -104,6 +104,18 @@ def _xattrs(path: Path) -> dict[str, bytes]:
     ).stdout.decode("ascii")) for name in names.decode("utf-8").splitlines()}
 
 
+# `aa extract` 會為新檔加系統管理嘅 provenance 屬性（唔影響內容，用戶程式讀唔到亦改唔到）。
+# 2026-12-11 首次真跑：10,384／20,684 檔因此被當「metadata 唔同」放棄換檔。
+SYSTEM_ADDED_XATTRS = {"com.apple.provenance"}
+
+
+def _xattrs_match(compressed: Path, source: Path) -> bool:
+    new, old = _xattrs(compressed), _xattrs(source)
+    for name in SYSTEM_ADDED_XATTRS - set(old):
+        new.pop(name, None)
+    return new == old
+
+
 def _acl(path: Path) -> bytes:
     output = subprocess.run(["/bin/ls", "-lde", str(path)], capture_output=True, check=True).stdout
     return b"\n".join(output.splitlines()[1:])
@@ -124,7 +136,7 @@ def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[st
                     or stat.S_IMODE(after.st_mode) != stat.S_IMODE(before.st_mode)
                     or (after.st_uid, after.st_gid) != (before.st_uid, before.st_gid)
                     or (after.st_flags & ~UF_COMPRESSED) != (before.st_flags & ~UF_COMPRESSED)
-                    or _acl(tmp) != _acl(path) or _xattrs(tmp) != _xattrs(path)
+                    or _acl(tmp) != _acl(path) or not _xattrs_match(tmp, path)
                     or _sha256(tmp) != _sha256(path)):
                 return "failed", 0
             original = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
