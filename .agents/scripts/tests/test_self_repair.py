@@ -1460,8 +1460,8 @@ class E1FollowupTests(unittest.TestCase):
         self.assertEqual(fp('missing "/tmp/foo-123456"'), fp('missing "/tmp/foo-987654"'))
         self.assertEqual(fp("missing '/tmp/dir/foo-123456'"), fp("missing '/tmp/dir/foo-987654'"))
         self.assertEqual(fp('missing /tmp/foo-123456"'), fp('missing /tmp/foo-987654"'))
-        self.assertEqual(fp('missing "/tmp/foo-123456.json"'), fp('missing "/tmp/foo-987654.json"'))
-        # 唔好過度遮：有意義嘅 exit code、短編號、唔同檔名前綴照留
+        # 唔好過度遮：有意義嘅 exit code、短編號、暫存目錄入面嘅正式檔名數字、唔同檔名前綴照留
+        self.assertNotEqual(fp('missing "/tmp/foo-123456.json"'), fp('missing "/tmp/foo-987654.json"'))
         self.assertNotEqual(fp("exit code -1"), fp("exit code -2"))
         self.assertNotEqual(fp("rc=-15"), fp("rc=-9"))
         self.assertNotEqual(fp("exit code 1"), fp("exit code 2"))
@@ -1707,6 +1707,171 @@ class E1FollowupTests(unittest.TestCase):
         self.assertEqual(len(fake.telegrams), before_rec + 1)
         self.assertIn("已恢復", fake.telegrams[-1])
         st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["recovery_outbox"], [])
+
+    def test_e1_tmp_dir_formal_filename_digits_not_masked(self):
+        fp = lambda msg, label="x": sr.SelfRepair._alert_details(  # noqa: E731
+            {"label": label, "reason": msg, "cause": {"message": msg}}
+        )[1]
+        # 暫存目錄入面嘅正式檔名唔可以遮數字（包括 6 位同 8 位以上數字）
+        self.assertNotEqual(fp("/tmp/Race-123456.json"), fp("/tmp/Race-987654.json"))
+        self.assertNotEqual(fp('missing "/tmp/Race-123456.json"'), fp('missing "/tmp/Race-987654.json"'))
+        self.assertNotEqual(fp("missing /tmp/Race-20261210.json"), fp("missing /tmp/Race-20261211.json"))
+        self.assertNotEqual(
+            fp("missing /private/tmp/tmpabc123/Race-123456.json"),
+            fp("missing /private/tmp/tmpabc123/Race-987654.json"),
+        )
+        self.assertNotEqual(
+            fp("missing /Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 1/Race-123456.json"),
+            fp("missing /Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/exp 1/Race-987654.json"),
+        )
+        # 同一正式檔名喺唔同隨機暫存子目錄照歸一；tmpXXXX 類隨機檔名照遮
+        self.assertEqual(
+            fp("missing /private/tmp/tmpabc123/Race-123456.json"),
+            fp("missing /private/tmp/tmpzz9999/Race-123456.json"),
+        )
+        self.assertEqual(fp("missing /tmp/tmpab12cd34.json"), fp("missing /tmp/tmpzz98yy76.json"))
+        self.assertEqual(fp("missing /tmp/tmpa1b2c3d4"), fp("missing /tmp/tmpz9y8x7w6"))
+
+    def test_e1_verification_ok_mid_crash_does_not_swallow_recurrence(self):
+        class CrashBetweenWrites(BaseException):
+            pass
+
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+        self.seed_pending()
+
+        # 模擬驗證成功寫完第一份檔之後、第二份檔之前中途停機（crash）
+        orig_atomic_write = sr.atomic_write
+        writes = []
+
+        def crash_on_second_write(path, data):
+            writes.append(Path(path).name)
+            if len(writes) == 2:
+                raise CrashBetweenWrites("simulated crash between alert_state and state writes")
+            orig_atomic_write(path, data)
+
+        sr.atomic_write = crash_on_second_write
+        try:
+            self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+            with self.assertRaises(CrashBetweenWrites):
+                self.make(fake, now=NOW + 3600).run()
+        finally:
+            sr.atomic_write = orig_atomic_write
+
+        # 必須先清 alert_state.json，後寫 self_repair_state.json；中途停機唔會留住舊告警去重狀態
+        self.assertEqual(writes, ["alert_state.json", "self_repair_state.json"])
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+        st_after_crash = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertIn(SLOT, st_after_crash["pending_verification"])
+        self.assertEqual(st_after_crash.get("verification_outbox", []), [])
+
+        # 重啟後若同因復發：驗證判無效並照報故障，唔會被舊去重狀態吞掉
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 5000)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+        self.assertIn("修正無效", fake.telegrams[-1])
+        alert_state = json.loads((self.control / "self_repair/alert_state.json").read_text())
+        self.assertIn(SLOT, alert_state)
+        self.assertEqual(alert_state[SLOT]["first_seen"], NOW + 5400)
+
+    def test_e1_verification_ok_mid_crash_then_healthy_then_recurrence_alerts(self):
+        class CrashBetweenWrites(BaseException):
+            pass
+
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.seed_pending()
+
+        orig_atomic_write = sr.atomic_write
+        writes = []
+
+        def crash_on_second_write(path, data):
+            writes.append(Path(path).name)
+            if len(writes) == 2:
+                raise CrashBetweenWrites("simulated crash")
+            orig_atomic_write(path, data)
+
+        sr.atomic_write = crash_on_second_write
+        try:
+            self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+            with self.assertRaises(CrashBetweenWrites):
+                self.make(fake, now=NOW + 3600).run()
+        finally:
+            sr.atomic_write = orig_atomic_write
+
+        # 重啟時仍然健康：完成驗證並發「修正已驗證」
+        before = len(fake.telegrams)
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), before + 1)
+        self.assertIn("修正已驗證", fake.telegrams[-1])
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+
+        # 之後同因復發：正常開新事故告警
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 7000)}
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before + 2)
+        self.assertIn("唔識自己修", fake.telegrams[-1])
+
+    def test_e1_undelivered_recovery_voided_when_recurrence_moves_to_pending(self):
+        fix_sha = []
+
+        class GitFake(FakeSystem):
+            def _run(self, cmd, timeout=30):
+                self.calls.append(("run", tuple(cmd)))
+                if "log" in cmd:
+                    return (0, f"{fix_sha[0]}\n") if fix_sha else (0, "")
+                return 0, ""
+
+            def commit_deployed(self, sha):
+                return False
+
+        fake = GitFake(self.tmp, {SLOT: loaded()})
+        # 1. 初次失敗並成功告警
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+
+        # 2. 普通恢復，但 Telegram 暫時失敗 → recovery_outbox 留住未送達恢復
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1200)}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(json.loads((self.control / "self_repair_state.json").read_text())["recovery_outbox"], [SLOT])
+
+        # 3. 同因復發，期間 Telegram 仍然失敗 → 舊未送達恢復即時作廢
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 3000)}
+        self.make(fake, now=NOW + 3600).run()
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["recovery_outbox"], [])
+        self.assertIn(SLOT, st["incident_first_seen"])
+
+        # 4. 下一輪仍在故障但搵到修正 commit → 轉入 pending_verification（移出 unknown），
+        #    即使 Telegram 恢復亦唔可以補發舊「已恢復」
+        fix_sha.append("fix9876543")
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 4800)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(len(fake.telegrams), before)
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams[before:]))
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertIn(SLOT, st["pending_verification"])
+        self.assertEqual(st["recovery_outbox"], [])
+
+        # 5. 就算 state 殘留舊 recovery_outbox 兼同輪直接轉入 pending，都一樣作廢唔補發
+        st["pending_verification"].pop(SLOT, None)
+        st["recovery_outbox"] = [SLOT]
+        (self.control / "self_repair_state.json").write_text(json.dumps(st))
+        before_direct = len(fake.telegrams)
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before_direct)
+        self.assertFalse(any("已恢復" in t for t in fake.telegrams[before_direct:]))
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertIn(SLOT, st["pending_verification"])
         self.assertEqual(st["recovery_outbox"], [])
 
 
