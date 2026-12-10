@@ -195,7 +195,9 @@ def observe(control, observations, now=None, registry=None):
 def natural_result(candidate, registry, paths, now):
     slot, end = candidate.get('slot'), timestamp(candidate.get('completed_at'))
     if not end:
-        return None, 'closed:no_completion_time'
+        start = timestamp(candidate.get('at'))
+        # No completion time: close as undetermined only once 24h after first observation have passed.
+        return (None, 'closed:no_completion_time') if start and now >= start + timedelta(hours=24) else (None, None)
     deadline = end + timedelta(hours=24)
     if not slot or candidate['label'] not in registry:
         # Cannot be attributed to a slot: close as undetermined once the window has passed.
@@ -203,14 +205,16 @@ def natural_result(candidate, registry, paths, now):
     fresh = job_freshness.check(candidate['label'], now=now.timestamp())
     for path in paths:
         m = read_manifest(path)
-        if not m or identity(m) != slot or operation(m) != candidate['operation']:
+        if not m or identity(m) != slot or operation(m) != candidate.get('operation'):
             continue
         other_end = timestamp(m.get('completed_at'))
         if not other_end or not end < other_end <= min(now, deadline) or m.get('run_id') == candidate['run_id']:
             continue
         if str(m.get('state') or m.get('status') or '').lower() in SUCCESS:
-            if fresh.get('manifest_path') != str(path):
-                return True, str(path)  # a later run has since superseded it; the success itself stands
+            current = read_manifest(Path(fresh['manifest_path'])) if fresh.get('manifest_path') else None
+            current_end = timestamp(current.get('completed_at')) if current else None
+            if fresh.get('manifest_path') != str(path) and current_end and current_end > other_end:
+                return True, str(path)  # a run that completed later superseded it; the success itself stands
             if fresh.get('fresh_manifest') and fresh.get('fresh') and fresh.get('current_run_evidence'):
                 return True, str(path)
     return (False, None) if now >= deadline else (None, None)

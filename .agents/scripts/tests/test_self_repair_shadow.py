@@ -216,3 +216,21 @@ def test_sol_r2_shadow_statistics(tmp_path, fresh):
         f.write(json.dumps({'type': 'candidate', 'event_key': 'k', 'fingerprint': 'f', 'label': 'l', 'at': 'a',
                             'sydney_day': 'd', 'class': [], 'candidate_action': 'report'}) + '\n')
     shadow.summarize(path)   # malformed row skipped, no crash
+
+
+def test_sol_r3_supersede_by_completion_and_missing_fields(tmp_path, fresh):
+    cand = {'label': 'job', 'slot': None, 'completed_at': None, 'operation': 'predict', 'run_id': 'x',
+            'at': (NOW - timedelta(hours=1)).isoformat()}
+    assert shadow.natural_result(cand, registry(tmp_path), [], NOW) == (None, None)
+    cand['at'] = (NOW - timedelta(hours=25)).isoformat()
+    assert shadow.natural_result(cand, registry(tmp_path), [], NOW) == (None, 'closed:no_completion_time')
+    first = tmp_path / 'one.json'
+    manifest(first, completed=NOW - timedelta(hours=3))
+    ok = tmp_path / 'ok.json'
+    manifest(ok, 'success', 'two', NOW - timedelta(hours=1))
+    older = tmp_path / 'zz.json'                                   # newest mtime, but completed earlier
+    manifest(older, 'failed', 'zero', NOW - timedelta(hours=5), '09:00')
+    base = {'label': 'job', 'slot': shadow.identity(json.loads(first.read_text())),
+            'completed_at': (NOW - timedelta(hours=3)).isoformat(), 'run_id': 'one'}
+    res = shadow.natural_result(base, registry(tmp_path), [first, ok, older], NOW)   # no 'operation' key: no crash
+    assert res[0] is not True
