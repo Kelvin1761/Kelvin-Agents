@@ -810,7 +810,7 @@ def _foreign_tag(horse: dict) -> list[dict]:
     people = "、".join(f"{label} {fmt((detail.get(key) or {}).get('score'))}（{(detail.get(key) or {}).get('starts', 0)}次）" for key, label in (("jockey", "騎師"), ("trainer", "練馬師")))
     classes = "、".join(str(x or "未知") for x in info.get("overseas_classes", [])) or "冇數據"
     assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
-        why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
+        why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
     return [assessment]
 
 

@@ -14,7 +14,8 @@ def test_components_missing_and_simple_mean():
     assert a['rating_gap'] == 10 and a['components']['rating'] == 64
     assert a['components']['overseas_form'] == (100 + 75 / 2) / 1.5
     assert a['components']['people'] == 40
-    assert a['score'] == sum(a['components'].values()) / 3
+    # 騎練入三率 % 唔同尺，唔計入總分（Opus 2026-12-11）
+    assert a['score'] == (a['components']['rating'] + a['components']['overseas_form']) / 2
     assert a['people_detail']['trainer']['score'] is None
     assert a['overseas_classes'] == ['G1', 'G2']
     assert not tags._foreign_tag(h)[0]['scored']

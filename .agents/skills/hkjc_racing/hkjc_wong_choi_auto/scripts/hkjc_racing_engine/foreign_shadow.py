@@ -104,7 +104,9 @@ def assess(horse, top_rating, counts):
     rates = [p['score'] for p in people.values() if p['score'] is not None]
     people_score = sum(rates) / len(rates) if rates else None
     components = {'rating': rating_score, 'overseas_form': form, 'people': people_score}
-    present = [v for v in components.values() if v is not None]
+    # 騎練係「國際賽日入三率 %」，同另外兩項（60 中性嘅 0–100 分）唔同尺，唔可以平均；
+    # 只顯示、唔入 shadow 總分（Opus 2026-12-11）。
+    present = [v for k, v in components.items() if k != 'people' and v is not None]
     info.update({'status': 'shadow', 'rating_gap': gap, 'components': components,
                  'people_detail': people, 'overseas_classes': [r.get('class_level') for r in rows[:6]],
                  'score': sum(present) / len(present) if present else None})

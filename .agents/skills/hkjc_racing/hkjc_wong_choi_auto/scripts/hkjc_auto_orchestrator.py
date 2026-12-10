@@ -1237,7 +1237,10 @@ class HKJCAutoOrchestrator:
         ensure_verdict(logic_data)
         self._finalize_shadow_profiles(logic_data)
         # 白話重點（純顯示，排名之後先做）：點解排呢度、要留意乜、邊度冇資料。
-        foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
+        try:  # 外隊馬 shadow 只係顯示，壞咗唔可以拖死評分 run
+            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
+        except Exception as exc:  # noqa: BLE001
+            print(f"⚠️ 外隊馬 shadow 計唔到（唔影響評分）：{type(exc).__name__}: {exc}")
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 
