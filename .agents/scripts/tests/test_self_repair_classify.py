@@ -102,3 +102,18 @@ def test_sol_r2_regressions():
     # succeeded run with stale step 503: nothing to do
     out = c.classify('au', {**base, 'status': 'success', 'failed_step': {'kind': 'deploy', 'http_status': 503}}, resource='x')
     assert out['allowed_action'] == 'wait'
+
+
+def test_sol_r3_regressions():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
+    out = c.classify('au', {**base, 'error': 'No space left on device'}, resource='',
+                     disk={'volume': '/Volumes/B', 'free_bytes': 1024})
+    assert out['allowed_action'] == 'report'
+    out = c.classify('au', {**base, 'state': 'finished', 'status': 'success',
+                            'failed_step': {'kind': 'deploy', 'http_status': 503}}, resource='x')
+    assert out['allowed_action'] == 'wait'
+    for m in ({**base, 'failed_step': {'kind': 'deploy', 'http_status': '403', 'error': 'timed out'}},
+              {**base, 'error': 'HTTP 403 forbidden', 'failed_step': {'kind': 'deploy', 'error': 'timed out'}}):
+        out = c.classify('au', m, resource='x')
+        assert out['class'] == 'auth' and out['allowed_action'] == 'report'
