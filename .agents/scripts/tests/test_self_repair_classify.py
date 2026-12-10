@@ -87,3 +87,18 @@ def test_unattributed_exception_timeout():
     for error in ('TimeoutError: deadline', 'requests.exceptions.ReadTimeout: timed out'):
         assert classify('job', run(error=error))['class'] == 'unknown'
     assert classify('job', run(error='ValueError: bad data'))['class'] == 'code_error'
+
+
+def test_sol_r2_regressions():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
+    # ENOSPC elsewhere while the measured volume has room: never clean
+    out = c.classify('au', {**base, 'error': 'OSError: [Errno 28] No space left on device'}, resource='/Volumes/B',
+                     disk={'volume': '/Volumes/B', 'free_bytes': 100 * 1024**3})
+    assert out['allowed_action'] == 'report'
+    # HTTP 401 wins over "timed out"
+    out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'http_status': 401, 'error': 'request timed out'}}, resource='x')
+    assert out['class'] == 'auth' and out['allowed_action'] == 'report'
+    # succeeded run with stale step 503: nothing to do
+    out = c.classify('au', {**base, 'status': 'success', 'failed_step': {'kind': 'deploy', 'http_status': 503}}, resource='x')
+    assert out['allowed_action'] == 'wait'

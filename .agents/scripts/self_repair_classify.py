@@ -85,6 +85,9 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                        or str(manifest.get('error_class') or '').lower() == 'auth'
                        or str(step.get('error_class') or '').lower() == 'auth')
     status = step.get('http_status')
+    http_auth = (type(status) is int and status in (401, 403)) or bool(
+        re.search(r'\bHTTP(?:\s+status)?[\s:=]+(?:401|403)\b', step_text, re.I))
+    run_state = str(manifest.get('state') or manifest.get('status') or '').lower()
     transient = (bool(_TIMEOUT.search(step_text) or _HTTP.search(step_text))
                  or bool(re.fullmatch(r'\s*(?:429|5\d\d)\s*', step_text))
                  or (type(status) is int and (status == 429 or 500 <= status <= 599)))
@@ -92,7 +95,10 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     mismatch = False
     # Explicit target identity is required for any proposed resource action.
     cls, evidence = 'unknown', ['insufficient or conflicting evidence']
-    if structured_auth or (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
+    if run_state in {'success', 'succeeded', 'ok', 'completed'}:
+        # A finished, successful run needs nothing: leftover step errors are history.
+        cls, evidence = 'benign', ['run succeeded']
+    elif structured_auth or http_auth or (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
         cls, evidence = 'auth', ['authentication or account rejection in run']
     elif _GAP.search(text) or self_repair_triage._has_publication_rejected(manifest):
         cls, evidence = 'data_gap', ['required data missing or publication rejected']
@@ -104,7 +110,10 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     elif _DISK.search(text) or (disk.get('volume') and type(disk.get('free_bytes')) is int
                                and disk['free_bytes'] < 10 * 1024**3):
         volume = disk.get('volume') if isinstance(disk.get('volume'), str) else ''
-        mismatch = bool(resource and volume and resource != volume)
+        low = type(disk.get('free_bytes')) is int and disk['free_bytes'] < 10 * 1024**3
+        # Cleaning is proposed only for a volume measured low right now; an ENOSPC that
+        # cannot be tied to a measured-low volume is reported, never acted on.
+        mismatch = bool((resource and volume and resource != volume) or not volume or not low)
         cls, evidence = 'disk_full', [f'ENOSPC or low space; volume: {volume or "unverified"}']
         # Never bind a disk observation to a different target.
         resource = volume
