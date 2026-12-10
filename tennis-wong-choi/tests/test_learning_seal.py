@@ -148,3 +148,91 @@ def test_tracking_window_boundary(conn, tmp_path, elapsed, tracked):
     path = seal_run(conn, '2026-12-23', 'later', 'boundary', NOW + elapsed, root=tmp_path)
     events = json.loads((path / 'learning_seal.json').read_text())['events']
     assert bool(events) is tracked
+
+
+def test_v2_freezes_raw_probability_and_quote_from_pick(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    prop = {'model_prob_raw': 0.6, 'decimal_odds': 2.0, 'priced_at': '2026-12-09T11:50:00Z',
+            'is_point_in_time': 1, 'pricing_evidence_json': json.dumps({
+                'fixture': {'market_event_id': 'event-1', 'player_a_id': 3, 'player_b_id': 4},
+                'quote': {'event_id': 'event-1', 'odds': 2.0, 'created_at': '2026-12-09T11:49:00Z'}})}
+    frozen = json.dumps({'prop': prop, 'match': {'player_a_id': 3, 'player_b_id': 4}})
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, frozen))
+    conn.execute('CREATE TABLE prop_tracker (id, model_prob_raw, decimal_odds)')
+    conn.execute('INSERT INTO prop_tracker VALUES (10, 0.2, 4.0)')
+    observe(conn, 1, '2026-12-09T11:00:00Z', '2026-12-09T15:00:00Z')
+    data = read_seal(conn, tmp_path)
+    pick = next(p for p in data['picks'] if p['arm'] == 'live')
+    assert data['schema_version'] == 2 and pick['model_prob_raw'] == 0.6
+    assert pick['quote']['odds'] == 2.0 and pick['sportsbet_event_id'] == 'event-1'
+    conn.execute('UPDATE featured_picks SET model_prob=0.7')
+    assert read_seal(conn, tmp_path / 'other')['picks'][0]['model_prob_raw'] is None
+
+
+def test_receipt_event_id_is_recovered_only_from_matching_immutable_row(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    conn.execute('CREATE TABLE market_odds_snapshots (id, event_id, match_id, market_key, market_name, selection_name, line, odds, fetched_at, created_at)')
+    quote = dict(id=7, match_id=1, market_key='m', market_name='total', selection_name='Over 20', line=20, odds=2.0, fetched_at='2026-12-09T11:40:00Z', created_at='2026-12-09T11:41:00Z')
+    conn.execute('INSERT INTO market_odds_snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                 (7, 'event-1', *[quote[k] for k in ('match_id', 'market_key', 'market_name', 'selection_name', 'line', 'odds', 'fetched_at', 'created_at')]))
+    prop = dict(model_prob_raw=0.6, decimal_odds=2.0, pricing_evidence_json=json.dumps({'quote': quote}))
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, json.dumps({'prop': prop})))
+    pick = read_seal(conn, tmp_path)['picks'][0]
+    assert pick['quote']['event_id'] == 'event-1' and pick['model_prob_raw'] == 0.6
+    conn.execute('UPDATE market_odds_snapshots SET odds=3.0')
+    pick = read_seal(conn, tmp_path / 'other')['picks'][0]
+    assert pick['quote']['event_id'] is None and pick['model_prob_raw'] == 0.6
+    conn.execute('DELETE FROM market_odds_snapshots')
+    assert read_seal(conn, tmp_path / 'missing')['picks'][0]['quote']['event_id'] is None
+
+
+def test_match_prediction_clock_is_latest_row_before_pricing(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    conn.execute('CREATE TABLE predictions (id INTEGER PRIMARY KEY, match_id, feature_set_version, created_at)')
+    conn.executemany('INSERT INTO predictions VALUES (?, 1, ?, ?)',
+                     [(1, 'v1', '2026-12-09T11:00:00Z'), (2, 'v2', '2026-12-09T11:40:00Z'),
+                      (3, 'v3', '2026-12-09T11:55:00Z')])  # row 3 written after pricing: not the one used
+    prop = {'model_prob_raw': 0.6, 'decimal_odds': 2.0,
+            'pricing_evidence_json': json.dumps({'priced_at': '2026-12-09T11:50:00Z', 'quote': {}})}
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, json.dumps({'prop': prop})))
+    pick = read_seal(conn, tmp_path)['picks'][0]
+    assert (pick['match_prediction_id'], pick['match_prediction_at'], pick['match_feature_set_version']) == \
+        (2, '2026-12-09T11:40:00Z', 'v2')
+    conn.execute('DELETE FROM predictions WHERE id < 3')
+    assert read_seal(conn, tmp_path / 'none')['picks'][0]['match_prediction_id'] is None
+
+
+def _frozen_db(frozen_ids=(1, 2)):
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE featured_picks (match_id, prop_id, selection, odds, match_label, run_id, match_date, '
+               'frozen_evidence_json, model_prob)')
+    db.execute('CREATE TABLE featured_shadow_picks (match_id, prop_id, selection, odds, match_label, run_id, '
+               'match_date, arm)')
+    db.execute('CREATE TABLE fixture_observations (id INTEGER PRIMARY KEY, match_id, fixture_json, observed_at)')
+    db.execute('CREATE TABLE players (id INTEGER PRIMARY KEY, name)')
+    db.execute('CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id, player_b_id)')
+    db.execute("INSERT INTO players VALUES (1, 'Ann Lee'), (2, 'Bea Kim')")
+    db.execute('INSERT INTO matches VALUES (1, 1, 2)')
+    frozen = {'prop': {'model_prob_raw': 0.6, 'decimal_odds': 2.0, 'market_key': 'player_game_handicap_2.5',
+                       'line': 2.5, 'side': 'under', 'selection': 'Bea Kim (+2.5)',
+                       'prop_scope': 'player_game_margin', 'subject_player_id': 1,
+                       'pricing_evidence_json': json.dumps({'priced_at': '2026-12-09T11:00:00Z'})},
+              'match': {'player_a_id': frozen_ids[0], 'player_b_id': frozen_ids[1]}}
+    db.execute("INSERT INTO featured_picks VALUES (1, 10, 'Bea Kim (+2.5)', 2.0, 'A v B', 'run1', '2026-12-09', ?, 0.6)",
+               (json.dumps(frozen),))
+    return db
+
+
+def test_pick_projection_carries_pricing_time_player_names(tmp_path):
+    data = read_seal(_frozen_db(), tmp_path)
+    pick = data['picks'][0]
+    assert (pick['player_a_name'], pick['player_b_name']) == ('Ann Lee', 'Bea Kim')
+    assert pick['direction'] == 'under' and pick['subject_player_id'] == 1  # B-side spread keeps A as subject
+
+
+def test_names_are_not_guessed_when_ids_disagree_with_the_frozen_match(tmp_path):
+    pick = read_seal(_frozen_db(frozen_ids=(1, 3)), tmp_path)['picks'][0]
+    assert pick['player_a_name'] is None and pick['player_b_name'] is None

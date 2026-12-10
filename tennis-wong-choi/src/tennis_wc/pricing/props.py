@@ -164,17 +164,27 @@ def _feature_quality(conn, match_id: int) -> float:
     return max(0.0, min(1.0, quality))
 
 
-def match_probabilities(conn, match_date: str) -> dict[int, float]:
-    """P(player A wins) from each match's latest prediction (exactly 0.5 = no model)."""
+def _match_probabilities_witnessed(conn, match_date: str) -> tuple[dict[int, float], dict[int, int]]:
+    """``({match_id: P(A wins)}, {match_id: predictions.id used})`` from ONE query.
+
+    Probability and id come from the same row of the same statement, so a prediction inserted
+    a moment later can never be mis-attributed to a price.
+    """
     rows = conn.execute("""
-        SELECT p.match_id,
+        SELECT p.match_id, p.id AS prediction_id,
                CASE WHEN p.selection_player_id = m.player_a_id
                     THEN p.model_probability ELSE 1.0 - p.model_probability END AS p_a
         FROM predictions p JOIN matches m ON m.id = p.match_id
         WHERE m.match_date = ? AND p.id IN (SELECT MAX(id) FROM predictions GROUP BY match_id)
         """, (match_date,)).fetchall()
-    return {r["match_id"]: r["p_a"] for r in rows
-            if r["p_a"] is not None and abs(float(r["p_a"]) - 0.5) > 1e-12}
+    kept = [r for r in rows if r["p_a"] is not None and abs(float(r["p_a"]) - 0.5) > 1e-12]
+    return ({r["match_id"]: r["p_a"] for r in kept},
+            {r["match_id"]: int(r["prediction_id"]) for r in kept})
+
+
+def match_probabilities(conn, match_date: str) -> dict[int, float]:
+    """P(player A wins) from each match's latest prediction (exactly 0.5 = no model)."""
+    return _match_probabilities_witnessed(conn, match_date)[0]
 
 
 class _Match:
@@ -317,11 +327,16 @@ def _game_handicap_closed_form(a_handicap: float, total_games: float, p_a: float
 
 def price_date(conn, match_date: str, now: str) -> list[dict]:
     """Rows for every priced prop on ``match_date`` (``now`` stamps the evidence)."""
+    return price_date_witnessed(conn, match_date, now)[0]
+
+
+def price_date_witnessed(conn, match_date: str, now: str) -> tuple[list[dict], dict[int, int]]:
+    """Same rows as ``price_date`` plus ``{match_id: predictions.id actually priced from}``."""
     rows = q.rows_for_date(conn, match_date)
     by_match: dict[int, list] = {}
     for row in rows:
         by_match.setdefault(int(row["match_id"]), []).append(row)
-    p_match = match_probabilities(conn, match_date)
+    p_match, prediction_ids = _match_probabilities_witnessed(conn, match_date)
     conflicts = conflicting_result_matches(conn)
     weights: dict[str, float] = {}
 
@@ -340,7 +355,7 @@ def price_date(conn, match_date: str, now: str) -> list[dict]:
             continue  # quotes from more than one source
         out.extend(_price_match(conn, _Match(conn, meta, match_rows, now), match_rows,
                                 match_date, p_match.get(match_id), weight))
-    return out
+    return out, prediction_ids
 
 
 def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[dict]:
