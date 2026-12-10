@@ -21,6 +21,9 @@ Usage:
 """
 
 import re
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+from hkjc_racing_engine.margins import to_lengths
 import json
 import time
 import argparse
@@ -72,55 +75,10 @@ except ImportError:
 
 
 # ── HKJC Margin (Chinese) → Numeric ─────────────────────────────────────
-MARGIN_CN_MAP = {
-    '-': 0.0, '---': 0.0,
-    '短馬頭位': 0.1, '短頭': 0.1,
-    '頸位': 0.25, '頸': 0.25,
-    '半個馬位': 0.5, '半': 0.5,
-    '三又四分一馬位': 3.25,
-}
-
-
 def parse_margin_cn(margin_str: str) -> Optional[float]:
-    """Parse Chinese race result margin to numeric lengths.
-    
-    Examples: '短馬頭位' → 0.1, '頸位' → 0.25, '1又1/4馬位' → 1.25
-    """
-    if not margin_str or margin_str.strip() in ('-', '---', ''):
-        return 0.0  # Winner
-    
-    s = margin_str.strip()
-    
-    # Direct lookup
-    if s in MARGIN_CN_MAP:
-        return MARGIN_CN_MAP[s]
-    
-    # Pattern: X又Y/Z馬位 (e.g. '1又1/4馬位', '2又1/2馬位')
-    m = re.match(r'(\d+)又(\d+)/(\d+)馬位', s)
-    if m:
-        return int(m.group(1)) + int(m.group(2)) / int(m.group(3))
-    
-    # Pattern: Y/Z馬位 (e.g. '3/4馬位')
-    m = re.match(r'(\d+)/(\d+)馬位', s)
-    if m:
-        return int(m.group(1)) / int(m.group(2))
-    
-    # Pattern: X馬位 (e.g. '2馬位', '10馬位')
-    m = re.match(r'(\d+)馬位', s)
-    if m:
-        return float(m.group(1))
-    
-    # Pattern: X又Y馬位 (unlikely but safe)
-    m = re.match(r'(\d+)又(\d+)馬位', s)
-    if m:
-        return float(m.group(1)) + float(m.group(2))
-    
-    return None
-
-
-# ── Race Results Scraper ─────────────────────────────────────────────────
-
-_result_cache = {}  # {url: [result_list]}
+    if not margin_str or margin_str.strip() in ("-", "---", ""):
+        return 0.0
+    return to_lengths(margin_str)
 
 
 def scrape_race_result(result_url: str, timeout: int = 15) -> list[dict]:
