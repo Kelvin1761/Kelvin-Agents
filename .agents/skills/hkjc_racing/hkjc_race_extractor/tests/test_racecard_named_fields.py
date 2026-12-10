@@ -21,3 +21,13 @@ def test_headers_control_column_order():
     table = BeautifulSoup(html, 'html.parser').table
     assert racecard_named_fields(table, table.tbody.tr) == {
         '進口類別': 'VIS', '評分（港分）': '125', '國際評分': '120'}
+
+
+def test_real_20261213_international_ratings():
+    from pathlib import Path
+    from bs4 import BeautifulSoup
+    html = (Path(__file__).parent / 'fixtures' / 'racecard_20261213_r4.html').read_text(encoding='utf-8')
+    table = BeautifulSoup(html, 'html.parser').find('table', class_='draggable')
+    rows = table.find('tbody').find_all('tr')
+    fields = racecard_named_fields(table, rows[0])
+    assert fields['國際評分'] == '121'

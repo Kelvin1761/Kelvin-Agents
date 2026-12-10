@@ -54,7 +54,7 @@ from hkjc_racing_engine import draw_style
 from hkjc_racing_engine import incident_history, distance_move
 from hkjc_racing_engine import surface_move
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
-from hkjc_racing_engine import thin_evidence, excuse_streak
+from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
 from wongchoi_paths import is_materialized_file
 
@@ -1237,6 +1237,7 @@ class HKJCAutoOrchestrator:
         ensure_verdict(logic_data)
         self._finalize_shadow_profiles(logic_data)
         # 白話重點（純顯示，排名之後先做）：點解排呢度、要留意乜、邊度冇資料。
+        foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 

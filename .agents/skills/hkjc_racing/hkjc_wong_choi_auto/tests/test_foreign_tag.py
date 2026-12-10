@@ -11,5 +11,5 @@ def test_foreign_detection_and_tag():
     assert not tags.is_foreign({})
     assert tags.is_foreign({"hkjc_horse_id": "HK_2025_J816"})
     out = tags._foreign_tag({"horse_code": "H821"})
-    assert len(out) == 1 and out[0]["label"] == "外隊馬｜本地資料不足" and out[0]["scored"] is False
+    assert len(out) == 1 and out[0]["label"] == "外隊馬評估（未入分）" and out[0]["scored"] is False
     assert tags._foreign_tag({"horse_code": "K503"}) == []
