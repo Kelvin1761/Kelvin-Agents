@@ -707,3 +707,4 @@
 - [EXP-20261209-01](EXP-20261209-01-hkjc-guest-jockey-history.md) — HKJC 低紀錄（客串）騎師用全部香港舊績（單臂 flag）：預先登記（12-09），未回放。
 - [EXP-20261210-02](EXP-20261210-02-au-distance-unproven-residual.md) — AU 今仗距離 ±100m 冇近績（增程／縮程）描述性剩餘：增程 −1.18pp CI 跨零；縮程 −3.35pp 同現有 trip_cut arm 重疊 → 唔開新 arm。
 - [EXP-20261210-03](EXP-20261210-03-au-first-gear-prerace.md) — AU 首次戴配備賽前快照剩餘 −1.94pp，絕對幅度未達 2pp，無跑功效或登記 forward；現存 Racecard −2.56pp，差額不能當洩漏因果估計。
+- [EXP-20261210-04](EXP-20261210-04-hkjc-foreign-inventory.md) — HKJC 外隊馬現況及 dev 描述；未完成海外表分組、收市價對照及最終排位欄位核對。
