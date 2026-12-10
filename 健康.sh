@@ -35,6 +35,9 @@ note_bad(){ bad "$1"; PROBLEMS=$((PROBLEMS+1)); }
 
 echo "Wong Choi 健康檢查  $(date '+%Y-%m-%d %H:%M')"
 
+hdr "自動維修 shadow（只記錄）"
+"$PY" .agents/scripts/self_repair_shadow.py summary || warn "shadow 帳讀取失敗"
+
 # ── 磁碟 ──────────────────────────────────────────────────────────────────
 hdr "磁碟"
 FREE_G=$(df -g / | tail -1 | awk '{print $4}')
