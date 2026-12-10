@@ -485,7 +485,13 @@ class SelfRepair:
         self.alert_state = {}
         self._alerts_loaded = False
         self.resolved_alerts = set()
-        self.freshness = freshness
+        self._shadow_observations = []
+        def observed_freshness(label, at):
+            result = freshness(label, at)
+            if isinstance(result, dict) and result.get('manifest_path'):
+                self._shadow_observations.append((label, result['manifest_path']))
+            return result
+        self.freshness = observed_freshness
         self.allow_llm = allow_llm
         self.holder_records = HOLDER_RECORDS if holder_records is None else holder_records
         self.report = Report(dry_run=dry_run, today=self.today)
@@ -1403,6 +1409,17 @@ class SelfRepair:
         self.report.notes.append(f"已開 Hydrogen 診斷 pid {pid} → {out}（detached worktree {wt}）")
 
     # ── 主流程 ──
+    def check_shadow(self) -> None:
+        if self.dry_run:
+            return
+        try:
+            import self_repair_shadow
+            if not self_repair_shadow.observe(self.control, self._shadow_observations,
+                                              datetime.fromtimestamp(self.now).astimezone()):
+                self.report.notes.append("shadow 帳鎖忙：今輪略過")
+        except Exception as exc:  # shadow must not alter repairs or notifications
+            self.report.notes.append(f"shadow 記錄失敗：{type(exc).__name__}")
+
     def run(self) -> Report:
         self.control.mkdir(parents=True, exist_ok=True)
         with (self.control / "self_repair.lock").open("a") as lock:
@@ -1425,7 +1442,7 @@ class SelfRepair:
                 self.frozen_reason = f"state 檔壞咗（{exc}）"
                 if not any(u.get("label") == "self_repair.state" for u in self.report.unknown):
                     self.report.unknown.append({"label": "self_repair.state", "reason": self.frozen_reason})
-            for step in (self.check_release_activity, self.check_jobs, self.check_holders,
+            for step in (self.check_release_activity, self.check_jobs, self.check_shadow, self.check_holders,
                          self.check_disk, self.check_verifications, self.check_stale_worktrees):
                 try:
                     step()
