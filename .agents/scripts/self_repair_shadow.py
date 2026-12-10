@@ -2,11 +2,13 @@
 """Append-only, observation-only E2 shadow ledger. Never runs a repair."""
 import argparse
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import glob
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,9 @@ import self_repair_classify
 SYDNEY = ZoneInfo('Australia/Sydney')
 SUCCESS = {'ok', 'success', 'succeeded', 'completed'}
 FAILURE = {'failed', 'failure', 'error', 'partial'}
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills'))
+from shared_wong_choi.control_plane import primary_operation, Domain
+
 LIMITS = {'recover_slot': 2, 'archive_holder': 1, 'retry_deployment': 1, 'clean_temp': 1}
 
 
@@ -52,29 +57,50 @@ def ledger_rows(path):
     if not path.exists():
         return []
     rows = []
-    with path.open(encoding='utf-8') as f:
+    with path.open('rb') as f:
         for line in f:
-            if not line.endswith('\n'):
-                raise ValueError('incomplete shadow ledger row')
-            row = json.loads(line)
-            if not isinstance(row, dict) or row.get('type') not in ('candidate', 'outcome'):
-                raise ValueError('invalid shadow ledger row')
-            if not isinstance(row.get('event_key'), str) or not row['event_key']:
-                raise ValueError('invalid shadow event key')
-            if row['type'] == 'candidate' and not all(isinstance(row.get(k), str) and row[k]
-                                                       for k in ('fingerprint', 'label', 'at', 'sydney_day')):
-                raise ValueError('invalid shadow candidate')
-            if row['type'] == 'outcome' and row.get('natural_recovered') not in (True, False, None):
-                raise ValueError('invalid shadow outcome')
-            rows.append(row)
+            if not line.endswith(b'\n'):
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict) or row.get('type') not in ('candidate', 'outcome'):
+                    continue
+                if not isinstance(row.get('event_key'), str) or not row['event_key']:
+                    continue
+                if row['type'] == 'candidate' and not all(isinstance(row.get(k), str) and row[k]
+                                                           for k in ('fingerprint', 'label', 'at', 'sydney_day')):
+                    continue
+                if row['type'] == 'outcome' and row.get('natural_recovered') not in (True, False, None):
+                    continue
+                rows.append(row)
+            except (ValueError, UnicodeError):
+                continue
     return rows
 
 
-def append(f, row):
-    f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
-    f.flush()
-    import os
-    os.fsync(f.fileno())
+def append(fd, row):
+    payload = (json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n').encode('utf-8')
+    if os.write(fd, payload) != len(payload):
+        raise OSError('short shadow ledger write')
+    os.fsync(fd)
+
+
+def expected_operation(label, registry):
+    # Registry paths are the trusted label-to-domain/mode mapping; use the
+    # control plane's canonical operation, never the observed manifest itself.
+    pairs = set()
+    for pattern in registry.get(label, ([], 0))[0]:
+        parts = Path(pattern).parts
+        for i, part in enumerate(parts):
+            if part == 'runs' and len(parts) > i + 3 and parts[i + 2] == '*':
+                pairs.add((parts[i + 1], parts[i + 3]))
+    if len(pairs) != 1:
+        return None
+    try:
+        domain, mode = next(iter(pairs))
+        return primary_operation(Domain(domain), mode).value
+    except ValueError:
+        return None
 
 
 def observe(control, observations, now=None, registry=None):
@@ -87,9 +113,19 @@ def observe(control, observations, now=None, registry=None):
     root.mkdir(parents=True, exist_ok=True)
     ledger = root / 'shadow_ledger.jsonl'
     with (root / 'shadow_ledger.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        rows = ledger_rows(ledger)  # corrupted ledger freezes all writes
-        with ledger.open('a', encoding='utf-8') as out:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        rows = ledger_rows(ledger)
+        fd = os.open(ledger, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            if os.lseek(fd, 0, os.SEEK_END):
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b'\n':
+                    if os.write(fd, b'\n') != 1:
+                        raise OSError('short shadow separator write')
+                    os.fsync(fd)
             old_candidates = [r for r in rows if r['type'] == 'candidate']
             # Reconcile only candidates observed in a previous sweep.
             paths_by_label = {}
@@ -101,16 +137,24 @@ def observe(control, observations, now=None, registry=None):
                 if label not in paths_by_label:
                     paths_by_label[label] = [p for pattern in registry.get(label, ([], 0))[0]
                                              for p in glob.iglob(pattern, recursive=True)]
-                outcome, proof = natural_result(candidate, registry, paths_by_label[label])
+                outcome, proof = natural_result(candidate, registry, paths_by_label[label], now)
                 if previous is None or previous.get('natural_recovered') != outcome:
                     row = {'type': 'outcome', 'at': now.isoformat(), 'event_key': candidate['event_key'], 'natural_recovered': outcome, 'evidence_path': proof}
-                    append(out, row)
+                    append(fd, row)
                     rows.append(row)
             for label, path in observations:
+                fresh = job_freshness.check(label, now=now.timestamp()) if label in registry else {}
+                if (not fresh.get('current_run_evidence') or not fresh.get('fresh_manifest')
+                        or fresh.get('manifest_path') != str(path)):
+                    continue
                 m = read_manifest(path)
+                end = timestamp(m.get('completed_at')) if m else None
+                if not end or not timedelta(0) <= now - end <= timedelta(hours=24):
+                    continue
                 if not m or str(m.get('state') or m.get('status') or '').lower() not in FAILURE:
                     continue
-                result = self_repair_classify.classify(label, m, resource=str(m.get('resource') or ''), now=now.isoformat())
+                result = self_repair_classify.classify(label, m, resource=str(m.get('resource') or ''), now=now.isoformat(),
+                                                       expected_operation=expected_operation(label, registry))
                 fingerprint = result.get('fingerprint')
                 if not fingerprint:
                     continue
@@ -135,29 +179,32 @@ def observe(control, observations, now=None, registry=None):
                        'slot': identity(m), 'completed_at': m.get('completed_at'), 'fingerprint': fingerprint, 'resource': resource,
                        'class': result['class'], 'candidate_action': action, 'evidence': result['evidence'],
                        'event_key': key, 'simulated_reservation': bool(limit and used < limit and not cooldown),
-                       'simulated_limit': limit, 'deadline': None, 'rule_version': 'e2-shadow-1'}
-                append(out, row)
+                       'simulated_limit': limit, 'deadline': (end + timedelta(hours=24)).isoformat(), 'rule_version': 'e2-shadow-2'}
+                append(fd, row)
                 rows.append(row)
+        finally:
+            os.close(fd)
+    return True
 
 
-def natural_result(candidate, registry, paths):
+def natural_result(candidate, registry, paths, now):
     slot, end = candidate.get('slot'), timestamp(candidate.get('completed_at'))
     if not slot or not end or candidate['label'] not in registry:
         return None, None
-    failure_path = None
+    deadline = end + timedelta(hours=24)
+    fresh = job_freshness.check(candidate['label'], now=now.timestamp())
     for path in paths:
         m = read_manifest(path)
         if not m or identity(m) != slot or operation(m) != candidate['operation']:
             continue
         other_end = timestamp(m.get('completed_at'))
-        if not other_end or other_end <= end or (m.get('run_id') and m['run_id'] == candidate['run_id']):
+        if not other_end or not end < other_end <= min(now, deadline) or m.get('run_id') == candidate['run_id']:
             continue
-        state = str(m.get('state') or m.get('status') or '').lower()
-        if state in SUCCESS:
+        if (str(m.get('state') or m.get('status') or '').lower() in SUCCESS
+                and fresh.get('manifest_path') == str(path) and fresh.get('fresh_manifest')
+                and fresh.get('fresh') and fresh.get('current_run_evidence')):
             return True, str(path)
-        if state in FAILURE:
-            failure_path = str(path)
-    return (False, failure_path) if failure_path else (None, None)
+    return (False, None) if now >= deadline else (None, None)
 
 
 def summarize(path):

@@ -1410,10 +1410,13 @@ class SelfRepair:
 
     # ── 主流程 ──
     def check_shadow(self) -> None:
+        if self.dry_run:
+            return
         try:
             import self_repair_shadow
-            self_repair_shadow.observe(self.control, self._shadow_observations,
-                                       datetime.fromtimestamp(self.now).astimezone())
+            if not self_repair_shadow.observe(self.control, self._shadow_observations,
+                                              datetime.fromtimestamp(self.now).astimezone()):
+                self.report.notes.append("shadow 帳鎖忙：今輪略過")
         except Exception as exc:  # shadow must not alter repairs or notifications
             self.report.notes.append(f"shadow 記錄失敗：{type(exc).__name__}")
 
