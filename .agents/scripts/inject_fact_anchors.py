@@ -230,7 +230,7 @@ def format_track_profile_summary(tp: dict) -> str:
 
 def parse_last10(last10_str: str) -> list[int]:
     """Decode Last 10 string. '0' = 10th **or worse** (stored as 10), 'x' = skip.
-    顯示請用 last10_display()，唔好將 10 當成確實第 10 名。"""
+    序列內嘅 10 唔係確實第 10 名；Facts 顯示保持純數字（入分 parser 讀），說明寫喺括號。"""
     positions = []
     for ch in last10_str:
         if ch == 'x':
@@ -241,12 +241,6 @@ def parse_last10(last10_str: str) -> list[int]:
             positions.append(int(ch))
     positions.reverse()  # AU format: right-most is most recent
     return positions
-
-
-def last10_display(decoded: list[int]) -> str:
-    """顯示用：Last 10 嘅 `0` 代表第 10 名「或之後」，所以 decoded 內嘅 10 顯示做 ≥10。
-    只改文字；`decoded` 數值（10）照舊俾入分 fallback 用。"""
-    return '-'.join('≥10' if p == 10 else str(p) for p in decoded)
 
 
 def is_trial_venue(venue: str, distance_str: str = '') -> bool:
@@ -2351,8 +2345,10 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     lines.append(f"  - 初出: {horse['first_up']} | 二出: {horse['second_up']}")
 
     if horse['decoded']:
-        pos_str = last10_display(horse['decoded'])
-        lines.append(f"  - 近績序列解讀: `{pos_str}` (最新→最舊, 已跳過試閘, ≥10=第10名或之後)")
+        # 入分 parser（data_prep／scoring）只認純數字，所以序列必須保持純數字；
+        # 「10」其實係「第10名或之後」，喺括號說明（backtick 之外）講清楚。
+        pos_str = '-'.join(str(p) for p in horse['decoded'])
+        lines.append(f"  - 近績序列解讀: `{pos_str}` (最新→最舊, 已跳過試閘, 序列內嘅 10 = 第10名或之後, 非確實第10)")
 
     # Cross-verify
     if horse['decoded'] and horse['last_finish'] is not None:

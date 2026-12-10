@@ -44,9 +44,8 @@ def test_b4_trials_excluded_from_n_real():
     assert r['n_real'] == 1 and r['today_record'] == [0, 1, 0]
 
 
-def test_b8_last10_zero_displays_as_at_least_10():
+def test_b8_last10_zero_value_unchanged():
     assert facts.parse_last10('0x31') == [1, 3, 10]       # 數值照舊（入分 fallback）
-    assert facts.last10_display([1, 3, 10]) == '1-3-≥10'
 
 
 def test_b8_engine_evidence_counts_formal_races_once():
@@ -65,3 +64,56 @@ def test_b8_engine_type_unchanged_by_display_fix():
                _entry(1200, 5, settled=7), _entry(1200, 6, settled=1)]
     res = facts.classify_engine_type(entries)
     assert res['type'] in {'A', 'B', 'C', 'A/B'}  # 分類仍照舊邏輯（golden 守住數值）
+
+
+# ── Facts → 入分 端到端（Sol r1：近績序列行會被 data_prep 送入 scoring）──────────
+import re  # noqa: E402
+from au_racing_engine.data_prep import _parse_horse_sections  # noqa: E402
+from au_racing_engine.engine_core import RacingEngine  # noqa: E402
+
+OLD_SEQ_LINE = "  - 近績序列解讀: `{seq}` (最新→最舊, 已跳過試閘, 0=10th)"
+
+
+def _facts_block(last10):
+    horse = {
+        'num': 13, 'name': 'Hamilton Shape', 'barrier': 4, 'jockey': 'J', 'trainer': 'T',
+        'weight': 57.0, 'last10_raw': last10, 'last_finish': None, 'last_is_trial': False,
+        'last_field': 0, 'last_venue': '', 'last_dist': '', 'career': '11:0-1-1',
+        'track_stats': '-', 'dist_stats': '-', 'trkdist_stats': '-', 'good_stats': '-',
+        'soft_stats': '-', 'heavy_stats': '-', 'first_up': '-', 'second_up': '-',
+        'decoded': facts.parse_last10(last10), 'dossier_entries': [],
+    }
+    return facts.generate_full_block(horse, 1200, 5)
+
+
+def _score_inputs(block):
+    sec = _parse_horse_sections(block)['13']
+    horse = {'horse_name': 'Hamilton Shape', 'career_race_starts': 11, 'career_tag': 'ESTABLISHED',
+             '_data': {'recent_form': sec['recent_form'], 'recent_form_format': 'positions',
+                       'career_record_line': '11:0-1-1'}}
+    eng = RacingEngine(horse, {}, facts_section=block)
+    return sec['recent_form'], eng._consistency_score()[0]
+
+
+def test_facts_recent_form_line_stays_numeric_and_scores_identically():
+    last10 = '20x0107'   # decoded 最新→最舊 = 7-1-0→10…；含兩個 0（=第10名或之後）
+    new_block = _facts_block(last10)
+    seq = re.search(r"近績序列解讀: `([^`]+)`", new_block).group(1)
+    assert '≥' not in seq and re.fullmatch(r"\d+(?:-\d+)*", seq)
+    old_block = re.sub(r"  - 近績序列解讀: `[^`]+`[^\n]*", OLD_SEQ_LINE.format(seq=seq), new_block)
+    assert old_block != new_block                       # 說明文字有變
+    assert _score_inputs(old_block) == _score_inputs(new_block)
+    assert '10' in seq.split('-')                       # 真係包含 0→10 呢個情況
+    assert '序列內嘅 10 = 第10名或之後' in new_block     # 顯示說明喺 backtick 外
+
+
+def test_facts_distance_and_engine_lines_do_not_change_engine_inputs():
+    from au_racing_engine.data_prep import _extract_distance_profile_line, _extract_target_distance_line
+    block = ("- **🔧 引擎與距離:**\n  - 距離分佈: ≤1100m: 1場 (0-0-1)\n"
+             "  - 今仗 1200m (≤1100m): 1場 (0-0-1)\n\n### x")
+    new = block.replace("(0-0-1)\n  - 今仗", "(勝0-2/3名0-未上名1)\n  - 距離分佈註: x\n  - 今仗") \
+               .replace("1場 (0-0-1)\n\n", "1場 (0-0-1) [勝-2/3名-未上名]\n\n")
+    # 今仗行：入分用到嘅 target_distance_line 只係多咗尾註，數字部分不變
+    assert _extract_target_distance_line(new).startswith(_extract_target_distance_line(block))
+    assert '1場 (0-0-1)' in _extract_target_distance_line(new)
+    assert _extract_distance_profile_line(new).startswith('≤1100m')
