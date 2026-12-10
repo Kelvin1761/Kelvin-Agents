@@ -100,7 +100,7 @@ def run_gate(repo: Path, check: str, *, commit: str = "working-tree", attest: bo
             # Include descendants: a timed-out pytest must not keep running.
             try:
                 os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # macOS：成組淨低 zombie 時 killpg 報 EPERM
                 pass
             try:
                 process.wait(timeout=3)
@@ -108,7 +108,7 @@ def run_gate(repo: Path, check: str, *, commit: str = "working-tree", attest: bo
                 pass
             try:
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):  # macOS：成組淨低 zombie 時 killpg 報 EPERM
                 pass
             reader.join(timeout=5)
         elapsed = time.monotonic() - started
