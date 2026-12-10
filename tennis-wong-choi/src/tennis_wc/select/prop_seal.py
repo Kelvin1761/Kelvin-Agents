@@ -156,7 +156,11 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
     published = (published_clock or (lambda: datetime.now(timezone.utc)))()  # strictly after publication
     receipt = {"run_id": run_id, "match_date": match_date, "seal_dir": sealed.name,
                "seal_manifest_sha256": hashlib.sha256((sealed / "manifest.json").read_bytes()).hexdigest(),
-               "published_at": _iso(published)}
+               "published_at": _iso(published),
+               # Re-derived AFTER publication from every observation seen up to published_at.
+               "earliest_start_by_event": {
+                   str(e): (_iso(t) if (t := earliest_known_start(conn, e, published)) else None)
+                   for e in event_ids}}
     with tempfile.TemporaryDirectory(prefix="tennis-prop-seal-receipt-") as temporary:
         source = Path(temporary)
         (source / RECEIPT_NAME).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -166,8 +170,10 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
     return sealed
 
 
-def _published_at(directory: Path, seal: dict) -> datetime | None:
-    """Earliest verified publish time of this exact seal directory (None = no valid receipt)."""
+def _published_at(directory: Path, seal: dict) -> tuple[datetime, dict] | None:
+    """(publish time, {event_id: earliest known start at that time}) from the earliest valid receipt.
+
+    None = no valid receipt, or a receipt without the per-event start map."""
     manifest_sha = hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
     found = []
     base = directory.parents[2] / "Prop_Seal_Receipt" / str(seal["run_id"])
@@ -183,11 +189,12 @@ def _published_at(directory: Path, seal: dict) -> datetime | None:
             data = json.loads(raw)
             if data.get("seal_dir") == directory.name and data.get("seal_manifest_sha256") == manifest_sha:
                 moment = _utc(data.get("published_at"))
-                if moment is not None:
-                    found.append(moment)
+                starts = data.get("earliest_start_by_event")
+                if moment is not None and isinstance(starts, dict):
+                    found.append((moment, starts))
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
-    return min(found) if found else None
+    return min(found, key=lambda f: f[0]) if found else None
 
 
 def first_sealed_rows(root, since, until) -> list[dict]:
@@ -211,14 +218,16 @@ def first_sealed_rows(root, since, until) -> list[dict]:
                        for f in manifest["files"]):
                 continue
             seal = json.loads(raw)
-            sealed_at = _published_at(directory, seal)  # judged at publish time, not write start
-            if sealed_at is None:
+            receipt = _published_at(directory, seal)  # judged at publish time, not write start
+            if receipt is None:
                 continue
+            sealed_at, receipt_starts = receipt
             starts = {}
             for event in seal["events"]:
-                earliest = _utc(event.get("earliest_start_utc"))
+                raw_start = receipt_starts.get(str(event["event_id"]))
+                earliest = _utc(raw_start)
                 if event.get("status") == "ok" and earliest is not None and sealed_at < earliest:
-                    starts[event["event_id"]] = event["earliest_start_utc"]
+                    starts[event["event_id"]] = raw_start
             for row in seal["rows"]:
                 if row["event_id"] not in starts or row.get("quote_id") is None:
                     continue

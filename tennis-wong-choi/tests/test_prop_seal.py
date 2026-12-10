@@ -294,3 +294,19 @@ def test_first_seal_outside_window_is_not_a_new_first_inside_it(conn, tmp_path):
          sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))  # re-seal inside the window
     assert first_sealed_rows(tmp_path, DATE, DATE) == []
     assert [r["run_id"] for r in first_sealed_rows(tmp_path, "2026-12-09", DATE)] == ["a"]
+
+
+def test_observation_that_moves_start_earlier_before_publish_is_not_eligible(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")  # start 10:00 when the seal is written (09:00:00)
+    published = datetime(2026, 12, 10, 9, 0, 2, tzinfo=timezone.utc)
+
+    def clock():  # a new observation lands after the write, before publication completes
+        observe(conn, "2026-12-10T09:00:01Z", start="2026-12-10T09:00:01Z")
+        return published
+
+    from tennis_wc.select.prop_seal import seal_priced_rows
+    seal_priced_rows(conn, DATE, [row()], {}, NOW, "m", root=tmp_path,
+                     sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc), published_clock=clock)
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []  # start moved to 09:00:01, before publish 09:00:02
