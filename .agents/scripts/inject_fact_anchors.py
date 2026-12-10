@@ -1050,7 +1050,8 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
         if 'runs' in opp_data:
             from sb_horse_index import _merge
             deduped = {'runs': []}
-            for record in opp_data['runs']:
+            # 先建立明確場次，令缺資料記錄遇到所有同場候選。
+            for record in sorted(opp_data['runs'], key=lambda r: not bool(str(r.get('race_no') or '').strip().strip('?-'))):
                 if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
                     continue
                 try:

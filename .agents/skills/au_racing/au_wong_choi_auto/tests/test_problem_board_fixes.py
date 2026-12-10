@@ -79,3 +79,19 @@ def test_launceston_r4_prize_proxy_label():
              'soft_stats': '', 'heavy_stats': '', 'first_up': '', 'second_up': ''}
     block = facts.generate_full_block(horse)
     assert '獎金升降（代理）' in block and 'Sportsbet原始班次' in block
+
+
+def test_facts_to_formline_score_keeps_ambiguous_two_wins(monkeypatch):
+    base = {'date': '2026-10-01', 'venue': 'Launceston', 'finish': 1, 'class': '省賽'}
+    runs = [{**base, 'partial': True},
+            {**base, 'race_no': '1', 'distance': '1200'},
+            {**base, 'race_no': '5', 'distance': '1400'}]
+    monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {'winner': {'runs': runs}})
+    monkeypatch.setattr(facts, '_AS_OF', '2026-12-09')
+    result = facts.compute_form_lines_via_api([{'is_trial': False, 'result_line': '1-Winner (57kg)', 'finish_pos': 2, 'date_dt': datetime(2026, 9, 1)}])
+    assert len(result['evidence']['rows'][0]['followups']) == 3
+    assert '超強組' in result['table_lines'][0]
+    section = '- **🔗 賽績線**\n' + '\n'.join(result['table_lines']) + '\n- **🔧 引擎與距離**\n'
+    engine = RacingEngine({'_data': {'formline_line': result['rating']}}, {})
+    engine.facts_section = section
+    assert engine._formline_score()[0] == 93.5

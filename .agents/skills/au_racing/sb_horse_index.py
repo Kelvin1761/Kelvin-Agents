@@ -161,30 +161,43 @@ def _is_first_start(rec):
 def _merge(entry, rec):
     """Merge known race identities, with a finish-based fallback for legacy runs."""
     date, venue, race = _identity(rec)
-    for i, old in enumerate(entry["runs"]):
-        od, ov, on = _identity(old)
-        # 任一記錄兩個欄位都冇時用名次兜底；有距離時沿用原有規則。
-        first_start_pair = _is_first_start(rec) != _is_first_start(old)
-        same_finish = rec.get("finish") is not None and rec.get("finish") == old.get("finish")
+    # 舊檔缺 is_trial 一直當 False；不猜測其身分。
+    eligible = [(i, old) for i, old in enumerate(entry["runs"])
+                if _identity(old)[:2] == (date, venue)
+                and bool(rec.get("is_trial")) == bool(old.get("is_trial"))]
+    exact = [(i, old) for i, old in eligible
+             if race and _identity(old)[2] == race]
+    same_finish = [(i, old) for i, old in eligible
+                   if rec.get("finish") is not None
+                   and rec.get("finish") == old.get("finish")]
+    candidates = exact
+    if not candidates and len(same_finish) == 1:
+        i, old = same_finish[0]
+        on = _identity(old)[2]
         distance, old_distance = rec.get("distance"), old.get("distance")
-        same_race = race == on if race and on else (
-            same_finish and (
-                (not race and not distance) or (not on and not old_distance)
-                or (first_start_pair and bool(distance) and distance == old_distance)))
-        if (date, venue) == (od, ov) and bool(rec.get("is_trial")) == bool(old.get("is_trial")) and same_race:
-            if old.get("partial") and not rec.get("partial"):
-                entry["runs"][i] = {**old, **rec}
-                entry["runs"][i]["partial"] = False
-                if on and not race:
-                    entry["runs"][i]["race_no"] = old["race_no"]
-                if old_distance and not distance:
-                    entry["runs"][i]["distance"] = old_distance
-                return True
-            if not on and race:
-                entry["runs"][i] = {**rec, **old, "race_no": rec["race_no"]}
-                if distance:
-                    entry["runs"][i]["distance"] = distance
-            return False
+        if not (race and on) and (
+            (not race and not distance) or (not on and not old_distance)
+            or (_is_first_start(rec) != _is_first_start(old)
+                and bool(distance) and distance == old_distance)
+        ):
+            candidates = [(i, old)]
+    if candidates:
+        i, old = candidates[0]
+        on = _identity(old)[2]
+        distance, old_distance = rec.get("distance"), old.get("distance")
+        if old.get("partial") and not rec.get("partial"):
+            entry["runs"][i] = {**old, **rec}
+            entry["runs"][i]["partial"] = False
+            if on and not race:
+                entry["runs"][i]["race_no"] = old["race_no"]
+            if old_distance and not distance:
+                entry["runs"][i]["distance"] = old_distance
+            return True
+        if not on and race:
+            entry["runs"][i] = {**rec, **old, "race_no": rec["race_no"]}
+            if distance:
+                entry["runs"][i]["distance"] = distance
+        return False
     entry["runs"].append(rec)
     return True
 

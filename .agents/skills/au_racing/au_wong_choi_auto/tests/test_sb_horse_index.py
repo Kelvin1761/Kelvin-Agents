@@ -283,3 +283,25 @@ def test_pinjarra_legacy_followup_duplicates():
         assert not entry['runs'][0]['partial']
         IDX._merge(entry, {'date': date, 'venue': venue, 'finish': finish + 1})
         assert len(entry['runs']) == 2, name
+
+
+def test_ambiguous_finish_kept_and_exact_race_preferred():
+    entry = {'runs': []}
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
+    for race in ('1', '5'):
+        IDX._merge(entry, {**base, 'race_no': race, 'distance': '1200'})
+    IDX._merge(entry, {**base, 'partial': True})
+    assert len(entry['runs']) == 3
+    IDX._merge(entry, {**base, 'race_no': '5', 'partial': True})
+    assert len(entry['runs']) == 3
+
+
+def test_unique_legacy_duplicate_and_missing_trial_flag():
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
+    entry = {'runs': []}
+    IDX._merge(entry, {**base, 'partial': True})
+    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': False})
+    assert len(entry['runs']) == 1
+    # 舊檔缺試閘標記維持視作 False；明確 True 不合併。
+    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': True})
+    assert len(entry['runs']) == 2
