@@ -184,23 +184,15 @@ def test_hypothesis_status_no_open_days_no_red_flag_and_separate_section(tmp_pat
     result = triage.run('2026-12-09', tmp_path)
     assert result['total'] == 4
     assert result['unmatched'] == 1
-    by_id = {m['id']: m for m in result['matched']}
-    assert by_id['AU-JOCKEY-FALLBACK']['status'] == 'hypothesis' and by_id['AU-JOCKEY-FALLBACK']['open_days'] is None
-    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['status'] == 'hypothesis'
-    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['open_days'] is None
-    assert by_id['AU-HYP-PACE-BARRIER-ONLY']['fixed_reappeared'] is False
-    assert by_id['HKJC-TRACKWORK-UNUSED']['status'] == 'hypothesis'
-    assert by_id['HKJC-TRACKWORK-UNUSED']['open_days'] is None
-    assert by_id['HKJC-TRACKWORK-UNUSED']['fixed_reappeared'] is False
+    assert result['matched'] == []
+    assert result['hypothesis_count'] == 3
 
     rendered = triage.render(result)
-    bug_sec, rest = rendered.split('模型假設：', 1)
-    hyp_sec, cand_sec = rest.split('未分類新候選：', 1)
-    assert 'AU-JOCKEY-FALLBACK' not in bug_sec and 'AU-JOCKEY-FALLBACK' in hyp_sec
-    assert 'AU-HYP-PACE-BARRIER-ONLY' not in bug_sec and 'HKJC-TRACKWORK-UNUSED' not in bug_sec
-    assert 'AU-HYP-PACE-BARRIER-ONLY' in hyp_sec and 'HKJC-TRACKWORK-UNUSED' in hyp_sec
-    assert '未修' not in hyp_sec and '🚩' not in hyp_sec
-    assert '全新未知異常項目' in cand_sec
+    assert '假設（已入帳）：3 條' in rendered
+    assert 'AU-JOCKEY-FALLBACK' not in rendered
+    assert 'AU-HYP-PACE-BARRIER-ONLY' not in rendered and 'HKJC-TRACKWORK-UNUSED' not in rendered
+    assert '未修' not in rendered and '🚩' not in rendered
+    assert '全新未知異常項目' in rendered.split('未分類新候選：', 1)[1]
 
 
 def test_new_seed_cluster_matching_and_regex_valid(tmp_path):
@@ -345,9 +337,11 @@ def test_fixed_reappeared_only_after_fixed_on(tmp_path, monkeypatch):
     write_review(tmp_path, 'au', '2026-12-08', [finding('步速圖缺地況')])
     write_review(tmp_path, 'au', '2026-12-10', [finding('步速圖缺地況')])
     by_day = {r['date']: r for r in triage.run(None, tmp_path)}
-    assert by_day['2026-12-08']['matched'][0]['id'] == bug_id
-    assert by_day['2026-12-08']['matched'][0]['fixed_reappeared'] is False
+    assert by_day['2026-12-08']['matched'] == []
+    assert by_day['2026-12-08']['fixed_suppressed_count'] == 1
+    assert bug_id not in triage.render(by_day['2026-12-08'])
     assert '修咗但仲出現' not in triage.render(by_day['2026-12-08'])
+    assert by_day['2026-12-10']['matched'][0]['id'] == bug_id
     assert by_day['2026-12-10']['matched'][0]['fixed_reappeared'] is True
 
 
@@ -433,3 +427,93 @@ def test_commit_date_converted_to_sydney(monkeypatch):
     assert triage._commit_date('abc1234') == '2026-12-09'
     monkeypatch.setattr(triage.subprocess, 'run', fake('garbage'))
     assert triage._commit_date('abc1234') is None
+
+
+# ---- 入板前按登記冊降級 ----
+def test_prefilter_wontfix_excluded_from_list_and_counted(tmp_path):
+    data = triage.registry(tmp_path)
+    for b in data['bugs']:
+        if b['id'] in ('AU-CLASS-MISSING', 'HKJC-TRACKWORK-UNUSED'):
+            b.update(status='wontfix', reason='已知唔修')
+    triage.atomic_json(tmp_path / 'bugs/registry.json', data)
+    write_review(tmp_path, 'au', '2026-12-09', [
+        finding('Formguide 缺今仗班次（Class: -），class_score 退返中性 60.0', 'data_gap'),
+        finding('欠缺今仗班次致 class_score 退返 60', 'data_gap'),
+    ])
+    write_review(tmp_path, 'hkjc', '2026-12-09', [
+        finding('晨操加壓但 trackwork 及 trackwork_trend_score 劃一 60.0', 'model_misuse'),
+        finding('晨操已提取但 trackwork 分數仍劃一中性 60', 'model_misuse'),
+        finding('trackwork 劃一 60', 'model_misuse'),
+    ])
+    result = triage.run('2026-12-09', tmp_path)
+    assert result['total'] == 5
+    assert result['matched'] == []
+    assert result['wontfix_count'] == 5
+    rendered = triage.render(result)
+    assert '已知唔修 5 條' in rendered
+    assert 'AU-CLASS-MISSING' not in rendered and 'HKJC-TRACKWORK-UNUSED' not in rendered
+    by_id = {b['id']: b for b in triage.registry(tmp_path)['bugs']}
+    assert by_id['AU-CLASS-MISSING']['count'] == 2
+    assert by_id['HKJC-TRACKWORK-UNUSED']['count'] == 3
+
+
+def test_prefilter_hypothesis_moved_to_recorded_count(tmp_path):
+    write_review(tmp_path, 'au', '2026-12-09', [
+        finding('#6 同騎師合作 0:0-0-0，jockey_horse_fit_score 退返 fallback 58.0', 'data_gap'),
+        finding('#2 同騎師合作 0:0-0-0，jockey_horse_fit_score 退返 fallback 58.0', 'data_gap'),
+        finding('pace_map_score 僅用 barrier_rank_big_field，未反映快步速', 'model_misuse'),
+    ])
+    result = triage.run('2026-12-09', tmp_path)
+    assert result['total'] == 3
+    assert result['matched'] == []
+    assert result['hypothesis_count'] == 3
+    rendered = triage.render(result)
+    assert '假設（已入帳）：3 條' in rendered
+    assert 'AU-JOCKEY-FALLBACK' not in rendered and 'AU-HYP-PACE-BARRIER-ONLY' not in rendered
+    assert '未修' not in rendered and '🚩' not in rendered
+
+
+def test_prefilter_fixed_suppressed_on_or_before_fixed_on_and_reappeared_after(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    data = triage.registry(tmp_path)
+    target = next(b for b in data['bugs'] if b['id'] == 'AU-FACTS-GOING')
+    target.update(status='fixed', commit='abcdef0', fixed_on='2026-12-09')
+    triage.atomic_json(tmp_path / 'bugs/registry.json', data)
+    write_review(tmp_path, 'au', '2026-12-08', [finding('步速圖缺地況')])
+    write_review(tmp_path, 'au', '2026-12-09', [finding('步速圖缺地況'), finding('步速圖缺地況')])
+    write_review(tmp_path, 'au', '2026-12-10', [finding('步速圖缺地況')])
+    by_day = {r['date']: r for r in triage.run(None, tmp_path)}
+    assert by_day['2026-12-08']['matched'] == [] and by_day['2026-12-08']['fixed_suppressed_count'] == 1
+    assert 'AU-FACTS-GOING' not in triage.render(by_day['2026-12-08'])
+    assert by_day['2026-12-09']['matched'] == [] and by_day['2026-12-09']['fixed_suppressed_count'] == 2
+    assert 'AU-FACTS-GOING' not in triage.render(by_day['2026-12-09'])
+    assert len(by_day['2026-12-10']['matched']) == 1
+    assert by_day['2026-12-10']['matched'][0]['id'] == 'AU-FACTS-GOING'
+    assert by_day['2026-12-10']['matched'][0]['fixed_reappeared'] is True
+    assert by_day['2026-12-10']['fixed_suppressed_count'] == 0
+    assert '修咗但仲出現' in triage.render(by_day['2026-12-10'])
+
+
+def test_prefilter_open_merges_same_registry_id_per_day(tmp_path):
+    data = triage.registry(tmp_path)
+    dup = dict(next(b for b in data['bugs'] if b['id'] == 'AU-FORMLINE-TRIAL'))
+    data['bugs'].append(dup)
+    triage.atomic_json(tmp_path / 'bugs/registry.json', data)
+    path = tmp_path / 'reviews/au/2026-12-09.investigate.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'cases': [
+        {'findings_kept': [finding('試閘表現計錯'), finding('First Start 漏計')]},
+        {'findings_kept': [
+            finding('負名次被當正名次'),
+            finding('距離分佈同 Formguide 自相矛盾：同程紀錄唔一致', 'extraction_error'),
+        ]},
+    ]}), encoding='utf-8')
+    result = triage.run('2026-12-09', tmp_path)
+    assert result['total'] == 4
+    by_id = {m['id']: m for m in result['matched']}
+    assert len(result['matched']) == 2
+    assert by_id['AU-FORMLINE-TRIAL']['count'] == 3
+    assert by_id['AU-DISTANCE-MISMATCH']['count'] == 1
+    rendered = triage.render(result)
+    assert rendered.count('AU-FORMLINE-TRIAL') == 1
+    assert '3 條（open，未修 0 日）' in rendered
