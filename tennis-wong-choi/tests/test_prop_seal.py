@@ -63,9 +63,12 @@ def row(**over):
     return base
 
 
-def seal(conn, rows, ids, root, run_id="r1", now=NOW):
+SEALED = datetime(2026, 12, 10, 8, 0, 5, tzinfo=timezone.utc)
+
+
+def seal(conn, rows, ids, root, run_id="r1", now=NOW, sealed_at=SEALED):
     from tennis_wc.select.prop_seal import seal_priced_rows
-    return seal_priced_rows(conn, DATE, rows, ids, now, run_id, root=root)
+    return seal_priced_rows(conn, DATE, rows, ids, now, run_id, root=root, sealed_at=sealed_at)
 
 
 def test_same_second_prediction_does_not_shift_the_witnessed_id(conn, tmp_path):
@@ -88,11 +91,16 @@ def test_b_side_subject_direction_and_line_sign(conn, tmp_path):
     rows = [row(market_key="player_total_games_2_9.5", prop_scope="player_games", subject_player_id=2,
                 line=9.5, side="under", selection="Under 9.5"),
             row(market_key="player_game_handicap_2.5", prop_scope="player_game_margin", subject_player_id=1,
+                line=2.5, side="under", selection="Bea (-2.5)"),
+            row(market_key="player_game_handicap_2.5", prop_scope="player_game_margin", subject_player_id=1,
                 line=-2.5, side="over", selection="Ann (+2.5)")]
     data = json.loads((seal(conn, rows, {}, tmp_path) / "prop_seal.json").read_text())
-    first, second = data["rows"]
+    first, second, third = data["rows"]
     assert (first["player_position"], first["player_name"], first["side"], first["line"]) == ("B", "Bea", "under", 9.5)
-    assert (second["player_position"], second["side"], second["line"]) == ("A", "over", -2.5)
+    # Spread rows both grade A's margin (subject A); the bet is on B when side == under.
+    assert (second["player_position"], second["player_name"], second["subject_position"]) == ("B", "Bea", "A")
+    assert (second["side"], second["line"]) == ("under", 2.5)
+    assert (third["player_position"], third["player_name"], third["side"], third["line"]) == ("A", "Ann", "over", -2.5)
     assert first["match_prediction_id"] is None  # never guessed
 
 
@@ -125,9 +133,10 @@ def test_rerun_keeps_first_and_adds_new_keys(conn, tmp_path):
     from tennis_wc.select.prop_seal import first_sealed_rows
 
     observe(conn, "2026-12-10T07:00:00Z")
-    seal(conn, [row(decimal_odds=2.2)], {}, tmp_path, run_id="a", now="2026-12-10T08:00:00Z")
+    seal(conn, [row(decimal_odds=2.2)], {}, tmp_path, run_id="a",
+         sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
     seal(conn, [row(decimal_odds=1.9), row(market_key="first_set_winner_2", subject_player_id=2)], {},
-         tmp_path, run_id="b", now="2026-12-10T09:00:00Z")
+         tmp_path, run_id="b", sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
     got = first_sealed_rows(tmp_path, DATE, DATE)
     assert len(got) == 2
     old = next(r for r in got if r["market_key"] == "first_set_winner_1")
@@ -164,24 +173,84 @@ def test_seal_failure_does_not_block_record_rows(conn, monkeypatch, caplog):
     assert "prop seal skipped" in caplog.text
 
 
-def test_witnessed_rows_equal_price_date(conn, monkeypatch):
+def test_start_reported_early_then_moved_later_is_not_eligible(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T06:00:00Z", start="2026-12-10T07:45:00Z")  # once said 07:45
+    observe(conn, "2026-12-10T07:50:00Z", start="2026-12-10T10:00:00Z")  # then moved to 10:00
+    seal(conn, [row()], {}, tmp_path)  # sealed 08:00:05, after the 07:45 that was once reported
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_eligibility_uses_the_write_time_not_the_pricing_clock(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")  # start 10:00
+    seal(conn, [row()], {}, tmp_path, run_id="late", now="2026-12-10T08:00:00Z",
+         sealed_at=datetime(2026, 12, 10, 10, 5, 0, tzinfo=timezone.utc))  # priced early, written after kick-off
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+    payload = json.loads(next(tmp_path.glob("*/Prop_Seal/late/*/prop_seal.json")).read_text())
+    assert payload["priced_at"] == "2026-12-10T08:00:00Z" and payload["sealed_at"] == "2026-12-10T10:05:00Z"
+
+
+def test_rows_without_a_quote_id_are_never_sealed(conn, tmp_path):
+    observe(conn, "2026-12-10T07:00:00Z")
+    nq = row(pricing_evidence_json=json.dumps({"version": 1, "priced_at": NOW, "quote": None}))
+    assert seal(conn, [nq], {}, tmp_path) is None
+    data = json.loads((seal(conn, [nq, row()], {}, tmp_path, run_id="r2") / "prop_seal.json").read_text())
+    assert len(data["rows"]) == 1 and data["rows"][0]["quote_id"] == 77
+
+
+def test_unpublished_tmp_and_unlisted_files_are_ignored(conn, tmp_path):
+    import shutil
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")
+    path = seal(conn, [row()], {}, tmp_path)
+    staging = path.parent / f".{path.name}.tmp"
+    shutil.copytree(path, staging)  # a staging copy WITH a valid manifest must still be ignored
+    shutil.rmtree(path)
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+    # a published dir whose manifest does not list the file
+    shutil.copytree(staging, path.parent / "20261210T080005.000000+0000-x")
+    odd = path.parent / "20261210T080005.000000+0000-x"
+    manifest = json.loads((odd / "manifest.json").read_text())
+    manifest["files"] = []
+    (odd / "manifest.json").write_text(json.dumps(manifest))
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_window_filter_applies_after_first_seen_dedup(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+
+    observe(conn, "2026-12-10T07:00:00Z")
+    seal(conn, [row()], {}, tmp_path, run_id="a", sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
+    seal(conn, [row(decimal_odds=1.9)], {}, tmp_path, run_id="b",
+         sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+    assert [r["run_id"] for r in first_sealed_rows(tmp_path, DATE, DATE)] == ["a"]
+    # Window starts after the first seal's date: the key is not "new" just because later reseals fall inside.
+    assert first_sealed_rows(tmp_path, "2026-12-11", "2026-12-12") == []
+
+
+def test_witnessed_rows_equal_price_date_on_a_real_pricing_run(conn):
+    """Real price_date over a real fixture DB (no pricing mocks): rows equal, ids are MAX(id)."""
     from tennis_wc.pricing import props
 
-    predict(conn, 0.6)
-    fake = [row(), row(selection="Ann 2", side="under")]
-
-    class _M:
-        def __init__(self, conn, meta, quotes, now):
-            pass
-
-    monkeypatch.setattr(props.q, "rows_for_date", lambda c, d: [
-        {"match_id": 1, "bookmaker": "sb", "source_provider": "s"}])
-    monkeypatch.setattr(props, "_match_meta", lambda c, i, n=None: {
-        "a_name": "Ann", "b_name": "Bea", "id": 1})
-    monkeypatch.setattr(props, "_is_best_of_three", lambda meta: True)
-    monkeypatch.setattr(props, "_Match", _M)
-    monkeypatch.setattr(props, "conflicting_result_matches", lambda c: set())
-    monkeypatch.setattr(props, "_price_match", lambda c, m, rows, d, p, w: [dict(r) for r in fake] + [{"p": p}])
+    conn.execute("INSERT INTO raw_api_responses (id,provider_name,endpoint,request_url_hash,request_params_json,"
+                 "response_json,status_code,fetched_at,created_at) VALUES (1,'test','/x','h','{}','{}',200,?,?)",
+                 (NOW, NOW))
+    for who, odds in (("Ann", 1.80), ("Bea", 2.05)):
+        conn.execute("INSERT INTO market_odds_snapshots (event_id,match_id,bookmaker,market_key,market_name,"
+                     "selection_name,odds,source_provider,raw_response_id,fetched_at,created_at) "
+                     "VALUES ('sb-1',1,'Sportsbet','winner_related','Set 1 Winner',?,?,'sportsbet',1,?,?)",
+                     (who, odds, NOW, NOW))
+    predict(conn, 0.30, "2026-12-10T06:00:00Z")
+    latest = predict(conn, 0.62, "2026-12-10T07:00:00Z")
+    conn.commit()
     plain = props.price_date(conn, DATE, NOW)
     witnessed, ids = props.price_date_witnessed(conn, DATE, NOW)
-    assert plain == witnessed and plain[-1] == {"p": pytest.approx(0.6)} and ids == {1: 1}
+    assert plain and plain == witnessed
+    assert {r["market_key"] for r in plain} >= {"first_set_winner_1"}
+    assert ids == {1: latest}
+    assert ids[1] == conn.execute("SELECT MAX(id) FROM predictions WHERE match_id=1").fetchone()[0]
+    assert all(json.loads(r["pricing_evidence_json"])["quote"]["id"] for r in plain)

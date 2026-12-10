@@ -19,6 +19,9 @@ from tennis_wc.pricing.props import PRICED_FAMILIES
 from tennis_wc.select.featured import _utc
 from tennis_wc.select.learning_seal import default_output_root, resolve_event_start
 
+# Spread families grade player A's margin for BOTH rows; the bet is on A when side == 'over', on B otherwise.
+_SPREAD_FAMILIES = frozenset({'player_game_handicap', 'player_first_set_game_handicap', 'player_set_handicap'})
+
 SCHEMA_VERSION = 1
 SEAL_NAME = "prop_seal.json"
 KEY_FIELDS = ("event_id", "market_key", "prop_scope", "subject_player_id", "line", "side")
@@ -36,21 +39,53 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=None) -> Path | None:
-    """Freeze the priced rows of one pricing run. ``now`` = the pricing clock (str or aware datetime)."""
-    moment = _utc(now) if not isinstance(now, datetime) else now
-    if moment is None or moment.tzinfo is None or moment.utcoffset() is None:
+def earliest_known_start(conn, event_id, moment: datetime) -> datetime | None:
+    """Earliest kick-off EVER reported by an observation seen at or before ``moment``.
+
+    Conservative on purpose: a start that was later moved later still counts as passed.
+    """
+    starts = []
+    for raw, observed in conn.execute(
+            "SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?", (event_id,)):
+        seen = _utc(observed)
+        if seen is None or seen > moment:
+            continue
+        try:
+            start = _utc(json.loads(raw).get("start_time_utc"))
+        except (TypeError, ValueError, AttributeError):
+            start = None
+        if start is not None:
+            starts.append(start)
+    return min(starts) if starts else None
+
+
+def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=None,
+                     sealed_at=None) -> Path | None:
+    """Freeze the priced rows of one pricing run.
+
+    ``now`` = the pricing clock (str or aware datetime): prediction/quote evidence is as of then.
+    ``sealed_at`` = the real write-time clock (default: now()); it is what start-time eligibility
+    is judged against and is the immutable snapshot's ``at``.
+    Rows without a quote id are skipped here (never sealed): nothing to audit them against.
+    """
+    priced = _utc(now) if not isinstance(now, datetime) else now
+    if priced is None or priced.tzinfo is None or priced.utcoffset() is None:
         raise ValueError("aware pricing time required")
+    moment = sealed_at or datetime.now(timezone.utc)
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("aware sealing time required")
     if any(not value or Path(value).name != value or value in (".", "..")
            for value in (match_date, run_id)):
         raise ValueError("unsafe snapshot path")
     kept = [r for r in rows if family_for_market(r.get("market_key") or "") in PRICED_FAMILIES]
-    if not kept:
-        return None
     prediction_ids = prediction_ids or {}
     names: dict[int, tuple] = {}
     sealed_rows, event_ids = [], []
     for row in kept:
+        evidence = _load(row.get("pricing_evidence_json"))
+        quote = evidence.get("quote") or {}
+        if quote.get("id") is None:
+            continue
         match_id = int(row["match_id"])
         if match_id not in names:
             meta = conn.execute(
@@ -60,12 +95,14 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             names[match_id] = tuple(meta) if meta else (None,) * 5
             event_ids.append(match_id)
         a_id, b_id, a_name, b_name, market_event_id = names[match_id]
-        evidence = _load(row.get("pricing_evidence_json"))
         fixture = evidence.get("fixture") or {}
-        quote = evidence.get("quote") or {}
         subject = row.get("subject_player_id")
-        position = "A" if subject is not None and subject == a_id else (
+        subject_position = "A" if subject is not None and subject == a_id else (
             "B" if subject is not None and subject == b_id else None)
+        if family_for_market(row.get("market_key") or "") in _SPREAD_FAMILIES:
+            position = {"over": "A", "under": "B"}.get(row.get("side"))
+        else:
+            position = subject_position
         prediction_id = prediction_ids.get(match_id)
         prediction = conn.execute(
             "SELECT feature_set_version, created_at FROM predictions WHERE id=?",
@@ -74,9 +111,10 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             "event_id": match_id,
             "sportsbet_event_id": fixture.get("market_event_id") or market_event_id,
             "market_key": row.get("market_key"), "prop_scope": row.get("prop_scope"),
-            "subject_player_id": subject,
-            "player_name": (a_name if position == "A" else b_name if position == "B" else None),
+            "subject_player_id": subject, "subject_position": subject_position,
             "player_position": position,
+            "player_id": a_id if position == "A" else b_id if position == "B" else None,
+            "player_name": a_name if position == "A" else b_name if position == "B" else None,
             "player_a_id": a_id, "player_b_id": b_id, "player_a_name": a_name, "player_b_name": b_name,
             "line": row.get("line"), "side": row.get("side"), "selection": row.get("selection"),
             "decimal_odds": row.get("decimal_odds"), "quote_id": quote.get("id"),
@@ -87,13 +125,17 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             "match_prediction_at": prediction[1] if prediction else None,
             "match_feature_set_version": prediction[0] if prediction else None,
         })
+    if not sealed_rows:
+        return None
     events = []
     for event_id in event_ids:
         event = resolve_event_start(conn, event_id, moment)
+        earliest = earliest_known_start(conn, event_id, moment)
+        event["earliest_start_utc"] = _iso(earliest) if earliest else None
         event["players"] = (names[event_id][2], names[event_id][3])
         events.append(event)
     payload = {"schema_version": SCHEMA_VERSION, "run_id": run_id, "match_date": match_date,
-               "sealed_at": _iso(moment), "events": events, "rows": sealed_rows}
+               "priced_at": _iso(priced), "sealed_at": _iso(moment), "events": events, "rows": sealed_rows}
     output_root = default_output_root(root)
     destination = (output_root / match_date / "Prop_Seal" / run_id).resolve()
     skills = Path(__file__).resolve().parents[4] / ".agents" / "skills"
@@ -112,31 +154,34 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
 def first_sealed_rows(root, since, until) -> list[dict]:
     """Earliest pre-start sealed row per (event, market, scope, subject, line, side).
 
-    Only seals whose manifest sha256 matches are read; only rows sealed strictly before the
-    event's start as known at sealing time, with that event's status == ok.
+    Only published seals are read: a non-hidden directory whose manifest.json lists the file with a
+    matching sha256. A row counts only if it has a quote id, its event status is ok, and
+    ``sealed_at`` is strictly before the EARLIEST kick-off any observation (seen by then) ever gave.
+    First-seen is decided over ALL history; only afterwards is the since/until window applied.
     """
     output_root = default_output_root(root)
     first: dict[tuple, dict] = {}
     for file in sorted(output_root.glob(f"*/Prop_Seal/*/*/{SEAL_NAME}")):
+        directory = file.parent
+        if directory.name.startswith(".") or directory.name.endswith(".tmp"):
+            continue  # unpublished staging directory
         try:
             raw = file.read_bytes()
-            manifest = json.loads((file.parent / "manifest.json").read_bytes())
+            manifest = json.loads((directory / "manifest.json").read_bytes())
             if not any(f.get("name") == file.name and f.get("sha256") == hashlib.sha256(raw).hexdigest()
                        for f in manifest["files"]):
                 continue
             seal = json.loads(raw)
-            if not since <= str(seal["match_date"]) <= until:
-                continue
             sealed_at = _utc(seal["sealed_at"])
             if sealed_at is None:
                 continue
             starts = {}
             for event in seal["events"]:
-                start = _utc(event.get("start_utc"))
-                if event.get("status") == "ok" and start is not None and sealed_at < start:
-                    starts[event["event_id"]] = event["start_utc"]
+                earliest = _utc(event.get("earliest_start_utc"))
+                if event.get("status") == "ok" and earliest is not None and sealed_at < earliest:
+                    starts[event["event_id"]] = event["earliest_start_utc"]
             for row in seal["rows"]:
-                if row["event_id"] not in starts:
+                if row["event_id"] not in starts or row.get("quote_id") is None:
                     continue
                 key = tuple(row.get(k) for k in KEY_FIELDS)
                 if key in first and first[key]["sealed_at_dt"] <= sealed_at:
@@ -149,5 +194,6 @@ def first_sealed_rows(root, since, until) -> list[dict]:
     out = []
     for row in first.values():
         row.pop("sealed_at_dt")
-        out.append(row)
+        if since <= str(row["match_date"]) <= until:
+            out.append(row)
     return sorted(out, key=lambda r: (r["sealed_at"], r["event_id"], str(r["market_key"]), str(r["side"])))
