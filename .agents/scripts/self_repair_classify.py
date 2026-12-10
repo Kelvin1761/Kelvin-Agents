@@ -291,10 +291,15 @@ def classify(label, manifest, log='', **kwargs):
     always 'report' or 'wait': PR1 can never authorise a repair. Malformed input of any
     shape yields class 'unknown' instead of raising.
     """
+    unknown = {'class': 'unknown', 'evidence': ['unclassifiable input'],
+               'candidate_action': 'report', 'allowed_action': 'report', 'fingerprint': None}
+    if any(kwargs.get(k) is not None and not isinstance(kwargs.get(k), dict) for k in ('lock', 'disk')):
+        return dict(unknown, evidence=['lock/disk observation is not a mapping'])
     try:
         out = _classify(label, manifest, log, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - classification must never break the sweep
-        return {'class': 'unknown', 'evidence': [f'unclassifiable input: {type(exc).__name__}'],
-                'candidate_action': 'report', 'allowed_action': 'report', 'fingerprint': None}
+    except BaseException as exc:  # noqa: BLE001 - classification must never break the sweep
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        return dict(unknown)
     out['allowed_action'] = 'wait' if out['candidate_action'] == 'wait' else 'report'
     return out

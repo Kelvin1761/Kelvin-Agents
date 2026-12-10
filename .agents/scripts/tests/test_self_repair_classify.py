@@ -274,3 +274,9 @@ def test_pr1_never_authorises_and_never_raises():
     for weird in ({'failed_step': loop}, {'operations': 5}, {'reasons': {'a': object()}}, {'label': '\ud800'}):
         r = c.classify('au', {**base, **weird}, resource='x', now=NOW, expected_operation='deploy')
         assert r['allowed_action'] in ('report', 'wait')
+
+
+def test_non_mapping_observation_is_unknown():
+    import self_repair_classify as c
+    r = c.classify('x', {'state': 'success'}, lock=42)
+    assert (r['class'], r['allowed_action']) == ('unknown', 'report')
