@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import fcntl
 import json
 import os
@@ -195,27 +195,86 @@ def render(result, limit=10):
         lines.append('・無')
     return '\n'.join(lines)
 
+LOOKBACK_DAYS = 3
+
+def _sydney_now():
+    return datetime.now(ZoneInfo('Australia/Sydney'))
+
+def _write_heartbeat(base, today, started, status):
+    atomic_json(base / 'bugs/last_run.json', {'date': today, 'started_at': started,
+                                             'completed_at': _sydney_now().isoformat(), 'status': status})
+
+def _load_state(base):
+    path = base / 'bugs/telegram_state.json'
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+    state.setdefault('sent_dates', [])
+    state.setdefault('sent_domains', {})
+    return path, state
+
+def _send(text):
+    """發 primary Telegram；回傳 True = 真發出（disabled／dry_run 唔算）。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared_racing/scripts'))
+    import racing_telegram
+    response = racing_telegram.send_message(text, audience='primary')
+    if not response.get('ok'):
+        raise RuntimeError(f'Telegram 發送失敗：{response.get("status")}')
+    return response.get('status') not in ('disabled', 'dry_run')
+
+def _available(result):
+    return [d for d in DOMAINS if d not in result['missing_domains']]
+
+def _sent_before(state, day):
+    """呢日（賽日）已發過邊啲 domain。舊 sent_dates 係「執行日」語義（嗰陣讀錯咗今日嘅調查檔，
+    發出去嘅唔係嗰個賽日嘅結果），所以回看模式唔當佢已發。"""
+    return set(state['sent_domains'].get(day, ()))
+
+def _run_day(day, base, telegram, force_telegram):
+    """單日（--date）：行為同舊版一樣，一日最多發一次。"""
+    result = _run_locked(day, base)
+    if telegram:
+        path, state = _load_state(base)
+        if force_telegram or day not in state['sent_dates'] and day not in state['sent_domains']:
+            if not _send(render(result, 5)):
+                return result  # 冇真發出：唔記已發，下次照推
+            state['sent_domains'][day] = _available(result)
+            atomic_json(path, state)
+    return result
+
+def _run_lookback(today, base, telegram):
+    """冇 --date：處理今日前 LOOKBACK_DAYS 日＋今日（舊到新）；多日合併成一條 Telegram。"""
+    today_date = date.fromisoformat(today)
+    days = [(today_date - timedelta(days=n)).isoformat() for n in range(LOOKBACK_DAYS, -1, -1)]
+    results = [_run_locked(day, base) for day in days]
+    if telegram:
+        path, state = _load_state(base)
+        due = [r for r in results if set(_available(r)) - _sent_before(state, r['date'])]
+        if due and _send('\n\n'.join(render(r, 5) for r in due)):
+            for r in due:
+                state['sent_domains'][r['date']] = sorted(set(_available(r)) | _sent_before(state, r['date']))
+            atomic_json(path, state)
+    return results
+
 def run(day, base, telegram=False, force_telegram=False):
-    day_date = date.fromisoformat(day)
-    if day != day_date.isoformat():
+    """day=None → 回看模式（回傳 result 列表）；否則單日（回傳 result）。"""
+    if day is not None and day != date.fromisoformat(day).isoformat():
         raise ValueError('日期必須為 YYYY-MM-DD')
     with locked(base):
-        today = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
-        heartbeat = base / 'bugs/last_run.json'
-        started = datetime.now(ZoneInfo('Australia/Sydney')).isoformat()
+        today = _sydney_now().date().isoformat()
+        started = _sydney_now().isoformat()
         try:
-            result = _run_locked(day, base, telegram, force_telegram)
+            if day is None:
+                out = _run_lookback(today, base, telegram)
+            else:
+                out = _run_day(day, base, telegram, force_telegram)
         except Exception:
-            if day == today:
-                atomic_json(heartbeat, {'date': day, 'started_at': started,
-                                        'completed_at': datetime.now(ZoneInfo('Australia/Sydney')).isoformat(), 'status': 'failed'})
+            if day is None or day == today:
+                _write_heartbeat(base, today, started, 'failed')
             raise
-        if day == today:
-            atomic_json(heartbeat, {'date': day, 'started_at': started,
-                                    'completed_at': datetime.now(ZoneInfo('Australia/Sydney')).isoformat(), 'status': 'succeeded'})
-        return result
+        if day is None or day == today:
+            _write_heartbeat(base, today, started, 'succeeded')
+        return out
 
-def _run_locked(day, base, telegram, force_telegram):
+def _run_locked(day, base):
     day_date = date.fromisoformat(day)
     findings, missing = read_findings(base, day)
     data = registry(base)
@@ -254,26 +313,13 @@ def _run_locked(day, base, telegram, force_telegram):
     atomic_json(base / 'bugs/registry.json', data)
     atomic_json(base / 'bugs/daily' / (day + '.json'), result)
     (base / 'bugs/daily' / (day + '.md')).write_text(render(result) + '\n', encoding='utf-8')
-    state_path = base / 'bugs/telegram_state.json'
-    state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'sent_dates': []}
-    if telegram and (force_telegram or day not in state['sent_dates']):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared_racing/scripts'))
-        import racing_telegram
-        response = racing_telegram.send_message(render(result, 5), audience='primary')
-        if not response.get('ok'):
-            raise RuntimeError(f'Telegram 發送失敗：{response.get("status")}')
-        if response.get('status') in ('disabled', 'dry_run'):
-            return result  # 冇真發出：唔記已發，下次照推
-        if day not in state['sent_dates']:
-            state['sent_dates'].append(day)
-        atomic_json(state_path, state)
     return result
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('run')
-    p.add_argument('--date', default=datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat())
+    p.add_argument('--date', default=None, help='只處理呢日；冇俾 = 回看今日前 3 日＋今日')
     p.add_argument('--telegram', action='store_true')
     p.add_argument('--force-telegram', action='store_true', help='同一日期再次發送（需要 --telegram）')
     sub.add_parser('list')
@@ -287,7 +333,10 @@ def main():
     if args.command == 'run':
         if args.force_telegram and not args.telegram:
             parser.error('--force-telegram 需要 --telegram')
-        print(render(run(args.date, base, args.telegram, args.force_telegram)))
+        if args.force_telegram and args.date is None:
+            parser.error('--force-telegram 需要 --date（只限單日模式）')
+        out = run(args.date, base, args.telegram, args.force_telegram)
+        print('\n\n'.join(render(r) for r in out) if isinstance(out, list) else render(out))
         return
     with locked(base):
         data = registry(base)

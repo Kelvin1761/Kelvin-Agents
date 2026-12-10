@@ -233,3 +233,86 @@ def test_new_seed_cluster_matching_and_regex_valid(tmp_path):
     assert triage.match_bug(bugs, 'au', finding('生涯10場但缺其他記錄', 'data_gap')) is None
     assert triage.match_bug(bugs, 'hkjc', finding('晨操檔練馬師欄位自相矛盾', 'extraction_error')) is None
     assert triage.match_bug(bugs, 'au', finding('trackwork_trend_score 同為 60.0', 'model_misuse')) is None
+
+
+# ---- 回看模式（冇 --date）----
+def freeze_today(monkeypatch, iso):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(triage, '_sydney_now',
+                        lambda: datetime.fromisoformat(iso + 'T09:30:00').replace(tzinfo=ZoneInfo('Australia/Sydney')))
+
+
+def fake_telegram(monkeypatch):
+    calls = []
+    monkeypatch.setitem(sys.modules, 'racing_telegram',
+                        SimpleNamespace(send_message=lambda text, **kw: calls.append((text, kw)) or {'ok': True}))
+    return calls
+
+
+def test_lookback_reads_yesterdays_named_investigation(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    write_review(tmp_path, 'au', '2026-12-09', [finding('試閘負名次')])
+    results = triage.run(None, tmp_path)
+    assert [r['date'] for r in results] == ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10']
+    by_day = {r['date']: r for r in results}
+    assert by_day['2026-12-09']['total'] == 1
+    assert 'au' not in by_day['2026-12-09']['missing_domains']
+    assert by_day['2026-12-10']['total'] == 0
+    assert (tmp_path / 'bugs/daily/2026-12-09.json').exists()
+    triage.run(None, tmp_path)  # 冪等
+    bug = next(b for b in triage.registry(tmp_path)['bugs'] if b['id'] == 'AU-FORMLINE-TRIAL')
+    assert bug['count'] == 1
+
+
+def test_lookback_telegram_resends_only_for_new_domain(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-09', [finding('試閘負名次')])
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 1 and calls[0][1] == {'audience': 'primary'}
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 1  # 冇新 domain
+    write_review(tmp_path, 'tennis', '2026-12-09', [finding('某網球異常')])
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 2
+    state = json.loads((tmp_path / 'bugs/telegram_state.json').read_text())
+    assert state['sent_domains']['2026-12-09'] == ['au', 'tennis']
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 2
+
+
+def test_lookback_multiple_days_single_message_and_none_when_empty(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    triage.run(None, tmp_path, telegram=True)
+    assert calls == []  # 四個 domain 全冇檔，唔發
+    write_review(tmp_path, 'au', '2026-12-08', [finding('試閘負名次')])
+    write_review(tmp_path, 'hkjc', '2026-12-09', [finding('某異常')])
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 1
+    assert '每日問題板 2026-12-08' in calls[0][0] and '每日問題板 2026-12-09' in calls[0][0]
+    assert '每日問題板 2026-12-10' not in calls[0][0]
+
+
+def test_lookback_ignores_legacy_run_date_sent_dates(tmp_path, monkeypatch):
+    # 舊 sent_dates 記嘅係執行日（當日讀錯檔），唔代表嗰個賽日嘅結果發過
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    triage.atomic_json(tmp_path / 'bugs/telegram_state.json', {'sent_dates': ['2026-12-09']})
+    write_review(tmp_path, 'au', '2026-12-09', [finding('試閘負名次')])
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 1 and '每日問題板 2026-12-09' in calls[0][0]
+    triage.run(None, tmp_path, telegram=True)
+    assert len(calls) == 1
+
+
+def test_lookback_heartbeat_is_sydney_today(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    triage.run(None, tmp_path)
+    hb = json.loads((tmp_path / 'bugs/last_run.json').read_text())
+    assert hb['date'] == '2026-12-10' and hb['status'] == 'succeeded'
+    monkeypatch.setattr(triage, 'read_findings', lambda *a: (_ for _ in ()).throw(ValueError('x')))
+    with pytest.raises(ValueError):
+        triage.run(None, tmp_path)
+    assert json.loads((tmp_path / 'bugs/last_run.json').read_text())['status'] == 'failed'
