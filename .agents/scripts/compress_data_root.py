@@ -5,10 +5,11 @@
 JSON／markdown，壓縮後細 ~78%，而 APFS 透明壓縮令路徑、內容、mtime 全部唔變 ——
 讀檔嘅 code 一行都唔使改，manifest 嘅 sha256 照對得上。
 
-逐個檔做：ditto --hfsCompression 去同一 volume 嘅 staging → 核對 sha256 →
+逐個檔做：aa 去同一 volume 嘅 staging → 核對 sha256 →
 os.replace 換入原位（原子操作，冇「檔案暫時唔見咗」嘅空窗）。
 會原地寫嘅檔（DB、append log、lock）唔郁；啱啱寫完嘅檔（< --min-age-days）唔郁；
-hardlink 唔郁。之後有人覆寫個檔，佢只係變返未壓縮，唔會壞。
+hardlink 唔郁。冇寫入端共鎖：最後檢查同換檔之間仍有競態，
+可能覆蓋同時寫入；換檔後檢查只可盡量偵測，唔保證防止資料流失。
 
   python3 compress_data_root.py ~/WongChoiData               # 真做
   python3 compress_data_root.py ~/WongChoiData --dry-run     # 只數
@@ -16,14 +17,17 @@ hardlink 唔郁。之後有人覆寫個檔，佢只係變返未壓縮，唔會�
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
 import time
+import tempfile
 from pathlib import Path
 
 UF_COMPRESSED = 0x20  # sys/stat.h；os.stat 冇匯出呢個常數
@@ -31,7 +35,8 @@ MIN_BYTES = 16 * 1024
 STAGING_NAME = ".compress-staging"
 SKIP_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".jsonl", ".log", ".lock", ".pid", ".tmp"}
 SKIP_NAME_ENDINGS = ("-wal", "-shm", "-journal")
-SKIP_DIRS = {".git", STAGING_NAME, "__pycache__", ".venv"}
+# TODO: Sportsbet 寫入端共用鎖完成之前，唔可以壓縮其 cache。
+SKIP_DIRS = {".git", STAGING_NAME, "__pycache__", ".venv", ".sportsbet_cache"}
 
 
 def _sha256(path: Path) -> str:
@@ -48,12 +53,19 @@ def _eligible(path: Path, st: os.stat_result, cutoff: float) -> bool:
     if st.st_size < MIN_BYTES or st.st_flags & UF_COMPRESSED or st.st_mtime > cutoff:
         return False
     name = path.name
-    return path.suffix.lower() not in SKIP_SUFFIXES and not name.endswith(SKIP_NAME_ENDINGS)
+    return (path.suffix.lower() not in SKIP_SUFFIXES and not name.endswith(SKIP_NAME_ENDINGS)
+            and not re.search(r"\.tmp\d+$", name))
 
 
 def candidates(root: Path, cutoff: float):
+    cache = os.environ.get("WC_SB_CACHE")
+    cache_path = Path(cache).expanduser().resolve() if cache else None
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        if cache_path and Path(dirpath).resolve().is_relative_to(cache_path):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS
+                       and (not cache_path or not (Path(dirpath) / d).resolve().is_relative_to(cache_path))]
         for name in filenames:
             path = Path(dirpath) / name
             try:
@@ -64,65 +76,106 @@ def candidates(root: Path, cutoff: float):
                 yield path, st
 
 
-def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[str, int]:
-    """Return (outcome, allocated bytes after). Outcome: compressed / incompressible / changed / failed."""
-    tmp = staging / f"{os.getpid()}-{before.st_ino}.part"
-    tmp.unlink(missing_ok=True)
+def _aa_copy(path: Path, dest: Path) -> bool:
+    """Stream an archive into same-volume extraction; never overwrite source."""
     try:
-        if subprocess.run(["ditto", "--hfsCompression", str(path), str(tmp)],
-                          capture_output=True).returncode != 0:
-            return "failed", 0
-        after = tmp.lstat()
-        if not after.st_flags & UF_COMPRESSED:
-            return "incompressible", 0
-        if after.st_size != before.st_size or _sha256(tmp) != _sha256(path):
-            return "failed", 0
-        now = path.lstat()
-        if (now.st_ino, now.st_size, now.st_mtime_ns) != (before.st_ino, before.st_size, before.st_mtime_ns):
-            return "changed", 0
-        os.replace(tmp, path)
-        return "compressed", after.st_blocks * 512
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def ditto_compresses(staging: Path) -> bool:
-    """呢部機嘅 `ditto --hfsCompression` 仲會唔會真係壓縮？
-
-    2026-11-21 實測 macOS 27.2.1：ditto 照樣 exit 0，但新檔冇 UF_COMPRESSED、
-    大細一樣。冇呢個探測，每晚 job 會逐個檔 copy 一次再丟走（最多 30 分鐘、寫幾 GB），
-    然後報「全部 incompressible」—— 睇落好似正常，其實咩都冇做。
-    """
-    src = staging / f"{os.getpid()}-probe.json"
-    dst = staging / f"{os.getpid()}-probe.part"
-    try:
-        src.write_bytes(b'{"probe": "compressible"}\n' * 4096)
-        if subprocess.run(["ditto", "--hfsCompression", str(src), str(dst)],
-                          capture_output=True).returncode != 0:
-            return False
-        return bool(dst.lstat().st_flags & UF_COMPRESSED)
+        with tempfile.TemporaryDirectory(dir=dest) as extracted:
+            archive = subprocess.Popen(["aa", "archive", "-d", str(path.parent),
+                                        "-include-path", path.name], stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                result = subprocess.run(["aa", "extract", "-d", extracted, "-afsc-all"],
+                                        stdin=archive.stdout, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL)
+            finally:
+                archive.stdout.close()
+            if archive.wait() != 0 or result.returncode != 0:
+                return False
+            os.replace(Path(extracted) / path.name, dest / "result")
+            return True
     except OSError:
         return False
-    finally:
-        src.unlink(missing_ok=True)
-        dst.unlink(missing_ok=True)
+
+
+def _xattrs(path: Path) -> dict[str, bytes]:
+    names = subprocess.run(["/usr/bin/xattr", str(path)], capture_output=True, check=True).stdout
+    return {name: bytes.fromhex(subprocess.run(
+        ["/usr/bin/xattr", "-px", name, str(path)], capture_output=True, check=True
+    ).stdout.decode("ascii")) for name in names.decode("utf-8").splitlines()}
+
+
+def _acl(path: Path) -> bytes:
+    output = subprocess.run(["/bin/ls", "-lde", str(path)], capture_output=True, check=True).stdout
+    return b"\n".join(output.splitlines()[1:])
+
+
+def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[str, int]:
+    """Verify content and metadata before replacing a still-unchanged source."""
+    with tempfile.TemporaryDirectory(dir=staging) as work:
+        work = Path(work)
+        try:
+            if not _aa_copy(path, work):
+                return "failed", 0
+            tmp = work / "result"
+            after = tmp.lstat()
+            if not after.st_flags & UF_COMPRESSED:
+                return "incompressible", 0
+            if (after.st_size != before.st_size or after.st_mtime_ns != before.st_mtime_ns
+                    or stat.S_IMODE(after.st_mode) != stat.S_IMODE(before.st_mode)
+                    or (after.st_uid, after.st_gid) != (before.st_uid, before.st_gid)
+                    or (after.st_flags & ~UF_COMPRESSED) != (before.st_flags & ~UF_COMPRESSED)
+                    or _acl(tmp) != _acl(path) or _xattrs(tmp) != _xattrs(path)
+                    or _sha256(tmp) != _sha256(path)):
+                return "failed", 0
+            original = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                now = path.lstat()
+                if (now.st_ino, now.st_size, now.st_mtime_ns, now.st_ctime_ns, now.st_nlink) != (
+                    before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_nlink):
+                    return "changed", 0
+                os.replace(tmp, path)
+                replaced = path.lstat()
+                # APFS 取代時會更新被移除 inode 的 ctime，不能用作換檔後比較。
+                old = os.fstat(original)
+                if ((replaced.st_dev, replaced.st_ino) != (after.st_dev, after.st_ino)
+                        or old.st_mtime_ns != now.st_mtime_ns):
+                    return "changed", 0
+                return "compressed", after.st_blocks * 512
+            finally:
+                os.close(original)
+        except (OSError, subprocess.CalledProcessError):
+            return "failed", 0
+
+
+def aa_compresses(staging: Path) -> bool:
+    """Test actual filesystem compression, not just tool exit status."""
+    try:
+        with tempfile.TemporaryDirectory(dir=staging) as work:
+            work = Path(work)
+            src = work / "probe.json"
+            src.write_bytes(b'{"probe": "compressible"}\n' * 4096)
+            out = work / "out"
+            out.mkdir()
+            return _aa_copy(src, out) and bool((out / "result").lstat().st_flags & UF_COMPRESSED)
+    except OSError:
+        return False
 
 
 def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -> dict:
     root = root.expanduser().resolve()
-    summary = {"root": str(root), "dry_run": dry_run, "compressed": 0, "incompressible": 0,
+    summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "root": str(root), "dry_run": dry_run, "compressed": 0, "incompressible": 0,
                "changed": 0, "failed": 0, "bytes_before": 0, "bytes_after": 0, "budget_exhausted": False}
-    if platform.system() != "Darwin" or shutil.which("ditto") is None:
-        summary["skipped"] = "needs macOS ditto"
+    if platform.system() != "Darwin" or shutil.which("aa") is None:
+        summary["skipped"] = "needs macOS aa"
         return summary
     cutoff = time.time() - min_age_days * 86400
     deadline = time.monotonic() + time_budget
     staging = root / STAGING_NAME
     if not dry_run:
         staging.mkdir(exist_ok=True)
-        if not ditto_compresses(staging):
+        if not aa_compresses(staging):
             shutil.rmtree(staging, ignore_errors=True)
-            summary["skipped"] = "ditto --hfsCompression no longer compresses on this macOS"
+            summary["skipped"] = "aa compression probe failed"
             return summary
     try:
         for path, st in candidates(root, cutoff):
@@ -150,17 +203,28 @@ def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("--min-age-days", type=float, default=3)
+    parser.add_argument("root", type=Path, nargs="+")
+    parser.add_argument("--min-age-days", type=float, default=7)
     parser.add_argument("--time-budget", type=float, default=1800, help="秒；夠鐘就停，下次續做")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    if not args.root.expanduser().is_dir():
-        print(json.dumps({"root": str(args.root), "skipped": "missing"}))
-        return 0
-    summary = run(args.root, min_age_days=args.min_age_days, time_budget=args.time_budget, dry_run=args.dry_run)
-    print(json.dumps(summary, ensure_ascii=False))
-    return 1 if summary["failed"] else 0
+    failed = False
+    for root in args.root:
+        if not root.expanduser().is_dir():
+            print(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "root": str(root.expanduser().resolve()), "skipped": "missing"}))
+            continue
+        resolved = str(root.expanduser().resolve())
+        print(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "root": resolved,
+                          "skipped": "run started but did not finish"}), flush=True)
+        try:
+            summary = run(root, min_age_days=args.min_age_days, time_budget=args.time_budget, dry_run=args.dry_run)
+        except OSError as exc:
+            summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "root": resolved,
+                       "failed": str(exc)}
+        print(json.dumps(summary, ensure_ascii=False), flush=True)
+        failed |= bool(summary.get("failed") or summary.get("skipped"))
+    return int(failed)
+
 
 
 if __name__ == "__main__":

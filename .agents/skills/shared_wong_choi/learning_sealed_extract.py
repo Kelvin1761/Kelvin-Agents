@@ -332,12 +332,100 @@ def _nba(manifest, sources, key, atom, *, time_only=False, include_unmatched=Fal
     return result
 
 
+def _tennis_number(text):
+    """The single numeric line written in a selection such as 'Over 21.5'."""
+    parts = [w for w in str(text or '').replace('(', ' ').replace(')', ' ').split()
+             if w.lstrip('+-').replace('.', '', 1).isdigit()]
+    return float(parts[0]) if len(parts) == 1 else None
+
+
+def _tennis_subject(p):
+    """(subject name, other name) for a player-scoped prop, from frozen positions only."""
+    a = str(p.get('player_a_name') or '').strip().lower()
+    b = str(p.get('player_b_name') or '').strip().lower()
+    subject = p.get('subject_player_id')
+    if not a or not b or a == b or a in b or b in a or subject is None:
+        return None
+    if subject == p.get('player_a_id'):
+        return a, b
+    if subject == p.get('player_b_id'):
+        return b, a
+    return None
+
+
+_TENNIS_MARGIN_SCOPES = ('player_game_margin', 'player_first_set_game_margin', 'player_set_margin')
+
+
+def _tennis_quote_direction(p, q):
+    """Accept only a receipt proven to be the frozen market, player, line and direction."""
+    side = p.get('direction')
+    selection = str(p.get('selection') or '').strip().lower()
+    receipt = str(q.get('selection_name') or '').strip().lower()
+    market = str(q.get('market_name') or '').strip().lower()
+    if side not in ('over', 'under') or not receipt:
+        return False
+    scoped = p.get('subject_player_id') is not None or str(p.get('prop_scope') or '').startswith('player_')
+    margin = p.get('prop_scope') in _TENNIS_MARGIN_SCOPES
+    if margin:
+        # Spread rows all carry subject A; the bet is on A for 'over', on B for 'under'.
+        a = str(p.get('player_a_name') or '').strip().lower()
+        b = str(p.get('player_b_name') or '').strip().lower()
+        who = None if not a or not b or a == b or a in b or b in a else ((a, b) if side == 'over' else (b, a))
+    else:
+        who = _tennis_subject(p) if scoped else None
+    if scoped and who is None:
+        return False  # cannot prove which player the receipt belongs to
+    if who is not None:
+        text = market + ' ' + receipt
+        if who[0] not in text or who[1] in text.replace(who[0], ''):
+            return False
+    if selection.startswith(('over ', 'under ')):
+        line = p.get('line')
+        return (selection.split()[0] == side and receipt.split()[0] == side
+                and type(line) in (int, float) and line == p.get('feed_line') == q.get('line')
+                and _tennis_number(selection) == float(line) and _tennis_number(receipt) == float(line))
+    if selection == 'yes':
+        return side == 'over' and who is not None and receipt.split()[-1] == 'yes'
+    a = str(p.get('player_a_name') or '').strip().lower()
+    b = str(p.get('player_b_name') or '').strip().lower()
+    if not a or not b or a == b:
+        return False
+    if margin:
+        name = a if side == 'over' else b
+        def spread_value(text):
+            text = text.replace('−', '-').replace('＋', '+')
+            match = re.fullmatch(re.escape(name) + r'\s+\(?\s*([+-]?\s*\d+(?:\.\d+)?)\s*\)?', text)
+            return float(match.group(1).replace(' ', '')) if match else None
+        expected = -p['line'] if side == 'over' else p['line']
+        return (spread_value(selection) == expected and spread_value(receipt) == expected
+                and p.get('feed_line') == expected)
+    if selection != receipt:
+        return False
+    return side == 'over' and receipt in (a, b)
+
+
+def _tennis_ordered(selected, q):
+    """Inputs -> pricing -> decision: every input the price used predates the pricing clock."""
+    priced = _utc(selected.get('prediction_at'))
+    if priced is None:
+        return False
+    times = [q.get('fetched_at'), q.get('created_at'), selected.get('match_prediction_at'),
+             *selected.get('dependency_times', [])]
+    try:
+        return all(t is not None and _utc(t) is not None and _utc(t) <= priced for t in times)
+    except (TypeError, ValueError):
+        return False
+
+
 def _tennis(manifest, sources, key, atom, *, time_only=False):
     if set(key) != {'match_id', 'prop_id'} or any(type(key[k]) not in (int, str) or not str(key[k]) for k in key):
         raise ValueError('incomplete_entity_key')
     if 'learning_seal.json' not in sources:
         raise ValueError('no_seal')
     seal = _json(sources['learning_seal.json'])
+    version = seal.get('schema_version', 1)
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('unavailable')
     if seal.get('match_date') != manifest.get('event_id') or _utc(seal['decided_at']) != _utc(manifest['created_at']):
         raise ValueError('entity_key_mismatch')
     event = _one([e for e in seal['events'] if type(e.get('event_id')) is type(key['match_id']) and e['event_id'] == key['match_id']], 'entity_key_mismatch')
@@ -351,6 +439,7 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
     if not candidates:
         raise ValueError('unavailable')
     start = min(_utc(v) for v in candidates).isoformat()
+    selected = None
     if not time_only:
         if status != 'ok':
             raise ValueError('unavailable')
@@ -365,8 +454,45 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         if not any(_tennis_before_decision(p.get('priced_at'), seal['decided_at'])
                    and _tennis_before_decision(p.get('quote_at'), seal['decided_at']) for p in live):
             raise ValueError('unavailable')
-    return {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
-            'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status}
+        if version == 2:
+            selected = _one(live, 'unavailable')
+            q = selected.get('quote') or {}
+            players = (selected.get('player_a_id'), selected.get('player_b_id'))
+            if (None in players or players[0] == players[1]
+                    or players != (selected.get('fixture_player_a_id'), selected.get('fixture_player_b_id'))
+                    or not selected.get('sportsbet_event_id')
+                    or str(q.get('event_id')) != str(selected['sportsbet_event_id'])
+                    or q.get('match_id') != key['match_id']
+                    or q.get('source_provider') not in ('sportsbet', 'sportsbet_scrape')
+                    or not selected.get('feed_market_key') or not selected.get('feed_market_name')
+                    or not selected.get('feed_selection_name')
+                    or not selected.get('market_key') or selected.get('line') is None
+                    or not _tennis_quote_direction(selected, q)
+                    or not _tennis_before_decision(selected.get('prediction_at'), seal['decided_at'])
+                    or selected.get('match_prediction_id') is None
+                    or not _tennis_ordered(selected, q)
+                    or q.get('market_key') != selected.get('feed_market_key')
+                    or q.get('market_name') != selected.get('feed_market_name')
+                    or q.get('selection_name') != selected.get('feed_selection_name')
+                    or q.get('line') != selected.get('feed_line')
+                    or q.get('odds') != selected.get('price')
+                    or selected.get('selection') != selected.get('side')
+                    or selected.get('is_point_in_time') != 1
+                    or not _tennis_before_decision(q.get('fetched_at'), seal['decided_at'])
+                    or not selected.get('dependency_times')
+                    or not all(_tennis_before_decision(t, seal['decided_at']) for t in selected['dependency_times'])):
+                raise ValueError('unavailable')
+    result = {'entity_key': key, 'atom': atom, 'decision_at': manifest['created_at'],
+              'event_start': start, 'cutoff': start, 'event_id': key['match_id'], 'status': status,
+              'seal_version': version, 'model_prob_raw': None}
+    if selected is not None:
+        probability = selected.get('model_prob_raw')
+        if type(probability) in (int, float) and math.isfinite(probability) and 0 < probability < 1:
+            result['model_prob_raw'] = probability
+        result['model_version'] = selected.get('model_version') or selected.get('match_feature_set_version')
+        result['player_ids'] = [selected['player_a_id'], selected['player_b_id']]
+        result['sportsbet_event_id'] = selected['sportsbet_event_id']
+    return result
 
 
 EXTRACTORS = {
@@ -869,7 +995,7 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
             from learning_split import _tennis_db
             tennis_db = _tennis_db()
         db = sqlite3.connect(Path(tennis_db).resolve().as_uri() + '?mode=ro', uri=True)
-        db.execute('SELECT match_id, fixture_json, observed_at FROM fixture_observations LIMIT 0')
+        db.execute('SELECT match_id, fixture_json, observed_at, observation_kind FROM fixture_observations LIMIT 0')
     except (OSError, sqlite3.Error, ValueError):
         if db is not None:
             db.close()
@@ -895,21 +1021,43 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                     check = 'db_unavailable'
                 else:
                     try:
-                        rows = db.execute('SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
+                        rows = db.execute('SELECT fixture_json, observed_at, observation_kind FROM fixture_observations WHERE match_id=?', (group_key[1],)).fetchall()
                         if not rows:
                             raise ValueError('missing fixture history')
-                        for raw, observed in rows:
+                        decided = _utc(ev['decision_at'])
+                        for raw, observed, kind in rows:
                             observed_at = _utc(observed)
-                            value = _json(raw.encode('utf-8')).get('start_time_utc')
+                            fixture = _json(raw.encode('utf-8'))
+                            if (observed_at > decided and
+                                    (kind == 'NOT_LISTED' or
+                                     (kind == 'REFRESH' and fixture.get('fixture_status') == 'NOT_LISTED'))):
+                                # A normal Sportsbet delisting seen AFTER the seal must not change
+                                # whether an already-sealed sample qualifies (post-decision leakage).
+                                continue
+                            if kind not in ('CREATED', 'REFRESH'):
+                                missed = True
+                            if fixture.get('fixture_status', 'ACTIVE') != 'ACTIVE':
+                                missed = True
+                            if ev.get('seal_version') == 2:
+                                ids = [fixture.get('player_a_id'), fixture.get('player_b_id')]
+                                if all(v is not None for v in ids) and ids != ev['player_ids']:
+                                    missed = True
+                                event_id = fixture.get('market_event_id')
+                                if event_id and str(event_id) != str(ev['sportsbet_event_id']):
+                                    missed = True
+                            value = fixture.get('start_time_utc')
                             if value is None:
                                 continue
                             start = _utc(value)
-                            if observed_at <= _utc(ev['observed_at']) and start < _utc(ev['observed_at']) and start not in sealed_starts.get(group_key, set()):
+                            cutoff = min(cutoff, start)
+                            if start <= _utc(ev['observed_at']) and start not in sealed_starts.get(group_key, set()):
                                 missed = True
                     except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError):
                         check = 'db_unavailable'
                 if missed or check != 'checked':
                     excluded['unverifiable'] += 1
+                elif _utc(ev['observed_at']) >= cutoff:
+                    excluded['order'] += 1
                 else:
                     samples.append({**ev, 'cutoff': cutoff.isoformat(), 'fixture_db_check': check})
     if db is not None:

@@ -39,13 +39,17 @@ def test_installer_timeout_retains_bounded_stage_output(tmp_path):
 
 @pytest.mark.parametrize("parent_exits", [False, True])
 def test_owned_descendants_stop_before_return(tmp_path, parent_exits):
+    # 計時要耐負載：0.4 秒 timeout 喺忙機開唔切兩個 Python（12-10／12-11 兩次擋 release）。
+    # timeout 3 秒；孫程序要遲過 timeout 先寫，先量到「timeout 之後有冇殺晒」。
+    timeout = 3.0
+    child_delay = timeout + 1.5
     child_pid = tmp_path / "child.pid"
     mutation = tmp_path / "late-write"
     child = (
         "import os,signal,time; from pathlib import Path; "
         "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
         f"Path({str(child_pid)!r}).write_text(str(os.getpid())); "
-        f"time.sleep(1); Path({str(mutation)!r}).write_text('unsafe')"
+        f"time.sleep({child_delay}); Path({str(mutation)!r}).write_text('unsafe')"
     )
     parent = (
         "import subprocess,sys,time; "
@@ -60,11 +64,11 @@ def test_owned_descendants_stop_before_return(tmp_path, parent_exits):
             result = activation._run_installer(tmp_path, sys.executable, "-c", parent, timeout=5)
             assert result.returncode == 0
         else:
-            result = activation._run_installer(tmp_path, sys.executable, "-c", parent, timeout=0.4)
+            result = activation._run_installer(tmp_path, sys.executable, "-c", parent, timeout=timeout)
             assert result.returncode == 124
             assert "timed out" in result.stderr
         assert child_pid.exists(), "fixture child must start before timeout"
-        time.sleep(1.1)
+        time.sleep(child_delay + 0.5)
         assert not mutation.exists(), "installer descendants must not race rollback"
     finally:
         if child_pid.exists():

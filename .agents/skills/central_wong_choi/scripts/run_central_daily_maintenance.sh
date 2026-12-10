@@ -36,7 +36,7 @@ rc=0
 /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/offload_prediction_snapshots.py" \
   --time-budget 900 || true
 
-# 備份做完先至壓縮：3 日以上嘅資料檔轉 APFS 透明壓縮（路徑、內容、mtime 唔變，
+# 備份做完先至壓縮：7 日以上嘅資料檔轉 APFS 透明壓縮（路徑、內容、mtime 唔變，
 # 讀檔 code 唔使改）。2026-11-01 內置碟淨 4.8GB —— snapshot 每次成份複製，
 # 一個月加 7GB。夠鐘就停、下次續做；失敗唔影響 durability 嘅退出碼。
 /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/compress_data_root.py" \
