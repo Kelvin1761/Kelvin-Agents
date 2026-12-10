@@ -387,3 +387,35 @@ def test_spread_receipt_for_the_wrong_player_is_rejected(monkeypatch):
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     wrong = dict(CASES['player_game_margin_A_lays_B'], selection='Ann Lee (+2.5)')  # under row but A's receipt
     assert not run([_formal(**wrong)])['samples']
+
+
+@pytest.mark.parametrize('scope', ['player_game_margin', 'player_first_set_game_margin', 'player_set_margin'])
+def test_real_priced_spread_rows_match_sealed_receipts(monkeypatch, scope):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4] / 'tennis-wong-choi' / 'src'))
+    from tennis_wc.pricing.props import _spread_rows
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    meta = {'id': 1, 'player_a_id': 3, 'player_b_id': 4, 'a_name': 'Ann Lee', 'b_name': 'Bea Kim'}
+    quote = {'a': {'odds': 2.0, 'handicap': -1.5}, 'b': {'odds': 2.0, 'handicap': 1.5},
+             'a_name': 'Ann Lee -1.5', 'b_name': 'Bea Kim +1.5',
+             'market_key': 'm', 'market_name': 'Game Handicap'}
+    rows = _spread_rows(meta, 'Ann Lee vs Bea Kim', '2026-12-09', 'm', scope, quote, 0.3, -1.2, 0.1, strip=False)
+    assert len(rows) == 2
+    for row in rows:
+        item = _formal('Game Handicap', row['feed_selection_name'], scope=scope, subject=3,
+                       direction=row['side'], line=row['line'], feed_line=row['feed_line'],
+                       pick_selection=row['selection'])
+        assert run([item])['samples']
+
+
+@pytest.mark.parametrize('kind', ['EVENT_PAIR_CONFLICT', 'SUPERSEDED'])
+@pytest.mark.parametrize('observed', ['2026-12-09T11:30:00Z', '2026-12-09T14:00:00Z'])
+def test_conflict_with_not_listed_status_always_quarantines(tmp_path, monkeypatch, kind, observed):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    db = tmp_path / 'conflict.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('CREATE TABLE fixture_observations (match_id, fixture_json, observed_at, observation_kind)')
+        conn.execute('INSERT INTO fixture_observations VALUES (1, ?, ?, ?)',
+                     (json.dumps({'start_time_utc': '2026-12-09T15:00:00Z', 'fixture_status': 'NOT_LISTED'}), observed, kind))
+    result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
+                                            registered_at='2026-12-09T10:00:00Z')
+    assert not result['samples'] and result['excluded']['unverifiable'] == 1

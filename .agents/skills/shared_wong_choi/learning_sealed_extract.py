@@ -386,15 +386,21 @@ def _tennis_quote_direction(p, q):
                 and _tennis_number(selection) == float(line) and _tennis_number(receipt) == float(line))
     if selection == 'yes':
         return side == 'over' and who is not None and receipt.split()[-1] == 'yes'
-    if selection != receipt:
-        return False
     a = str(p.get('player_a_name') or '').strip().lower()
     b = str(p.get('player_b_name') or '').strip().lower()
     if not a or not b or a == b:
         return False
     if margin:
         name = a if side == 'over' else b
-        return receipt.startswith(name + ' ') and p.get('feed_line') == (-p['line'] if side == 'over' else p['line'])
+        def spread_value(text):
+            text = text.replace('−', '-').replace('＋', '+')
+            match = re.fullmatch(re.escape(name) + r'\s+\(?\s*([+-]?\s*\d+(?:\.\d+)?)\s*\)?', text)
+            return float(match.group(1).replace(' ', '')) if match else None
+        expected = -p['line'] if side == 'over' else p['line']
+        return (spread_value(selection) == expected and spread_value(receipt) == expected
+                and p.get('feed_line') == expected)
+    if selection != receipt:
+        return False
     return side == 'over' and receipt in (a, b)
 
 
@@ -1022,8 +1028,9 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                         for raw, observed, kind in rows:
                             observed_at = _utc(observed)
                             fixture = _json(raw.encode('utf-8'))
-                            if (observed_at > decided
-                                    and (kind == 'NOT_LISTED' or fixture.get('fixture_status') == 'NOT_LISTED')):
+                            if (observed_at > decided and
+                                    (kind == 'NOT_LISTED' or
+                                     (kind == 'REFRESH' and fixture.get('fixture_status') == 'NOT_LISTED'))):
                                 # A normal Sportsbet delisting seen AFTER the seal must not change
                                 # whether an already-sealed sample qualifies (post-decision leakage).
                                 continue
