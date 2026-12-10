@@ -32,7 +32,8 @@ def international_day_stats(path, as_of):
     except (OSError, csv.Error):
         return {}
     names = ('香港盃', '冠軍一哩賽', '主席短途獎', '女皇盃')
-    days = {r['Date'] for r in rows if any(name in (r.get('RaceName') or '') for name in names)}
+    # 歷史 CSV 的 Course 欄實際是賽事名，Going 才是班次／途程；資料由 2024-09 起。
+    days = {r['Date'] for r in rows if any(name in (r.get('Course') or '') for name in names)}
     counts = {}
     for row in rows:
         if row.get('Date') not in days:

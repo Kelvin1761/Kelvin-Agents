@@ -36,7 +36,7 @@ def test_history_only_past_international_meeting_days(tmp_path):
         w.writeheader()
         for date, course in [('2024-12-08', '浪琴香港盃'), ('2025-12-14', '浪琴香港盃'), ('2024-12-09', '普通賽')]:
             for _ in range(5):
-                w.writerow({'Date': date, 'Course': '草地', 'RaceName': course, 'Rank': 2, 'Jockey': '甲', 'Trainer': '乙'})
+                w.writerow({'Date': date, 'Course': course, 'RaceName': '普通賽', 'Rank': 2, 'Jockey': '甲', 'Trainer': '乙'})
     assert foreign_shadow.international_day_stats(str(p), '2025-01-01')[('Jockey', '甲')] == [5, 5]
 
 
@@ -67,7 +67,7 @@ def test_spring_international_meetings_use_race_names(tmp_path):
         w = csv.DictWriter(f, fieldnames=['Date', 'Course', 'RaceName', 'Rank', 'Jockey', 'Trainer'])
         w.writeheader()
         for i, name in enumerate(('富衛保險冠軍一哩賽', '主席短途獎', '富衛保險女皇盃', '浪琴香港盃')):
-            w.writerow({'Date': f'2024-04-0{i+1}', 'Course': '草地', 'RaceName': name, 'Rank': 1, 'Jockey': '甲'})
-            w.writerow({'Date': f'2024-04-0{i+1}', 'Course': '草地', 'RaceName': '普通賽', 'Rank': 2, 'Jockey': '甲'})
-        w.writerow({'Date': '2024-05-01', 'Course': '香港盃', 'RaceName': '普通賽', 'Rank': 1, 'Jockey': '甲'})
+            w.writerow({'Date': f'2024-04-0{i+1}', 'Course': name, 'RaceName': '普通賽', 'Rank': 1, 'Jockey': '甲'})
+            w.writerow({'Date': f'2024-04-0{i+1}', 'Course': '普通賽', 'RaceName': '香港盃', 'Rank': 2, 'Jockey': '甲'})
+        w.writerow({'Date': '2024-05-01', 'Course': '普通賽', 'RaceName': '香港盃', 'Rank': 1, 'Jockey': '甲'})
     assert foreign_shadow.international_day_stats(str(p), '2025-01-01')[('Jockey', '甲')] == [8, 8]
