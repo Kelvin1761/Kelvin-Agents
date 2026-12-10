@@ -162,9 +162,12 @@ def _merge(entry, rec):
     """Merge known race identities, with a finish-based fallback for legacy runs."""
     date, venue, race = _identity(rec)
     # 舊檔缺 is_trial 一直當 False；不猜測其身分。
+    distance = rec.get("distance")
     eligible = [(i, old) for i, old in enumerate(entry["runs"])
                 if _identity(old)[:2] == (date, venue)
-                and bool(rec.get("is_trial")) == bool(old.get("is_trial"))]
+                and bool(rec.get("is_trial")) == bool(old.get("is_trial"))
+                and not (race and _identity(old)[2] and race != _identity(old)[2])
+                and not (distance and old.get("distance") and distance != old.get("distance"))]
     exact = [(i, old) for i, old in eligible
              if race and _identity(old)[2] == race]
     same_finish = [(i, old) for i, old in eligible

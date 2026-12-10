@@ -305,3 +305,16 @@ def test_unique_legacy_duplicate_and_missing_trial_flag():
     # 舊檔缺試閘標記維持視作 False；明確 True 不合併。
     IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': True})
     assert len(entry['runs']) == 2
+
+
+def test_first_start_filters_incompatible_distance_before_counting_candidates():
+    entry = {'runs': []}
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 2}
+    for race, distance in [('1', '1100'), ('5', '1400')]:
+        IDX._merge(entry, {**base, 'race_no': race, 'distance': distance, 'partial': True})
+    IDX._merge(entry, {**base, 'venue': 'First Start Launceston',
+                       'distance': '1100', 'partial': False})
+    assert len(entry['runs']) == 2
+    assert entry['runs'][0]['race_no'] == '1'
+    assert entry['runs'][0]['partial'] is False
+    assert entry['runs'][1]['partial'] is True
