@@ -453,9 +453,9 @@ def main(argv=None):
             os.close(dir_fd)
     state = _complete_state(resolve_arm(arm, folder, HK_RACING), args.arm, arm['manifest_sha256'])
     # Once sealed, first run and every rerun report from the seal itself —
-    # but if this run paused (lock timeout / witness offline) and the seal only
-    # appeared during it, stay paused: its content was never compared this run.
-    if seal_path.exists() and (seal_preexisting or state.get('state') != 'paused'):
+    # but a seal that only appeared during this run is trusted only if this run's
+    # resolver itself sealed it (ready); otherwise its durability was never confirmed.
+    if seal_path.exists() and (seal_preexisting or state.get('state') == 'ready'):
         from datetime import datetime, timezone
         seal = json.loads(seal_path.read_bytes())
         if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']

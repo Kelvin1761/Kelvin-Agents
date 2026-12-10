@@ -460,3 +460,21 @@ def test_paused_resolve_not_overwritten_by_existing_seal(tmp_path, monkeypatch):
     # 下一輪：封印已預先存在 → 照封印報 ready
     monkeypatch.setattr(forward, 'resolve_arm', lambda *a, **k: {'state': 'paused', 'reason': 'witness offline'})
     assert forward.main(['status', '--arm', 'hk'])['state'] == 'ready'
+
+
+
+def test_collecting_resolve_not_overwritten_by_concurrent_seal(tmp_path, monkeypatch):
+    # Sol r3：A 回 collecting 期間 B link 咗封印（未確認落盤），A 唔可以改報 ready
+    import hypothesis_judge, wongchoi_paths
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00', 'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    folder = tmp_path / 'learning/forward/hkjc'
+    folder.mkdir(parents=True)
+    def resolve(*a, **k):
+        (folder / 'hk.sample.json').write_text(json.dumps({'arm_id': 'hk', 'manifest_sha256': 'a', 'cutoff_date': '2026-01-02',
+            'samples': [{'meeting': '2026-01-02 ShaTin', 'race': 1}]}))
+        return {'state': 'collecting'}
+    monkeypatch.setattr(forward, 'resolve_arm', resolve)
+    assert forward.main(['status', '--arm', 'hk'])['state'] != 'ready'
