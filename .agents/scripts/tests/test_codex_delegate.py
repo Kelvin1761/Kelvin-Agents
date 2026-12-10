@@ -1252,3 +1252,50 @@ class ArchiveAccessTest(unittest.TestCase):
                 self.assertNotIn(str(root / "backups"), cmd)
                 ro = cd.build_command("review", Path(tmp), Path(tmp) / "out.md", model="m", read_only=True)
                 self.assertNotIn(str(root / "scratch"), ro)
+
+
+def test_agy_reference_staging(tmp_path, monkeypatch):
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    exclude = tmp_path / "exclude"
+    monkeypatch.setattr(cd, "_git_out", lambda *args: str(exclude))
+    good = tmp_path / "reference.txt"
+    good.write_text("reference", encoding="utf-8")
+    large = tmp_path / "large.txt"
+    large.write_bytes(b"x" * (200 * 1024 + 1))
+    secret = tmp_path / "credentials.json"
+    secret.write_text("secret")
+    link = tmp_path / "linked.txt"
+    link.symlink_to(good)
+    missing = tmp_path / "missing.txt"
+    task = " ".join(map(str, (good, large, secret, link, missing)))
+    result = cd.stage_agy_refs(task, worktree)
+    refs = list((worktree / ".agy_refs").iterdir())
+    assert len(refs) == 1
+    assert refs[0].read_text() == "reference"
+    assert refs[0].stat().st_mode & 0o222 == 0
+    assert f"{good} → .agy_refs/{refs[0].name}" in result
+    assert "/.agy_refs/" in exclude.read_text().splitlines()
+    assert cd.stage_agy_refs(task, worktree) == result
+
+
+def test_agy_sensitive_and_tilde_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    monkeypatch.setattr(cd, "_git_out", lambda *args: str(tmp_path / "exclude"))
+    (tmp_path / "reference.txt").write_text("ok")
+    assert "~/reference.txt → .agy_refs/" in cd.stage_agy_refs("~/reference.txt", worktree)
+    for name in (".wongchoi_data_root", ".env.local", "api_key.txt", "holdout.csv"):
+        path = tmp_path / name
+        path.write_text("private")
+        assert not cd._agy_safe_ref(path)
+    directory = tmp_path / "linked_dir"
+    directory.symlink_to(tmp_path, target_is_directory=True)
+    assert not cd._agy_safe_ref(directory / ".env.local")
+
+
+def test_codex_command_does_not_stage_agy_references(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, "stage_agy_refs", lambda *args: (_ for _ in ()).throw(AssertionError()))
+    cd.build_command("grunt", tmp_path, tmp_path / "out", model="terra")
+    assert not (tmp_path / ".agy_refs").exists()

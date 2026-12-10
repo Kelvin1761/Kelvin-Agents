@@ -1557,6 +1557,95 @@ def changed_files(cwd: Path) -> list[str]:
     return [line[3:] for line in out.splitlines()] if out else []
 
 
+# Brief paths are intentionally conservative: whitespace and shell punctuation delimit paths.
+_AGY_REF_PATH = re.compile(r"(?P<quote>[\"'])(?P<quoted>(?:~/|/)[^\"'\n]+)(?P=quote)|(?<![\w~/])(?:~/|/)[^\s\"'`<>|,;()\[\]{}]+")
+_AGY_SECRET = re.compile(r"(?:^|[._-])(?:key|keys|credential|credentials|secret|secrets|token|tokens|holdout)(?:$|[._-])", re.I)
+
+
+def _agy_safe_ref(path: Path) -> bool:
+    """Reject sensitive components and symlinks, including symlinked parent directories."""
+    import stat
+    parts = path.parts
+    for part in parts:
+        lower = part.lower()
+        if (lower.startswith((".wongchoi_", ".env", "id_rsa", "id_ed25519"))
+                or lower in (".ssh", ".aws", ".gnupg")
+                or "credential" in lower or "holdout" in lower or "apikey" in lower
+                or lower.endswith((".pem", ".key", ".p12", ".pfx"))
+                or _AGY_SECRET.search(lower)):
+            return False
+    try:
+        current = Path(path.anchor)
+        for part in parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                return False
+        info = path.stat()
+        return stat.S_ISREG(info.st_mode) and info.st_size <= 200 * 1024
+    except OSError:
+        return False
+
+
+def stage_agy_refs(task: str, cwd: Path) -> str:
+    """Copy eligible external references into an ignored worktree directory."""
+    import stat
+    candidates = []
+    for match in _AGY_REF_PATH.finditer(task):
+        original = match.group("quoted") or match.group().rstrip(".:!?，。；：）")
+        path = Path(os.path.abspath(os.path.expanduser(original)))
+        if path == cwd or cwd in path.parents or not _agy_safe_ref(path):
+            continue
+        if (original, path) not in candidates:
+            candidates.append((original, path))
+    if not candidates:
+        return task
+    # Git's info/exclude is shared by linked worktrees; git resolves its actual location.
+    exclude = _git_out(cwd, "rev-parse", "--git-path", "info/exclude")
+    if not exclude:
+        raise OSError("無法搵到 git info/exclude")
+    exclude_path = Path(exclude)
+    if not exclude_path.is_absolute():
+        exclude_path = cwd / exclude_path
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
+    if "/.agy_refs/" not in existing.splitlines():
+        with exclude_path.open("a", encoding="utf-8") as f:
+            f.write(("\n" if existing and not existing.endswith("\n") else "") + "/.agy_refs/\n")
+    ref_dir = cwd / ".agy_refs"
+    if ref_dir.is_symlink():
+        raise OSError(".agy_refs 係 symlink")
+    ref_dir.mkdir(mode=0o700, exist_ok=True)
+    copied = []
+    for original, path in candidates:
+        # Recheck immediately before opening; O_NOFOLLOW prevents a final-component swap.
+        if not _agy_safe_ref(path):
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 200 * 1024:
+                    continue
+                content = source.read(200 * 1024 + 1)
+            if len(content) > 200 * 1024:
+                continue
+            name = hashlib.sha256(os.fsencode(str(path))).hexdigest()[:8] + "-" + path.name
+            dest = ref_dir / name
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                out_fd = os.open(dest, flags, 0o400)
+            except FileExistsError:
+                if dest.is_symlink() or not dest.is_file() or dest.read_bytes() != content:
+                    raise OSError(f"參考檔目標已存在：{dest}")
+            else:
+                with os.fdopen(out_fd, "wb") as out:
+                    out.write(content)
+            copied.append(f"參考檔已抄入：{original} → .agy_refs/{name}")
+        except OSError as exc:
+            raise OSError(f"無法複製參考檔 {original}: {exc}") from exc
+    return task + ("\n\n" + "\n".join(copied) if copied else "")
+
+
 def cmd_run_gemini(args) -> int:
     role = args.role
     pool = "agy3p" if role in AGY_ROLES else "gemini"
@@ -1632,6 +1721,8 @@ def cmd_run_gemini(args) -> int:
         if write:
             rules += GEMINI_WRITE_RULES
         preamble = preamble.replace("任務：\n", rules + "\n任務：\n")
+        if write:
+            task = stage_agy_refs(task, cwd)
         brief.write_text(preamble + task.strip() + "\n", encoding="utf-8")
         proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=args.timeout + 60)
