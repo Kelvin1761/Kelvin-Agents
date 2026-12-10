@@ -57,6 +57,20 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                         quote_event_id = row[0]
                 except sqlite3.Error:
                     pass
+                # The match-win prediction pricing used = latest row written no later than the
+                # pricing clock (pricing reads MAX(id); rows are append-only, created_at = write time).
+                prediction = None
+                try:
+                    if pricing.get('priced_at'):
+                        prediction = conn.execute(
+                            'SELECT id, created_at, feature_set_version FROM predictions '
+                            'WHERE match_id=? ORDER BY id DESC', (r[0],)).fetchall()
+                        priced = _utc(pricing['priced_at'])
+                        prediction = next((x for x in prediction
+                                           if _utc(x[1]) is not None and priced is not None
+                                           and _utc(x[1]) <= priced), None)
+                except sqlite3.Error:
+                    prediction = None
                 probability = prop.get('model_prob_raw')
                 if (type(probability) not in (int, float) or not math.isfinite(probability)
                         or not 0 < probability < 1 or probability != r[7]):
@@ -68,6 +82,9 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
                     'direction': prop.get('side'), 'selection': prop.get('selection'),
                     'prop_scope': prop.get('prop_scope'), 'subject_player_id': prop.get('subject_player_id'),
                     'prediction_at': pricing.get('priced_at'),
+                    'match_prediction_id': prediction[0] if prediction else None,
+                    'match_prediction_at': prediction[1] if prediction else None,
+                    'match_feature_set_version': prediction[2] if prediction else None,
                     'feed_market_key': prop.get('feed_market_key'),
                     'feed_market_name': prop.get('feed_market_name'),
                     'feed_selection_name': prop.get('feed_selection_name'),

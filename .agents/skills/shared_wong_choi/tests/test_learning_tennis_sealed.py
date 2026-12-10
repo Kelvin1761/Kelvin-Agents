@@ -191,9 +191,11 @@ def v2_snapshot(**changes):
                 player_a_id=3, player_b_id=4, fixture_player_a_id=3, fixture_player_b_id=4,
                 feed_market_key='m', feed_market_name='Market', feed_selection_name='Over 20', feed_line=20,
                 dependency_times=['2026-12-09T11:30:00Z'],
+                match_prediction_id=7, match_prediction_at='2026-12-09T11:40:00Z',
                 quote={'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape',
                        'market_key': 'm', 'market_name': 'Market', 'selection_name': 'Over 20',
-                       'line': 20, 'odds': 2.0, 'fetched_at': '2026-12-09T11:55:00Z'})
+                       'line': 20, 'odds': 2.0, 'fetched_at': '2026-12-09T11:55:00Z',
+                       'created_at': '2026-12-09T11:55:00Z'})
     pick.update(changes)
     raw = json.dumps(data).encode()
     manifest = json.loads(item['manifest_bytes'])
@@ -272,3 +274,32 @@ def test_transition_or_nonactive_quarantines_whole_match(tmp_path, monkeypatch, 
 def test_v2_rejects_bad_dependencies_and_mismatched_receipt(monkeypatch, changes):
     monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
     assert not run([v2_snapshot(**changes)])['samples']
+
+
+@pytest.mark.parametrize('changes', [
+    {'selection': 'Over 21', 'side': 'Over 21'},                                   # text line != numeric line
+    {'prediction_at': '2026-12-09T11:50:00Z'},                                     # quote 11:55 after pricing
+    {'dependency_times': ['2026-12-09T11:59:00Z']},                                # feature after pricing
+    {'match_prediction_at': '2026-12-09T11:59:00Z'},                               # match prediction after pricing
+    {'match_prediction_id': None},                                                 # prediction clock unknown
+    {'subject_player_id': 3, 'prop_scope': 'player_total_games',                   # player prop, names unknown
+     'player_a_name': None, 'player_b_name': None},
+    {'subject_player_id': 3, 'prop_scope': 'player_total_games',                   # receipt names the other player
+     'player_a_name': 'Ann Lee', 'player_b_name': 'Bea Kim',
+     'quote': {'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape', 'market_key': 'm',
+               'market_name': 'Bea Kim Total Games', 'selection_name': 'Over 20', 'line': 20, 'odds': 2.0,
+               'fetched_at': '2026-12-09T11:55:00Z', 'created_at': '2026-12-09T11:55:00Z'}},
+])
+def test_v2_rejects_wrong_market_player_line_or_clock(monkeypatch, changes):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert not run([v2_snapshot(**changes)])['samples']
+
+
+def test_v2_accepts_subject_player_receipt(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    quote = {'event_id': 'event-1', 'match_id': 1, 'source_provider': 'sportsbet_scrape', 'market_key': 'm',
+             'market_name': 'Ann Lee Total Games', 'selection_name': 'Over 20', 'line': 20, 'odds': 2.0,
+             'fetched_at': '2026-12-09T11:55:00Z', 'created_at': '2026-12-09T11:55:00Z'}
+    out = run([v2_snapshot(subject_player_id=3, prop_scope='player_total_games', player_a_name='Ann Lee',
+                           player_b_name='Bea Kim', feed_market_name='Ann Lee Total Games', quote=quote)])
+    assert out['samples'] and out['samples'][0]['model_prob_raw'] == 0.6

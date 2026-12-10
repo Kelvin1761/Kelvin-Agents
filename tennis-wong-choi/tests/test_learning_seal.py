@@ -186,3 +186,20 @@ def test_receipt_event_id_is_recovered_only_from_matching_immutable_row(conn, tm
     assert pick['quote']['event_id'] is None and pick['model_prob_raw'] == 0.6
     conn.execute('DELETE FROM market_odds_snapshots')
     assert read_seal(conn, tmp_path / 'missing')['picks'][0]['quote']['event_id'] is None
+
+
+def test_match_prediction_clock_is_latest_row_before_pricing(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN model_prob REAL')
+    conn.execute('CREATE TABLE predictions (id INTEGER PRIMARY KEY, match_id, feature_set_version, created_at)')
+    conn.executemany('INSERT INTO predictions VALUES (?, 1, ?, ?)',
+                     [(1, 'v1', '2026-12-09T11:00:00Z'), (2, 'v2', '2026-12-09T11:40:00Z'),
+                      (3, 'v3', '2026-12-09T11:55:00Z')])  # row 3 written after pricing: not the one used
+    prop = {'model_prob_raw': 0.6, 'decimal_odds': 2.0,
+            'pricing_evidence_json': json.dumps({'priced_at': '2026-12-09T11:50:00Z', 'quote': {}})}
+    conn.execute('UPDATE featured_picks SET model_prob=?, frozen_evidence_json=?', (0.6, json.dumps({'prop': prop})))
+    pick = read_seal(conn, tmp_path)['picks'][0]
+    assert (pick['match_prediction_id'], pick['match_prediction_at'], pick['match_feature_set_version']) == \
+        (2, '2026-12-09T11:40:00Z', 'v2')
+    conn.execute('DELETE FROM predictions WHERE id < 3')
+    assert read_seal(conn, tmp_path / 'none')['picks'][0]['match_prediction_id'] is None

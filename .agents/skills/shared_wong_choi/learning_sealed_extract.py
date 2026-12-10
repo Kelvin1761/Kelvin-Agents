@@ -332,20 +332,50 @@ def _nba(manifest, sources, key, atom, *, time_only=False, include_unmatched=Fal
     return result
 
 
+def _tennis_number(text):
+    """The single numeric line written in a selection such as 'Over 21.5'."""
+    parts = [w for w in str(text or '').replace('(', ' ').replace(')', ' ').split()
+             if w.lstrip('+-').replace('.', '', 1).isdigit()]
+    return float(parts[0]) if len(parts) == 1 else None
+
+
+def _tennis_subject(p):
+    """(subject name, other name) for a player-scoped prop, from frozen positions only."""
+    a = str(p.get('player_a_name') or '').strip().lower()
+    b = str(p.get('player_b_name') or '').strip().lower()
+    subject = p.get('subject_player_id')
+    if not a or not b or a == b or a in b or b in a or subject is None:
+        return None
+    if subject == p.get('player_a_id'):
+        return a, b
+    if subject == p.get('player_b_id'):
+        return b, a
+    return None
+
+
 def _tennis_quote_direction(p, q):
-    """Accept only directions that can be proven from the frozen selection."""
+    """Accept only a receipt proven to be the frozen market, player, line and direction."""
     side = p.get('direction')
     selection = str(p.get('selection') or '').strip().lower()
     receipt = str(q.get('selection_name') or '').strip().lower()
+    market = str(q.get('market_name') or '').strip().lower()
     if side not in ('over', 'under') or not receipt:
         return False
+    scoped = p.get('subject_player_id') is not None or str(p.get('prop_scope') or '').startswith('player_')
+    who = _tennis_subject(p) if scoped else None
+    if scoped and who is None:
+        return False  # cannot prove which player the receipt belongs to
+    if who is not None:
+        text = market + ' ' + receipt
+        if who[0] not in text or who[1] in text.replace(who[0], ''):
+            return False
     if selection.startswith(('over ', 'under ')):
+        line = p.get('line')
         return (selection.split()[0] == side and receipt.split()[0] == side
-                and p.get('line') == p.get('feed_line'))
+                and type(line) in (int, float) and line == p.get('feed_line') == q.get('line')
+                and _tennis_number(selection) == float(line) and _tennis_number(receipt) == float(line))
     if selection == 'yes':
-        return side == 'over' and receipt.split()[-1] == 'yes'
-    # Player markets are accepted only when the receipt is exactly the frozen
-    # selection and the direction can be established from frozen positions.
+        return side == 'over' and who is not None and receipt.split()[-1] == 'yes'
     if selection != receipt:
         return False
     a = str(p.get('player_a_name') or '').strip().lower()
@@ -354,8 +384,21 @@ def _tennis_quote_direction(p, q):
         return False
     if p.get('prop_scope') in ('player_game_margin', 'player_set_margin'):
         name = a if side == 'over' else b
-        return receipt.startswith(name + ' ') and p.get('feed_line') == ( -p['line'] if side == 'over' else p['line'])
+        return receipt.startswith(name + ' ') and p.get('feed_line') == (-p['line'] if side == 'over' else p['line'])
     return side == 'over' and receipt in (a, b)
+
+
+def _tennis_ordered(selected, q):
+    """Inputs -> pricing -> decision: every input the price used predates the pricing clock."""
+    priced = _utc(selected.get('prediction_at'))
+    if priced is None:
+        return False
+    times = [q.get('fetched_at'), q.get('created_at'), selected.get('match_prediction_at'),
+             *selected.get('dependency_times', [])]
+    try:
+        return all(t is not None and _utc(t) is not None and _utc(t) <= priced for t in times)
+    except (TypeError, ValueError):
+        return False
 
 
 def _tennis(manifest, sources, key, atom, *, time_only=False):
@@ -410,6 +453,8 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
                     or not selected.get('market_key') or selected.get('line') is None
                     or not _tennis_quote_direction(selected, q)
                     or not _tennis_before_decision(selected.get('prediction_at'), seal['decided_at'])
+                    or selected.get('match_prediction_id') is None
+                    or not _tennis_ordered(selected, q)
                     or q.get('market_key') != selected.get('feed_market_key')
                     or q.get('market_name') != selected.get('feed_market_name')
                     or q.get('selection_name') != selected.get('feed_selection_name')
@@ -428,7 +473,7 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         probability = selected.get('model_prob_raw')
         if type(probability) in (int, float) and math.isfinite(probability) and 0 < probability < 1:
             result['model_prob_raw'] = probability
-        result['model_version'] = selected.get('model_version')
+        result['model_version'] = selected.get('model_version') or selected.get('match_feature_set_version')
         result['player_ids'] = [selected['player_a_id'], selected['player_b_id']]
         result['sportsbet_event_id'] = selected['sportsbet_event_id']
     return result
