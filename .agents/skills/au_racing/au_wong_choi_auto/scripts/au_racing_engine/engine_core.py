@@ -1027,6 +1027,10 @@ class RacingEngine(NarrativeMixin):
                 feature_scores["pace_figure_score"] = clip_score(new)
                 sb = (f"Sportsbet 全程速度 z {float(detail.get('z') or 0):+.2f}" if detail.get("status") == "ok"
                       else "冇 Sportsbet 全程速度（當 60）")
+                # L600 冇數（missing）但 Sportsbet 全程速度有 → 分數有真證據，標 derived，
+                # 唔好再報「缺失」（問題板 12-09 #10：missing_neutral 但 71.73）。只影響顯示／覆蓋率。
+                if detail.get("status") == "ok" and self.evidence_state.get("pace_figure_score") == "missing":
+                    self.evidence_state["pace_figure_score"] = "derived"
                 feature_notes["pace_figure_score"] = (feature_notes.get("pace_figure_score", "")
                                                       + f"；{sb}，同 L600 分各半 → {feature_scores['pace_figure_score']:.1f}"
                                                       "（S2，2026-11-27 上線）")

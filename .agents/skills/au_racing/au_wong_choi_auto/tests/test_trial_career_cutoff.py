@@ -111,3 +111,16 @@ def test_ml_dataset_treats_disabled_as_its_own_state():
     assert ml._source_coverage({"a": "observed", "b": "disabled"}) == 100.0
     assert ml._source_coverage({"a": "observed", "b": "missing", "c": "disabled"}) == 50.0
     assert "leaf_trial_score_disabled" in ml.numeric_features()
+
+
+@pytest.mark.parametrize("status,expected", [("ok", "derived"), ("missing", "missing")])
+def test_pace_figure_with_sportsbet_full_time_is_derived_not_missing(status, expected):
+    """問題板 12-09 #10：L600 冇數但 S2 有 Sportsbet 全程速度 → 分數有證據，唔好報缺失。"""
+    from au_racing_engine import sb_full_time
+    data = {'horse_name': 'Test', 'career_race_starts': 8,
+            '_data': {}, 'sb_full_time': {'status': status, 'z': 1.17 if status == 'ok' else 0.0}}
+    if not sb_full_time.s2_live():
+        pytest.skip('S2 未 live')
+    auto = RacingEngine(data, {'race_number': 1}).analyze_horse()
+    assert auto['score_provenance']['pace_figure_score'] == 'missing_neutral'
+    assert auto['feature_evidence_state']['pace_figure_score'] == expected
