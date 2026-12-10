@@ -293,13 +293,13 @@ def classify(label, manifest, log='', **kwargs):
     """
     unknown = {'class': 'unknown', 'evidence': ['unclassifiable input'],
                'candidate_action': 'report', 'allowed_action': 'report', 'fingerprint': None}
-    if any(kwargs.get(k) is not None and not isinstance(kwargs.get(k), dict) for k in ('lock', 'disk')):
-        return dict(unknown, evidence=['lock/disk observation is not a mapping'])
     try:
+        if any(kwargs.get(k) is not None and type(kwargs.get(k)) is not dict for k in ('lock', 'disk')):
+            return dict(unknown, evidence=['lock/disk observation is not a mapping'])
         out = _classify(label, manifest, log, **kwargs)
-    except BaseException as exc:  # noqa: BLE001 - classification must never break the sweep
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            raise
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - classification must never break the sweep
         return dict(unknown)
     out['allowed_action'] = 'wait' if out['candidate_action'] == 'wait' else 'report'
     return out
