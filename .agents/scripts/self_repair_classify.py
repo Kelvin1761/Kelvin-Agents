@@ -68,8 +68,56 @@ def _only_transient(text, status):
     return all('timeout' in name.rsplit('.', 1)[-1].lower() for name in _EXC.findall(text))
 
 
+# Text heuristics above may only *label* a run. An action is proposed only when strict,
+# structured evidence proves it; anything unproven is reported (fail safe).
+_GATED = {'archive_holder', 'recover_slot', 'retry_deployment', 'clean_temp'}
+_TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+_TIMEOUT_EXC = {'timeouterror', 'readtimeout', 'connecttimeout', 'timeout', 'timeoutexpired',
+                'readtimeouterror', 'connecttimeouterror', 'servertimeouterror'}
+_FRESH_SECONDS = 15 * 60
+
+
+def _fresh(observed_at, now):
+    t, n = _time(observed_at), _time(now)
+    return t is not None and n is not None and 0 <= n - t <= _FRESH_SECONDS
+
+
+def _action_permitted(action, label, operation, requested, manifest, step, text, lock, disk, now):
+    if not (isinstance(label, str) and label.strip() and operation and isinstance(resource, str) and resource.strip()):
+        return False
+    if action == 'clean_temp':
+        free = disk.get('free_bytes')
+        return (type(free) is int and 0 <= free < 10 * 1024**3 and disk.get('volume') == resource
+                and _fresh(disk.get('observed_at'), now))
+    if action == 'archive_holder':
+        return (lock.get('target') == resource and type(lock.get('inode')) is int
+                and lock.get('inode') == lock.get('original_inode') and _fresh(lock.get('observed_at'), now))
+    # recover_slot / retry_deployment: a finished, failed run with a structured transient cause.
+    start, end = _time(manifest.get('started_at')), _time(manifest.get('completed_at'))
+    if start is None or end is None or end < start:
+        return False
+    if str(manifest.get('resource') or resource) != resource or str(manifest.get('label') or label) != label:
+        return False
+    states = {str(manifest.get(k) or '').lower() for k in ('state', 'status')}
+    if states & {'success', 'succeeded', 'ok', 'completed', 'running', 'started', 'pending'}:
+        return False
+    deployment = manifest.get('cloudflare_deployment')
+    if isinstance(deployment, dict) and str(deployment.get('status') or '').lower() in {'success', 'verified', 'deployed'}:
+        return False
+    status = step.get('http_status')
+    exc = str(step.get('exception') or '').rsplit('.', 1)[-1].lower()
+    structured = (type(status) is int and status in _TRANSIENT_STATUS) or exc in _TIMEOUT_EXC
+    if not structured or (status is not None and not (type(status) is int and status in _TRANSIENT_STATUS)):
+        return False
+    if exc and exc not in _TIMEOUT_EXC:
+        return False
+    # Every exception named anywhere in the run must itself be a timeout.
+    names = {n.rsplit('.', 1)[-1].lower() for n in re.findall(r'\b((?:[A-Za-z_][\w.]*)?(?:Error|Exception|Interrupt|Exit|Timeout))\b', text)}
+    return names <= _TIMEOUT_EXC and not _AUTH.search(text) and not re.search(r'invalid credentials|forbidden|unauthori[sz]ed', text, re.I)
+
+
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
-             lock: dict | None = None, disk: dict | None = None) -> dict:
+             lock: dict | None = None, disk: dict | None = None, now: str | None = None) -> dict:
     """Classify one run. `lock`/`disk` are independently observed facts.
 
     lock_stale requires expired holder, dead PID and exclusive flock on the
@@ -84,6 +132,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
         if isinstance(ops, list) and len(ops) == 1 and isinstance(ops[0], dict):
             operation = str(ops[0].get('operation') or '')
     resource = str(resource or '')
+    requested = resource  # the caller's target; the disk branch below may relabel `resource`
     current_log = _current_log(manifest, log)
     lock = lock if isinstance(lock, dict) else {}
     disk = disk if isinstance(disk, dict) else {}
@@ -157,8 +206,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     fingerprint = hashlib.sha256(json.dumps([label, operation, cls, resource], ensure_ascii=False,
                                              separators=(',', ':')).encode()).hexdigest()
     action = _ACTION.get(cls, 'report')
-    if cls == 'disk_full' and mismatch:
-        action = 'report'
-    if action in {'archive_holder', 'recover_slot', 'retry_deployment', 'clean_temp'} and (not label or not operation or not resource):
+    if action in _GATED and not _action_permitted(action, label, operation, resource, manifest, step, text,
+                                                  lock, disk, now):
         action = 'report'
     return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}

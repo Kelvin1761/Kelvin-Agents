@@ -74,9 +74,9 @@ def test_only_error_fields_and_http_status_count():
 
 
 def test_disk_volume_binding():
-    disk = {'volume': '/volume-b', 'free_bytes': 1}
-    mismatch = classify('job', run(), resource='/volume-a', disk=disk)
-    matched = classify('job', run(), resource='/volume-b', disk=disk)
+    disk = {'volume': '/volume-b', 'free_bytes': 1, 'observed_at': '2026-12-10T01:00:00Z'}
+    mismatch = classify('job', run(), resource='/volume-a', disk=disk, now='2026-12-10T01:05:00Z')
+    matched = classify('job', run(), resource='/volume-b', disk=disk, now='2026-12-10T01:05:00Z')
     assert mismatch['class'] == 'disk_full' and mismatch['allowed_action'] == 'report'
     assert '/volume-b' in mismatch['evidence'][0]
     assert matched['allowed_action'] == 'clean_temp' and mismatch['fingerprint'] == matched['fingerprint']
@@ -125,7 +125,8 @@ def test_sol_r4_regressions():
     for err in ('HTTP/1.1 403 Forbidden', '403 Client Error: Forbidden for url', 'ValueError: bad account id'):
         out = c.classify('au', {**base, 'error': err, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
         assert out['allowed_action'] == 'report', (err, out)
-    out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
+    out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'exception': 'requests.ReadTimeout',
+                                                   'error': 'request timed out'}}, resource='x')
     assert out['allowed_action'] == 'retry_deployment'
 
 
@@ -148,3 +149,33 @@ def test_sol_r6_regressions():
     for err in ('HTTP status code: 409 then timeout', '{"status":409} timeout', 'timeout_helpers.ValueError: x timeout'):
         out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'error': err}}, resource='x')
         assert out['allowed_action'] == 'report', (err, out)
+
+
+def test_sol_r7_actions_need_structured_fresh_evidence():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
+    step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
+    good = c.classify('au', {**base, 'failed_step': step}, resource='x')
+    assert good['allowed_action'] == 'retry_deployment'
+    bad = [
+        ({**base, 'failed_step': {**step, 'http_status': '409.0'}}, 'x'),               # odd status format
+        ({**base, 'failed_step': {**step, 'http_status': 501}}, 'x'),                   # 501 not transient
+        ({**base, 'failed_step': step, 'error': 'Invalid credentials'}, 'x'),
+        ({**base, 'failed_step': step, 'error': 'KeyboardInterrupt'}, 'x'),
+        ({**base, 'failed_step': step, 'error': 'Exception: config timeout disabled'}, 'x'),
+        ({**base, 'failed_step': step, 'cloudflare_deployment': {'status': 'verified'}}, 'x'),
+        ({'operation': 'deploy', 'failed_step': step}, 'x'),                             # no time window
+        ({**base, 'failed_step': step}, ''),                                             # blank identity
+        ({**base, 'failed_step': step, 'resource': 'y'}, 'x'),                           # mismatched identity
+    ]
+    for manifest, resource in bad:
+        assert c.classify('au', manifest, resource=resource)['allowed_action'] == 'report', manifest
+    now = '2026-12-10T01:05:00Z'
+    for disk in ({'volume': '/v', 'free_bytes': -1, 'observed_at': '2026-12-10T01:00:00Z'},
+                 {'volume': '/v', 'free_bytes': 1, 'observed_at': '2026-12-09T01:00:00Z'},
+                 {'volume': '/v', 'free_bytes': 1}):
+        assert c.classify('au', base, resource='/v', disk=disk, now=now)['allowed_action'] == 'report', disk
+    lock = {'holder_expired': True, 'pid_alive': False, 'original_inode_locked': True, 'flock_held': False}
+    assert c.classify('au', base, resource='/l', lock=lock, now=now)['allowed_action'] == 'report'
+    lock_ok = {**lock, 'target': '/l', 'inode': 5, 'original_inode': 5, 'observed_at': '2026-12-10T01:04:00Z'}
+    assert c.classify('au', base, resource='/l', lock=lock_ok, now=now)['allowed_action'] == 'archive_holder'
