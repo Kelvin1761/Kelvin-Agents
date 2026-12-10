@@ -62,7 +62,10 @@ def _only_transient(text, status):
         code = m.group(1) or m.group(2)
         if not (code == '429' or code.startswith('5')):
             return False
-    return all('timeout' in name.lower() for name in _EXC.findall(text))
+    # Fail safe: any bare 4xx number (other than 429) anywhere blocks a retry proposal.
+    if any(code != '429' for code in re.findall(r'(?<![\d.])(4\d\d)(?![\d.])', text)):
+        return False
+    return all('timeout' in name.rsplit('.', 1)[-1].lower() for name in _EXC.findall(text))
 
 
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
