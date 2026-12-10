@@ -176,8 +176,20 @@ def render(result, limit=10, new_domains=None):
         lines.insert(0, '新到：' + '、'.join(new_domains))
     if result['missing_domains']:
         lines.append('未有調查檔：' + '、'.join(result['missing_domains']))
-    bugs = [b for b in result['matched'] if b.get('status') != 'hypothesis']
-    hyps = [b for b in result['matched'] if b.get('status') == 'hypothesis']
+    wontfix_count = result.get('wontfix_count', 0)
+    hypothesis_count = result.get('hypothesis_count', 0)
+    bugs = []
+    for bug in result['matched']:
+        status = bug.get('status')
+        if status == 'wontfix':
+            if 'wontfix_count' not in result:
+                wontfix_count += bug.get('count', 0)
+            continue
+        if status == 'hypothesis':
+            if 'hypothesis_count' not in result:
+                hypothesis_count += bug.get('count', 0)
+            continue
+        bugs.append(bug)
     lines.append('已知問題：')
     for bug in bugs:
         suffix = f"，未修 {bug['open_days']} 日" if bug['status'] == 'open' else ''
@@ -186,11 +198,10 @@ def render(result, limit=10, new_domains=None):
         lines.append(f"・{bug['id']} {bug['title']}：{bug['count']} 條（{bug['status']}{suffix}）")
     if not bugs:
         lines.append('・無')
-    lines.append('模型假設：')
-    for hyp in hyps:
-        lines.append(f"・{hyp['id']} {hyp['title']}：{hyp['count']} 條")
-    if not hyps:
-        lines.append('・無')
+    if hypothesis_count:
+        lines.append(f'假設（已入帳）：{hypothesis_count} 條')
+    if wontfix_count:
+        lines.append(f'已知唔修 {wontfix_count} 條')
     lines.append('未分類新候選：')
     candidates = result['candidates']
     if new_domains:
@@ -326,6 +337,10 @@ def _run_locked(day, base):
             claim = str(item.get('claim') or item.get('field') or '（無文字）')
             groups[(domain, normalize(claim))].append(claim)
     matched = []
+    seen_ids = set()
+    wontfix_count = 0
+    hypothesis_count = 0
+    fixed_suppressed_count = 0
     for bug in data['bugs']:
         # Reruns replace only available domains, keeping data from missing sources intact.
         if bug['domain'] not in missing:
@@ -337,21 +352,37 @@ def _run_locked(day, base):
             bug['count'] = sum(days.values())
             bug['first_seen'] = min(days, default=None)
             bug['last_seen'] = max(days, default=None)
-        if counts[bug['id']]:
-            reappeared = False
-            if bug['status'] == 'fixed':
-                if not bug.get('fixed_on'):
-                    bug['fixed_on'] = _commit_date(bug.get('commit'))
-                reappeared = bool(bug.get('fixed_on')) and day > bug['fixed_on']
-            is_hyp = bug.get('status') == 'hypothesis'
-            age = None if is_hyp else max(0, (day_date - date.fromisoformat(bug['first_seen'])).days)
-            matched.append(dict(id=bug['id'], title=bug['title'], status=bug['status'],
-                                count=counts[bug['id']], open_days=age,
-                                fixed_reappeared=reappeared, domain=bug['domain']))
+        hit_count = counts[bug['id']]
+        if not hit_count or bug['id'] in seen_ids:
+            continue
+        seen_ids.add(bug['id'])
+        status = bug.get('status')
+        if status == 'wontfix':
+            wontfix_count += hit_count
+            continue
+        if status == 'hypothesis':
+            hypothesis_count += hit_count
+            continue
+        reappeared = False
+        if status == 'fixed':
+            if not bug.get('fixed_on'):
+                bug['fixed_on'] = _commit_date(bug.get('commit'))
+            fixed_on = bug.get('fixed_on')
+            if fixed_on and day <= fixed_on:
+                fixed_suppressed_count += hit_count
+                continue
+            reappeared = bool(fixed_on) and day > fixed_on
+        first_seen = bug.get('first_seen') or day
+        age = max(0, (day_date - date.fromisoformat(first_seen)).days)
+        matched.append(dict(id=bug['id'], title=bug['title'], status=status,
+                            count=hit_count, open_days=age,
+                            fixed_reappeared=reappeared, domain=bug['domain']))
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
                          for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))  # 唔喺度截：截斷只喺 render，先保到新到 domain
     unmatched = sum(len(v) for v in groups.values())
     result = dict(date=day, total=len(findings), unmatched=unmatched,
+                  wontfix_count=wontfix_count, hypothesis_count=hypothesis_count,
+                  fixed_suppressed_count=fixed_suppressed_count,
                   missing_domains=missing, matched=matched, candidates=candidates)
     atomic_json(base / 'bugs/registry.json', data)
     atomic_json(base / 'bugs/daily' / (day + '.json'), result)
