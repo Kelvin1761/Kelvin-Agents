@@ -13,10 +13,15 @@ def horse(trainer="告東尼", **data):
 
 class TrainerPatternsTest(unittest.TestCase):
     def test_lengths(self):
-        self.assertAlmostEqual(tp._lengths("頸"), 0.3)
+        self.assertAlmostEqual(tp._lengths("頸"), 0.25)
         self.assertAlmostEqual(tp._lengths("1-1/4"), 1.25)
         self.assertAlmostEqual(tp._lengths("3/4"), 0.75)
         self.assertIsNone(tp._lengths("N/A"))
+
+    def test_full_word_chip(self):
+        for margin in ("頸位", "頭位", "短馬頭位", "鼻位", "平頭馬"):
+            self.assertIn("last_close_2nd_3rd", tp.patterns(horse(last_finish="2", last_margin=margin), "第四班", 1200, []))
+        self.assertNotIn("last_close_2nd_3rd", tp.patterns(horse(last_finish="2", last_margin="2"), "第四班", 1200, []))
 
     def test_patterns(self):
         p = tp.patterns(horse(last_finish="2", last_margin="頸", days_since_last="12"), "第四班", 1200, ["B-", "TT1"])
