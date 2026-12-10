@@ -206,37 +206,33 @@ def extract_racecard(url):
                 tbody = table.find('tbody')
                 if tbody:
                     for tr in tbody.find_all('tr'):
-                        tds = [clean_text(td.text) for td in tr.find_all('td')]
-                        if len(tds) < 27: continue
-
-                        brand = tds[4].upper()
-                        print(f"馬號: {tds[0]}")
-                        print(f"馬名: {tds[3]}")
+                        named = racecard_named_fields(table, tr)
+                        # Every value follows its official header; optional columns may be absent.
+                        head = table.find('thead')
+                        headers = head.find('tr').find_all(['td', 'th'], recursive=False) if head and head.find('tr') else []
+                        cells = tr.find_all('td', recursive=False)
+                        columns = dict(zip((clean_text(c.get_text(' ', strip=True)) for c in headers),
+                                           (clean_text(c.get_text(' ', strip=True)) for c in cells)))
+                        if not columns.get('馬匹編號'):
+                            continue
+                        brand = (columns.get('烙號') or '').upper()
+                        fields = [('馬號', '馬匹編號'), ('馬名', '馬名'), ('賽績', '6次近績'),
+                                  ('烙號', '烙號'), ('負磅', '負磅'), ('騎師', '騎師'),
+                                  ('檔位', '檔位'), ('練馬師', '練馬師'), ('評分', '評分'),
+                                  ('評分+/-', '評分+/-'), ('排位體重', '排位體重'), ('馬齡', '馬齡'),
+                                  ('分齡讓磅', '分齡讓磅'), ('性別', '性別'),
+                                  ('優先參賽次序', '優先參賽次序'), ('上賽距今日數', '上賽距今日數'),
+                                  ('配備', '配備'), ('父系', '父系'), ('母系', '母系')]
+                        for label, header in fields:
+                            print(f"{label}: {columns.get(header)}")
                         if english_names.get(brand):
                             print(f"英文馬名: {english_names[brand]}")
-                        print(f"賽績: {tds[1]}")
-                        print(f"烙號: {brand}")
                         profile = parse_horse_profile_link(tr)
                         if profile:
                             print(f"HKJC馬匹ID: {profile['hkjc_horse_id']}")
                             print(f"官方馬匹資料: {profile['horse_profile_url']}")
-                        print(f"負磅: {tds[5]}")
-                        print(f"騎師: {tds[6]}")
-                        print(f"檔位: {tds[8]}")
-                        print(f"練馬師: {tds[9]}")
-                        print(f"評分: {tds[11]}")
-                        for label, value in racecard_named_fields(table, tr).items():
+                        for label, value in named.items():
                             print(f"{label}: {value}")
-                        print(f"評分+/-: {tds[12]}")
-                        print(f"排位體重: {tds[13]}")
-                        print(f"馬齡: {tds[16]}")
-                        print(f"分齡讓磅: {tds[17]}")
-                        print(f"性別: {tds[18]}")
-                        print(f"優先參賽次序: {tds[20]}")
-                        print(f"上賽距今日數: {tds[21]}")
-                        print(f"配備: {tds[22]}")
-                        print(f"父系: {tds[24]}")
-                        print(f"母系: {tds[25]}")
                         print("")
             else:
                 print("Could not find racecard table.")

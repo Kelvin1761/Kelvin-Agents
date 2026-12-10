@@ -13,9 +13,7 @@ from .features.form import FormScorer
 
 def is_visitor(horse):
     from .tags import is_foreign
-    info = horse.get('foreign_assessment') or {}
-    return is_foreign(horse) or any(str(info.get(k) or '').strip().upper() == 'VIS'
-                                    for k in ('visiting_category', 'import_category'))
+    return is_foreign(horse)
 
 
 def rating_value(horse):
@@ -25,7 +23,7 @@ def rating_value(horse):
 
 @lru_cache(maxsize=8)
 def international_day_stats(path, as_of):
-    """Derive HKIR meeting dates from the Hong Kong Cup, then use all races that day."""
+    """Identify international meeting dates from race names, then use all races that day."""
     if not as_of:
         return {}
     try:
@@ -33,7 +31,8 @@ def international_day_stats(path, as_of):
             rows = [r for r in csv.DictReader(f) if r.get('Date', '') and r['Date'] < as_of]
     except (OSError, csv.Error):
         return {}
-    days = {r['Date'] for r in rows if '香港盃' in r.get('Course', '')}
+    names = ('香港盃', '冠軍一哩賽', '主席短途獎', '女皇盃')
+    days = {r['Date'] for r in rows if any(name in (r.get('RaceName') or '') for name in names)}
     counts = {}
     for row in rows:
         if row.get('Date') not in days:
@@ -78,7 +77,25 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
     return sorted(rows, key=lambda r: r['date'], reverse=True)
 
 
-def assess(horse, top_rating, counts):
+def past_rows(rows, as_of):
+    try:
+        cutoff = datetime.strptime(as_of or '', '%Y-%m-%d').date()
+    except ValueError:
+        return []
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            date = datetime.strptime(str(row.get('date') or '').strip(), '%Y-%m-%d').date()
+        except ValueError:
+            continue
+        if date < cutoff:
+            result.append(row)
+    return result
+
+
+def assess(horse, top_rating, counts, as_of=None):
     info = horse.setdefault('foreign_assessment', {})
     rating = rating_value(horse)
     gap = top_rating - rating if top_rating is not None and rating is not None else None
@@ -92,8 +109,8 @@ def assess(horse, top_rating, counts):
         rating_score = scoring.WEIGHT_MICRO_WEIGHTS.get('base', 64.0)
     data = horse.get('_data') or {}
     local_dates = str(data.get('recent_6_detail') or '')
-    rows = [r for r in data.get('pdf_overseas_races', []) if isinstance(r, dict)
-            and str(r.get('rank', '')).split('/')[0].strip().isdigit()
+    rows = [r for r in past_rows(data.get('pdf_overseas_races', []), as_of)
+            if str(r.get('rank', '')).split('/')[0].strip().isdigit()
             and int(str(r['rank']).split('/')[0].strip()) > 0
             and not (str(r.get('date') or '').strip() not in ('', '-', 'N/A') and str(r['date']).strip() in local_dates)]
     form = FormScorer({'_data': {'pdf_overseas_races': rows}}, {}).compute()[0] if rows else None
@@ -132,13 +149,13 @@ def apply(horses, race_date, history_path=None, meeting_dir=None):
     for no, h in horses.items():
         if isinstance(h, dict) and is_visitor(h):
             data = h.get('_data') or {}
-            existing = data.get('pdf_overseas_races') or []
+            existing = past_rows(data.get('pdf_overseas_races') or [], str(race_date or ''))
             has_ranks = any(isinstance(r, dict) and str(r.get('rank', '')).split('/')[0].strip().isdigit() and int(str(r['rank']).split('/')[0]) > 0 for r in existing)
             if not has_ranks and pdf_text:
                 # Copy into a temporary assessment view: never change scoring inputs.
                 view = dict(h)
                 view['_data'] = dict(data, pdf_overseas_races=formsheet_rows(
                     pdf_text, no, str(h.get('horse_name') or ''), str(race_date or '')))
-                assess(view, top, counts)
+                assess(view, top, counts, race_date)
             else:
-                assess(h, top, counts)
+                assess(h, top, counts, race_date)

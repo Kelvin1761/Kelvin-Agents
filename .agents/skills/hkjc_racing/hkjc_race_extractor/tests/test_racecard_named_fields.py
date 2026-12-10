@@ -31,3 +31,24 @@ def test_real_20261213_international_ratings():
     rows = table.find('tbody').find_all('tr')
     fields = racecard_named_fields(table, rows[0])
     assert fields['國際評分'] == '121'
+
+
+def test_extract_full_card_without_international_rating(monkeypatch, capsys):
+    from io import BytesIO
+    import extract_racecard as extractor
+    html = (Path(__file__).parent / 'fixtures' / 'racecard_20260304_r3.html').read_text(encoding='utf-8')
+    soup = BeautifulSoup(html, 'html.parser')
+    table = soup.find('table', class_='draggable')
+    headers = table.thead.tr.find_all(['td', 'th'], recursive=False)
+    index = next(i for i, cell in enumerate(headers) if cell.get_text(' ', strip=True) == '國際評分')
+    headers[index].decompose()
+    for row in table.tbody.find_all('tr'):
+        cells = row.find_all('td', recursive=False)
+        if len(cells) > index:
+            cells[index].decompose()
+    monkeypatch.setattr(extractor.urllib.request, 'urlopen', lambda *args, **kwargs: BytesIO(str(soup).encode()))
+    extractor.extract_racecard('https://example.test/race')
+    output = capsys.readouterr().out
+    assert output.count('馬號: ') == 12
+    assert '馬名: ' in output and '評分: 58' in output
+    assert '國際評分:' not in output
