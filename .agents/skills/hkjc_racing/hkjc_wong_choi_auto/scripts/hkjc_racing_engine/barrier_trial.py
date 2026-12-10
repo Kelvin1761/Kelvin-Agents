@@ -14,6 +14,7 @@ import re
 import sys
 from pathlib import Path
 from . import debut_trainer
+from .margins import to_lengths
 from .market_history import horse_code
 
 ENABLED = False
@@ -23,23 +24,10 @@ _CACHE = None
 
 
 def margin_lengths(text):
-    raw = str(text or '').strip()
-    if not raw:
+    # 試閘空白代表頭馬，保持既有抽取語義。
+    if not str(text or "").strip():
         return 0.0
-    u = raw.upper().rstrip('L').strip()
-    abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .3, 'DH': 0.0}
-    if u in abbr:
-        return abbr[u]
-    for word, value in (('短馬頭位', .1), ('SHORT HEAD', .1), ('馬頭位', .2), ('頭位', .2), ('HEAD', .2), ('鼻位', .05), ('NOSE', .05), ('頸位', .3), ('NECK', .3)):
-        if word in u:
-            return value
-    m = re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u)
-    if not m:
-        return None
-    try:
-        return int(m[4]) / int(m[5]) if m[4] else int(m[1]) + (int(m[2]) / int(m[3]) if m[2] else 0.0)
-    except ZeroDivisionError:
-        return None
+    return to_lengths(text)
 
 
 def parse_trial_page(html):

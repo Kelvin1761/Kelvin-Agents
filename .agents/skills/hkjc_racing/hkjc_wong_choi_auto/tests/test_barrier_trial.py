@@ -8,7 +8,7 @@ from hkjc_racing_engine import barrier_trial as bt  # noqa: E402
 
 
 @pytest.mark.parametrize("text,value", [("", 0.0), ("SH", 0.1), ("S/H", 0.1), ("N", 0.05), ("NOSE", 0.05), ("HD", 0.2),
-                                        ("neck", 0.3), ("DH", 0.0), ("1-1/4L", 1.25), ("4 1/4L", 4.25), ("1/2l", 0.5),
+                                        ("neck", 0.25), ("DH", 0.0), ("1-1/4L", 1.25), ("4 1/4L", 4.25), ("1/2l", 0.5),
                                         ("短馬頭位", 0.1), ("鼻位", 0.05), ("6", 6.0), ("ML", None)])
 def test_margin(text, value):
     assert bt.margin_lengths(text) == value

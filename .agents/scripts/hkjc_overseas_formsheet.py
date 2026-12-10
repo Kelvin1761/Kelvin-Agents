@@ -92,12 +92,10 @@ BARE_ALL_WEATHER_BY_COURSE = {
     ("IRE", "鄧多克"): "Polytrack", ("GB", "金頓"): "Polytrack",
     ("GB", "嶺飛"): "Polytrack", ("GB", "湛士福城"): "Polytrack", ("GB", "紐卡素"): "Tapeta",
 }
-MARGIN_WORDS = {
-    "馬頭": "Hd", "短馬頭": "SH", "馬頸": "Nk", "馬鼻": "Nose", "長馬頭": "LHd",
-    "長馬頸": "LNk", "平頭": "DH", "Head": "Head",
-    "頭位": "Hd", "短頭位": "SH", "頸位": "Nk", "鼻位": "Ns", "短馬頭位": "SH",
-    "平頭馬": "DH", "多個馬位": "Dist",
-}
+_ENGINE_SCRIPTS = Path(__file__).resolve().parents[1] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+if str(_ENGINE_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_SCRIPTS))
+from hkjc_racing_engine.margins import MARGIN_CODES as MARGIN_WORDS
 AGE_RE = re.compile(r"(\d)歲(及以上)?")
 
 ROW_START_RE = re.compile(r"^\s*(\d{1,2})\.(\d{1,2})\.(\d{4})\s")
