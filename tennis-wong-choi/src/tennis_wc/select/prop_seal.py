@@ -1,0 +1,153 @@
+"""Seal EVERY priced prop (not just 精選) at pricing time, and read back first-seen rows.
+
+Why: the 精選 learning seal only freezes what was picked, and it guesses the match prediction
+afterwards from timestamps. This seal records the full priced slate straight from the pricing
+run (``price_date_witnessed``), with the prediction id the pricing actually used.
+Diagnostic/research input only: nothing here changes a price or a pick.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tennis_wc.pricing.families import family_for_market
+from tennis_wc.pricing.props import PRICED_FAMILIES
+from tennis_wc.select.featured import _utc
+from tennis_wc.select.learning_seal import default_output_root, resolve_event_start
+
+SCHEMA_VERSION = 1
+SEAL_NAME = "prop_seal.json"
+KEY_FIELDS = ("event_id", "market_key", "prop_scope", "subject_player_id", "line", "side")
+
+
+def _load(value) -> dict:
+    try:
+        parsed = json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _iso(moment: datetime) -> str:
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=None) -> Path | None:
+    """Freeze the priced rows of one pricing run. ``now`` = the pricing clock (str or aware datetime)."""
+    moment = _utc(now) if not isinstance(now, datetime) else now
+    if moment is None or moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("aware pricing time required")
+    if any(not value or Path(value).name != value or value in (".", "..")
+           for value in (match_date, run_id)):
+        raise ValueError("unsafe snapshot path")
+    kept = [r for r in rows if family_for_market(r.get("market_key") or "") in PRICED_FAMILIES]
+    if not kept:
+        return None
+    prediction_ids = prediction_ids or {}
+    names: dict[int, tuple] = {}
+    sealed_rows, event_ids = [], []
+    for row in kept:
+        match_id = int(row["match_id"])
+        if match_id not in names:
+            meta = conn.execute(
+                "SELECT m.player_a_id, m.player_b_id, pa.name, pb.name, m.market_event_id "
+                "FROM matches m LEFT JOIN players pa ON pa.id = m.player_a_id "
+                "LEFT JOIN players pb ON pb.id = m.player_b_id WHERE m.id = ?", (match_id,)).fetchone()
+            names[match_id] = tuple(meta) if meta else (None,) * 5
+            event_ids.append(match_id)
+        a_id, b_id, a_name, b_name, market_event_id = names[match_id]
+        evidence = _load(row.get("pricing_evidence_json"))
+        fixture = evidence.get("fixture") or {}
+        quote = evidence.get("quote") or {}
+        subject = row.get("subject_player_id")
+        position = "A" if subject is not None and subject == a_id else (
+            "B" if subject is not None and subject == b_id else None)
+        prediction_id = prediction_ids.get(match_id)
+        prediction = conn.execute(
+            "SELECT feature_set_version, created_at FROM predictions WHERE id=?",
+            (prediction_id,)).fetchone() if prediction_id is not None else None
+        sealed_rows.append({
+            "event_id": match_id,
+            "sportsbet_event_id": fixture.get("market_event_id") or market_event_id,
+            "market_key": row.get("market_key"), "prop_scope": row.get("prop_scope"),
+            "subject_player_id": subject,
+            "player_name": (a_name if position == "A" else b_name if position == "B" else None),
+            "player_position": position,
+            "player_a_id": a_id, "player_b_id": b_id, "player_a_name": a_name, "player_b_name": b_name,
+            "line": row.get("line"), "side": row.get("side"), "selection": row.get("selection"),
+            "decimal_odds": row.get("decimal_odds"), "quote_id": quote.get("id"),
+            "feed_market_key": row.get("feed_market_key"), "feed_line": row.get("feed_line"),
+            "model_prob_raw": row.get("model_prob_raw"), "model_version": row.get("model_version"),
+            "is_value": row.get("is_value"), "priced_at": evidence.get("priced_at"),
+            "match_prediction_id": prediction_id,
+            "match_prediction_at": prediction[1] if prediction else None,
+            "match_feature_set_version": prediction[0] if prediction else None,
+        })
+    events = []
+    for event_id in event_ids:
+        event = resolve_event_start(conn, event_id, moment)
+        event["players"] = (names[event_id][2], names[event_id][3])
+        events.append(event)
+    payload = {"schema_version": SCHEMA_VERSION, "run_id": run_id, "match_date": match_date,
+               "sealed_at": _iso(moment), "events": events, "rows": sealed_rows}
+    output_root = default_output_root(root)
+    destination = (output_root / match_date / "Prop_Seal" / run_id).resolve()
+    skills = Path(__file__).resolve().parents[4] / ".agents" / "skills"
+    if str(skills) not in sys.path:
+        sys.path.insert(0, str(skills))
+    from shared_wong_choi.immutable_snapshot import create_immutable_snapshot
+    with tempfile.TemporaryDirectory(prefix="tennis-prop-seal-") as temporary:
+        source = Path(temporary)
+        (source / SEAL_NAME).write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8")
+        return create_immutable_snapshot(source, domain="tennis", event_id=match_date,
+                                         patterns=[SEAL_NAME], root_name=str(destination), at=moment)
+
+
+def first_sealed_rows(root, since, until) -> list[dict]:
+    """Earliest pre-start sealed row per (event, market, scope, subject, line, side).
+
+    Only seals whose manifest sha256 matches are read; only rows sealed strictly before the
+    event's start as known at sealing time, with that event's status == ok.
+    """
+    output_root = default_output_root(root)
+    first: dict[tuple, dict] = {}
+    for file in sorted(output_root.glob(f"*/Prop_Seal/*/*/{SEAL_NAME}")):
+        try:
+            raw = file.read_bytes()
+            manifest = json.loads((file.parent / "manifest.json").read_bytes())
+            if not any(f.get("name") == file.name and f.get("sha256") == hashlib.sha256(raw).hexdigest()
+                       for f in manifest["files"]):
+                continue
+            seal = json.loads(raw)
+            if not since <= str(seal["match_date"]) <= until:
+                continue
+            sealed_at = _utc(seal["sealed_at"])
+            if sealed_at is None:
+                continue
+            starts = {}
+            for event in seal["events"]:
+                start = _utc(event.get("start_utc"))
+                if event.get("status") == "ok" and start is not None and sealed_at < start:
+                    starts[event["event_id"]] = event["start_utc"]
+            for row in seal["rows"]:
+                if row["event_id"] not in starts:
+                    continue
+                key = tuple(row.get(k) for k in KEY_FIELDS)
+                if key in first and first[key]["sealed_at_dt"] <= sealed_at:
+                    continue
+                first[key] = {**row, "sealed_at": seal["sealed_at"], "sealed_at_dt": sealed_at,
+                              "match_date": seal["match_date"], "run_id": seal["run_id"],
+                              "event_start_utc": starts[row["event_id"]]}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue
+    out = []
+    for row in first.values():
+        row.pop("sealed_at_dt")
+        out.append(row)
+    return sorted(out, key=lambda r: (r["sealed_at"], r["event_id"], str(r["market_key"]), str(r["side"])))

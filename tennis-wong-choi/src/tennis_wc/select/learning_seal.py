@@ -14,14 +14,63 @@ from pathlib import Path
 from tennis_wc.select.featured import _utc
 
 
+def default_output_root(root=None) -> Path:
+    return Path(root) if root is not None else Path(os.environ.get(
+        'TENNIS_ANALYSIS_OUTPUT_ROOT') or '~/WongChoiData/Wong Choi Tennis Analysis').expanduser()
+
+
+def resolve_event_start(conn, event_id, now) -> dict:
+    """The kick-off time knowable at ``now`` from fixture_observations (observed_at <= now).
+
+    Same-second or multi-candidate observations give ``status='conflict'``; none = ``missing``.
+    Shared by the 精選 learning seal and the full-slate prop seal.
+    """
+    observations = []
+    ambiguous = False
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_observations'").fetchone():
+        for oid, raw, observed in conn.execute(
+            "SELECT id, fixture_json, observed_at FROM fixture_observations WHERE match_id=?", (event_id,)):
+            timestamp = _utc(observed)
+            if timestamp is None:
+                continue
+            if timestamp.replace(microsecond=0) == now.replace(microsecond=0):
+                ambiguous = True
+            if timestamp > now:
+                continue
+            try:
+                start = _utc(json.loads(raw).get('start_time_utc'))
+            except (ValueError, TypeError, AttributeError):
+                start = None
+            if start is not None:
+                observations.append((timestamp, oid, start, observed))
+    event = {"event_id": event_id,
+             "start_utc": None, "status": "missing", "source_observation_id": None, "observed_at": None}
+    if observations:
+        latest_time = max(o[0] for o in observations)
+        latest = [o for o in observations if o[0] == latest_time]
+        starts = {o[2] for o in latest}
+        if ambiguous:
+            prior = [o for o in observations if o[0].replace(microsecond=0) < now.replace(microsecond=0)]
+            if prior:
+                prior_time = max(o[0] for o in prior)
+                starts.update(o[2] for o in prior if o[0] == prior_time)
+        event['candidate_starts'] = sorted(s.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z') for s in starts)
+        if len(starts) != 1 or ambiguous:
+            event['status'] = 'conflict'
+        else:
+            chosen = max(latest, key=lambda o: (o[0], o[1]))
+            event.update(start_utc=chosen[2].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                         status='ok', source_observation_id=chosen[1], observed_at=chosen[3])
+    return event
+
+
 def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("aware decision time required")
     if any(not value or Path(value).name != value or value in ('.', '..')
            for value in (match_date, run_id)):
         raise ValueError("unsafe snapshot path")
-    output_root = Path(root) if root is not None else Path(os.environ.get(
-        'TENNIS_ANALYSIS_OUTPUT_ROOT') or '~/WongChoiData/Wong Choi Tennis Analysis').expanduser()
+    output_root = default_output_root(root)
     picks = []
     for table, arm in (("featured_picks", "'live'"), ("featured_shadow_picks", "arm")):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
@@ -132,42 +181,8 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
             continue
     events = []
     for event_id in sorted(event_players, key=str):
-        observations = []
-        ambiguous = False
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_observations'").fetchone():
-            for oid, raw, observed in conn.execute(
-                "SELECT id, fixture_json, observed_at FROM fixture_observations WHERE match_id=?", (event_id,)):
-                timestamp = _utc(observed)
-                if timestamp is None:
-                    continue
-                if timestamp.replace(microsecond=0) == now.replace(microsecond=0):
-                    ambiguous = True
-                if timestamp > now:
-                    continue
-                try:
-                    start = _utc(json.loads(raw).get('start_time_utc'))
-                except (ValueError, TypeError, AttributeError):
-                    start = None
-                if start is not None:
-                    observations.append((timestamp, oid, start, observed))
-        event = {"event_id": event_id, "players": event_players[event_id],
-                 "start_utc": None, "status": "missing", "source_observation_id": None, "observed_at": None}
-        if observations:
-            latest_time = max(o[0] for o in observations)
-            latest = [o for o in observations if o[0] == latest_time]
-            starts = {o[2] for o in latest}
-            if ambiguous:
-                prior = [o for o in observations if o[0].replace(microsecond=0) < now.replace(microsecond=0)]
-                if prior:
-                    prior_time = max(o[0] for o in prior)
-                    starts.update(o[2] for o in prior if o[0] == prior_time)
-            event['candidate_starts'] = sorted(s.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z') for s in starts)
-            if len(starts) != 1 or ambiguous:
-                event['status'] = 'conflict'
-            else:
-                chosen = max(latest, key=lambda o: (o[0], o[1]))
-                event.update(start_utc=chosen[2].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
-                             status='ok', source_observation_id=chosen[1], observed_at=chosen[3])
+        event = resolve_event_start(conn, event_id, now)
+        event["players"] = event_players[event_id]
         old = previous.get(event_id)
         fields = ('status', 'start_utc', 'candidate_starts')
         if event_id in current_events or old is None or any(event.get(k) != old[1].get(k) for k in fields):
