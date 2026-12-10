@@ -29,6 +29,29 @@ def clean_text(s):
     return re.sub(r'\s+', ' ', s).strip()
 
 
+def racecard_named_fields(table, row):
+    """Read optional official fields by header, including hidden columns."""
+    head = table.find('thead')
+    header = head.find('tr') if head else None
+    if not header:
+        return {}
+    names = [clean_text(cell.get_text(' ', strip=True)) for cell in header.find_all(['td', 'th'], recursive=False)]
+    values = [clean_text(cell.get_text(' ', strip=True)) for cell in row.find_all('td', recursive=False)]
+    columns = dict(zip(names, values))
+    result = {}
+    for output, aliases in {
+        '國際評分': ('國際評分',),
+        '評分（港分）': ('評分（港分）', '評分(港分)', '評分'),
+        '訪港類別': ('訪港類別',),
+        '進口類別': ('進口類別',),
+    }.items():
+        for name in aliases:
+            if name in columns:
+                result[output] = columns[name]
+                break
+    return result
+
+
 def parse_english_name_map(html):
     """Return an official HKJC ``brand number -> English horse name`` map."""
     soup = BeautifulSoup(html, 'html.parser')
@@ -202,6 +225,8 @@ def extract_racecard(url):
                         print(f"檔位: {tds[8]}")
                         print(f"練馬師: {tds[9]}")
                         print(f"評分: {tds[11]}")
+                        for label, value in racecard_named_fields(table, tr).items():
+                            print(f"{label}: {value}")
                         print(f"評分+/-: {tds[12]}")
                         print(f"排位體重: {tds[13]}")
                         print(f"馬齡: {tds[16]}")
