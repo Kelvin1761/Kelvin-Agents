@@ -102,43 +102,54 @@ _TIME_KEYS = {'started_at', 'completed_at', 'observed_at', 'created_at'}
 _RETRY_MAX_AGE = 6 * 3600
 
 
-def _walk(value, path=()):
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _walk(v, path + (k,))
-    elif isinstance(value, (list, tuple)):
-        for n, v in enumerate(value):
-            yield from _walk(v, path + (n,))
-    else:
-        yield path, value
+def _identity_consistent(resource, *trees):
+    """Every target/resource/volume field anywhere (any type, any depth) equals the resource string."""
+    def walk(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if k in {'target', 'resource', 'volume'} and v != resource:
+                    return False
+                if not walk(v):
+                    return False
+        elif isinstance(value, (list, tuple)):
+            return all(walk(v) for v in value)
+        return True
+    return all(walk(t) for t in trees)
 
 
-def _identity_consistent(manifest, resource):
-    """Every nested target/resource/volume field anywhere in the run names the same resource."""
-    return all(v == resource for path, v in _walk(manifest)
-               if path and isinstance(path[-1], str) and path[-1] in {'target', 'resource', 'volume'})
+_ISO = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)')
+_TIMEOUT_EXACT = {'timed out', 'timeout', 'request timed out', 'read timed out', 'connect timed out'}
+_TIMEOUT_FULLNAMES = {'TimeoutError', 'socket.timeout', 'requests.exceptions.ReadTimeout',
+                      'requests.exceptions.ConnectTimeout', 'subprocess.TimeoutExpired'}
+_FIELD_SHAPES = {'run_id': re.compile(r'[A-Za-z0-9_.:-]{1,80}'), 'slot': re.compile(r'\d\d:\d\d|[a-z_]{1,32}'),
+                 'date': re.compile(r'\d{4}-\d\d-\d\d')}
 
 
-def _retry_input_whitelisted(manifest, step, log):
+def _retry_input_whitelisted(manifest, step, log, operation, resource):
     """Fail closed: the whole run must match the known transient shape, nothing else."""
-    if log not in ('', None):
+    if not (isinstance(log, str) and log == ''):
         return False  # log-based retries are not supported; free text could hide any cause
     allowed_top = {'label', 'resource', 'operation', 'state', 'status', 'started_at', 'completed_at',
                    'failed_step', 'run_id', 'slot', 'date'}
     if set(manifest) - allowed_top:
         return False
-    for key in ('run_id', 'slot', 'date'):
-        if key in manifest and not _str(manifest[key]):
+    for key, shape in _FIELD_SHAPES.items():
+        if key in manifest and not (isinstance(manifest[key], str) and shape.fullmatch(manifest[key])):
             return False
-    allowed_step = {'kind', 'target', 'http_status', 'exception', 'error'}
-    if not isinstance(step, dict) or set(step) - allowed_step or step.get('kind') not in ('source', 'deploy'):
+    if not all(isinstance(manifest.get(k), str) and _ISO.fullmatch(manifest[k]) for k in ('started_at', 'completed_at')):
         return False
-    if 'error' in step and not (isinstance(step['error'], str) and _TIMEOUT_TEXT.fullmatch(step['error'].strip())):
+    if not isinstance(step, dict) or set(step) - {'kind', 'target', 'http_status', 'exception', 'error'}:
+        return False
+    if any(isinstance(v, (dict, list, tuple)) for v in step.values()):
+        return False
+    if step.get('kind') != {'deploy': 'deploy'}.get(operation, 'source') or step.get('target') != resource:
+        return False  # deploy operations retry deploy steps only; everything else recovers source steps
+    if 'error' in step and not (isinstance(step['error'], str) and step['error'].strip().lower() in _TIMEOUT_EXACT):
         return False
     status, exc = step.get('http_status'), step.get('exception')
     if 'http_status' in step and not (type(status) is int and status in _TRANSIENT_STATUS):
         return False
-    if 'exception' in step and exc not in _TIMEOUT_EXC:
+    if 'exception' in step and exc not in _TIMEOUT_FULLNAMES:
         return False
     return 'http_status' in step or 'exception' in step
 
@@ -152,7 +163,8 @@ def _action_permitted(action, label, operation, resource, manifest, step, text, 
         return False
     if manifest.get('label') != label or manifest.get('resource') != resource or manifest.get('operation') != operation:
         return False  # identity must be stated by the run itself, never filled in by the caller
-    if not _identity_consistent(manifest, resource):
+    if not _identity_consistent(resource, manifest, {k: v for k, v in disk.items()},
+                                {k: v for k, v in lock.items()}):
         return False
     if action == 'clean_temp':
         free = disk.get('free_bytes')
@@ -170,7 +182,7 @@ def _action_permitted(action, label, operation, resource, manifest, step, text, 
     states = [manifest.get(k) for k in ('state', 'status') if k in manifest]
     if not states or any(not isinstance(v, str) or v.lower() not in _FAILED for v in states):
         return False
-    return _retry_input_whitelisted(manifest, step, log)
+    return _retry_input_whitelisted(manifest, step, log, operation, resource)
 
 
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
@@ -202,7 +214,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
 
     text = '\n'.join((error_text(manifest), error_text(step), current_log))
     step_text = error_text(step)
-    step_kind = step.get('kind')
+    step_kind = step.get('kind') if isinstance(step.get('kind'), str) else None
     deployment = manifest.get('cloudflare_deployment')
     deployment = deployment if isinstance(deployment, dict) else {}
     structured_auth = (str(deployment.get('error_class') or '').lower() == 'auth'
@@ -211,6 +223,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                        or str(manifest.get('error_class') or '').lower() == 'auth'
                        or str(step.get('error_class') or '').lower() == 'auth')
     status = step.get('http_status')
+    status = status if isinstance(status, (int, str)) and not isinstance(status, bool) else None
     http_auth = str(status).strip() in ('401', '403') or bool(
         re.search(r'\b(?:401|403)\b', text) and re.search(r'http|forbidden|unauthori[sz]ed|client error', text, re.I)
     ) or bool(re.search(r'\b(?:forbidden|unauthori[sz]ed)\b', text, re.I))
@@ -226,10 +239,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     mismatch = False
     # Explicit target identity is required for any proposed resource action.
     cls, evidence = 'unknown', ['insufficient or conflicting evidence']
-    if succeeded:
-        # A finished, successful run needs nothing: leftover step errors are history.
-        cls, evidence = 'benign', ['run succeeded']
-    elif structured_auth or http_auth or (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
+    if structured_auth or http_auth or (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
         cls, evidence = 'auth', ['authentication or account rejection in run']
     elif _GAP.search(text) or self_repair_triage._has_publication_rejected(manifest):
         cls, evidence = 'data_gap', ['required data missing or publication rejected']
@@ -248,6 +258,9 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
         cls, evidence = 'disk_full', [f'ENOSPC or low space; volume: {volume or "unverified"}']
         # Never bind a disk observation to a different target.
         resource = volume
+    elif succeeded:
+        # A finished, successful run needs nothing: leftover step errors are history.
+        cls, evidence = 'benign', ['run succeeded']
     elif step_kind in {'source', 'deploy'} and clean_transient:
         cls = 'source_timeout' if step_kind == 'source' else 'deploy_transient'
         evidence = [f'{step_kind} step reports timeout, 429 or 5xx']

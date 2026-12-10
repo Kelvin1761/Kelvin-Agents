@@ -132,7 +132,7 @@ def test_sol_r4_regressions():
     for err in ('HTTP/1.1 403 Forbidden', '403 Client Error: Forbidden for url', 'ValueError: bad account id'):
         out = c.classify('au', {**base, 'error': err, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
         assert out['allowed_action'] == 'report', (err, out)
-    out = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'exception': 'requests.ReadTimeout',
+    out = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'target': 'x', 'exception': 'requests.exceptions.ReadTimeout',
                                                    'error': 'request timed out'}}, resource='x', now=NOW, expected_operation='deploy')
     assert out['allowed_action'] == 'retry_deployment'
 
@@ -146,7 +146,7 @@ def test_sol_r5_regressions():
               'failed_step': {'kind': 'deploy', 'error': 'timed out'}}]
     for m in cases:
         assert c.classify('au', {**base, **m}, resource='x')['allowed_action'] == 'report', m
-    ok = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'http_status': 503, 'exception': 'ReadTimeout', 'error': 'timed out'}}, resource='x', now=NOW, expected_operation='deploy')
+    ok = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'exception': 'requests.exceptions.ReadTimeout', 'error': 'timed out'}}, resource='x', now=NOW, expected_operation='deploy')
     assert ok['allowed_action'] == 'retry_deployment'
 
 
@@ -161,7 +161,7 @@ def test_sol_r6_regressions():
 def test_sol_r7_actions_need_structured_fresh_evidence():
     import self_repair_classify as c
     base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
-    step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
+    step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     good = c.classify('au', {**base, **ident('au', 'x'), 'failed_step': step}, resource='x', now=NOW, expected_operation='deploy')
     assert good['allowed_action'] == 'retry_deployment'
     bad = [
@@ -193,7 +193,7 @@ def test_sol_r8_gate_vetoes():
     import self_repair_classify as c
     base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z',
             'label': 'au', 'resource': 'x', 'state': 'failed'}
-    step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
+    step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     ok = {**base, 'failed_step': step}
     assert c.classify('au', ok, resource='x', now=NOW, expected_operation='deploy')['allowed_action'] == 'retry_deployment'
     bad = [{**ok, 'label': None}, {**ok, 'operation': ' '}, {**ok, 'failed_step': {**step, 'target': 'y'}},
@@ -217,7 +217,7 @@ def test_sol_r9_fail_closed():
     import self_repair_classify as c
     base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z',
             'label': 'au', 'resource': 'x', 'state': 'failed'}
-    step = {'kind': 'deploy', 'http_status': 503, 'error': 'timed out'}
+    step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
     ok = {**base, 'failed_step': step}
     kw = dict(resource='x', now=NOW, expected_operation='deploy')
     assert c.classify('au', ok, **kw)['allowed_action'] == 'retry_deployment'
@@ -236,3 +236,28 @@ def test_sol_r9_fail_closed():
     for orig in (5.0, True):
         assert c.classify('au', base, resource='x', lock={**lock, 'original_inode': orig, 'holder_expired': True,
                           'pid_alive': False, 'original_inode_locked': True, 'flock_held': False}, **{k: v for k, v in kw.items() if k != 'resource'})['allowed_action'] == 'report'
+
+
+def test_sol_r10_more_fail_closed():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z',
+            'label': 'au', 'resource': 'x', 'state': 'failed'}
+    step = {'kind': 'deploy', 'target': 'x', 'http_status': 503, 'error': 'timed out'}
+    ok = {**base, 'failed_step': step}
+    kw = dict(resource='x', now=NOW, expected_operation='deploy')
+    bad = [{**ok, 'failed_step': {**step, 'target': ['y']}}, {**ok, 'meta': {'target': {'a': 1}}},
+           {**ok, 'failed_step': {**step, 'kind': 'source'}}, {**ok, 'failed_step': {k: v for k, v in step.items() if k != 'target'}},
+           {**ok, 'run_id': 'denied: auth'}, {**ok, 'slot': 'x y'},
+           {**ok, 'failed_step': {**step, 'error': 'timed out\nPermissionError'}},
+           {**ok, 'failed_step': {**step, 'error': 'source timed out x'}},
+           {**ok, 'failed_step': {**step, 'exception': 'ReadTimeout'}},
+           {**ok, 'started_at': '2026-12-10 00:00:00'},
+           {**ok, 'failed_step': {**step, 'kind': {'a': 1}}}, {**ok, 'failed_step': {**step, 'exception': ['x']}}]
+    for m in bad:
+        assert c.classify('au', m, **kw)['allowed_action'] == 'report', m
+    assert c.classify('au', ok, None, **kw)['allowed_action'] == 'report'
+    now = '2026-12-10T01:05:00Z'
+    disk = {'volume': 'x', 'free_bytes': 1, 'observed_at': '2026-12-10T01:00:00Z'}
+    out = c.classify('au', {**base, 'state': 'success'}, resource='x', disk=disk, now=now, expected_operation='deploy')
+    assert out['allowed_action'] == 'clean_temp'                                   # env fact, independent of run state
+    assert c.classify('au', base, resource='x', disk={**disk, 'target': 'y'}, now=now, expected_operation='deploy')['allowed_action'] == 'report'
