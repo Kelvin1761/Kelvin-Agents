@@ -266,3 +266,55 @@ def test_first_start_variant_merged_without_race_number():
     b = {"date": "2026-12-01", "venue": "Launceston", "finish": 2, "distance": "1100", "partial": False, "race_no": None}
     m._merge(entry, a); m._merge(entry, b)
     assert len(entry["runs"]) == 1 and not entry["runs"][0]["partial"]
+
+
+def test_pinjarra_legacy_followup_duplicates():
+    # 2026-12-10 Pinjarra R2 Facts: three opponent followup shapes.
+    examples = [
+        ('Extreme Makeover', '2026-11-22', 'Bunbury', 'Bunbury', 2),
+        ('Morning Thunder', '2026-07-11', 'Belmont', 'First Start Belmont', 2),
+        ("Don't Declare", '2026-12-02', 'Belmont', 'Belmont', 3),
+    ]
+    for name, date, venue, variant, finish in examples:
+        entry = {'name': name, 'runs': []}
+        for v, partial in [(venue, True), (variant, False)]:
+            IDX._merge(entry, {'date': date, 'venue': v, 'finish': finish, 'partial': partial})
+        assert len(entry['runs']) == 1, name
+        assert not entry['runs'][0]['partial']
+        IDX._merge(entry, {'date': date, 'venue': venue, 'finish': finish + 1})
+        assert len(entry['runs']) == 2, name
+
+
+def test_ambiguous_finish_kept_and_exact_race_preferred():
+    entry = {'runs': []}
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
+    for race in ('1', '5'):
+        IDX._merge(entry, {**base, 'race_no': race, 'distance': '1200'})
+    IDX._merge(entry, {**base, 'partial': True})
+    assert len(entry['runs']) == 3
+    IDX._merge(entry, {**base, 'race_no': '5', 'partial': True})
+    assert len(entry['runs']) == 3
+
+
+def test_unique_legacy_duplicate_and_missing_trial_flag():
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
+    entry = {'runs': []}
+    IDX._merge(entry, {**base, 'partial': True})
+    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': False})
+    assert len(entry['runs']) == 1
+    # 舊檔缺試閘標記維持視作 False；明確 True 不合併。
+    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': True})
+    assert len(entry['runs']) == 2
+
+
+def test_first_start_filters_incompatible_distance_before_counting_candidates():
+    entry = {'runs': []}
+    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 2}
+    for race, distance in [('1', '1100'), ('5', '1400')]:
+        IDX._merge(entry, {**base, 'race_no': race, 'distance': distance, 'partial': True})
+    IDX._merge(entry, {**base, 'venue': 'First Start Launceston',
+                       'distance': '1100', 'partial': False})
+    assert len(entry['runs']) == 2
+    assert entry['runs'][0]['race_no'] == '1'
+    assert entry['runs'][0]['partial'] is False
+    assert entry['runs'][1]['partial'] is True

@@ -159,22 +159,48 @@ def _is_first_start(rec):
 
 
 def _merge(entry, rec):
-    """Merge only matching race numbers or matching known finish and distance."""
+    """Merge known race identities, with a finish-based fallback for legacy runs."""
     date, venue, race = _identity(rec)
-    for i, old in enumerate(entry["runs"]):
-        od, ov, on = _identity(old)
-        # 冇場次號就唔肯定係同一場：只合併「First Start 前綴版」同正常版（同一場嘅兩種寫法），
-        # 而且名次同距離一樣（Sol r2：兩場同距離同名次嘅唔同場次唔可以合併）。
-        first_start_pair = _is_first_start(rec) != _is_first_start(old)
-        same_race = race == on if race and on else (
-            first_start_pair
-            and rec.get("finish") is not None and rec.get("finish") == old.get("finish")
-            and bool(rec.get("distance")) and rec.get("distance") == old.get("distance"))
-        if (date, venue) == (od, ov) and bool(rec.get("is_trial")) == bool(old.get("is_trial")) and same_race:
-            if old.get("partial") and not rec.get("partial"):
-                entry["runs"][i] = rec
-                return True
-            return False
+    # 舊檔缺 is_trial 一直當 False；不猜測其身分。
+    distance = rec.get("distance")
+    eligible = [(i, old) for i, old in enumerate(entry["runs"])
+                if _identity(old)[:2] == (date, venue)
+                and bool(rec.get("is_trial")) == bool(old.get("is_trial"))
+                and not (race and _identity(old)[2] and race != _identity(old)[2])
+                and not (distance and old.get("distance") and distance != old.get("distance"))]
+    exact = [(i, old) for i, old in eligible
+             if race and _identity(old)[2] == race]
+    same_finish = [(i, old) for i, old in eligible
+                   if rec.get("finish") is not None
+                   and rec.get("finish") == old.get("finish")]
+    candidates = exact
+    if not candidates and len(same_finish) == 1:
+        i, old = same_finish[0]
+        on = _identity(old)[2]
+        distance, old_distance = rec.get("distance"), old.get("distance")
+        if not (race and on) and (
+            (not race and not distance) or (not on and not old_distance)
+            or (_is_first_start(rec) != _is_first_start(old)
+                and bool(distance) and distance == old_distance)
+        ):
+            candidates = [(i, old)]
+    if candidates:
+        i, old = candidates[0]
+        on = _identity(old)[2]
+        distance, old_distance = rec.get("distance"), old.get("distance")
+        if old.get("partial") and not rec.get("partial"):
+            entry["runs"][i] = {**old, **rec}
+            entry["runs"][i]["partial"] = False
+            if on and not race:
+                entry["runs"][i]["race_no"] = old["race_no"]
+            if old_distance and not distance:
+                entry["runs"][i]["distance"] = old_distance
+            return True
+        if not on and race:
+            entry["runs"][i] = {**rec, **old, "race_no": rec["race_no"]}
+            if distance:
+                entry["runs"][i]["distance"] = distance
+        return False
     entry["runs"].append(rec)
     return True
 
@@ -183,7 +209,7 @@ def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
            opponents=True) -> dict:
     """把一場（或一個馬場）嘅 runner blocks 併入索引。回傳統計。
 
-    同日同場只喺場次號相同，或缺場次號但名次及距離相同時去重。
+    同日同場優先比場次號；舊記錄冇場次號時比名次及已知距離。
 
     `opponents=True` 額外由每條往績行嘅對手名單砌記錄。實測呢個係最大嘅
     覆蓋來源：836 個 Formguide 引用咗 **15,713 隻**唯一對手，而由 runner

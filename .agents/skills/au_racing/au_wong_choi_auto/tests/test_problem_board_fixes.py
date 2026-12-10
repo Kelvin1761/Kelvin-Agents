@@ -34,12 +34,13 @@ def test_unknown_race_does_not_consume_distinct_known_races():
     for race, partial in [('', True), ('1', True), ('5', False)]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': 'First Start Launceston',
                            'race_no': race, 'finish': 1, 'partial': partial})
-    assert len(entry['runs']) == 3
+    assert len(entry['runs']) == 2
+    assert {run['race_no'] for run in entry['runs']} == {'1', '5'}
     entry = {'runs': []}
     for race, partial in [('', True), ('1', False)]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': 'Launceston',
                            'race_no': race, 'finish': 1, 'distance': '1200', 'partial': partial})
-    assert len(entry['runs']) == 2  # 冇場次號又唔係 First Start 變體 = 唔肯定同一場，保守保留（Sol r2）
+    assert len(entry['runs']) == 2  # 雙方都有距離，但無共同場次號，保持保守
 
 
 def test_launceston_followups_exclude_trial_duplicates_and_negative(monkeypatch):
@@ -79,3 +80,19 @@ def test_launceston_r4_prize_proxy_label():
              'soft_stats': '', 'heavy_stats': '', 'first_up': '', 'second_up': ''}
     block = facts.generate_full_block(horse)
     assert '獎金升降（代理）' in block and 'Sportsbet原始班次' in block
+
+
+def test_facts_to_formline_score_keeps_ambiguous_two_wins(monkeypatch):
+    base = {'date': '2026-10-01', 'venue': 'Launceston', 'finish': 1, 'class': '省賽'}
+    runs = [{**base, 'partial': True},
+            {**base, 'race_no': '1', 'distance': '1200'},
+            {**base, 'race_no': '5', 'distance': '1400'}]
+    monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {'winner': {'runs': runs}})
+    monkeypatch.setattr(facts, '_AS_OF', '2026-12-09')
+    result = facts.compute_form_lines_via_api([{'is_trial': False, 'result_line': '1-Winner (57kg)', 'finish_pos': 2, 'date_dt': datetime(2026, 9, 1)}])
+    assert len(result['evidence']['rows'][0]['followups']) == 3
+    assert '超強組' in result['table_lines'][0]
+    section = '- **🔗 賽績線**\n' + '\n'.join(result['table_lines']) + '\n- **🔧 引擎與距離**\n'
+    engine = RacingEngine({'_data': {'formline_line': result['rating']}}, {})
+    engine.facts_section = section
+    assert engine._formline_score()[0] == 93.5
