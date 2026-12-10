@@ -12,14 +12,15 @@ import json
 import re
 
 import job_freshness
+import self_repair
 import self_repair_triage
 
 _TIMESTAMP = re.compile(r'^\s*(\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))')
 _AUTH = re.compile(r'\b(?:invalid_grant|unauthorized_client|unauthorized|not logged in|credentials? (?:expired|invalid)|authentication failed|permission denied by (?:account|cloudflare))\b', re.I)
-_TIMEOUT = re.compile(r'\b(?:timeout|timed out|429|5\d\d)\b', re.I)
+_TIMEOUT = re.compile(r'\b(?:timeout|timed out)\b', re.I)
+_HTTP = re.compile(r'\b(?:HTTP(?:\s+status)?[\s:=]+)(429|5\d\d)\b', re.I)
 _DISK = re.compile(r'\b(?:ENOSPC|no space left on device)\b', re.I)
 _GAP = re.compile(r'\b(?:publication_rejected|missing required (?:input|data))\b', re.I)
-_CODE = re.compile(r'\b(?:Traceback \(most recent call last\)|[A-Za-z_][\w.]*(?:Error|Exception))\b')
 _ACTION = {'benign': 'wait', 'lock_busy': 'wait', 'lock_stale': 'archive_holder',
            'source_timeout': 'recover_slot', 'deploy_transient': 'retry_deployment',
            'disk_full': 'clean_temp'}
@@ -64,16 +65,34 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
         if isinstance(ops, list) and len(ops) == 1 and isinstance(ops[0], dict):
             operation = str(ops[0].get('operation') or '')
     resource = str(resource or '')
-    text = json.dumps(manifest, ensure_ascii=False, default=str) + '\n' + _current_log(manifest, log)
+    current_log = _current_log(manifest, log)
     lock = lock if isinstance(lock, dict) else {}
     disk = disk if isinstance(disk, dict) else {}
     step = manifest.get('failed_step')
     step = step if isinstance(step, dict) else {}
-    step_text = json.dumps(step, ensure_ascii=False, default=str)
+    def error_text(obj):
+        values = [obj.get('error'), obj.get('errors')]
+        return '\n'.join(str(v) for v in values if isinstance(v, (str, list)))
+
+    text = '\n'.join((error_text(manifest), error_text(step), current_log))
+    step_text = error_text(step)
     step_kind = step.get('kind')
+    deployment = manifest.get('cloudflare_deployment')
+    deployment = deployment if isinstance(deployment, dict) else {}
+    structured_auth = (str(deployment.get('error_class') or '').lower() == 'auth'
+                       or str(deployment.get('status') or '').lower() == 'auth'
+                       or deployment.get('exit_code') == 77
+                       or str(manifest.get('error_class') or '').lower() == 'auth'
+                       or str(step.get('error_class') or '').lower() == 'auth')
+    status = step.get('http_status')
+    transient = (bool(_TIMEOUT.search(step_text) or _HTTP.search(step_text))
+                 or bool(re.fullmatch(r'\s*(?:429|5\d\d)\s*', step_text))
+                 or (type(status) is int and (status == 429 or 500 <= status <= 599)))
+    exception = self_repair.error_class(text)
+    mismatch = False
     # Explicit target identity is required for any proposed resource action.
     cls, evidence = 'unknown', ['insufficient or conflicting evidence']
-    if (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
+    if structured_auth or (manifest.get('exit_code') == 77 and (operation == 'deploy' or step_kind == 'deploy')) or _AUTH.search(text):
         cls, evidence = 'auth', ['authentication or account rejection in run']
     elif _GAP.search(text) or self_repair_triage._has_publication_rejected(manifest):
         cls, evidence = 'data_gap', ['required data missing or publication rejected']
@@ -82,19 +101,20 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     elif (resource and lock.get('holder_expired') is True and lock.get('pid_alive') is False
           and lock.get('original_inode_locked') is True and lock.get('flock_held') is False):
         cls, evidence = 'lock_stale', ['expired holder, dead PID and original inode exclusively locked']
-    elif _DISK.search(text) or (disk.get('volume') and isinstance(disk.get('free_bytes'), int)
+    elif _DISK.search(text) or (disk.get('volume') and type(disk.get('free_bytes')) is int
                                and disk['free_bytes'] < 10 * 1024**3):
-        cls, evidence = 'disk_full', ['ENOSPC or measured volume below 10 GiB']
-        # A volume is required for a future targeted cleanup proposal.
-        if not resource:
-            resource = str(disk.get('volume') or '')
-    elif step_kind in {'source', 'deploy'} and _TIMEOUT.search(step_text):
+        volume = disk.get('volume') if isinstance(disk.get('volume'), str) else ''
+        mismatch = bool(resource and volume and resource != volume)
+        cls, evidence = 'disk_full', [f'ENOSPC or low space; volume: {volume or "unverified"}']
+        # Never bind a disk observation to a different target.
+        resource = volume
+    elif step_kind in {'source', 'deploy'} and transient:
         cls = 'source_timeout' if step_kind == 'source' else 'deploy_transient'
         evidence = [f'{step_kind} step reports timeout, 429 or 5xx']
-    elif _CODE.search(text):
-        cls, evidence = 'code_error', ['program exception in run']
-    elif _TIMEOUT.search(text):
+    elif _TIMEOUT.search(text) or _HTTP.search(text) or 'timeout' in exception.lower():
         cls, evidence = 'unknown', ['timeout not attributed to a source or deployment step']
+    elif exception != 'none':
+        cls, evidence = 'code_error', [f'program exception in run: {exception}']
     elif job_freshness.benign_failure(label, manifest):
         cls, evidence = 'benign', ['job_freshness benign failure']
     elif (str(manifest.get('state') or manifest.get('status') or '').lower() == 'partial'
@@ -104,6 +124,8 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     fingerprint = hashlib.sha256(json.dumps([label, operation, cls, resource], ensure_ascii=False,
                                              separators=(',', ':')).encode()).hexdigest()
     action = _ACTION.get(cls, 'report')
+    if cls == 'disk_full' and mismatch:
+        action = 'report'
     if action in {'archive_holder', 'recover_slot', 'retry_deployment', 'clean_temp'} and (not label or not operation or not resource):
         action = 'report'
     return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}

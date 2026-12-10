@@ -44,7 +44,7 @@ def test_auth_before_timeout_and_adapter_not_source():
 
 
 def test_disk_and_lock_evidence():
-    assert classify('job', run(error='OSError: ENOSPC'), resource='volume-a')['class'] == 'disk_full'
+    assert classify('job', run(error='OSError: ENOSPC'), resource='/volume-a', disk={'volume': '/volume-a'})['class'] == 'disk_full'
     lock = {'holder_expired': True, 'pid_alive': False, 'original_inode_locked': True, 'flock_held': False}
     assert classify('job', run(), resource='lock-a', lock=lock)['class'] == 'lock_stale'
     assert classify('job', run(), resource='lock-a', lock={**lock, 'flock_held': True})['class'] == 'lock_busy'
@@ -57,3 +57,33 @@ def test_weak_status_and_missing_identity_never_propose_repair():
     result = classify('job', run(failed_step={'kind': 'source', 'error': '429'}))
     assert result['class'] == 'source_timeout' and result['allowed_action'] == 'report'
     assert result['fingerprint'] == classify('job', run(failed_step={'kind': 'source', 'error': '429'}))['fingerprint']
+
+
+def test_structured_auth_overrides_deploy_timeout():
+    result = classify('au', run(cloudflare_deployment={'error_class': 'auth'},
+                                failed_step={'kind': 'deploy', 'error': 'timed out'}), resource='site')
+    assert result['class'] == 'auth' and result['allowed_action'] == 'report'
+    assert classify('au', run(cloudflare_deployment={'exit_code': 77},
+                              failed_step={'kind': 'deploy', 'http_status': 503}), resource='site')['class'] == 'auth'
+
+
+def test_only_error_fields_and_http_status_count():
+    assert classify('job', run(failed_step={'kind': 'source', 'horse_count': 503}), resource='source')['class'] == 'unknown'
+    assert classify('job', run(failed_step={'kind': 'source', 'error': 'horse_count=503'}), resource='source')['class'] == 'unknown'
+    assert classify('job', run(failed_step={'kind': 'source', 'http_status': 503}), resource='source')['class'] == 'source_timeout'
+
+
+def test_disk_volume_binding():
+    disk = {'volume': '/volume-b', 'free_bytes': 1}
+    mismatch = classify('job', run(), resource='/volume-a', disk=disk)
+    matched = classify('job', run(), resource='/volume-b', disk=disk)
+    assert mismatch['class'] == 'disk_full' and mismatch['allowed_action'] == 'report'
+    assert '/volume-b' in mismatch['evidence'][0]
+    assert matched['allowed_action'] == 'clean_temp' and mismatch['fingerprint'] == matched['fingerprint']
+    assert classify('job', run(error='ENOSPC'), resource='/volume-a')['allowed_action'] == 'report'
+
+
+def test_unattributed_exception_timeout():
+    for error in ('TimeoutError: deadline', 'requests.exceptions.ReadTimeout: timed out'):
+        assert classify('job', run(error=error))['class'] == 'unknown'
+    assert classify('job', run(error='ValueError: bad data'))['class'] == 'code_error'
