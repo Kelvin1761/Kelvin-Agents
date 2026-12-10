@@ -14,7 +14,8 @@ from au_racing_engine.track_going import wet_overlay
 def test_going_display_without_pace_change():
     old, a = facts.build_au_speed_map_block([], 1200, 'Launceston')
     new, b = facts.build_au_speed_map_block([], 1200, 'Launceston', display_going='Soft 6')
-    assert '**going:** 未知' in old and '**going:** 未知' in new
+    assert '**going:** 未知' in old
+    assert '**going:** 未知（官方場地 Soft 6' in new  # B2：going 行亦印真值，但仍以「未知」開頭 = 唔入分
     assert '**場地狀況（顯示）:** Soft 6' in new
     assert a == b
     assert _parse_speed_map(old)["going"] == ""
@@ -25,7 +26,7 @@ def test_going_display_without_pace_change():
                               {'going': 'Good 4', 'speed_map': _parse_speed_map(block)})
         return engine._track_score()[0], wet_overlay(engine._today_going(), line)
     assert scored(old) == scored(new)
-    assert scored(old) != scored(new.replace('**going:** 未知', '**going:** Soft 6'))
+    assert scored(old) != scored(new.replace('**going:** 未知（官方場地 Soft 6，顯示用、未入步速圖計分）', '**going:** Soft 6'))
 
 
 def test_unknown_race_does_not_consume_distinct_known_races():

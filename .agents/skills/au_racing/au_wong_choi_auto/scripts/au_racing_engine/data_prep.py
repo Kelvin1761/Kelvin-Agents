@@ -1224,7 +1224,8 @@ def _parse_speed_map(text: str) -> dict:
         "track_bias": _normalize_speed_map_text(field("track_bias")),
         "tactical_nodes": _normalize_speed_map_text(field("tactical_nodes")),
         "collapse_point": _normalize_speed_map_text(field("collapse_point")),
-        "going": "" if field("going") == "未知" else field("going"),
+        # 「未知」或「未知（官方場地 …，顯示用…）」都係唔入分（B2）；只有純值先當 going。
+        "going": "" if field("going").startswith("未知") else field("going"),
         "source": field("source"),
     }
 

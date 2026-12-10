@@ -229,7 +229,8 @@ def format_track_profile_summary(tp: dict) -> str:
 # ── Racecard Parsing ─────────────────────────────────────────────────────
 
 def parse_last10(last10_str: str) -> list[int]:
-    """Decode Last 10 string. '0' = 10th, 'x' = skip (trial/scratch)."""
+    """Decode Last 10 string. '0' = 10th **or worse** (stored as 10), 'x' = skip.
+    序列內嘅 10 唔係確實第 10 名；Facts 顯示保持純數字（入分 parser 讀），說明寫喺括號。"""
     positions = []
     for ch in last10_str:
         if ch == 'x':
@@ -1518,6 +1519,37 @@ def classify_engine_type(entries: list[dict]) -> dict:
         if l400_pi is not None:
             l400_gains.append(l400_pi)
 
+    # 顯示專用（B8）：只計正式賽、每場一次（影片跑法優先，冇就用 settled 位序，兩樣都冇 = 無走位）。
+    # 下面「走位後備」會令同一場再加一次同 total_valid（分類比例照舊用佢，唔改入分），
+    # 所以顯示唔可以用 *_count／total_valid（舊版 6 場正式賽可以印出 前0/居中前2/中6/後2 = 10）。
+    n_formal = len(real_races)
+    d_front = d_presser = d_mid = d_back = d_none = 0
+    for _r in real_races:
+        _style = _r.get('run_profile', {}).get('run_style', '未知')
+        _settled = _r.get('settled')
+        if _style == '前領':
+            d_front += 1
+        elif _style == '居中前':
+            d_presser += 1
+        elif _style in ('後追', '慢出', '居中後'):
+            d_back += 1
+        elif _style != '未知':
+            d_mid += 1
+        elif _settled is None:
+            d_none += 1
+        elif _settled == 1:
+            d_front += 1
+        elif _settled <= 3:
+            d_presser += 1
+        elif _settled >= 7:
+            d_back += 1
+        else:
+            d_mid += 1
+
+    def _disp_counts() -> str:
+        return (f'前{d_front}/居中前{d_presser}/中{d_mid}/後{d_back}/無走位{d_none}'
+                f' (正式賽{n_formal}場，試閘不計)')
+
     # Also use settled position as secondary signal
     for r in real_races:
         settled = r.get('settled')
@@ -1543,24 +1575,24 @@ def classify_engine_type(entries: list[dict]) -> dict:
         if front_pct >= 0.4:  # V3: true front-runners (前領)
             result['type'] = 'A'
             result['type_cn'] = '前領均速型'
-            result['evidence'].append(f'前領 {front_count}/{total_valid} 場')
+            result['evidence'].append(f'前領 {d_front}/{n_formal} 場正式賽')
             result['confidence'] = '高' if front_pct >= 0.6 else '中'
         elif (front_pct + presser_pct) >= 0.6 and front_pct >= 0.2:
             # Mix of front + presser = still front-biased
             result['type'] = 'A'
             result['type_cn'] = '前領均速型'
-            result['evidence'].append(f'前領 {front_count} + 居中前 {presser_count}/{total_valid} 場')
+            result['evidence'].append(f'前領 {d_front} + 居中前 {d_presser}/{n_formal} 場正式賽')
             result['confidence'] = '中'
         elif presser_pct >= 0.5:
             # V3: Mostly tracking leader = presser type
             result['type'] = 'A/B'
             result['type_cn'] = '跟前型'
-            result['evidence'].append(f'居中前 {presser_count}/{total_valid} 場 (非前領)')
+            result['evidence'].append(f'居中前 {d_presser}/{n_formal} 場正式賽 (非前領)')
             result['confidence'] = '中'
         elif back_pct >= 0.5 and avg_l400_gain >= 1.5:
             result['type'] = 'B'
             result['type_cn'] = '末段爆發型'
-            result['evidence'].append(f'後段跑法 {back_count}/{total_valid} 場')
+            result['evidence'].append(f'後段跑法 {d_back}/{n_formal} 場正式賽')
             result['evidence'].append(f'平均 L400 追前 {avg_l400_gain:.1f} 位')
             result['confidence'] = '高' if back_pct >= 0.7 and avg_l400_gain >= 2.0 else '中'
         elif back_pct >= 0.5 and avg_l400_gain < 1.5:
@@ -1571,12 +1603,12 @@ def classify_engine_type(entries: list[dict]) -> dict:
         elif abs(front_pct - back_pct) < 0.2:
             result['type'] = 'C'
             result['type_cn'] = '持續衝刺型'
-            result['evidence'].append(f'跑法多變 前{front_count}/居中前{presser_count}/中{mid_count}/後{back_count}')
+            result['evidence'].append('跑法多變 ' + _disp_counts())
             result['confidence'] = '中'
         else:
             result['type'] = 'A/B'
             result['type_cn'] = '混合型'
-            result['evidence'].append(f'前{front_count}/居中前{presser_count}/中{mid_count}/後{back_count}')
+            result['evidence'].append(_disp_counts())
             result['confidence'] = '低'
     else:
         result['evidence'].append('場次不足，未能可靠分類')
@@ -1864,6 +1896,14 @@ def _classify_pace_volatility(n_leaders: int, n_closers: int, field_size: int) -
         return 'Stable'
 
 
+def _going_line_fallback(display_going) -> str:
+    """`- **going:**` 一行俾引擎 parse：以「未知」開頭 = 唔入分（data_prep._parse_speed_map）。
+    官方場地有值就喺括號寫出真值（同「場地狀況（顯示）」同一來源），調查員／讀者唔會再見到光禿禿「未知」。
+    唔可以直接寫 `Soft 5` —— 嗰樣會令 speed_map.going 有值而改變 track／wet 分。"""
+    shown = str(display_going or '').strip()
+    return f"未知（官方場地 {shown}，顯示用、未入步速圖計分）" if shown else '未知'
+
+
 def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
                              venue: str = '', going: str = '', display_going=None) -> tuple[str, dict]:
     """V4: Build the first-class AU speed map at Facts generation time.
@@ -1991,7 +2031,7 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
         f"- **our_settle:** {_fmt_map(speed_map['our_settle'])}",
         f"- **blended_settle:** {_fmt_map(speed_map['blended_settle'])}",
         f"- **style_evidence:** {'; '.join(speed_map['style_evidence'])}",
-        f"- **going:** {going or '未知'}",
+        f"- **going:** {going or _going_line_fallback(display_going)}",
         *([f"- **場地狀況（顯示）:** {display_going}"] if display_going else []),
         f"- **track_bias:** {speed_map['track_bias']}",
         f"- **tactical_nodes:** {speed_map['tactical_nodes']}",
@@ -2003,9 +2043,32 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
 
 # ── Distance Aptitude ──────────────────────────────────────────────────────
 
+# 顯示用距離帶（B4）：(上限m, 標籤)。標籤寫明真正區間，唔再將 1101–1300m 全叫「1200m」。
+# 分帶邊界同舊版一樣（≤1100／≤1300／≤1500／≤1700／≤1900／其他），唔郁。
+_DIST_BANDS = [
+    (1100, '≤1100m'),
+    (1300, '1101–1300m'),
+    (1500, '1301–1500m'),
+    (1700, '1501–1700m'),
+    (1900, '1701–1900m'),
+    (10 ** 9, '≥1901m'),
+]
+_DIST_BAND_ORDER = [label for _, label in _DIST_BANDS]
+
+
+def _distance_band(d: int) -> str:
+    for upper, label in _DIST_BANDS:
+        if d <= upper:
+            return label
+    return _DIST_BANDS[-1][1]
+
+
 def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dict:
-    """Compute distance aptitude from non-trial race history."""
-    dist_bands = {}  # {distance: [win, place(2-3), lose]}
+    """Compute distance aptitude from non-trial race history.
+
+    只計 `entries`（Facts 顯示嘅近 N 仗正式賽）。`dist_bands[band]` = [勝, 2-3名, 4名或以後]。
+    """
+    dist_bands = {}  # {band: [win, place(2-3), unplaced(4th+)]}
 
     real_races = [e for e in entries if not e['is_trial']]
 
@@ -2014,19 +2077,7 @@ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dic
         if d <= 0:
             continue
 
-        # Normalize to bands
-        if d <= 1100:
-            band = '≤1100m'
-        elif d <= 1300:
-            band = '1200m'
-        elif d <= 1500:
-            band = '1400m'
-        elif d <= 1700:
-            band = '1600m'
-        elif d <= 1900:
-            band = '1800m'
-        else:
-            band = '≥2000m'
+        band = _distance_band(d)
 
         if band not in dist_bands:
             dist_bands[band] = [0, 0, 0]
@@ -2054,18 +2105,7 @@ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dic
             best_band = band
 
     # Today's distance band
-    if today_dist_m <= 1100:
-        today_band = '≤1100m'
-    elif today_dist_m <= 1300:
-        today_band = '1200m'
-    elif today_dist_m <= 1500:
-        today_band = '1400m'
-    elif today_dist_m <= 1700:
-        today_band = '1600m'
-    elif today_dist_m <= 1900:
-        today_band = '1800m'
-    else:
-        today_band = '≥2000m'
+    today_band = _distance_band(today_dist_m)
 
     # Compute win sequence and tolerance
     win_list = []
@@ -2092,8 +2132,9 @@ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dic
     close_places = list(dict.fromkeys(close_places))
 
     # Format
+    n_real = len(real_races)
     dist_lines = []
-    for band in ['≤1100m', '1200m', '1400m', '1600m', '1800m', '≥2000m']:
+    for band in _DIST_BAND_ORDER:
         if band not in dist_bands:
             continue
         w, p, l = dist_bands[band]
@@ -2106,7 +2147,7 @@ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dic
             rate = place_count / total * 100 if total > 0 else 0
             emoji = '✅' if rate >= 50 else ('⚠️' if rate >= 25 else '❌')
             marker += f' ← 今仗 {emoji}'
-        dist_lines.append(f'{band}: {total}場 ({w}-{p}-{l}){marker}')
+        dist_lines.append(f'{band}: {total}場 (勝{w}-2/3名{p}-未上名{l}){marker}')
 
     today_rec = dist_bands.get(today_band, [0, 0, 0])
 
@@ -2118,7 +2159,8 @@ def compute_distance_aptitude(entries: list[dict], today_dist_m: int = 0) -> dic
         'today_record': today_rec,
         'win_seq': win_list,
         'close_wins': close_wins,
-        'close_places': close_places
+        'close_places': close_places,
+        'n_real': n_real,
     }
 
 
@@ -2303,8 +2345,10 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     lines.append(f"  - 初出: {horse['first_up']} | 二出: {horse['second_up']}")
 
     if horse['decoded']:
+        # 入分 parser（data_prep／scoring）只認純數字，所以序列必須保持純數字；
+        # 「10」其實係「第10名或之後」，喺括號說明（backtick 之外）講清楚。
         pos_str = '-'.join(str(p) for p in horse['decoded'])
-        lines.append(f"  - 近績序列解讀: `{pos_str}` (最新→最舊, 已跳過試閘, 0=10th)")
+        lines.append(f"  - 近績序列解讀: `{pos_str}` (最新→最舊, 已跳過試閘, 序列內嘅 10 = 第10名或之後, 非確實第10)")
 
     # Cross-verify
     if horse['decoded'] and horse['last_finish'] is not None:
@@ -2525,15 +2569,20 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
     )
     if dist_apt['dist_lines']:
         lines.append(f"  - 距離分佈: {' | '.join(dist_apt['dist_lines'])}")
+        lines.append(
+            f"  - 距離分佈註: 只計近 {dist_apt['n_real']} 仗正式賽（試閘不計），唔係全生涯；"
+            f"括號 = 勝-2/3名-未上名(4名或以後)；全生涯同程見上面「同程」統計行"
+        )
         
-    win_seq_str = " → ".join(dist_apt['win_seq']) if dist_apt['win_seq'] else "未有頭馬紀錄"
+    win_seq_str = " → ".join(dist_apt['win_seq']) if dist_apt['win_seq'] else (f"近 {dist_apt['n_real']} 仗正式賽未有頭馬紀錄（全生涯見「同程」統計行）"
+                                                        if dist_apt['n_real'] else "冇正式賽紀錄（初出／只有試閘）")
     lines.append(f"  - 頭馬距離序列: {win_seq_str}")
     
     today_rec = dist_apt['today_record']
     today_total = sum(today_rec)
     if today_dist_m > 0:
         if today_total > 0:
-            lines.append(f"  - 今仗 {today_dist_m}m ({dist_apt['today_band']}): {today_total}場 ({today_rec[0]}-{today_rec[1]}-{today_rec[2]})")
+            lines.append(f"  - 今仗 {today_dist_m}m ({dist_apt['today_band']}): {today_total}場 ({today_rec[0]}-{today_rec[1]}-{today_rec[2]}) [勝-2/3名-未上名]")
         elif dist_apt['close_wins']:
             cw_str = ", ".join([f"{d}m" for d in dist_apt['close_wins']])
             lines.append(f"  - 今仗 {today_dist_m}m: 未跑過，但有相近贏馬經驗 ({cw_str}) ✅")
