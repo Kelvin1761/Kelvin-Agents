@@ -266,3 +266,20 @@ def test_first_start_variant_merged_without_race_number():
     b = {"date": "2026-12-01", "venue": "Launceston", "finish": 2, "distance": "1100", "partial": False, "race_no": None}
     m._merge(entry, a); m._merge(entry, b)
     assert len(entry["runs"]) == 1 and not entry["runs"][0]["partial"]
+
+
+def test_pinjarra_legacy_followup_duplicates():
+    # 2026-12-10 Pinjarra R2 Facts: three opponent followup shapes.
+    examples = [
+        ('Extreme Makeover', '2026-11-22', 'Bunbury', 'Bunbury', 2),
+        ('Morning Thunder', '2026-07-11', 'Belmont', 'First Start Belmont', 2),
+        ("Don't Declare", '2026-12-02', 'Belmont', 'Belmont', 3),
+    ]
+    for name, date, venue, variant, finish in examples:
+        entry = {'name': name, 'runs': []}
+        for v, partial in [(venue, True), (variant, False)]:
+            IDX._merge(entry, {'date': date, 'venue': v, 'finish': finish, 'partial': partial})
+        assert len(entry['runs']) == 1, name
+        assert not entry['runs'][0]['partial']
+        IDX._merge(entry, {'date': date, 'venue': venue, 'finish': finish + 1})
+        assert len(entry['runs']) == 2, name
