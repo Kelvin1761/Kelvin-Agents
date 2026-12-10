@@ -10,6 +10,7 @@ import json
 import re
 
 from . import gear
+from .margins import to_lengths as _lengths
 from datetime import date, datetime
 from pathlib import Path
 
@@ -17,7 +18,6 @@ NAMES = {"gear_removed": "除去配備", "gear_first": "首次配備", "last_clo
          "layoff90": "休息 ≥90 日", "rest60": "休息 ≥60 日", "dist_up200": "加程 ≥200 米", "dist_down200": "減程 ≥200 米",
          "classdrop_jchange": "降班＋換騎", "third_up": "復出第三仗", "awt_switch": "泥地／草地轉場"}
 _TABLE: dict | None = None
-_CLOSE = {"鼻": 0.05, "短頭": 0.1, "頭": 0.2, "頸": 0.3}
 
 
 def table() -> dict:
@@ -27,18 +27,6 @@ def table() -> dict:
         cells = json.loads(p.read_text(encoding="utf-8")).get("cells", []) if p.exists() else []
         _TABLE = {(c["trainer"], c["pattern"]): c for c in cells}
     return _TABLE
-
-
-def _lengths(text) -> float | None:
-    t = str(text or "").strip()
-    if t in _CLOSE:
-        return _CLOSE[t]
-    m = re.fullmatch(r"(?:(\d+)-)?(\d+)/(\d+)|(\d+)", t)
-    if not m:
-        return None
-    if m.group(4):
-        return float(m.group(4))
-    return float(m.group(1) or 0) + float(m.group(2)) / float(m.group(3))
 
 
 def patterns(horse: dict, race_class, distance, gear_codes: list[str], today_surface: str | None = None) -> set[str]:

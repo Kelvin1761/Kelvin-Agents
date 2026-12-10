@@ -14,6 +14,7 @@ import re
 import sys
 from pathlib import Path
 from . import debut_trainer
+from .margins import to_lengths
 from .market_history import horse_code
 
 ENABLED = False
@@ -23,23 +24,20 @@ _CACHE = None
 
 
 def margin_lengths(text):
+    # 保留舊試閘 parser 嘅優先次序及接受範圍。
     raw = str(text or '').strip()
     if not raw:
         return 0.0
     u = raw.upper().rstrip('L').strip()
-    abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .3, 'DH': 0.0}
+    abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .25, 'DH': 0.0}
     if u in abbr:
         return abbr[u]
-    for word, value in (('短馬頭位', .1), ('SHORT HEAD', .1), ('馬頭位', .2), ('頭位', .2), ('HEAD', .2), ('鼻位', .05), ('NOSE', .05), ('頸位', .3), ('NECK', .3)):
+    for word, value in (('短馬頭位', .1), ('SHORT HEAD', .1), ('馬頭位', .2), ('頭位', .2), ('HEAD', .2), ('鼻位', .05), ('NOSE', .05), ('頸位', .25), ('NECK', .25)):
         if word in u:
             return value
-    m = re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u)
-    if not m:
+    if not re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u):
         return None
-    try:
-        return int(m[4]) / int(m[5]) if m[4] else int(m[1]) + (int(m[2]) / int(m[3]) if m[2] else 0.0)
-    except ZeroDivisionError:
-        return None
+    return to_lengths(u)
 
 
 def parse_trial_page(html):
