@@ -82,7 +82,7 @@ def _fresh(observed_at, now):
     return t is not None and n is not None and 0 <= n - t <= _FRESH_SECONDS
 
 
-def _action_permitted(action, label, operation, requested, manifest, step, text, lock, disk, now):
+def _action_permitted(action, label, operation, resource, manifest, step, text, lock, disk, now):
     if not (isinstance(label, str) and label.strip() and operation and isinstance(resource, str) and resource.strip()):
         return False
     if action == 'clean_temp':
@@ -206,7 +206,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
     fingerprint = hashlib.sha256(json.dumps([label, operation, cls, resource], ensure_ascii=False,
                                              separators=(',', ':')).encode()).hexdigest()
     action = _ACTION.get(cls, 'report')
-    if action in _GATED and not _action_permitted(action, label, operation, resource, manifest, step, text,
+    if action in _GATED and not _action_permitted(action, label, operation, requested, manifest, step, text,
                                                   lock, disk, now):
         action = 'report'
     return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}
