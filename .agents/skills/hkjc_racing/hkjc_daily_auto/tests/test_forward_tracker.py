@@ -759,3 +759,18 @@ def test_registered_refresh_times_out_without_blocking_tracker(monkeypatch, tmp_
     entry = state[tracker.STATE_KEY]['registered_arms']['learn_x_aaaaaaaaaaaa']
     assert entry['status'] == 'unknown' and 'TimeoutExpired' in entry['reason']
     assert 'TimeoutExpired' in capsys.readouterr().out
+
+
+def test_registered_refresh_precedes_old_progress(monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setattr(tracker, '_registered_tests', lambda state, refresh=False: events.append('refresh') or ())
+    monkeypatch.setattr(tracker, 'progress', lambda *a, **kw: events.append('progress') or {'status': 'collecting'})
+    tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert events[0:2] == ['refresh', 'progress']
+
+
+def test_unknown_arm_count_renders_dash():
+    test = tracker.ForwardTest('x', 'arm', 'exp', 'registered_arm', 0, 'action')
+    line = tracker._line(test, {'count': None, 'minimum': 0, 'status': 'unknown', 'note': ''})
+    assert '：—' in line
+    assert '/0' not in line

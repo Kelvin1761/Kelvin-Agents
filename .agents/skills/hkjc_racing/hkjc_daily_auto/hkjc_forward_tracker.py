@@ -676,7 +676,9 @@ ICON = {"collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "�
 
 def _line(test: ForwardTest, item: dict) -> str:
     count = "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
-    text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{count}/{item['minimum']}"
+    minimum = "—" if item["minimum"] is None or (item["status"] == "unknown" and not item["minimum"]) else str(item["minimum"])
+    display = "—" if count == "—" and minimum == "—" else f"{count}/{minimum}"
+    text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{display}"
     if item["status"] == "ready":
         text += f" —— 夠數：{test.action}"
         if test.kind == "registered_arm" and item["note"]:

@@ -330,3 +330,39 @@ def test_short_states_keep_full_schema_for_tracker(tmp_path, monkeypatch, short)
     assert result['state'] == short['state']
     if short.get('reason'):
         assert short['reason'] in result['sources']['offline']
+
+
+def test_seal_late_writer_and_directory_fsync(tmp_path, monkeypatch):
+    import json
+    import os
+    import stat
+    calls = []
+    real_fsync = os.fsync
+    def record(fd):
+        calls.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        return real_fsync(fd)
+    monkeypatch.setattr(os, 'fsync', record)
+    path = tmp_path / 'unit.json'
+    forward.seal_once(path, {'value': 1})
+    forward.seal_once(path, {'value': 1})
+    with pytest.raises(ValueError, match='immutable seal differs'):
+        forward.seal_once(path, {'value': 2})
+    assert calls.count(True) == 2
+    assert json.loads(path.read_text()) == {'value': 1}
+
+
+def test_resolve_arm_real_process_lock_timeout(tmp_path):
+    import subprocess
+    import sys
+    folder = tmp_path / 'arms'
+    folder.mkdir()
+    script = "import fcntl,sys; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); sys.stdin.readline()"
+    proc = subprocess.Popen([sys.executable, '-c', script, str(folder / 'hk.arm.lock')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == 'locked'
+        result = forward._resolve_arm({'manifest': {'arm_id': 'hk'}}, folder, tmp_path, timeout=.1)
+        assert result == {'state': 'paused', 'reason': 'arm_lock_timeout'}
+    finally:
+        proc.stdin.write('\n')
+        proc.stdin.flush()
+        proc.wait(timeout=5)

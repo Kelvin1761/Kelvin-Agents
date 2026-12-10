@@ -68,3 +68,16 @@ def test_migration_failure_rolls_back(tmp_path, monkeypatch):
         quota.connect(tmp_path)
     tables = {r[0] for r in sqlite3.connect(_db(tmp_path)).execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables == {'slots'}
+
+
+def test_recovery_records_conflicting_sha_without_overwriting(tmp_path):
+    db = _legacy_db(tmp_path)
+    db.execute('ALTER TABLE slots RENAME TO slots_legacy')
+    db.execute(quota._NEW_SLOTS_DDL)
+    db.execute("INSERT INTO slots VALUES ('2026-11','au','arm-au',?, '2026-11-03','committed')", (B,))
+    db.commit()
+    db.close()
+    with pytest.warns(RuntimeWarning, match='migration conflicts'):
+        quota.connect(tmp_path).close()
+    assert quota.slots(tmp_path)[0]['manifest_sha256'] == B
+    assert quota.migration_warnings(tmp_path) == [('slots_legacy', '2026-11', 'au', 'arm-au', B, A)]

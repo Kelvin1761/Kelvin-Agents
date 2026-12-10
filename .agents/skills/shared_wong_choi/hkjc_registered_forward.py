@@ -302,6 +302,11 @@ def seal_once(path, payload):
         except FileExistsError:
             if path.is_symlink() or path.read_bytes() != raw:
                 raise ValueError('immutable seal differs')
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     finally:
         os.unlink(tmp)
 
