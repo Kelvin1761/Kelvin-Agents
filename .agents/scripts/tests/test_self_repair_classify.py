@@ -127,3 +127,16 @@ def test_sol_r4_regressions():
         assert out['allowed_action'] == 'report', (err, out)
     out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
     assert out['allowed_action'] == 'retry_deployment'
+
+
+def test_sol_r5_regressions():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
+    cases = [{'failed_step': {'kind': 'deploy', 'http_status': 404, 'error': 'timed out'}},
+             {'failed_step': {'kind': 'deploy', 'error': 'HTTP 409 then timed out'}},
+             {'error': 'ValueError: bad id\nrequests.exceptions.ReadTimeout: timed out',
+              'failed_step': {'kind': 'deploy', 'error': 'timed out'}}]
+    for m in cases:
+        assert c.classify('au', {**base, **m}, resource='x')['allowed_action'] == 'report', m
+    ok = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'http_status': 503, 'error': 'ReadTimeout: timed out'}}, resource='x')
+    assert ok['allowed_action'] == 'retry_deployment'

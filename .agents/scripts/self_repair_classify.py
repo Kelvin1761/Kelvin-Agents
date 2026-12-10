@@ -49,6 +49,22 @@ def _current_log(manifest, log):
     return '\n'.join(lines)
 
 
+_EXC = re.compile(r'\b([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception))\b')
+_ANY_HTTP = re.compile(r'\b(?:HTTP/\d(?:\.\d)?\s+|HTTP(?:\s+status)?[\s:=]+|status(?:_code)?[\s:=]+)(\d{3})\b'
+                       r'|\b(\d{3})\s+(?:Client|Server) Error\b', re.I)
+
+
+def _only_transient(text, status):
+    """Whitelist: every HTTP status seen is 429/5xx and every exception is a timeout."""
+    if status not in (None, '') and not re.fullmatch(r'\s*(?:429|5\d\d)\s*', str(status)):
+        return False
+    for m in _ANY_HTTP.finditer(text):
+        code = m.group(1) or m.group(2)
+        if not (code == '429' or code.startswith('5')):
+            return False
+    return all('timeout' in name.lower() for name in _EXC.findall(text))
+
+
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
              lock: dict | None = None, disk: dict | None = None) -> dict:
     """Classify one run. `lock`/`disk` are independently observed facts.
@@ -96,7 +112,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                  or (type(status) is int and (status == 429 or 500 <= status <= 599)))
     exception = self_repair.error_class(text)
     # Any non-timeout program exception or a non-429 4xx means a retry cannot help: report only.
-    clean_transient = transient and not other_4xx and (exception == 'none' or 'timeout' in exception.lower())
+    clean_transient = transient and _only_transient(text, status)
     mismatch = False
     # Explicit target identity is required for any proposed resource action.
     cls, evidence = 'unknown', ['insufficient or conflicting evidence']
