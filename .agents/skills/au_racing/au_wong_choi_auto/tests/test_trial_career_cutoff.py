@@ -104,3 +104,10 @@ def test_trial_evidence_states_follow_cutoff(starts, expected):
         assert auto["feature_scores"]["trial_score"] == 60
         assert auto["feature_scores"]["trial_speed_score"] == 60
         assert "trial_speed_score" not in auto["data_coverage"]["missing_features"]
+
+
+def test_ml_dataset_treats_disabled_as_its_own_state():
+    import au_ml_dataset as ml
+    assert ml._source_coverage({"a": "observed", "b": "disabled"}) == 100.0
+    assert ml._source_coverage({"a": "observed", "b": "missing", "c": "disabled"}) == 50.0
+    assert "leaf_trial_score_disabled" in ml.numeric_features()

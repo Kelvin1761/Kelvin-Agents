@@ -413,11 +413,18 @@ def _pf_features(raw: dict) -> dict:
     }
 
 
+EVIDENCE_STATES = ("observed", "derived", "fallback", "missing", "disabled")
+
+
 def _source_coverage(states: dict) -> float:
     if not states:
         return 0.0
-    usable = sum(value in {"observed", "derived"} for value in states.values())
-    return 100.0 * usable / len(states)
+    # 設計停用（例如 ≥6 仗試閘）唔係缺料，亦唔係實測：唔入分母。
+    active = [value for value in states.values() if value != "disabled"]
+    if not active:
+        return 0.0
+    usable = sum(value in {"observed", "derived"} for value in active)
+    return 100.0 * usable / len(active)
 
 
 def numeric_features() -> tuple[str, ...]:
@@ -425,7 +432,7 @@ def numeric_features() -> tuple[str, ...]:
     state_flags = tuple(
         f"leaf_{key}_{state}"
         for key in FEATURE_KEYS
-        for state in ("observed", "derived", "fallback", "missing")
+        for state in EVIDENCE_STATES
     )
     return BASE_NUMERIC_FEATURES + leaves + state_flags
 
@@ -572,9 +579,9 @@ def build_rows(runtime: dict) -> tuple[list[dict], dict]:
             for key in FEATURE_KEYS:
                 row[f"leaf_{key}"] = as_float(feature_scores.get(key))
                 state = clean_category(states.get(key), "missing").lower()
-                if state not in {"observed", "derived", "fallback", "missing"}:
+                if state not in EVIDENCE_STATES:
                     state = "missing"
-                for candidate in ("observed", "derived", "fallback", "missing"):
+                for candidate in EVIDENCE_STATES:
                     row[f"leaf_{key}_{candidate}"] = 1 if state == candidate else 0
             rows.append(row)
         if sum(pos == 1 for pos in positions) == 0:
@@ -714,7 +721,7 @@ def _feature_quality_findings(rows: list[dict], contract: dict) -> dict:
             if parsed is None:
                 bad.append(value)
                 continue
-            is_flag = key.endswith(("_observed", "_derived", "_fallback", "_missing"))
+            is_flag = key.endswith(("_observed", "_derived", "_fallback", "_missing", "_disabled"))
             is_rate = key.endswith(("_rate", "_pct", "_percentile")) or key == "barrier_pct"
             if is_flag and parsed not in {0.0, 1.0}:
                 bad.append(value)
