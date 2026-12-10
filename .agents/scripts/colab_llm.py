@@ -42,7 +42,10 @@ OUTPUT_AUD_PER_M = 20.0
 
 QWEN4_REPO = "Qwen/Qwen4-35B-A3B-FP8"
 QWEN38_REPO = "ggml-org/Qwen3.8-27B-GGUF"
-GEMMA4_REPO = "axteam/gemma-4-31B-it-GGUF"
+GEMMA4_REPO = "ggml-org/gemma-4-31B-it-GGUF"  # 官方 llama.cpp org（M3：唔用第三方 repo）
+
+# 只准由官方／可信 org 下載權重（M3，2026-12-10）
+TRUSTED_HF_ORGS = ("Qwen", "google", "ggml-org")
 
 T4_CU_PER_HR = 1.5
 

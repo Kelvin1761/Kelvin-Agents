@@ -199,3 +199,10 @@ class ColabLlmTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_colab_models_only_from_trusted_orgs():
+    import colab_llm
+    for tier, spec in colab_llm.COLAB_MODELS.items():
+        org = str(spec["repo"]).split("/", 1)[0]
+        assert org in colab_llm.TRUSTED_HF_ORGS, (tier, spec["repo"])
