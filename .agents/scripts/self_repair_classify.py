@@ -72,9 +72,14 @@ def _only_transient(text, status):
 # structured evidence proves it; anything unproven is reported (fail safe).
 _GATED = {'archive_holder', 'recover_slot', 'retry_deployment', 'clean_temp'}
 _TRANSIENT_STATUS = {429, 500, 502, 503, 504}
-_TIMEOUT_EXC = {'timeouterror', 'readtimeout', 'connecttimeout', 'timeout', 'timeoutexpired',
-                'readtimeouterror', 'connecttimeouterror', 'servertimeouterror'}
+_TIMEOUT_EXC = {'TimeoutError', 'socket.timeout', 'ReadTimeout', 'ConnectTimeout', 'TimeoutExpired',
+                'requests.ReadTimeout', 'requests.ConnectTimeout', 'requests.exceptions.ReadTimeout',
+                'requests.exceptions.ConnectTimeout', 'subprocess.TimeoutExpired',
+                'urllib3.exceptions.ReadTimeoutError', 'ReadTimeoutError'}
 _FRESH_SECONDS = 15 * 60
+_FAILED = {'failed', 'error'}
+_VETO = re.compile(r'auth|credential|forbidden|unauthori[sz]ed|permission|denied|not logged in', re.I)
+_NAMES = re.compile(r'\b((?:[A-Za-z_][\w.]*)?(?:Error|Exception|Interrupt|Exit|Iteration|Timeout|timeout|Expired|Warning))\b')
 
 
 def _fresh(observed_at, now):
@@ -82,38 +87,58 @@ def _fresh(observed_at, now):
     return t is not None and n is not None and 0 <= n - t <= _FRESH_SECONDS
 
 
-def _action_permitted(action, label, operation, resource, manifest, step, text, lock, disk, now):
-    if not (isinstance(label, str) and label.strip() and operation and isinstance(resource, str) and resource.strip()):
+def _str(value):
+    return value if isinstance(value, str) and value.strip() == value and value else None
+
+
+def _positive_int(value):
+    return type(value) is int and value > 0
+
+
+def _action_permitted(action, label, operation, resource, manifest, step, text, lock, disk, now, log=''):
+    """Positive structured proof only; every gap or conflict means 'report'."""
+    label, operation, resource = _str(label), _str(operation), _str(resource)
+    if not (label and operation and resource):
+        return False
+    if manifest.get('label') != label or manifest.get('resource') != resource or manifest.get('operation') != operation:
+        return False  # identity must be stated by the run itself, never filled in by the caller
+    if 'target' in step and step.get('target') != resource:
         return False
     if action == 'clean_temp':
         free = disk.get('free_bytes')
         return (type(free) is int and 0 <= free < 10 * 1024**3 and disk.get('volume') == resource
                 and _fresh(disk.get('observed_at'), now))
     if action == 'archive_holder':
-        return (lock.get('target') == resource and type(lock.get('inode')) is int
-                and lock.get('inode') == lock.get('original_inode') and _fresh(lock.get('observed_at'), now))
-    # recover_slot / retry_deployment: a finished, failed run with a structured transient cause.
-    start, end = _time(manifest.get('started_at')), _time(manifest.get('completed_at'))
-    if start is None or end is None or end < start:
+        return (lock.get('target') == resource and _positive_int(lock.get('inode'))
+                and lock.get('inode') == lock.get('original_inode')
+                and _positive_int(lock.get('device')) and lock.get('device') == lock.get('original_device')
+                and _fresh(lock.get('observed_at'), now))
+    # recover_slot / retry_deployment
+    start, end, n = _time(manifest.get('started_at')), _time(manifest.get('completed_at')), _time(now)
+    if start is None or end is None or n is None or not start <= end <= n:
         return False
-    if str(manifest.get('resource') or resource) != resource or str(manifest.get('label') or label) != label:
-        return False
-    states = {str(manifest.get(k) or '').lower() for k in ('state', 'status')}
-    if states & {'success', 'succeeded', 'ok', 'completed', 'running', 'started', 'pending'}:
-        return False
-    deployment = manifest.get('cloudflare_deployment')
-    if isinstance(deployment, dict) and str(deployment.get('status') or '').lower() in {'success', 'verified', 'deployed'}:
+    states = [manifest.get(k) for k in ('state', 'status') if k in manifest]
+    if not states or any(not isinstance(v, str) or v.lower() not in _FAILED for v in states):
+        return False  # explicit terminal failure on every state field
+    blob = json.dumps(manifest, ensure_ascii=False, default=str) + '\n' + text
+    if re.search(r'"(?:ok|verified|no[-_]change|success|succeeded)"\s*:\s*true|"(?:no[-_]change|verified|succeeded)"', blob, re.I):
         return False
     status = step.get('http_status')
-    exc = str(step.get('exception') or '').rsplit('.', 1)[-1].lower()
-    structured = (type(status) is int and status in _TRANSIENT_STATUS) or exc in _TIMEOUT_EXC
-    if not structured or (status is not None and not (type(status) is int and status in _TRANSIENT_STATUS)):
+    exc = step.get('exception')
+    if status is not None and not (type(status) is int and status in _TRANSIENT_STATUS):
         return False
-    if exc and exc not in _TIMEOUT_EXC:
+    if exc is not None and exc not in _TIMEOUT_EXC:
         return False
-    # Every exception named anywhere in the run must itself be a timeout.
-    names = {n.rsplit('.', 1)[-1].lower() for n in re.findall(r'\b((?:[A-Za-z_][\w.]*)?(?:Error|Exception|Interrupt|Exit|Timeout))\b', text)}
-    return names <= _TIMEOUT_EXC and not _AUTH.search(text) and not re.search(r'invalid credentials|forbidden|unauthori[sz]ed', text, re.I)
+    if status is None and exc is None:
+        return False
+    if any(code not in {str(c) for c in _TRANSIENT_STATUS} for code in re.findall(r'(?<![\d.])([1-5]\d\d)(?![\d.])', blob)
+           if re.search(r'(?:http|status|code)\W{0,12}' + code, blob, re.I)):
+        return False
+    if re.search(r'exit_code"\s*:\s*"?77', blob) or _VETO.search(blob):
+        return False
+    if isinstance(log, str) and log.strip() and any(not _TIMESTAMP.match(l) for l in log.splitlines() if l.strip()):
+        return False  # untimestamped continuation lines may hide another cause
+    return all(name in _TIMEOUT_EXC for name in _NAMES.findall(blob))
 
 
 def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
@@ -207,6 +232,6 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                                              separators=(',', ':')).encode()).hexdigest()
     action = _ACTION.get(cls, 'report')
     if action in _GATED and not _action_permitted(action, label, operation, requested, manifest, step, text,
-                                                  lock, disk, now):
+                                                  lock, disk, now, log):
         action = 'report'
     return {'class': cls, 'evidence': evidence, 'allowed_action': action, 'fingerprint': fingerprint}
