@@ -2501,6 +2501,11 @@ def build_race_speed_map_block(data: dict, today_venue: str = '', today_dist: in
     return '\n'.join(lines), speed_map
 
 
+def _slow_section_description(index: int, count: int) -> str:
+    """Describe the actual section without inferring a whole-race fade."""
+    return '末段較慢' if index == count - 1 else ('起步偏慢' if index == 0 else '中段較慢')
+
+
 def generate_horse_block(horse: dict, today_venue: str = '',
                           today_dist: int = 0, race_class: str = 'C4',
                           profile_data: dict = None,
@@ -3024,7 +3029,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
                 if d < -0.3:
                     alerts.append(f"⚡ {lbl} 比標準快 {abs(d):.2f}s → 前段消耗偏高" if j < len(diffs)//2 else f"⚡ {lbl} 比標準快 {abs(d):.2f}s → 有餘力")
                 elif d > 0.5:
-                    alerts.append(f"⚠️ {lbl} 比標準慢 {d:.2f}s → {'後段衰退' if j >= len(diffs)//2 else '起步偏慢'}")
+                    alerts.append(f"⚠️ {lbl} 比標準慢 {d:.2f}s → {_slow_section_description(j, len(diffs))}")
             if alerts:
                 for alert in alerts:
                     lines.append(f"  {alert}")
@@ -3081,7 +3086,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         # Gear changes
         gc = detect_gear_changes(p_entries, horse.get('today_gear') or None)
         if gc.get('today'):
-            lines.append(f"🔧 **配備變動:** 上仗 {gc['last']} → 今仗 {gc['today']} | {gc['signal']}")
+            lines.append(f"🔧 **配備變動:** 上仗 {gc['last']} → 今仗 {gc['today']} | {gc['signal'].replace('初戴', '上仗未戴')}")
         else:
             lines.append(f"🔧 **配備變動:** 上仗 {gc['last']} | {gc['signal']}")
         if gc.get('sip_hv2'):
@@ -3093,7 +3098,8 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         rt = compute_rating_trend(p_entries)
         if rt['values']:
             rating_vals = '→'.join(str(v) for v in rt['values'][:6])
-            lines.append(f"📈 **評分變動:** {rating_vals} → {rt['trend']}")
+            rating_label = {'降班中': '評分下降', '升班中': '評分上升', '穩定': '近期變化不一致'}.get(rt['trend'], rt['trend'])
+            lines.append(f"📈 **評分變動:** {rating_vals} → {rating_label}")
         
         # Running PI (precise from positions)
         rpi = compute_running_pi(p_entries)
