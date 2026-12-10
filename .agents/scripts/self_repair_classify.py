@@ -86,13 +86,17 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
                        or str(step.get('error_class') or '').lower() == 'auth')
     status = step.get('http_status')
     http_auth = str(status).strip() in ('401', '403') or bool(
-        re.search(r'\bHTTP(?:\s+status)?[\s:=]+(?:401|403)\b', text, re.I))
+        re.search(r'\b(?:401|403)\b', text) and re.search(r'http|forbidden|unauthori[sz]ed|client error', text, re.I)
+    ) or bool(re.search(r'\b(?:forbidden|unauthori[sz]ed)\b', text, re.I))
+    other_4xx = bool(re.search(r'\b(?:HTTP/\d(?:\.\d)?\s+|HTTP(?:\s+status)?[\s:=]+)?4(?!29)\d\d\s+(?:client error|[A-Z][a-z]+)', text))
     succeeded = any(str(manifest.get(k) or '').lower() in {'success', 'succeeded', 'ok', 'completed'}
                     for k in ('state', 'status'))
     transient = (bool(_TIMEOUT.search(step_text) or _HTTP.search(step_text))
                  or bool(re.fullmatch(r'\s*(?:429|5\d\d)\s*', step_text))
                  or (type(status) is int and (status == 429 or 500 <= status <= 599)))
     exception = self_repair.error_class(text)
+    # Any non-timeout program exception or a non-429 4xx means a retry cannot help: report only.
+    clean_transient = transient and not other_4xx and (exception == 'none' or 'timeout' in exception.lower())
     mismatch = False
     # Explicit target identity is required for any proposed resource action.
     cls, evidence = 'unknown', ['insufficient or conflicting evidence']
@@ -118,7 +122,7 @@ def classify(label: str, manifest: dict, log: str = '', *, resource: str = '',
         cls, evidence = 'disk_full', [f'ENOSPC or low space; volume: {volume or "unverified"}']
         # Never bind a disk observation to a different target.
         resource = volume
-    elif step_kind in {'source', 'deploy'} and transient:
+    elif step_kind in {'source', 'deploy'} and clean_transient:
         cls = 'source_timeout' if step_kind == 'source' else 'deploy_transient'
         evidence = [f'{step_kind} step reports timeout, 429 or 5xx']
     elif _TIMEOUT.search(text) or _HTTP.search(text) or 'timeout' in exception.lower():

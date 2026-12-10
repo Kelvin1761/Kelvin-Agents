@@ -117,3 +117,13 @@ def test_sol_r3_regressions():
               {**base, 'error': 'HTTP 403 forbidden', 'failed_step': {'kind': 'deploy', 'error': 'timed out'}}):
         out = c.classify('au', m, resource='x')
         assert out['class'] == 'auth' and out['allowed_action'] == 'report'
+
+
+def test_sol_r4_regressions():
+    import self_repair_classify as c
+    base = {'operation': 'deploy', 'started_at': '2026-12-10T00:00:00Z', 'completed_at': '2026-12-10T01:00:00Z'}
+    for err in ('HTTP/1.1 403 Forbidden', '403 Client Error: Forbidden for url', 'ValueError: bad account id'):
+        out = c.classify('au', {**base, 'error': err, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
+        assert out['allowed_action'] == 'report', (err, out)
+    out = c.classify('au', {**base, 'failed_step': {'kind': 'deploy', 'error': 'request timed out'}}, resource='x')
+    assert out['allowed_action'] == 'retry_deployment'
