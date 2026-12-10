@@ -11,13 +11,17 @@ leaves nothing to price is caught by ``readiness``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.features.common import utc_now
+
+_LOG = logging.getLogger(__name__)
 
 CRITICAL_SOURCES = {"prop_pricing", "odds", "event_markets", "event_markets_check", "upcoming_matches"}
 
@@ -207,14 +211,21 @@ def predict_matches(match_date: str, stages: Stages) -> dict:
 
 
 def price_props(match_date: str) -> int:
-    from tennis_wc.pricing.props import price_date
+    from tennis_wc.pricing.props import price_date_witnessed
     from tennis_wc.settle.props import settle_props
     from tennis_wc.store.ledger import record_rows
 
     with get_connection() as conn:
         settle_props(conn)  # grade anything newly settleable first
         now = utc_now()
-        return record_rows(conn, price_date(conn, match_date, now), now)
+        rows, prediction_ids = price_date_witnessed(conn, match_date, now)
+        try:
+            from tennis_wc.select.prop_seal import seal_priced_rows
+            seal_priced_rows(conn, match_date, rows, prediction_ids, now,
+                             f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{uuid.uuid4().hex[:8]}")
+        except Exception as exc:  # noqa: BLE001 - archival must never block record_rows
+            _LOG.warning("prop seal skipped: %s", exc)
+        return record_rows(conn, rows, now)
 
 
 def price_day(match_date: str, *, today: str) -> dict:
