@@ -49,6 +49,62 @@ if df -g | grep -q "Kelvin Hardisk"; then
 else
   warn "外置碟未掛載 —— 封存／ML 資料攞唔到（唔影響每日流程）"
 fi
+# Probe on the data volume and read the last nightly compression summaries.
+COMPRESS_STATUS=$("$PY" - <<'PYEOF'
+import json, os, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, ".agents/scripts")
+import compress_data_root as c
+root = Path.home() / "WongChoiData"
+try:
+    with tempfile.TemporaryDirectory(prefix=".compress-probe-", dir=root) as tmp:
+        if not c.aa_compresses(Path(tmp)):
+            print("bad\taa 壓縮 probe 失敗")
+            raise SystemExit
+except OSError as exc:
+    print(f"bad\taa 壓縮 probe 失敗：{exc}")
+    raise SystemExit
+log = Path(os.environ.get("WC_SCHEDULER_ROOT", "/Users/imac/wongchoi-scheduler")) / ".agents/skills/central_wong_choi/scripts/logs/central-durability.out"
+try:
+    rows = []
+    for line in log.read_text(errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+            if isinstance(row, dict) and "root" in row and ("compressed" in row or "skipped" in row or "failed" in row):
+                rows.append(row)
+        except ValueError:
+            pass
+    if not rows:
+        print("warn\taa probe 正常；未有壓縮紀錄")
+    else:
+        latest = {}
+        for row in rows:
+            latest[row["root"]] = row
+        latest = {k: v for k, v in latest.items() if Path(k).expanduser().resolve() == root.resolve()}
+        failures = [r for r in latest.values() if r.get("skipped") or r.get("failed")]
+        if not latest:
+            print("warn\taa probe 正常；資料根未有壓縮紀錄")
+            raise SystemExit
+        changed = [r for r in latest.values() if r.get("changed")]
+        if failures:
+            row = failures[0]
+            print(f"bad\t上次壓縮失敗 {row['root']} {row.get('timestamp', '時間未知')}：{row.get('skipped') or row.get('failed')}")
+        elif changed:
+            row = changed[0]
+            print(f"warn\t上次壓縮途中有 {row['changed']} 個檔被改寫（換檔前後偵測到；換檔後先改嘅可能被覆蓋，要核對，見 compress_data_root.py 殘餘競態）{row.get('timestamp', '時間未知')}")
+        else:
+            count = sum(r["compressed"] for r in latest.values())
+            saved = sum(r.get("bytes_before", 0) - r.get("bytes_after", 0) for r in latest.values())
+            print(f"ok\taa probe 正常；資料根上次 {next(iter(latest.values())).get('timestamp', '時間未知')} 壓縮 {count} 檔，節省 {saved / 2**20:.1f} MiB")
+except OSError:
+    print("warn\taa probe 正常；讀唔到 durability 壓縮紀錄")
+PYEOF
+)
+case "$COMPRESS_STATUS" in
+  ok*) ok "${COMPRESS_STATUS#*	}" ;;
+  warn*) warn "${COMPRESS_STATUS#*	}" ;;
+  *) note_bad "${COMPRESS_STATUS#*	}" ;;
+esac
 # 舊場次快照搬咗去外置碟（offload_prediction_snapshots.py）：每個標記都要搵到齊件副本。
 OFFLOAD_JSON=$("$PY" .agents/scripts/offload_prediction_snapshots.py --verify 2>/dev/null || true)
 OFFLOAD_MSG=$("$PY" - "$OFFLOAD_JSON" "$(df -g | grep -c 'Kelvin Hardisk' || true)" <<'PYEOF'

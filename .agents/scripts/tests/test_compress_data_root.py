@@ -7,6 +7,8 @@ import shutil
 import sys
 import time
 import unittest
+from unittest.mock import patch
+import subprocess
 from pathlib import Path
 import tempfile
 
@@ -17,7 +19,7 @@ PAYLOAD = ('{"horse": "Example", "score": 61.5, "notes": "steady"}\n' * 2000).en
 OLD = time.time() - 10 * 86400
 
 
-@unittest.skipUnless(platform.system() == "Darwin" and shutil.which("ditto"), "APFS ditto only")
+@unittest.skipUnless(platform.system() == "Darwin" and shutil.which("aa"), "APFS aa only")
 class CompressDataRootTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -38,7 +40,7 @@ class CompressDataRootTest(unittest.TestCase):
     def _os_can_compress(self) -> bool:
         staging = Path(self.tmp.name) / "probe"
         staging.mkdir(exist_ok=True)
-        return cdr.ditto_compresses(staging)
+        return cdr.aa_compresses(staging)
 
     def test_old_file_is_compressed_with_same_bytes_and_mtime(self) -> None:
         if not self._os_can_compress():
@@ -46,15 +48,21 @@ class CompressDataRootTest(unittest.TestCase):
             # test_os_without_compression_reports_skipped_and_copies_nothing 鎖住「咁樣要報 skipped」。
             self.skipTest("ditto --hfsCompression does not compress on this macOS")
         path = self._file("AU/2026-10-01 X/_prediction_snapshots/s1/Race_1_Logic.json")
+        os.chmod(path, 0o640)
+        subprocess.run(["/usr/bin/xattr", "-w", "test.attribute", "retained", str(path)], check=True)
         mtime = path.stat().st_mtime_ns
         summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
         self.assertEqual(summary["compressed"], 1)
         self.assertTrue(path.lstat().st_flags & cdr.UF_COMPRESSED)
         self.assertEqual(path.read_bytes(), PAYLOAD)
         self.assertEqual(path.stat().st_mtime_ns, mtime)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(cdr._xattrs(path)["test.attribute"], b"retained")
         self.assertFalse((self.root / cdr.STAGING_NAME).exists())
 
     def test_fresh_db_log_and_hardlinked_files_are_untouched(self) -> None:
+        cache = self._file(".sportsbet_cache/old.json")
+        temp = self._file("old.tmp123")
         fresh = self._file("AU/fresh.json", old=False)
         db = self._file("tennis.db")
         log = self._file("Field_Health.jsonl")
@@ -63,8 +71,16 @@ class CompressDataRootTest(unittest.TestCase):
         os.link(linked, self.root / "a" / "linked-twin.json")
         summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
         self.assertEqual(summary["compressed"], 0)
-        for path in (fresh, db, log, wal, linked):
+        for path in (fresh, db, log, wal, linked, cache, temp):
             self.assertFalse(path.lstat().st_flags & cdr.UF_COMPRESSED, path.name)
+
+    def test_custom_sportsbet_cache_is_excluded(self) -> None:
+        cache = self._file("custom/cache.json")
+        normal = self._file("normal.json")
+        with patch.dict(os.environ, {"WC_SB_CACHE": str(cache.parent)}):
+            paths = [p for p, _ in cdr.candidates(self.root, time.time())]
+        self.assertNotIn(cache, paths)
+        self.assertIn(normal, paths)
 
     def test_dry_run_counts_without_writing(self) -> None:
         path = self._file("HK/Race_1_Logic.json")
@@ -75,11 +91,11 @@ class CompressDataRootTest(unittest.TestCase):
     def test_os_without_compression_reports_skipped_and_copies_nothing(self) -> None:
         from unittest.mock import patch
         path = self._file("AU/2026-10-01 X/Race_1_Logic.json")
-        with patch.object(cdr, "ditto_compresses", return_value=False), \
+        with patch.object(cdr, "aa_compresses", return_value=False), \
                 patch.object(cdr, "compress_file") as copy:
             summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
         copy.assert_not_called()
-        self.assertIn("no longer compresses", summary["skipped"])
+        self.assertIn("aa compression probe failed", summary["skipped"])
         self.assertEqual(summary["incompressible"], 0)
         self.assertEqual(path.read_bytes(), PAYLOAD)
         self.assertFalse((self.root / cdr.STAGING_NAME).exists())
