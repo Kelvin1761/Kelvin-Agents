@@ -1,3 +1,4 @@
+import json
 import math
 
 import pytest
@@ -410,3 +411,52 @@ def test_runner_directory_fsync_failure_is_error(tmp_path, monkeypatch):
     monkeypatch.setattr(os, 'fsync', fsync)
     with pytest.raises(RuntimeError, match='directory fsync'):
         forward.main(['status', '--arm', 'hk'])
+
+
+def test_rerun_after_fsync_failure_still_refuses_ready(tmp_path, monkeypatch):
+    # Sol r2：上次 link 咗但目錄 fsync 失敗，下次唔可以未確認落盤就報 ready
+    import os, stat
+    import hypothesis_judge, wongchoi_paths
+    import learning_snapshot_observer as observer
+    from contextlib import nullcontext
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00', 'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    monkeypatch.setattr(observer, 'fixed_observations', nullcontext)
+    monkeypatch.setattr(observer, 'unchanged_observations', nullcontext)
+    monkeypatch.setattr(forward, 'collect', lambda *args: ([{'date':'2026-01-02','meeting':'2026-01-02 ShaTin','race':1,'snapshot_sha256':'b'*64,'rows':[{'group':True}]}], {'offline': [], 'excluded': {}, 'meetings': {}}))
+    real = os.fsync
+    broken = {'on': True}
+    def fsync(fd):
+        if broken['on'] and stat.S_ISDIR(os.fstat(fd).st_mode): raise OSError('disk error')
+        return real(fd)
+    monkeypatch.setattr(os, 'fsync', fsync)
+    with pytest.raises(RuntimeError, match='directory fsync'):
+        forward.main(['status', '--arm', 'hk'])
+    assert (tmp_path / 'learning/forward/hkjc/hk.sample.json').exists()
+    with pytest.raises(RuntimeError, match='directory fsync'):
+        forward.main(['status', '--arm', 'hk'])
+    broken['on'] = False
+    assert forward.main(['status', '--arm', 'hk'])['state'] == 'ready'
+
+
+def test_paused_resolve_not_overwritten_by_existing_seal(tmp_path, monkeypatch):
+    # Sol r2：等鎖逾時／見證失效 = 今次 paused，唔可以因為封印已存在就蓋成 ready
+    import hypothesis_judge, wongchoi_paths
+    arm = {'manifest': {'arm_id': 'hk', 'registered_at': '2026-01-01T00:00:00+00:00', 'dsl': {'N': 1, 'min_days': 1, 'end_date': '2099-01-01'}}, 'manifest_sha256': 'a'}
+    monkeypatch.setattr(hypothesis_judge, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(forward, 'registered', lambda root: ({'hk': arm}, [], None))
+    folder = tmp_path / 'learning/forward/hkjc'
+    folder.mkdir(parents=True)
+    def resolve(*a, **k):
+        # 另一個 process 喺我哋等鎖期間封咗
+        (folder / 'hk.sample.json').write_text(json.dumps({'arm_id': 'hk', 'manifest_sha256': 'a', 'cutoff_date': '2026-01-02',
+            'samples': [{'meeting': '2026-01-02 ShaTin', 'race': 1}]}))
+        return {'state': 'paused', 'reason': 'arm_lock_timeout'}
+    monkeypatch.setattr(forward, 'resolve_arm', resolve)
+    assert forward.main(['status', '--arm', 'hk'])['state'] == 'paused'
+    # 下一輪：封印已預先存在 → 照封印報 ready
+    monkeypatch.setattr(forward, 'resolve_arm', lambda *a, **k: {'state': 'paused', 'reason': 'witness offline'})
+    assert forward.main(['status', '--arm', 'hk'])['state'] == 'ready'

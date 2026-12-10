@@ -318,6 +318,7 @@ def seal_once(path, payload):
 def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observation_root=None, timeout=10):
     """Atomically decide sample versus expiry, using only blind observations."""
     import fcntl
+    import os
     import time
     import learning_arm_dsl as dsl
     from learning_snapshot_observer import WitnessOffline
@@ -342,6 +343,15 @@ def _resolve_arm(arm, folder, meetings_root, *, today=None, core=None, observati
         if any(p.is_symlink() for p in (sample, expiry)):
             raise ValueError('symlink rejected')
         if sample.exists() and sample_preexisting:
+            # 上次可能 link 咗但目錄 fsync 失敗：信之前先確認落盤
+            dir_fd = os.open(folder, os.O_RDONLY)
+            try:
+                try:
+                    os.fsync(dir_fd)
+                except OSError as exc:
+                    raise RuntimeError('seal directory fsync failed') from exc
+            finally:
+                os.close(dir_fd)
             return {'state': 'ready'}
         if expiry.exists():
             return {'state': 'expired'}
@@ -430,9 +440,22 @@ def main(argv=None):
     seal_path = folder / (args.arm + '.sample.json')
     if seal_path.is_symlink():
         raise ValueError('invalid sample seal')
+    seal_preexisting = seal_path.exists()
+    if seal_preexisting:
+        # 上次可能 link 咗但目錄 fsync 失敗：信封印之前先確認落盤
+        dir_fd = os.open(folder, os.O_RDONLY)
+        try:
+            try:
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise RuntimeError('seal directory fsync failed') from exc
+        finally:
+            os.close(dir_fd)
     state = _complete_state(resolve_arm(arm, folder, HK_RACING), args.arm, arm['manifest_sha256'])
-    # Once sealed, first run and every rerun report from the seal itself.
-    if seal_path.exists():
+    # Once sealed, first run and every rerun report from the seal itself —
+    # but if this run paused (lock timeout / witness offline) and the seal only
+    # appeared during it, stay paused: its content was never compared this run.
+    if seal_path.exists() and (seal_preexisting or state.get('state') != 'paused'):
         from datetime import datetime, timezone
         seal = json.loads(seal_path.read_bytes())
         if (seal.get('arm_id') != args.arm or seal.get('manifest_sha256') != arm['manifest_sha256']
