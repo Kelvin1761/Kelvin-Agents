@@ -71,3 +71,9 @@ def test_spring_international_meetings_use_race_names(tmp_path):
             w.writerow({'Date': f'2024-04-0{i+1}', 'Course': '普通賽', 'RaceName': '香港盃', 'Rank': 2, 'Jockey': '甲'})
         w.writerow({'Date': '2024-05-01', 'Course': '普通賽', 'RaceName': '香港盃', 'Rank': 1, 'Jockey': '甲'})
     assert foreign_shadow.international_day_stats(str(p), '2025-01-01')[('Jockey', '甲')] == [8, 8]
+
+
+def test_past_rows_accepts_facts_dmy_dates_and_still_cuts():
+    rows = [{'date': '20/07/2024'}, {'date': '13/12/2026'}, {'date': '14/12/26'}, {'date': '-'}, {'date': '2026-11-01'}]
+    kept = foreign_shadow.past_rows(rows, '2026-12-13')
+    assert [r['date'] for r in kept] == ['20/07/2024', '2026-11-01']

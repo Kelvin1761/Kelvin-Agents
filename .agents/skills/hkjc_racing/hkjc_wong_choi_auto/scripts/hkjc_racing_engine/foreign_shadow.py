@@ -78,6 +78,17 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
     return sorted(rows, key=lambda r: r['date'], reverse=True)
 
 
+def _parse_race_date(raw):
+    """Facts 用 20/07/2024，formsheet 轉咗 ISO；兩種都收，其他（空、'-'）當冇日期。"""
+    text = str(raw or '').strip()
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d/%m/%y'):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
 def past_rows(rows, as_of):
     try:
         cutoff = datetime.strptime(as_of or '', '%Y-%m-%d').date()
@@ -87,11 +98,8 @@ def past_rows(rows, as_of):
     for row in rows:
         if not isinstance(row, dict):
             continue
-        try:
-            date = datetime.strptime(str(row.get('date') or '').strip(), '%Y-%m-%d').date()
-        except ValueError:
-            continue
-        if date < cutoff:
+        date = _parse_race_date(row.get('date'))
+        if date is not None and date < cutoff:
             result.append(row)
     return result
 
