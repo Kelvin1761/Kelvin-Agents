@@ -1595,6 +1595,120 @@ class E1FollowupTests(unittest.TestCase):
         if alert_file.exists():
             self.assertEqual(json.loads(alert_file.read_text()), {})
 
+    def test_e1_unquoted_spaced_tmp_filename_and_formal_filename_digits(self):
+        fp = lambda msg, label="x": sr.SelfRepair._alert_details(  # noqa: E731
+            {"label": label, "reason": msg, "cause": {"message": msg}}
+        )[1]
+        # 無引號含空格暫存檔名（包括 6+ 字元前段如 tmpab12cd34 ef56）要完全遮走
+        self.assertEqual(
+            fp("missing /tmp/tmpab12cd34 ef56"),
+            fp("missing /tmp/tmpzz98yy76 cd12"),
+        )
+        self.assertEqual(
+            fp("missing /tmp/my dir/tmpab12cd34 ef56 failed"),
+            fp("missing /tmp/other dir/tmpzz98yy76 cd12 failed"),
+        )
+        self.assertNotEqual(
+            fp("missing /tmp/my dir/tmpab12cd34 ef56 failed"),
+            fp("missing /tmp/my dir/tmpab12cd34 ef56 timeout"),
+        )
+        self.assertEqual(
+            fp("missing /Volumes/Kelvin Hardisk 1/work/tmpab12cd34 ef56"),
+            fp("missing /Volumes/Kelvin Hardisk 1/work/tmpzz98yy76 cd12"),
+        )
+        self.assertEqual(
+            fp("cannot open tmpab12cd34 ef56 failed"),
+            fp("cannot open tmpzz98yy76 cd12 failed"),
+        )
+        # 正式檔名入面嘅數字要保留，唔可以撞同一指紋
+        self.assertNotEqual(fp("Race-123456.json"), fp("Race-987654.json"))
+        self.assertNotEqual(
+            fp("FileNotFoundError: /Users/a/data/Race-123456.json"),
+            fp("FileNotFoundError: /Users/a/data/Race-987654.json"),
+        )
+        self.assertNotEqual(
+            fp('missing "/Volumes/Kelvin Hardisk 1/data/Race-123456.json"'),
+            fp('missing "/Volumes/Kelvin Hardisk 1/data/Race-987654.json"'),
+        )
+        self.assertNotEqual(fp("missing Race-123456-v2.json"), fp("missing Race-987654-v2.json"))
+
+    def test_e1_same_cause_recurrence_while_ok_undelivered_alerts_new_incident(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+
+        # 修正驗證通過，但 Telegram 暫時失敗 → 事故去重狀態已清，恢復訊息留喺 outbox
+        self.seed_pending()
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1800)}
+        self.make(fake, now=NOW + 3600).run()
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual([e["kind"] for e in st["verification_outbox"]], ["ok"])
+
+        # 下一輪 Telegram 恢復兼同因復發：必須開新事故並照報新故障，唔可以只發舊「修正已驗證」
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 5000)}
+        self.make(fake, now=NOW + 5400).run()
+        sent = fake.telegrams[before:]
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(any("修正已驗證" in t and "已再復發" in t for t in sent))
+        self.assertTrue(any("唔識自己修" in t for t in sent))
+        alert_state = json.loads((self.control / "self_repair/alert_state.json").read_text())
+        self.assertIn(SLOT, alert_state)
+        self.assertEqual(alert_state[SLOT]["first_seen"], NOW + 5400)
+        self.assertEqual(alert_state[SLOT]["last_sent"], NOW + 5400)
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["verification_outbox"], [])
+        self.assertEqual(st["incident_first_seen"][SLOT], sr._iso(NOW + 5400))
+
+        # 再下一輪同一新事故繼續失敗 → 正常去重唔重報
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before + 2)
+
+    def test_e1_same_cause_recurrence_while_recovery_undelivered_alerts_new_incident(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.assertEqual(len(fake.telegrams), 1)
+
+        # 普通恢復但 Telegram 暫時失敗 → alert_state 已清，recovery_outbox 記低待送恢復
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1200)}
+        self.make(fake, now=NOW + 1800).run()
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["recovery_outbox"], [SLOT])
+
+        # 下一輪 Telegram 恢復兼同因復發：照報新故障並將過期「已恢復」標過期，唔會吞新故障
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before = len(fake.telegrams)
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW + 3000)}
+        self.make(fake, now=NOW + 3600).run()
+        sent = fake.telegrams[before:]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("唔識自己修", sent[0])
+        self.assertNotIn("已恢復", sent[0])
+        alert_state = json.loads((self.control / "self_repair/alert_state.json").read_text())
+        self.assertEqual(alert_state[SLOT]["first_seen"], NOW + 3600)
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["recovery_outbox"], [])
+
+        # 若恢復後冇復發，Telegram 正常返之後會補發一次「已恢復」
+        fake.telegram_result = {"ok": False, "status": "network_error"}
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 4800)}
+        self.make(fake, now=NOW + 5400).run()
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
+        fake.telegram_result = {"ok": True, "status": "sent"}
+        before_rec = len(fake.telegrams)
+        self.make(fake, now=NOW + 7200).run()
+        self.assertEqual(len(fake.telegrams), before_rec + 1)
+        self.assertIn("已恢復", fake.telegrams[-1])
+        st = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(st["recovery_outbox"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
