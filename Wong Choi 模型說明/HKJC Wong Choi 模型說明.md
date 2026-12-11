@@ -226,8 +226,8 @@ Grade 只係一個閱讀標籤，排名純粹按分數高低，唔會因為 Grad
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-11 14:08 AEDT`
-- Git commit：`d56dae62`
+- 生成時間：`2026-12-11 16:03 AEDT`
+- Git commit：`a4724d8a`
 - Scoring contract：`HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1`
 - `scoring.py` 指紋：`355f14a94c6e`
 - `matrix_mapper.py` 指紋：`a675ec199a4c`

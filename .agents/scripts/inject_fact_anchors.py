@@ -1377,12 +1377,7 @@ def compute_pi_trends(entries: list[dict]) -> dict:
 
     # PI trend
     if len(pis) >= 3:
-        if len(pis) >= 4:
-            recent_avg = sum(pis[:len(pis)//2]) / (len(pis)//2)
-            older_avg = sum(pis[len(pis)//2:]) / (len(pis) - len(pis)//2)
-            delta = recent_avg - older_avg
-        else:
-            delta = pis[0] - pis[-1]
+        delta = pis[0] - pis[2]
 
         if abs(delta) < 0.5:
             result['pi_trend'] = '穩定'
@@ -1397,12 +1392,7 @@ def compute_pi_trends(entries: list[dict]) -> dict:
 
     # L400 PI trend
     if len(l400s) >= 3:
-        if len(l400s) >= 4:
-            recent_avg = sum(l400s[:len(l400s)//2]) / (len(l400s)//2)
-            older_avg = sum(l400s[len(l400s)//2:]) / (len(l400s) - len(l400s)//2)
-            delta = recent_avg - older_avg
-        else:
-            delta = l400s[0] - l400s[-1]
+        delta = l400s[0] - l400s[2]
 
         if abs(delta) < 0.5:
             result['l400_pi_trend'] = '穩定'
