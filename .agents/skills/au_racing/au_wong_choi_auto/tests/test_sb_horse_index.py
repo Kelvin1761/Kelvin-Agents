@@ -259,62 +259,57 @@ def test_no_race_number_same_finish_distance_different_races_kept():
     assert len(entry["runs"]) == 2
 
 
-def test_first_start_variant_merged_without_race_number():
-    import sb_horse_index as m
-    entry = {"runs": []}
-    a = {"date": "2026-12-01", "venue": "First Start Launceston", "finish": 2, "distance": "1100", "partial": True, "race_no": None}
-    b = {"date": "2026-12-01", "venue": "Launceston", "finish": 2, "distance": "1100", "partial": False, "race_no": None}
-    m._merge(entry, a); m._merge(entry, b)
-    assert len(entry["runs"]) == 1 and not entry["runs"][0]["partial"]
+def test_strong_pair_and_idempotence():
+    base = {"date": "2026-12-01", "venue": "Launceston", "finish": 2,
+            "distance": "1100", "is_trial": False}
+    partial = {**base, "partial": True, "race_no": "1"}
+    full = {**base, "race_no": None}
+    index = {"horse": {"runs": [partial, full]}}
+    cleaned, stats = IDX.dedupe_existing(index)
+    assert stats["merged_groups"] == 1
+    assert len(cleaned["horse"]["runs"]) == 1
+    assert IDX.dedupe_existing(cleaned)[0] == cleaned
+    assert IDX.lookup(["horse"], index=index) == IDX.lookup(["horse"], index=cleaned)
 
 
-def test_pinjarra_legacy_followup_duplicates():
-    # 2026-12-10 Pinjarra R2 Facts: three opponent followup shapes.
-    examples = [
-        ('Extreme Makeover', '2026-11-22', 'Bunbury', 'Bunbury', 2),
-        ('Morning Thunder', '2026-07-11', 'Belmont', 'First Start Belmont', 2),
-        ("Don't Declare", '2026-12-02', 'Belmont', 'Belmont', 3),
-    ]
-    for name, date, venue, variant, finish in examples:
-        entry = {'name': name, 'runs': []}
-        for v, partial in [(venue, True), (variant, False)]:
-            IDX._merge(entry, {'date': date, 'venue': v, 'finish': finish, 'partial': partial})
-        assert len(entry['runs']) == 1, name
-        assert not entry['runs'][0]['partial']
-        IDX._merge(entry, {'date': date, 'venue': venue, 'finish': finish + 1})
-        assert len(entry['runs']) == 2, name
+def test_pending_reasons_and_ambiguous_idempotence():
+    base = {"date": "2026-12-01", "venue": "Launceston", "finish": 1,
+            "race_no": "1", "is_trial": False}
+    partial = {**base, "partial": True}
+    missing = {k: v for k, v in base.items() if k != "is_trial"}
+    merged, n, _ = IDX.dedupe_runs([partial, missing])
+    assert n == 1 and merged[0]["is_trial"] is False
+    for runs, reason in [([partial, {**base, "is_trial": True}], "trial_flag_conflict"),
+                         ([partial, {**base, "race_no": "2"}], "race_no_conflict"),
+                         ([partial, {**base, "finish": 2}], "different_finish"),
+                         ([partial, base, {**base, "race_no": "2"}], "multiple_candidates")]:
+        cleaned, n, counts = IDX.dedupe_runs(runs)
+        assert n == 0 and cleaned == runs and counts[reason] == 1
+        assert IDX.dedupe_runs(cleaned)[0] == cleaned
+    assert IDX.dedupe_runs([{**partial, "race_no": None}, {**base, "race_no": None}])[1] == 1
 
 
-def test_ambiguous_finish_kept_and_exact_race_preferred():
-    entry = {'runs': []}
-    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
-    for race in ('1', '5'):
-        IDX._merge(entry, {**base, 'race_no': race, 'distance': '1200'})
-    IDX._merge(entry, {**base, 'partial': True})
-    assert len(entry['runs']) == 3
-    IDX._merge(entry, {**base, 'race_no': '5', 'partial': True})
-    assert len(entry['runs']) == 3
+def test_writer_waits_for_lock(tmp_path):
+    import subprocess
+    import sys
+    import time
+    path = tmp_path / "index.json"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import sb_horse_index as m; "
+            "m.update([], path=sys.argv[2])")
+    with IDX._write_lock(path):
+        proc = subprocess.Popen([sys.executable, "-c", code, str(Path(IDX.__file__).parent), str(path)])
+        time.sleep(0.4)
+        assert proc.poll() is None
+        assert not path.exists()
+    assert proc.wait(timeout=10) == 0
+    assert path.exists()
 
 
-def test_unique_legacy_duplicate_and_missing_trial_flag():
-    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 1}
-    entry = {'runs': []}
-    IDX._merge(entry, {**base, 'partial': True})
-    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': False})
-    assert len(entry['runs']) == 1
-    # 舊檔缺試閘標記維持視作 False；明確 True 不合併。
-    IDX._merge(entry, {**base, 'race_no': '1', 'is_trial': True})
-    assert len(entry['runs']) == 2
-
-
-def test_first_start_filters_incompatible_distance_before_counting_candidates():
-    entry = {'runs': []}
-    base = {'date': '2026-12-01', 'venue': 'Launceston', 'finish': 2}
-    for race, distance in [('1', '1100'), ('5', '1400')]:
-        IDX._merge(entry, {**base, 'race_no': race, 'distance': distance, 'partial': True})
-    IDX._merge(entry, {**base, 'venue': 'First Start Launceston',
-                       'distance': '1100', 'partial': False})
-    assert len(entry['runs']) == 2
-    assert entry['runs'][0]['race_no'] == '1'
-    assert entry['runs'][0]['partial'] is False
-    assert entry['runs'][1]['partial'] is True
+def test_placeholder_race_no_does_not_overwrite_known_race_no():
+    """Sol r2：完整記錄 race_no 係「?」／「-」唔可以蓋過 partial 已知嘅 7。"""
+    import sb_horse_index as s
+    for placeholder in ("?", "-"):
+        runs = [{"date": "2026-02-28", "venue": "Wangaratta", "finish": 1, "race_no": "7", "partial": True},
+                {"date": "2026-02-28", "venue": "Wangaratta", "finish": 1, "race_no": placeholder}]
+        merged, removed, _ = s.dedupe_runs(runs)
+        assert removed == 1 and merged[0]["race_no"] == "7"

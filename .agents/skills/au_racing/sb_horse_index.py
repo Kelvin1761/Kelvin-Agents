@@ -32,10 +32,15 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import tempfile
+from contextlib import contextmanager
 import json
 import os
 import re
 import sys
+import shutil
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -97,12 +102,44 @@ def load(path=DEFAULT_INDEX) -> dict:
         return {}
 
 
-def save(index: dict, path=DEFAULT_INDEX) -> None:
+def _fsync_dir(directory):
+    fd = os.open(str(directory), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _write_lock(path):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(p)          # atomic —— 中途死唔會留半個索引
+    with open(str(p) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _save_unlocked(index, path):
+    p = Path(path)
+    fd, name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(index, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, p)
+        _fsync_dir(p.parent)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def save(index: dict, path=DEFAULT_INDEX) -> None:
+    with _write_lock(path):
+        _save_unlocked(index, path)
 
 
 _ORD = {"1st": 1, "2nd": 2, "3rd": 3}
@@ -158,51 +195,94 @@ def _is_first_start(rec):
     return bool(re.match(r"^First\s*Start\s+", rec.get("venue") or "", flags=re.I))
 
 
-def _merge(entry, rec):
-    """Merge known race identities, with a finish-based fallback for legacy runs."""
-    date, venue, race = _identity(rec)
-    # 舊檔缺 is_trial 一直當 False；不猜測其身分。
-    distance = rec.get("distance")
-    eligible = [(i, old) for i, old in enumerate(entry["runs"])
-                if _identity(old)[:2] == (date, venue)
-                and bool(rec.get("is_trial")) == bool(old.get("is_trial"))
-                and not (race and _identity(old)[2] and race != _identity(old)[2])
-                and not (distance and old.get("distance") and distance != old.get("distance"))]
-    exact = [(i, old) for i, old in eligible
-             if race and _identity(old)[2] == race]
-    same_finish = [(i, old) for i, old in eligible
-                   if rec.get("finish") is not None
-                   and rec.get("finish") == old.get("finish")]
-    candidates = exact
-    if not candidates and len(same_finish) == 1:
-        i, old = same_finish[0]
-        on = _identity(old)[2]
-        distance, old_distance = rec.get("distance"), old.get("distance")
-        if not (race and on) and (
-            (not race and not distance) or (not on and not old_distance)
-            or (_is_first_start(rec) != _is_first_start(old)
-                and bool(distance) and distance == old_distance)
-        ):
-            candidates = [(i, old)]
-    if candidates:
-        i, old = candidates[0]
-        on = _identity(old)[2]
-        distance, old_distance = rec.get("distance"), old.get("distance")
-        if old.get("partial") and not rec.get("partial"):
-            entry["runs"][i] = {**old, **rec}
-            entry["runs"][i]["partial"] = False
-            if on and not race:
-                entry["runs"][i]["race_no"] = old["race_no"]
-            if old_distance and not distance:
-                entry["runs"][i]["distance"] = old_distance
-            return True
-        if not on and race:
-            entry["runs"][i] = {**rec, **old, "race_no": rec["race_no"]}
-            if distance:
-                entry["runs"][i]["distance"] = distance
+def _pair(a, b, unique):
+    da, va, ra = _identity(a)
+    db, vb, rb = _identity(b)
+    if not da or not va or (da, va) != (db, vb):
         return False
-    entry["runs"].append(rec)
-    return True
+    if a.get("finish") is None or a.get("finish") != b.get("finish"):
+        return False
+    ta, tb = a.get("is_trial"), b.get("is_trial")
+    if type(ta) is bool and type(tb) is bool and ta != tb:
+        return False
+    if ra and rb and ra != rb:
+        return False
+    # Streaming cannot establish uniqueness with incomplete identity.
+    return unique or (bool(ra and rb) and type(ta) is bool and type(tb) is bool)
+
+
+def _blank(field, value):
+    """缺值：None／空字串；race_no 嘅「?」「-」係佔位，同缺值一樣（Sol r2：唔可以蓋過已知 race_no）。"""
+    return value is None or value == "" or (field == "race_no" and str(value).strip() in {"?", "-"})
+
+
+def _merge(entry, rec):
+    # Streaming input cannot prove uniqueness of a missing race number.
+    candidates = [i for i, old in enumerate(entry["runs"]) if _pair(old, rec, False)]
+    if len(candidates) != 1:
+        entry["runs"].append(rec)
+        return True
+    i = candidates[0]
+    old = entry["runs"][i]
+    if old.get("partial") and not rec.get("partial"):
+        merged = {**old, **rec, "partial": False}
+        for field in ("race_no", "distance", "is_trial"):
+            if _blank(field, rec.get(field)) and not _blank(field, old.get(field)):
+                merged[field] = old[field]
+        entry["runs"][i] = merged
+        return True
+    return False
+
+
+def dedupe_runs(runs):
+    """Merge only a unique partial/full pair; preserve ambiguous groups."""
+    groups = {}
+    for i, rec in enumerate(runs):
+        groups.setdefault(_identity(rec)[:2], []).append(i)
+    removed, replacements = set(), {}
+    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
+    for (date, venue), ids in groups.items():
+        partial = [i for i in ids if runs[i].get("partial")]
+        full = [i for i in ids if not runs[i].get("partial")]
+        if not date or not venue or not partial or not full:
+            continue
+        # Refuse the whole group if there are competing candidates: this also
+        # prevents a second pass from creating new matches after removal.
+        if len(ids) != 2:
+            counts["multiple_candidates"] += 1
+            continue
+        i, j = partial[0], full[0]
+        a, b = runs[i], runs[j]
+        ra, rb = _identity(a)[2], _identity(b)[2]
+        ta, tb = a.get("is_trial"), b.get("is_trial")
+        if ra and rb and ra != rb:
+            counts["race_no_conflict"] += 1
+        elif type(ta) is bool and type(tb) is bool and ta != tb:
+            counts["trial_flag_conflict"] += 1
+        elif a.get("finish") is None or b.get("finish") is None:
+            counts["missing_finish"] += 1
+        elif a.get("finish") != b.get("finish"):
+            counts["different_finish"] += 1
+        elif _pair(a, b, True):
+            merged = {**a, **b, "partial": False}
+            for field in ("race_no", "distance", "is_trial"):
+                if _blank(field, b.get(field)) and not _blank(field, a.get(field)):
+                    merged[field] = a[field]
+            replacements[j] = merged
+            removed.add(i)
+    return [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed], len(removed), counts
+
+
+def dedupe_existing(index):
+    result, merged = {}, 0
+    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
+    for slug, entry in index.items():
+        runs, n, c = dedupe_runs(entry.get("runs") or [])
+        result[slug] = {**entry, "runs": runs} if n else entry
+        merged += n
+        for key in counts:
+            counts[key] += c[key]
+    return result, {"merged_groups": merged, "pending_review": counts}
 
 
 def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
@@ -216,6 +296,12 @@ def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
     block 砌嘅索引只有 5,583 隻 —— 即係只命中 12.8%。對手記錄唔使多打一個
     請求就補到餘下嗰批。
     """
+    if save_now:
+        with _write_lock(path):
+            current = load(path) if index is None else index
+            stats = update(blocks, index=current, path=path, save_now=False, opponents=opponents)
+            _save_unlocked(current, path)
+            return stats
     index = load(path) if index is None else index
     horses = added = opp_added = 0
     for blk in blocks or []:
@@ -239,8 +325,6 @@ def update(blocks, index=None, path=DEFAULT_INDEX, save_now=True,
                     opp_added += 1
     for entry in index.values():
         entry["runs"].sort(key=lambda r: r["date"], reverse=True)
-    if save_now:
-        save(index, path)
     return {"horses": horses, "runs_added": added,
             "opponent_runs_added": opp_added, "index_size": len(index)}
 
@@ -267,7 +351,7 @@ def lookup(names, path=DEFAULT_INDEX, as_of="", index=None) -> dict:
         if not hit:
             out[slug] = {"error": "not in index"}
             continue
-        runs = hit["runs"]
+        runs, _, _ = dedupe_runs(hit["runs"])
         if as_of:
             runs = [r for r in runs if r["date"] < as_of]
         # Reclassify cached venue labels without rewriting the history or
@@ -285,7 +369,34 @@ def main():
     ap.add_argument("--as-of", default="",
                     help="場次日期 YYYY-MM-DD —— 當日或之後嘅往績會被剔走")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--dedupe-existing", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--path", help="索引路徑（清理用）")
     args = ap.parse_args()
+
+    if args.dedupe_existing:
+        path = Path(args.path or args.index)
+        def clean():
+            # Unlike load(), fail closed on missing or corrupt files.
+            index = json.loads(path.read_text(encoding="utf-8"))
+            cleaned, stats = dedupe_existing(index)
+            if not args.dry_run:
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                backup = path.with_name(path.name + ".bak-" + stamp)
+                shutil.copy2(path, backup)
+                with open(backup, "rb") as bf:
+                    os.fsync(bf.fileno())
+                _fsync_dir(backup.parent)
+                _save_unlocked(cleaned, path)
+                stats["backup"] = str(backup)
+            return stats
+        if args.dry_run:
+            stats = clean()
+        else:
+            with _write_lock(path):
+                stats = clean()
+        print(json.dumps(stats, ensure_ascii=False))
+        return 0
 
     if args.stats:
         idx = load(args.index)

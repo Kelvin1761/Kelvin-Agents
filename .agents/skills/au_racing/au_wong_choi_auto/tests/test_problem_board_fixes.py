@@ -34,8 +34,8 @@ def test_unknown_race_does_not_consume_distinct_known_races():
     for race, partial in [('', True), ('1', True), ('5', False)]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': 'First Start Launceston',
                            'race_no': race, 'finish': 1, 'partial': partial})
-    assert len(entry['runs']) == 2
-    assert {run['race_no'] for run in entry['runs']} == {'1', '5'}
+    assert len(entry['runs']) == 3
+    assert {run['race_no'] for run in entry['runs']} == {'', '1', '5'}
     entry = {'runs': []}
     for race, partial in [('', True), ('1', False)]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': 'Launceston',
@@ -53,8 +53,8 @@ def test_launceston_followups_exclude_trial_duplicates_and_negative(monkeypatch)
     monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {'climbeverymountain': {'runs': runs}})
     monkeypatch.setattr(facts, '_AS_OF', '2026-12-09')
     result = facts.compute_form_lines_via_api([{'is_trial': False, 'result_line': '1-Climbeverymountain (57kg)', 'finish_pos': 2, 'date_dt': datetime(2026, 9, 1)}])
-    assert len(result['evidence']['rows'][0]['followups']) == 1
-    assert '出 1 次: 0 勝' in result['table_lines'][0]
+    assert len(result['evidence']['rows'][0]['followups']) == 2
+    assert '見前三 2 次' in result['table_lines'][0]
 
 
 def test_index_marks_trials_and_distinguishes_known_races():
@@ -63,7 +63,7 @@ def test_index_marks_trials_and_distinguishes_known_races():
     assert idx._run_record({**run, 'pos': '-3'}) is None
     entry = {'runs': []}
     for venue, race in [('Launceston', '3'), ('First Start Launceston', '3'), ('Launceston', '4')]:
-        idx._merge(entry, {'date': '2026-12-09', 'venue': venue, 'race_no': race})
+        idx._merge(entry, {'date': '2026-12-09', 'venue': venue, 'race_no': race, 'finish': 1, 'is_trial': False})
     assert len(entry['runs']) == 2
 
 

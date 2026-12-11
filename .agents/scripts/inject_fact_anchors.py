@@ -1049,10 +1049,7 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
         followups = []
 
         if 'runs' in opp_data:
-            from sb_horse_index import _merge
-            deduped = {'runs': []}
-            # 先建立明確場次，令缺資料記錄遇到所有同場候選。
-            for record in sorted(opp_data['runs'], key=lambda r: not bool(str(r.get('race_no') or '').strip().strip('?-'))):
+            for record in opp_data['runs']:
                 if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
                     continue
                 try:
@@ -1060,8 +1057,7 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
                         continue
                 except (ValueError, TypeError):
                     continue
-                _merge(deduped, record)
-            for r in deduped['runs']:
+                r = record
                 try:
                     r_dt = datetime.strptime(r['date'], '%Y-%m-%d')
                     if not (q['date_dt'] and r_dt > q['date_dt']):

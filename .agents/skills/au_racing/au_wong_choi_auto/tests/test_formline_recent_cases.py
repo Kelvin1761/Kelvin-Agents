@@ -8,6 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[5]
 sys.path[:0] = [str(ROOT / '.agents/scripts'), str(ROOT / '.agents/skills/au_racing')]
 import inject_fact_anchors as facts
+import sb_horse_index as idx
 
 
 @pytest.mark.parametrize(('name', 'runs', 'expected'), [
@@ -16,8 +17,8 @@ import inject_fact_anchors as facts
         {'date': '2026-07-20', 'venue': 'Donald', 'race_no': '2', 'finish': 5},
     ], '出 1 次: 0 勝'),
     ('Pac Fair', [
-        {'date': '2026-10-09', 'venue': 'First Start Launceston', 'race_no': '3', 'finish': 1, 'partial': True},
-        {'date': '2026-10-09', 'venue': 'Launceston', 'race_no': '3', 'finish': 1},
+        {'date': '2026-10-09', 'venue': 'First Start Launceston', 'race_no': '3', 'finish': 1, 'is_trial': False, 'partial': True},
+        {'date': '2026-10-09', 'venue': 'Launceston', 'race_no': '3', 'finish': 1, 'is_trial': False},
     ], '出 1 次: 1 勝'),
     ('Desert Edge', [
         {'date': '2026-11-16', 'venue': 'Barrier Trial Lark Hill', 'finish': 1},
@@ -26,7 +27,7 @@ import inject_fact_anchors as facts
 ])
 def test_investigator_examples(monkeypatch, name, runs, expected):
     slug = name.lower().replace(' ', '-')
-    monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: {slug: {'runs': runs}})
+    monkeypatch.setattr(facts, '_sb_index_lookup', lambda *args: idx.lookup([name], index={slug: {'runs': runs}}))
     monkeypatch.setattr(facts, '_AS_OF', '2026-12-10')
     result = facts.compute_form_lines_via_api([{
         'is_trial': False, 'result_line': f'1-{name} (57kg)', 'finish_pos': 2,
