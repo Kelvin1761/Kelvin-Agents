@@ -136,6 +136,10 @@ Wong Choi Tennis Analysis/
 .agents/skills/au_racing/.sportsbet_cache
 .agents/skills/au_racing/.ra_cache
 .agents/skills/au_racing/.sb_horse_index.json
+# 寫入鎖同清理備份（ddbb47e8）—— 唔忽略會令生產 checkout 「dirty」、activation 回滾
+**/.sb_horse_index.json.lock
+**/.sb_horse_index.json.bak-*
+**/.sb_horse_index.json.*.tmp
 
 # 每部機自己嘅資料根設定，唔入版本控制
 .wongchoi_au_data_root
