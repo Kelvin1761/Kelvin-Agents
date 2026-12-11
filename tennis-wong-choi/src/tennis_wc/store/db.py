@@ -9,6 +9,16 @@ from tennis_wc.config import get_settings
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
 
+def is_busy_error(exc: BaseException) -> bool:
+    """Recognize SQLite lock errors on Python versions with or without error codes."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    return (code & 0xff in (5, 6)) if code is not None else (
+        "locked" in str(exc).lower() or "busy" in str(exc).lower()
+    )
+
+
 def get_db_path() -> Path:
     path = get_settings().sqlite_path
     path.parent.mkdir(parents=True, exist_ok=True)

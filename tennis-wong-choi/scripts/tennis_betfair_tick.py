@@ -14,6 +14,7 @@ import argparse
 import fcntl
 import json
 import os
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,8 @@ try:  # package import under pytest
     from .tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom
 except ImportError:  # direct script execution under launchd
     from tennis_daily_schedule import LOG_DIR, _rotate, disk_headroom  # type: ignore
+
+from tennis_wc.store.db import is_busy_error
 
 OWN_LOCK = LOG_DIR / "tennis_betfair_tick.lock"
 LOG_PATH = LOG_DIR / "tennis_betfair_tick.log"
@@ -47,7 +50,14 @@ def run_tick(conn, *, snapshot=None) -> dict:
     out: dict = {}
     try:
         out["betfair"] = snapshot(conn)
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        if is_busy_error(exc):
+            out["betfair_skipped"] = "database_busy"
+        else:
+            out["betfair_error"] = f"{type(exc).__name__}: {exc}"
     except Exception as exc:  # noqa: BLE001 -- a tick must report, not die
+        conn.rollback()
         out["betfair_error"] = f"{type(exc).__name__}: {exc}"
     return out
 
@@ -71,8 +81,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from tennis_wc.store.db import get_connection
 
-        with get_connection() as conn:
-            summary = run_tick(conn)
+        try:
+            with get_connection() as conn:
+                summary = run_tick(conn)
+        except sqlite3.OperationalError as exc:
+            if not is_busy_error(exc):
+                raise
+            summary = {"betfair_skipped": "database_busy"}
         log("betfair tick " + json.dumps(summary, ensure_ascii=False, sort_keys=True))
     return 0
 

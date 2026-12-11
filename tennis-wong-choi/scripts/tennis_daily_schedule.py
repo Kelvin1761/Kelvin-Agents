@@ -19,6 +19,8 @@ import fcntl
 import json
 import os
 import shutil
+import tempfile
+import sqlite3
 import subprocess
 import sys
 import time
@@ -85,6 +87,17 @@ def notify(text: str, *, audience: str = "primary") -> bool:
     return send(text, audience=audience)
 
 
+def _vacuum_headroom_ok(db_path) -> bool:
+    """VACUUM 要寫一份完整暫存庫＋journal：要 2×DB＋2GiB 空位（同一卷；SQLite 暫存喺 TMPDIR，亦喺內置碟）。"""
+    try:
+        db_bytes = Path(db_path).stat().st_size
+        free = min(shutil.disk_usage(Path(db_path).parent).free,
+                   shutil.disk_usage(tempfile.gettempdir()).free)
+    except OSError:
+        return False
+    return free >= int(db_bytes * 2.0) + 2 * 1024 ** 3
+
+
 def disk_headroom(db_path: Path | None = None) -> dict:
     """Twice the database (VACUUM/backup) and at least 2GB must be free."""
     try:
@@ -92,7 +105,7 @@ def disk_headroom(db_path: Path | None = None) -> dict:
     except OSError:
         db_bytes = 0
     required = max(int(db_bytes * 2.0), 2 * 1024 ** 3)
-    free = shutil.disk_usage(PROJECT_DIR).free
+    free = shutil.disk_usage((db_path or PROJECT_DIR / "tennis_wc.db").parent).free
     return {"ok": free >= required, "free_bytes": free, "required_bytes": required,
             "detail": f"{free / 1024 ** 3:.1f}GB free, {required / 1024 ** 3:.1f}GB required "
                       f"for a {db_bytes / 1024 ** 3:.1f}GB database"}
@@ -118,6 +131,58 @@ def preflight() -> None:
 # --------------------------------------------------------------------------- analysis
 
 _CONTROL_ANALYSES: list[dict] = []
+_CONTROL_MAINTENANCE: dict = {}
+
+
+def weekly_vacuum(today: date, *, db_path: Path | None = None,
+                  min_free_bytes: int = 200 * 1024 ** 2) -> dict:
+    """Reclaim free pages on Sunday; maintenance never fails the daily run."""
+    result = {"status": "skipped", "reason": "weekday"}
+    conn = None
+    from tennis_wc.store.db import is_busy_error
+    try:
+        if today.weekday() != 6:
+            return result
+        from tennis_wc.store.db import get_db_path
+        path = db_path if db_path is not None else get_db_path()
+        conn = sqlite3.connect(path, timeout=1)
+        conn.execute("PRAGMA busy_timeout = 1000")
+        def free_bytes():
+            return conn.execute("PRAGMA freelist_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
+        result = {"status": "skipped", "freelist_before_bytes": free_bytes()}
+        if result["freelist_before_bytes"] < min_free_bytes:
+            result["reason"] = "below_threshold"
+        elif not _vacuum_headroom_ok(path):
+            result["reason"] = "disk_headroom_low"
+        else:
+            for attempt in range(2):
+                try:
+                    conn.execute("VACUUM")
+                    result.update(status="completed", freelist_after_bytes=free_bytes())
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not is_busy_error(exc):
+                        raise
+                    if attempt == 0:
+                        time.sleep(1)
+                    else:
+                        result["reason"] = "busy"
+    except Exception as exc:  # noqa: BLE001 - optional maintenance
+        busy = is_busy_error(exc)
+        result.update(status="skipped", reason="busy" if busy else "error", error=f"{type(exc).__name__}: {exc}")
+    finally:
+        # 關庫／寫 log 失敗都唔准拖死每日 run（Sol 12-12）
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            log("VACUUM " + json.dumps(result, sort_keys=True))
+        except Exception:  # noqa: BLE001
+            pass
+    return result
+
 
 def analyse(match_date: str, *, today: str) -> dict:
     """Price one date; raise when readiness says the board is broken or incomplete."""
@@ -289,7 +354,9 @@ def daily(today: date) -> None:
     if run.results_extracted(review):
         _archive(yesterday)
     tomorrow = (today + timedelta(days=1)).isoformat()
-    publish_dashboard(tomorrow, analyse(tomorrow, today=today.isoformat()))
+    payload = analyse(tomorrow, today=today.isoformat())
+    _CONTROL_MAINTENANCE.update(weekly_vacuum(today))
+    publish_dashboard(tomorrow, payload)
     if today.weekday() == 6:
         try:
             from tennis_wc.publish.weekly import send_weekly
@@ -393,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)  # passed by recovery
     args = parser.parse_args(argv)
     _CONTROL_ANALYSES.clear()
+    _CONTROL_MAINTENANCE.clear()
 
     today = date.fromisoformat(args.today) if args.today else local_today()
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -417,6 +485,8 @@ def main(argv: list[str] | None = None) -> int:
             out = {"status": status, "mode": mode, "target_date": target, "exit_code": code}
             if reason:
                 out["reason"] = reason
+            if _CONTROL_MAINTENANCE:
+                out["vacuum"] = _CONTROL_MAINTENANCE
             if _CONTROL_ANALYSES:
                 out["source_analyses"] = _CONTROL_ANALYSES
             print(json.dumps(out, ensure_ascii=False, sort_keys=True))
