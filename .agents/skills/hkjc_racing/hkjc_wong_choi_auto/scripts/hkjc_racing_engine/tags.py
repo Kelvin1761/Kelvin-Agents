@@ -809,8 +809,11 @@ def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     detail = info.get("people_detail") or {}
     people = "、".join(f"{label} {fmt((detail.get(key) or {}).get('score'))}（{(detail.get(key) or {}).get('starts', 0)}次）" for key, label in (("jockey", "騎師"), ("trainer", "練馬師")))
     classes = "、".join(str(x or "未知") for x in info.get("overseas_classes", [])) or "冇數據"
+    performance = info.get("performance_rating")
+    performance_text = str(performance) if performance is not None else "冇數據"
+    performance_score = fmt(components.get("performance_rating"))
     assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
-        why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
+        why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；表現評分（近 3 仗最高）：{performance_text} → {performance_score}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
     if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and arm.get('replaced_dimensions'):
         assessment['label'] = '外隊馬評估分入分'
         assessment['why'] = assessment['why'].replace('未入分；', '').replace('shadow：', '評估分：').replace('唔計入 shadow', '唔計入評估分') + f" 評估分入分：第 {arm['official_rank']} 名（中性做法第 {arm['neutral_rank']} 名）"
