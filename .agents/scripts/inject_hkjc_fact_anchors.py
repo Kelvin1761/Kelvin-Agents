@@ -33,6 +33,7 @@ import re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
 from hkjc_racing_engine.margins import to_lengths
+from hkjc_racing_engine.jockey_history import clean_jockey_name
 import json
 import math
 import tempfile
@@ -2869,6 +2870,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     # shows. We now compute over the FULL horse-profile history (all seasons the
     # HKJC horse page lists), falling back to the formguide only when no profile.
     current_jockey = horse.get('jockey', '')
+    current_jockey_key = clean_jockey_name(current_jockey)
     combo_stats = {}  # {jockey_name: {starts, wins, places, shows, total_placing}}
     jockey_history = []  # Recent races (display only): [{date, jockey, placing, changed}]
 
@@ -2910,7 +2912,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
 
     prev_jockey_name = None
     for i, rec in enumerate(full_record):
-        j_name = rec['jockey']
+        j_name = clean_jockey_name(rec['jockey'])
         finish = rec['finish']
         if isinstance(finish, str):
             try:
@@ -2953,12 +2955,12 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         lines.append(f"  |------|------|---|-----|------|----------|------|------|")
         # Sort: current jockey first, then by starts descending
         sorted_jockeys = sorted(combo_stats.items(), 
-                                key=lambda x: (x[0] != current_jockey, -x[1]['starts']))
+                                key=lambda x: (x[0] != current_jockey_key, -x[1]['starts']))
         for j_name, s in sorted_jockeys:
             avg_pos = round(s['total_placing'] / max(s['starts'], 1), 1)
             win_pct = round(s['wins'] / max(s['starts'], 1) * 100, 1)
             place_pct = round(s['shows'] / max(s['starts'], 1) * 100, 1)
-            marker = ' ← 今場' if j_name == current_jockey else ''
+            marker = ' ← 今場' if j_name == current_jockey_key else ''
             lines.append(f"  | {j_name}{marker} | {s['starts']} | {s['wins']} | {s['places']} | {s['shows']} | {avg_pos} | {win_pct}% | {place_pct}% |")
         
         if jockey_history:

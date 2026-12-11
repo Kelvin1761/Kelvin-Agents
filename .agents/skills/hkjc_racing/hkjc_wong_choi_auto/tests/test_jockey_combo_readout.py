@@ -118,3 +118,46 @@ def test_profile_history_uses_racecard_id_without_trackwork(monkeypatch):
     auto._enrich_profile_history({'1': horse})
     assert seen == ['HK_2026_M123']
     assert horse['_data']['hk_history'][0]['surface'] == '田草'
+
+
+def test_claiming_jockey_matches_recent_and_legacy_records():
+    horse = _horse("周俊樂 (-2)")
+    engine = RacingEngine(horse, {})
+    assert engine._current_jockey_horse_record()["starts"] == 1
+    assert not engine._is_jockey_changed()
+    horse["_data"]["jockey_combo_block"] = BLOCK.split("  近6場騎師歷史:")[0].format(jockey="周俊樂 (-2)")
+    assert RacingEngine(horse, {})._current_jockey_horse_record()["starts"] == 1
+
+
+
+def test_legacy_rows_merge_claim_variants():
+    horse = _horse("周俊樂 (-2)")
+    horse["_data"]["jockey_combo_block"] = """| 周俊樂 | 2 | 1 | 1 | 1 | 4.0 | 50% | 50% |
+| 周俊樂 (-2) | 1 | 0 | 1 | 1 | 7.0 | 0% | 100% |"""
+    record = RacingEngine(horse, {})._current_jockey_horse_record()
+    assert record["starts"] == 3 and record["wins"] == 1 and record["places"] == 2
+    assert record["avg_finish"] == 5
+    assert abs(record["place_rate"] - 200 / 3) < 1e-9
+
+
+def test_exclusion_removes_actual_best_and_claim_variant():
+    horse = _horse("周俊樂")
+    horse["_data"]["jockey_combo_block"] = """| 黃寶妮 | 2 | 2 | 2 | 2 | 1 | 100% | 100% |
+| 黃寶妮 (-2) | 1 | 1 | 1 | 1 | 1 | 100% | 100% |
+| 黃寶 | 1 | 0 | 0 | 0 | 5 | 0% | 0% |"""
+    engine = RacingEngine(horse, {})
+    assert engine._best_jockey_for_horse()["jockey"] == "黃寶妮"
+    assert engine._best_jockey_for_horse(exclude=[" 黃寶妮 (-3) "])["jockey"] == "黃寶"
+
+
+def test_overlay_normalizes_top_table_and_both_riders(monkeypatch):
+    from datetime import date
+    from hkjc_racing_engine import overlays
+    monkeypatch.setattr(overlays, "_jockey_wins_by_day", lambda _: {
+        date(2026, 11, 1): {"周俊樂": 3, "周俊樂 (-2)": 2, "黃寶妮": 1}})
+    horse = _horse("周俊樂 (-2)")
+    engine = RacingEngine(horse, {"race_date": "2026-12-01"})
+    result = overlays.evaluate_overlays(engine)
+    assert result["top_jockey_today"]["value"] == 1
+    assert "5 勝" in result["top_jockey_today"]["evidence"]
+    assert result["top_jockey_upgrade"]["value"] == 0

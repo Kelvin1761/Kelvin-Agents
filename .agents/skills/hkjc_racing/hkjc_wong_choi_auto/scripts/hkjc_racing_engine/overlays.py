@@ -31,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[6]
 import sys as _sys; _sys.path.insert(0, str(ROOT))
 from wongchoi_paths import HK_RACING
+from .jockey_history import clean_jockey_name
 
 RESULTS_DB = HK_RACING / "HKJC_Race_Results_Database"
 TOP_JOCKEY_COUNT = 6
@@ -126,7 +127,7 @@ def top_jockeys_as_of(race_date: date, db_root: str | None = None) -> tuple[froz
     for day, by_jockey in by_day.items():
         if start <= day < race_date:
             for jockey, count in by_jockey.items():
-                totals[jockey] += count
+                totals[clean_jockey_name(jockey)] += count
     if not totals:
         return None
     ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_JOCKEY_COUNT]
@@ -142,12 +143,12 @@ def jockey_context(engine) -> dict | None:
     if table is None:
         return None
     top, wins = table
-    today = engine._clean(engine.horse_data.get("jockey", "") or engine._current_declared_jockey())
+    today = clean_jockey_name(engine.horse_data.get("jockey", "") or engine._current_declared_jockey())
     rows = [
         row for row in engine._recent_jockey_history_rows()
         if (_parse_date(row.get("date")) or date.min) < race_date
     ]
-    last = rows[0].get("jockey") if rows else None
+    last = clean_jockey_name(rows[0].get("jockey")) if rows else None
     return {"today": today, "last": last, "top": top, "wins": wins}
 
 

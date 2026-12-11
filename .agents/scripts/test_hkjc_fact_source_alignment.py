@@ -255,3 +255,17 @@ def test_unplaced_distances_are_separate_and_best_scoring_input_unchanged():
         {'distance': 1000, 'finish': 4}, {'distance': 1200, 'finish': 8}], 1200)
     assert len(result['dist_lines']) == 2
     assert result['best_dist'] == 1000
+
+
+def test_claiming_jockey_history_groups_and_marks_current():
+    horse = {'num': 2, 'name': 'test', 'jockey': '周俊樂 (-2)', 'weight': 130,
+             'barrier': 6, 'races': []}
+    profile = {'entries': [
+        {'date': '20/05/26', 'jockey': '周俊樂 (-2)', 'placing': 1},
+        {'date': '15/04/26', 'jockey': '周俊樂', 'placing': 3},
+    ]}
+    block = inject.generate_horse_block(horse, '跑馬地', 1650,
+                                        profile_data=profile, race_date='2026-10-07')
+    assert '| 周俊樂 ← 今場 | 2 | 1 |' in block
+    history = block.split('近6場騎師歷史:')[1]
+    assert '← 換騎' not in history.split('全段速剖面')[0]

@@ -9,6 +9,7 @@ from .live_priors import (
     temporal_source_is_safe,
     EMBEDDED_LOGIC_PRIOR,
 )
+from .jockey_history import clean_jockey_name
 from .margins import to_lengths
 from . import scoring
 from .scoring import (clip_score, parse_float, parse_record)
@@ -274,12 +275,12 @@ class HorseFacts:
         return None
 
     def _is_jockey_changed(self):
-        current_jockey = self._clean(self.horse_data.get("jockey", "") or self._current_declared_jockey())
+        current_jockey = clean_jockey_name(self.horse_data.get("jockey", "") or self._current_declared_jockey())
         rows = self._recent_jockey_history_rows()
         if not current_jockey or not rows:
             return None
         latest = rows[0].get("jockey", "")
-        return bool(latest and latest != current_jockey)
+        return bool(latest and clean_jockey_name(latest) != current_jockey)
 
     def _formline_summary(self):
         """Concrete 賽績線: every past opponent IN `formline_table` — my finish +
@@ -377,7 +378,7 @@ class HorseFacts:
         return float(numbers[-1]) if numbers else 60.0
 
     def _current_jockey_horse_record(self):
-        current_jockey = self._clean(self.horse_data.get("jockey", "") or self._current_declared_jockey())
+        current_jockey = clean_jockey_name(self.horse_data.get("jockey", "") or self._current_declared_jockey())
         # SCORING uses the RECENCY window (current jockey's rides within the
         # horse's most recent races, i.e. the 近6場 history table) rather than the
         # full-career combo table. Point-in-time backtest over 16.8k runners shows
@@ -389,18 +390,22 @@ class HorseFacts:
         if self._recent_jockey_history_rows():
             # Recency table present but current jockey absent → no recent signal.
             return None
-        # Legacy fallback: no 近6場 table → use full combo table row.
-        for row in self._jockey_combo_rows():
-            if row["is_current"] or row["jockey"] == current_jockey:
-                return {
-                    "starts": row["starts"],
-                    "wins": row["wins"],
-                    "places": row["places"],
-                    "avg_finish": row["avg_finish"],
-                    "win_rate": row["win_rate"],
-                    "place_rate": row["place_rate"],
-                }
-        return None
+        # Legacy fallback: combine rows for the same normalized jockey.
+        rows = [row for row in self._jockey_combo_rows()
+                if current_jockey and clean_jockey_name(row["jockey"]) == current_jockey]
+        if not rows:
+            return None
+        starts = sum(row["starts"] for row in rows)
+        wins = sum(row["wins"] for row in rows)
+        places = sum(row["places"] for row in rows)
+        return {
+            "starts": starts,
+            "wins": wins,
+            "places": places,
+            "avg_finish": sum(row["avg_finish"] * row["starts"] for row in rows) / starts if starts else 0,
+            "win_rate": wins / starts * 100 if starts else 0,
+            "place_rate": places / starts * 100 if starts else 0,
+        }
 
     def _recent_jockey_horse_record(self, current_jockey):
         """Current jockey's record over the horse's recent races (近6場 table).
@@ -413,7 +418,7 @@ class HorseFacts:
             return None
         finishes = []
         for row in rows:
-            if self._clean(row["jockey"]) != current_jockey:
+            if clean_jockey_name(row["jockey"]) != clean_jockey_name(current_jockey):
                 continue
             match = re.search(r"\d+", str(row["finish"]))
             if not match:
@@ -502,8 +507,8 @@ class HorseFacts:
         return rows
 
     def _best_jockey_for_horse(self, exclude=None):
-        exclude = set(exclude or ())
-        rows = [row for row in self._jockey_combo_rows() if row["jockey"] not in exclude]
+        exclude = {clean_jockey_name(name) for name in (exclude or ())}
+        rows = [row for row in self._jockey_combo_rows() if clean_jockey_name(row["jockey"]) not in exclude]
         if not rows:
             return None
         return sorted(
