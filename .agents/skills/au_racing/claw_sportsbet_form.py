@@ -1325,7 +1325,9 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
                 w, pl = od.get(num, (None, None))
                 f_fg.write(f"{'SpeedPos:':<10} {str(sm.get(num,'-')):<15} "
                            f"{'WinOdds:':<10} {str(w or '-'):<15} "
-                           f"{'PlcOdds:':<10} {str(pl or '-'):<15}\n\n")
+                           f"{'PlcOdds:':<10} {str(pl or '-'):<15}"
+                           + (" SpeedPosSource: map_position_v1" if USE_OFFICIAL_SETTLE_FIX and num in sm else "")
+                           + "\n\n")
                 for run in blk.get("runs", []):
                     # ⚠️ 時點正確性 —— 呢個 filter 唔可以拆。Sportsbet 嘅表格頁係
                     # **賽後**先抓到，所以每匹馬嘅往績第一行就係我哋要預測嗰場，
@@ -1416,6 +1418,9 @@ def _write_odds_snapshot(races, out, date_str, venue):
     return sum(len(v) for v in snap.values())
 
 
+# B3（12-11）：舊 parse 將檔位當官方預計走位；新抽法讀 Speedmap data-position。只入顯示唔入分。env=0 退返舊行為。
+USE_OFFICIAL_SETTLE_FIX = os.environ.get("USE_OFFICIAL_SETTLE_FIX", "1") != "0"
+
 RE_SPEED = re.compile(r"^\s*(\d{1,2})\s*$")
 
 
@@ -1443,6 +1448,33 @@ def parse_speedmap(html):
     而家兩款都讀，再用「行號一定要係 1..N 嘅排列」做驗證閘：驗唔過就返空 dict，
     唔會交一個砌到似模似樣但係錯嘅 map 出去。
     """
+    if USE_OFFICIAL_SETTLE_FIX:
+        from bs4 import BeautifulSoup
+        import math
+        soup = BeautifulSoup(html, "html.parser")
+        maps = soup.select(".formSpeedMapStyles")
+        if len(maps) != 1:
+            return {}
+        positions = {}
+        for runner in maps[0].select("li.speedRunner"):
+            node = runner.select_one(".speedmapRunner.speedRun")
+            if node is None:  # explicit missing prediction
+                continue
+            link = node.select_one("a.speedmapInter")
+            match = re.match(r"\s*(\d{1,2})\.", link.get_text(" ", strip=True)) if link else None
+            try:
+                position = float(node["data-position"])
+            except (KeyError, ValueError, TypeError):
+                return {}
+            if not match or not math.isfinite(position) or not 0 <= position <= 100:
+                return {}
+            num = int(match.group(1))
+            if num in positions:
+                return {}
+            positions[num] = position
+        # Both layouts measure from the barriers towards the finish post.
+        return {num: 1 + sum(other > pos for other in positions.values())
+                for num, pos in positions.items()}
     txt = to_text(html)
     i = txt.find("Finish post")
     if i < 0:

@@ -139,6 +139,14 @@ class SpeedmapRowNumberTests(unittest.TestCase):
     改讀行號之後係 **+0.235**。一個靜靜咁出錯而數字睇落好合理嘅 bug。
     """
 
+    # B3（12-11）：呢組測舊文字 parser（env USE_OFFICIAL_SETTLE_FIX=0 嘅退路）。
+    def setUp(self):
+        from unittest.mock import patch
+        p = patch.object(C, 'USE_OFFICIAL_SETTLE_FIX', False)
+        p.start()
+        self.addCleanup(p.stop)
+
+
     RAW = ("<div>Speed Map</div><div>Predicted settling positions after start</div>"
            "<div>Barriers</div><div>Finish post</div>"
            "<div>13</div><div>3. Smokin' Romans (NZL)</div>"
@@ -194,3 +202,39 @@ class SpeedmapRowNumberTests(unittest.TestCase):
 
     def test_a_page_without_the_map_yields_nothing(self):
         self.assertEqual(C.parse_speedmap("<div>Full Form</div>"), {})
+
+class VerifiedSpeedmapTests(unittest.TestCase):
+    # Reduced from cache 8fffa350dfc5d1b22349ee7241ca9967f8d5ae2f.html.
+    RAW = '''<div class="formSpeedMapRight formSpeedMapStyles"><div class="finish-post right">Finish post</div><ul class="speedMapList">
+    <li class="speedRunner"><div class="speedmapRunner speedRun" data-direction="0" data-position="15.187942072846" style="left: 15.1879%;"><a class="speedmapInter">7. Spirit Of Giving</a></div><div class="speedBarrier">11</div></li>
+    <li class="speedRunner"><div class="speedmapRunner speedRun" data-direction="0" data-position="80" style="left: 80%;"><a class="speedmapInter">5. Singular</a></div><div class="speedBarrier">10</div></li>
+    <li class="speedRunner"><div class="speedmapRunner missing">6. Unknown - (not enough information to calculate position)</div><div class="speedBarrier">9</div></li></ul></div>'''
+
+    def test_switch_and_missing(self):
+        from unittest.mock import patch
+        with patch.object(C, 'USE_OFFICIAL_SETTLE_FIX', False):
+            self.assertEqual(C.parse_speedmap(self.RAW), {7: 11, 5: 10, 6: 9})
+        with patch.object(C, 'USE_OFFICIAL_SETTLE_FIX', True):
+            self.assertEqual(C.parse_speedmap(self.RAW), {7: 2, 5: 1})
+            self.assertEqual(C.parse_speedmap(self.RAW.replace('data-position="80"', 'data-position="bad"')), {})
+
+    def test_left_layout_and_ties(self):
+        from unittest.mock import patch
+        html = self.RAW.replace('formSpeedMapRight', 'formSpeedMapLeft').replace('left:', 'right:').replace('15.187942072846', '80')
+        with patch.object(C, 'USE_OFFICIAL_SETTLE_FIX', True):
+            self.assertEqual(C.parse_speedmap(html), {7: 1, 5: 1})
+
+    def test_legacy_values_ignored_when_enabled_and_none_not_blended(self):
+        from unittest.mock import patch
+        scripts = AU.parents[1] / 'scripts'
+        sys.path.insert(0, str(scripts))
+        import inject_fact_anchors as anchors
+        fg = '[7] Spirit\nSpeedPos: 11\n'
+        horse = {'num': 7}
+        with patch.object(anchors, 'USE_OFFICIAL_SETTLE_FIX', True):
+            anchors._enrich_speed_pos_from_formguide(fg, horse)
+            self.assertNotIn('official_speed_pos', horse)
+            anchors._enrich_speed_pos_from_formguide(fg + 'SpeedPosSource: map_position_v1\n', horse)
+            self.assertEqual(horse['official_speed_pos'], 11)
+        rows = [{'num': 1, 'ours': 3, 'official': None}, {'num': 2, 'ours': 6, 'official': None}]
+        self.assertEqual(anchors.blend_settle_predictions(rows), {1: 1, 2: 2})
