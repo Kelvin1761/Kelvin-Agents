@@ -32,9 +32,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
+from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
 from hypothesis_judge import control_root
+from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -46,11 +48,33 @@ NBD = SCHED / ".agents/skills/nba/nba_daily_auto"
 CWS = SCHED / ".agents/skills/central_wong_choi/scripts"
 TLOG = Path("/Users/imac/Antigravity-repo/tennis-wong-choi/data/logs")
 
+def _slot_glob(domain: str, mode: str, slot: str) -> str:
+    return f"{CP}/{domain}/*/{mode}/{quote(slot, safe='')}/attempt-*.json"
+
+
+def _midday_slot(plist_dir: Path | None = None) -> str | None:
+    # The runner's explicit slot is the identity of its control-plane output.
+    try:
+        with (Path(plist_dir or PLIST_DIR) / "com.antigravity.au-wong-choi.midday.plist").open("rb") as f:
+            args = plistlib.load(f)["ProgramArguments"]
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            return None
+        for flag in ("--slot", "--scheduled-slot"):
+            if flag in args:
+                slot = args[args.index(flag) + 1]
+                if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", slot):
+                    return slot
+                return None
+    except (OSError, ValueError, KeyError, IndexError, TypeError, ExpatError):
+        pass
+    return None
+
+
 # label（去咗 com.antigravity.）→ (glob 列表（任何一個新就算）, 最大年齡（鐘）)
 REGISTRY: dict[str, tuple[list[str], float]] = {
-    "au-wong-choi.morning": ([f"{CP}/au/*/morning/10%3A00/attempt-*.json"], 28),
-    "au-wong-choi.midday": ([f"{CP}/au/*/morning/12%3A00/attempt-*.json"], 28),
-    "au-wong-choi.evening": ([f"{CP}/au/*/evening/22%3A00/attempt-*.json"], 30),
+    "au-wong-choi.morning": ([_slot_glob("au", "morning", FIXED_MODE_SLOTS[(Domain.AU, "morning")])], 28),
+    "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
+    "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
     "au-wong-choi.healthcheck": ([f"{AUD}/logs/healthcheck.out"], 18),
     "au-wong-choi.mobile-sectionals": ([f"{AUD}/work/au-mobile-sectionals-fetch.json"], 28),
     "au-wong-choi.betfair-snapshot": ([f"{AUD}/logs/betfair-snapshot.out"], 0.5),
@@ -63,10 +87,9 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "hkjc-wong-choi.postrace": ([f"{CP}/hkjc/*/postrace/*/attempt-*.json"], 28),
     "hkjc-wong-choi.intraday": ([f"{HKD}/logs/launchd-intraday.log", f"{HKD}/logs/hkjc_daily_schedule.log"], 1),
     "hkjc-wong-choi.weekly": ([f"{HKD}/logs/launchd-weekly.log"], 172),
-    "nba-wong-choi.final-refresh": ([f"{CP}/nba/*/pregame/06%3A30/attempt-*.json",
-                                     f"{CP}/nba/*/pregame/13%3A00/attempt-*.json"], 20),
-    "nba-wong-choi.warmup": ([f"{CP}/nba/*/pregame/19%3A00/attempt-*.json"], 28),
-    "nba-wong-choi.production": ([f"{CP}/nba/*/pregame/21%3A00/attempt-*.json", f"{NBD}/logs/launchd-production.log"], 28),
+    "nba-wong-choi.final-refresh": ([_slot_glob("nba", "pregame", slot) for slot in NBA_FINAL_REFRESH_SLOTS], 20),
+    "nba-wong-choi.warmup": ([_slot_glob("nba", "pregame", NBA_ROLE_SLOTS["warmup"])], 28),
+    "nba-wong-choi.production": ([_slot_glob("nba", "pregame", NBA_ROLE_SLOTS["production"]), f"{NBD}/logs/launchd-production.log"], 28),
     "nba-wong-choi.bet-return": ([f"{NBD}/logs/run-*-bet-return.json"], 28),
     "nba-wong-choi.health": ([f"{CP}/nba/*/health/*/attempt-*.json"], 28),
     "nba-wong-choi.postgame": ([f"{CP}/nba/*/postgame/*/attempt-*.json"], 1),
@@ -532,6 +555,11 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if label not in REGISTRY:
         return {"label": label, "registered": False, "reason": UNREGISTERED_REASON.get(label, "未登記")}
     patterns, max_age = REGISTRY[label]
+    if label == "au-wong-choi.midday":
+        slot = _midday_slot(plist_dir)
+        if slot is None:
+            return {"label": label, "registered": True, "slot_error": "plist 未能讀取、損毀或 slot 格式無效"}
+        patterns = [_slot_glob("au", "morning", slot)]
     quarterly = label in ("central-wong-choi.quarterly-screen", "central-wong-choi.quarterly-seal")
     expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
     if quarterly:
@@ -578,7 +606,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                 stderr = plistlib.load(f).get('StandardErrorPath')
             if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]):
                 current_evidence = False
-        except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
+        except (OSError, ValueError, plistlib.InvalidFileException, AttributeError, ExpatError):
             pass
     # 扣睡眠唔可以收埋最後一次明確失敗；但舊成功亦唔能夠證明退出碼已自癒。
     old_failure = (isinstance(data, dict) and
@@ -618,6 +646,8 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         if exit_code in (None, 0):
             return "ok", label
         return "warn", f"{label} 上次退出碼 {exit_code}（{c['reason']}，冇輸出可以核對）"
+    if c.get("slot_error"):
+        return "bad", f"{label}：{c['slot_error']}"
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
     if c.get("pending_first_run") and (exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN)):
         return "ok", f"{label}（新裝、未到第一次排程；退出碼 {exit_code}）"
@@ -660,6 +690,9 @@ def main(argv=None) -> int:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
     else:
         for r in rows:
+            if r.get("slot_error"):
+                print(f"❌ {r['label']:38s} {r['slot_error']}")
+                continue
             mark = ("🆕" if r.get("pending_first_run") else
                     "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else

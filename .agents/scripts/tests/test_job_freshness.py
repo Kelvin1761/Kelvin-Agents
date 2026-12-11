@@ -601,3 +601,57 @@ class JobFreshnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_scheduled_slots_follow_control_plane_and_midday_plist(tmp_path, monkeypatch):
+    import plistlib
+    from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
+
+    monkeypatch.setattr(jf, 'PLIST_DIR', tmp_path)
+    plist = tmp_path / 'com.antigravity.au-wong-choi.midday.plist'
+    plist.write_bytes(plistlib.dumps({'ProgramArguments': ['runner', '--slot', '12:45']}))
+    assert jf._midday_slot() == '12:45'
+    assert '12%3A45' in jf._slot_glob('au', 'morning', jf._midday_slot())
+    assert jf._slot_glob('au', 'morning', FIXED_MODE_SLOTS[(Domain.AU, 'morning')]) in jf.REGISTRY['au-wong-choi.morning'][0]
+    assert jf.REGISTRY['nba-wong-choi.final-refresh'][0] == [
+        jf._slot_glob('nba', 'pregame', slot) for slot in NBA_FINAL_REFRESH_SLOTS]
+    assert jf._slot_glob('nba', 'pregame', NBA_ROLE_SLOTS['warmup']) in jf.REGISTRY['nba-wong-choi.warmup'][0]
+    plist.unlink()
+    assert jf._midday_slot() is None
+
+
+def test_midday_classify_plist_failures(tmp_path, monkeypatch):
+    import plistlib
+    from unittest.mock import patch
+
+    label = "au-wong-choi.midday"
+    plist = tmp_path / f"com.antigravity.{label}.plist"
+    monkeypatch.setattr(jf, "CP", tmp_path / "runs")
+    plist.write_bytes(plistlib.dumps({"ProgramArguments": ["runner", "--slot", "12:45"]}))
+    assert jf.classify(label, 0, plist_dir=tmp_path)[0] == "ok"  # new installation
+    plist.unlink()
+    assert jf.classify(label, 0, plist_dir=tmp_path)[0] == "bad"
+    plist.write_bytes(b"<?xml version='1.0'?><plist><dict>")
+    assert jf.classify(label, 0, plist_dir=tmp_path)[0] == "bad"
+    plist.write_bytes(plistlib.dumps({"ProgramArguments": ["runner", "--slot", 123]}))
+    assert jf.classify(label, 0, plist_dir=tmp_path)[0] == "bad"
+    plist.write_bytes(plistlib.dumps({"ProgramArguments": ["runner", "--slot", "25:00"]}))
+    assert jf.classify(label, 0, plist_dir=tmp_path)[0] == "bad"
+    with patch.object(type(plist), "open", side_effect=PermissionError("denied")):
+        level, reason = jf.classify(label, 0, plist_dir=tmp_path)
+        assert level == "bad" and "plist" in reason
+
+
+
+def test_text_report_shows_slot_error_without_crashing(monkeypatch, capsys):
+    import job_freshness as jf
+    monkeypatch.setattr(jf, "REGISTRY", {"a": None, "b": None})
+    def fake_check(key):
+        if key == "a":
+            return {"label": "壞 slot", "registered": True, "slot_error": "plist 未能讀取、損毀或 slot 格式無效"}
+        return {"label": "正常", "fresh": True, "benign": True, "state": "ok", "age_hours": 1,
+                "max_age_hours": 24, "sleep_data_available": None}
+    monkeypatch.setattr(jf, "check", fake_check)
+    assert jf.main([]) == 0
+    out = capsys.readouterr().out
+    assert "❌ 壞 slot" in out and "slot 格式無效" in out and "正常" in out
