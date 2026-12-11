@@ -9,7 +9,9 @@ from hkjc_racing_engine import foreign_scored, scoring, tags
 
 
 def horse(code, raw, rank, matrix, score):
-    return {'horse_code': code, 'foreign_assessment': {'score': score},
+    # 外隊馬逐維度（2026-12-12）：每個維度一個海外往績分；測試用同一個分。
+    dims = {k: {'score': score, 'text': '測試'} for k in matrix} if score is not None else {}
+    return {'horse_code': code, 'foreign_assessment': {'score': score, 'dimensions': dims},
             'python_auto': {'ability_score_raw': raw, 'rank': rank,
                             'matrix_scores': matrix, 'reason_codes': []}}
 
@@ -85,13 +87,13 @@ def test_live_replaces_neutral_and_preserves_local_without_clawback():
     assert 'foreign_live' not in horses['2']['python_auto']
 
 
-def test_live_bad_score_does_not_partially_update():
+def test_live_bad_dimension_score_is_ignored():
     horses = {'1': horse('J801', 60, 1, {'stability': 60}, 80),
               '2': horse('J802', 60, 2, {'stability': 60}, 'bad')}
-    before = copy.deepcopy(horses)
-    with pytest.raises(ValueError):
-        foreign_scored.apply_live(horses)
-    assert horses == before
+    foreign_scored.apply_live(horses)
+    assert horses['2']['python_auto']['ability_score_raw'] == 60
+    assert horses['2']['python_auto']['matrix_scores']['stability'] == 60
+    assert 'foreign_live' not in horses['2']['python_auto']
 
 
 def test_no_replaced_dimensions_tag_explains_neutral():
@@ -100,8 +102,9 @@ def test_no_replaced_dimensions_tag_explains_neutral():
     tag = tags._foreign_tag(h, arm)[0]
     assert tag['label'] == '外隊馬評估（未入分）'
     assert '冇中性維度可換' in tag['why']
+    # 2026-12-12 起同程表現（centred）都可以用海外同程往績補（Kelvin：唔再當初出馬）。
     foreign_scored.apply_live({'1': h})
-    assert h['python_auto']['matrix_scores']['distance_fit'] == 60
+    assert h['python_auto']['matrix_scores']['distance_fit'] == 80
 
 
 def test_build_cleans_neutral_markers_on_error():
@@ -113,19 +116,39 @@ def test_build_cleans_neutral_markers_on_error():
     assert '_foreign_neutral_raw' not in horses['1']['python_auto']
 
 
-def test_debut_sectional_not_replaced_and_no_clawback(monkeypatch):
-    """Sol r2：初出馬段速權重唔喺 DEBUT 權重 → 唔換分，段速扣回都唔可以當佢換咗。"""
-    from hkjc_racing_engine import performance_figure as pf
-    monkeypatch.setattr(pf, 'ENABLED', True)
-    a = horse('L801', 60.0, 1, {'sectional': 60.0}, 90)
+def test_debut_visitor_without_overseas_form_keeps_debut_weights():
+    """冇海外往績維度（例如只有騎練分）嘅初出外隊馬：唔轉普通馬權重，段速零權重唔換。"""
+    a = horse('L801', 60.0, 1, {'sectional': 60.0}, None)
     a['python_auto']['reason_codes'] = ['HKJC-DEBUT']
-    a['python_auto']['performance_figure_delta'] = 0.0
-    b = horse('J101', 59.5, 2, {'sectional': 60.0}, None)
-    b['python_auto']['performance_figure_delta'] = 0.0
-    rows = {r['horse_number']: r for r in foreign_scored._calculate({'1': a, '2': b})}
+    a['foreign_assessment']['dimensions'] = {'sectional': {'score': 'x'}}
+    rows = {r['horse_number']: r for r in foreign_scored._calculate({'1': a})}
     assert rows['1']['replaced_dimensions'] == []
     assert rows['1']['arm_raw'] == pytest.approx(60.0)
-    assert rows['2']['arm_raw'] == pytest.approx(59.5)
+
+
+def test_debut_visitor_with_overseas_form_switches_to_normal_weights():
+    """Kelvin 2026-12-12：有海外往績嘅外隊馬唔當初出馬 —— 改用普通馬權重，海外分取代初出馬佔位分。"""
+    old = {'stability': 59.1, 'trainer_signal': 60.0, 'sectional': 60.0, 'race_shape': 62.8,
+           'horse_health': 69.0, 'trackwork': 60.0, 'distance_fit': 60.0, 'form_line': 60.0, 'class_advantage': 63.1}
+    raw = sum(old[k] * w for k, w in scoring.DEBUT_MATRIX_WEIGHTS.items()) + 1.5  # 1.5 = 其他固定調整
+    a = horse('L801', raw, 1, dict(old), None)
+    a['python_auto']['reason_codes'] = ['debut_class_unknown', 'debut_distance_unproven']
+    a['foreign_assessment']['dimensions'] = {'stability': {'score': 70.0, 'text': 't'},
+                                             'form_line': {'score': 90.0, 'text': 't'},
+                                             'sectional': {'score': 72.0, 'text': 't'},
+                                             'distance_fit': {'score': 70.0, 'text': 't'}}
+    horses = {'1': a}
+    foreign_scored.apply_live(horses)
+    auto = horses['1']['python_auto']
+    new = dict(old, stability=70.0, form_line=90.0, sectional=72.0, distance_fit=70.0)
+    expected = sum(new[k] * w for k, w in scoring.MATRIX_WEIGHTS.items()) + 1.5
+    expected += sum(w * (new[k] - 60.0) for k, w in scoring.CENTRED_MATRIX_WEIGHTS.items())
+    assert auto['ability_score_raw'] == pytest.approx(expected, abs=1e-4)
+    assert not any('debut' in c for c in auto['reason_codes'])
+    assert auto['foreign_live']['switched_from_debut'] is True
+    assert auto['distance_suitability_adjustment']['raw_adjustment'] == pytest.approx(
+        scoring.CENTRED_MATRIX_WEIGHTS['distance_fit'] * 10.0)
+    assert '外隊馬' in auto['matrix_reasoning']['form_line']['text'] if auto.get('matrix_reasoning') else True
 
 
 def test_zero_weight_dimension_is_not_reported_as_scored():
@@ -156,3 +179,26 @@ def test_live_carries_shift_into_shadow_profiles():
         assert shadow['grade'] == scoring.compute_grade(shadow['ability_score'])
     assert horses['1']['python_auto']['shadow_profiles']['arm']['sip_flags'][0]['reason'] == 'foreign_live'
     assert 'sip_flags' not in horses['3']['python_auto']['shadow_profiles']['arm']
+
+
+def test_switched_visitor_drops_debut_trainer_and_field_recentres():
+    """Sol r1：轉普通馬嘅外隊馬唔再食初出馬練馬師分；呢項全場置中，其他馬都要按新場均重計。"""
+    from hkjc_racing_engine import debut_trainer as dt
+    z_vis, z_deb = 0.86, -0.5
+    mean = (z_vis + z_deb + 0.0) / 3
+    old = {'stability': 60.0, 'sectional': 60.0, 'form_line': 60.0}
+    a = horse('L801', 60.0 + dt.BETA * (z_vis - mean), 1, dict(old), None)
+    a['python_auto']['reason_codes'] = ['debut_class_unknown']
+    a['python_auto']['debut_trainer'] = {'z': z_vis}
+    a['python_auto']['debut_trainer_delta'] = dt.BETA * (z_vis - mean)
+    a['foreign_assessment']['dimensions'] = {'stability': {'score': 60.0, 'text': 't'}}
+    b = horse('J102', 60.0 + dt.BETA * (z_deb - mean), 2, dict(old), None)
+    b['python_auto']['debut_trainer'] = {'z': z_deb}
+    b['python_auto']['debut_trainer_delta'] = dt.BETA * (z_deb - mean)
+    c = horse('J103', 60.0 - dt.BETA * mean, 3, dict(old), None)
+    c['python_auto']['debut_trainer_delta'] = -dt.BETA * mean
+    shift = foreign_scored._debut_trainer_shift({'1': a, '2': b, '3': c}, ['1'])
+    new_mean = (0.0 + z_deb + 0.0) / 3
+    assert a['python_auto']['debut_trainer_delta'] + shift['1'] == pytest.approx(-dt.BETA * new_mean, abs=1e-9)
+    assert b['python_auto']['debut_trainer_delta'] + shift['2'] == pytest.approx(dt.BETA * (z_deb - new_mean), abs=1e-9)
+    assert c['python_auto']['debut_trainer_delta'] + shift['3'] == pytest.approx(-dt.BETA * new_mean, abs=1e-9)

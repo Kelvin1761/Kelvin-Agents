@@ -36,6 +36,7 @@ from hkjc_racing_engine.renderer import (
 )
 from hkjc_racing_engine.scoring import (
     CENTRED_MATRIX_WEIGHTS,
+    score_band,
     DEBUT_MATRIX_WEIGHTS,
     MATRIX_DISPLAY_CENTRES,
     MATRIX_WEIGHTS,
@@ -352,6 +353,8 @@ def _refresh_grade_transparency(horses):
             centred = key in CENTRED_MATRIX_WEIGHTS
             row["score_raw"] = round(raw, 2)
             row["score"] = round(float(to_dimension_display(key, raw)), 2)
+            if "band" in row:  # 分數有改（例如外隊馬換分）就要跟住改判定，唔然 dashboard 沿用舊 ➖
+                row["band"] = score_band(row["score"])
             row["contribution"] = round(weight * (raw - 60.0) if centred else raw * weight, 2)
             centre = float(MATRIX_DISPLAY_CENTRES.get(key, 60.0))
             row["impact"] = round(weight * (raw - centre), 4)
@@ -395,7 +398,10 @@ def _refresh_grade_transparency(horses):
             adjustments.append({"key": "performance_figure", "label": "表現數字（取代段速）", "raw": round(pfig, 2)})
         dtr = float(auto.get("debut_trainer_delta", 0.0) or 0.0)
         if dtr:
-            adjustments.append({"key": "debut_trainer", "label": "初出馬練馬師初出紀錄", "raw": round(dtr, 2)})
+            switched = (auto.get("foreign_live") or {}).get("switched_from_debut")
+            adjustments.append({"key": "debut_trainer",
+                                "label": "初出馬練馬師（全場置中：其他初出馬嘅影響）" if switched else "初出馬練馬師初出紀錄",
+                                "raw": round(dtr, 2)})
         tt = float(auto.get("trial_time_delta", 0.0) or 0.0)
         if tt:
             adjustments.append({"key": "trial_time", "label": "試閘時間（實驗性）", "raw": round(tt, 2)})
@@ -1271,7 +1277,8 @@ class HKJCAutoOrchestrator:
         neutral_horses = copy.deepcopy(horses)
         foreign_ok = False
         try:
-            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
+            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent,
+                                 race_distance=race_context.get("distance"))
             from hkjc_racing_engine import foreign_scored
             if foreign_scored.FOREIGN_SCORE_LIVE:
                 foreign_scored.apply_live(horses)
@@ -1281,6 +1288,8 @@ class HKJCAutoOrchestrator:
             horses.update(neutral_horses)
             logic_data.pop("foreign_scored", None)
             print(f"⚠️ 外隊馬評估分失敗，採用中性分：{type(exc).__name__}: {exc}")
+        pre_rank_snapshot = copy.deepcopy(logic_data) if foreign_ok else None
+        neutral_snapshot = copy.deepcopy(neutral_horses) if foreign_ok else None
         _refresh_grade_transparency(horses)
         self._apply_7d_official_ranking(horses)
         # ensure_verdict owns the single deterministic ranking path, including
@@ -1299,6 +1308,22 @@ class HKJCAutoOrchestrator:
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 
         logic_errors = validate_logic_data(logic_data)
+        if logic_errors and foreign_ok and pre_rank_snapshot is not None:
+            # 外隊馬新分令驗證唔過（2026-12-13 SHADOW-027 教訓）：退返中性分重做排名，唔令成場失敗。
+            print("⚠️ 外隊馬評估分令驗證失敗，退返中性分：" + "; ".join(logic_errors[:3]))
+            logic_data.clear()
+            logic_data.update(pre_rank_snapshot)
+            horses = logic_data.get("horses", {})
+            horses.clear()
+            horses.update(neutral_snapshot)
+            logic_data.pop("foreign_scored", None)
+            _refresh_grade_transparency(horses)
+            self._apply_7d_official_ranking(horses)
+            ensure_verdict(logic_data)
+            self._finalize_shadow_profiles(logic_data)
+            race_summary.attach(logic_data, meeting_dir=race_file.parent)
+            logic_data["python_auto_run_contract"] = scoring_run_contract()
+            logic_errors = validate_logic_data(logic_data)
         if logic_errors:
             print("❌ Logic validation failed:")
             for error in logic_errors:

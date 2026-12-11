@@ -56,8 +56,9 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
-    ForwardTest("foreign_scored", "外隊馬評估分入分 vs 中性", "foreign_scored", "foreign_starts", 40,
-                since="2026-12-11", action="夠 40 匹次後人手評估；唔自動改模型"),
+    # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
+    ForwardTest("foreign_scored", "外隊馬海外往績逐維度入分 vs 中性做法", "foreign_scored", "foreign_starts", 40,
+                since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",

@@ -142,3 +142,63 @@ def test_partial_pdf_rows_merge_with_facts_rows(tmp_path):
     info = horse['foreign_assessment']
     assert info['overseas_classes'] == ['G1', None]  # Facts 行冇級別欄
     assert info['performance_rating'] == 110
+
+
+def test_formsheet_details_and_stats_ignore_odds():
+    text = '''1 旋律套曲 韋嘉 宋文赫 (6) 126 磅
+本會賽績 : - 右轉跑道 : 11 (3-1-4-2-1)
+同程 : 10 (1-3-3-3-0) 好地 : 10 (3-2-3-2-0)
+一級賽 : 7 (1-1-1-3-1) 久休復出 : 5 (2-1-1-1-0)
+3/7 25/4/25 113 G3 哥頓李察錦標 英沙丘園 1990 右 好 128馬昆 6 27.64 25.08 25.082.11.22 - 5 5 3 31.3 4/1我愛惜
+2/8 19/8/26 125 G1 國際錦標 英約克 2051 左 好 134宋文赫 4 24.98 24.08 25.512.08.44 - 4 2 2 2頭 14/1重大事項
+4/6 17/10/26 120 G1 英國冠軍錦標 英雅士谷 1993 右 好 133宋文赫 1 - - - 2.04.22 - - - - 46 12/1監察官
+13/12/26 G1 浪琴香港盃 港沙田 2000 右 126宋文赫 6
+'''
+    rows = foreign_shadow.formsheet_rows(text, 1, '旋律套曲', '2026-12-13')
+    assert len(rows) == 3
+    assert rows[1]['beaten_lengths'] == 0.2
+    assert rows[2]['venue'] == '英沙丘園'
+    assert (rows[2]['finish_position'], rows[2]['runners'], rows[2]['distance'], rows[2]['direction'], rows[2]['going'], rows[2]['weight'], rows[2]['draw']) == (3, 7, 1990, '右', '好', 128, 6)
+    assert rows[2]['final_section_position'] == 3 and rows[2]['beaten_lengths'] == 1.3
+    assert rows[0]['final_section_position'] is None and rows[0]['beaten_lengths'] == 6
+    assert all('odds' not in row for row in rows)
+    stats = foreign_shadow.formsheet_stats(text, 1, '旋律套曲')
+    assert stats['同程'] == {'starts': 10, 'finishes': [1, 3, 3, 3, 0]}
+    assert stats['久休復出']['starts'] == 5
+
+
+MELODY_PDF = """1 旋律套曲 韋嘉 宋文赫 (6) 126 磅
+出道至今 : 16 (4-3-4-4-1) 泥/膠地 : - 好地 : 10 (3-2-3-2-0)
+2026 : 5 (1-1-0-3-0) 同程 : 10 (1-3-3-3-0) 黏地 : -
+名次 日期 表現評分 級別 賽事名稱 馬場 途程/跑道/場地 負磅 騎師 檔位 賽事分段時間 頭馬時間馬匹末段 分段名次 勝負距離 賠率 冠軍/亞軍
+1/7 24/5/26 124 G1 達德素金盃 愛卻拉 2100 右 好 131宋文赫 7 24.36 24.23 23.342.06.80 - 2 1 1 12 13/2名樂隊
+2/8 19/8/26 125 G1 國際錦標 英約克 2051 左 好 134宋文赫 4 24.98 24.08 25.512.08.44 - 4 2 2 2頭 14/1重大事項
+4/8 12/9/26 115 G1 愛爾蘭冠軍錦標 愛李奧柏 2000 左 好 135宋文赫 8 24.40 24.28 24.382.02.53 - 4 5 4 42 9/2熱似驕陽
+4/6 17/10/26 120 G1 英國冠軍錦標 英雅士谷 1993 右 好 133宋文赫 1 - - - 2.04.22 - - - - 46 12/1監察官
+13/12/26 G1 浪琴香港盃 港沙田 2000 右 126宋文赫 6
+2 星羅圖 (CP) 葛威法 杜俊誠 (10) 126 磅
+"""
+
+
+def test_formsheet_parses_sections_margins_and_stats():
+    rows = foreign_shadow.formsheet_rows(MELODY_PDF, '1', '旋律套曲', '2026-12-13')
+    assert [r['date'] for r in rows] == ['2026-10-17', '2026-09-12', '2026-08-19', '2026-05-24']
+    york = rows[2]
+    assert york['distance'] == 2051 and york['final_section_position'] == 2 and york['runners'] == 8
+    assert york['beaten_lengths'] < 0.5
+    assert rows[1]['beaten_lengths'] == 2.0 and rows[0]['beaten_lengths'] == 6.0
+    assert rows[3]['beaten_lengths'] == 0.0
+    stats = foreign_shadow.formsheet_stats(MELODY_PDF, '1', '旋律套曲')
+    assert stats['同程'] == {'starts': 10, 'finishes': [1, 3, 3, 3, 0]}
+
+
+def test_dimension_scores_use_class_and_overseas_form():
+    rows = foreign_shadow.formsheet_rows(MELODY_PDF, '1', '旋律套曲', '2026-12-13')
+    stats = foreign_shadow.formsheet_stats(MELODY_PDF, '1', '旋律套曲')
+    dims = foreign_shadow.dimension_scores(rows, stats, 2000, None, 125, 125)
+    assert set(dims) == {'stability', 'form_line', 'distance_fit'}   # 段速：分段名次係走位唔係速度 → 中性
+    assert 85 <= dims['form_line'][0] <= 96          # 全部 G1、多數輸 5 個馬位以內
+    assert dims['distance_fit'][0] == 66.0           # ±200 米逐仗 4 仗 2 次前三（唔用冇日期截點嘅統計行）
+    weaker = [dict(r, class_level='其他') for r in rows]
+    assert foreign_shadow.dimension_scores(weaker, {}, 2000)['form_line'][0] < dims['form_line'][0]
+    assert foreign_shadow.dimension_scores(rows[:1], {}, 2000) == {}   # 一仗唔夠，保持中性

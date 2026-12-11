@@ -808,9 +808,17 @@ def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     performance_score = fmt(components.get("performance_rating"))
     assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
         why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；表現評分（近 3 仗最高）：{performance_text} → {performance_score}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
-    if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and arm.get('replaced_dimensions'):
-        assessment['label'] = '外隊馬評估分入分'
-        assessment['why'] = assessment['why'].replace('未入分；', '').replace('shadow：', '評估分：').replace('唔計入 shadow', '唔計入評估分') + f" 評估分入分：第 {arm['official_rank']} 名（中性做法第 {arm['neutral_rank']} 名）"
+    if arm and arm.get('neutral_rank') is not None and arm.get('replaced_dimensions'):
+        # 2026-12-12（Kelvin）：外隊馬當普通香港馬，用海外往績逐維度入分；實驗性上線，forward 追蹤。
+        names = {'stability': '穩定性', 'form_line': '賽績線', 'sectional': '段速', 'distance_fit': '同程表現',
+                 'trainer_signal': '騎練'}
+        dims = info.get('dimensions') or {}
+        parts = [f"{names.get(k, k)} {float((dims.get(k) or {}).get('score', 60)):.0f}（{(dims.get(k) or {}).get('text', '')}）"
+                 for k in arm['replaced_dimensions']]
+        switched = ((horse.get('python_auto') or {}).get('foreign_live') or {}).get('switched_from_debut')
+        assessment['label'] = '外隊馬：海外往績入分（實驗性）'
+        assessment['why'] = ('唔當初出馬，用普通馬權重；' if switched else '') + '；'.join(parts) + \
+            f"。第 {arm['official_rank']} 名（用中性分做法係第 {arm['neutral_rank']} 名）。未證實改善，forward 追蹤中；海外賠率唔入模型。"
     if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and not arm.get('replaced_dimensions'):
         assessment['why'] += ' 冇中性維度可換。'
     if arm and arm.get('arm_rank') is not None and arm.get('official_rank') is not None:
@@ -849,6 +857,8 @@ def _debut_trainer_tag(horse: dict, meta: dict) -> list[dict]:
     if not (horse.get("is_debut") or horse.get("debut_runner")) or not meta.get("date"):
         return []
     auto = horse.get("python_auto") or {}
+    if (auto.get("foreign_live") or {}).get("switched_from_debut"):
+        return []  # 外隊馬有海外往績，唔當初出馬（2026-12-12）
     delta = auto.get("debut_trainer_delta")
     from .debut_trainer import rate
     info = rate(str(horse.get("trainer") or "").strip(), meta["date"])
