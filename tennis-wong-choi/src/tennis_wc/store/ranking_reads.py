@@ -7,7 +7,7 @@ import base64
 import hashlib
 import json
 
-from tennis_wc.store.payload_archive import PayloadArchiveError, read_payload
+from tennis_wc.store.payload_archive import PayloadArchiveError, PayloadArchiveLimit, read_payload
 from tennis_wc.config import get_settings
 from tennis_wc.sources.ranking_dates import normalise_ranking_date, uts_source_date_issue
 
@@ -123,12 +123,18 @@ class RankingReader:
                                     issue = "ranking_source_capture_missing_or_too_large"
                                 else:
                                     record = self.conn.execute("SELECT response_json FROM raw_api_responses WHERE id=?", (capture_id,)).fetchone()
-                                    capture_body = read_payload(self.conn, "raw_response", capture_id, record[0], max_bytes=MAX_SOURCE_CAPTURE_BYTES)
-                                    if len(capture_body.encode("utf-8")) > MAX_SOURCE_CAPTURE_BYTES or not _pdf_capture_valid(capture_body, sha):
-                                        issue = "ranking_source_capture_invalid"
+                                    try:
+                                        capture_body = read_payload(self.conn, "raw_response", capture_id, record[0], max_bytes=MAX_SOURCE_CAPTURE_BYTES)
+                                    except PayloadArchiveLimit:
+                                        issue = "ranking_source_capture_missing_or_too_large"
+                                    else:
+                                        if len(capture_body.encode("utf-8")) > MAX_SOURCE_CAPTURE_BYTES or not _pdf_capture_valid(capture_body, sha):
+                                            issue = "ranking_source_capture_invalid"
                             self.receipts[key] = (issue, observed)
                         else:
                             self.receipts[key] = _uts_source_date(body)
+                except PayloadArchiveLimit:
+                    self.receipts[key] = ("ranking_source_receipt_too_large", None)
                 except PayloadArchiveError:
                     self.receipts[key] = ("ranking_source_receipt_invalid", None)
         issue, observed = self.receipts[key]

@@ -3,6 +3,7 @@ from datetime import datetime
 import json
 
 from tennis_wc.sources.providers.sportsbet_scrape_provider import _SKIP_GROUP
+from tennis_wc.store.payload_archive import read_payload
 
 
 def visible_price(conn, pick):
@@ -35,7 +36,8 @@ def visible_price(conn, pick):
                                    (cap["raw_response_id"],)).fetchone()
             if not receipt or receipt[0] != "/event-odds":
                 return unknown
-            body = json.loads(receipt[1]) if receipt[1] else None
+            raw = read_payload(conn, "raw_response", cap["raw_response_id"], receipt[1])
+            body = json.loads(raw) if raw else None
             if not isinstance(body, dict):
                 return unknown
             coverage = body.get("market_coverage")

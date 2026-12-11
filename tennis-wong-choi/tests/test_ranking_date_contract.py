@@ -170,6 +170,33 @@ def test_actual_publication_is_preferred_over_later_tournament_rank_reference():
     assert RankingReader(conn).select(1, "2026-10-29")["rank"] == 333
 
 
+def test_archived_ranking_receipt_preserves_selection():
+    from tennis_wc.store.payload_archive import compact_payloads
+    conn = connection()
+    before = RankingReader(conn).select(1, '2026-10-29')
+    compact_payloads(conn, 'raw_response', 'id=1')
+    assert RankingReader(conn).select(1, '2026-10-29') == before
+
+
+def test_archived_ranking_and_pdf_capture_preserve_selection():
+    from tennis_wc.store.payload_archive import compact_payloads
+    conn = connection()
+    pdf = b'publisher PDF bytes'
+    sha = hashlib.sha256(pdf).hexdigest()
+    evidence = {'captures': [{'url': OfficialRankingProvider.ATP_NUMERIC_PDF_URL,
+                              'sha256': sha, 'content_base64': base64.b64encode(pdf).decode()}]}
+    normalized = [{'ranking_date': '2026-10-26', 'raw': {'source': 'atp_official_numeric_pdf',
+        'source_ranking_date': '2026-10-26', 'source_url': OfficialRankingProvider.ATP_NUMERIC_PDF_URL,
+        'source_pdf_sha256': sha, 'source_capture_raw_id': 3}}]
+    conn.execute("INSERT INTO raw_api_responses VALUES (3,'composite',?)", (json.dumps(evidence),))
+    conn.execute("INSERT INTO raw_api_responses VALUES (4,'composite',?)", (json.dumps(normalized),))
+    conn.execute("INSERT INTO rankings_history VALUES (3,1,'2026-10-26','ATP',200,NULL,'atp_official_numeric_pdf',4)")
+    before = RankingReader(conn).select(1, '2026-10-29')
+    assert before['raw_response_id'] == 4
+    compact_payloads(conn, 'raw_response', 'id IN (3,4)')
+    assert RankingReader(conn).select(1, '2026-10-29') == before
+
+
 def test_source_date_metadata_must_match_database_row():
     conn = connection()
     body = json.loads(conn.execute("SELECT response_json FROM raw_api_responses WHERE id=1").fetchone()[0])

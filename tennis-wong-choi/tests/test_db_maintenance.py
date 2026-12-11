@@ -144,6 +144,36 @@ def test_running_twice_is_a_no_op():
     assert second["bytes_freed"] == 0
 
 
+def test_ranking_payloads_roundtrip_and_independent_latest():
+    from tennis_wc.store.payload_archive import read_payload
+    conn = _connect()
+    originals = {1: '{"排名":"舊資料"}\n', 2: 'new rank',
+                 3: '{"來源":"原文"}', 4: 'new evidence', 5: 'recent'}
+    for i, kind, days in [(1, 'ranking', 30), (2, 'ranking', 20),
+                          (3, 'ranking_source_evidence', 30),
+                          (4, 'ranking_source_evidence', 20), (5, 'ranking', 2)]:
+        _insert(conn, i, 'composite', '/rank', kind, days, originals[i])
+    before = list(conn.iterdump())
+    assert prune_raw_response_bodies(conn, dry_run=True)['rows'] == 3
+    assert list(conn.iterdump()) == before
+    assert prune_raw_response_bodies(conn)['rows'] == 3
+    for row in conn.execute('SELECT id,response_json FROM raw_api_responses'):
+        assert read_payload(conn, 'raw_response', row[0], row[1]).encode() == originals[row[0]].encode()
+    assert dict(conn.execute('SELECT id,response_json FROM raw_api_responses')) == {
+        1: '', 2: '', 3: '', 4: 'new evidence', 5: 'recent'}
+
+
+
+def test_atp_and_wta_rankings_keep_their_own_latest_inline():
+    """Both tours share one endpoint; a newer WTA body must not compact ATP's latest."""
+    conn = _connect()
+    for i, tour, days in [(1, 'ATP', 30), (2, 'WTA', 30), (3, 'ATP', 20), (4, 'WTA', 10)]:
+        _insert(conn, i, 'composite', '/rankings', 'ranking', days, f'{tour}-{i}')
+        conn.execute('UPDATE raw_api_responses SET entity_external_id=? WHERE id=?', (tour, i))
+    assert prune_raw_response_bodies(conn)['rows'] == 2
+    assert dict(conn.execute('SELECT id,response_json FROM raw_api_responses')) == {
+        1: '', 2: '', 3: 'ATP-3', 4: 'WTA-4'}
+
 # --------------------------------------------------------------------------- #
 # feature_snapshots -- the second unbounded table, added 2026-08-26
 # --------------------------------------------------------------------------- #

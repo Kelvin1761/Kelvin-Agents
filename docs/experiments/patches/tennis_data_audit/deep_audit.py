@@ -11,7 +11,11 @@ import datetime as dt
 import json
 import re
 import sqlite3
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / '.agents' / 'skills'))
+from shared_wong_choi.sqlite_payload_archive import read_payload
 
 DB = '/Users/imac/Antigravity-repo/tennis-wong-choi/tennis_wc.db'
 LOG = Path('/Users/imac/Antigravity-repo/tennis-wong-choi/data/logs/tennis_daily_schedule.log')
@@ -127,7 +131,8 @@ if LOG.exists():
                     for pair in re.findall(r"'([^']+)'\s*->\s*'([^']+)'",segment): names[key].update(pair)
 table(['日期','類型','出現次數','可抽出不同姓名數'],[(d,p,n,len(names[(d,p)])) for (d,p),n in sorted(counts.items())] or [('無匹配','—',0,0)])
 holds=collections.defaultdict(lambda: [0,0,set(),0])
-for provider,typ,status,body in c.execute("SELECT provider_name,entity_type,status_code,response_json FROM raw_api_responses WHERE status_code=206 OR lower(COALESCE(entity_type,'')) LIKE '%hold%'"):
+for raw_id,provider,typ,status,body in c.execute("SELECT id,provider_name,entity_type,status_code,response_json FROM raw_api_responses WHERE status_code=206 OR lower(COALESCE(entity_type,'')) LIKE '%hold%'"):
+    body = read_payload(c, 'raw_response', raw_id, body)
     h=holds[(provider,typ,status)]; h[0]+=1
     try:
         obj=json.loads(body); held=obj.get('held',[]) if isinstance(obj,dict) else []
