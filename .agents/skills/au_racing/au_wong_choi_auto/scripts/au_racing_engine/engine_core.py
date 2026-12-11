@@ -1172,7 +1172,9 @@ class RacingEngine(NarrativeMixin):
         today_surface = _surface_kind(self._today_going())
         differing = [e for e in entries[:4] if today_surface and _surface_kind(e.get("going"))
                      and _surface_kind(e.get("going")) != today_surface]
-        if differing:
+        career_key = {"turf": "career_turf_starts", "synthetic": "career_synthetic_starts"}.get(today_surface)
+        career_starts = parse_float(self.data.get(career_key)) if career_key else None
+        if differing and not (career_starts is not None and career_starts > 0):
             detail["surface_transfer_note"] = (
                 f"近四仗有 {len(differing)} 仗來自另一種跑道；今場"
                 f"{'草地' if today_surface == 'turf' else '合成跑道'}。"

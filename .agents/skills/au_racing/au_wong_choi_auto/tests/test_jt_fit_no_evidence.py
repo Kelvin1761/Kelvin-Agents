@@ -69,3 +69,12 @@ class TestEvidenceStillMovesTheScore:
         with_ev = engine({"trial_count": 3, "trial_top3_count": 2})._jockey_horse_fit_score()[0]
         without = engine()._jockey_horse_fit_score()[0]
         assert with_ev > without
+
+
+def test_one_formal_ride_without_place_still_has_no_scoring_adjustment():
+    # Ascot R8 #1: J/H 1:0-0-0 is observed, but contributes zero adjustment.
+    eng = engine({'current_jockey_formal_rides': 1,
+                  'current_jockey_formal_places': 0, 'current_jockey_formal_wins': 0})
+    score, note, _ = eng._jockey_horse_fit_score()
+    assert score == pytest.approx(jt.FIT_NO_EVIDENCE)
+    assert '曾策騎此駒 1 次正式賽' in note

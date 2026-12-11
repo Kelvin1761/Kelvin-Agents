@@ -1640,6 +1640,10 @@ def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str,
             match.group(2).strip(),
             meeting_date=meeting_date,
         )
+        # Explicit career surface records; missing is distinct from zero.
+        for label, key in (("Turf", "career_turf_starts"), ("Synth", "career_synthetic_starts")):
+            surface = re.search(rf"\b{label}:\s*(\d+)\s*:", section)
+            digest[key] = int(surface.group(1)) if surface else None
         # ── 市場盤（2026-08-26）────────────────────────────────────────────
         # Formguide 每匹馬個 stats 區塊有 `WinOdds:` / `PlcOdds:`（91.6% 覆蓋），
         # 係抓取嗰刻嘅賽前固定盤。以前只當佢做「呢個 Formguide 係 Sportsbet 出品」
