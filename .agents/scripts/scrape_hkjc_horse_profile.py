@@ -460,7 +460,7 @@ def detect_gear_changes(entries: list[dict], today_gear: Optional[str] = None) -
     
     Aligned with Analyst SIP-HV2:
     - ≥2 items changed → 🔧 大幅配備變動 (triggers SIP-HV2)
-    - 1 item added → 🔧 初戴 X
+    - 1 item added → 🔧 初戴 X（或「重戴 X」：尾綴 2，或者往績戴過）
     - 1 item removed → 🔧 除去 X
 
     HKJC gear suffixes need semantic normalization before comparison:
@@ -513,6 +513,30 @@ def detect_gear_changes(entries: list[dict], today_gear: Optional[str] = None) -
     
     added = today_set - last_set
     removed = last_set - today_set
+
+    # 排位表尾綴：1 = 首次戴、2 = 再戴（gear.py）。冇尾綴就睇成個往績有冇戴過，
+    # 唔好淨係同上仗比 —— 以前隔幾仗再戴都報「初戴」（問題板 B9）。
+    today_suffix = {}
+    for part in re.split(r'[/,]', today_gear or ''):
+        raw = part.strip()
+        if raw and not raw.endswith('-'):
+            today_suffix[re.sub(r'\d+$', '', raw)] = raw[len(re.sub(r'\d+$', '', raw)):]
+    worn_before = set()
+    for e in entries:
+        worn_before |= parse_gear(e.get('gear', ''))
+
+    def _added_labels(items):
+        first, again = [], []
+        for item in sorted(items):
+            suffix = today_suffix.get(item, '')
+            rewear = suffix == '2' or (suffix != '1' and item in worn_before)
+            (again if rewear else first).append(item)
+        labels = []
+        if first:
+            labels.append(f'初戴 {"+".join(first)}')
+        if again:
+            labels.append(f'重戴 {"+".join(again)}')
+        return labels
     total_changes = len(added) + len(removed)
     
     if total_changes >= 2:
@@ -527,7 +551,7 @@ def detect_gear_changes(entries: list[dict], today_gear: Optional[str] = None) -
         }
     elif added:
         return {
-            'signal': f'🔧 初戴 {"+".join(sorted(added))}',
+            'signal': '🔧 ' + ' / '.join(_added_labels(added)),
             'today': today_display,
             'last': last_display,
             'history': gear_history,

@@ -18,7 +18,7 @@ def test_rating_and_gear_do_not_claim_class_or_first_use():
                                   (43, 45, 47, 49, 49, 51), ('TT', 'TT', 'B-', 'B', 'B', 'B'))]
     block = facts.generate_horse_block(horse, '沙田', 1200, profile_data={'entries': entries}, race_date='2026-12-09')
     assert '43→45→47→49→49→51 → 評分下降' in block
-    assert '上仗未戴 B' in block
+    assert '重戴 B' in block   # B9：歷史戴過 B（11-10 B-），今仗再戴 = 重戴，唔係初戴
     assert '初戴 B' not in block
     assert '降班中' not in block
 

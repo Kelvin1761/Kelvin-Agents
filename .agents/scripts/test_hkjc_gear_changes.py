@@ -28,6 +28,8 @@ def main():
     check("numeric gear suffix compares as base gear", _test_numeric_suffix_is_base_gear)
     check("removed current gear counts as removal", _test_current_removed_marker_removes_active_gear)
     check("real multi-gear removal still triggers SIP-HV2", _test_real_multi_gear_removal)
+    check("gear worn in older runs is re-wear not first", _test_rewear_from_history)
+    check("racecard suffix 1/2 decides first vs re-wear", _test_suffix_decides)
 
 
 def _test_removed_gear_marker_is_not_active():
@@ -73,6 +75,18 @@ def _test_real_multi_gear_removal():
     assert result["removed"] == {"B", "XB"}
     assert result["sip_hv2"] is True
     assert "大幅配備變動" in result["signal"]
+
+
+def _test_rewear_from_history():
+    entries = [{"gear": "TT"}, {"gear": "TT"}, {"gear": "B/TT"}]
+    assert detect_gear_changes(entries, "B/TT")["signal"] == "🔧 重戴 B"
+    assert detect_gear_changes(entries, "TT/V")["signal"] == "🔧 初戴 V"
+
+
+def _test_suffix_decides():
+    entries = [{"gear": "TT"}]
+    assert detect_gear_changes(entries, "B2/TT")["signal"] == "🔧 重戴 B"
+    assert detect_gear_changes([{"gear": "TT"}, {"gear": "B/TT"}], "B1/TT")["signal"] == "🔧 初戴 B"
 
 
 if __name__ == "__main__":
