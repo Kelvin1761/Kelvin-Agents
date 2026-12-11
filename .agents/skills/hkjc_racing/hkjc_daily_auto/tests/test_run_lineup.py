@@ -30,7 +30,7 @@ import scan_lineup
 
 @pytest.fixture
 def meeting(tmp_path):
-    tomorrow = (sched.now_local().date() + timedelta(days=1)).isoformat()
+    tomorrow = (sched.hk_today() + timedelta(days=1)).isoformat()
     return {"date": tomorrow, "venue": "ShaTin",
             "url": "https://racing.hkjc.com/zh-hk/local/information/racecard"
                    "?racedate=2026/09/06&Racecourse=ST&RaceNo=1"}
@@ -136,7 +136,7 @@ def test_a_failed_rerun_clears_the_signature_so_it_retries(tmp_path, meeting, me
 
 def test_a_meeting_that_is_days_away_is_not_scanned(tmp_path, meeting_dir):
     """名單早幾日基本上唔會郁，掃只係嘥 HKJC 請求。"""
-    far = {"date": (sched.now_local().date() + timedelta(days=5)).isoformat(),
+    far = {"date": (sched.hk_today() + timedelta(days=5)).isoformat(),
            "venue": "ShaTin", "url": "https://x?racedate=2026/09/10&Racecourse=ST&RaceNo=1"}
     with (
         mock.patch.object(sched, "meeting_dir_for", return_value=meeting_dir),

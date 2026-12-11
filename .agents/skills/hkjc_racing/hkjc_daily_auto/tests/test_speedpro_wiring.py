@@ -33,6 +33,7 @@ def live(monkeypatch, tmp_path):
     monkeypatch.setenv("WC_HKJC_SCHED_LOG_DIR", str(tmp_path))
     monkeypatch.setattr(sched, "SPEEDPRO_MIN_INTERVAL", 0)
     monkeypatch.setattr(sched, "now_local", lambda: RACE_DAY)
+    monkeypatch.setattr(sched, "hk_today", lambda: RACE_DAY.date())
     return tmp_path
 
 

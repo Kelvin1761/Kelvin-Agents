@@ -284,6 +284,7 @@ def test_temporary_prerace_failure_arms_self_recovery(tmp_path: Path) -> None:
             "now_local",
             return_value=datetime(2026, 9, 5, 23, 30, tzinfo=timezone.utc),
         ),
+        mock.patch.object(schedule, "hk_today", return_value=date(2026, 9, 5)),
         mock.patch.object(schedule, "run_cmd", return_value=(75, "formguide not ready")),
         mock.patch.object(schedule, "notify") as notify,
     ):
@@ -344,6 +345,7 @@ def test_prerace_writes_evidence_before_dashboard_deploy(tmp_path: Path) -> None
             schedule, "now_local",
             return_value=datetime(2026, 9, 5, 12, 0, tzinfo=timezone.utc),
         ),
+        mock.patch.object(schedule, "hk_today", return_value=date(2026, 9, 5)),
         mock.patch.object(
             schedule, "record_prediction_decision_if_configured", side_effect=evidence
         ),
@@ -410,6 +412,7 @@ def test_manual_force_bypasses_only_the_lead_day_window(tmp_path: Path) -> None:
             "now_local",
             return_value=datetime(2026, 8, 25, 9, 0, tzinfo=timezone.utc),
         ),
+        mock.patch.object(schedule, "hk_today", return_value=date(2026, 8, 25)),
         mock.patch.object(schedule, "run_cmd", return_value=(75, "not ready")) as run,
         mock.patch.object(schedule, "notify"),
     ):
@@ -539,6 +542,7 @@ def test_weekly_learning_lines_without_ledgers_is_empty(tmp_path):
 def test_prerace_does_not_extract_after_all_pools_closed(tmp_path, monkeypatch):
     meeting = {'date': '2026-10-25', 'venue': 'ShaTin', 'course': 'ST', 'url': 'fixture'}
     monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 10, 25, 23, 30))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 10, 25))
     monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {'status': 'closed'})
     monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
@@ -552,6 +556,7 @@ def test_prerace_does_not_extract_after_all_pools_closed(tmp_path, monkeypatch):
 def test_lineup_does_not_scan_or_force_rerun_after_all_pools_closed(tmp_path, monkeypatch):
     meeting = {'date': '2026-10-25', 'venue': 'ShaTin', 'course': 'ST', 'url': 'fixture'}
     monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 10, 25, 23, 30))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 10, 25))
     monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {'status': 'closed'})
     monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
@@ -950,3 +955,15 @@ def test_prerace_exception_registers_recovery_when_dir_ambiguous(tmp_path, monke
     with pytest.raises(TimeoutError):
         schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting)
     assert state['meetings']['2026-09-06|ShaTin']['recovery_pending']
+
+
+def test_prerace_and_recovery_use_hk_date_after_sydney_midnight(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 12, 13, 0, 30))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 12, 12))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
+    monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {'status': 'closed'})
+    state = {'meetings': {'2026-12-12|ShaTin': {'recovery_pending': True}}}
+    with mock.patch.object(schedule, 'run_prerace', wraps=schedule.run_prerace) as run:
+        assert schedule.run_recovery(state, tmp_path / 'state.json') == schedule.EXIT_OK
+        run.assert_called_once()
+    assert schedule._CONTROL_OUTCOME['reason'] == 'meeting_pools_closed'

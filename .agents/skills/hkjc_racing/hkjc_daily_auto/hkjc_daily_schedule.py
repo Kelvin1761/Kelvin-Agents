@@ -241,7 +241,7 @@ def fetch_text(url: str) -> str:
 
 def discover_meetings(page_text: str, *, today: date | None = None) -> list[dict]:
     """Return unique current/future ST/HV meeting links in chronological order."""
-    today = today or now_local().date()
+    today = today or hk_today()
     decoded = html.unescape(page_text).replace("&amp;", "&")
     pattern = re.compile(
         r"racedate=(20\d{2})/(\d{2})/(\d{2})&Racecourse=(ST|HV)", re.I
@@ -1087,7 +1087,7 @@ def collect_speedpro_best_effort(state: dict, state_path: Path, meeting: dict) -
         log(f"HKJC SpeedPro {key}: {status}（exit {code}）{detail}")
         # 只係警告：賽日連續幾次都攞唔到、而且呢個場次一份都未存過，先嗌一次。
         # `not_current` 喺前兩日好正常（HKJC 仲掛住上一場），唔好每次都嗌。
-        race_day = meeting["date"] == now_local().date().isoformat()
+        race_day = meeting["date"] == hk_today().isoformat()
         if (race_day and not info.get("last_success") and not info.get("warned")
                 and int(info.get("failure_streak") or 0) >= SPEEDPRO_WARN_AFTER):
             info["warned"] = stamp()
@@ -1135,7 +1135,7 @@ def run_lineup(
         return EXIT_OK
 
     meeting_date = date.fromisoformat(meeting["date"])
-    today = now_local().date()
+    today = hk_today()
     # 只喺賽日同前一日掃。再早啲名單基本上唔會郁，掃只係嘥 HKJC 請求。
     if not force and not (0 <= (meeting_date - today).days <= 1):
         log(f"HKJC lineup not due: {meeting['date']}")
@@ -1281,7 +1281,7 @@ def _run_prerace_impl(
         set_control_outcome("dormant", reason="no_future_racecard")
         return EXIT_OK
     meeting_date = date.fromisoformat(meeting["date"])
-    today = now_local().date()
+    today = hk_today()
     lead_days = max(0, int(os.environ.get("WC_HKJC_ANALYSIS_LEAD_DAYS", "2")))
     if meeting_date < today or ((meeting_date - today).days > lead_days and not force):
         log(f"HKJC pre-race not due: {meeting['date']} (lead={lead_days})")
@@ -1487,7 +1487,12 @@ def _meeting_from_state_key(key: str) -> dict | None:
 
 
 def hk_today():
-    return datetime.now(ZoneInfo("Asia/Hong_Kong")).date() if ZoneInfo else now_local().date()
+    """香港日期：一個標準 = `hkjc_racing_engine.live_priors.hk_today()`（AGENTS.md HKJC 賽日規則）。"""
+    scripts = PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine.live_priors import hk_today as _engine_hk_today
+    return _engine_hk_today()
 
 
 def run_recovery(state: dict, state_path: Path) -> int:
@@ -1510,12 +1515,8 @@ def run_recovery(state: dict, state_path: Path) -> int:
         log("HKJC recovery dormant: no pending temporary failure")
         set_control_outcome("dormant", reason="no_pending_recovery")
         return EXIT_OK
-    # 賽前入口用 now_local() 判斷到期（見 _run_prerace_impl）；悉尼過咗午夜而香港仲係賽日嗰段，
-    # 入口會直接 dormant —— 復原唔好喺嗰段反覆揀同一場空跑（Sol 12-12 r4）。
-    runnable_from = now_local().date()
     eligible = [(key, meeting) for key, meeting in pending
-                if date.fromisoformat(meeting["date"]) >= runnable_from
-                and time.time() >= state["meetings"][key].get("failed_recovery_due_ts", 0)
+                if time.time() >= state["meetings"][key].get("failed_recovery_due_ts", 0)
                 and (not state["meetings"][key].get("recovery_in_progress_ts")
                      or time.time() - state["meetings"][key]["recovery_in_progress_ts"] >= 7200)]
     if not eligible:
@@ -1550,7 +1551,7 @@ def run_recovery(state: dict, state_path: Path) -> int:
 
 def intraday_meeting_dirs(*, today: date | None = None) -> list[Path]:
     """Return analysed meetings that can still produce same-day evidence."""
-    today = today or now_local().date()
+    today = today or hk_today()
     if not HK_RACING.exists():
         return []
     candidates = []
@@ -1628,7 +1629,9 @@ def run_intraday(
         meeting_dir = meeting_dir_for(meeting)
         candidates = [meeting_dir] if meeting_dir.exists() else []
     else:
-        candidates = intraday_meeting_dirs(today=at.date())
+        # 揀候選用 `at` 嘅香港日期（賽日），窗口時間照用悉尼時鐘（Sol 12-12）
+        hk_date = at.astimezone(ZoneInfo("Asia/Hong_Kong")).date() if ZoneInfo and at.tzinfo else at.date()
+        candidates = intraday_meeting_dirs(today=hk_date)
     active = [path for path in candidates if intraday_window(path, at=at)]
     if not active:
         log("HKJC intraday shadow dormant: no analysed meeting in race window")
@@ -1723,7 +1726,7 @@ def run_intraday(
 
 
 def pending_postrace_meetings(*, today: date | None = None) -> list[Path]:
-    today = today or now_local().date()
+    today = today or hk_today()
     pending = []
     if not HK_RACING.exists():
         return pending
@@ -2151,7 +2154,7 @@ def field_health_section(today: date | None = None) -> str:
         import field_health
         import field_health_digest
 
-        today = today or date.today()
+        today = today or hk_today()
         since = (today - timedelta(weeks=field_health.DEFAULT_RECORD_WEEKS)).isoformat()
         field_health.record("hkjc", HK_RACING, since, field_health.ledger_path("hkjc", HK_RACING))
         return "\n\n" + field_health_digest.build("hkjc", HK_RACING, today=today)

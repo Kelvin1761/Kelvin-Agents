@@ -108,6 +108,7 @@ def test_a_broken_capture_does_not_change_the_prerace_exit_code(tmp_path):
         mock.patch.object(sched, "HK_RACING", tmp_path),
         mock.patch.object(sched, "now_local",
                           return_value=datetime(2026, 10, 14, 1, 0, tzinfo=timezone.utc)),
+        mock.patch.object(sched, "hk_today", return_value=datetime(2026, 10, 14).date()),
         mock.patch.object(sched, "run_cmd", side_effect=run),
         mock.patch.object(sched, "notify") as notify,
     ):
@@ -126,6 +127,7 @@ def test_prerace_captures_before_the_pipeline(tmp_path):
         mock.patch.object(sched, "HK_RACING", tmp_path),
         mock.patch.object(sched, "now_local",
                           return_value=datetime(2026, 10, 14, 1, 0, tzinfo=timezone.utc)),
+        mock.patch.object(sched, "hk_today", return_value=datetime(2026, 10, 14).date()),
         mock.patch.object(sched, "capture_prerace_odds",
                           side_effect=lambda *a, **k: order.append(f"odds:{a[4]}")),
         mock.patch.object(sched, "run_cmd",
@@ -145,6 +147,7 @@ def test_lineup_captures_even_before_any_logic_exists(tmp_path):
         mock.patch.object(sched, "meeting_dir_for", return_value=meeting_dir),
         mock.patch.object(sched, "now_local",
                           return_value=datetime(2026, 10, 14, 1, 0, tzinfo=timezone.utc)),
+        mock.patch.object(sched, "hk_today", return_value=datetime(2026, 10, 14).date()),
         mock.patch.object(sched, "capture_prerace_odds",
                           side_effect=lambda *a, **k: labels.append(a[4])),
         mock.patch.object(sched, "set_control_outcome"),
