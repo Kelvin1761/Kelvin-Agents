@@ -74,6 +74,40 @@ class CompressDataRootTest(unittest.TestCase):
         for path in (fresh, db, log, wal, linked, cache, temp):
             self.assertFalse(path.lstat().st_flags & cdr.UF_COMPRESSED, path.name)
 
+    def test_locked_nba_ledger_jsonl_is_compressed_under_writer_lock(self) -> None:
+        if not self._os_can_compress():
+            self.skipTest("aa does not compress on this macOS")
+        ledger = self._file("NBA_Market_Eval/ledger/2026-11-01.jsonl")
+        (ledger.with_suffix(".lock")).touch()
+        other = self._file("WongChoiControl/learning/hypotheses.jsonl")   # 冇鎖約定 → 唔郁
+        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+        self.assertEqual(summary["compressed"], 1)
+        self.assertTrue(ledger.lstat().st_flags & cdr.UF_COMPRESSED)
+        self.assertEqual(ledger.read_bytes(), PAYLOAD)
+        self.assertFalse(other.lstat().st_flags & cdr.UF_COMPRESSED)
+
+    def test_locked_jsonl_busy_writer_is_skipped(self) -> None:
+        import fcntl
+        if not self._os_can_compress():
+            self.skipTest("aa does not compress on this macOS")
+        ledger = self._file("NBA_Market_Eval/ledger/2026-11-02.jsonl")
+        with ledger.with_suffix(".lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)   # 寫入端揸住鎖
+            summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+        self.assertEqual(summary["compressed"], 0)
+        self.assertEqual(summary["busy"], 1)
+        self.assertEqual(summary["changed"], 0)
+        self.assertFalse(ledger.lstat().st_flags & cdr.UF_COMPRESSED)
+
+    def test_ledger_jsonl_without_lock_file_still_uses_lock(self) -> None:
+        if not self._os_can_compress():
+            self.skipTest("aa does not compress on this macOS")
+        ledger = self._file("NBA_Market_Eval/ledger/2026-11-03.jsonl")
+        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+        self.assertEqual(summary["compressed"], 1)
+        self.assertTrue(ledger.with_suffix(".lock").is_file())   # 同寫入端同一把鎖，冇就建
+        self.assertEqual(ledger.read_bytes(), PAYLOAD)
+
     def test_custom_sportsbet_cache_is_excluded(self) -> None:
         cache = self._file("custom/cache.json")
         normal = self._file("normal.json")

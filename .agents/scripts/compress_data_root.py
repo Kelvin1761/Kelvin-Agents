@@ -17,6 +17,7 @@ hardlink 唔郁。冇寫入端共鎖：最後檢查同換檔之間仍有競態�
 from __future__ import annotations
 
 import argparse
+import fcntl
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -37,6 +38,14 @@ SKIP_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".jsonl", ".log", ".lock", ".pid"
 SKIP_NAME_ENDINGS = ("-wal", "-shm", "-journal")
 # TODO: Sportsbet 寫入端共用鎖完成之前，唔可以壓縮其 cache。
 SKIP_DIRS = {".git", STAGING_NAME, "__pycache__", ".venv", ".sportsbet_cache"}
+# 例外：寫入端會 flock 同名 `.lock` 嘅追加式 JSONL（NBA 市場評估帳，`nba_market_ledger.append_rows`）。
+# 壓縮期間揸住同一把鎖，寫入端就唔會喺複製同換檔之間追加（2026-12-12，1.6GB、gzip 約 50 倍）。
+LOCKED_JSONL_PARENTS = {("NBA_Market_Eval", "ledger")}
+
+
+def _locked_jsonl(path: Path) -> bool:
+    # 按路徑分流（唔睇 .lock 存唔存在）：鎖檔唔見咗都照用同一路徑開／建鎖，永遠唔會行無鎖換檔（Sol 12-12）。
+    return path.suffix.lower() == ".jsonl" and (path.parent.parent.name, path.parent.name) in LOCKED_JSONL_PARENTS
 
 
 def _sha256(path: Path) -> str:
@@ -53,6 +62,8 @@ def _eligible(path: Path, st: os.stat_result, cutoff: float) -> bool:
     if st.st_size < MIN_BYTES or st.st_flags & UF_COMPRESSED or st.st_mtime > cutoff:
         return False
     name = path.name
+    if _locked_jsonl(path):
+        return True
     return (path.suffix.lower() not in SKIP_SUFFIXES and not name.endswith(SKIP_NAME_ENDINGS)
             and not re.search(r"\.tmp\d+$", name))
 
@@ -162,6 +173,19 @@ def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[st
             return "failed", 0
 
 
+def _compress_locked(path: Path, before: os.stat_result, staging: Path) -> tuple[str, int]:
+    """揸住寫入端同一把 flock 先壓；鎖住緊（有人寫）就當 changed，下晚再試。"""
+    try:
+        with path.with_suffix(".lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "busy", 0   # 寫入端揸住鎖：下晚再試；唔算「被改寫」
+            return compress_file(path, before, staging)
+    except OSError:
+        return "failed", 0
+
+
 def aa_compresses(staging: Path) -> bool:
     """Test actual filesystem compression, not just tool exit status."""
     try:
@@ -179,7 +203,7 @@ def aa_compresses(staging: Path) -> bool:
 def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -> dict:
     root = root.expanduser().resolve()
     summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "root": str(root), "dry_run": dry_run, "compressed": 0, "incompressible": 0,
-               "changed": 0, "failed": 0, "bytes_before": 0, "bytes_after": 0, "budget_exhausted": False}
+               "changed": 0, "busy": 0, "failed": 0, "bytes_before": 0, "bytes_after": 0, "budget_exhausted": False}
     if platform.system() != "Darwin" or shutil.which("aa") is None:
         summary["skipped"] = "needs macOS aa"
         return summary
@@ -201,7 +225,10 @@ def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -
                 summary["compressed"] += 1
                 summary["bytes_before"] += st.st_blocks * 512
                 continue
-            outcome, allocated = compress_file(path, st, staging)
+            if _locked_jsonl(path):
+                outcome, allocated = _compress_locked(path, st, staging)
+            else:
+                outcome, allocated = compress_file(path, st, staging)
             summary[outcome] += 1
             if outcome == "compressed":
                 summary["bytes_before"] += st.st_blocks * 512
