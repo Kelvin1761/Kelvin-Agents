@@ -23,10 +23,10 @@ def test_components_missing_and_simple_mean():
 
 def test_missing_data_and_vis():
     h = {'foreign_assessment': {'import_category': 'VIS'}, '_data': {}}
-    assert not foreign_shadow.is_visitor(h) and not tags.is_foreign(h)
+    assert foreign_shadow.is_visitor(h) and tags.is_foreign(h)
     a = foreign_shadow.assess(h, None, {})
     assert a['score'] is None and all(x is None for x in a['components'].values())
-    assert tags._foreign_tag(h) == []
+    assert tags._foreign_tag(h)
 
 
 def test_history_only_past_international_meeting_days(tmp_path):

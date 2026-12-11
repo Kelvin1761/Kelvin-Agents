@@ -719,16 +719,19 @@ def remind_foreign_horses(state: dict, state_path: Path, key: str, meeting_dir: 
         if record.get("foreign_reminded"):
             return
         found = []
+        scripts = PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_racing_engine.visitor import is_foreign  # 一個標準（12-11）
         for lf in sorted(meeting_dir.glob("Race_*_Logic.json")):
             horses = (json.loads(lf.read_text(encoding="utf-8")).get("horses") or {})
             for no, h in horses.items():
-                m = re.search(r"[A-Z](\d{3})$", str((h or {}).get("horse_code") or (h or {}).get("hkjc_horse_id") or ""))
-                if m and int(m.group(1)) >= 800:
+                if isinstance(h, dict) and is_foreign(h):
                     found.append(f"{lf.stem.split('_')[1]}場 {no}號 {h.get('horse_name', '')}")
         if found:
-            notify("🌏 HKJC 國際賽日：有外隊馬（本地資料不足，維度用中性 60，已加標籤）\n"
+            notify("🌏 HKJC 國際賽日：有外隊馬（冇本地往績嘅維度用外隊馬評估分入分，EXP-20261211-04）\n"
                    + "\n".join(found[:20])
-                   + "\n👉 記得檢查 HKJC formguide／全日出賽 PDF 有冇佢哋嘅海外往績，再決定點用（只用 HKJC 數據）")
+                   + "\n👉 dashboard tooltip 有「評估分入分第 N 名（中性做法第 M 名）」；賽後睇 forward 追蹤")
             record["foreign_reminded"] = True
             save_state(state_path, state)
     except Exception as exc:  # 提示失敗唔可以令賽前流程失敗

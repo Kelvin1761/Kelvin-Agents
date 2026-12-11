@@ -787,13 +787,7 @@ def _driver_label(key: str, good: bool, horse: dict, auto: dict) -> str:
     return ""
 
 
-FOREIGN_CODE_MIN = 800            # HKJC 畀訪港（外隊）馬嘅烙號數字（例如 J816）
-
-
-def is_foreign(horse: dict) -> bool:
-    code = str(horse.get("horse_code") or horse.get("hkjc_horse_id") or "")   # 後備：HK_2025_J816
-    m = re.search(r"[A-Z](\d{3})$", code)
-    return bool(m and int(m.group(1)) >= FOREIGN_CODE_MIN)
+from .visitor import is_foreign
 
 
 def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:

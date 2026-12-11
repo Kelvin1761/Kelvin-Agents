@@ -62,7 +62,13 @@ class HorseFacts:
     def _is_foreign_runner(self):
         """True for a visiting international runner: has real overseas race rows
         but no HKJC form. Such horses must NOT be penalised for missing HK-only
-        data (medical/coverage) — absence here is 'data N/A', not 'bad news'."""
+        data (medical/coverage) — absence here is 'data N/A', not 'bad news'.
+
+        兩類都算（12-11 統一）：官方訪港馬（`visitor.is_foreign`，一個標準），或者
+        冇香港往績但有真海外往績嘅新入口馬（PP）。只係「缺香港資料唔扣分」，唔係外隊定義。"""
+        from .visitor import is_foreign
+        if is_foreign(self.horse_data):
+            return True
         pdf = self.data.get("pdf_overseas_races") or self.horse_data.get("pdf_overseas_races") or []
         real = any(
             isinstance(r, dict) and any(

@@ -13,3 +13,9 @@ def test_foreign_detection_and_tag():
     out = tags._foreign_tag({"horse_code": "H821"})
     assert len(out) == 1 and out[0]["label"] == "外隊馬評估（未入分）" and out[0]["scored"] is False
     assert tags._foreign_tag({"horse_code": "K503"}) == []
+
+
+def test_official_category_takes_priority_over_legacy_code():
+    assert tags.is_foreign({"horse_code": "P411", "import_category": "VIS"})
+    assert not tags.is_foreign({"horse_code": "M901", "import_category": "PP"})
+    assert not tags.is_foreign({"_data": {"pdf_overseas_races": [{"rank": "1"}]}})

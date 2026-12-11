@@ -409,6 +409,7 @@ class AutoOutputTests(unittest.TestCase):
         # A visiting international runner: real overseas form, no HKJC form/medical.
         foreign = {
             "horse_name": "外國馬",
+            "horse_code": "M901",
             "jockey": "海外騎師",
             "trainer": "海外練馬師",
             "weight": "126",
@@ -424,6 +425,7 @@ class AutoOutputTests(unittest.TestCase):
         # Same horse but with NO real overseas rows (all-dash placeholder) and no HK data.
         blank = {
             **foreign,
+            "horse_code": "M101",
             "_data": {"pdf_overseas_races": [
                 {"date": "-", "track_dist": "-", "class_level": "-", "rank": "-",
                  "jockey": "-", "weight": "-", "time": "-", "margin": "-"}]},
