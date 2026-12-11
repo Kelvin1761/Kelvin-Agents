@@ -1243,7 +1243,23 @@ def run_lineup(
     return code
 
 
-def run_prerace(
+def _record_prerace_failure(state, state_path, meeting, meeting_dir, code, output):
+    key = f"{meeting['date']}|{meeting['venue']}"
+    record = state.setdefault("meetings", {}).setdefault(key, {})
+    temporary = code in (EXIT_TEMPORARY, 124)
+    streak = int(record.get("failure_streak") or 0) + 1
+    record.update({
+        "meeting_dir": str(meeting_dir) if meeting_dir else "", "last_prerace_attempt": stamp(),
+        "last_prerace_exit": code, "failure_streak": streak,
+        "recovery_pending": temporary or not record.get("failed_recovery_attempted", False),
+        "failed_recovery_due_ts": time.time() + (0 if temporary else 1200),
+        "last_failure_excerpt": str(output)[-1200:],
+    })
+    save_state(state_path, state)
+    return key, record, streak, temporary
+
+
+def _run_prerace_impl(
     state: dict,
     state_path: Path,
     *,
@@ -1251,6 +1267,7 @@ def run_prerace(
     force: bool = False,
     gate_mode: str = "strict",
     collect_speedpro: bool = True,
+    recovery: bool = False,
 ) -> int:
     try:
         with timed_prerace_step("discovery"):
@@ -1284,6 +1301,9 @@ def run_prerace(
         odds_capture = capture_prerace_odds(state, state_path, meeting, meeting_dir, "prerace")
     if not force and meeting_date == today and (odds_capture or {}).get("status") == "closed":
         log(f"HKJC pre-race dormant: all betting pools closed for {meeting['date']}")
+        record = state.setdefault("meetings", {}).setdefault(f"{meeting['date']}|{meeting['venue']}", {})
+        record["recovery_pending"] = False
+        save_state(state_path, state)
         set_control_outcome("dormant", reason="meeting_pools_closed", meeting=meeting["date"])
         return EXIT_OK
     # `field_change` 只會由 `run_lineup` 傳入：見 batch_extract 個閘度嘅說明。
@@ -1305,25 +1325,14 @@ def run_prerace(
         )
     collect_pipeline_timings(output)
     if code != 0:
-        key = f"{meeting['date']}|{meeting['venue']}"
-        record = state["meetings"].setdefault(key, {})
-        streak = int(record.get("failure_streak") or 0) + 1
-        temporary = code in (EXIT_TEMPORARY, 124)
-        record.update(
-            {
-                "meeting_dir": str(meeting_dir),
-                "last_prerace_attempt": stamp(),
-                "last_prerace_exit": code,
-                "failure_streak": streak,
-                "recovery_pending": temporary,
-                "last_failure_excerpt": output[-1200:],
-            }
-        )
-        save_state(state_path, state)
+        key, record, streak, temporary = _record_prerace_failure(
+            state, state_path, meeting, meeting_dir, code, output)
         # First failure is actionable; later retries stay quiet except for
         # periodic reminders so an unpublished formguide cannot flood Telegram.
         if not temporary or streak == 1 or streak % 6 == 0:
-            status = "資料未齊，30 分鐘後自動重試" if temporary else "需要人工檢查"
+            status = ("資料未齊，30 分鐘後自動重試" if temporary and record["recovery_pending"]
+                      else "約 30 分鐘後自動重試一次" if record["recovery_pending"]
+                      else "自動重試已用完，需要人工檢查")
             digest = readiness_digest(meeting_dir)
             parts = [
                 f"{'⏳' if temporary else '❌'} HKJC 未完成｜"
@@ -1349,6 +1358,7 @@ def run_prerace(
             snapshot = create_prediction_snapshot(meeting_dir)
     except Exception as exc:  # noqa: BLE001
         notify(f"❌ HKJC scoring 完成但 prediction snapshot 失敗：{exc}")
+        _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
     try:
@@ -1368,6 +1378,7 @@ def run_prerace(
             )
     except Exception as exc:  # noqa: BLE001
         notify(f"❌ HKJC prediction evidence 寫入失敗，Dashboard 已攔截：{exc}")
+        _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_evidence_failed")
         return EXIT_FAILED
     with timed_prerace_step("data_contract"):
@@ -1376,6 +1387,7 @@ def run_prerace(
         notify("⛔ HKJC 發佈已攔｜"
                f"{meeting['date']} {meeting['venue']}\n"
                "欄位級合約發現死欄位，唔會上板：\n" + "\n".join(blocking[:4]))
+        _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, "\n".join(blocking))
         set_control_outcome("failed", reason="data_contract_dead_field",
                             meeting=f"{meeting['date']}|{meeting['venue']}")
         return EXIT_FAILED
@@ -1383,6 +1395,7 @@ def run_prerace(
         deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
     if deploy_code != 0:
         notify(f"⏳ HKJC evidence 已保存但 Dashboard deploy 失敗：{deploy_output[-1200:]}")
+        _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, deploy_output)
         set_control_outcome("partial", reason="dashboard_deploy_failed")
         return EXIT_TEMPORARY
     with timed_prerace_step("mirror"):
@@ -1401,6 +1414,8 @@ def run_prerace(
             "last_mirror": mirror,
             "last_prerace_exit": 0,
             "failure_streak": 0,
+            "failed_recovery_attempted": False,
+            "failed_recovery_due_ts": 0,
             "recovery_pending": False,
             "last_failure_excerpt": "",
         }
@@ -1428,6 +1443,29 @@ def run_prerace(
     return EXIT_OK
 
 
+def run_prerace(state, state_path, *, meeting=None, **kwargs):
+    if meeting is None:
+        try:
+            meeting = discover_next_meeting()
+        except Exception as exc:
+            notify(f"⚠️ HKJC pre-race discovery 暫時失敗：{exc}")
+            set_control_outcome("partial", reason="racecard_discovery_failed")
+            return EXIT_TEMPORARY
+        if meeting is None:
+            set_control_outcome("dormant", reason="no_future_racecard")
+            return EXIT_OK
+    try:
+        return _run_prerace_impl(state, state_path, meeting=meeting, **kwargs)
+    except Exception as exc:
+        if meeting is not None:
+            try:
+                failed_dir = meeting_dir_for(meeting, create=False)
+            except Exception:  # noqa: BLE001 — 目錄有歧義都要登記復原
+                failed_dir = None
+            _record_prerace_failure(state, state_path, meeting, failed_dir, EXIT_FAILED, exc)
+        raise
+
+
 def _meeting_from_state_key(key: str) -> dict | None:
     try:
         date_text, venue = key.split("|", 1)
@@ -1448,9 +1486,13 @@ def _meeting_from_state_key(key: str) -> dict | None:
     }
 
 
+def hk_today():
+    return datetime.now(ZoneInfo("Asia/Hong_Kong")).date() if ZoneInfo else now_local().date()
+
+
 def run_recovery(state: dict, state_path: Path) -> int:
     """Retry only a due meeting previously classified as temporary/incomplete."""
-    today = now_local().date()
+    today = hk_today()
     pending: list[tuple[str, dict]] = []
     changed = False
     for key, record in state.get("meetings", {}).items():
@@ -1468,9 +1510,42 @@ def run_recovery(state: dict, state_path: Path) -> int:
         log("HKJC recovery dormant: no pending temporary failure")
         set_control_outcome("dormant", reason="no_pending_recovery")
         return EXIT_OK
-    key, meeting = sorted(pending, key=lambda item: item[0])[0]
+    # 賽前入口用 now_local() 判斷到期（見 _run_prerace_impl）；悉尼過咗午夜而香港仲係賽日嗰段，
+    # 入口會直接 dormant —— 復原唔好喺嗰段反覆揀同一場空跑（Sol 12-12 r4）。
+    runnable_from = now_local().date()
+    eligible = [(key, meeting) for key, meeting in pending
+                if date.fromisoformat(meeting["date"]) >= runnable_from
+                and time.time() >= state["meetings"][key].get("failed_recovery_due_ts", 0)
+                and (not state["meetings"][key].get("recovery_in_progress_ts")
+                     or time.time() - state["meetings"][key]["recovery_in_progress_ts"] >= 7200)]
+    if not eligible:
+        set_control_outcome("dormant", reason="recovery_not_due")
+        return EXIT_OK
+    key, meeting = min(eligible, key=lambda item: (state["meetings"][item[0]].get("last_recovery_ts", 0), item[0]))
+    record = state["meetings"][key]
+    record["last_recovery_ts"] = time.time()
+    record["recovery_in_progress_ts"] = time.time()
+    delayed = record.get("last_prerace_exit") not in (EXIT_TEMPORARY, 124)
+    save_state(state_path, state)
     log(f"HKJC self-recovery retry: {key}")
-    return run_prerace(state, state_path, meeting=meeting)
+    try:
+        result = run_prerace(state, state_path, meeting=meeting, recovery=True)
+    except Exception:
+        record = state["meetings"].setdefault(key, record)
+        record.pop("recovery_in_progress_ts", None)
+        if delayed:
+            record["failed_recovery_attempted"] = True
+            record["recovery_pending"] = False
+        save_state(state_path, state)
+        raise
+    record = state["meetings"].setdefault(key, record)
+    record.pop("recovery_in_progress_ts", None)
+    if delayed and result != EXIT_OK:
+        record["failed_recovery_attempted"] = True
+        if result not in (EXIT_TEMPORARY, 124):
+            record["recovery_pending"] = False
+    save_state(state_path, state)
+    return result
 
 
 def intraday_meeting_dirs(*, today: date | None = None) -> list[Path]:

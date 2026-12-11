@@ -386,6 +386,7 @@ def test_recovery_retries_pending_meeting(tmp_path: Path) -> None:
             "now_local",
             return_value=datetime(2026, 9, 5, 23, 30, tzinfo=timezone.utc),
         ),
+        mock.patch.object(schedule, "hk_today", return_value=date(2026, 9, 5)),
         mock.patch.object(schedule, "run_prerace", return_value=0) as prerace,
     ):
         assert schedule.run_recovery(state, state_path) == 0
@@ -809,3 +810,143 @@ def test_readiness_bypasses_normal_scan_and_is_read_once(tmp_path, monkeypatch):
     schedule.create_prediction_snapshot(meeting, at=datetime(2026, 12, 8, tzinfo=timezone.utc))
     assert 'Extraction_Readiness.json' not in scanned
     assert len(reads) == 1
+
+
+def test_failed_recovery_waits_and_runs_only_once(tmp_path, monkeypatch):
+    state_path = tmp_path / 'state.json'
+    state = {'meetings': {'2026-09-06|ShaTin': {
+        'recovery_pending': True, 'failed_recovery_due_ts': 1200}}}
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule.time, 'time', lambda: 1199)
+    def failed_run(*args, **kwargs):
+        record = state['meetings']['2026-09-06|ShaTin']
+        record.update(failed_recovery_attempted=True, recovery_pending=False)
+        return 1
+    run = mock.Mock(side_effect=failed_run)
+    monkeypatch.setattr(schedule, 'run_prerace', run)
+    assert schedule.run_recovery(state, state_path) == 0
+    run.assert_not_called()
+    monkeypatch.setattr(schedule.time, 'time', lambda: 1200)
+    assert schedule.run_recovery(state, state_path) == 1
+    assert state['meetings']['2026-09-06|ShaTin']['failed_recovery_attempted'] is True
+    assert schedule.run_recovery(state, state_path) == 0
+    assert run.call_count == 1
+
+
+def test_failed_prerace_arms_one_delayed_recovery(tmp_path, monkeypatch):
+    state = schedule.load_state(tmp_path / 'state.json')
+    meeting = {'date': '2026-09-06', 'venue': 'ShaTin', 'course': 'ST', 'url': 'fixture'}
+    monkeypatch.setattr(schedule, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule.time, 'time', lambda: 1000)
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *args, **kwargs: (1, 'extract_failed'))
+    monkeypatch.setattr(schedule, 'notify', lambda *args, **kwargs: None)
+    assert schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting, collect_speedpro=False) == 1
+    record = state['meetings']['2026-09-06|ShaTin']
+    assert record['recovery_pending'] and record['failed_recovery_due_ts'] == 2200
+    record['failed_recovery_attempted'] = True
+    assert schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting, collect_speedpro=False) == 1
+    assert not record['recovery_pending']
+
+
+@pytest.mark.parametrize("step", ["snapshot", "evidence", "gate", "deploy"])
+def test_post_pipeline_failure_registers_recovery(tmp_path, monkeypatch, step):
+    state = schedule.load_state(tmp_path / 'state.json')
+    meeting = {'date': '2026-09-06', 'venue': 'ShaTin', 'url': 'fixture'}
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
+    monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {})
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (0, 'ok'))
+    monkeypatch.setattr(schedule, 'notify', lambda *a, **k: None)
+    def fail(*a, **k):
+        raise ValueError('test failure')
+    monkeypatch.setattr(schedule, 'create_prediction_snapshot', fail if step == 'snapshot' else lambda *a: tmp_path)
+    monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', fail if step == 'evidence' else lambda **k: {})
+    monkeypatch.setattr(schedule, 'check_data_contract', lambda *a: ['dead'] if step == 'gate' else [])
+    monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a: (1, 'failed'))
+    assert schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting, collect_speedpro=False) == (75 if step == 'deploy' else 1)
+    assert state['meetings']['2026-09-06|ShaTin']['recovery_pending']
+
+
+def test_recovery_is_fair_and_temporary_failure_rearms(tmp_path, monkeypatch):
+    state = {'meetings': {key: {'recovery_pending': True, 'failed_recovery_due_ts': 1, 'last_prerace_exit': 1} for key in ('2026-09-06|ShaTin', '2026-09-07|HappyValley')}}
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule.time, 'time', lambda: 100)
+    seen = []
+    def run(state, path, *, meeting, recovery):
+        key = f"{meeting['date']}|{meeting['venue']}"
+        seen.append(key)
+        state['meetings'][key]['failed_recovery_attempted'] = True
+        schedule._record_prerace_failure(state, path, meeting, tmp_path, 75, 'temporary')
+        return 75
+    monkeypatch.setattr(schedule, 'run_prerace', run)
+    schedule.run_recovery(state, tmp_path / 'state.json')
+    assert state['meetings'][seen[0]]['recovery_pending']
+    schedule.run_recovery(state, tmp_path / 'state.json')
+    assert seen == ['2026-09-06|ShaTin', '2026-09-07|HappyValley']
+
+
+
+def test_interrupted_recovery_retries_after_marker_expires(tmp_path, monkeypatch):
+    key = '2026-09-06|ShaTin'
+    record = {'recovery_pending': True, 'last_prerace_exit': 1}
+    state = {'meetings': {key: record}}
+    clock = [10000]
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(schedule, 'run_prerace', mock.Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        schedule.run_recovery(state, tmp_path / 'state.json')
+    assert record['recovery_pending'] and not record.get('failed_recovery_attempted')
+    monkeypatch.setattr(schedule, 'run_prerace', mock.Mock(return_value=1))
+    assert schedule.run_recovery(state, tmp_path / 'state.json') == 0
+    clock[0] += 7201
+    assert schedule.run_recovery(state, tmp_path / 'state.json') == 1
+    assert record['failed_recovery_attempted'] and not record['recovery_pending']
+
+
+def test_prerace_exception_registers_recovery(tmp_path, monkeypatch):
+    meeting = {'date': '2026-09-06', 'venue': 'ShaTin'}
+    state = {'meetings': {}}
+    monkeypatch.setattr(schedule, '_run_prerace_impl', mock.Mock(side_effect=TimeoutError('publication lock')))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
+    with pytest.raises(TimeoutError):
+        schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting)
+    assert state['meetings']['2026-09-06|ShaTin']['recovery_pending']
+
+
+def test_recovery_discards_past_hk_meeting(tmp_path, monkeypatch):
+    state = {'meetings': {'2026-09-06|ShaTin': {'recovery_pending': True}}}
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 7))
+    assert schedule.run_recovery(state, tmp_path / 'state.json') == 0
+    assert not state['meetings']['2026-09-06|ShaTin']['recovery_pending']
+
+
+def test_recovery_exception_settles_one_shot(tmp_path, monkeypatch):
+    # Sol r3：普通例外唔可以跳過一次性結算（否則標記過期後會再跑）；KeyboardInterrupt 照舊當中斷。
+    key = '2026-09-06|ShaTin'
+    record = {'recovery_pending': True, 'last_prerace_exit': 1}
+    state = {'meetings': {key: record}}
+    monkeypatch.setattr(schedule, 'now_local', lambda: datetime(2026, 9, 5, tzinfo=timezone.utc))
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 9, 5))
+    monkeypatch.setattr(schedule.time, 'time', lambda: 10000)
+    monkeypatch.setattr(schedule, 'run_prerace', mock.Mock(side_effect=RuntimeError('boom')))
+    with pytest.raises(RuntimeError):
+        schedule.run_recovery(state, tmp_path / 'state.json')
+    assert record['failed_recovery_attempted'] and not record['recovery_pending']
+    assert 'recovery_in_progress_ts' not in record
+
+
+def test_prerace_exception_registers_recovery_when_dir_ambiguous(tmp_path, monkeypatch):
+    meeting = {'date': '2026-09-06', 'venue': 'ShaTin'}
+    state = {'meetings': {}}
+    monkeypatch.setattr(schedule, '_run_prerace_impl', mock.Mock(side_effect=TimeoutError('publication lock')))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', mock.Mock(side_effect=RuntimeError('ambiguous meeting dir')))
+    with pytest.raises(TimeoutError):
+        schedule.run_prerace(state, tmp_path / 'state.json', meeting=meeting)
+    assert state['meetings']['2026-09-06|ShaTin']['recovery_pending']

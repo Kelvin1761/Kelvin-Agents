@@ -332,7 +332,7 @@ def test_formguide_retries_exhausted_preserves_old_file(tmp_path, monkeypatch):
     monkeypatch.setattr(batch.subprocess, 'run', run)
     monkeypatch.setattr(batch.time, 'sleep', lambda seconds: None)
     result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=float('inf'))
-    assert calls == [60, 120, 30, 30]
+    assert calls == [90, 90, 90, 90]
     assert result['formguide_state'] == 'kept'
     assert path.read_text() == valid
 
@@ -344,7 +344,7 @@ def test_formguide_retry_deadline_prevents_retry(tmp_path, monkeypatch):
         return _completed('')
     monkeypatch.setattr(batch.subprocess, 'run', run)
     result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=0)
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert result['formguide_state'] == 'missing'
 
 
@@ -361,7 +361,7 @@ def test_each_race_gets_initial_fetch_and_own_retry_window(tmp_path, monkeypatch
     monkeypatch.setattr(batch.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     for race in (1, 2):
         batch.extract_single_race(race, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
-    assert calls == [60, 120, 30, 30] * 2
+    assert calls == [90, 90, 87, 84] * 2
 
 
 def test_formguide_nonzero_preserves_error_without_retry(tmp_path, monkeypatch):
@@ -376,5 +376,30 @@ def test_formguide_nonzero_preserves_error_without_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(batch.subprocess, "run", run)
     result = batch.extract_single_race(1, "https://x/?racedate=2026/12/07&Racecourse=ST", str(tmp_path), "12-07")
     assert len(calls) == 2
-    assert calls[1] == 120
+    assert calls[1] == 90
     assert "exit=7" in result["errors"][-1] and "network broke" in result["errors"][-1]
+
+
+
+def test_first_formguide_attempt_obeys_deadline(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: 100)
+    monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **k: calls.append(k['timeout']) or _completed(''))
+    batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=140)
+    assert calls == [90, 40]  # 後續輪剩 <70s 唔開（內層最壞 63s 會被截斷）
+
+
+def test_later_formguide_timeout_keeps_previous_result(tmp_path, monkeypatch):
+    # Sol r4：後續輪 subprocess 逾時要保留前一輪暫缺結果，唔可以拋出變硬失敗。
+    clock = [100.0]
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(batch.time, 'sleep', lambda s: None)
+    calls = []
+    def fake_run(*a, **k):
+        calls.append(k['timeout'])
+        if len(calls) == 3:
+            raise batch.subprocess.TimeoutExpired(a[0], k['timeout'])
+        return _completed('')
+    monkeypatch.setattr(batch.subprocess, 'run', fake_run)
+    batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=1000)
+    assert len(calls) == 3

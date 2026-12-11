@@ -285,3 +285,26 @@ def test_late_final_refreshes_get_their_own_slot_and_role(tmp_path, capsys) -> N
         assert payload["detail"]["command"][-2:] == ["--freshness-role", "final_refresh"]
         seen.append(payload["scheduled_slot"])
     assert len(set(seen)) == 4   # never collapsed into one duplicate-skipped slot
+
+
+@pytest.mark.parametrize("state,expected", [(RunState.FAILED, 2), (RunState.SUCCEEDED, 1), (RunState.RUNNING, 1)])
+def test_hkjc_recovery_only_moves_past_failed(tmp_path, state, expected):
+    identity = RunIdentity(Domain.HKJC, 'recovery', date(2026, 9, 9), '09:00')
+    _write_manifest(tmp_path, identity, state)
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
+
+
+def test_hkjc_recovery_third_identity_keeps_immediate_retry(tmp_path):
+    identity = RunIdentity(Domain.HKJC, 'recovery', date(2026, 9, 9), '09:00')
+    for attempt in (1, 2):
+        _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.FAILED)
+    request = M._next_request(RunRequest(identity, Operation.RECOVER), tmp_path, RetryPolicy(max_attempts=3))
+    calls = []
+    class Adapter:
+        def execute(self, request):
+            calls.append(request.identity.attempt)
+            return OperationResult(RunState.PARTIAL if len(calls) == 1 else RunState.SUCCEEDED,
+                                   'test', detail={'exit_code': 75 if len(calls) == 1 else 0})
+    assert M.execute_with_retry(Adapter(), request, RetryPolicy(max_attempts=3)).state is RunState.SUCCEEDED
+    assert calls == [3, 4]

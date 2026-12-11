@@ -261,7 +261,7 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
     try:
         rc_result = subprocess.run(
             [VENV_PYTHON, RACECARD_SCRIPT, racecard_url],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=90,
             encoding='utf-8', env=SUBPROCESS_ENV
         )
         # The racecard script historically prints errors but exits zero.
@@ -289,15 +289,22 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
         # shorter retry timeout bound lock occupancy even if HKJC stalls later.
         deadline = retry_deadline
         for attempt in range(3):
-            if attempt:
-                remaining = deadline - time.monotonic()
-                if remaining < 30:
-                    break
-            fg_result = subprocess.run(
-                [VENV_PYTHON, FORMGUIDE_SCRIPT, formguide_url],
-                capture_output=True, text=True, timeout=120 if attempt == 0 else 30,
-                encoding='utf-8', env=SUBPROCESS_ENV
-            )
+            remaining = deadline - time.monotonic() if deadline is not None else 90
+            # 內層 Playwright 最壞 60s 導航＋3s 等＋解析：唔夠 70s 就唔開新一輪，免得截斷變硬失敗。
+            if remaining < (30 if attempt == 0 else 70):
+                if attempt == 0:
+                    raise TimeoutError("formguide deadline has less than 30 seconds remaining")
+                break
+            try:
+                fg_result = subprocess.run(
+                    [VENV_PYTHON, FORMGUIDE_SCRIPT, formguide_url],
+                    capture_output=True, text=True, timeout=min(90, remaining),
+                    encoding='utf-8', env=SUBPROCESS_ENV
+                )
+            except subprocess.TimeoutExpired:
+                if attempt == 0:
+                    raise
+                break  # 後續輪逾時：保留前一輪（暫缺）結果，唔好升格做硬失敗（Sol 12-12 r4）
             lines = (fg_result.stdout or '').splitlines(keepends=True)
             content = ''.join(l for l in lines if "Extracting form guide using Playwright" not in l)
             error = _content_error(content, 'Formguide', race_no)
@@ -388,7 +395,7 @@ def extract_starter_pdf(date_yyyymmdd, output_dir, date_prefix):
     try:
         result = subprocess.run(
             [VENV_PYTHON, STARTER_PDF_SCRIPT, date_yyyymmdd],
-            capture_output=True, text=True, timeout=90,
+            capture_output=True, text=True, timeout=180,
             encoding='utf-8', env=SUBPROCESS_ENV
         )
     except (subprocess.SubprocessError, OSError) as exc:

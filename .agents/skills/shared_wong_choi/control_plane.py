@@ -238,7 +238,9 @@ def _next_request(
             )
             continue
         if (
-            force
+            (force or (candidate.identity.domain is Domain.HKJC
+                       and candidate.identity.mode == "recovery"
+                       and existing.state is RunState.FAILED))
             and existing.state in TERMINAL_STATES
             and candidate.identity.attempt < FORCE_ATTEMPT_CEILING
         ):
@@ -263,7 +265,9 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
             and isinstance(exit_code, int)
             and retry.should_retry(
                 exit_code=exit_code,
-                attempt=current.identity.attempt,
+                attempt=(current.identity.attempt - request.identity.attempt + 1
+                         if request.identity.domain is Domain.HKJC and request.identity.mode == "recovery"
+                         else current.identity.attempt),
             )
         ):
             return result
@@ -349,7 +353,10 @@ def main(
     state_root = args.state_root.expanduser().resolve()
     retry = RetryPolicy(max_attempts=args.max_attempts)
     if not args.dry_run:
-        request = _next_request(request, state_root, retry, force=args.force)
+        request = _next_request(
+            request, state_root, retry,
+            force=args.force,
+        )
 
     root = repo_root or Path(__file__).resolve().parents[3]
     adapter = create_adapter(domain, root, state_root)
