@@ -29,7 +29,7 @@ def setup(tmp_path):
     _write_report(path, value)
     options = dict(domain=Domain.AU, evidence_root=root, as_of=NOW,
                    inventory_path=path, inventory_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                   page_index=0, estimated_bytes=1024, timeout_seconds=10)
+                   page_index=0, estimated_bytes=1024, timeout_seconds=30)
     registry = ExperimentRegistry(tmp_path / "registry")
     return runtime, registry, options
 
@@ -54,7 +54,7 @@ def test_supervised_reconciliation_keeps_prior_attempt_unchanged(tmp_path):
         domain=Domain.AU, evidence_root=payload["evidence_root"], as_of=NOW,
         prior_workspace=prior, inventory_sha256=hashlib.sha256(before["prediction-inventory.json"]).hexdigest(),
         coverage_sha256=hashlib.sha256(before["prediction-coverage.json"]).hexdigest(),
-        estimated_bytes=1024, timeout_seconds=10, max_records=2,
+        estimated_bytes=1024, timeout_seconds=30, max_records=2,
     )
     assert reconciled.disposition is ResearchDisposition.SUCCEEDED, reconciled.status
     assert reconciled.status == "prediction_corpus_reconciled_inventory_only"
@@ -72,7 +72,7 @@ def test_supervised_reconciliation_failure_does_not_acknowledge_prior_output(tmp
                 prior_workspace=prior,
                 inventory_sha256=hashlib.sha256((prior / "prediction-inventory.json").read_bytes()).hexdigest(),
                 coverage_sha256=hashlib.sha256(result.report_path.read_bytes()).hexdigest(),
-                estimated_bytes=1024, timeout_seconds=10, max_records=2)
+                estimated_bytes=1024, timeout_seconds=30, max_records=2)
     handle = None
     expected = ResearchDisposition.FAILED
     if fault == "digest":

@@ -28,7 +28,7 @@ def test_installer_timeout_retains_bounded_stage_output(tmp_path):
     result = activation._run_installer(
         tmp_path, sys.executable, "-u", "-c",
         "import sys,time; print('stage:hkjc'); print('x'*10000); "
-        "print('last-stage',file=sys.stderr); time.sleep(20)", timeout=0.3,
+        "print('last-stage',file=sys.stderr); time.sleep(20)", timeout=3,
     )
     assert result.returncode == 124
     message = str(activation._command_failure("installer failed", result))

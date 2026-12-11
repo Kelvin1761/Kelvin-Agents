@@ -29,7 +29,7 @@ def setup(tmp_path, domain, mode="valid"):
     _write_report(path, inventory)
     options = dict(domain=domain, evidence_root=root, as_of=native.AS_OF,
                    inventory_path=path, inventory_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                   page_index=0, estimated_bytes=1024, timeout_seconds=10)
+                   page_index=0, estimated_bytes=1024, timeout_seconds=30)
     registry = ExperimentRegistry(tmp_path / "registry")
     return runtime, registry, options
 

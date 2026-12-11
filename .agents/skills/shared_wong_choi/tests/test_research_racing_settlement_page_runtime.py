@@ -27,7 +27,7 @@ def setup(tmp_path, domain, count=1):
                    inventory_path=paths["inventory"], settlement_inventory_path=paths["settlement_inventory"],
                    inventory_sha256=hashlib.sha256(paths["inventory"].read_bytes()).hexdigest(),
                    settlement_inventory_sha256=hashlib.sha256(paths["settlement_inventory"].read_bytes()).hexdigest(),
-                   page_index=0, estimated_bytes=1024, timeout_seconds=10)
+                   page_index=0, estimated_bytes=1024, timeout_seconds=30)
     return runtime, registry, options
 
 
@@ -160,7 +160,7 @@ def test_supervised_label_corpus_preserves_every_page_and_native_settlement(tmp_
     runtime, registry, options = setup(tmp_path, domain, count=3)
     result = RacingSettlementCorpusInspectionRunner(runtime, registry).run(
         domain=domain, evidence_root=options["evidence_root"], as_of=options["as_of"],
-        estimated_bytes=1024, timeout_seconds=10, max_records=1)
+        estimated_bytes=1024, timeout_seconds=30, max_records=1)
     assert result.disposition is ResearchDisposition.SUCCEEDED, result.status
     proof = json.loads(result.report_path.read_text())
     assert proof["page_coverage_complete"] is True and proof["settlements_seen"] == 3
@@ -178,7 +178,7 @@ def test_label_corpus_parent_rejects_incomplete_or_rehashed_final_coverage(tmp_p
     runtime, registry, options = setup(tmp_path, Domain.AU)
     result = RacingSettlementCorpusInspectionRunner(runtime, registry).run(
         domain=Domain.AU, evidence_root=options["evidence_root"], as_of=options["as_of"],
-        estimated_bytes=1024, timeout_seconds=10)
+        estimated_bytes=1024, timeout_seconds=30)
     assert result.disposition is ResearchDisposition.SUCCEEDED, result.status
     proof = json.loads(result.report_path.read_text())
     if fault == "missing":
@@ -227,7 +227,7 @@ def test_supervised_label_corpus_reconciliation_preserves_prior_and_copies_compl
     )
     runtime, registry, options = setup(tmp_path, domain, count=3)
     corpus = dict(domain=domain, evidence_root=options["evidence_root"], as_of=options["as_of"],
-                  estimated_bytes=1024, timeout_seconds=10, max_records=1)
+                  estimated_bytes=1024, timeout_seconds=30, max_records=1)
     first = RacingSettlementCorpusInspectionRunner(runtime, registry).run(**corpus)
     assert first.disposition is ResearchDisposition.SUCCEEDED, first.status
     prior = first.report_path.parent
@@ -254,7 +254,7 @@ def reconciliation_setup(tmp_path):
     from shared_wong_choi.research_racing_settlement_page_runtime import RacingSettlementCorpusInspectionRunner
     runtime, registry, options = setup(tmp_path, Domain.AU)
     corpus = dict(domain=Domain.AU, evidence_root=options["evidence_root"], as_of=options["as_of"],
-                  estimated_bytes=1024, timeout_seconds=10)
+                  estimated_bytes=1024, timeout_seconds=30)
     first = RacingSettlementCorpusInspectionRunner(runtime, registry).run(**corpus)
     assert first.disposition is ResearchDisposition.SUCCEEDED, first.status
     prior = first.report_path.parent

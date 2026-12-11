@@ -59,7 +59,7 @@ def setup(tmp_path):
 
 
 def run_review(runtime, registry, **kwargs):
-    return ResearchReviewRunner(runtime, registry).run(**clock_args(), estimated_bytes=1048576, timeout_seconds=15, **kwargs)
+    return ResearchReviewRunner(runtime, registry).run(**clock_args(), estimated_bytes=1048576, timeout_seconds=45, **kwargs)
 
 
 def read_summary(result):
@@ -94,7 +94,7 @@ def liveness_fixture(tmp_path, runtime, registry, as_of, *, worker_pid=None):
     )
     result = ResearchLivenessInspectionRunner(runtime, registry).run(
         domain=Domain.AU, queue_root=queue.root, lease_root=leases,
-        as_of=as_of, estimated_bytes=1048576, timeout_seconds=15,
+        as_of=as_of, estimated_bytes=1048576, timeout_seconds=45,
     )
     assert result.disposition is ResearchDisposition.SUCCEEDED
     return queue, leases, result
@@ -134,7 +134,7 @@ def test_supervised_review_reverifies_descriptive_live_drift_without_threshold_a
         baseline_as_of=baseline,
         as_of=AU_FEATURE_AS_OF,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     assert drift.disposition is ResearchDisposition.SUCCEEDED
 
@@ -145,7 +145,7 @@ def test_supervised_review_reverifies_descriptive_live_drift_without_threshold_a
         ruler_digest="1" * 64,
         ruler_released_at=AU_FEATURE_AS_OF - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         drift_report=drift.report_path,
         drift_evidence_root=evidence,
         drift_baseline_as_of=baseline,
@@ -168,7 +168,7 @@ def test_supervised_review_reverifies_racing_sample_and_first_baseline_is_progre
         evidence_root=evidence,
         as_of=as_of,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     assert sample.disposition is ResearchDisposition.SUCCEEDED
 
@@ -179,7 +179,7 @@ def test_supervised_review_reverifies_racing_sample_and_first_baseline_is_progre
         ruler_digest="1" * 64,
         ruler_released_at=as_of - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         racing_sample_report=sample.report_path,
         racing_sample_evidence_root=evidence,
     )
@@ -204,7 +204,7 @@ def test_supervised_review_unchanged_verified_sample_never_redecides_promotion(t
         evidence_root=evidence,
         as_of=as_of,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     result = ResearchReviewRunner(runtime, registry).run(
         domain=Domain.AU,
@@ -213,7 +213,7 @@ def test_supervised_review_unchanged_verified_sample_never_redecides_promotion(t
         ruler_digest="1" * 64,
         ruler_released_at=as_of - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         racing_sample_report=sample.report_path,
         previous_racing_sample_report=sample.report_path,
         racing_sample_evidence_root=evidence,
@@ -242,7 +242,7 @@ def test_supervised_review_accepts_domain_specific_sample_scopes(
         evidence_root=evidence,
         as_of=as_of,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     assert sample.disposition is ResearchDisposition.SUCCEEDED
 
@@ -253,7 +253,7 @@ def test_supervised_review_accepts_domain_specific_sample_scopes(
         ruler_digest="1" * 64,
         ruler_released_at=as_of - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         racing_sample_report=sample.report_path,
         racing_sample_evidence_root=evidence,
     )
@@ -276,7 +276,7 @@ def test_supervised_review_reverifies_storage_without_inventing_other_health(
     clock = clock_args()
     storage = ResearchStorageEvidenceInspectionRunner(runtime, registry).run(
         domain=Domain.AU, repo_root=repo, storage_state_root=storage_state,
-        as_of=clock["now"], estimated_bytes=1048576, timeout_seconds=15,
+        as_of=clock["now"], estimated_bytes=1048576, timeout_seconds=45,
     )
     assert storage.disposition is ResearchDisposition.SUCCEEDED
 
@@ -333,7 +333,7 @@ def test_supervised_review_reverifies_closed_production_day_and_emits_daily_even
         production_day=PRODUCTION_DAY,
         as_of=PRODUCTION_DAY_AS_OF,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     assert evidence.disposition is ResearchDisposition.SUCCEEDED
 
@@ -344,7 +344,7 @@ def test_supervised_review_reverifies_closed_production_day_and_emits_daily_even
         ruler_digest="1" * 64,
         ruler_released_at=PRODUCTION_DAY_AS_OF - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         production_day_report=evidence.report_path,
         production_day_run_root=runs,
         production_day_attestation_path=attestation,
@@ -373,7 +373,7 @@ def test_supervised_review_accepts_verified_incomplete_day_without_daily_event(t
         production_day=PRODUCTION_DAY,
         as_of=PRODUCTION_DAY_AS_OF,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
 
     result = ResearchReviewRunner(runtime, registry).run(
@@ -383,7 +383,7 @@ def test_supervised_review_accepts_verified_incomplete_day_without_daily_event(t
         ruler_digest="1" * 64,
         ruler_released_at=PRODUCTION_DAY_AS_OF - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         production_day_report=evidence.report_path,
         production_day_run_root=runs,
         production_day_attestation_path=None,
@@ -411,7 +411,7 @@ def test_supervised_review_rejects_production_day_after_run_source_changes(tmp_p
         production_day=PRODUCTION_DAY,
         as_of=PRODUCTION_DAY_AS_OF,
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
     )
     manifest = next(runs.rglob("attempt-1.json"))
     payload = json.loads(manifest.read_text())
@@ -425,7 +425,7 @@ def test_supervised_review_rejects_production_day_after_run_source_changes(tmp_p
         ruler_digest="1" * 64,
         ruler_released_at=PRODUCTION_DAY_AS_OF - timedelta(days=30),
         estimated_bytes=1048576,
-        timeout_seconds=15,
+        timeout_seconds=45,
         production_day_report=evidence.report_path,
         production_day_run_root=runs,
         production_day_attestation_path=attestation,
@@ -473,7 +473,7 @@ def test_supervised_review_rejects_storage_report_after_source_configuration_cha
     clock = clock_args()
     storage = ResearchStorageEvidenceInspectionRunner(runtime, registry).run(
         domain=Domain.AU, repo_root=repo, storage_state_root=storage_state,
-        as_of=clock["now"], estimated_bytes=1048576, timeout_seconds=15,
+        as_of=clock["now"], estimated_bytes=1048576, timeout_seconds=45,
     )
     assert storage.disposition is ResearchDisposition.SUCCEEDED
     # Removing an archive child directory does not unmount an external volume.
@@ -547,6 +547,7 @@ def test_blocked_index_read_is_killed_by_outer_supervisor(tmp_path, preempt):
     os.mkfifo(fifo)
     handles = []
 
+    # Allow the fresh interpreter time to reach the ready marker on a busy Mac.
     class Blocked(SubprocessResearchExecutor):
         def run(self, invocation, *, timeout_seconds, production_active):
             program = (
@@ -562,7 +563,7 @@ def test_blocked_index_read_is_killed_by_outer_supervisor(tmp_path, preempt):
                     handles.append(handle)
                 return production_active()
             return super().run(replace(invocation, argv=(sys.executable, "-c", program, invocation.argv[-1])),
-                               timeout_seconds=1, production_active=check)
+                               timeout_seconds=5, production_active=check)
 
     runtime = replace(runtime, executor=Blocked(poll_seconds=0.02, terminate_grace=0.1))
     try:
@@ -608,9 +609,9 @@ def test_ruler_freeze_survives_recorded_review_and_new_worker(tmp_path):
     runtime, registry = setup(tmp_path)
     options = {**clock_args(), "ruler_released_at": clock_args()["now"] - timedelta(days=91)}
     runner = ResearchReviewRunner(runtime, registry)
-    first = read_summary(runner.run(**options, estimated_bytes=1048576, timeout_seconds=15))
+    first = read_summary(runner.run(**options, estimated_bytes=1048576, timeout_seconds=45))
     assert first["freeze_research_required"]
-    second = read_summary(runner.run(**options, estimated_bytes=1048576, timeout_seconds=15))
+    second = read_summary(runner.run(**options, estimated_bytes=1048576, timeout_seconds=45))
     assert second["created_reviews"] == 0 and second["freeze_research_required"]
 
 

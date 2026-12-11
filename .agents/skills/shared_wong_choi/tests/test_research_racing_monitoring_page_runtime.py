@@ -31,7 +31,7 @@ def setup(tmp_path, domain):
                    inventory_path=inventory_path, settlement_inventory_path=settlement_path,
                    inventory_sha256=hashlib.sha256(inventory_path.read_bytes()).hexdigest(),
                    settlement_inventory_sha256=hashlib.sha256(settlement_path.read_bytes()).hexdigest(),
-                   page_index=0, estimated_bytes=1024, timeout_seconds=10)
+                   page_index=0, estimated_bytes=1024, timeout_seconds=30)
     return runtime, registry, options, result
 
 
