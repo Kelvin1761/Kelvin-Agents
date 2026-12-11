@@ -33,6 +33,8 @@ import shutil
 from pathlib import Path
 from datetime import datetime
 
+USE_OFFICIAL_SETTLE_FIX = os.environ.get("USE_OFFICIAL_SETTLE_FIX") == "1"
+
 # ── Constants ────────────────────────────────────────────────────────────
 
 # Known trial venue keywords (case-insensitive substring match)
@@ -409,6 +411,8 @@ def _enrich_speed_pos_from_formguide(fg_text: str, horse: dict):
     """
     header = _formguide_header(fg_text, horse['num'])
     if header is None:
+        return
+    if USE_OFFICIAL_SETTLE_FIX and 'SpeedPosSource: map_position_v1' not in header:
         return
     m = re.search(r'SpeedPos:\s*(\d+)\b', header)
     if m:
