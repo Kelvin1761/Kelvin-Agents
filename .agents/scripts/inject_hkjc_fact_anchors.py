@@ -2752,6 +2752,13 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         # naturally from older evidence towards the latest run.
         l400_str = '→'.join(f"{v:.2f}" for v in reversed(trends['l400_values']))
         lines.append(f"  L400: （最舊 → 最新）{l400_str} → 趨勢: {trends['l400_trend']}")
+        l400_races = [r for r in races[:6] if r['sectionals'].get('L400')]
+        contexts = []
+        for r in reversed(l400_races):
+            venue = normalize_venue_surface(r.get('venue', '')) or '場地未知'
+            distance = r.get('distance') or '距離未知'
+            contexts.append(f"{venue} {distance}m" if distance != '距離未知' else f"{venue} 距離未知")
+        lines.append(f"  L400 各仗場地／路程（最舊 → 最新）: {' → '.join(contexts)}；跨場地或路程比較須小心")
     
     if trends['energy_values']:
         e_str = '→'.join(str(v) for v in reversed(trends['energy_values']))
@@ -3104,6 +3111,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         lines.append(f"")
         lines.append(f"🔗 **賽績線:**")
         lines.append(f"  **綜合評估:** {form_lines_data['rating']} (對手強度分／有效對手數: {form_lines_data['stats']})")
+        lines.append("  強度分：超強組 2 分、強組 1 分、中組 0.5 分、弱組 0 分；沒有後續賽績不計入。")
         if form_lines_data.get("as_of_date"):
             lines.append(f"  **後續賽績截點（不含）:** {form_lines_data['as_of_date']}")
         lines.append(f"")

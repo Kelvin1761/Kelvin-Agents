@@ -27,3 +27,36 @@ def test_middle_section_from_r3_facts_is_not_a_late_fade():
     # R3 #5: 400-800m +0.53s, 800-1200m -0.16s.
     assert facts._slow_section_description(1, 3) == '中段較慢'
     assert facts._slow_section_description(2, 3) == '末段較慢'
+
+
+def test_l400_context_preserves_scoring_trend_and_aligns_missing_runs():
+    races = [
+        {'sectionals': {'L400': 23.1}, 'venue': 'HV', 'distance': 1650, 'energy': 0, 'date': '01/11/2026'},
+        {'sectionals': {}, 'venue': 'ST', 'distance': 1200, 'energy': 0, 'date': '01/11/2026'},
+        {'sectionals': {'L400': 22.5}, 'venue': 'ST', 'distance': 1600, 'energy': 0, 'date': '01/11/2026'},
+    ]
+    horse = {'num': 1, 'name': '例子', 'jockey': '騎師', 'weight': 120, 'barrier': 1, 'races': races}
+    block = facts.generate_horse_block(horse, '跑馬地', 1650, race_date='2026-12-09')
+    assert '22.50→23.10 → 趨勢: 衰退中' in block
+    assert '沙田 1600m → 跑馬地 1650m' in block
+    assert '沙田 1200m →' not in block
+
+
+def test_weighted_formline_score_explains_weak_opponents():
+    from hkjc_formline_dedupe import strength_rating
+    rows = [{'strength': '超強組'}] * 6 + [{'strength': '中組'}] * 2 + [{'strength': '弱組'}] * 5
+    assert strength_rating(rows) == ('✅✅ 極強', '13/13')
+    horse = {'num': 1, 'name': '例子', 'jockey': '騎師', 'weight': 120, 'barrier': 1, 'races': []}
+    data = {'rating': '✅✅ 極強', 'stats': '13/13', 'table_lines': []}
+    block = facts.generate_horse_block(horse, '跑馬地', 1650, profile_data={'entries': [{'date': '01/11/26'}]}, form_lines_data=data, race_date='2026-12-09')
+    assert '超強組 2 分' in block and '弱組 0 分' in block
+
+
+def test_l400_context_line_does_not_change_skeleton_trend_parse():
+    """新加嘅「L400 各仗場地／路程」顯示行唔可以被 skeleton 當成 l400_trend（入分輸入）。"""
+    import importlib.util as iu
+    p = Path(__file__).resolve().parents[2] / 'skills/hkjc_racing/hkjc_wong_choi/scripts/create_hkjc_logic_skeleton.py'
+    sp = iu.spec_from_file_location('hk_skel_guard', p); sk = iu.module_from_spec(sp); sp.loader.exec_module(sk)
+    block = ("  L400: （最舊 → 最新）23.10→22.90 → 趨勢: 上升軌 ✅\n"
+             "  L400 各仗場地／路程（最舊 → 最新）: 沙田草地 1200m → 跑馬地 1650m；跨場地或路程比較須小心\n")
+    assert sk.parse_trends(block)['l400_trend'] == '（最舊 → 最新）23.10→22.90 → 趨勢: 上升軌 ✅'
