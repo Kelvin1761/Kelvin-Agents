@@ -9,6 +9,7 @@ from .live_priors import (
     temporal_source_is_safe,
     EMBEDDED_LOGIC_PRIOR,
 )
+from .margins import to_lengths
 from . import scoring
 from .scoring import (clip_score, parse_float, parse_record)
 
@@ -248,42 +249,7 @@ class HorseFacts:
         return runs
 
     def _margin_to_float(self, value):
-        text = str(value or "").strip()
-        if not text or text in {"-", "--", "N/A"}:
-            return None
-        if "平頭馬" in text:
-            return 0.0
-        if "短馬頭位" in text:
-            return 0.05
-        if "頭位" in text:
-            return 0.1
-        if "頸位" in text:
-            return 0.25
-        if "多個馬位" in text:
-            return 8.0
-
-        total = 0.0
-        matched = False
-        for part in text.split("-"):
-            part = part.strip()
-            if not part:
-                continue
-            if "/" in part:
-                numerator, denominator = part.split("/", 1)
-                try:
-                    total += float(numerator) / float(denominator)
-                    matched = True
-                except ValueError:
-                    continue
-                continue
-            try:
-                total += float(part)
-                matched = True
-            except ValueError:
-                continue
-        if matched:
-            return total
-        return None
+        return to_lengths(value, many=8.0)
 
     def _has_recovery_evidence(self):
         finishes = [int(item) for item in re.findall(r"\b\d+\b", str(self.horse_data.get("last_6_finishes") or ""))[:3]]
@@ -334,27 +300,16 @@ class HorseFacts:
             """今馬當日負幾多個馬位（正值=落後咁多；贏/領放=0）。
             my_finish 例：'13 (-11-3/4)'→11.75；'5 (-3/4)'→0.75；'1 (...)'→0。"""
             raw = str(row.get("my_finish", ""))
-            mm = re.search(r"\(\s*(-?)\s*([\d\-/]+)", raw)
-            if not mm:
+            if fin(row) == 1:
+                return 0.0
+            mm = re.search(r"\(([^()]*)\)", raw)
+            if not mm or fin(row) == 99:
                 return None
-            behind = mm.group(1) == "-"
-            if not behind:
-                return 0.0  # 贏或領放，唔算落後
-            tok = mm.group(2)
-
-            def _frac(s):
-                if "/" in s:
-                    a, b = s.split("/")
-                    try:
-                        return float(a) / float(b)
-                    except (ValueError, ZeroDivisionError):
-                        return 0.0
-                try:
-                    return float(s)
-                except ValueError:
-                    return 0.0
-            parts = tok.split("-")  # '11-3/4' → ['11','3/4']；'3/4' → ['3/4']
-            return sum(_frac(p) for p in parts if p)
+            tok = mm.group(1).strip().lstrip("+-").strip()
+            distance = to_lengths(tok)
+            if distance is None:
+                return None
+            return distance
 
         def opp_name(row):
             return re.sub(r"^\[\d+\]\s*", "", str(row.get("opponents", "")).split("(")[0]).strip()
@@ -384,10 +339,12 @@ class HorseFacts:
             opp_text = str(r.get("opponents", ""))
             om = re.search(r"\[(\d+)\]", opp_text)
             my_fin = fin(r)
-            mgn = margin_behind(r)
+            # scraper 查唔到賽果時寫「賽果查詢失敗」佔位行：冇真對手、冇距離，唔可以因為
+            # 頭馬回 0 而當「跑得近」（Sol PR-B r3：全鏈重現 60→78）。
+            mgn = None if "賽果查詢失敗" in opp_text else margin_behind(r)
             # 「跑得埋堆」先算數：今馬當日 ≤6 名 且 落後 ≤5 個馬位（貼近頭三名）。
             # 跑第13、負11-3/4＝根本冇同對手交手，唔當賽績線驗證（用戶反映）。
-            competitive = (my_fin <= 6) and (mgn is None or mgn <= 5.0)
+            competitive = (my_fin <= 6) and (mgn is not None and mgn <= 5.0)
             opponents.append({
                 "name": nm,
                 "my_fin": my_fin,
@@ -636,17 +593,8 @@ class HorseFacts:
             return "neutral"
         return "unknown"
 
-    _MARGIN_FRACTIONS = {"1/2": 0.5, "1/4": 0.25, "3/4": 0.75, "1/8": 0.125,
-                         "3/8": 0.375, "5/8": 0.625, "7/8": 0.875}
-
     def _parse_margin_length(self, text):
-        """「4-1/4」「3/4」「2」→ 馬位。「-」「N/A」→ None。"""
-        raw = str(text or "").strip()
-        m = re.match(r"^(\d+)?\s*-?\s*(\d/\d)?$", raw)
-        if not m or (m.group(1) is None and m.group(2) is None):
-            return None
-        whole = float(m.group(1)) if m.group(1) else 0.0
-        return whole + self._MARGIN_FRACTIONS.get(m.group(2) or "", 0.0)
+        return to_lengths(text)
 
     def _margin_trend_signal(self):
         text = self._clean(self._margin_trend_display() or self._value("margin_trend") or "")

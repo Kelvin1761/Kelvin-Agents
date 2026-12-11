@@ -412,11 +412,11 @@ class LeafScores:
         # pit 驗證（FL2_zero_cap）：good +0.7、champ +0.6、TEST 零變、零回退。
         fl = self._formline_summary()
         if fl and fl.get("opponents") and final > 60:
-            ops = fl["opponents"]
-            if not any(o["competitive"] for o in ops):
+            ops = [o for o in fl["opponents"] if o["my_margin"] is not None and o["my_fin"] != 99]
+            if ops and not any(o["competitive"] for o in ops):
                 final = 60.0
-                note_map[signal] = "曾碰強陣但今馬每仗都跑唔近（大敗收場），賽績線含金量存疑，按中性60分。"
-                self._set_calc("formline_strength_score", calc_text + " → 但每仗都跑唔近（≤6名兼輸≤5個馬位一次都冇），封頂 60")
+                note_map[signal] = "曾碰強陣但已知往績都跑唔近，賽績線含金量存疑，按中性60分。"
+                self._set_calc("formline_strength_score", calc_text + " → 但已知往績都跑唔近（≤6名兼輸≤5個馬位一次都冇），封頂 60")
         return final, note_map[signal], "formline_strength"
 
     def _margin_trend_score(self):

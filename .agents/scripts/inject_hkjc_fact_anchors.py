@@ -30,6 +30,9 @@ Usage:
         [--output Facts.md]
 """
 import re
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+from hkjc_racing_engine.margins import to_lengths
 import json
 import math
 import tempfile
@@ -1542,19 +1545,9 @@ def _distance_v2_place_utility(finish: int) -> float:
 
 
 def _distance_v2_parse_margin(value: object) -> Optional[float]:
-    text = str(value or '').strip()
-    direct = {'---': 0.0, '-': 0.0, '鼻': 0.05, '短頭': 0.1,
-              '頭': 0.2, '一頭': 0.2, '頸': 0.25, '半': 0.5}
-    if text in direct:
-        return direct[text]
-    match = re.match(r'^(\d+)-(\d+)/(\d+)$', text)
-    if match:
-        return int(match.group(1)) + int(match.group(2)) / int(match.group(3))
-    match = re.match(r'^(\d+)/(\d+)$', text)
-    if match:
-        return int(match.group(1)) / int(match.group(2))
-    match = re.match(r'^(\d+(?:\.\d+)?)$', text)
-    return float(match.group(1)) if match else None
+    if str(value or "").strip() in ("-", "---"):
+        return 0.0
+    return to_lengths(value)
 
 
 def _distance_v2_utility(race: dict, variant: str) -> float:

@@ -25,6 +25,9 @@ Usage:
 """
 
 import re
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+from hkjc_racing_engine.margins import to_lengths
 import json
 import time
 import argparse
@@ -69,51 +72,10 @@ _profile_cache = _load_profile_cache()
 
 
 # ── HKJC Margin Format → Numeric Lengths ────────────────────────────────
-MARGIN_MAP = {
-    '---': 0.0, '-': 0.0,       # Winner
-    '鼻': 0.05, '短頭': 0.1, 'SH': 0.1,
-    '頭': 0.2, '一頭': 0.2,
-    '頸': 0.25, 'NK': 0.25, 'Nk': 0.25,
-    '半': 0.5,
-    '3/4': 0.75,
-}
-
-
 def parse_margin(margin_str: str) -> Optional[float]:
-    """Convert HKJC margin string to numeric lengths.
-    
-    Examples: '2-1/2' → 2.5, '頸' → 0.25, '短頭' → 0.1, '---' → 0.0
-    """
-    if not margin_str or margin_str.strip() == '':
-        return None
-    s = margin_str.strip()
-    
-    # Direct lookup
-    if s in MARGIN_MAP:
-        return MARGIN_MAP[s]
-    
-    # Pattern: X-Y/Z (e.g. '2-1/2', '1-1/4', '3-3/4')
-    m = re.match(r'^(\d+)-(\d+)/(\d+)$', s)
-    if m:
-        whole = int(m.group(1))
-        numer = int(m.group(2))
-        denom = int(m.group(3))
-        return whole + numer / denom
-    
-    # Pattern: X/Y (e.g. '1/2', '3/4')
-    m = re.match(r'^(\d+)/(\d+)$', s)
-    if m:
-        return int(m.group(1)) / int(m.group(2))
-    
-    # Pattern: pure number (e.g. '1', '2', '3', '10')
-    m = re.match(r'^(\d+)$', s)
-    if m:
-        return float(m.group(1))
-    
-    # Pattern: X-Y (e.g. '1-3' meaning 1 and 3/4? unlikely, but safe)
-    # Actually in HKJC '1-3/4' is common, but '1-3' alone is unusual
-    
-    return None
+    if str(margin_str or "").strip() in ("-", "---"):
+        return 0.0
+    return to_lengths(margin_str)
 
 
 def parse_running_positions(pos_str: str) -> list[int]:
@@ -599,7 +561,12 @@ def compute_margin_trend(entries: list[dict]) -> dict:
     margins = []
     margin_strs = []
     for e in entries[:6]:
+        # 舊快取可能曾將「多個馬位」存成 8，趨勢不可當實際距離。
+        if str(e.get('margin_raw') or '').strip() == '多個馬位':
+            continue
         m = e.get('margin_numeric')
+        if m is None:
+            m = parse_margin(e.get('margin_raw'))
         if m is not None:
             won = e.get('placing') == 1
             margins.append(-abs(m) if won else abs(m))
