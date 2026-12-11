@@ -133,3 +133,26 @@ def test_zero_weight_dimension_is_not_reported_as_scored():
     rows = foreign_scored._calculate({'1': a})
     assert rows[0]['replaced_dimensions'] == []
     assert rows[0]['arm_raw'] == pytest.approx(60.0)
+
+
+def test_live_carries_shift_into_shadow_profiles():
+    """12-13 沙田國際賽：外隊馬上線改咗正式分，影子 arm 冇跟 → SHADOW-027 令四場評分失敗。"""
+    horses = {'1': horse('J801', 60, 2, {'stability': 60.0}, 80),
+              '3': horse('J101', 61, 1, {'stability': 60.0}, 80)}
+    for h in horses.values():
+        raw = h['python_auto']['ability_score_raw']
+        h['python_auto']['ability_score'] = round(scoring.to_display_scale(raw), 2)
+        h['python_auto']['shadow_profiles'] = {'arm': {
+            'ability_score_raw': raw + 1, 'ability_score': round(scoring.to_display_scale(raw + 1), 2)}}
+        sh = h['python_auto']['shadow_profiles']['arm']
+        sh['ability_delta'] = round(sh['ability_score'] - h['python_auto']['ability_score'], 2)
+        sh['grade'] = scoring.compute_grade(sh['ability_score'])
+    foreign_scored.apply_live(horses)
+    for h in horses.values():
+        auto = h['python_auto']
+        shadow = auto['shadow_profiles']['arm']
+        assert shadow['ability_score_raw'] == pytest.approx(auto['ability_score_raw'] + 1)
+        assert shadow['ability_delta'] == pytest.approx(shadow['ability_score'] - auto['ability_score'], abs=0.011)
+        assert shadow['grade'] == scoring.compute_grade(shadow['ability_score'])
+    assert horses['1']['python_auto']['shadow_profiles']['arm']['sip_flags'][0]['reason'] == 'foreign_live'
+    assert 'sip_flags' not in horses['3']['python_auto']['shadow_profiles']['arm']

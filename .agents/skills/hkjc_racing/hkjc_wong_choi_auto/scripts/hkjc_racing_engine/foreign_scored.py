@@ -81,9 +81,25 @@ def apply_live(horses):
         display = round(scoring.to_display_scale(raw), 2)
         updates.append((auto, row, display, scoring.compute_grade(display)))
     for auto, row, display, grade in updates:
+        add = round(float(row['arm_raw']) - float(auto.get('ability_score_raw', row['arm_raw'])), 4)
         auto['ability_score_raw'] = row['arm_raw']
         auto['ability_score'] = display
         auto['grade'] = grade
+        # Shadow arms were built before this replacement: carry the same raw shift
+        # (as a sip_flag, like straight_figure/debut_trainer) so each arm still
+        # compares like-for-like and SHADOW-024/027 stay consistent.
+        if abs(add) > 1e-9:
+            for shadow in (auto.get('shadow_profiles') or {}).values():
+                try:
+                    s_raw = round(float(shadow.get('ability_score_raw')) + add, 4)
+                except (TypeError, ValueError):
+                    continue
+                s_score = round(scoring.to_display_scale(s_raw), 2)
+                shadow['ability_score_raw'] = s_raw
+                shadow['ability_score'] = s_score
+                shadow['grade'] = scoring.compute_grade(s_score)
+                shadow['ability_delta'] = round(s_score - display, 2)
+                shadow.setdefault('sip_flags', []).append({'reason': 'foreign_live', 'boost': add, 'boost_scale': 'raw'})
         if 'performance_figure_delta' in auto:
             auto['performance_figure_delta'] += row['sectional_delta']
             info = auto.get('performance_figure')
