@@ -50,8 +50,9 @@ def test_complete_scoring_api_preserves_inputs_and_production_result(tmp_path):
         assert result is not logic
         expected = runner.score_race(path)
     assert result == expected
-    # EXP-20261116-03 剷走 SIP-C 後重錄（接返 main 版 SIP-C 會得返舊值 ec4b732a…，證明只有 SIP-C 改變）。
-    assert model_fingerprint(result) == '3f43bcc10c317b36d5347377aabb90ae50c1c2ed6bb3502557a80f69aaa36100'
+    # 無截點證明嘅 Logic 賽績線唔入分；固定指紋涵蓋此缺失處理。
+    assert all('formline_strength' not in h.get('_data', {}) for h in result['horses'].values())
+    assert model_fingerprint(result) == 'df12d9d82cf3494bd2f6dc4d774f338c6cc1e8ac61333e366b36b64d4aed3653'
     events = [json.loads(line) for line in runner.log_path.read_text().splitlines()]
     assert [e['horse_number'] for e in events if e['event_type'] == 'horse_scored'] == list(logic['horses'])
 

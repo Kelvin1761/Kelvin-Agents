@@ -30,6 +30,8 @@ import argparse
 from datetime import date, datetime
 from typing import Optional, Union
 
+from hkjc_formline_dedupe import dedupe_opponents, strength_rating
+
 import requests
 from bs4 import BeautifulSoup
 
@@ -257,7 +259,7 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
         
         queries.append({
             'entry_idx': entry_idx,
-            'date_str': entry.get('date', ''),
+            'date_str': race_date,
             'race_date': race_date,
             'race_dt': race_dt,
             'race_link': race_link,
@@ -275,6 +277,7 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
     strong_score = 0.0
     total_valid = 0
     
+    output_rows = []
     for q_idx, q in enumerate(queries):
         # Rate limiting
         if q_idx > 0:
@@ -324,10 +327,9 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
                 time.sleep(rate_limit)
                 opp_profile = scrape_horse_profile(opponent['horse_id'])
                 if opp_profile.get('error') or not opp_profile.get('entries'):
-                    table_lines.append(
-                        f"| {race_num_str} | {date_col} | {venue_col} | "
-                        f"{my_pos_col} | [{p}] {opponent['horse_name']} {opp_label} | - | 查冊失敗 | - |"
-                    )
+                    output_rows.append({"date": q["race_date"], "horse_id": opponent.get("horse_id"),
+                                        "horse_name": opponent["horse_name"], "strength": "-",
+                                        "line": f"| {q_idx+1} | {q['date_str']} | {q['venue_short']} R{q['race_no']} | {my_pos_str} | [{p}] {opponent['horse_name']} [ID:{opponent.get('horse_id') or ''}] {opp_label} | - | 查冊失敗 | - |"})
                     continue
                 
                 future_runs = 0
@@ -389,34 +391,20 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
                 strength_lbl = "-"
                 class_str = "-"
             
-            table_lines.append(
-                f"| {race_num_str} | {date_col} | {venue_col} | "
-                f"{my_pos_col} | [{p}] {opponent['horse_name']} {opp_label} | {class_str} | {perf_str} | {strength_lbl} |"
-            )
+            output_rows.append({"date": q["race_date"], "horse_id": opponent.get("horse_id"),
+                                "horse_name": opponent["horse_name"], "strength": strength_lbl,
+                                "line": f"| {q_idx+1} | {q['date_str']} | {q['venue_short']} R{q['race_no']} | {my_pos_str} | [{p}] {opponent['horse_name']} [ID:{opponent.get('horse_id') or ''}] {opp_label} | {class_str} | {perf_str} | {strength_lbl} |"})
     
-    # 5-level overall rating
-    if total_valid == 0:
-        rating = "無資料"
-        stats = "N/A"
-    else:
-        ratio = strong_score / total_valid
-        stats = f"{strong_score:g}/{total_valid}"
-        if ratio >= 0.7:
-            rating = "✅✅ 極強"
-        elif ratio >= 0.5:
-            rating = "✅ 強"
-        elif ratio >= 0.3:
-            rating = "中強"
-        elif ratio >= 0.15:
-            rating = "中弱"
-        else:
-            rating = "❌ 弱"
-    
+    output_rows = dedupe_opponents(output_rows)
+    table_lines.extend(row["line"] for row in output_rows)
+    rating, stats = strength_rating(output_rows)
+
     return {
         'table_lines': table_lines,
         'rating': rating,
         'stats': stats,
         'queries': queries,
+        'as_of_date': cutoff_dt.strftime('%Y-%m-%d') if cutoff_dt else None,
     }
 
 

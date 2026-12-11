@@ -85,3 +85,62 @@ class ContinuationRowsSurvive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_facts_summary_recalculates_latest_opponent(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_wong_choi_auto" / "scripts"))
+    import hkjc_auto_orchestrator as orch
+    facts = tmp_path / 'facts.md'
+    facts.write_text('''### 馬號 1 — 測試
+🔗 **賽績線:**
+  **綜合評估:** ✅ 強 (強組比例: 2/2)
+  **後續賽績截點（不含）:** 2023-01-20
+
+| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |
+|---|------|------|----------|------|---------------|--------------|----------|
+| 1 | 01/01/2023 | 田 R1 | 4 | [1] 甲 (頭馬) | 第三班 | 出 2 次: 2 勝 | ✅✅ 超強組 |
+| 2 | 10/01/2023 | 田 R2 | 5 | [2] 甲 (亞軍) | 第四班 | 出 1 次: 0 勝 | ❌ 弱組 |
+| | | | | [3] 乙 (季軍) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+''', encoding='utf-8')
+    monkeypatch.setattr(orch, '_facts_path_for_logic', lambda *_: facts)
+    result = orch._load_formline_opponent_summaries(tmp_path / 'logic.json', {'race_class': '第四班', 'race_date': '2023-01-20'}, {'1': {}})['1']
+    assert len(result['formline_table']) == 2
+    assert result['formline_table'][0]['date'] == '10/01/2023'
+    assert '1/2' in result['formline_strength']
+    assert result['formline_higher_win_count'] == 0
+    assert result['formline_same_win_count'] == 1
+
+
+def test_identity_cutoff_and_legacy_facts(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_wong_choi_auto" / "scripts"))
+    import hkjc_auto_orchestrator as orch
+    facts = tmp_path / 'facts.md'
+    header = """### 馬號 1 — 測試
+🔗 **賽績線:**
+  **後續賽績截點（不含）:** 2023-01-20
+
+| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |
+|---|---|---|---|---|---|---|---|
+"""
+    rows = """| 1 | 2023/01/01 | 田 R1 | 4 | [1] 甲 [ID:A] (頭馬) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+| 2 | 2023/01/02 | 田 R2 | 4 | [1] 甲 [ID:B] (頭馬) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+| 3 | 2023/01/20 | 田 R3 | 4 | [1] 甲 [ID:A] (頭馬) | 第四班 | 出 1 次: 0 勝 | ❌ 弱組 |
+| 4 | 2023/01/21 | 田 R4 | 4 | [1] 乙 (頭馬) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+| 5 | 壞日期 | 田 R5 | 4 | [1] 丙 (頭馬) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+"""
+    facts.write_text(header + rows, encoding='utf-8')
+    monkeypatch.setattr(orch, '_facts_path_for_logic', lambda *_: facts)
+    context = {'race_date': '2023-01-20', 'race_class': '第四班'}
+    result = orch._load_formline_opponent_summaries(tmp_path / 'logic', context, {'1': {}})['1']
+    assert len(result['formline_table']) == 2
+    assert '2/2' in result['formline_strength']
+    assert result['formline_same_win_count'] == 2
+    facts.write_text(header.replace('  **後續賽績截點（不含）:** 2023-01-20\n', '') + rows, encoding='utf-8')
+    assert not orch._load_formline_opponent_summaries(tmp_path / 'logic', context, {'1': {}})
+
+
+def test_production_ignores_legacy_trust_env(monkeypatch):
+    """Sol B7 r2：正式入口就算有 env 都唔信冇截點嘅舊 Facts。"""
+    import hkjc_auto_orchestrator as orch
+    monkeypatch.setenv("WC_HKJC_FORMLINE_TRUST_LEGACY", "1")
+    assert orch.TRUST_LEGACY_FORMLINE_FACTS is False

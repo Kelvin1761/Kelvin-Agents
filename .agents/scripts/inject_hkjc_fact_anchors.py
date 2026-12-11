@@ -3104,6 +3104,8 @@ def generate_horse_block(horse: dict, today_venue: str = '',
         lines.append(f"")
         lines.append(f"🔗 **賽績線:**")
         lines.append(f"  **綜合評估:** {form_lines_data['rating']} (對手強度分／有效對手數: {form_lines_data['stats']})")
+        if form_lines_data.get("as_of_date"):
+            lines.append(f"  **後續賽績截點（不含）:** {form_lines_data['as_of_date']}")
         lines.append(f"")
         lines.append(f"| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |")
         lines.append(f"|---|------|------|----------|------|---------------|--------------|----------|")

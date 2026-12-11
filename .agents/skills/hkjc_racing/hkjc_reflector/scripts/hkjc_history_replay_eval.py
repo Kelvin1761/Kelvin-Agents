@@ -27,6 +27,14 @@ import hkjc_history_replay_profile  # noqa: E402
 
 hkjc_history_replay_profile.install()
 
+# B7 量度：WC_HKJC_FORMLINE_TRUST_LEGACY=1 令回放沿用冇截點證明嘅舊 Facts 賽績線（同 baseline 一樣），
+# A/B 先係單純量「同對手去重」。只喺呢個回放入口讀；正式 score_race 唔理呢個 env。
+
+if os.environ.get("WC_HKJC_FORMLINE_TRUST_LEGACY") == "1":
+    import hkjc_auto_orchestrator  # noqa: E402
+
+    hkjc_auto_orchestrator.TRUST_LEGACY_FORMLINE_FACTS = True
+
 if os.environ.get('WC_HKJC_FOREIGN_SCORED') == '1':
     import hkjc_auto_orchestrator
     import hkjc_history_foreign_identity

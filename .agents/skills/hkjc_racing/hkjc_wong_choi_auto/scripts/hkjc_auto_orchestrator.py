@@ -57,6 +57,7 @@ from hkjc_racing_engine import venue_distance, horse_age, performance_figure, de
 from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
 from wongchoi_paths import is_materialized_file
+from hkjc_formline_dedupe import before_cutoff, dedupe_opponents, strength_rating
 
 # Optional: horse-profile scraper for multi-season (近三季) readout enrichment.
 # DISPLAY-ONLY — failures degrade gracefully and never affect scoring.
@@ -646,6 +647,7 @@ def _parse_formline_rows(section_text):
     lines = section_text[start:].splitlines()
     rows = []
     in_table = False
+    race_num = race_date = race_id = my_finish = ""
     for line in lines:
         if line.startswith("| # | 日期 | 賽事 |"):
             in_table = True
@@ -659,18 +661,23 @@ def _parse_formline_rows(section_text):
         cols = [part.strip() for part in line.strip().strip("|").split("|")]
         if len(cols) < 8:
             continue
+        if cols[0].isdigit():
+            race_num, race_date, race_id, my_finish = cols[:4]
+        if not race_num:
+            continue
         rows.append(
             {
-                "opponent": cols[4],
-                "class_text": cols[5],
-                "result_text": cols[6],
+                "race_num": race_num, "date": race_date, "race_id": race_id,
+                "my_finish": my_finish, "opponent": cols[4], "opponents": cols[4],
+                "class_text": cols[5], "next_class": cols[5],
+                "result_text": cols[6], "next_performance": cols[6], "strength": cols[7],
             }
         )
     return rows
 
 
 def _build_formline_opponent_summary(rows, current_rank):
-    winners = {}
+    winners = []
     for row in rows:
         match = re.search(r"出\s*\d+\s*次:\s*(\d+)\s*勝", row["result_text"])
         if not match:
@@ -678,8 +685,9 @@ def _build_formline_opponent_summary(rows, current_rank):
         wins = int(match.group(1))
         if wins <= 0:
             continue
-        name_match = re.search(r"\]\s*([^(]+)", row["opponent"])
-        name = (name_match.group(1) if name_match else row["opponent"]).strip()
+        name = re.sub(r"^\s*\[\d+\]\s*", "", row["opponent"])
+        name = re.sub(r"\s*\[ID:[^\]]*\]", "", name)
+        name = re.sub(r"\s*[（(](?:頭馬|亞軍|季軍)[）)].*$", "", name).strip()
         if not name:
             continue
         bucket = _class_bucket(row["class_text"], current_rank)
@@ -691,15 +699,13 @@ def _build_formline_opponent_summary(rows, current_rank):
             "class_rank": 99 if class_rank is None else class_rank,
             "class_text": row["class_text"],
         }
-        existing = winners.get(name)
-        if existing is None or (candidate["wins"], -candidate["class_rank"]) > (existing["wins"], -existing["class_rank"]):
-            winners[name] = candidate
+        winners.append(candidate)
     if not winners:
         return {}
 
     bucket_order = {"higher": 0, "same": 1, "lower": 2, "unknown": 3}
     items = sorted(
-        winners.values(),
+        winners,
         key=lambda item: (bucket_order.get(item["bucket"], 9), -item["wins"], item["class_rank"], item["name"]),
     )
     top_items = items[:2]
@@ -887,6 +893,10 @@ def _horse_number_sort_key(value):
     return (0, int(text)) if text.isdigit() else (1, text)
 
 
+# 只准回放入口改做 True（Sol B7 r2：正式運行就算繼承環境變數都唔可以信冇截點嘅舊 Facts）。
+TRUST_LEGACY_FORMLINE_FACTS = False
+
+
 def _load_formline_opponent_summaries(logic_path, race_context, horses):
     facts_path = _facts_path_for_logic(logic_path, race_context.get("race_number"))
     if not facts_path or not facts_path.exists():
@@ -898,10 +908,29 @@ def _load_formline_opponent_summaries(logic_path, race_context, horses):
         section = _section_for_horse(text, horse_num)
         if not section:
             continue
-        rows = _parse_formline_rows(section)
+        cutoff = str(race_context.get("race_date") or "")
+        proof = re.search(r"\*\*後續賽績截點（不含）:\*\*\s*(\d{4}-\d{2}-\d{2})", section)
+        # 舊 Facts 冇截點標記 → 證明唔到對手後續賽績冇越過今仗，正式運行唔入分。
+        # 只限回放量度：回放入口（hkjc_history_replay_eval.py）設 TRUST_LEGACY_FORMLINE_FACTS 沿用舊 Facts，
+        # 咁 A/B 先係單純量「同對手去重」，唔係量「舊 Facts 全部剷走」。
+        legacy_ok = not proof and TRUST_LEGACY_FORMLINE_FACTS
+        if not cutoff or not (legacy_ok or (proof and proof.group(1) == cutoff)):
+            continue
+        rows = before_cutoff(_parse_formline_rows(section), cutoff)
+        if not rows:
+            continue
+        rows = dedupe_opponents(rows)
+        rating, stats = strength_rating(rows)
         summary = _build_formline_opponent_summary(rows, current_rank)
-        if summary:
-            summaries[str(horse_num)] = summary
+        # Preserve the historical label wording: the scoring signal treats
+        # "強組比例" as strong, even when the displayed rating is 中弱.
+        ratio_label = "強組比例" if "強組比例" in section else "對手強度分／有效對手數"
+        summary.update({"formline_table": rows, "formline_strength": f"{rating} ({ratio_label}: {stats})"})
+        summary.setdefault("formline_opponent_highlight", "")
+        summary.setdefault("formline_opponent_summary", "")
+        for bucket in ("higher", "same", "lower"):
+            summary.setdefault(f"formline_{bucket}_win_count", 0)
+        summaries[str(horse_num)] = summary
     return summaries
 
 _SIGNED_NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
@@ -1136,6 +1165,14 @@ class HKJCAutoOrchestrator:
             _attach_upcoming_entries(horses, meeting_date)
             # 段速維度：L400 按負磅換算（入分）＋ 對馬會標準（只顯示）—— EXP-20261112-13
             _attach_past_runs(race_file, race_context, horses, meeting_date)
+        # Embedded Logic may come from old Facts with unbounded follow-up data.
+        for horse in horses.values():
+            if isinstance(horse, dict):
+                for data in (horse, horse.get("_data")):
+                    if isinstance(data, dict):
+                        for key in tuple(data):
+                            if key.startswith("formline_"):
+                                data.pop(key)
         formline_summaries = _load_formline_opponent_summaries(race_file, race_context, horses)
         for h_num, summary in formline_summaries.items():
             horse_obj = horses.get(h_num)
