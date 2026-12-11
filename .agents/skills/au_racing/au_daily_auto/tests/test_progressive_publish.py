@@ -471,3 +471,91 @@ def test_submit_freezes_the_live_timetable(tmp_path, monkeypatch):
     frozen = Path(publisher.queue['jobs'][0]['folder'])
     assert (frozen / S.RACE_START_TIMES_FILE).exists()
     assert P.meeting_digest(frozen) == publisher.queue['jobs'][0]['digest']
+
+
+def test_cleanup_retains_recent_six_and_undrained(tmp_path):
+    import json
+    import os
+    now = 2_000_000_000
+    for i in range(10):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        (folder / 'done').touch()
+        (folder / 'queue.json').write_text(json.dumps({'jobs': [{'id': '1', 'meeting': 'M'}]}))
+        (folder / 'result.json').write_text(json.dumps({'finished': True, 'complete': True, 'published': {'M': '1'}}))
+        os.utime(folder, (now - 400000 - i, now - 400000 - i))
+    (tmp_path / '8' / 'done').unlink()
+    P.cleanup_completed_spools(tmp_path, tmp_path / '9', now=now)
+    assert all((tmp_path / str(i)).exists() for i in list(range(6)) + [8, 9])
+    assert not (tmp_path / '6').exists() and not (tmp_path / '7').exists()
+
+
+def test_cleanup_failure_is_nonfatal(tmp_path, monkeypatch, caplog):
+    import json
+    import os
+    for i in range(7):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        (folder / 'done').touch()
+        (folder / 'queue.json').write_text(json.dumps({'jobs': []}))
+        (folder / 'result.json').write_text(json.dumps({'finished': True, 'complete': True, 'published': {}}))
+        os.utime(folder, (100 + i, 100 + i))
+    def fail(path):
+        raise OSError('denied')
+    monkeypatch.setattr(P.shutil, 'rmtree', fail)
+    P.cleanup_completed_spools(tmp_path, tmp_path / '6', now=1000000)
+    assert 'denied' in caplog.text
+
+
+def test_cleanup_never_follows_symlinks(tmp_path):
+    import json
+    import os
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'keep.txt').write_text('x')
+    base = tmp_path / 'base'
+    base.mkdir()
+    for i in range(8):
+        folder = base / str(i)
+        folder.mkdir()
+        (folder / 'queue.json').write_text(json.dumps({'jobs': []}))
+        (folder / 'result.json').write_text(json.dumps({'finished': True, 'complete': True, 'published': {}}))
+        os.utime(folder, (100 + i, 100 + i))
+    # 7: real done marker; 6: done marker is a symlink -> must be kept.
+    (base / '0' / 'done').touch()
+    (base / '1' / 'done').symlink_to(outside / 'keep.txt')
+    for i in range(2, 8):
+        (base / str(i) / 'done').touch()
+    for i in range(8):
+        os.utime(base / str(i), (100 + i, 100 + i))
+    P.cleanup_completed_spools(base, base / '7', now=10_000_000)
+    assert not (base / '0').exists()
+    assert (base / '1').exists()
+    assert (outside / 'keep.txt').exists()
+
+
+def test_cleanup_ignores_linked_base_and_non_regular_evidence(tmp_path):
+    import json
+    import os
+    base = tmp_path / 'base'
+    base.mkdir()
+    for i in range(8):
+        folder = base / str(i)
+        folder.mkdir()
+        (folder / 'done').touch()
+        (folder / 'queue.json').write_text(json.dumps({'jobs': []}))
+        (folder / 'result.json').write_text(json.dumps({'finished': True, 'complete': True, 'published': {}}))
+    # 1: result.json is a FIFO -> must be kept without reading (would block).
+    (base / '1' / 'result.json').unlink()
+    os.mkfifo(base / '1' / 'result.json')
+    for i in range(8):
+        os.utime(base / str(i), (100 + i, 100 + i))
+    # Linked base: spool 0 is eligible, yet nothing may be removed through the link.
+    link = tmp_path / 'linked'
+    link.symlink_to(base, target_is_directory=True)
+    P.cleanup_completed_spools(link, link / '7', now=10_000_000)
+    assert (base / '0').exists()
+    # Real base: 0 removed, FIFO spool 1 kept.
+    P.cleanup_completed_spools(base, base / '7', now=10_000_000)
+    assert not (base / '0').exists()
+    assert (base / '1').exists()

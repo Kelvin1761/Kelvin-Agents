@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -97,12 +98,48 @@ def meeting_digest(folder: Path) -> str:
     return digest.hexdigest()
 
 
+def cleanup_completed_spools(base: Path, current: Path, *, now: float | None = None):
+    """Retain six newest spools and anything not provably fully drained."""
+    try:
+        # Only a real directory directly under a real base; never follow links out.
+        if base.is_symlink() or not base.is_dir() or current.parent != base:
+            return
+        directories = [p for p in base.iterdir() if p.is_dir() and not p.is_symlink()]
+        directories.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError as exc:
+        logging.warning("progressive spool cleanup skipped: %s", exc)
+        return
+    cutoff = (time.time() if now is None else now) - 3 * 86400
+    for path in directories[6:]:
+        try:
+            evidence = [path / "done", path / "queue.json", path / "result.json"]
+            if (path == current or path.stat().st_mtime >= cutoff
+                    or any(e.is_symlink() or not e.is_file() for e in evidence)):
+                continue
+            queue = read_json(path / "queue.json")
+            result = read_json(path / "result.json")
+            if not isinstance(queue, dict) or not isinstance(result, dict):
+                continue
+            jobs = queue.get("jobs")
+            published = result.get("published")
+            if (not isinstance(jobs, list) or not isinstance(published, dict)
+                    or result.get("finished") is not True or result.get("complete") is not True
+                    or result.get("pending") or result.get("rejected")
+                    or any(not isinstance(j, dict) or not j.get("meeting") or not j.get("id")
+                           or published.get(j["meeting"]) != j["id"] for j in jobs)):
+                continue
+            shutil.rmtree(path)
+        except (OSError, ValueError, TypeError) as exc:
+            logging.warning("progressive spool cleanup failed for %s: %s", path, exc)
+
+
 class ProgressivePublisher:
     def __init__(self, schedule, runlog, archived):
         self.schedule = schedule
         self.runlog = runlog
         self.root = schedule.WORK_DIR / "progressive" / runlog.path.stem
         self.root.mkdir(parents=True, exist_ok=False)
+        cleanup_completed_spools(self.root.parent, self.root)
         self.queue = {"review_day": runlog.data["review_day"],
                       "started_at": runlog.data["started_at"],
                       "archived": list(archived), "jobs": []}
