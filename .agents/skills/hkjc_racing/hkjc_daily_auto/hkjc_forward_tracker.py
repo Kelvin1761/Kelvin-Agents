@@ -56,6 +56,8 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("foreign_scored", "外隊馬試計分（紙上）", "foreign_scored", "foreign_starts", 40,
+                since="2026-12-11", action="夠 40 匹次後人手評估；唔自動改模型"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
@@ -371,6 +373,36 @@ def _race_count(root: Path, since: str) -> int:
     return sum(len(_results_races(m)) for m in _meetings(root, since))
 
 
+def _foreign_starts(root: Path, since: str) -> int:
+    count = 0
+    auto_scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+    if str(auto_scripts) not in sys.path:
+        sys.path.insert(0, str(auto_scripts))
+    from hkjc_shadow_monitor import _prerace_snapshot
+
+    for meeting in _meetings(root, since):
+        try:
+            snapshot, _ = _prerace_snapshot(meeting)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            continue
+        for race_no, race in _results_races(meeting).items():
+            try:
+                logic = json.loads((snapshot / f"Race_{race_no}_Logic.json").read_text(encoding="utf-8"))
+                foreign = (logic.get("foreign_scored") or {}).get("horses") or {}
+                finished = {str(row.get("horse_no")) for row in race["results"]
+                            if isinstance(row, dict) and _finished_pos(row.get("pos"))}
+                count += len(set(foreign) & finished)
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    return count
+
+
+def _finished_pos(pos) -> bool:
+    """同 rescore_backtest 一樣口徑：「3」「3 平頭馬」算完成；「0」／退出代碼唔算（Sol r2）。"""
+    m = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(pos or "").strip())
+    return bool(m and int(m.group(1)) >= 1)
+
+
 def _group_race_count(root: Path, since: str) -> int:
     """Races with results whose racecard 班次 is a Group race (一級賽／二級賽／三級賽)."""
     return len(_group_race_keys(root, since))
@@ -637,6 +669,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         note = "已核實兩臂配對（上次評估）"
         if test.extra.get("count_filter") == "group":
             note += "；夠數後需要 Claude 手動評估分級賽"
+    elif test.kind == "foreign_starts":
+        count = _foreign_starts(root, test.since)
+        note = "已完賽外隊馬匹次；紙上記錄"
     elif test.kind == "awt_races":
         count = _awt_race_count(root, test.since)
         note = ""

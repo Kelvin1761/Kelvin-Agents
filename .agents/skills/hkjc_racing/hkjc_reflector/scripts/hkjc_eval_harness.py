@@ -209,6 +209,8 @@ def run(args) -> int:
             }
             if dump is not None:
                 row["horses"] = dump
+                if os.environ.get("WC_HKJC_FOREIGN_SCORED") == "1":
+                    row["foreign_scored"] = logic.get("foreign_scored")
             meeting_rows.append(row)
         dead = _meeting_dead_fields([r for r in meeting_rows if "error" not in r])
         for row in meeting_rows:

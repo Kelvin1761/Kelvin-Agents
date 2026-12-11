@@ -33,6 +33,30 @@ def _test(key):
     return next(t for t in tracker.FORWARD_TESTS if t.key == key)
 
 
+def test_foreign_scored_counts_only_finished_recorded_visitors(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-13_ShaTin'
+    meeting.mkdir()
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        {'horse_no': '1', 'pos': '1'}, {'horse_no': '2', 'pos': 'WV'},
+        {'horse_no': '3', 'pos': '2'}]}}))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts'))
+    import hkjc_shadow_monitor
+    snapshot = meeting / 'snapshot'
+    snapshot.mkdir()
+    (snapshot / 'Race_1_Logic.json').write_text(json.dumps({'foreign_scored': {
+        'horses': {'1': {}, '2': {}}}}))
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps({'foreign_scored': {
+        'horses': {'3': {}}}}))
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    test = _test('foreign_scored')
+    assert test.minimum == 40
+    assert tracker.progress(test, root=tmp_path, ledger={}, state={})['count'] == 1
+    def invalid_snapshot(_):
+        raise RuntimeError('hash mismatch')
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', invalid_snapshot)
+    assert tracker.progress(test, root=tmp_path, ledger={}, state={})['count'] == 0
+
+
 def test_shadow_profile_ready_collecting_and_stalled(tmp_path):
     ledger = tracker._ledger_summary(_ledger(tmp_path / "l.json", {
         "race_shape_legacy_unbounded": {"active_races": 81, "races": 90},
@@ -806,3 +830,9 @@ def test_tracker_real_process_flock_timeout(monkeypatch, tmp_path):
         assert 'TimeoutExpired' in state[tracker.STATE_KEY]['registered_arms']['x']['reason']
     finally:
         proc.stdin.write('\n'); proc.stdin.flush(); proc.wait(timeout=5)
+
+
+def test_foreign_scored_finish_parsing_matches_official_results():
+    import hkjc_forward_tracker as t
+    assert t._finished_pos("3") and t._finished_pos("3 平頭馬") and t._finished_pos(" 12 ")
+    assert not t._finished_pos("0") and not t._finished_pos("WV") and not t._finished_pos(None)

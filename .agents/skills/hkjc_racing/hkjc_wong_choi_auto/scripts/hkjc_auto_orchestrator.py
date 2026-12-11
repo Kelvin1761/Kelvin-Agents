@@ -1241,6 +1241,14 @@ class HKJCAutoOrchestrator:
             foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
         except Exception as exc:  # noqa: BLE001
             print(f"⚠️ 外隊馬 shadow 計唔到（唔影響評分）：{type(exc).__name__}: {exc}")
+            logic_data.pop("foreign_scored", None)
+        else:
+            try:
+                from hkjc_racing_engine import foreign_scored
+                logic_data["foreign_scored"] = foreign_scored.build(logic_data)
+            except Exception as exc:  # noqa: BLE001 - paper arm must not block the official run
+                logic_data.pop("foreign_scored", None)
+                print(f"⚠️ 外隊馬試計分失敗（唔影響正式排名）：{type(exc).__name__}: {exc}")
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 

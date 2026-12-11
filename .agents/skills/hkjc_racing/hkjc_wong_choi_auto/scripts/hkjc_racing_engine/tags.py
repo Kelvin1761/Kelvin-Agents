@@ -796,7 +796,7 @@ def is_foreign(horse: dict) -> bool:
     return bool(m and int(m.group(1)) >= FOREIGN_CODE_MIN)
 
 
-def _foreign_tag(horse: dict) -> list[dict]:
+def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     """外隊馬（Kelvin 2026-11-14 決定 4）：冇本地往績嘅維度用中性 60 —— 標明，唔當差。純顯示，唔郁分。"""
     from .foreign_shadow import is_visitor
     if not is_visitor(horse):
@@ -811,6 +811,8 @@ def _foreign_tag(horse: dict) -> list[dict]:
     classes = "、".join(str(x or "未知") for x in info.get("overseas_classes", [])) or "冇數據"
     assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
         why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
+    if arm and arm.get('arm_rank') is not None and arm.get('official_rank') is not None:
+        assessment['why'] += f" 試計分第 {arm['arm_rank']} 名（正式第 {arm['official_rank']} 名）"
     return [assessment]
 
 
@@ -1066,7 +1068,7 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
         dims = [x for x in dims if x is not None]
         field_dim_mean = sum(dims) / len(dims) if len(dims) >= 2 else 0.0   # 得一匹（測試）= 冇對手可比
         for no, h in horses.items():
-            extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_time_tag(h, meta) + _foreign_tag(h) + _form_pattern_tags(h, meta)
+            extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_time_tag(h, meta) + _foreign_tag(h, (logic_data.get('foreign_scored') or {}).get('horses', {}).get(no)) + _form_pattern_tags(h, meta)
                                             + _draw_tags(h, h["python_auto"], field_dim_mean) + _incident_tag(h["python_auto"])
                                             + _trainer_pattern_tags(h, meta, gear.get(no, [])))
             tp = {t["key"].split(":", 1)[1] for t in extra[no] if t["key"].startswith("trainer_pattern:")}

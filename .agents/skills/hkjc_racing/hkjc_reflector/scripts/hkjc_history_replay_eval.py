@@ -8,6 +8,8 @@ as-of 仍然由 harness 逐賽日做。
 from __future__ import annotations
 
 import sys
+import os
+from copy import deepcopy
 from pathlib import Path
 
 _HERE = Path(__file__).resolve()
@@ -24,6 +26,29 @@ pit_backtest.load_all_rows = hkjc_history_replay_pit.load_all_rows_extended
 import hkjc_history_replay_profile  # noqa: E402
 
 hkjc_history_replay_profile.install()
+
+if os.environ.get('WC_HKJC_FOREIGN_SCORED') == '1':
+    import hkjc_auto_orchestrator
+    import hkjc_history_foreign_identity
+    _score_logic_data = hkjc_auto_orchestrator.HKJCAutoOrchestrator.score_logic_data
+
+    def _replay_score(self, race_file, logic_data, **kwargs):
+        scored = _score_logic_data(self, race_file, logic_data, **kwargs)
+        if scored is None:
+            return None
+        try:  # 紙上步驟失敗唔可以丟咗已評好嘅正式結果（Sol r2）
+            paper = deepcopy(scored)
+            hkjc_history_foreign_identity.attach(paper, race_file.parent)
+            from hkjc_racing_engine import foreign_shadow, foreign_scored
+            foreign_shadow.apply(paper.get('horses', {}),
+                                 paper.get('race_analysis', {}).get('race_date'),
+                                 meeting_dir=race_file.parent)
+            scored['foreign_scored'] = foreign_scored.build(paper)
+        except Exception as exc:
+            print(f"⚠️ 外隊試計分紙上步驟跳過 {race_file.name}：{exc}")
+        return scored
+
+    hkjc_auto_orchestrator.HKJCAutoOrchestrator.score_logic_data = _replay_score
 
 if __name__ == "__main__":
     raise SystemExit(hkjc_eval_harness.main())
