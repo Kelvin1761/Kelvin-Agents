@@ -64,7 +64,7 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
         tail = tail[:next_header.start()]
     rows = []
     for line in tail.splitlines():
-        match = re.match(r"^\s*(\d+/\d+)(?:\([^)]*\))?\s+(\d{1,2}/\d{1,2}/\d{2,4})\s+\S+\s+(G[123]|-)", line)
+        match = re.match(r"^\s*(\d+/\d+)(?:\([^)]*\))?\s+(\d{1,2}/\d{1,2}/\d{2,4})\s+\S+\s+(\S+)", line)
         if not match or '港沙田' in line or '港跑馬地' in line:
             continue
         try:
@@ -74,7 +74,10 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
             continue
         if not as_of or date >= as_of:
             continue
-        rows.append({'date': date, 'rank': match.group(1), 'class_level': match.group(3)})
+        token = match.group(3)
+        group = re.match(r'^(G[123])', token, re.I)
+        level = group.group(1).upper() if group else ('L' if token == 'L' else '其他')
+        rows.append({'date': date, 'rank': match.group(1), 'class_level': level})
     return sorted(rows, key=lambda r: r['date'], reverse=True)
 
 

@@ -114,3 +114,40 @@ def test_shared_entry_keeps_all_field_adjustments_and_final_verdict_order(tmp_pa
     assert steps == ['_apply_sip_enhancements', '_apply_mainline_shape_robustness',
                      '_apply_overlays', '_refresh_grade_transparency', '_apply_7d_official_ranking',
                      'ensure_verdict', '_finalize_shadow_profiles', 'attach']
+
+
+def test_foreign_failure_restores_snapshot_and_skips_build(tmp_path):
+    from hkjc_racing_engine import foreign_shadow, foreign_scored
+    path, logic = fixture(tmp_path)
+    runner = auto.HKJCAutoOrchestrator(path)
+    def partial(horses, *args, **kwargs):
+        horses['1']['foreign_assessment'] = {'score': 99}
+        horses['1']['python_auto']['ability_score_raw'] = 1
+        raise RuntimeError('partial')
+    with patch.object(auto, '_get_profile_scraper', return_value=None), \
+            patch.object(foreign_shadow, 'apply', return_value=None), \
+            patch.object(foreign_scored, 'FOREIGN_SCORE_LIVE', False):
+        baseline = runner.score_logic_data(path, logic)
+    with patch.object(auto, '_get_profile_scraper', return_value=None), \
+            patch.object(foreign_shadow, 'apply', side_effect=partial), \
+            patch.object(foreign_scored, 'build', side_effect=AssertionError('must skip')):
+        result = runner.score_logic_data(path, logic)
+    assert result['horses'] == baseline['horses']
+    assert 'foreign_scored' not in result
+
+
+def test_foreign_neutral_distance_keeps_verdict(tmp_path):
+    from hkjc_racing_engine import foreign_shadow
+    path, logic = fixture(tmp_path)
+    logic['horses']['1']['horse_code'] = 'J801'
+    def assess(horses, *args, **kwargs):
+        horses['1']['foreign_assessment'] = {'score': 80}
+        a = horses['1']['python_auto']
+        a['ability_score_raw'] -= a['distance_suitability_adjustment']['raw_adjustment']
+        a['distance_suitability_adjustment']['raw_adjustment'] = 0
+        a['matrix_scores']['distance_fit'] = 60
+    with patch.object(auto, '_get_profile_scraper', return_value=None), \
+            patch.object(foreign_shadow, 'apply', side_effect=assess):
+        result = auto.HKJCAutoOrchestrator(path).score_logic_data(path, logic)
+    assert result is not None and result['python_auto_verdict']
+    assert result['horses']['1']['python_auto']['matrix_scores']['distance_fit'] == 60

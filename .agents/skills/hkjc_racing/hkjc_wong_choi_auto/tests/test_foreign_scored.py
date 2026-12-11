@@ -71,3 +71,65 @@ def test_no_replacement_means_arm_equals_official():
     arm = foreign_scored.build(logic)
     for r in arm['top4']:
         assert r['arm_raw'] == pytest.approx(logic['horses'][r['horse_number']]['python_auto']['ability_score_raw'], abs=1e-9)
+
+
+def test_live_replaces_neutral_and_preserves_local_without_clawback():
+    horses = {'1': horse('J801', 60, 2, {'stability': 60.0}, 80),
+              '2': horse('J802', 59, 3, {'stability': 60.0}, None),
+              '3': horse('J101', 61, 1, {'stability': 60.0}, 80)}
+    foreign_scored.apply_live(horses)
+    assert horses['1']['python_auto']['matrix_scores']['stability'] == 80
+    assert horses['1']['python_auto']['ability_score_raw'] == pytest.approx(60 + 20 * scoring.MATRIX_WEIGHTS['stability'])
+    assert horses['2']['python_auto']['ability_score_raw'] == 59
+    assert horses['3']['python_auto']['ability_score_raw'] == 61
+    assert 'foreign_live' not in horses['2']['python_auto']
+
+
+def test_live_bad_score_does_not_partially_update():
+    horses = {'1': horse('J801', 60, 1, {'stability': 60}, 80),
+              '2': horse('J802', 60, 2, {'stability': 60}, 'bad')}
+    before = copy.deepcopy(horses)
+    with pytest.raises(ValueError):
+        foreign_scored.apply_live(horses)
+    assert horses == before
+
+
+def test_no_replaced_dimensions_tag_explains_neutral():
+    h = horse('J801', 60, 1, {'distance_fit': 60}, 80)
+    arm = {'neutral_rank': 1, 'official_rank': 1, 'score': 80, 'replaced_dimensions': []}
+    tag = tags._foreign_tag(h, arm)[0]
+    assert tag['label'] == '外隊馬評估（未入分）'
+    assert '冇中性維度可換' in tag['why']
+    foreign_scored.apply_live({'1': h})
+    assert h['python_auto']['matrix_scores']['distance_fit'] == 60
+
+
+def test_build_cleans_neutral_markers_on_error():
+    horses = {'1': horse('J801', 60, 1, {'stability': 60}, 80)}
+    foreign_scored.apply_live(horses)
+    horses['1']['python_auto']['_foreign_neutral_raw'] = 'bad'
+    with pytest.raises(TypeError):
+        foreign_scored.build({'horses': horses})
+    assert '_foreign_neutral_raw' not in horses['1']['python_auto']
+
+
+def test_debut_sectional_not_replaced_and_no_clawback(monkeypatch):
+    """Sol r2：初出馬段速權重唔喺 DEBUT 權重 → 唔換分，段速扣回都唔可以當佢換咗。"""
+    from hkjc_racing_engine import performance_figure as pf
+    monkeypatch.setattr(pf, 'ENABLED', True)
+    a = horse('L801', 60.0, 1, {'sectional': 60.0}, 90)
+    a['python_auto']['reason_codes'] = ['HKJC-DEBUT']
+    a['python_auto']['performance_figure_delta'] = 0.0
+    b = horse('J101', 59.5, 2, {'sectional': 60.0}, None)
+    b['python_auto']['performance_figure_delta'] = 0.0
+    rows = {r['horse_number']: r for r in foreign_scored._calculate({'1': a, '2': b})}
+    assert rows['1']['replaced_dimensions'] == []
+    assert rows['1']['arm_raw'] == pytest.approx(60.0)
+    assert rows['2']['arm_raw'] == pytest.approx(59.5)
+
+
+def test_zero_weight_dimension_is_not_reported_as_scored():
+    a = horse('L802', 60.0, 1, {'trackwork': 60.0}, 90)
+    rows = foreign_scored._calculate({'1': a})
+    assert rows[0]['replaced_dimensions'] == []
+    assert rows[0]['arm_raw'] == pytest.approx(60.0)

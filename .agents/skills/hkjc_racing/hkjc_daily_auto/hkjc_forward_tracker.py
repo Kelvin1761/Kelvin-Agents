@@ -56,7 +56,7 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
-    ForwardTest("foreign_scored", "外隊馬試計分（紙上）", "foreign_scored", "foreign_starts", 40,
+    ForwardTest("foreign_scored", "外隊馬評估分入分 vs 中性", "foreign_scored", "foreign_starts", 40,
                 since="2026-12-11", action="夠 40 匹次後人手評估；唔自動改模型"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,

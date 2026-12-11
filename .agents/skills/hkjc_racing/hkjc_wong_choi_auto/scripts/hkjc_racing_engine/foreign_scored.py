@@ -1,15 +1,35 @@
-"""Paper-only foreign-runner counterfactual; never modifies official scores."""
+"""Foreign assessment scoring and neutral counterfactual."""
+FOREIGN_SCORE_LIVE = True
 from . import scoring, tags
 from .renderer import _horse_number_sort_key
+
+
+def _score(horse):
+    return (horse.get('foreign_assessment') or {}).get('score') if tags.is_foreign(horse) else None
+
+
+def _weights(auto):
+    debut = any('debut' in str(code).lower() for code in auto.get('reason_codes', []))
+    weights = dict(scoring.DEBUT_MATRIX_WEIGHTS if debut else scoring.MATRIX_WEIGHTS)
+    weights.update(scoring.CENTRED_MATRIX_WEIGHTS)
+    return weights
+
+
+def _replaceable(horse):
+    """唯一判斷（Sol r2）：邊啲維度真係換分 —— 段速扣回同入分共用，零權重唔算入分。"""
+    if _score(horse) is None:
+        return []
+    auto = horse.get('python_auto') or {}
+    weights = _weights(auto)
+    return [key for key, value in (auto.get('matrix_scores') or {}).items()
+            if key not in scoring.CENTRED_MATRIX_WEIGHTS and abs(float(weights.get(key, 0.0))) > 1e-12
+            and value is not None and abs(float(value) - 60.0) <= 1e-6]
 
 
 def _arm_sectional(horse):
     auto = horse.get('python_auto') or {}
     sec = float((auto.get('matrix_scores') or {}).get('sectional', 60.0))
-    score = (horse.get('foreign_assessment') or {}).get('score') if tags.is_foreign(horse) else None
-    if score is not None and abs(sec - 60.0) <= 1e-6:
-        return float(score)
-    return sec
+    return float(_score(horse)) if 'sectional' in _replaceable(horse) else sec
 
 
 def _sectional_clawback_delta(horses):
@@ -26,8 +46,7 @@ def _sectional_clawback_delta(horses):
     return {k: -pf.SECTIONAL_WEIGHT * ((n - mn) - (o - mo)) for k, o, n in zip(keys, old, new)}
 
 
-def build(logic):
-    horses = logic.get('horses') or {}
+def _calculate(horses):
     rows = []
     sec_adj = _sectional_clawback_delta(horses)
     for number, horse in horses.items():
@@ -35,22 +54,78 @@ def build(logic):
         if 'ability_score_raw' not in auto:
             continue
         raw = float(auto['ability_score_raw'])
-        replaced = []
         foreign = tags.is_foreign(horse)
-        score = (horse.get('foreign_assessment') or {}).get('score') if foreign else None
-        debut = any('debut' in str(code).lower() for code in auto.get('reason_codes', []))
-        weights = dict(scoring.DEBUT_MATRIX_WEIGHTS if debut else scoring.MATRIX_WEIGHTS)
-        weights.update(scoring.CENTRED_MATRIX_WEIGHTS)
-        if score is not None:
-            for key, value in (auto.get('matrix_scores') or {}).items():
-                if value is not None and abs(float(value) - 60.0) <= 1e-6:
-                    replaced.append(key)
-                    raw += weights.get(key, 0.0) * (float(score) - 60.0)
+        score = _score(horse)
+        weights = _weights(auto)
+        replaced = _replaceable(horse)
+        for key in replaced:
+            raw += weights[key] * (float(score) - 60.0)
         raw += sec_adj.get(number, 0.0)
         rows.append({'horse_number': str(number), 'horse_name': horse.get('horse_name', ''),
                      'arm_raw': round(raw, 6), 'official_rank': auto.get('rank'),
-                     'replaced_dimensions': replaced, 'foreign': foreign})
+                     'replaced_dimensions': replaced, 'foreign': foreign, 'score': score,
+                     'neutral_raw': float(auto['ability_score_raw']), 'sectional_delta': sec_adj.get(number, 0.0)})
     rows.sort(key=lambda row: (-row['arm_raw'], _horse_number_sort_key(row['horse_number'])))
     for rank, row in enumerate(rows, 1):
         row['arm_rank'] = rank
-    return {'horses': {row['horse_number']: row for row in rows if row['foreign']}, 'top4': rows[:4]}
+    return rows
+
+
+def apply_live(horses):
+    # Calculate everything first: malformed input cannot leave a partially updated field.
+    rows = _calculate(horses)
+    updates = []
+    for row in rows:
+        auto = horses[row['horse_number']]['python_auto']
+        raw = row['arm_raw']
+        display = round(scoring.to_display_scale(raw), 2)
+        updates.append((auto, row, display, scoring.compute_grade(display)))
+    for auto, row, display, grade in updates:
+        auto['ability_score_raw'] = row['arm_raw']
+        auto['ability_score'] = display
+        auto['grade'] = grade
+        if 'performance_figure_delta' in auto:
+            auto['performance_figure_delta'] += row['sectional_delta']
+            info = auto.get('performance_figure')
+            if isinstance(info, dict) and 'sectional_removed' in info:
+                info['sectional_removed'] = round(info['sectional_removed'] + row['sectional_delta'], 4)
+        if row['foreign'] and row['score'] is not None:
+            for key in row['replaced_dimensions']:
+                auto['matrix_scores'][key] = float(row['score'])
+                display_score = round(scoring.to_dimension_display(key, float(row['score'])), 2)
+                if key in auto.get('matrix_scores_display', {}):
+                    auto['matrix_scores_display'][key] = display_score
+                if key in auto.get('matrix', {}):
+                    auto['matrix'][key] = scoring.score_band(display_score)
+                reasoning = (auto.get('matrix_reasoning') or {}).get(key)
+                if isinstance(reasoning, dict):
+                    reasoning['text'] = f"外隊馬評估分 {float(row['score']):.1f} 取代缺乏本地資料的中性分，樣本細只供參考。"
+                    reasoning['components'] = []
+            auto['foreign_live'] = {'neutral_raw': row['neutral_raw'],
+                                    'replaced_dimensions': row['replaced_dimensions'], 'score': row['score']}
+        # Local horses need their original raw too, for the field-wide counterfactual.
+        auto['_foreign_neutral_raw'] = row['neutral_raw']
+
+
+def build(logic):
+    horses = logic.get('horses') or {}
+    if not any('_foreign_neutral_raw' in (h.get('python_auto') or {}) for h in horses.values()):
+        rows = _calculate(horses)
+        return {'horses': {row['horse_number']: row for row in rows if row['foreign']}, 'top4': rows[:4]}
+    try:
+        neutral = sorted(((str(n), (h.get('python_auto') or {}).get('_foreign_neutral_raw'))
+                          for n, h in horses.items() if (h.get('python_auto') or {}).get('_foreign_neutral_raw') is not None),
+                         key=lambda item: (-item[1], _horse_number_sort_key(item[0])))
+        ranks = {n: i for i, (n, _) in enumerate(neutral, 1)}
+        result = {}
+        for n, h in horses.items():
+            auto = h.get('python_auto') or {}
+            if tags.is_foreign(h):
+                live = auto.get('foreign_live') or {}
+                result[str(n)] = {'official_rank': auto.get('rank'), 'neutral_rank': ranks.get(str(n)),
+                                  'replaced_dimensions': live.get('replaced_dimensions', []),
+                                  'score': live.get('score')}
+        return {'horses': result}
+    finally:
+        for h in horses.values():
+            (h.get('python_auto') or {}).pop('_foreign_neutral_raw', None)

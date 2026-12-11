@@ -811,6 +811,11 @@ def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     classes = "、".join(str(x or "未知") for x in info.get("overseas_classes", [])) or "冇數據"
     assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
         why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
+    if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and arm.get('replaced_dimensions'):
+        assessment['label'] = '外隊馬評估分入分'
+        assessment['why'] = assessment['why'].replace('未入分；', '').replace('shadow：', '評估分：').replace('唔計入 shadow', '唔計入評估分') + f" 評估分入分：第 {arm['official_rank']} 名（中性做法第 {arm['neutral_rank']} 名）"
+    if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and not arm.get('replaced_dimensions'):
+        assessment['why'] += ' 冇中性維度可換。'
     if arm and arm.get('arm_rank') is not None and arm.get('official_rank') is not None:
         assessment['why'] += f" 試計分第 {arm['arm_rank']} 名（正式第 {arm['official_rank']} 名）"
     return [assessment]

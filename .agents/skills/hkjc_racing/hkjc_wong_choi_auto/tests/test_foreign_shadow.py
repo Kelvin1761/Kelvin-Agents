@@ -53,6 +53,17 @@ def test_formsheet_orders_and_excludes_local_and_future():
     assert [(r['rank'], r['class_level']) for r in rows] == [('2/9', 'G1'), ('3/10', 'G2')]
 
 
+def test_formsheet_includes_listed_and_attached_or_other_classes():
+    text = '''12 培育佳法 (XB) 卓珍妮 易健寧 (3) 126 磅
+8/15 7/2/26 103 L 阿布達比金盃 酋阿布達比 1600 右 好
+1/6 20/9/26 110 L Nickes Minneslopning 瑞布魯園 1600 左 泥地
+1/10 25/10/26 112 G1高松宮紀念賽 日中京
+5/10 29/6/26 - 3yo 新馬賽 日小倉
+'''
+    rows = foreign_shadow.formsheet_rows(text, 12, '培育佳法', '2026-12-13')
+    assert [r['class_level'] for r in rows] == ['G1', 'L', '其他', 'L']
+
+
 def test_past_filter_rejects_missing_same_day_future():
     rows = [{'date': d, 'rank': '1/10'} for d in ('2025-01-01', '2025-01-02', '2025-01-03', '', 'invalid')]
     assert foreign_shadow.past_rows(rows, '2025-01-02') == rows[:1]

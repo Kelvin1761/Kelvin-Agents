@@ -41,7 +41,13 @@ if os.environ.get('WC_HKJC_FOREIGN_SCORED') == '1':
     _score_logic_data = hkjc_auto_orchestrator.HKJCAutoOrchestrator.score_logic_data
 
     def _replay_score(self, race_file, logic_data, **kwargs):
-        scored = _score_logic_data(self, race_file, logic_data, **kwargs)
+        from hkjc_racing_engine import foreign_scored
+        live = foreign_scored.FOREIGN_SCORE_LIVE
+        try:
+            foreign_scored.FOREIGN_SCORE_LIVE = False
+            scored = _score_logic_data(self, race_file, logic_data, **kwargs)
+        finally:
+            foreign_scored.FOREIGN_SCORE_LIVE = live
         if scored is None:
             return None
         try:  # 紙上步驟失敗唔可以丟咗已評好嘅正式結果（Sol r2）

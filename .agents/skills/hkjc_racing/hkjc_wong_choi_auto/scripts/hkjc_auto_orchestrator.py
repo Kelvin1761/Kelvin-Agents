@@ -1267,6 +1267,20 @@ class HKJCAutoOrchestrator:
         # 直路表現數字（EXP-20261123-18 SF，Kelvin 2026-11-24 實驗性上線）：初出馬之後、grade／排名之前
         straight_figure.apply(horses, race_context)
         barrier_trial.apply(horses, race_context)
+        import copy
+        neutral_horses = copy.deepcopy(horses)
+        foreign_ok = False
+        try:
+            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
+            from hkjc_racing_engine import foreign_scored
+            if foreign_scored.FOREIGN_SCORE_LIVE:
+                foreign_scored.apply_live(horses)
+            foreign_ok = True
+        except Exception as exc:
+            horses.clear()
+            horses.update(neutral_horses)
+            logic_data.pop("foreign_scored", None)
+            print(f"⚠️ 外隊馬評估分失敗，採用中性分：{type(exc).__name__}: {exc}")
         _refresh_grade_transparency(horses)
         self._apply_7d_official_ranking(horses)
         # ensure_verdict owns the single deterministic ranking path, including
@@ -1274,18 +1288,13 @@ class HKJCAutoOrchestrator:
         ensure_verdict(logic_data)
         self._finalize_shadow_profiles(logic_data)
         # 白話重點（純顯示，排名之後先做）：點解排呢度、要留意乜、邊度冇資料。
-        try:  # 外隊馬 shadow 只係顯示，壞咗唔可以拖死評分 run
-            foreign_shadow.apply(horses, race_context.get("race_date"), meeting_dir=race_file.parent)
-        except Exception as exc:  # noqa: BLE001
-            print(f"⚠️ 外隊馬 shadow 計唔到（唔影響評分）：{type(exc).__name__}: {exc}")
-            logic_data.pop("foreign_scored", None)
-        else:
-            try:
-                from hkjc_racing_engine import foreign_scored
+        try:
+            from hkjc_racing_engine import foreign_scored
+            if foreign_ok:
                 logic_data["foreign_scored"] = foreign_scored.build(logic_data)
-            except Exception as exc:  # noqa: BLE001 - paper arm must not block the official run
-                logic_data.pop("foreign_scored", None)
-                print(f"⚠️ 外隊馬試計分失敗（唔影響正式排名）：{type(exc).__name__}: {exc}")
+        except Exception as exc:
+            logic_data.pop("foreign_scored", None)
+            print(f"⚠️ 外隊馬名次比較失敗：{type(exc).__name__}: {exc}")
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 
