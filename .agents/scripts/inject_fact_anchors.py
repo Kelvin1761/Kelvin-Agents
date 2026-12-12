@@ -1957,6 +1957,20 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
     def _nums(group):
         return [h['num'] for h in group if h.get('num')]
 
+    # Speedmap cache may predate scratchings. Only compress the order when
+    # every current runner has a prediction; otherwise missing runners make
+    # their relative places unknowable, so suppress impossible positions.
+    official_values = [r['official'] for r in settle_rows]
+    complete = len(settle_rows) == field_size and all(
+        isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in official_values
+    )
+    for row in settle_rows:
+        value = row['official']
+        if complete:
+            row['official'] = 1 + sum(other < value for other in official_values)
+        elif not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= field_size:
+            row['official'] = None
+
     blended = blend_settle_predictions(settle_rows)
     official_map = {r['num']: r['official'] for r in settle_rows if r.get('official')}
     ours_map = {r['num']: round(r['ours'], 1) for r in settle_rows if r.get('ours') is not None}
@@ -1973,7 +1987,7 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
         'closers': _nums(closers),
         'unclassified': _nums(unclassified),
         # 三條並排嘅預測起步位（越細 = 越前）：
-        #   official_settle —— Sportsbet 官方 Speedmap 原值
+        #   official_settle —— 完整圖按現役馬重排；不完整圖剔除超出場數的值
         #   our_settle      —— 我哋近仗加權起步位
         #   blended_settle  —— 30/70 混合之後嘅場內排序（EXP-20260902-03）
         # 兩個來源近乎正交（ρ +0.005），所以佢哋唔同意本身就係一個訊號。
@@ -2020,6 +2034,7 @@ def build_au_speed_map_block(horses: list[dict], today_dist_m: int = 0,
         f"- **closers:** {_fmt(speed_map['closers'])}",
         f"- **unclassified:** {_fmt(speed_map['unclassified'])}",
         f"- **official_settle:** {_fmt_map(speed_map['official_settle'])}",
+        "- **official_settle_說明:** Sportsbet 預測走位；全體有預測時按現役馬重排，不完整時隱藏超出場數的值。與近仗跑法不同不代表出錯。",
         f"- **our_settle:** {_fmt_map(speed_map['our_settle'])}",
         f"- **blended_settle:** {_fmt_map(speed_map['blended_settle'])}",
         f"- **style_evidence:** {'; '.join(speed_map['style_evidence'])}",
