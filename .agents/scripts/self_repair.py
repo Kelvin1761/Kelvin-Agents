@@ -555,7 +555,6 @@ class SelfRepair:
         keys = [key for key in (label, f"{label}:lock_starvation") if key in self.alert_state]
         if not keys:
             return
-        self._clear_alert_state(label)
         pending_ok = {ev.get("label") for ev in (self.state.get("verification_outbox") or []) if ev.get("kind") == "ok"}
         if label not in pending_ok:
             outbox = self.state.setdefault("recovery_outbox", [])
@@ -563,6 +562,7 @@ class SelfRepair:
                 if key not in outbox:
                     outbox.append(key)
         self._save_state()
+        self._clear_alert_state(label)
 
     def _success_after_alert(self, label: str, fresh: dict, info: dict) -> bool:
         if (not fresh.get("fresh") or not fresh.get("current_run_evidence", True)
