@@ -3,6 +3,7 @@ import sqlite3
 import hashlib
 import json
 import warnings
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -81,6 +82,7 @@ def _recover_interrupted_migration(db):
         db.execute('ROLLBACK')
         raise
     if conflicts:
+        logging.getLogger(__name__).warning('quota migration conflicts recorded: %s', conflicts)
         warnings.warn(f'quota migration conflicts recorded: {conflicts}', RuntimeWarning)
 
 

@@ -3,11 +3,19 @@ from __future__ import annotations
 
 import json
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hkjc_forward_tracker as tracker  # noqa: E402
+_real_registered_child = tracker._registered_child
+
+
+@pytest.fixture(autouse=True)
+def isolate_registered_discovery(monkeypatch):
+    # Ordinary tracker tests must never query the live registry or wait 600s.
+    monkeypatch.setattr(tracker, '_registered_child', lambda timeout: ({}, [], {}))
 
 
 def _meeting(root: Path, name: str, races: int, awt: set[int] = frozenset(), trackwork: bool = False,
@@ -773,6 +781,7 @@ def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path,
 def test_registered_refresh_times_out_without_blocking_tracker(monkeypatch, tmp_path, capsys):
     # Sol: a stuck registration/witness flock must not hold up postrace.
     import subprocess
+    monkeypatch.setattr(tracker, '_registered_child', _real_registered_child)
     def stuck(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs.get('timeout'))
     monkeypatch.setattr(tracker.subprocess, 'run', stuck)
@@ -816,6 +825,7 @@ def test_paused_real_runner_shape_renders_unknown_counts(monkeypatch, tmp_path):
 def test_tracker_real_process_flock_timeout(monkeypatch, tmp_path):
     import subprocess
     import os
+    monkeypatch.setattr(tracker, '_registered_child', _real_registered_child)
     lock = tmp_path / 'lock'
     script = "import fcntl,sys; f=open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); sys.stdin.readline()"
     proc = subprocess.Popen([sys.executable, '-c', script, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

@@ -441,7 +441,8 @@ def status(root=None):
         obj = dsl.load_dsl_json(path.read_text(encoding='utf-8'))
         proposals.append({k: obj.get(k) for k in ('quarter', 'domain', 'arm_id', 'status')})
     slots = learning_quota.slots(root)
-    return {'proposals': proposals, 'quota': {'pending': [s for s in slots if s['status'] == 'pending'], 'committed': [s for s in slots if s['status'] == 'committed']}}
+    warnings = learning_quota.migration_warnings(root) if (root / 'learning' / 'registrations.sqlite').exists() else []
+    return {'proposals': proposals, 'quota': {'pending': [s for s in slots if s['status'] == 'pending'], 'committed': [s for s in slots if s['status'] == 'committed'], 'migration_conflicts': warnings}}
 
 
 def main():
