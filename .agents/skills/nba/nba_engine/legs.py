@@ -62,6 +62,7 @@ class Leg:
 
     p_3pm_bb: float | None = None
     p_3pm_bb_reason: str | None = None
+    p_3pm_bb_formula: str | None = None
 
     p_s4: float | None = None
     p_ms2_m2: float | None = None
@@ -71,14 +72,20 @@ class Leg:
     returning_pool: float = 0.0
 
     @property
-    def p_final(self) -> float | None:
-        # Kelvin 2026-12-02: M2 先上線＋forward 監察；WC_NBA_MINUTES_MODEL=v2 即時回退到 MS2(p_s2)。
+    def live_formula(self) -> str:
         mode = model.minutes_mode()
         if mode == "m3" and self.p_ms4 is not None:
-            return self.p_ms4
+            return "m3"
         if mode != "v2" and self.p_ms3 is not None:
-            return self.p_ms3
-        return self.p_ms2 if self.p_ms2 is not None else self.p_legacy
+            return "m2"
+        if self.p_ms2 is not None:
+            return "v2"
+        return "legacy" if self.p_ms is not None else "c"
+
+    @property
+    def p_final(self) -> float | None:
+        return {"m3": self.p_ms4, "m2": self.p_ms3, "v2": self.p_ms2,
+                "legacy": self.p_ms, "c": self.p_c}[self.live_formula]
 
     @property
     def p_legacy(self) -> float | None:
@@ -86,14 +93,10 @@ class Leg:
 
     @property
     def probability_model_id(self) -> str | None:
-        mode = model.minutes_mode()
-        if mode == "m3" and self.p_ms4 is not None:
-            return model.probability_model_id(mode="m3")
-        if mode != "v2" and self.p_ms3 is not None:
-            return model.probability_model_id(mode="m2")
-        if self.p_ms2 is not None:
-            return model.probability_model_id(mode="v2")
-        if self.p_ms is not None:
+        formula = self.live_formula
+        if formula in {"m3", "m2", "v2"}:
+            return model.probability_model_id(mode=formula)
+        if formula == "legacy":
             return model.legacy_probability_model_id()
         return model.c_probability_model_id() if self.p_c is not None else None
 
@@ -329,12 +332,6 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
                 "per_minute": None if fit["per_minute"] is None else round(fit["per_minute"], 4),
                 "opponent_factor": round(fit["opponent_factor"], 3), "games": fit["games"]}
-            shadow, shadow_reason = (None, None)
-            if stat == "FG3M":
-                try:  # shadow 出錯唔准拖死出腿（Sol 12-12）
-                    shadow, shadow_reason = _shadow_distribution(p, players, (package.get("meta") or {}).get("date"), fit, ratio_m2 if ratio_m2 is not None else (ratio if ratio is not None else 1.0))
-                except Exception as exc:  # noqa: BLE001
-                    shadow, shadow_reason = None, f"error:{type(exc).__name__}"
             for line_text, price_text in (entry.get("lines") or {}).items():
                 line, price = float(line_text), float(price_text)
                 if not line.is_integer() or line < 1 or price < 1.01:
@@ -347,7 +344,7 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m2)
                 p_s4 = None if ratio_m3 is None else model.s2_prob(
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m3)
-                legs.append(Leg(
+                leg = Leg(
                     player=name, team=team, opponent=opponent, stat=stat, line=line, price=price,
                     l10=l10, minutes_l10=round(minutes, 1), hit_l10=hit10, hit_l5=_rate(l10[:5], line),
                     hit_l3=_rate(l3, line), avg=round(avg, 2), median=median, l3_avg=round(sum(l3) / len(l3), 2),
@@ -355,8 +352,6 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     p_c=model.c_prob(stat, price, hit10),
                     p_s=p_s, p_ms=model.ms_prob(stat, price, p_s),
                     availability=level, flags=list(flags),
-                    p_3pm_bb=sum(shadow[int(line):]) if shadow is not None else None,
-                    p_3pm_bb_reason=shadow_reason,
                     p_s2=p_s2, p_ms2=model.ms2_prob(stat, price, p_s2),
                     minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
                     p_s3=p_s3, p_ms3=model.ms2_prob(stat, price, p_s3),
@@ -365,5 +360,17 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                         or model.ms2_prob(stat, price, p_s2) or model.ms_prob(stat, price, p_s)
                         or model.c_prob(stat, price, hit10)),
                     p_ms4=model.ms2_prob(stat, price, p_s4),
-                    minutes_ratio_m3=None if ratio_m3 is None else round(ratio_m3, 4), **pools))
+                    minutes_ratio_m3=None if ratio_m3 is None else round(ratio_m3, 4), **pools)
+                if stat == "FG3M":
+                    formula = leg.live_formula
+                    leg.p_3pm_bb_formula = formula
+                    shadow_ratio = {"m3": ratio_m3, "m2": ratio_m2, "v2": ratio,
+                                    "legacy": 1.0, "c": None}[formula]
+                    try:
+                        shadow, leg.p_3pm_bb_reason = _shadow_distribution(
+                            p, players, (package.get("meta") or {}).get("date"), fit, shadow_ratio)
+                        leg.p_3pm_bb = sum(shadow[int(line):]) if shadow is not None else None
+                    except Exception as exc:  # shadow must never block live legs
+                        leg.p_3pm_bb_reason = f"error:{type(exc).__name__}"
+                legs.append(leg)
     return legs, skipped

@@ -704,3 +704,40 @@ def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
     assert [l.p_final for l in original] == [l.p_final for l in baseline]
     assert featured.game_pick(odds, original) == featured.game_pick(odds, baseline)
     assert report.render(odds, package, original, [], None, {}) == report.render(odds, package, baseline, [], None, {})
+
+
+def test_3pm_shadow_uses_live_m3_mean(monkeypatch):
+    from nba_engine import legs as leg_module
+    monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
+    odds, package = game()
+    package['meta']['date'] = '2026-11-05T00:00:00Z'
+    package.setdefault('minutes_context', {})['m3_history'] = {'AAA': {}, 'BBB': {}}
+    odds['player_props']['threes_made'] = {'AAA Star0': {'lines': {'2': '1.5'}}}
+    monkeypatch.setattr(leg_module, 'minutes_ratio_m2', lambda *args: 0.8)
+    monkeypatch.setattr(leg_module, 'minutes_ratio_m3', lambda *args: 1.2)
+    captured = []
+    original_s2 = model.s2_prob
+    def capture_s2(log, stat, line, ctx, season, team, ratio):
+        result = original_s2(log, stat, line, ctx, season, team, ratio)
+        if stat == 'FG3M':
+            captured.append((ratio, result))
+        return result
+    monkeypatch.setattr(model, 's2_prob', capture_s2)
+    shadow_means = []
+    def capture_shadow(player, players, tip, fit, ratio):
+        shadow_means.append(fit['mu'] * ratio)
+        return [0.1, 0.1, 0.8], 'ok'
+    monkeypatch.setattr(leg_module, '_shadow_distribution', capture_shadow)
+    legs, _ = build_legs(odds, package)
+    leg = next(l for l in legs if l.stat == 'FG3M')
+    player = next(p for p in package['players']['AAA'] if p['name'] == 'AAA Star0')
+    fit = model.season_fit(player['gamelog']['season_log'], 'FG3M',
+                           (package.get('opponent_context') or {}).get('AAA'),
+                           package['meta'].get('roster_season'), 'AAA')
+    assert leg.minutes_ratio_m2 != leg.minutes_ratio_m3
+    assert captured[-1][0] == 1.2 and leg.p_s4 == captured[-1][1]
+    assert leg.p_final == leg.p_ms4
+    assert shadow_means == [fit['mu'] * captured[-1][0]]
+    assert leg.p_3pm_bb_formula == 'm3'
+    side = report.sidecar('', odds, package, legs, [], None, {})
+    assert next(row for row in side['legs'] if row['market'] == 'fg3m')['p_3pm_bb_formula'] == 'm3'
