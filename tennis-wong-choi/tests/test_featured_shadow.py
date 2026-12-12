@@ -72,7 +72,7 @@ def test_milestone_sends_once_per_arm(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
     assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
-    assert len(sent) == len(S.ARMS) - 1 and all(audience == "primary" for _, audience in sent)
+    assert len(sent) == len(S.ARMS) - 2 and all(audience == "primary" for _, audience in sent)
     assert any("cap3" in msg for msg, _ in sent)
     assert "cap3:250" in json.loads((tmp_path / T.FORWARD_STATE).read_text())
 
@@ -177,3 +177,80 @@ def test_forward_board_shows_stopped_frozen_result(tmp_path, monkeypatch, conn):
     assert row["status"] == "stop" and row["count"] == 267
     assert row["note"] == "REJECT，Kelvin 2026-12-08"
     assert row["roi"] == -0.20912734082397014
+
+
+def test_live_odds_cap_date_switch(conn, monkeypatch):
+    monkeypatch.setattr(F, "candidates", lambda *a, **kw: [cand(1, 1, 0.4, 3.0), cand(2, 2, 0.3, 2.99)])
+    assert len(F.record(conn, "2026-12-13", "21:00", NOW)) == 2
+    assert [r["prop_id"] for r in F.record(conn, "2026-12-14", "21:00", NOW)] == [2]
+    assert S.ARMS["no_odds_cap"].since == F.ODDS_CAP_SINCE
+    assert S.ARMS["no_odds_cap"].experiment == "EXP-20261212-03"
+
+
+@pytest.mark.parametrize("upper, expected", [(-1, "建議撤回 cap3（等 Kelvin）"), (0, "保留")])
+def test_cap_milestone_verdict_and_freeze(conn, tmp_path, monkeypatch, upper, expected):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: {"live": [], "shadow": [], "paired_days": []})
+    monkeypatch.setattr(F, "gate_comparison", lambda *a, **kw: {"verdict": "GATE_HURTS", "ci_low": -2, "ci_high": upper, "live_settled": 300, "days": 10})
+    monkeypatch.setattr(S, "picks_with_results", lambda *a, **kw: [])
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda message, **kw: sent.append((message, kw)) or True)
+    assert T.shadow_forward_milestones(tmp_path)["no_odds_cap"] == expected
+    assert T.shadow_forward_milestones(tmp_path)["no_odds_cap"] is None
+    assert len(sent) == 1 and sent[0][1]["audience"] == "primary"
+
+
+def test_cap_dashboard_label():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[2] / "Horse_Racing_Dashboard/static_template.html").read_text()
+    assert "試上線：唔揀賠率 ≥3.0（EXP-20261212-03，forward 監察中，300 注判撤唔撤）" in html
+    assert "cap3 shadow 198 注 vs live 185 注同期" in html
+
+
+def test_cap_board_uses_300_and_frozen_revert_verdict(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    import tennis_wc.select.sharp_forward as SF
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path / 'board'))
+    monkeypatch.setattr(db, 'get_connection', fake_conn)
+    monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
+    monkeypatch.setattr(SF, 'picks_with_results', lambda *a: [])
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps({'no_odds_cap:300': {'verdict': '建議撤回 cap3（等 Kelvin）'}}))
+    T.publish_forward_board(tmp_path)
+    rows = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
+    row = next(r for r in rows if r['key'] == 'shadow_no_odds_cap')
+    assert (row['minimum'], row['status'], row['verdict']) == (300, 'decided', '建議撤回 cap3（等 Kelvin）')
+
+
+def test_cap_send_failure_is_logged_and_not_retried(tmp_path, monkeypatch, conn, caplog):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, 'get_connection', fake_conn)
+    monkeypatch.setattr(S, 'gate_inputs', lambda *a: {'live': [], 'shadow': [], 'paired_days': []})
+    monkeypatch.setattr(F, 'gate_comparison', lambda *a, **kw: {'verdict': 'GATE_HURTS', 'ci_low': -2, 'ci_high': -1, 'live_settled': 300, 'days': 10})
+    monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
+    sent = []
+    def fail(*args, **kwargs):
+        assert 'no_odds_cap:300' in json.loads((tmp_path / T.FORWARD_STATE).read_text())
+        sent.append(1)
+        return False
+    monkeypatch.setattr(T, 'notify', fail)
+    T.shadow_forward_milestones(tmp_path)
+    T.shadow_forward_milestones(tmp_path)
+    assert len(sent) == 1
+    assert 'no_odds_cap' in caplog.text
