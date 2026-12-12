@@ -38,3 +38,8 @@ def test_does_not_open_arbitrary_artifact_paths(tmp_path):
     elsewhere.write_text('{"completed_at":"2026-10-25T10:00:00+11:00"}')
     line = json.dumps({'artifacts': [str(elsewhere)], 'error': 'fatal'})
     assert scan.recent_errors([line], CUTOFF, tmp_path / 'runs') == ([], 1)
+
+
+def test_launch_marker_dates_later_traceback(tmp_path):
+    lines = ['[2026-10-25T10:00:00] betfair-snapshot start', 'Traceback (most recent call last):']
+    assert scan.recent_errors(lines, CUTOFF, tmp_path) == ([lines[1]], 0)

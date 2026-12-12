@@ -28,6 +28,11 @@ NOTIFY_ENV="$HOME/.wongchoi_notify.env"
 [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
 
 cd "$PROJECT_ROOT" || exit 1
+# Separate launchd invocations in both streams; traceback lines inherit this time.
+if [[ "$TASK" == healthcheck || "$TASK" == betfair-snapshot ]]; then
+  print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start"
+  print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start" >&2
+fi
 case "$TASK" in
   healthcheck) exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" ;;
   # EXP-20261106-02 Betfair 市場走勢記錄（只讀，唔落注）。credentials 喺 repo 外 ~/.wongchoi_betfair.env。

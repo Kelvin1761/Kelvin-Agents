@@ -474,6 +474,14 @@ def update_barrier_trials():
     return True
 
 
+
+def _failure_details(results):
+    return [" ".join(str(err).split())[:200] for r in results
+            if (not r.get("racecard_ok") and r.get("racecard_extract_failed"))
+            or (not r.get("formguide_usable") and r.get("formguide_extract_failed"))
+            for err in r.get("errors", [])]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Batch extract HKJC race data")
     parser.add_argument("--base_url", required=True, help="Any racecard URL from the meeting")
@@ -684,7 +692,11 @@ def main():
     print(f"   Readiness: {readiness['status']} ({readiness_path})")
     if not ready:
         if extract_failed:
-            print("❌ HKJC extractor failed；請檢查錯誤記錄。")
+            details = _failure_details(all_results)
+            prefix = "❌ HKJC extractor failed："
+            text = (f"{len(details)} 個原因：" if len(details) > 1 else "") + ("；".join(details) if details else "原因未提供；請檢查 readiness")
+            limit = 300 - len(prefix)
+            print(prefix + (text if len(text) <= limit else text[:limit - 1] + "…"))
             sys.exit(1)
         print("⏳ HKJC required source 未齊；保留最後有效檔案，exit 75 等 scheduler 自動重試。")
         sys.exit(EXIT_TEMPORARY)

@@ -353,6 +353,22 @@ def _registered_background():
             return
         _scan_and_cache(folder, lambda key, message: nba_daily_schedule.notify_once(key, message, audience='primary'),
                         datetime.now(timezone.utc).isoformat())
+        _refresh_registered_board(folder)
+
+
+
+def _refresh_registered_board(folder):
+    # Refresh the board after the asynchronous scan, without rerunning evaluations.
+    try:
+        fb = _forward_board()
+        data = _read_cache(folder)
+        if data is None:
+            raise ValueError('scan cache unavailable')
+        rows = []
+        _append_registered_rows(fb, rows, data['entries'])
+        fb.replace_rows('nba', 'learn_', rows, rows_updated_at=data.get('at'))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f'NBA forward board refresh failed: {exc}', file=sys.stderr)
 
 
 def _good_verdict(state, aid=None):
@@ -407,7 +423,11 @@ def _utc_or_none(value):
     return at if at.utcoffset() is not None else None
 
 
-def _registered_cached_and_start(now=None):
+class _CachedEntries(list):
+    observed_at = None
+
+
+def _registered_cached_and_start(now=None, *, start=True):
     from datetime import datetime, timezone, timedelta
     folder = _tracker_folder()
     data = _read_cache(folder)
@@ -430,6 +450,10 @@ def _registered_cached_and_start(now=None):
             problem = f"上次背景掃描（{launched.isoformat()} 開始）冇寫到結果"
         if problem:
             entries = _as_error(entries, problem) + [['registry', _REGISTRY_ROW, {'error': problem}]]
+    if not start:
+        result = _CachedEntries(entries)
+        result.observed_at = data.get('at') if data else None
+        return result
     try:
         folder.mkdir(parents=True, exist_ok=True)
         # Keep the FIRST launch that has not produced a newer cache: retries must not reset the clock.
@@ -442,7 +466,9 @@ def _registered_cached_and_start(now=None):
         problem = f'背景 worker 起唔到：{exc}'
         entries = (_as_error(entries, problem) + [e for e in entries if e[0] == 'registry']
                    + [['registry', _REGISTRY_ROW, {'error': problem}]])
-    return entries
+    result = _CachedEntries(entries)
+    result.observed_at = data.get('at') if data else None
+    return result
 
 
 def _load(script: str):
@@ -563,6 +589,52 @@ def _numbers(test: ForwardTest, result: dict) -> str:
             f"單注 ROI {'N/A' if roi is None else f'{roi * 100:+.1f}%'}")
 
 
+def _append_registered_rows(fb, rows, registered):
+    for aid, arm, state in registered:
+        try:
+            counts = state.get('counts') or {}
+            name = state.get('state', 'error')
+            note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
+                    f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
+            if name in ('paused', 'expired'):
+                note += f"；{name} {state.get('sources', {}).get('offline', '')}"
+            verdict = None
+            judgment = state.get('judgment')
+            if isinstance(judgment, dict):
+                jstate = judgment.get('state', 'invalid')
+                evaluation = (judgment.get('evaluations') or {}).get(aid, {})
+                if jstate == 'evaluated' and isinstance(evaluation, dict) and evaluation.get('verdict'):
+                    verdict = evaluation['verdict']
+                    stats, holm, market = (evaluation.get(k) if isinstance(evaluation.get(k), dict) else {}
+                                           for k in ('statistics', 'holm', 'market'))
+                    note += (f"；判決 {verdict}（PASS 為紙上改善，交 Kelvin 決定）；原因 {evaluation.get('reason')}"
+                             f"；Δ {stats.get('delta_logloss')}；CI {stats.get('ci_95')}；Holm p {holm.get('p_holm')}"
+                             f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
+                             f"，{market.get('legs')} 腿，覆蓋率 {market.get('coverage')}")
+                    name = 'decided'
+                else:
+                    note += f"；判決狀態 {jstate}：{judgment.get('detail', judgment.get('reason', judgment.get('waiting_for', '')))}"
+                    if jstate in ('error', 'pending', 'registry_error', 'paused', 'invalid'):
+                        name = 'error'
+            rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
+                               count=counts.get('legs') if state.get('counts_known', True) else None,
+                               minimum=arm['N'], unit='腿',
+                               status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note, verdict=verdict))
+        except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
+            print(f"NBA 自學 arm 總板列出錯 {aid}: {type(exc).__name__}: {exc}")
+            try:  # keep the arm visible as an error row (never silently dropped)
+                judged = state.get('judgment') if isinstance(state, dict) else None
+                ev = ((judged or {}).get('evaluations') or {}).get(aid) if isinstance(judged, dict) else None
+                kept = _clean_text(ev.get('verdict')) if isinstance(ev, dict) and ev.get('verdict') else None
+                rows.append(fb.row(f"learn_{_clean_text(aid)}_{str(arm.get('sha', '0' * 64))[:12]}", 'NBA 自學登記 arm',
+                                   _clean_text(aid), count=None, minimum=arm.get('N'), unit='腿', status='error',
+                                   note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}'
+                                                    + (f'；凍結判決 {kept}（交 Kelvin 決定）' if kept else '')),
+                                   verdict=kept))
+            except Exception as inner:  # noqa: BLE001
+                print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
+
+
 def check(*, ledger: Path, analysis: Path, reports: Path,
           notify: Callable[[str, str], object],
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS,
@@ -644,50 +716,12 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
-        for aid, arm, state in registered:
-            try:
-                counts = state.get('counts') or {}
-                name = state.get('state', 'error')
-                note = (f"{counts.get('games', '—')} 場；悉尼日 {counts.get('days', '—')}/{arm['min_days']}；"
-                        f"排除 {counts.get('excluded', {})}；上次掃描 {state.get('generated_at', '時間不詳')}") if name != 'error' else state.get('error', '')
-                if name in ('paused', 'expired'):
-                    note += f"；{name} {state.get('sources', {}).get('offline', '')}"
-                verdict = None
-                judgment = state.get('judgment')
-                if isinstance(judgment, dict):
-                    jstate = judgment.get('state', 'invalid')
-                    evaluation = (judgment.get('evaluations') or {}).get(aid, {})
-                    if jstate == 'evaluated' and isinstance(evaluation, dict) and evaluation.get('verdict'):
-                        verdict = evaluation['verdict']
-                        stats, holm, market = (evaluation.get(k) if isinstance(evaluation.get(k), dict) else {}
-                                               for k in ('statistics', 'holm', 'market'))
-                        note += (f"；判決 {verdict}（PASS 為紙上改善，交 Kelvin 決定）；原因 {evaluation.get('reason')}"
-                                 f"；Δ {stats.get('delta_logloss')}；CI {stats.get('ci_95')}；Holm p {holm.get('p_holm')}"
-                                 f"；市場 A−市場 {market.get('a_minus_market_logloss')}、B−市場 {market.get('b_minus_market_logloss')}"
-                                 f"，{market.get('legs')} 腿，覆蓋率 {market.get('coverage')}")
-                        name = 'decided'
-                    else:
-                        note += f"；判決狀態 {jstate}：{judgment.get('detail', judgment.get('reason', judgment.get('waiting_for', '')))}"
-                        if jstate in ('error', 'pending', 'registry_error', 'paused', 'invalid'):
-                            name = 'error'
-                rows.append(fb.row(f"learn_{aid}_{arm['sha'][:12]}", 'NBA 自學登記 arm', aid,
-                                   count=counts.get('legs') if state.get('counts_known', True) else None,
-                                   minimum=arm['N'], unit='腿',
-                                   status={'paused': 'error', 'expired': 'error'}.get(name, name), note=note, verdict=verdict))
-            except Exception as exc:  # noqa: BLE001 — one bad arm row must not block the rest of the board
-                print(f"NBA 自學 arm 總板列出錯 {aid}: {type(exc).__name__}: {exc}")
-                try:  # keep the arm visible as an error row (never silently dropped)
-                    judged = state.get('judgment') if isinstance(state, dict) else None
-                    ev = ((judged or {}).get('evaluations') or {}).get(aid) if isinstance(judged, dict) else None
-                    kept = _clean_text(ev.get('verdict')) if isinstance(ev, dict) and ev.get('verdict') else None
-                    rows.append(fb.row(f"learn_{_clean_text(aid)}_{str(arm.get('sha', '0' * 64))[:12]}", 'NBA 自學登記 arm',
-                                       _clean_text(aid), count=None, minimum=arm.get('N'), unit='腿', status='error',
-                                       note=_clean_text(f'總板顯示出錯：{type(exc).__name__}: {exc}'
-                                                        + (f'；凍結判決 {kept}（交 Kelvin 決定）' if kept else '')),
-                                       verdict=kept))
-                except Exception as inner:  # noqa: BLE001
-                    print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
-        fb.publish("nba", rows)
+        _append_registered_rows(fb, rows, registered)
+        start_error = next((state.get('error') for _, _, state in registered
+                            if str(state.get('error', '')).startswith('背景 worker 起唔到：')), None)
+        if start_error:
+            rows.append(fb.row('worker_start_error', 'NBA 背景掃描', '自學登記', status='error', note=start_error))
+        fb.publish("nba", rows, preserve_prefix='learn_', observed_at=getattr(registered, 'observed_at', None))
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
     return report
@@ -748,6 +782,9 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
 
 def summary_line(report: dict) -> str:
     parts = []
+    errors = dict.fromkeys(str(item['error']) for key, item in report.items()
+                           if key.startswith('learn_') and item.get('error'))
+    parts.extend(f'NBA 自學登記 ⚠️ {error}' for error in errors)
     for test in FORWARD_TESTS:
         item = report.get(test.key) or {}
         if test.stopped:

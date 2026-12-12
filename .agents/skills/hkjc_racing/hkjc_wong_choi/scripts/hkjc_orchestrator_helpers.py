@@ -101,6 +101,7 @@ def trigger_extractor(url: str, target_dir: str) -> None:
         raise SystemExit(75)
     race_range = f"1-{total}"
     print(f"📋 [Orchestrator] 提取場次範圍: {race_range}")
+    sys.stdout.flush()
     try:
         subprocess.run(
             [PYTHON, str(script_path), "--base_url", url, "--races", race_range, "--output_dir", target_dir],
@@ -108,5 +109,4 @@ def trigger_extractor(url: str, target_dir: str) -> None:
             cwd=ROOT,
         )
     except subprocess.CalledProcessError as exc:
-        print(f"❌ [Error] 數據提取腳本執行失敗: {exc}")
         raise SystemExit(exc.returncode) from exc
