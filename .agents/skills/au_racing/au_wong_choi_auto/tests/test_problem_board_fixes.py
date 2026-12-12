@@ -11,6 +11,18 @@ from au_racing_engine.data_prep import _parse_speed_map
 from au_racing_engine.track_going import wet_overlay
 
 
+def test_official_settle_scratchings_and_partial_map():
+    horses = [{'num': n, 'barrier': n, 'dossier_entries': [], 'official_speed_pos': p}
+              for n, p in [(1, 1), (2, 4), (3, 4)]]
+    block, speed = facts.build_au_speed_map_block(horses)
+    assert speed['official_settle'] == {1: 1, 2: 2, 3: 2}
+    assert _parse_speed_map(block)['official_settle'] == {1: 1, 2: 2, 3: 2}
+    horses[2]['official_speed_pos'] = None
+    block, speed = facts.build_au_speed_map_block(horses)
+    assert speed['official_settle'] == {1: 1}
+    assert _parse_speed_map(block)['official_settle'] == {1: 1}
+
+
 def test_going_display_without_pace_change():
     old, a = facts.build_au_speed_map_block([], 1200, 'Launceston')
     new, b = facts.build_au_speed_map_block([], 1200, 'Launceston', display_going='Soft 6')
