@@ -58,6 +58,7 @@ class Platform:
 
 AU = Platform("au", "_prediction_snapshots", "Archive")
 HKJC = Platform("hkjc", "Prediction_Snapshots", "")
+HKJC_LEGACY = Platform("hkjc", "_prediction_snapshots", "")
 PLATFORMS = {p.key: p for p in (AU, HKJC)}
 SCHEMA = "wong-choi-snapshot-offload/v1"
 DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})(?!\d)")  # not \b: HKJC is "2026-09-06_ShaTin"
@@ -120,9 +121,12 @@ def offload(meeting: Path, archive_root: Path, plat: Platform = AU) -> dict:
     relpath = Path(plat.key) / meeting.name / plat.name
     dest = archive_root / relpath
     source = tree_digest(local)
+    marker = snapshot_offload_marker(meeting, plat.name)
     if dest.exists():
         # A previous run copied but stopped before the marker: reuse only an exact copy.
         if tree_digest(dest) != source:
+            if marker.exists():
+                raise RuntimeError(f"{meeting.name}: archive copy differs from local snapshot; left both in place")
             shutil.rmtree(dest)
     if not dest.exists():
         staging = dest.with_name(f".{plat.name}.partial-{os.getpid()}")
@@ -137,7 +141,6 @@ def offload(meeting: Path, archive_root: Path, plat: Platform = AU) -> dict:
         os.replace(staging, dest)
     if tree_digest(local) != source:
         raise RuntimeError(f"{meeting.name}: source changed during offload; left in place")
-    marker = snapshot_offload_marker(meeting, plat.name)
     payload = {
         "schema_version": SCHEMA,
         "archive_relpath": relpath.as_posix(),
@@ -213,25 +216,26 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     archive_root = args.archive_root
     roots = {"au": args.au_root, "hkjc": args.hk_root}
-    plats = list(PLATFORMS.values()) if args.platform == "all" else [PLATFORMS[args.platform]]
+    plats = ([AU, HKJC, HKJC_LEGACY] if args.platform == "all" else
+             [HKJC, HKJC_LEGACY] if args.platform == "hkjc" else [AU])
 
     if args.verify:
         problems, counts = [], {}
         for plat in plats:
             problems += [f"{plat.key} {p}" for p in verify(roots[plat.key], archive_root, args.deep, plat)]
-            counts[plat.key] = len(markers(roots[plat.key], plat))
+            counts[plat.key] = counts.get(plat.key, 0) + len(markers(roots[plat.key], plat))
         print(json.dumps({"offloaded_meetings": sum(counts.values()), "by_platform": counts,
                           "problems": problems}, ensure_ascii=False))
         return 1 if problems else 0
     if args.restore:
         found = [(plat, roots[plat.key] / plat.subdir / args.restore) for plat in plats
                  if snapshot_offload_marker(roots[plat.key] / plat.subdir / args.restore, plat.name).is_file()]
-        if len(found) != 1:
+        if not found or len({plat.key for plat, _ in found}) != 1:
             print(f"{args.restore}: {len(found)} offloaded matches; pass --platform", file=sys.stderr)
             return 1
-        plat, meeting = found[0]
-        restore(meeting, archive_root, plat)
-        print(f"restored {plat.key} {args.restore}")
+        for plat, meeting in found:
+            restore(meeting, archive_root, plat)
+            print(f"restored {plat.key} {args.restore} {plat.name}")
         return 0
 
     todo = [(plat, m) for plat in plats

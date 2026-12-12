@@ -84,6 +84,20 @@ class OffloadTest(unittest.TestCase):
         self._offload()
         self.assertEqual(ops.verify(self.au, self.archive, deep=True), [])
 
+    def test_rebuilt_local_snapshot_does_not_replace_marked_archive(self) -> None:
+        self._offload()
+        marker = wongchoi_paths.snapshot_offload_marker(self.meeting)
+        original_marker = marker.read_bytes()
+        local = self.meeting / "_prediction_snapshots"
+        local.mkdir()
+        (local / "new.txt").write_text("different")
+        dest = self.archive / "au" / self.meeting.name / "_prediction_snapshots"
+        with self.assertRaisesRegex(RuntimeError, "left both in place"):
+            self._offload()
+        self.assertEqual(ops.tree_digest(dest), self.before)
+        self.assertEqual((local / "new.txt").read_text(), "different")
+        self.assertEqual(marker.read_bytes(), original_marker)
+
     def test_only_old_archive_meetings_are_candidates(self) -> None:
         live = self.au / "2026-08-01 Live Race 1-8" / "_prediction_snapshots" / SNAP
         live.mkdir(parents=True)
@@ -190,6 +204,22 @@ class HkjcOffloadTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "offloaded"):
             hkjc_daily_schedule.create_prediction_snapshot(self.meeting)
         self.assertFalse((self.meeting / "Prediction_Snapshots").exists())
+
+    def test_legacy_snapshot_roundtrip_and_offline(self) -> None:
+        legacy = self.meeting / "_prediction_snapshots"
+        self.snap.parent.rename(legacy)
+        before = ops.tree_digest(legacy)
+        self.assertIn(self.meeting, ops.candidates(self.hk, 14, date(2026, 11, 2), ops.HKJC_LEGACY))
+        ops.offload(self.meeting, self.archive, ops.HKJC_LEGACY)
+        self.assertEqual(ops.verify(self.hk, self.archive, True, ops.HKJC_LEGACY), [])
+        self.assertEqual(ops.tree_digest(prediction_snapshot_dir(self.meeting)), before)
+        with self.assertRaises(SnapshotArchiveOffline):
+            prediction_snapshot_dir(self.meeting, archive_root=Path(self.tmp.name) / "offline")
+        common = ["--hk-root", str(self.hk), "--archive-root", str(self.archive), "--platform", "hkjc"]
+        with mock.patch("sys.stdout"):
+            self.assertEqual(ops.main(["--verify", "--deep", *common]), 0)
+            self.assertEqual(ops.main(["--restore", self.meeting.name, *common]), 0)
+        self.assertEqual(ops.tree_digest(legacy), before)
 
     def test_cli_restore_and_verify_cover_both_platforms(self) -> None:
         ops.offload(self.meeting, self.archive, ops.HKJC)
