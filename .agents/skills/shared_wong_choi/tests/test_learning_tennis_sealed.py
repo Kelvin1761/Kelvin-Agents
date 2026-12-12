@@ -419,3 +419,32 @@ def test_conflict_with_not_listed_status_always_quarantines(tmp_path, monkeypatc
     result = extract.extract_tennis_samples('featured:精選', [v2_snapshot()], tennis_db=db,
                                             registered_at='2026-12-09T10:00:00Z')
     assert not result['samples'] and result['excluded']['unverifiable'] == 1
+
+
+def v3_snapshot(published='2026-12-09T12:01:00Z', include_receipt=True):
+    item = v2_snapshot()
+    seal = json.loads(item['sources']['learning_seal.json'])
+    seal.update(schema_version=3, run_id='run', sealed_at='2026-12-09T12:00:01Z')
+    raw = json.dumps(seal).encode()
+    manifest = json.loads(item['manifest_bytes'])
+    manifest['files'][0]['sha256'] = hashlib.sha256(raw).hexdigest()
+    item.update(manifest_bytes=json.dumps(manifest).encode(), sources={'learning_seal.json': raw}, seal_dir='version')
+    if include_receipt:
+        receipt = {'run_id': 'run', 'match_date': seal['match_date'], 'seal_dir': 'version',
+                   'seal_manifest_sha256': hashlib.sha256(item['manifest_bytes']).hexdigest(),
+                   'published_at': published, 'events': {'1': {'status': 'ok', 'reason': None,
+                                                               'earliest_start_utc': '2026-12-09T15:00:00Z'}}}
+        receipt_raw = json.dumps(receipt).encode()
+        item['receipt_bytes'] = receipt_raw
+        item['receipt_manifest_bytes'] = json.dumps({'domain': 'tennis', 'event_id': seal['match_date'],
+            'append_only': True, 'created_at': published, 'files': [{'name': 'learning_seal_receipt.json',
+            'sha256': hashlib.sha256(receipt_raw).hexdigest()}]}).encode()
+    return item
+
+
+def test_v3_receipt_required_and_before_start(monkeypatch):
+    monkeypatch.setattr(observer, 'first_observation', lambda *a, **kw: datetime(2026, 12, 9, 13, tzinfo=timezone.utc))
+    assert len(run([v3_snapshot()])['samples']) == 1
+    assert run([v3_snapshot(include_receipt=False)])['excluded']['missing_receipt'] == 1
+    assert run([v3_snapshot(published='2026-12-09T15:00:00Z')])['excluded']['late_receipt'] == 1
+    assert len(run([v2_snapshot()])['samples']) == 1

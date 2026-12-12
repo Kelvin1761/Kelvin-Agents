@@ -578,6 +578,20 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
             if len(picks) != 1 or picks[0].get("price") != row["first_odds"] or seal.get("run_id") != row["first_run"]:
                 raise PacketBuildError("精選封存與首次價格不符")
             events = [e for e in seal.get("events", []) if e.get("event_id") == row["match_id"]]
+            if len(events) == 1 and seal.get("schema_version") == 3:
+                try:
+                    try:
+                        from .tennis_learning_receipt import receipt_for_path, validate_receipt
+                    except ImportError:
+                        from tennis_learning_receipt import receipt_for_path, validate_receipt
+                    receipt, receipt_manifest = receipt_for_path(seal_path, seal)
+                    completed = validate_receipt(seal, (seal_path.parent / "manifest.json").read_bytes(),
+                                                 row["match_id"], receipt, receipt_manifest, seal_path.parent.name)
+                    start = events[0].get("earliest_start_at_seal") or events[0].get("start_utc")
+                    if not start or completed >= datetime.fromisoformat(start.replace("Z", "+00:00")):
+                        raise ValueError("late_receipt")
+                except (ValueError, OSError, TypeError) as exc:
+                    raise PacketBuildError(f"精選封存收據無效: {exc}") from exc
             if len(events) == 1:
                 pre["sealed_fixture"] = {k: events[0].get(k) for k in ("start_utc", "status", "observed_at")}
     out = Path(out_dir)
