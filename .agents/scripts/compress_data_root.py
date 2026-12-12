@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
@@ -56,19 +56,20 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _eligible(path: Path, st: os.stat_result, cutoff: float) -> bool:
+def _eligible(path: Path, st: os.stat_result, cutoff: float, *, locked_append_logs: bool = False) -> bool:
     if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
         return False
     if st.st_size < MIN_BYTES or st.st_flags & UF_COMPRESSED or st.st_mtime > cutoff:
         return False
     name = path.name
     if _locked_jsonl(path):
-        return True
+        return (locked_append_logs and st.st_mtime <= time.time() - 7 * 86400
+                and path.stem != date.today().isoformat())
     return (path.suffix.lower() not in SKIP_SUFFIXES and not name.endswith(SKIP_NAME_ENDINGS)
             and not re.search(r"\.tmp\d+$", name))
 
 
-def candidates(root: Path, cutoff: float):
+def candidates(root: Path, cutoff: float, *, locked_append_logs: bool = False):
     cache = os.environ.get("WC_SB_CACHE")
     cache_path = Path(cache).expanduser().resolve() if cache else None
     for dirpath, dirnames, filenames in os.walk(root):
@@ -83,7 +84,7 @@ def candidates(root: Path, cutoff: float):
                 st = path.lstat()
             except OSError:
                 continue
-            if _eligible(path, st, cutoff):
+            if _eligible(path, st, cutoff, locked_append_logs=locked_append_logs):
                 yield path, st
 
 
@@ -135,7 +136,12 @@ def _acl(path: Path) -> bytes:
     return b"\n".join(output.splitlines()[1:])
 
 
-def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[str, int]:
+def _line_count(path: Path) -> int:
+    with path.open("rb") as handle:
+        return sum(chunk.count(b"\n") for chunk in iter(lambda: handle.read(1 << 20), b""))
+
+
+def compress_file(path: Path, before: os.stat_result, staging: Path, *, check_lines: bool = False) -> tuple[str, int]:
     """Verify content and metadata before replacing a still-unchanged source."""
     with tempfile.TemporaryDirectory(dir=staging) as work:
         work = Path(work)
@@ -151,7 +157,8 @@ def compress_file(path: Path, before: os.stat_result, staging: Path) -> tuple[st
                     or (after.st_uid, after.st_gid) != (before.st_uid, before.st_gid)
                     or (after.st_flags & ~UF_COMPRESSED) != (before.st_flags & ~UF_COMPRESSED)
                     or _acl(tmp) != _acl(path) or not _xattrs_match(tmp, path)
-                    or _sha256(tmp) != _sha256(path)):
+                    or _sha256(tmp) != _sha256(path)
+                    or (check_lines and _line_count(tmp) != _line_count(path))):
                 return "failed", 0
             original = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             try:
@@ -181,7 +188,7 @@ def _compress_locked(path: Path, before: os.stat_result, staging: Path) -> tuple
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return "busy", 0   # 寫入端揸住鎖：下晚再試；唔算「被改寫」
-            return compress_file(path, before, staging)
+            return compress_file(path, before, staging, check_lines=True)
     except OSError:
         return "failed", 0
 
@@ -200,7 +207,7 @@ def aa_compresses(staging: Path) -> bool:
         return False
 
 
-def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -> dict:
+def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool, locked_append_logs: bool = False) -> dict:
     root = root.expanduser().resolve()
     summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "root": str(root), "dry_run": dry_run, "compressed": 0, "incompressible": 0,
                "changed": 0, "busy": 0, "failed": 0, "bytes_before": 0, "bytes_after": 0, "budget_exhausted": False}
@@ -217,7 +224,7 @@ def run(root: Path, *, min_age_days: float, time_budget: float, dry_run: bool) -
             summary["skipped"] = "aa compression probe failed"
             return summary
     try:
-        for path, st in candidates(root, cutoff):
+        for path, st in candidates(root, cutoff, locked_append_logs=locked_append_logs):
             if time.monotonic() > deadline:
                 summary["budget_exhausted"] = True
                 break
@@ -249,6 +256,7 @@ def main() -> int:
     parser.add_argument("--min-age-days", type=float, default=7)
     parser.add_argument("--time-budget", type=float, default=1800, help="秒；夠鐘就停，下次續做")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--locked-append-logs", action="store_true", help="opt in to NBA ledger files under the writer lock")
     args = parser.parse_args()
     failed = False
     for root in args.root:
@@ -259,7 +267,7 @@ def main() -> int:
         print(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "root": resolved,
                           "skipped": "run started but did not finish"}), flush=True)
         try:
-            summary = run(root, min_age_days=args.min_age_days, time_budget=args.time_budget, dry_run=args.dry_run)
+            summary = run(root, min_age_days=args.min_age_days, time_budget=args.time_budget, dry_run=args.dry_run, locked_append_logs=args.locked_append_logs)
         except OSError as exc:
             summary = {"timestamp": datetime.now(timezone.utc).isoformat(), "root": resolved,
                        "failed": str(exc)}

@@ -80,7 +80,7 @@ class CompressDataRootTest(unittest.TestCase):
         ledger = self._file("NBA_Market_Eval/ledger/2026-11-01.jsonl")
         (ledger.with_suffix(".lock")).touch()
         other = self._file("WongChoiControl/learning/hypotheses.jsonl")   # 冇鎖約定 → 唔郁
-        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False, locked_append_logs=True)
         self.assertEqual(summary["compressed"], 1)
         self.assertTrue(ledger.lstat().st_flags & cdr.UF_COMPRESSED)
         self.assertEqual(ledger.read_bytes(), PAYLOAD)
@@ -93,7 +93,7 @@ class CompressDataRootTest(unittest.TestCase):
         ledger = self._file("NBA_Market_Eval/ledger/2026-11-02.jsonl")
         with ledger.with_suffix(".lock").open("a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)   # 寫入端揸住鎖
-            summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+            summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False, locked_append_logs=True)
         self.assertEqual(summary["compressed"], 0)
         self.assertEqual(summary["busy"], 1)
         self.assertEqual(summary["changed"], 0)
@@ -103,7 +103,7 @@ class CompressDataRootTest(unittest.TestCase):
         if not self._os_can_compress():
             self.skipTest("aa does not compress on this macOS")
         ledger = self._file("NBA_Market_Eval/ledger/2026-11-03.jsonl")
-        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False)
+        summary = cdr.run(self.root, min_age_days=3, time_budget=60, dry_run=False, locked_append_logs=True)
         self.assertEqual(summary["compressed"], 1)
         self.assertTrue(ledger.with_suffix(".lock").is_file())   # 同寫入端同一把鎖，冇就建
         self.assertEqual(ledger.read_bytes(), PAYLOAD)
@@ -164,3 +164,37 @@ def test_system_provenance_xattr_added_by_aa_is_ignored(monkeypatch, tmp_path):
     assert c._xattrs_match(out, src)
     attrs[src]["user.y"] = b"3"
     assert not c._xattrs_match(out, src)  # 其他屬性照要一樣
+
+
+def test_ledger_opt_in_and_seven_day_floor(tmp_path):
+    ledger = tmp_path / "NBA_Market_Eval" / "ledger" / "2026-01-01.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_bytes(PAYLOAD)
+    os.utime(ledger, (OLD, OLD))
+    assert ledger not in [p for p, _ in cdr.candidates(tmp_path, time.time())]
+    assert ledger in [p for p, _ in cdr.candidates(tmp_path, time.time(), locked_append_logs=True)]
+    os.utime(ledger, (time.time() - 86400, time.time() - 86400))
+    assert ledger not in [p for p, _ in cdr.candidates(tmp_path, time.time(), locked_append_logs=True)]
+
+
+def test_line_count(tmp_path):
+    path = tmp_path / "log"
+    path.write_bytes(b"first\nsecond\npartial")
+    assert cdr._line_count(path) == 2
+
+
+def test_todays_ledger_is_excluded_even_if_mtime_is_old(tmp_path):
+    ledger = tmp_path / "NBA_Market_Eval" / "ledger" / (cdr.date.today().isoformat() + ".jsonl")
+    ledger.parent.mkdir(parents=True)
+    ledger.write_bytes(PAYLOAD)
+    os.utime(ledger, (OLD, OLD))
+    assert ledger not in [p for p, _ in cdr.candidates(tmp_path, time.time(), locked_append_logs=True)]
+
+
+def test_locked_compression_requests_line_check(tmp_path, monkeypatch):
+    path = tmp_path / "2026-01-01.jsonl"
+    path.write_bytes(PAYLOAD)
+    calls = []
+    monkeypatch.setattr(cdr, "compress_file", lambda *args, **kwargs: (calls.append(kwargs) or ("failed", 0)))
+    cdr._compress_locked(path, path.stat(), tmp_path)
+    assert calls == [{"check_lines": True}]
