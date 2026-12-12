@@ -18,16 +18,16 @@ python3 .agents/scripts/colab_llm.py status
 
 | 分工模式 | 幾時 | 做法 |
 |---|---|---|
-| `offload-max` | Claude 快過時間 ≥10pp 或 ≥85%；或 Codex 有充裕額度 | 查詢／掃描／A 級改檔先派 Gemini Pro（Hydrogen／Neon）；重活／shell 派 Terra；B 級覆核派 Sol（次選 Neon）；重算圖／回測派 Colab CLI |
-| `balanced` | 各方正常 | 四方各司其職：Gemini Pro 做日常掃描／快改檔、Terra 做重活／shell、Sol 把關、Colab 做重計算、Opus 做總指揮與判決 |
+| `offload-max` | Claude 快過時間 ≥10pp 或 ≥85%；或 Codex 有充裕額度 | 查詢／掃描／A 級改檔先派 Gemini Pro（Hydrogen／Neon）；重活／shell 派 Terra；B 級覆核派 Astra（Sol 次選，再選 Neon）；重算圖／回測派 Colab CLI |
+| `balanced` | 各方正常 | 四方各司其職：Gemini Pro 做日常掃描／快改檔、Terra 做重活／shell、Astra 把關（Sol 後備）、Colab 做重計算、Opus 做總指揮與判決 |
 | `offload-light` | Claude 同 Codex 都 tight | 日常盡量交 Gemini Pro 或 Colab CLI；Codex 只派 `review`/`quick`/`chore` |
-| `keep-claude` | Codex tight、Claude 仲好鬆 | 查詢／掃描先 Gemini Pro，日常交 Sonnet／Haiku subagent，Codex 留畀 Sol |
+| `keep-claude` | Codex tight、Claude 仲好鬆 | 查詢／掃描先 Gemini Pro，日常交 Sonnet／Haiku subagent，Codex 留畀 Astra 覆核 |
 | `use-codex` | Codex ≤3 日重置仍有餘（`use-codex`） | 日常 Codex 行先、系列預算放寬；Sol 補覆核、Astra 提早審計 |
 | `use-claude` | Claude ≤3 日重置仍有餘 | 日常交 Sonnet／Haiku 或 Opus 自己做；覆核照派 Sol／Astra |
 | `claude-only` | Codex 停派 | 日常先派 Gemini Pro（唔得先 Haiku／Sonnet）；B 級覆核派 Gemini Neon 或 Opus 自己做 |
 | `use-colab` | 月底最後 7 日剩 ≥60 CU（或下半月剩 ≥180 CU） | 主動將重型回測、消融、Blender GPU 算圖、Colab `Qwen2.5-14B`（14B 4-bit 喺 T4 跑；高級卡經常 503 要排隊，預設 T4）掃描卸載去 `colab run` |
 
-> 2026-12-09 Kelvin 批：Codex 同時最多 3 單；Gemini Neon 可做 A 級細工（sprint／b_write；B 級仍要 Sol 覆核）；Hydrogen 仍留畀自動化。
+> 2026-12-09 Kelvin 批：Codex 同時最多 3 單；Gemini Neon 可做 A 級細工（sprint／b_write；B 級仍要 Astra／Sol 獨立覆核）；Hydrogen 仍留畀自動化。
 
 ### Colab 優先（Kelvin 2026-12-07）
 
@@ -49,8 +49,8 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 ```
 
 - **B 級覆核跨家族鐵律**：
-  - Claude 做總指揮時：`Sol (Codex review)` → `Neon (Gemini b_review, xhigh)` → `Opus`。**絕不落到 Hydrogen／Sonnet**。
-  - Gemini Orchestrator / Neon 做總指揮時：Neon／Orchestrator 可寫 B 級 code（`b_write`），但 `review` **必經獨立 `Sol (Codex)`，其次 `Opus`，絕不自我覆核**。
+  - Claude 做總指揮時：`Astra (Codex review)` → `Sol (Codex review_sol)` → `Neon (Gemini b_review, xhigh)` → `Opus`。**絕不落到 Hydrogen／Sonnet**。
+  - Gemini Orchestrator / Neon 做總指揮時：Neon／Orchestrator 可寫 B 級 code（`b_write`），但 `review` **先用獨立 `Astra (Codex)`，次選 `Sol (Codex)`，再選 `Opus`，絕不自我覆核**。
 
 ## 2. 四方角色與模型分級
 
@@ -59,12 +59,13 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 | **quick / scan** | Gemini Hydrogen（唯讀） | 搵 code／pattern、讀大批 log／語料／實驗記錄（429 自動退返 Codex `quick` Luna） | B 級覆核、寫檔 |
 | **chore** | Gemini Hydrogen（寫入，僅改檔） | 改名、格式、docstring、照樣板加測試（行唔到 shell；退返 Luna） | 改模型邏輯 |
 | **sprint** | Gemini Neon high（寫入，僅改檔） | A 級快手 feature／批量改／測試（退返 Terra） | B 級且需執行 shell 測試嘅改動（派 Terra） |
-| **b_write** | Gemini Neon high（寫入，僅改檔） | Gemini 主導下寫 B 級改動（完成後**強制經 Sol／Opus 獨立覆核**） | 未經覆核就當過關 |
-| **b_review** | Gemini Neon xhigh（唯讀） | B 級獨立覆核第二選（當 Sol 不可用或 Claude 寫嘢要跨家族覆核時用） | 唔准用嚟審 Gemini 自己寫嘅 code |
+| **b_write** | Gemini Neon high（寫入，僅改檔） | Gemini 主導下寫 B 級改動（完成後**強制經 Astra／Sol／Opus 獨立覆核**） | 未經覆核就當過關 |
+| **b_review** | Gemini Neon xhigh（唯讀） | B 級獨立覆核後備（當 Astra 同 Sol 不可用或 Claude 寫嘢要跨家族覆核時用） | 唔准用嚟審 Gemini 自己寫嘅 code |
 | **grunt** | Codex Terra 最新（寫入） | 要跑 shell／pytest、大型實作、重構、3D／Blender `bpy`（預算 45pp/週） | 自己拍板 KEEP／REJECT |
 | **analyze** | Codex Terra 最新（唯讀） | 安全分析不可信數據（自學覆盤、調查、維修診斷，預算 45pp/週） | 改任何檔案 |
-| **review** | Codex Sol 最新（唯讀） | **B 級首選把關**：leakage 審計、實驗結論覆核、`./保存.sh` 前睇 diff（預算 30pp/週） | 代判 KEEP／REJECT |
-| **design / deep** | Codex Astra 最新（唯讀） | C 級架構／實驗設計、難題、真分歧終審（共 15pp/週） | 日常細工 |
+| **review** | Codex Astra 最新（high、唯讀） | **B 級首選把關**：leakage、實驗結論、diff | 代判 KEEP／REJECT |
+| **review_sol** | Codex Sol 最新（high、唯讀） | B 級覆核次選（10pp/週） | 代判 KEEP／REJECT |
+| **design / deep** | Codex Astra 最新（唯讀） | C 級架構／實驗設計、難題、真分歧終審（與 review 共 35pp/週） | 日常細工 |
 | **quick / chore** (Codex) | Codex Luna 最新 | 唯讀／簡單機械改動（Gemini 停派時自動兜底） | 複雜邏輯 |
 | **compute** | Google Colab CLI (`colab`) | 200 CU/月：重型回測、消融、ML 訓練、Blender 無頭 GPU 渲染、Plan B-2 開源 LLM（用 `colab run` 跑完即停；高級卡經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑） | 長開閒置 VM 燒 CU |
 
