@@ -77,21 +77,28 @@ def seal_earliest_price(card_date, now, *, root=None, conn=None):
     conn = conn or get_connection()
     try:
         rows = []
+        match_columns = {r[1] for r in conn.execute('PRAGMA table_info(matches)')}
+        quote_columns = {r[1] for r in conn.execute('PRAGMA table_info(odds_snapshots)')}
+        timestamp_col = next((c for c in ('created_at', 'inserted_at', 'recorded_at') if c in quote_columns), None)
         for m in conn.execute('SELECT id, player_a_id, player_b_id, start_time_utc FROM matches '
                               'WHERE julianday(start_time_utc)>julianday(?) AND julianday(start_time_utc)<=julianday(?)',
                               (cutoff.isoformat(), (cutoff + timedelta(days=1)).isoformat())):
             match_id, a, b, raw_start = m
+            if 'fixture_status' in match_columns and conn.execute(
+                    'SELECT fixture_status FROM matches WHERE id=?', (match_id,)).fetchone()[0] == 'SUPERSEDED':
+                continue
             if match_id in sealed_ids:
                 continue
             start = _dt(raw_start)
             if not start or not cutoff < start <= cutoff + timedelta(days=1):
                 continue
             quotes = []
-            for q in conn.execute("SELECT id, fetched_at, player_a_odds, player_b_odds FROM odds_snapshots WHERE match_id=? AND bookmaker='Sportsbet' AND market='match_winner' ORDER BY id", (match_id,)):
+            for q in conn.execute("SELECT id, fetched_at, player_a_odds, player_b_odds, " + (timestamp_col or "NULL") + " FROM odds_snapshots WHERE match_id=? AND bookmaker='Sportsbet' AND market='match_winner' ORDER BY id", (match_id,)):
                 fetched = _dt(q[1])
                 if fetched and fetched <= now.astimezone(timezone.utc) and fetched < start:
-                    quotes.append((q[0], fetched, _prob(q[2], q[3])))
-            decisions = [q for q in quotes if q[1] <= cutoff]
+                    quotes.append((q[0], fetched, _prob(q[2], q[3]), _dt(q[4])))
+            decisions = [q for q in quotes if (q[1] <= cutoff and q[3] is not None and q[3] <= cutoff)
+                         if timestamp_col] if timestamp_col else [q for q in quotes if q[1] <= cutoff - timedelta(seconds=60)]
             if not decisions:
                 continue
             decision = decisions[-1]
@@ -145,6 +152,10 @@ def outcome_rows(conn, *, root=None):
             raise ValueError(f'incomplete seal: {path}')
         for item in entries[1:]:
             row = dict(item)
+            columns = {r[1] for r in conn.execute('PRAGMA table_info(matches)')}
+            if 'fixture_status' in columns and conn.execute(
+                    "SELECT 1 FROM matches WHERE id=? AND fixture_status='SUPERSEDED'", (row['match_id'],)).fetchone():
+                continue
             m = conn.execute('SELECT player_a_id, player_b_id, start_time_utc FROM matches WHERE id=?', (row['match_id'],)).fetchone()
             row['winner_a'] = None
             row['settled_at'] = None
