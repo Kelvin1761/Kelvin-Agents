@@ -15,6 +15,11 @@ import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
+try:
+    from .investigator_design import relabel, LABEL
+except ImportError:
+    from investigator_design import relabel, LABEL
+
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 TYPES = {'extraction_error', 'data_gap', 'model_misuse'}
 SEEDS = [
@@ -167,7 +172,7 @@ def read_findings(base, day):
         for case in data.get('cases', []):
             for item in case.get('findings_kept', []):
                 if isinstance(item, dict) and item.get('type') in TYPES:
-                    found.append((domain, item))
+                    found.append((domain, relabel(domain, item)))
     return found, missing
 
 def render(result, limit=10, new_domains=None):
@@ -329,7 +334,11 @@ def _run_locked(day, base):
     data = registry(base)
     counts = Counter()
     groups = defaultdict(list)
+    design_count = 0
     for domain, item in findings:
+        if item.get('label') == LABEL:
+            design_count += 1
+            continue
         bug = match_bug(data['bugs'], domain, item)
         if bug:
             counts[bug['id']] += 1
@@ -380,7 +389,7 @@ def _run_locked(day, base):
     candidates = sorted((dict(domain=d, normalized=n, example=v[0], count=len(v))
                          for (d, n), v in groups.items()), key=lambda x: (-x['count'], x['domain'], x['normalized']))  # 唔喺度截：截斷只喺 render，先保到新到 domain
     unmatched = sum(len(v) for v in groups.values())
-    result = dict(date=day, total=len(findings), unmatched=unmatched,
+    result = dict(date=day, total=len(findings) - design_count, design_count=design_count, unmatched=unmatched,
                   wontfix_count=wontfix_count, hypothesis_count=hypothesis_count,
                   fixed_suppressed_count=fixed_suppressed_count,
                   missing_domains=missing, matched=matched, candidates=candidates)

@@ -186,22 +186,26 @@ def _deep_bc(rv: dict) -> dict | None:
             "ledger": {"pairs": led.get("pairs"), "right": led.get("right"), "rows": rows[:8]}}
 
 
-def _investigate(inv: dict | None, *, full: bool = False) -> dict | None:
+def _investigate(inv: dict | None, *, full: bool = False, domain: str = "") -> dict | None:
     """AI 調查員（2026-11-29）：Hydrogen 讀賽前原文、Python 核引文。只抄保留咗嘅發現（每條帶引文），唔帶被刪嘅。"""
     if not isinstance(inv, dict) or not isinstance(inv.get("cases"), list):
         return None
     if inv.get("version") in (None, "review-investigator-v1", "review-investigator-v2"):   # 舊版核實較鬆，唔顯示（Sol）
         return None
+    skills = str(Path(__file__).resolve().parents[3] / ".agents" / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi.investigator_design import relabel
     zh = {"pre_race_hint": "賽前線索", "data_gap": "數據缺口", "extraction_error": "抽取錯誤",
           "model_misuse": "模型用錯", "post_race_explanation": "賽後解釋"}
     cases = []
     for c in inv["cases"]:
-        kept = [f for f in c.get("findings_kept") or [] if f.get("type") in zh]
+        kept = [relabel(domain, f) for f in c.get("findings_kept") or [] if f.get("type") in zh]
         if not kept:
             continue
         ref = c.get("case_ref") or {}
         cases.append({"ref": ref, "findings": [{"type": zh[f["type"]], "claim": str(f.get("claim") or "")[:200],
-                                                 "confidence": f.get("confidence"),
+                                                 "confidence": f.get("confidence"), "label": f.get("label"), "reason": f.get("reason"),
                                                  "evidence": [f"{e.get('file')}:{e.get('line')}" for e in (f.get("evidence") or [])[:4]]}
                                                 for f in (kept if full else kept[:4])]})
     return {"summary": inv.get("summary"), "status": inv.get("status"), "version": inv.get("version"), "cases": cases if full else cases[:15]}
@@ -250,11 +254,17 @@ def _problem_day(root: Path, domain: str, p: Path, ledger: list[dict], ledger_er
     ai_path = _sibling(root, domain, p, ".ai.json")
     inv_path = _sibling(root, domain, p, ".investigate.json")
     items = []
+    design_items = []
     source = lambda path: str(path.relative_to(root))[:200]  # noqa: E731
     for case in (inv or {}).get("cases", []):
         for f in case.get("findings", []):
-            items.append({"category": f["type"], "text": f["claim"][:200], "source": source(inv_path),
-                          "evidence": [str(e)[:200] for e in f.get("evidence", [])[:2]]})
+            item = {"category": f["type"], "text": f["claim"][:200], "source": source(inv_path),
+                    "evidence": [str(e)[:200] for e in f.get("evidence", [])[:2]]}
+            if f.get("label") == "設計（非 bug）":
+                item["reason"] = f.get("reason")
+                design_items.append(item)
+            else:
+                items.append(item)
     if ai:
         for h in (ai.get("hypotheses") or []) + (ai.get("rejected_hypotheses") or []):
             if not isinstance(h, dict):
@@ -297,7 +307,8 @@ def _problem_day(root: Path, domain: str, p: Path, ledger: list[dict], ledger_er
         counts[category] = counts.get(category, 0) + 1
         if counts[category] <= 5:
             limited.append(item)
-    return {"date": day, "items": limited, "investigate_status": inv_status}
+    return {"date": day, "items": limited, "counts": counts, "total": len(items),
+            "design_count": len(design_items), "design_items": design_items, "investigate_status": inv_status}
 
 
 def _optional_dict(path: Path) -> dict | None:
@@ -385,10 +396,10 @@ def export_learning_board(root: Path | None = None) -> dict:
                         raise ValueError("調查格式唔啱")
                     failed_cases = sum(1 for case in raw_inv["cases"] if isinstance(case, dict) and case.get("error"))
                     read_cases = len(raw_inv["cases"]) - failed_cases
-                    inv = _investigate(raw_inv, full=True)
+                    inv = _investigate(raw_inv, full=True, domain=key)
                     inv_status = ("unsupported" if inv is None else
                                   "available" if not failed_cases and raw_inv.get("status") in (None, "ok") else "partial")
-                    day["investigate"] = _investigate(raw_inv)
+                    day["investigate"] = _investigate(raw_inv, domain=key)
             except Exception:  # noqa: BLE001
                 inv_status = "error"
                 errors.append("調查檔格式唔啱或讀取失敗")
@@ -399,6 +410,10 @@ def export_learning_board(root: Path | None = None) -> dict:
                 try:
                     part = _problem_day(root, key, p, ledger_rows, ledger_error, source_ai, source_inv, inv_status, review_ai)
                     problem["items"].extend(part["items"])
+                    problem["total"] = problem.get("total", 0) + part["total"]
+                    problem.setdefault("counts", {}).update(part["counts"])
+                    problem["design_count"] = problem.get("design_count", 0) + part["design_count"]
+                    problem.setdefault("design_items", []).extend(part["design_items"])
                 except Exception:  # noqa: BLE001
                     errors.append(f"{source_name}欄位格式唔啱")
                     if source_name == "AI 假設":

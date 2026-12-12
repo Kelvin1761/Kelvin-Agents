@@ -48,6 +48,7 @@ import model_probability as M  # noqa: E402
 import pair_autopsy as PA  # noqa: E402
 import post_review as PR  # noqa: E402
 import review_ai  # noqa: E402
+from investigator_design import relabel  # noqa: E402
 
 VERSION = "review-investigator-v3"
 MAX_PACKET_BYTES = 60_000
@@ -413,7 +414,8 @@ def _dump(obj: Any) -> str:
 NBA_PRE_KEYS = ("selection", "player", "team", "market", "market_code", "line", "side", "model_p", "price",
                 "l10_rate", "exp_minutes")
 NBA_COMPLEMENT_KEYS = ("complement_price", "under_price", "opposite_price")   # 有對面盤價先去得到水
-_NBA_VIG_RE = re.compile(r"implied|隱含|1\s*/\s*price", re.I)
+_NBA_VIG_RE = re.compile(r"implied|隱含|1\s*/\s*price|未去水|未除水|raw.?vigged", re.I)
+_NBA_MARKET_COMPARISON_RE = re.compile(r"(?:model_p|模型機率|模型概率|模型勝率).*(?:市場機率|市場概率|市場勝率)|(?:市場機率|市場概率|市場勝率).*(?:model_p|模型機率|模型概率|模型勝率)", re.I)
 
 
 def _nba_devig_p(leg: dict[str, Any]) -> float | None:
@@ -1011,10 +1013,12 @@ def verify(findings: Any, packet_dir: Path | str, phase: str = "pre") -> tuple[l
                 dropped.append(_drop_entry(item, "extraction_error 要附兩份唔同來源互相矛盾嘅逐字引用（已降級）；"
                                                  "單一來源／單純分數高低只可以係 model_misuse 假設"))
                 continue
-            if ftype == "pre_race_hint" and nba_pre_leg is not None and nba_pre_leg.get("devig_p") is None:
+            if nba_pre_leg is not None:
                 blob = " ".join([str(item.get("claim") or ""), str(item.get("field") or "")]
                                 + [e["quote"] for e in verified_ev])
-                if _NBA_VIG_RE.search(blob):
+                if ((nba_pre_leg.get("devig_p") is None and
+                     (_NBA_VIG_RE.search(blob) or _NBA_MARKET_COMPARISON_RE.search(blob))) or
+                    re.search(r"implied_p_raw_vigged|未去水|未除水|raw.?vigged", blob, re.I)):
                     dropped.append(_drop_entry(item, "NBA：model_p 對未去水 implied_p 嘅差距唔准當線索（冇 devig_p）"))
                     continue
             if ftype in PRE_ONLY_TYPES and any(not fn.startswith("PRE_") for fn in cited):
@@ -1283,6 +1287,8 @@ def investigate_day(
         deadline = time.time() + TIME_BUDGET_SECONDS
 
         def _checkpoint(status: str) -> dict[str, Any]:
+            for case in cases_out:
+                case["findings_kept"] = [relabel(domain, f) for f in case.get("findings_kept", [])]
             res = {"version": version, "domain": domain, "date": day, "status": status,
                    "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                    "stopped_reason": stopped_reason, "cases": cases_out, "summary": _build_summary(cases_out)}

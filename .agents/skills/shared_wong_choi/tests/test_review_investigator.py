@@ -668,3 +668,15 @@ def test_merge_duplicate_findings_same_field_topic():
     assert [o.get("count") for o in again if o["type"] != "nothing_found"] == [2, 2, 1]
     # 不同 phase／類型唔合併
     assert len(RI.merge_duplicate_findings([f("a", "x", 1), f("a", "x", 2, t="model_misuse")])) == 2
+
+
+@pytest.mark.parametrize('ftype', ['pre_race_hint', 'data_gap', 'model_misuse'])
+@pytest.mark.parametrize('complement', [None, 2.5])
+def test_nba_raw_implied_comparison_rejected_for_all_types(tmp_path, ftype, complement):
+    pre = _nba_pkt(tmp_path / 'case', {'complement_price': complement})
+    lines = (pre / 'PRE_leg.json').read_text(encoding='utf-8').splitlines()
+    n = next(i for i, line in enumerate(lines, 1) if 'implied_p_raw_vigged' in line)
+    finding = {'type': ftype, 'claim': 'model_p 低過 implied_p_raw_vigged', 'field': 'model_p',
+               'evidence': [{'file': 'PRE_leg.json', 'line': n, 'quote': lines[n-1].strip()}]}
+    kept, dropped = RI.verify([finding], pre, 'pre')
+    assert not kept and '去水' in dropped[0]['reason']

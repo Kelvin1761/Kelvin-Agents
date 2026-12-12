@@ -305,3 +305,18 @@ def test_proposals_and_quota_export(tmp_path):
     summary = export_learning_board(tmp_path)['proposal_summary']
     assert summary['proposals'][0]['status'] == 'queued_power'
     assert summary['quota']['committed'][0]['arm_id'] == 'one'
+
+
+def test_problem_board_separates_design_before_limiting(tmp_path):
+    import json
+    from backend.services.learning_board_export import export_learning_board
+    day = '2026-12-09'
+    r = tmp_path / 'reviews' / 'au'
+    r.mkdir(parents=True)
+    (r / (day + '.json')).write_text(json.dumps({'date': day, 'meetings': []}))
+    findings = [{'type': 'data_gap', 'field': 'trial_score', 'claim': 'disabled_neutral 60'}]
+    findings += [{'type': 'data_gap', 'field': 'other', 'claim': str(i)} for i in range(7)]
+    (r / (day + '.investigate.json')).write_text(json.dumps({'version': 'review-investigator-v3', 'status': 'ok', 'cases': [{'findings_kept': findings}]}))
+    result = export_learning_board(tmp_path)['daily_problem_board']['domains']['au']['days'][0]
+    assert result['total'] == 7 and result['counts']['數據缺口'] == 7 and len(result['items']) == 5
+    assert result['design_count'] == 1 and result['design_items'][0]['reason'] == '六場停用'

@@ -4657,9 +4657,10 @@ function renderDailyProblemBoard() {
         const found = items.filter(item => item.category === category);
         const rows = found.map(item => `<li>${esc(day.date)}・${esc(label)}：${esc(item.text)}${item.direction ? `・方向：${esc({model_under: '模型低估', model_over: '模型高估'}[item.direction] || item.direction)}` : ''}${item.verdict ? `・${esc(item.reviewer)} 審：${esc(item.verdict)}` : ''}<br><small>來源：${esc(item.source)}${(item.evidence || []).length ? '；引文：' + item.evidence.map(esc).join('、') : ''}</small></li>`).join('');
         const unavailable = category === 'AI 假設' ? day.ai_status !== undefined && day.ai_status !== 'available' : day.investigate_status !== 'available';
-        return `<details><summary><span class="lb-tag">${esc(category)} ${unavailable ? '—' : found.length}</span></summary>${rows ? `<ul class="lb-list">${rows}</ul>` : `<p>${category === 'AI 假設' && day.ai_status === 'python_fallback' ? 'AI 未產生假設（寫手：python 後備）' : unavailable ? (category === 'AI 假設' ? 'AI 假設資料未可用' : '調查資料未可用') : '未有項目'}</p>`}</details>`;
+        return `<details><summary><span class="lb-tag">${esc(category)} ${unavailable ? '—' : (day.counts?.[category] ?? found.length)}</span></summary>${rows ? `<ul class="lb-list">${rows}</ul>` : `<p>${category === 'AI 假設' && day.ai_status === 'python_fallback' ? 'AI 未產生假設（寫手：python 後備）' : unavailable ? (category === 'AI 假設' ? 'AI 假設資料未可用' : '調查資料未可用') : '未有項目'}</p>`}</details>`;
       }).join('');
-      return `<details><summary>${esc(day.date)}・${items.length} 項（每類最多 5 項）${day.error ? `・${esc(day.error)}` : ''}</summary><p>${lbInvestigationStatus(day).text}</p>${chips}</details>`;
+      const designs = (day.design_items || []).map(item => `<li>${esc(item.text)}・${esc(item.reason)}<br><small>來源：${esc(item.source)}；引文：${(item.evidence || []).map(esc).join("、")}</small></li>`).join('');
+      return `<details><summary>${esc(day.date)}・${day.total ?? items.length} 項（每類最多 5 項）${day.error ? `・${esc(day.error)}` : ''}</summary><p>${lbInvestigationStatus(day).text}</p>${chips}<details><summary>設計（非 bug） ${day.design_count ?? 0}</summary>${designs ? `<ul class="lb-list">${designs}</ul>` : "<p>未有項目</p>"}</details></details>`;
     }).join('')}</article>`;
   }).join('');
   const lb = DASHBOARD_DATA.learning_board || {};
