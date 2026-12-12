@@ -380,3 +380,16 @@ def test_trainer_work_tag_is_an_unscored_note():
     assert "冇訊號" in out[0]["why"]
     assert tags._trainer_work_tag({"trainer": "韋達", "trackwork": {"summary": {"trainer_self_count": 3}}}) == []
     assert tags._trainer_work_tag({"trainer": "韋達"}) == []
+
+
+def test_joint_lock2_chip_only_for_moved_horses(tmp_path):
+    horses = {"1": _horse("甲", "巴度", hid="H1"), "2": _horse("乙", "巴度", hid="H2")}
+    horses["1"]["python_auto"]["joint_lock2"] = {
+        "original_rank": 5, "new_rank": 3, "baseline_raw": 60.0,
+        "assigned_raw": 61.25, "j1_raw": 62.0,
+    }
+    out = tags.race_tags(*_meeting(tmp_path, horses, {}))
+    chip = next(t for t in out["1"]["note"] if t["key"] == "joint_lock2")
+    assert chip["label"] == "J1 試行 · 第5→3"
+    assert "第 3–6" in chip["why"] and "+1.2500" in chip["why"]
+    assert not any(t["key"] == "joint_lock2" for items in out["2"].values() for t in items)

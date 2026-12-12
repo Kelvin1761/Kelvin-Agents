@@ -90,6 +90,7 @@ def load_engine(engine_dir: Path):
         dims = importlib.import_module(f"{package}.dimensions")
         hidden = {spec.key for spec in dims.LEAF_SPECS if not spec.shown_in_report}
     return {
+        "joint_lock2_enabled": (importlib.import_module(f"{package}.joint_lock2").ENABLED if package == "hkjc_racing_engine" else False),
         "weights": weights,
         "trial_performance_cutoff": trial_cutoff,
         "full_time_model": full_time_model,
@@ -305,6 +306,9 @@ def render_markdown(platform: str, model: dict, stats: dict | None, engine_dir: 
         A("3. 維度分按下面嘅權重加權相加 → 綜合戰力分")
         A("4. 場內由高到低排名，就係最終推介次序")
     A("")
+    if platform == "hkjc" and model.get("joint_lock2_enabled"):
+        A("**J1 試行：** 只按 J1 重排原本第 3–6 位，頭二及第七位起維持；遇指定原始分同分則全場保留原次序。")
+        A("")
     if model.get("trial_performance_cutoff") is not None:
         cutoff = model["trial_performance_cutoff"]
         A("**試閘表現：** 試閘分已退出排名同報告。")

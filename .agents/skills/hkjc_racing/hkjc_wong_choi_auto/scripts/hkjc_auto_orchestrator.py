@@ -1141,12 +1141,21 @@ class HKJCAutoOrchestrator:
             md_path, csv_path = write_prepared_race_outputs(prepared_outputs)
             print(f"   📄 Markdown: {md_path.name}")
             print(f"   📄 CSV: {csv_path.name}")
+            try:
+                from hkjc_racing_engine import joint_lock2
+                live = os.environ.get("WC_HKJC_LIVE_CARD") == "1"
+                race_date = (logic_data.get("race_analysis") or {}).get("race_date")
+                if joint_lock2.ENABLED and live and race_date:
+                    marker = SCRIPT_DIR.parents[1] / "hkjc_daily_auto/state/joint_lock2_activation.json"
+                    joint_lock2.register_live_activation(race_date, marker, enabled=True, live=True)
+            except Exception:
+                logging.exception("Unable to register J1 live activation for %s", race_file)
             return logic_data
         except Exception as e:
             print(f"❌ Failed to write outputs for {race_file}: {e}")
             return None
 
-    def score_logic_data(self, race_file, logic_data, *, event_sink=None):
+    def score_logic_data(self, race_file, logic_data, *, event_sink=None, _joint_branch=False, _joint_on=False):
         """Run complete production scoring without publishing race outputs.
 
         Input data is copied; Logic/Markdown/CSV, event logs and meeting results
@@ -1155,6 +1164,26 @@ class HKJCAutoOrchestrator:
         every source and any enrichment/cache behavior before corpus execution.
         Ordinary score_race supplies its existing event writer explicitly.
         """
+        from hkjc_racing_engine import joint_lock2
+        input_context = logic_data.get("race_analysis") or {}
+        j1_horses = None
+        if joint_lock2.ENABLED and not _joint_branch and not _joint_on:
+            baseline = self.score_logic_data(race_file, logic_data, event_sink=event_sink, _joint_on=True)
+            if baseline is None:
+                return None
+            try:
+                j1_logic = self.score_logic_data(race_file, logic_data, _joint_branch=True)
+                if j1_logic is None:
+                    raise ValueError("J1 replay failed validation")
+                candidate = self.score_logic_data(race_file, logic_data, _joint_on=j1_logic.get("horses") or {})
+                if candidate is None:
+                    raise ValueError("J1 candidate failed validation")
+                return candidate
+            except Exception:
+                logging.exception("J1 lock2 failed for %s; restoring OFF result", race_file)
+                return baseline
+        if isinstance(_joint_on, dict):
+            j1_horses = _joint_on
         logic_data = deepcopy(logic_data)
         race_context = logic_data.get("race_analysis", {})
         horses = logic_data.get("horses", {})
@@ -1247,6 +1276,8 @@ class HKJCAutoOrchestrator:
             # h_obj["matrix"] = result["matrix"]
 
         _apply_sip_enhancements(horses)
+        if _joint_branch:
+            joint_lock2.apply_j1(horses, race_file, input_context)
         self._apply_mainline_shape_robustness(horses)
         self._apply_overlays(horses)
         # 上仗賠率（EXP-20261115-07）：overlays 之後、grade／排名之前（同回放 dump 嘅 raw 一致）
@@ -1284,12 +1315,16 @@ class HKJCAutoOrchestrator:
                 foreign_scored.apply_live(horses)
             foreign_ok = True
         except Exception as exc:
+            if _joint_branch or j1_horses is not None:
+                raise
             horses.clear()
             horses.update(neutral_horses)
             logic_data.pop("foreign_scored", None)
             print(f"⚠️ 外隊馬評估分失敗，採用中性分：{type(exc).__name__}: {exc}")
         pre_rank_snapshot = copy.deepcopy(logic_data) if foreign_ok else None
         neutral_snapshot = copy.deepcopy(neutral_horses) if foreign_ok else None
+        if j1_horses is not None:
+            joint_lock2.apply_lock2(horses, j1_horses)
         _refresh_grade_transparency(horses)
         self._apply_7d_official_ranking(horses)
         # ensure_verdict owns the single deterministic ranking path, including
@@ -1302,12 +1337,16 @@ class HKJCAutoOrchestrator:
             if foreign_ok:
                 logic_data["foreign_scored"] = foreign_scored.build(logic_data)
         except Exception as exc:
+            if _joint_branch or j1_horses is not None:
+                raise
             logic_data.pop("foreign_scored", None)
             print(f"⚠️ 外隊馬名次比較失敗：{type(exc).__name__}: {exc}")
         race_summary.attach(logic_data, meeting_dir=race_file.parent)
         logic_data["python_auto_run_contract"] = scoring_run_contract()
 
         logic_errors = validate_logic_data(logic_data)
+        if logic_errors and (_joint_branch or j1_horses is not None):
+            raise ValueError("J1 validation failed: " + "; ".join(logic_errors[:3]))
         if logic_errors and foreign_ok and pre_rank_snapshot is not None:
             # 外隊馬新分令驗證唔過（2026-12-13 SHADOW-027 教訓）：退返中性分重做排名，唔令成場失敗。
             print("⚠️ 外隊馬評估分令驗證失敗，退返中性分：" + "; ".join(logic_errors[:3]))
@@ -1317,6 +1356,8 @@ class HKJCAutoOrchestrator:
             horses.clear()
             horses.update(neutral_snapshot)
             logic_data.pop("foreign_scored", None)
+            if j1_horses is not None:
+                joint_lock2.apply_lock2(horses, j1_horses)
             _refresh_grade_transparency(horses)
             self._apply_7d_official_ranking(horses)
             ensure_verdict(logic_data)

@@ -1042,6 +1042,17 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
     if venue:   # 同一件事（同程）只出一個 chip：場地 chip 已講晒 distance_fit
         special = [t for t in special if t["key"] != "specialist"]
     special += venue + _horse_age_tag(auto) + _excuse_streak_tag(auto) + _thin_evidence_tag(auto) + _trainer_work_tag(horse) + _performance_figure_tag(auto)
+    lock2 = auto.get("joint_lock2")
+    if isinstance(lock2, dict):
+        try:
+            old_rank, new_rank = int(lock2["original_rank"]), int(lock2["new_rank"])
+            delta = float(lock2["assigned_raw"]) - float(lock2["baseline_raw"])
+            if old_rank != new_rank:
+                special.append(_tag("joint_lock2", f"J1 試行 · 第{old_rank}→{new_rank}", "note",
+                                    why=f"只重排原本第 3–6 位；換位後原始分變化 {delta:+.4f}。",
+                                    scored=True, impact=delta))
+        except (KeyError, TypeError, ValueError):
+            pass
     special += extra or []
     special += _segment_figure_tag(horse, meta) + _head_to_head_tags(horse, horses or {}, meta)
     if "+" in str(priority or ""):

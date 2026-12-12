@@ -22,6 +22,7 @@ official injury) are listed with their frozen verdict only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ import time
 import hashlib
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -215,6 +216,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_shadow.py",
                 action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
+    # 首個實際啟用賽日尚未發生；activation_dates 記錄確認後嘅日期，未確認時唔計舊場。
+    ForwardTest("joint_lock2_post_live", "J1 lock2 試行後 vs 關閉", "EXP-20261212-04", "harness_ab", 156,
+                arm="docs/experiments/patches/hkjc_arm_joint_lock2_revert.py",
+                direction="OFF − ON",
+                action="ON−OFF capture@5 CI 下界 ≤ 0 或 Gold Δ < 0 → 建議撤回（等 Kelvin）",
+                extra={"base_arm": "docs/experiments/patches/hkjc_arm_joint_lock2_on.py",
+                       "activation_date_required": True, "decision_rule": "joint_lock2_rollback"}),
     # EXP-20261117-06 K2：轉場（谷草／田草／泥地）入分；回放 dev／holdout Holm 3 PASS。退回式 forward 監察。
     ForwardTest("surface_move_post_live", "轉場組件上線後 vs 冇組件", "EXP-20261117-06", "harness_ab", 60,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py",
@@ -613,6 +621,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     if test.decided:
         return {"count": None, "minimum": test.minimum, "status": "decided", "note": test.decided}
     tracker = state.get(STATE_KEY) or {}
+    if test.extra.get("activation_date_required") and not _activation_date(test, tracker):
+        return {"count": None, "minimum": test.minimum, "status": "unknown",
+                "note": "等待確認首個實際啟用賽日；不計舊場"}
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged:
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
@@ -738,10 +749,7 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
 
 def remind(state: dict, *, root: Path, ledger_path: Path | None,
            notify: Callable[[str], bool], persist: Callable[[], None] | None = None) -> list[str]:
-    """Telegram once per test the first time it is ready or stalled.
-
-    ``persist`` 存檔 state（原子寫）：「達標待發」要喺發送**之前**落盤，發成功後再落盤「已通知＋清待發」。
-    語意係 at-least-once —— 程序喺發送同存檔之間被終止，寧願下次重發一次都唔會漏發首次達標通知。"""
+    """Persist notification markers before sending (at most once)."""
     ledger = _ledger_summary(ledger_path)
     tracker = state.setdefault(STATE_KEY, {})
     sent = tracker.setdefault("notified", {})
@@ -752,17 +760,6 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         rows.append((test, item))
         paired_sent = tracker.setdefault("paired_ready_notified", {})
         pending = tracker.setdefault("paired_pending", {})
-        if test.kind == "harness_ab" and test.key in pending:
-            if paired_sent.get(test.key):
-                pending.pop(test.key, None)
-            else:   # 首次達標嘅通知未發成功：唔理而家配對數，照舊訊息重試
-                if notify(pending[test.key]["message"]):
-                    paired_sent[test.key] = True
-                    done = pending.pop(test.key)["message"]
-                    if persist:
-                        persist()
-                    messages.append(done)
-                continue
         first_decided = item["status"] == "decided" and item.get("first_enough_notify")
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
@@ -788,24 +785,21 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                             f"記錄：docs/experiments/{test.experiment}*.md")
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
-        if paired_notification:   # 先持久記低「達標待發」，發成功先清
-            version = ""
-            try:
-                version = (root / "Forward_Checks" / test.experiment / test.key / ".current").read_text(encoding="utf-8").strip()
-            except OSError:
-                pass
-            pending[test.key] = {"count": item["count"], "version": version, "message": message}
-            if persist:
-                persist()   # 發送前先落盤
-        if notify(message):
-            if paired_notification:
-                paired_sent[test.key] = True
-                pending.pop(test.key, None)
-                if persist:
-                    persist()
+        # Legacy pending records are consumed once using their original message.
+        if paired_notification:
+            message = pending.pop(test.key, {}).get("message", message)
+            paired_sent[test.key] = True
+        else:
+            sent[test.key] = marker
+        if persist:
+            persist()
+        try:
+            if notify(message):
+                messages.append(message)
             else:
-                sent[test.key] = marker
-            messages.append(message)
+                print(f"forward 通知失敗：{test.key}")
+        except Exception as exc:
+            print(f"forward 通知失敗：{test.key}: {type(exc).__name__}: {exc}")
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="場",
@@ -818,6 +812,33 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     return messages
 
 
+def _activation_date(test: ForwardTest, tracker: dict) -> str:
+    """Only a confirmed live date starts a prospective rollback test."""
+    value = (tracker.get("activation_dates") or {}).get(test.key, "")
+    if not value and test.key == "joint_lock2_post_live":
+        marker = Path(__file__).resolve().parent / "state/joint_lock2_activation.json"
+        try:
+            value = json.loads(marker.read_text(encoding="utf-8")).get(test.key, "")
+        except (OSError, ValueError, AttributeError):
+            value = ""
+        if isinstance(value, str):
+            try:
+                from datetime import date
+                date.fromisoformat(value)
+            except ValueError:
+                value = ""
+            if value:
+                tracker.setdefault("activation_dates", {}).setdefault(test.key, value)
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return ""
+    try:
+        from datetime import date
+        date.fromisoformat(value)
+    except ValueError:
+        return ""
+    return value
+
+
 def _compare_deltas(report: dict) -> dict:
     detail = (report.get("verdict") or {}).get("detail") or {}
     primary, ranking = detail.get("primary") or {}, detail.get("ranking") or {}
@@ -825,6 +846,7 @@ def _compare_deltas(report: dict) -> dict:
         "gold": (primary.get("gold") or {}).get("delta"),
         "good": (primary.get("good_positional") or {}).get("delta"),
         "ndcg": (ranking.get("ndcg_at5") or {}).get("delta"),
+        "capture_ci_high": (ranking.get("top3_capture_at5") or {}).get("ci_high"),
         "races": report.get("races"),
     }
 
@@ -868,6 +890,11 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         # 再跑一次 arm，發出誤導嘅「建議上線／維持現狀」（2026-11-11，weight_rating_gap）。
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
+        if test.extra.get("activation_date_required"):
+            since = _activation_date(test, tracker)
+            if not since:
+                continue
+            test = replace(test, since=since)
         count = _harness_count(test, root)
         if count < test.minimum and (test.extra.get("count_filter") != "group" or count == 0):
             continue
@@ -923,8 +950,11 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
         (folder / ".complete").unlink(missing_ok=True)
         tracker.setdefault("paired", {}).pop(test.key, None)
+        base_cmd = [python, str(harness), "run", "--since", test.since, "--out", str(base)]
+        if test.extra.get("base_arm"):
+            base_cmd += ["--arm", test.extra["base_arm"]]
         steps = (
-            [python, str(harness), "run", "--since", test.since, "--out", str(base)],
+            base_cmd,
             [python, str(harness), "run", "--since", test.since, "--arm", test.arm, "--out", str(cand)],
             [python, str(harness), "compare", str(base), str(cand), "--stage4", "fixed_rule",
              "--leakage-audit-passed", "--out", str(cmp_path)],
@@ -961,6 +991,27 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         deltas = _compare_deltas(json.loads(cmp_path.read_text(encoding="utf-8")))
         if deltas["races"] != paired:
             lines.append(f"⚠️ {test.label} 配對數同評估器不一致，唔判")
+            continue
+        if test.extra.get("decision_rule") == "joint_lock2_rollback":
+            gold, upper = deltas["gold"], deltas["capture_ci_high"]
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (gold, upper)):
+                lines.append(f"⚠️ {test.label} 判定輸出缺 Gold 或 capture@5 CI，要人手睇 {cmp_path}")
+                continue
+            # Comparator is OFF−ON. Its CI upper, negated, is the ON−OFF CI lower.
+            on_gold, on_capture_lower = -gold, -upper
+            passed = on_capture_lower <= 0 or on_gold < 0
+            verdict = "建議撤回（等 Kelvin）" if passed else "繼續試行（等 Kelvin）"
+            line = (f"{test.label}（{test.experiment}）forward {paired} 場："
+                    f"ON−OFF capture@5 CI 下界 {on_capture_lower:+.4f}、"
+                    f"Gold Δ {100 * on_gold:+.2f}pp → {verdict}")
+            (folder / ".complete").write_text("complete\n", encoding="utf-8")
+            judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
+                                "first_enough_notify": True,
+                                "missing_baseline": _key_list(cand_keys - base_keys),
+                                "missing_candidate": _key_list(base_keys - cand_keys),
+                                "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+                                             for p in (base, cand, cmp_path)}}
+            lines.append("🧪 " + line)
             continue
         if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")

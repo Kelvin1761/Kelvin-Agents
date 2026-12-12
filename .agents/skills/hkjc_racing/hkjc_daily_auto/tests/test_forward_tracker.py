@@ -118,11 +118,11 @@ def test_remind_sends_once_per_status(tmp_path):
     assert len(sent) == 1
 
 
-def test_failed_telegram_is_retried_next_time(tmp_path):
+def test_failed_telegram_is_not_retried(tmp_path):
     ledger_path = _ledger(tmp_path / "l.json", {"race_shape_st_draw70": {"active_races": 81}}, [])
     state: dict = {}
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: False)
-    assert "race_shape_st_draw70" not in state[tracker.STATE_KEY]["notified"]
+    assert state[tracker.STATE_KEY]["notified"]["race_shape_st_draw70"] == "ready"
 
 
 def _fake_run(deltas):
@@ -441,7 +441,7 @@ def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
     assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
 
 
-def test_judged_ab_notifies_once_and_retries_failure(tmp_path, monkeypatch):
+def test_judged_ab_notifies_once_after_failure(tmp_path, monkeypatch):
     test = _test("l400_standardised")
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     monkeypatch.setattr(tracker, "_harness_count", lambda *_: 60)
@@ -449,7 +449,7 @@ def test_judged_ab_notifies_once_and_retries_failure(tmp_path, monkeypatch):
     state = {}
     tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
     assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: False)
-    assert len(tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)) == 1
+    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
     assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
 
 
@@ -653,21 +653,14 @@ def test_group_recent_versions_not_pruned(tmp_path, monkeypatch):
     assert count(state) == 3
 
 
-def test_group_ready_notification_retried_after_send_failure(tmp_path, monkeypatch):
+def test_group_ready_notification_not_retried_after_send_failure(tmp_path, monkeypatch):
     keys = {("m", i) for i in range(1, 4)}
     test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
     state, sent = {}, []
     judge(state, run_n(3))
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: False)
-    pend = state[tracker.STATE_KEY]["paired_pending"][test.key]
-    assert pend["count"] == 3 and pend["version"].startswith(".evidence-")
-    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1), ("m", 2)})
-    judge(state, run_n(3))
-    assert count(state) == 2
-    for _ in range(2):
-        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
-    assert len(sent) == 1 and "3/3" in sent[0]
-    assert not state[tracker.STATE_KEY]["paired_pending"]
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert not sent
     assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
 
 
@@ -682,55 +675,23 @@ def test_group_prune_failure_is_only_a_warning(tmp_path, monkeypatch):
     assert count(state) == 3
 
 
-def test_group_pending_persisted_before_send_survives_kill(tmp_path, monkeypatch):
+def test_group_marker_persisted_before_send_survives_kill(tmp_path, monkeypatch):
     import copy
-    keys = {("m", i) for i in range(1, 4)}
-    test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
-    state = {}
-    judge(state, run_n(3))
-    disk = {}
-    persist = lambda: disk.update(copy.deepcopy(state))   # 模擬原子存檔
-    class Killed(BaseException):
-        pass
-    def die(_):
-        assert test.key in disk[tracker.STATE_KEY]["paired_pending"]   # 發送前已落盤
-        raise Killed()
     import pytest
-    with pytest.raises(Killed):
-        tracker.remind(state, root=tmp_path, ledger_path=None, notify=die, persist=persist)
-    # 重啟：只有落盤嘅 state；配對數跌穿門檻都照重試
-    restarted = copy.deepcopy(disk)
-    monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
-    judge(restarted, run_n(3))
-    sent = []
-    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True,
-                    persist=lambda: disk.update(copy.deepcopy(restarted)))
-    assert len(sent) == 1 and "3/3" in sent[0]
-    assert disk[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
-    assert not disk[tracker.STATE_KEY]["paired_pending"]
-
-
-def test_group_sent_but_not_saved_resends_at_least_once(tmp_path, monkeypatch):
-    import copy
     keys = {("m", i) for i in range(1, 4)}
     test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
-    state = {}
+    state, disk = {}, {}
     judge(state, run_n(3))
-    disk, sent, calls = {}, [], []
     def persist():
-        calls.append(1)
-        if len(calls) == 2:      # 發送後嗰次存檔前被終止
-            raise SystemExit("killed after send")
         disk.update(copy.deepcopy(state))
-    import pytest
+    def die(_):
+        assert disk[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+        raise SystemExit("killed during send")
     with pytest.raises(SystemExit):
-        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=persist)
-    assert len(sent) == 1
-    restarted = copy.deepcopy(disk)
-    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=lambda: None)
-    assert len(sent) == 2   # 寧可重發一次，唔會漏
-    tracker.remind(restarted, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True, persist=lambda: None)
-    assert len(sent) == 2
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=die, persist=persist)
+    sent = []
+    tracker.remind(disk, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert not sent
 
 
 def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path, capsys):
@@ -846,3 +807,60 @@ def test_foreign_scored_finish_parsing_matches_official_results():
     import hkjc_forward_tracker as t
     assert t._finished_pos("3") and t._finished_pos("3 平頭馬") and t._finished_pos(" 12 ")
     assert not t._finished_pos("0") and not t._finished_pos("WV") and not t._finished_pos(None)
+
+
+@pytest.mark.parametrize("off_gold,off_capture_upper,expected", [(0.0, 0.0, True), (0.01, -0.01, True), (-0.01, -0.01, False)])
+def test_joint_lock2_rollback_uses_paired_on_baseline_and_preregistered_rule(tmp_path, monkeypatch, off_gold, off_capture_upper, expected):
+    test = _test("joint_lock2_post_live")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 156)
+    state = {tracker.STATE_KEY: {"activation_dates": {test.key: "2026-12-13"}}}
+    calls = []
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        out = Path(cmd[cmd.index("--out") + 1])
+        if "run" in cmd:
+            out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(156)))
+        else:
+            out.write_text(json.dumps({"races": 156, "verdict": {"detail": {
+                "primary": {"gold": {"delta": off_gold}},
+                "ranking": {"top3_capture_at5": {"ci_high": off_capture_upper}}}}}))
+        return 0, "ok"
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path, stamp=lambda: "now")
+    assert calls[0][calls[0].index("--arm") + 1].endswith("hkjc_arm_joint_lock2_on.py")
+    assert calls[1][calls[1].index("--arm") + 1].endswith("hkjc_arm_joint_lock2_revert.py")
+    assert calls[0][calls[0].index("--since") + 1] == "2026-12-13"
+    assert state[tracker.STATE_KEY]["judged"][test.key]["passed"] is expected
+
+
+def test_joint_lock2_waits_for_confirmed_live_date(tmp_path, monkeypatch):
+    test = _test("joint_lock2_post_live")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    state = {}
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["status"] == "unknown"
+    assert tracker.judge_ready(state, root=tmp_path, run_cmd=lambda *a, **k: pytest.fail("ran before activation"),
+                               harness=Path("h"), python="py", out_dir=tmp_path, stamp=lambda: "now") == []
+
+def test_notification_marker_is_persisted_before_failed_send(tmp_path, capsys):
+    import copy
+    ledger_path = _ledger(tmp_path / 'l.json', {'race_shape_st_draw70': {'active_races': 81}}, [])
+    state, disk = {}, {}
+    def persist():
+        disk.update(copy.deepcopy(state))
+    def fail(_):
+        assert disk[tracker.STATE_KEY]['notified']['race_shape_st_draw70'] == 'ready'
+        return False
+    tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=fail, persist=persist)
+    assert '失敗' in capsys.readouterr().out
+    tracker.remind(disk, root=tmp_path, ledger_path=ledger_path, notify=lambda _: (_ for _ in ()).throw(AssertionError('resent')), persist=lambda: None)
+
+def test_joint_lock2_activation_marker_imported_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracker, '__file__', str(tmp_path / 'hkjc_forward_tracker.py'))
+    marker = tmp_path / 'state' / 'joint_lock2_activation.json'
+    marker.parent.mkdir()
+    marker.write_text(json.dumps({'joint_lock2_post_live': '2026-12-13'}))
+    test, state = _test('joint_lock2_post_live'), {}
+    assert tracker._activation_date(test, state) == '2026-12-13'
+    marker.write_text(json.dumps({'joint_lock2_post_live': '2026-12-20'}))
+    assert tracker._activation_date(test, state) == '2026-12-13'
+    assert state['activation_dates'][test.key] == '2026-12-13'
