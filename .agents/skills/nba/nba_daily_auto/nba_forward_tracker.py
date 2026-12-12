@@ -37,6 +37,7 @@ class ForwardTest:
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("3pm_bb", "三分 beta-binomial shadow", "EXP-20261212-02", "docs/experiments/patches/nba_3pm_bb/evaluate.py", "3PM_BB", "建議上線或交 Kelvin 決定時，另開 2,000 腿撤回 forward；CI 下界 > 0 即撤回"),
     ForwardTest("hyp_gap", "模型低過市場隱含 ≥5pp 嘅腿（紙上、未入分）", "EXP-20261208-01", "docs/experiments/patches/nba_hyp_gap_forward/evaluate.py", "H_GAP", "紙上假設驗證；由 Kelvin 決定下一步", cohort=("gap:模型低過模型時隱含 ≥5pp",), direction="model_under"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
                 "EXP-20261109-04 M", "docs/experiments/patches/nba_forward_mt/evaluate.py", "M",
@@ -453,6 +454,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("test") == "3PM_BB":
+        return str(result.get("verdict", "未有判決"))
     if result.get("status") == "not_ready":
         return "未夠數"
     if result.get("test") in ("AST", "FG3", "H_GAP"):
@@ -513,6 +516,8 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         sci = sub.get("ci95") or [None, None]
         return (f"{result.get('n_legs')} 腿；log-loss 新−舊 {ll(result.get('delta_new_minus_old'))} [{ll(ci[0])}, {ll(ci[1])}]；"
                 f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
+    if test.test == "3PM_BB":
+        return f"{result.get('n_legs')} 腿、{result.get('days')} 日；log-loss 差 {result['primary_delta']:+.4f} [{ci[0]:+.4f}, {ci[1]:+.4f}]"
     if test.test == "H_GAP":
         return f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
     if test.test in ("AST", "FG3"):
@@ -728,6 +733,9 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
                       unit="日", status=status,
                       note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
                       verdict=_board_verdict(item.get("verdict")))
+    if test.test == "3PM_BB":
+        return fb.row(test.key, test.label, test.experiment, count=item.get("bets"), minimum=cp.get("bets"),
+                      unit="腿", status=status, note=test.action if item.get("ready") else "", verdict=verdict)
     fields = (("days", "日"), ("bets", "注"), ("events", "宗")) if test.test in ("MP", "SC") else (("bets", "場"), ("days", "日")) if test.test == "GAP" else (("bets", "腿"), ("days", "日")) if test.test in ("LBE", "SBE") else (("bets", "注"), ("days", "日"), ("events", "宗"))
     for field, unit in fields:
         if field in cp:
@@ -752,6 +760,8 @@ def summary_line(report: dict) -> str:
         elif test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):
             parts.append(f"{test.experiment} 剔走 {item.get('bets')}/{item['checkpoint']['bets']} 注（未能標記 {item.get('unknown')}）"
                          + (" ✅" if item.get("ready") else ""))
+        elif test.test == "3PM_BB":
+            parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 腿" + (" ✅" if item.get("ready") else ""))
         elif test.test in ("BR3", "BR4"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
