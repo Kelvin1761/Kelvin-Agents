@@ -23,3 +23,20 @@
 ## Opus 決定（2026-12-08）
 Sportsbet 價快照全部落喺已用過嘅 holdout／forward 窗（2024-09～2026-07 rebuild2 確認、2026-10-16～11-16、2026-08-28 起 forward），冇乾淨 dev 期。
 → 改做 **forward-only**：上面預登記照用，數據由 2026-12-09 起新封存嘅 23:00 決策價＋首次見價；夠數（目標 ≥1,540 場有兩點價，設計 B 情境）一次判。接 forward tracker 同其他 forward-only 項目一批做。
+
+## Opus 凍結規則（2026-12-12，任何 forward 數據讀取之前寫；Kelvin 12-12「go ahead」）
+1. **來源**：`odds_snapshots`，`bookmaker='Sportsbet'`、`market='match_winner'`；方向一律 player_a。開賽時間 = 封存當刻 `matches.start_time_utc`。
+2. **合資格場次**：每晚 23:00（Australia/Sydney）卡嘅決策截點 `T = 卡日 23:00 Sydney`；`start_time_utc > T` 且 `start_time_utc ≤ T + 24h` 嘅場次。
+3. **決策價**：`fetched_at ≤ T` 且 `fetched_at < start_time_utc` 嘅最大 `id`。冇 → 唔計入任何分母（唔喺卡上）。
+4. **最早價**：同場 `fetched_at < start_time_utc` 嘅最小 `id`（`MIN(id)`）。只用開賽前；開賽時刻或之後嘅報價永遠唔用。
+5. **缺失**：分母 = 有決策價嘅合資格場次；分子 = 冇最早價或者最早價 `id` = 決策價 `id`（同一張快照，見唔到走勢）。同一快照嗰啲**排除**出估計同判決，只計缺失率。
+6. **去水**：proportional；特徵 = p_dec − p_early（player_a）。
+7. **結果**：沿用精選結算規則（退賽照 Sportsbet 規則計勝方；walkover／void 排除）。
+8. **前推**：逐曆月；第一個訓練期 = 封存開始嗰個曆月（2026-12）全部可評場次，只做訓練、唔評；之後每月只用之前月份重估一個係數。訓練行 < 100 或係數估唔到（不收斂／完全分離）→ 該月係數 = 0（即等於 offset）。
+9. **判決（單次、冇中期偷睇）**：可評行（訓練期之後、兩點價唔同快照、有結果）≥ 1,540 時判一次。主指標 = 配對平均 log-loss（候選 − offset），按賽事週 block bootstrap 1,000 次，95% 百分位 CI；**CI 上界 < 0 = PASS**，否則 REJECT。同時報 |Δp| > 3pp 子組同缺失率（只描述，唔改判決）。
+10. 呢個係研究 arm：未判之前唔入分、唔影響精選。
+11. **唔補舊數（Opus 2026-12-12 補充）**：`matches.start_time_utc` 會被後來覆寫，過去晚上封存當刻嘅開賽時間還原唔到 → 唔 backfill。
+    只由封存步驟第一晚上線起，每晚 23:00 卡之後即刻讀**當刻**嘅 `start_time_utc` 同快照封存；之後開賽時間再改，以封存值為準（但規則 4「開賽前」用封存值同最新值較早者）。
+12. **Sol 12-12 覆核後補充（Opus，任何結果之前）**：(a) 規則 7：冇逐盤比分嘅 `retired`（TennisExplorer 同 walkover 共用標記）一律當 void 剔除；
+    (b) 同一場（match_id）只認第一次封存，之後改期再出現唔再封；前推訓練只用 `settled_at` 早過評估月第一日嘅行；
+    (c) 封存只准當晚卡日（Sydney 日期 = 卡日），唔准翌晚補封；開賽時間提早 → 最早價喺新開賽時間之前重揀 `MIN(id)`，冇就當缺失。
