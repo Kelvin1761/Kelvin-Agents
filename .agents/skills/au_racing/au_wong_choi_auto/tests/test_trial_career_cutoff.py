@@ -90,7 +90,7 @@ def test_trial_600m_speed_field_no_longer_changes_form():
     assert form(0, 18.) == form(0, None)
 
 
-@pytest.mark.parametrize("starts,expected", [(5, "observed"), (6, "disabled")])
+@pytest.mark.parametrize("starts,expected", [(5, "missing"), (6, "disabled")])
 def test_trial_evidence_states_follow_cutoff(starts, expected):
     auto = RacingEngine(horse(starts), {"race_number": 1}).analyze_horse()
     states = auto["feature_evidence_state"]
@@ -98,7 +98,7 @@ def test_trial_evidence_states_follow_cutoff(starts, expected):
     assert states["trial_speed_score"] == expected
     assert auto["data_coverage"]["feature_states"]["trial_speed_score"] == expected
     assert auto["score_provenance"]["trial_speed_score"] == (
-        "disabled_neutral" if starts >= 6 else "trial_pf_own_l600_field_relative"
+        "disabled_neutral" if starts >= 6 else "missing_neutral"
     )
     if starts >= 6:
         assert auto["feature_scores"]["trial_score"] == 60

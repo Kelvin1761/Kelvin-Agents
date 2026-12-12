@@ -813,8 +813,9 @@ class RacingEngine(NarrativeMixin):
         feature_scores["trial_speed_score"] = ts_score
         feature_notes["trial_speed_score"] = ts_note
         self.provenance["trial_speed_score"] = (
-            "trial_pf_own_l600_field_relative" if self.trial_speed_detail["applies"]
-            else "disabled_neutral"
+            "disabled_neutral" if not self.trial_speed_detail["applies"]
+            else "trial_pf_own_l600_field_relative" if "z" in self.trial_speed_detail
+            else "missing_neutral"
         )
         self.evidence_state["trial_speed_score"] = self._feature_evidence_state(
             "trial_speed_score", self.provenance["trial_speed_score"]
@@ -908,6 +909,7 @@ class RacingEngine(NarrativeMixin):
             "trainer_residual_feature": trainer_residual_feature,
             "people_prize_feature": people_prize_feature,
             "people_prize_leaf_delta": people_prize_leaf_delta,
+            "people_prize_evidence": self.people_prize_evidence,
             "winning_time_speed_feature": speed_feature,
             "winning_time_speed_detail": speed_detail,
             "s2_full_time_detail": getattr(self, "s2_detail", None),
@@ -1007,6 +1009,7 @@ class RacingEngine(NarrativeMixin):
             self.evidence_state[name] = self._feature_evidence_state(name, source)
         # R2（EXP-20261122-04，實驗性上線 2026-11-22）：騎師分／練馬師分一半勝率、一半過去 12 個月總獎金。
         self.people_prize_leaf_original = {}
+        self.people_prize_evidence = {}
         meeting_date = str(self._meeting_intelligence().get("date") or self.race_context.get("date") or "")
         for name, kind, who in (("jockey_score", "jockey", "jockey"), ("trainer_score", "trainer", "trainer")):
             if name not in feature_scores:
@@ -1014,6 +1017,8 @@ class RacingEngine(NarrativeMixin):
             new, prize_score = _people.prize_leaf_blend(
                 kind, self._clean_identity(self.horse_data.get(who)), feature_scores[name], meeting_date)
             if prize_score is not None:
+                self.people_prize_evidence[name] = {"base_state": self.evidence_state[name], "base_source": self.provenance[name], "prize_score": prize_score}
+                self.evidence_state[name] = "derived"
                 self.people_prize_leaf_original[name] = feature_scores[name]
                 feature_scores[name] = clip_score(new)
                 feature_notes[name] = (feature_notes.get(name, "") + f"；過去 12 個月總獎金分 {prize_score:.1f}，"

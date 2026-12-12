@@ -454,6 +454,14 @@ def _enrich_stats_from_formguide(fg_text: str, horse: dict):
 
 # ── Formguide Parsing ─────────────────────────────────────────────────────
 
+def _formguide_alias_duplicate_key(venue, race_no, date, distance, is_trial):
+    """Only collapse the explicitly verified Cranbourne sponsor alias."""
+    name = re.sub(r"\s+", " ", venue.replace(TRIAL_MARKER, "").strip()).casefold()
+    if name not in {"cranbourne", "southside cranbourne"}:
+        return None
+    return ("cranbourne", race_no, date, distance, is_trial)
+
+
 def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
                                decoded_positions: list[int], *,
                                as_of: str = "") -> list[dict]:
@@ -479,6 +487,7 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
     )
 
     all_entries = []
+    seen_aliases = {}
     non_trial_idx = 0  # Index into decoded_positions (skips trials)
     point_in_time = as_of or _AS_OF
 
@@ -511,6 +520,16 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
                 is_trial = is_trial_venue(venue, distance)
             if not is_trial and prize_str == '0':
                 is_trial = True
+
+        alias_trial = TRIAL_MARKER in header_line or prize_str == "0" or bool(race_class and re.search(r"trial|jump out|-bt", race_class.group(1), re.I))
+        alias_key = _formguide_alias_duplicate_key(venue, race_no, date, distance, alias_trial)
+        venue_name = re.sub(r"\s+", " ", venue.replace(TRIAL_MARKER, "").strip()).casefold()
+        if alias_key is not None:
+            previous = seen_aliases.setdefault(alias_key, set())
+            if any(name != venue_name for name in previous):
+                previous.add(venue_name)
+                continue
+            previous.add(venue_name)
 
         # A post-race refresh can expose the target race (or a later run) in the
         # same Formguide. Dossier evidence is strictly pre-race: censor it once
@@ -2592,12 +2611,12 @@ def generate_full_block(horse: dict, today_dist_m: int = 0,
             lines.append(f"  - 今仗 {today_dist_m}m ({dist_apt['today_band']}): {today_total}場 ({today_rec[0]}-{today_rec[1]}-{today_rec[2]}) [勝-2/3名-未上名]")
         elif dist_apt['close_wins']:
             cw_str = ", ".join([f"{d}m" for d in dist_apt['close_wins']])
-            lines.append(f"  - 今仗 {today_dist_m}m: 未跑過，但有相近贏馬經驗 ({cw_str}) ✅")
+            lines.append(f"  - 今仗 {today_dist_m}m: 近績未見同距離段出賽，但有相近贏馬經驗 ({cw_str}) ✅")
         elif dist_apt['close_places']:
             cp_str = ", ".join([f"{d}m" for d in dist_apt['close_places']])
-            lines.append(f"  - 今仗 {today_dist_m}m: 未跑過，但有相近上名經驗 ({cp_str})")
+            lines.append(f"  - 今仗 {today_dist_m}m: 近績未見同距離段出賽，但有相近上名經驗 ({cp_str})")
         else:
-            lines.append(f"  - 今仗 {today_dist_m}m: 未跑過且無相近近績 (±100m) ⚠️")
+            lines.append(f"  - 今仗 {today_dist_m}m: 近績未見同距離段出賽，亦無相近近績 (±100m) ⚠️")
 
     return '\n'.join(lines)
 
