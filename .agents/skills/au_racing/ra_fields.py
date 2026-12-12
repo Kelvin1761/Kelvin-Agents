@@ -300,7 +300,8 @@ def scratchings(key: str, fetcher: Fetcher | None = None,
 
 # ── 接線入 pipeline ────────────────────────────────────────────────────────
 def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
-                     fetcher: "Fetcher | None" = None, dry_run: bool = False) -> dict:
+                     fetcher: "Fetcher | None" = None, dry_run: bool = False,
+                     allowed_races=None) -> dict:
     """把 RA 官方讓磅分寫入 meeting folder 嘅 Racecard `Rating:` 欄。
 
     ⚠️ 點解改 Racecard 而唔係改 Logic：`build_au_logic.py` 個 `RACECARD_META_RE`
@@ -349,6 +350,9 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
     prize_stamped = prize_unmatched = 0
     touched = []
     for card in sorted(folder.glob("* Racecard.md")):
+        number = re.search(r"\bRace (\d+) Racecard\.md$", card.name)
+        if allowed_races is not None and (not number or int(number.group(1)) not in allowed_races):
+            continue
         lines = card.read_text(encoding="utf-8").splitlines()
         changed = False
         stamped = stamp_race_prize(lines, races, norm)
@@ -376,6 +380,20 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
             lines[i] = line.rsplit("Rating:", 1)[0] + f"Rating: {got:g}"
             filled += 1
             changed = True
+        if allowed_races is not None and not dry_run:
+            race_no = int(number.group(1))
+            try:
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                starts = json.loads((folder / 'Race_Start_Times.json').read_text())['races']
+                start = float(starts[str(race_no)])
+                safe = (day >= datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+                        and 0 < start < float('inf') and time.time() < start)
+            except (OSError, KeyError, TypeError, ValueError, OverflowError):
+                safe = False
+            if not safe:
+                allowed_races.discard(race_no)
+                continue
         if changed and not dry_run:
             card.write_text("\n".join(lines) + "\n", encoding="utf-8")
             touched.append(card.name)

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ import claw_sportsbet_form as claw  # noqa: E402
 @pytest.fixture
 def paths(tmp_path, monkeypatch):
     root = tmp_path / "override"
+    monkeypatch.setattr(claw, "_sydney_today", lambda: "2026-11-30")
     monkeypatch.setattr(store.wongchoi_paths, "AU_RACING", root)
     monkeypatch.setenv("WONGCHOI_AU_DATA_ROOT", str(root))
     return tmp_path, root
@@ -28,6 +30,9 @@ def write(tmp_path, *, date="2026-12-01", margin="1.5", second=False):
                       "dist": "1200", "going": "Good", "cls": "BM64"},
            "pos": "2", "field": "10", "margin": margin, "winning_time": "1:10.2"}
     runs = [run, {**run, "header": {**run["header"], "race": "3"}}] if second else [run]
+    meeting = tmp_path / date
+    meeting.mkdir(exist_ok=True)
+    (meeting / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": 4102444800}}))
     with patch("sb_people_stats.load_cache", return_value={}):
         claw.write_meeting([(1, parsed, [{"name": "Horse", "runs": runs}])],
                            tmp_path / date, date, "Test", verbose=False, pit_mode="live")

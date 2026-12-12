@@ -43,7 +43,7 @@ def test_rebuild_returns_failure_after_successful_extract_failed_scoring(tmp_pat
     with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed'), (returncode, 'scoring failed')]):
+         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (returncode, 'scoring failed')]):
         assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is False
     assert any(f'rc={returncode}' in message for message in log.warnings)
 
@@ -80,7 +80,7 @@ def test_successful_rebuild_still_returns_success(tmp_path):
     with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed'), (0, 'scoring completed')]):
+         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (0, 'scoring completed')]):
         assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is True
     assert not log.warnings
 
@@ -103,7 +103,7 @@ def test_actual_refresh_and_rebuild_chain_propagates_failure(tmp_path):
          patch.object(S, 'record_odds_snapshot') as after_snapshot, \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed'), (1, 'scoring failed')]) as commands:
+         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (1, 'scoring failed')]) as commands:
         with pytest.raises(S.TemporaryFailure, match='重建出賽名單失敗'):
             S.refresh_one_meeting(log, folder, {})
     assert commands.call_count == 2
@@ -136,3 +136,20 @@ def test_unchanged_meeting_still_records_going_audit(tmp_path):
     # 存檔場地同核實值唔一樣嘅場次唔准靜靜蓋，要留俾重評分路徑。
     assert 'going_refresh' not in json.loads((folder / 'Race_2_Logic.json').read_text())['race_analysis']
     assert ('meeting', (folder.name, 'unchanged')) in [(e[0], e[1]) for e in log.events]
+
+
+def test_partial_rebuild_does_not_process_protected_race(tmp_path):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    (folder / '08-05 Race 1 Racecard.md').write_text('protected')
+    (folder / '08-05 Race 2 Racecard.md').write_text('updated')
+    log = RunLog()
+    metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
+    with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'warm_people_pages'), \
+         patch.object(S, 'apply_ra_ratings') as ra, \
+         patch.object(S, 'run_cmd', return_value=(0, 'AU_UPDATED_RACES=[2]')) as command:
+        assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is False
+    assert ra.call_args.kwargs['allowed_races'] == {2}
+    assert command.call_count == 1
+    assert (folder / '08-05 Race 1 Racecard.md').read_text() == 'protected'

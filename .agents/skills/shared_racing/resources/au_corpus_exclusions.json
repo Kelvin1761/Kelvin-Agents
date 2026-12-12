@@ -169,6 +169,62 @@
       "dropped_form_rows": 32,
       "detected_by": "健康.sh「有新嘅賽後抽場次未排除」（corpus_exclusions.detect_post_race_extraction）",
       "decided": "2026-12-01 Claude，跟 Kelvin 2026-10-15 既定規則；點解週末成批賽後重抽交 Astra AU 審計追根因"
+    },
+    {
+      "meeting": "2026-12-12 Stawell Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 10,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-12 Randwick Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 6,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-12 Pakenham Race 1-10",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 11,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-12 Gawler Race 1-8",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 68,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-06 Werribee Race 1-8",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 58,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-06 Rockhampton Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 38,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-06 Pinjarra Race 1-8",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 17,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
+    },
+    {
+      "meeting": "2026-12-06 Armidale Race 1-7",
+      "reason": "post_race_extraction",
+      "dropped_form_rows": 51,
+      "detected_by": "健康.sh／data_contract：Meeting_Summary 同日往績",
+      "decided": "2026-12-12：賽後重建，累積統計可能包含賽果；按既定規則排除"
     }
   ]
 }

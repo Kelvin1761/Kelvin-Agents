@@ -2874,7 +2874,31 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
             "missing_cache": len(missing_cache), "deferred": len(dropped)}
 
 
-def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str) -> dict:
+def _claw_updated_races(output: str):
+    """Parse the child process result; absent or malformed results fail closed."""
+    match = re.search(r"^AU_UPDATED_RACES=(\[[^\n]*\])$", output, re.MULTILINE)
+    if not match:
+        return None
+    try:
+        races = json.loads(match.group(1))
+        if not isinstance(races, list) or any(type(n) is not int or n <= 0 for n in races):
+            return None
+        return set(races)
+    except (ValueError, TypeError):
+        return None
+
+
+def _has_unupdated_races(folder: Path, updated: set) -> bool:
+    # The orchestrator also consumes existing Formguides and Logic files.
+    for path in folder.iterdir():
+        match = (re.search(r"\bRace (\d+) (?:Racecard|Formguide|Facts)\.md$", path.name)
+                 or re.match(r"Race_(\d+)_", path.name))
+        if match and int(match.group(1)) not in updated:
+            return True
+    return False
+
+
+def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed_races=None) -> dict:
     """由 Racing Australia 補官方讓磅分入 Racecard，跟住落 Facts/Logic 就有值。
 
     ⚠️ 一定要喺 claw 之後、`au_orchestrator` 之前跑 —— claw 寫 Racecard（Sportsbet
@@ -2891,7 +2915,8 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str) -> dict
         sys.path.insert(0, str(AU_SKILL))
         import ra_fields
         result = ra_fields.apply_to_meeting(
-            folder, day, venue, ra_fields.Fetcher(delay=6.0, verbose=False))
+            folder, day, venue, ra_fields.Fetcher(delay=6.0, verbose=False),
+            allowed_races=allowed_races)
     except Exception as exc:  # noqa: BLE001
         runlog.warn(f"{folder.name}: RA 讓磅分補唔到（{type(exc).__name__}: {exc}）"
                     f"—— 照用 fallback")
@@ -3012,8 +3037,12 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
         if rc != 0 or not (folder / "Meeting_Summary.md").exists():
             raise TemporaryFailure(
                 f"抽取未完成（rc={rc}）：{error_excerpt(out, rc)}")
-        # 官方讓磅分：Sportsbet 冇，RA 有。一定要喺落 Facts/Logic 之前補。
-        apply_ra_ratings(runlog, folder, day, venue)
+        updated = _claw_updated_races(out)
+        if updated is None:
+            raise TemporaryFailure("抽取結果缺少已更新場次清單，停止後續寫檔")
+        apply_ra_ratings(runlog, folder, day, venue, allowed_races=updated)
+        if _has_unupdated_races(folder, updated):
+            raise TemporaryFailure("部分場次受保護；停止全場後續重建，避免改寫受保護場次")
 
     ensure_mapping(runlog, folder.name, day, plan["slug"], plan["meetingId"], races)
 
@@ -3573,8 +3602,14 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
         runlog.warn(f"{folder.name}: 重寫 Racecard 失敗（rc={rc}）："
                     f"{error_excerpt(out, rc)}")
         return False
-    # claw 重寫咗 Racecard，所以 RA 讓磅分要再補一次（唔補就會退回 fallback）。
-    apply_ra_ratings(runlog, folder, meta["date"], venue)
+    updated = _claw_updated_races(out)
+    if updated is None:
+        runlog.warn(f"{folder.name}: 缺少已更新場次清單，停止後續寫檔")
+        return False
+    apply_ra_ratings(runlog, folder, meta["date"], venue, allowed_races=updated)
+    if _has_unupdated_races(folder, updated):
+        runlog.warn(f"{folder.name}: 部分場次受保護，停止全場後續重建")
+        return False
     cmd = [sys.executable, AU_ORCH, str(folder), "--auto",
            "--skip-cloudflare-deploy", "--race-workers", "1"]
     if going:

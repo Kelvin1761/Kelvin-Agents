@@ -1134,6 +1134,12 @@ def _resolve_pit_mode(pit_mode, date_str):
     return "historical" if pit.is_historical(date_str) else "live"
 
 
+def _sydney_today():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
+
+
 def write_meeting(races, out_dir, date_str, venue, verbose=True,
                   speedmaps=None, odds=None, pit_mode=None, record_first_seen=True):
     """寫下游兼容嘅 Sportsbet meeting 檔。`races` = [(race_no, parsed, blocks)]。
@@ -1142,6 +1148,32 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
     對照 `claw_racenet_scraper.py` 147–252 行。
     """
     out = Path(out_dir)
+    # Existing extracts are immutable unless this specific race is confirmed future.
+    protected = out.exists() and (list(out.glob('* Racecard.md')) or list(out.glob('* Formguide.md')))
+    blocked = []
+    if protected:
+        try:
+            starts = json.loads((out / 'Race_Start_Times.json').read_text())['races']
+            if not isinstance(starts, dict):
+                starts = {}
+        except (OSError, ValueError, TypeError, KeyError):
+            starts = {}
+        safe = []
+        for race_no, parsed, blocks in races:
+            try:
+                start = float(starts[str(race_no)])
+                future = 0 < start < float('inf') and time.time() < start
+            except (KeyError, TypeError, ValueError, OverflowError):
+                future = False
+            if date_str < _sydney_today() or not future or _race_is_post_race_page(blocks, date_str):
+                blocked.append(race_no)
+            else:
+                safe.append((race_no, parsed, blocks))
+        races = safe
+        if blocked:
+            print(f"   ⚠️ 保留賽前檔，未確認未開跑: {blocked}")
+        if not races:
+            raise ValueError(f'{out.name}: refusing to overwrite existing pre-race files after start or without a reliable timetable')
     out.mkdir(parents=True, exist_ok=True)
     mm_dd = date_str[5:]
     idx = [f"# AU Wong Choi Formguide Index\n", f"Meeting: {venue} {date_str}\n"]
@@ -1187,6 +1219,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
             print(f"   ⚠️ 騎練快照讀唔到（{type(exc).__name__}: {exc}）—— 歷史場次 (LY:) 全部 `-`")
             _people_as_of = {}
     pit_races = sum(1 for m in race_modes.values() if m == "historical")
+    updated = []
     for race_no, p, blocks in races:
         meta = p["meta"]
         historical = race_modes[race_no] == "historical"
@@ -1209,6 +1242,17 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         fg_path = out / f"{mm_dd} Race {race_no} Formguide.md"
         first_seen_runs = []
         kept_ratings = existing_ratings(rc_path)
+        if protected:
+            try:
+                current = json.loads((out / 'Race_Start_Times.json').read_text())['races']
+                start = float(current[str(race_no)])
+                safe_now = 0 < start < float('inf') and time.time() < start
+            except (OSError, KeyError, TypeError, ValueError, OverflowError):
+                safe_now = False
+            if date_str < _sydney_today() or not safe_now or _race_is_post_race_page(blocks, date_str):
+                blocked.append(race_no)
+                continue
+        updated.append((race_no, p, blocks))
         with open(rc_path, "w", encoding="utf-8") as f_rc, \
                 io.StringIO() as f_fg:
             for f in (f_rc, f_fg):
@@ -1358,15 +1402,17 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         idx.append(f"- Race {race_no}: {dist}m — {rc_path.name} / {fg_path.name}\n")
         if verbose:
             print(f"   ✅ R{race_no}: {len(p['overview'])} 匹 → {fg_path.name}")
-    (out / f"{mm_dd} Formguide_Index.md").write_text("".join(idx), encoding="utf-8")
-    (out / "Meeting_Summary.md").write_text(
+    if not blocked:
+        (out / f"{mm_dd} Formguide_Index.md").write_text("".join(idx), encoding="utf-8")
+    if not blocked:
+        (out / "Meeting_Summary.md").write_text(
         f"# {venue} {date_str}\n\n{len(races)} races extracted from Sportsbet.\n"
         f"Form runs kept: {kept}; dropped as on/after {date_str}: {dropped}\n"
         f"Jockey/trainer LY tokens filled: {ly_hit}; missing: {ly_miss}\n"
         f"Point-in-time mode: {meeting_mode}; races with page stats recomputed "
         f"from as-of rows and LY from pre-{date_str} snapshots: {pit_races}\n",
         encoding="utf-8")
-    snap = _write_odds_snapshot(races, out, date_str, venue)
+    snap = _write_odds_snapshot(updated, out, date_str, venue)
     if verbose:
         print(f"   往績行：保留 {kept}，因為喺 {date_str} 當日或之後而丟棄 {dropped}")
         if snap:
@@ -1377,7 +1423,8 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         print(f"   🕰️ PIT 歷史模式：{pit_races} 場累積統計由往績行重計、(LY:) 用 {date_str} 前快照")
     return {"kept": kept, "dropped": dropped, "ly_hit": ly_hit,
             "ly_miss": ly_miss, "odds": snap, "pit_mode": meeting_mode,
-            "pit_races": pit_races}
+            "pit_races": pit_races, "updated_races": [r[0] for r in updated],
+            "blocked_races": blocked}
 
 
 def _write_odds_snapshot(races, out, date_str, venue):
@@ -1796,9 +1843,11 @@ def main():
             return 1
         if speedmaps:
             print(f"   🗺️ 官方 Speedmap：{len(speedmaps)}/{len(out)} 場由 cache 攞到")
-        write_meeting(out, args.out_dir, args.date or "2026-01-01",
+        result = write_meeting(out, args.out_dir, args.date or "2026-01-01",
                       args.venue or (out[0][1]["meta"].get("venue") or "Unknown"),
                       speedmaps=speedmaps, record_first_seen=bool(args.date))
+        print("AU_UPDATED_RACES=" + json.dumps(result["updated_races"]))
+        out = [race for race in out if race[0] in result["updated_races"]]
         # 馬匹往績索引：抽取嘅副產品，賽績線靠佢查對手後續走勢。
         # 每個 runner block 已經帶埋成個往績清單，所以呢度**唔會多打一個請求**。
         try:
