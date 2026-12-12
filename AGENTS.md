@@ -452,6 +452,9 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
 - **模型表現跌，先查數據管線，唔好即刻怪模型。** 呢個 repo 每個貴嘅 bug 都係
   「欄位仍在、code 仍行、test 全綠，但值靜靜變空／變常數／變過期」。
 - **證據弱就報唔確定，唔准砌一個結論。**
+- **先上線再 forward 監察（Kelvin 2026-12-12）**：有量度改善（預先登記嘅尺、CI 支持、合理）可以先試上線，唔使等 KEEP 全套；
+  條件：同一個改動登記 forward 撤回監察（判決場數＋撤回準則預先寫低，夠數推 Telegram）、Telegram 報改善幅度（照實寫限制，例如事後揀結構會高估）、
+  HKJC／AU 入分改動同一個 PR 要有 chip／tooltip「試上線・forward 監察中」＋模型說明；唔達標就撤（撤回連標籤一齊拆）。證據要求唔放寬、holdout 規矩照守。
 
 ## Current Status
 
