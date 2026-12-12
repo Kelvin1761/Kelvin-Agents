@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -134,6 +135,8 @@ def test_process_environment_cannot_widen_or_change_recipient(tmp_path, monkeypa
     assert kwargs["env"]["WC_NOTIFY_TELEGRAM_EXTRA"] == ""
     assert "dummy-secret" not in repr(args)
     records = "".join(p.read_text() for p in box.root.rglob("*.json"))
+    # sha256 雜湊可能碰巧含「98765」：先剔走 64 位十六進制雜湊再查（2026-12-12 發佈閘間歇紅燈）
+    records = re.sub(r"[0-9a-f]{64}", "", records)
     assert "dummy-secret" not in records and "98765" not in records
     assert "dummy-secret" not in repr(route())
 
