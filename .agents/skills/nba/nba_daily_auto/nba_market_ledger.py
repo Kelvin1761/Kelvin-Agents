@@ -67,6 +67,7 @@ import math
 import os
 import re
 import sys
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -179,6 +180,8 @@ def _row_key(row: Mapping[str, Any]) -> tuple:
         return (kind, *leg, row.get("captured_at"), row.get("price"))
     if kind in {"model_obs", "ou_model_obs"}:
         return (kind, row.get("snapshot_id"), *leg)
+    if kind in {"sgm_value_obs", "sgm_value_settlement"}:
+        return (kind, row.get("event_id"), row.get("pair_id"))
     if kind == "sgm_obs":
         return (kind, row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))
     if kind in {"banker_shadow_obs", "selection_obs"}:
@@ -572,12 +575,12 @@ def sgm_price_request(odds: Mapping[str, Any], legs: list[dict]) -> tuple[dict |
     return {**event, "outcomesExternalIds": outcomes}, "ok"
 
 
-def _default_sgm_post(body: dict) -> tuple[int, Any]:
+def _default_sgm_post(body: dict, *, timeout: float = 15) -> tuple[int, Any]:
     from curl_cffi import requests  # same TLS impersonation as the extractor
 
     session = requests.Session(impersonate="chrome120")
     response = session.post(
-        SGM_PRICER_URL, json=body, timeout=15,
+        SGM_PRICER_URL, json=body, timeout=timeout,
         headers={"Content-Type": "application/json", "Accept": "application/json",
                  "Origin": "https://www.sportsbet.com.au", "Referer": "https://www.sportsbet.com.au/"},
     )
@@ -662,6 +665,106 @@ def record_sgm_prices(
     return {**dict(counts), "appended": append_rows(root, target_date, rows)}
 
 
+def record_sgm_value(snapshot: Path, target_date: str, *, event_starts=None,
+                     root: Path | None = None, quote=None, step_started=None) -> dict:
+    """Observe pairs from the first eligible pre-tip snapshot of each event."""
+    from nba_engine.legs import build_legs
+    step_started = time.monotonic() if step_started is None else step_started
+    total_deadline = step_started + 600
+    from nba_sgm_quote import quote_combo, legs_identity
+    from nba_engine.run import quote_payload
+    from nba_sgm_value import pair_rows
+
+    root = root or ledger_root()
+    snapshot = Path(snapshot)
+    manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("snapshot_role") not in {"production", "final_refresh"}:
+        return {"appended": 0}
+    path = ledger_path(root, target_date)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    total = 0
+    # Serialize the whole check/quote/write operation across concurrent runs.
+    with path.with_suffix(".sgm_value.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"appended": 0}
+        first_game = True
+        for odds_path in sorted(snapshot.glob("Sportsbet_Odds_*.json")):
+            game_started = step_started if first_game else time.monotonic()
+            first_game = False
+            deadline = min(game_started + 60, total_deadline)
+            if time.monotonic() >= deadline:
+                break
+            odds = json.loads(odds_path.read_text(encoding="utf-8"))
+            if odds.get("target_analysis_date") != target_date:
+                continue
+            tag = _tag_for(odds_path)
+            tip, tip_source = _tip(tag, odds, event_starts)
+            now = datetime.now(timezone.utc)
+            if not tip or now >= tip:
+                continue
+            event_id = (odds.get("sgm_pricing") or {}).get("event_external_id")
+            if not event_id:
+                total += append_rows(root, target_date, [{
+                    "row_type": "sgm_value_obs", "schema": SCHEMA,
+                    "target_date": target_date, "game_tag": tag,
+                    "event_id": None, "pair_id": f"missing_event:{tag}:{snapshot.name}",
+                    "snapshot_id": snapshot.name, "snapshot_role": manifest.get("snapshot_role"),
+                    "legs": [], "failure_reason": "event_id_missing", "recorded_at": _iso(now),
+                    "tip_source": tip_source, **_flags(tip, now, now),
+                }])
+                continue
+            prior = [r for r in read_rows(root, target_date)
+                     if r.get("row_type") == "sgm_value_obs" and r.get("event_id") == event_id]
+            if prior and prior[0].get("snapshot_id") != snapshot.name:
+                continue
+            package_path = snapshot / f"nba_game_data_{tag}.json"
+            report_path = snapshot / f"Game_{tag}_Full_Analysis.md"
+            sidecar_path = snapshot / f"Game_{tag}_Full_Analysis.md{SIDECAR_SUFFIX}"
+            try:
+                package = json.loads(package_path.read_text(encoding="utf-8"))
+                sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                if sidecar.get("report_sha256") != hashlib.sha256(report_path.read_bytes()).hexdigest():
+                    continue
+                legs, _ = build_legs(odds, package)
+                expected = {legs_identity([leg]) for leg in sidecar.get("legs", [])}
+                actual = {legs_identity([leg]) for leg in quote_payload(legs)}
+                if not expected or expected != actual:
+                    continue
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+            if time.monotonic() >= deadline:
+                continue
+            base = {"schema": SCHEMA, "snapshot_role": manifest.get("snapshot_role"),
+                    "snapshot_created_at": manifest.get("created_at"), "tip_source": tip_source,
+                    "analysis_only": True, "decision": "OBSERVE"}
+            def write(row):
+                nonlocal total
+                recorded = datetime.now(timezone.utc)
+                captured = _aware(row.get("quoted_at")) or recorded
+                row.update(base, recorded_at=_iso(recorded), **_flags(tip, captured, recorded))
+                total += append_rows(root, target_date, [row])
+            if not prior:
+                write({"row_type": "sgm_value_obs", "target_date": target_date,
+                       "game_tag": tag, "event_id": event_id, "snapshot_id": snapshot.name,
+                       "pair_id": "snapshot", "legs": [], "failure_reason": "snapshot_started"})
+            def limited_quote(odds_arg, payload):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("game budget exhausted")
+                if quote is not None:
+                    return quote(odds_arg, payload)
+                def post(body):
+                    return _default_sgm_post(body, timeout=min(15, remaining))
+                return quote_combo(odds_arg, payload, post=post)
+            pair_rows(odds, legs, target_date=target_date, game_tag=tag,
+                      snapshot_id=snapshot.name, model_commit=manifest.get("model_commit"),
+                      phase=(package.get("meta") or {}).get("season_phase"), quote=limited_quote,
+                      seen={r.get("pair_id") for r in prior}, deadline=deadline, on_row=write)
+    return {"appended": total}
+
+
 # ── settlement ──────────────────────────────────────────────────────────────
 
 def _match_game(tag: str, games: list[dict]) -> dict | None:
@@ -743,7 +846,7 @@ def settle(
             continue
         if row.get("row_type") in {"model_obs", "ou_model_obs"}:
             legs = [row]
-        elif row.get("row_type") == "sgm_obs":
+        elif row.get("row_type") in {"sgm_obs", "sgm_value_obs"}:
             legs = [{**leg, "game_tag": row.get("game_tag")} for leg in row.get("legs") or []]
         else:
             continue
@@ -796,6 +899,31 @@ def settle(
             "results_path": Path(results_path).name, "results_sha256": sha,
             "settled_at": _iso(now),
         })
+    # Derive pair results from the same immutable leg settlements, including newly
+    # verified legs in this run. A void takes precedence over a miss.
+    leg_results = {_leg_key(r): r for r in [*rows, *out] if r.get("row_type") == "settlement"}
+    for row in rows:
+        if row.get("row_type") != "sgm_value_obs" or _excluded(row, exclusions):
+            continue
+        legs = row.get("legs") or []
+        if len(legs) != 2:
+            continue
+        outcomes = [leg_results.get(_leg_key({**leg, "target_date": target_date,
+                                              "game_tag": row.get("game_tag")}), {}).get("outcome")
+                    for leg in legs]
+        if "void" in outcomes:
+            outcome = "void"
+        elif all(v in {"hit", "miss"} for v in outcomes):
+            outcome = "hit" if all(v == "hit" for v in outcomes) else "miss"
+        else:
+            continue
+        out.append({"row_type": "sgm_value_settlement", "schema": SCHEMA,
+                    "target_date": target_date, "game_tag": row.get("game_tag"),
+                    "event_id": row.get("event_id"), "pair_id": row.get("pair_id"),
+                    "snapshot_id": row.get("snapshot_id"), "outcome": outcome,
+                    "y": 1 if outcome == "hit" else 0 if outcome == "miss" else None,
+                    "leg_outcomes": outcomes, "results_path": Path(results_path).name,
+                    "results_sha256": sha, "settled_at": _iso(now)})
     return {"candidates": len(wanted), "appended": append_rows(root, target_date, out)}
 
 
