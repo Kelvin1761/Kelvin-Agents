@@ -463,30 +463,24 @@ class SportsbetNBAExtractor:
         if self._is_excluded(m_name):
             return None
 
-        # ── Threes MUST be checked BEFORE Points ─────────────────────
-        # Multi-player: "3+ Made Threes", "1+ Made Threes"
-        # Individual:   "LaMelo Ball - Made Threes"
-        if "Threes" in m_name or "Three" in m_name:
-            return "threes_made"
+        # Accept only the two documented full-game contract shapes. The plus
+        # in a milestone is part of its threshold, not a combined-stat market.
+        individual = re.fullmatch(r"(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)", m_name)
+        if individual:
+            player, stat = individual.groups()
+            if re.search(r"\+|\b(?:points?|rebounds?|assists?|pts|reb|ast|steals?|blocks?|double|triple|threes?)\b", player, re.I):
+                return None
+            return {"Points": "points", "Rebounds": "rebounds",
+                    "Assists": "assists", "Made Threes": "threes_made"}[stat]
 
-        # ── Points ───────────────────────────────────────────────────
-        # Individual: "LaMelo Ball - Points"
-        # Multi-player: "To Score 5+ Points"
-        if "Point" in m_name:
-            return "points"
-
-        # ── Rebounds ──────────────────────────────────────────────────
-        # Individual: "LaMelo Ball - Rebounds"
-        # Multi-player: "To Record 4+ Rebounds"
-        if "Rebound" in m_name:
-            return "rebounds"
-
-        # ── Assists ──────────────────────────────────────────────────
-        # Individual: "LaMelo Ball - Assists"
-        # Multi-player: "To Record 4+ Assists"
-        if "Assist" in m_name:
-            return "assists"
-
+        milestone = re.fullmatch(
+            r"(?:To Score (\d+)\+ (Points)|To Record (\d+)\+ (Rebounds|Assists)|(\d+)\+ (Made Threes))",
+            m_name,
+        )
+        if milestone:
+            stat = milestone.group(2) or milestone.group(4) or milestone.group(6)
+            return {"Points": "points", "Rebounds": "rebounds",
+                    "Assists": "assists", "Made Threes": "threes_made"}[stat]
         return None
 
     def _clean_markets(self, raw_markets):
@@ -590,12 +584,14 @@ class SportsbetNBAExtractor:
                 # TYPE A: "{Player Name} - {Category}"
                 #   e.g. "LaMelo Ball - Points", "Bam Adebayo - Rebounds"
                 #   Selections: "Over +22.5" @1.85, "Under +22.5" @1.95
-                type_a_match = re.match(r'^(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)', market_name)
+                type_a_match = re.fullmatch(r'(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)', market_name)
 
                 # TYPE B: "To Score N+ Points", "To Record N+ Rebounds",
                 #          "N+ Made Threes"
                 #   Selections: player names
-                type_b_match = re.search(r'(\d+)\+', market_name)
+                type_b_match = re.fullmatch(r'(?:To Score |To Record )?(\d+)\+ (?:Points|Rebounds|Assists|Made Threes)', market_name)
+                if self._classify_market(market_name) != mapped_cat:
+                    continue
 
                 if type_a_match:
                     # ─── TYPE A: Individual Player O/U ────────────────

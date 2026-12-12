@@ -17,6 +17,32 @@ import claw_sportsbet_odds as claw  # noqa: E402
 
 
 class SportsbetExtractionFailureTests(unittest.TestCase):
+    def test_market_names_are_exact_single_stat_contracts(self) -> None:
+        extractor = claw.SportsbetNBAExtractor()
+        cases = {
+            "LaMelo Ball - Points": "points", "To Score 5+ Points": "points",
+            "Bam Adebayo - Rebounds": "rebounds", "To Record 4+ Rebounds": "rebounds",
+            "Herbert Jones - Assists": "assists", "To Record 4+ Assists": "assists",
+            "LaMelo Ball - Made Threes": "threes_made", "3+ Made Threes": "threes_made",
+            "Match Betting": "match_betting", "Line": "line",
+            "Points + Rebounds + Assists": None, "Points + Rebounds": None,
+            "Points + Assists": None, "Rebounds + Assists": None,
+            "Pts + Reb + Ast": None, "Double Double": None, "Triple Double": None,
+            "Steals": None, "Blocks": None, "Player - Points + Rebounds": None,
+            "Player - Points Extra": None, "To Score 5+ Points + Assists": None,
+            "To Score 5+ Points Extra": None, "1st Quarter - To Score 5+ Points": None,
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(extractor._classify_market(name), expected)
+
+        # Even a caller bypassing cleaning cannot inject a combo into either output.
+        result = extractor._format_as_sportsbet("game", "BOS", "LAL", {
+            "Points": {"Player - Points + Rebounds": {"Over +9.5": "1.8", "Under +9.5": "1.9"},
+                       "To Score 5+ Points + Assists": {"Player": "1.8"}}})
+        self.assertFalse(result["player_props"]["points"])
+        self.assertFalse(result["player_props_two_way"])
+
     def test_unavailable_market_or_side_cannot_create_featured_two_way_pair(self) -> None:
         book = {"markets": {"1": {
             "name": "Herbert Jones - Assists", "eventId": 123, "externalId": 456,
