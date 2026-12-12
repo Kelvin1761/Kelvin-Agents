@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -345,17 +346,38 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
     key = "earliest_price:1540"
     if key in state:
         return None
+    result = None
     if result_path.exists():
-        result = json.loads(result_path.read_text())
-    else:
+        try:
+            result = json.loads(result_path.read_text())
+            if not isinstance(result, dict) or not isinstance(result.get("overall"), dict) or not result.get("verdict"):
+                raise ValueError("invalid verdict structure")
+            for field in ("evaluable", "missing_rate"):
+                if field not in result:
+                    raise ValueError("missing verdict field")
+            for field in ("mean", "ci_low", "ci_high"):
+                if field not in result["overall"]:
+                    raise ValueError("missing verdict field")
+        except (ValueError, UnicodeDecodeError):
+            logging.getLogger(__name__).warning("corrupt earliest price verdict; re-judging")
+            result = None
+    if result is None:
         with get_connection() as conn:
             rows = earliest_price.outcome_rows(conn)
         result = earliest_price_eval.evaluate(rows)
         if result["verdict"] is None:
             return None
         log_dir.mkdir(parents=True, exist_ok=True)
-        with result_path.open("x") as handle:
-            json.dump(result, handle, ensure_ascii=False, indent=2)
+        fd, name = tempfile.mkstemp(dir=log_dir, prefix=".earliest-price-")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(result, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(name, result_path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
     overall = result["overall"]
     message = (f"🎾 網球最早價研究夠數：{result['evaluable']} 場，未入分\n"
                f"配對 log-loss 差 {overall['mean']:+.5f}，95% CI "
@@ -363,12 +385,26 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
                f"缺失率 {result['missing_rate']:.1%}；判決 {result['verdict']}。")
     state[key] = {"verdict": result["verdict"], "sent_at": datetime.now().isoformat()}
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    failed = False
     try:
         if not notify(message, audience="primary"):
+            failed = True
             logging.getLogger(__name__).warning("earliest price milestone notification failed; will not retry")
     except Exception:
+        failed = True
         logging.getLogger(__name__).exception("earliest price milestone notification failed; will not retry")
+    if failed:
+        state[key]["notify_failed"] = True
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     return result["verdict"]
+
+
+def _earliest_price_note(missing, denominator, state):
+    rate = f"{missing / denominator:.1%}" if denominator else "—"
+    note = f"缺失率 {rate}（{missing}/{denominator}）"
+    if state.get("earliest_price:1540", {}).get("notify_failed"):
+        note += "；通知失敗"
+    return note
 
 
 def publish_forward_board(log_dir: Path) -> int:
@@ -448,10 +484,9 @@ def publish_forward_board(log_dir: Path) -> int:
     n = sum(r.get("early_id") is not None and r["early_id"] != r["decision_id"]
             and r.get("winner_a") in (0, 1) and r["card_date"][:7] > earliest_price_eval.START_MONTH
             for r in eligible)
-    rate = f"{missing / len(eligible):.1%}" if eligible else "—"
     rows.append(fb.row("earliest_price", "最早價走勢（未入分）", "tennis-earliest-price",
                        count=n, minimum=earliest_price_eval.MILESTONE, unit="場",
                        status=status(n, earliest_price_eval.MILESTONE, "earliest_price:1540"),
-                       note=f"缺失率 {rate}（{missing}/{len(eligible)}）"))
+                       note=_earliest_price_note(missing, len(eligible), state)))
     fb.publish("tennis", rows)
     return len(rows)
