@@ -117,3 +117,61 @@ def test_settled_at_comes_from_latest_result_observation(tmp_path):
     c.executemany('INSERT INTO result_observations VALUES (?,?,?,?)', [(1,5,'2027-01-01T01:00:00Z','OBSERVED'), (2,5,'2027-01-02T01:00:00Z','OBSERVED')])
     ep.seal_earliest_price('2026-12-12', datetime(2026,12,12,12,1,tzinfo=timezone.utc), root=tmp_path, conn=c)
     assert ep.outcome_rows(c, root=tmp_path)[0]['settled_at'] == '2027-01-02T01:00:00Z'
+
+
+def test_decision_requires_recorded_before_cutoff(tmp_path):
+    c = database()
+    c.execute('ALTER TABLE odds_snapshots ADD COLUMN created_at TEXT')
+    c.execute("UPDATE odds_snapshots SET created_at='2026-12-12T11:00:00+00:00'")
+    c.execute("UPDATE odds_snapshots SET created_at='2026-12-12T12:00:01+00:00' WHERE id=2")
+    p = ep.seal_earliest_price('2026-12-12', datetime(2026,12,12,12,1,tzinfo=timezone.utc), root=tmp_path, conn=c)
+    assert json.loads(p.read_text().splitlines()[1])['decision_id'] == 1
+
+
+def test_no_recorded_timestamp_requires_sixty_second_margin(tmp_path):
+    c = database()
+    c.execute("UPDATE odds_snapshots SET fetched_at='2026-12-12T11:59:01+00:00' WHERE id=2")
+    p = ep.seal_earliest_price('2026-12-12', datetime(2026,12,12,12,1,tzinfo=timezone.utc), root=tmp_path, conn=c)
+    assert json.loads(p.read_text().splitlines()[1])['decision_id'] == 1
+
+
+def test_superseded_excluded_before_and_after_seal(tmp_path):
+    c = database()
+    c.execute("ALTER TABLE matches ADD COLUMN fixture_status TEXT DEFAULT 'ACTIVE'")
+    c.execute("UPDATE matches SET fixture_status='SUPERSEDED'")
+    p = ep.seal_earliest_price('2026-12-12', datetime(2026,12,12,12,1,tzinfo=timezone.utc), root=tmp_path, conn=c)
+    assert json.loads(p.read_text())['count'] == 0
+    p.unlink()
+    c.execute("UPDATE matches SET fixture_status='ACTIVE'")
+    ep.seal_earliest_price('2026-12-12', datetime(2026,12,12,12,1,tzinfo=timezone.utc), root=tmp_path, conn=c)
+    c.execute("UPDATE matches SET fixture_status='SUPERSEDED'")
+    assert ep.outcome_rows(c, root=tmp_path) == []
+
+
+def test_corrupt_verdict_rejudged_and_atomic(tmp_path, monkeypatch, caplog):
+    from contextlib import nullcontext
+    from tennis_wc.publish import telegram
+    from tennis_wc.select import earliest_price_eval
+    import tennis_wc.store.db as db
+    monkeypatch.setattr(db, 'get_connection', lambda: nullcontext(None))
+    monkeypatch.setattr(ep, 'outcome_rows', lambda conn: [])
+    result = {'verdict':'REJECT', 'evaluable':1540, 'missing_rate':0.2, 'overall':{'mean':0., 'ci_low':-.1, 'ci_high':.1}}
+    monkeypatch.setattr(earliest_price_eval, 'evaluate', lambda rows: result)
+    monkeypatch.setattr(telegram, 'notify', lambda *a, **kw: False)
+    (tmp_path / 'earliest-price-verdict.json').write_text('{')
+    real_replace = telegram.os.replace
+    calls = []
+    def replace(src, dst):
+        calls.append((src, dst))
+        assert json.loads(__import__('pathlib').Path(src).read_text()) == result
+        real_replace(src, dst)
+    monkeypatch.setattr(telegram.os, 'replace', replace)
+    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    assert calls and 'corrupt' in caplog.text.lower()
+    state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
+    assert state['earliest_price:1540']['notify_failed'] is True
+
+
+def test_forward_board_note_displays_notification_failure():
+    from tennis_wc.publish import telegram
+    assert '通知失敗' in telegram._earliest_price_note(1, 2, {'earliest_price:1540': {'notify_failed': True}})

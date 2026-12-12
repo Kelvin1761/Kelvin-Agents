@@ -40,3 +40,5 @@ Sportsbet 價快照全部落喺已用過嘅 holdout／forward 窗（2024-09～20
 12. **Sol 12-12 覆核後補充（Opus，任何結果之前）**：(a) 規則 7：冇逐盤比分嘅 `retired`（TennisExplorer 同 walkover 共用標記）一律當 void 剔除；
     (b) 同一場（match_id）只認第一次封存，之後改期再出現唔再封；前推訓練只用 `settled_at` 早過評估月第一日嘅行；
     (c) 封存只准當晚卡日（Sydney 日期 = 卡日），唔准翌晚補封；開賽時間提早 → 最早價喺新開賽時間之前重揀 `MIN(id)`，冇就當缺失。
+13. **決策價可得時間**：除 `fetched_at ≤ T`，有插入時間欄（`created_at`／`inserted_at`／`recorded_at`）時亦必須該時間 ≤ T；時間缺失或無法解析即不合資格。若 schema 沒有插入時間欄，改要求 `fetched_at ≤ T − 60 秒`。SUPERSEDED 場次不封存，亦不納入缺失率分子或分母。
+14. **訓練截點**：評估月的第一日 00:00 UTC，只有 `settled_at` 嚴格早於該截點的前月結果可用；卡日月份仍按 Sydney 卡日決定。

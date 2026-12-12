@@ -45,3 +45,12 @@ def test_training_excludes_results_settled_after_month_start(monkeypatch):
             row(settled_at=None)] + [row('2027-01')] * 1540
     ep.evaluate(rows)
     assert len(seen[0]) == 1
+
+
+def test_training_month_boundary_is_utc(monkeypatch):
+    seen = []
+    monkeypatch.setattr(ep, '_fit', lambda rows: seen.append(rows) or 0)
+    before = row(settled_at='2027-01-01T10:59:59+11:00')
+    at = row(settled_at='2027-01-01T11:00:00+11:00')
+    ep.evaluate([before, at] + [row('2027-01')] * 1540)
+    assert seen[0] == [before]
