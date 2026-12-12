@@ -15,6 +15,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .formguide_dedupe import duplicate_alias_row
+
 from .preparation_cycle import preparation_cycle
 from .full_time_speed import contribution as full_time_contribution
 from . import pit as _pit
@@ -2122,6 +2124,7 @@ def _parse_formguide_entries(section: str, horse_name: str) -> list[dict]:
     entries = []
     hn_clean = horse_name.split("(")[0].strip().lower()
     matches = list(pattern.finditer(section))
+    seen_aliases = {}
     for idx, match in enumerate(matches):
         start = match.start()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(section)
@@ -2129,7 +2132,12 @@ def _parse_formguide_entries(section: str, horse_name: str) -> list[dict]:
         header = block.splitlines()[0] if block.splitlines() else ""
         prize_str = match.group(6).replace(",", "")
         prize = int(prize_str)
+        race_class = _capture(header, r"(?i)\bRaceClass:\[([^\]]+)\]")
         is_trial = "**(TRIAL)**" in header or prize_str == "0"
+        alias_trial = is_trial or bool(re.search(r"trial|jump out|-bt", race_class, re.I))
+        if duplicate_alias_row(seen_aliases, match.group(1), match.group(2),
+                               match.group(3), match.group(4), alias_trial):
+            continue
         jockey_match = re.search(r"\$[0-9,]+\s+(.+?)\s+\((\d+|None)\)\s+(\S+kg|Nonekg)", header)
         jockey = jockey_match.group(1).strip() if jockey_match else ""
         flucs_match = re.search(r"Flucs:([$\d\s.]+)", header)

@@ -187,15 +187,16 @@ R1 Benter combiner 量到模型對最早賽前市場冇增量資訊）。
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-13 00:17 AEDT`
-- Git commit：`64693a0e`
+- 生成時間：`2026-12-13 03:00 AEDT`
+- Git commit：`b0abf88f`
 - Scoring contract：`au/raw-matrix-preparation-v2`
 - `__init__.py` 指紋：`7546bcfb74f5`
 - `class_rating.py` 指紋：`d9d48a2ab037`
-- `data_prep.py` 指紋：`60c1078d3382`
+- `data_prep.py` 指紋：`26302fd02490`
 - `dimensions.py` 指紋：`a92913e53583`
 - `draw.py` 指紋：`fdd62d01acdd`
 - `engine_core.py` 指紋：`3e0ab24e1633`
+- `formguide_dedupe.py` 指紋：`af814b92713f`
 - `full_time_speed.py` 指紋：`cde292260587`
 - `io_utils.py` 指紋：`e797e808d6f6`
 - `jockey_trainer.py` 指紋：`49652509d61f`

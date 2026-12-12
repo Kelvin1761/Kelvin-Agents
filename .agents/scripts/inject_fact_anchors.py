@@ -32,6 +32,11 @@ import json
 import shutil
 from pathlib import Path
 from datetime import datetime
+import sys as _sys
+_here = str(Path(__file__).resolve().parent)
+if _here not in _sys.path:
+    _sys.path.insert(0, _here)
+from au_formguide_dedupe import duplicate_alias_row
 
 # B3（12-11）：舊 parse 將檔位當官方預計走位；新抽法讀 Speedmap data-position。只入顯示唔入分。env=0 退返舊行為。
 USE_OFFICIAL_SETTLE_FIX = os.environ.get("USE_OFFICIAL_SETTLE_FIX", "1") != "0"
@@ -521,15 +526,10 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
             if not is_trial and prize_str == '0':
                 is_trial = True
 
-        alias_trial = TRIAL_MARKER in header_line or prize_str == "0" or bool(race_class and re.search(r"trial|jump out|-bt", race_class.group(1), re.I))
-        alias_key = _formguide_alias_duplicate_key(venue, race_no, date, distance, alias_trial)
-        venue_name = re.sub(r"\s+", " ", venue.replace(TRIAL_MARKER, "").strip()).casefold()
-        if alias_key is not None:
-            previous = seen_aliases.setdefault(alias_key, set())
-            if any(name != venue_name for name in previous):
-                previous.add(venue_name)
-                continue
-            previous.add(venue_name)
+        alias_trial = TRIAL_MARKER in header_line or prize_str == "0" or bool(
+            race_class and re.search(r"trial|jump out|-bt", race_class.group(1), re.I))
+        if duplicate_alias_row(seen_aliases, venue, race_no, date, distance, alias_trial):
+            continue
 
         # A post-race refresh can expose the target race (or a later run) in the
         # same Formguide. Dossier evidence is strictly pre-race: censor it once
