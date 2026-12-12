@@ -291,6 +291,12 @@ def night(today: date, label: str) -> int:
         added = publish(target, label, main=True, payload=payload)
     else:
         added = publish(target, label, main=False, payload=payload, send=False)
+    if main:
+        try:
+            from tennis_wc.select.earliest_price import seal_earliest_price
+            seal_earliest_price(today.isoformat(), datetime.now(ZoneInfo(TIMEZONE)))
+        except Exception as exc:  # noqa: BLE001 - research seal never blocks the card
+            log(f"earliest-price seal skipped: {exc}")
     if failure and main:
         notify(f"⚠️ Tennis 23:00 精選抓盤失敗（{target}）：{failure[:300]}\n"
                f"主 card 照發已記錄嘅 {len(added)} 注新精選連 21:00 嗰批；明朝 09:00 會再試。")
@@ -344,6 +350,11 @@ def daily(today: date) -> None:
             log(f"Betfair CLV diagnostic: {betfair_clv.record(clv_conn)}")
     except Exception as exc:  # noqa: BLE001
         log(f"Betfair CLV diagnostic skipped: {exc}")
+    try:
+        from tennis_wc.publish.telegram import earliest_price_milestone
+        earliest_price_milestone(LOG_DIR)
+    except Exception as exc:  # noqa: BLE001
+        log(f"earliest-price milestone skipped: {exc}")
     try:
         from tennis_wc.publish.telegram import publish_forward_board
         publish_forward_board(LOG_DIR)

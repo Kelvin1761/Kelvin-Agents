@@ -313,6 +313,43 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
     return verdict
 
 
+def earliest_price_milestone(log_dir: Path) -> str | None:
+    """Freeze the first eligible verdict and attempt its primary notification at most once."""
+    from tennis_wc.select import earliest_price, earliest_price_eval
+    from tennis_wc.store.db import get_connection
+
+    result_path = log_dir / "earliest-price-verdict.json"
+    state_path = log_dir / FORWARD_STATE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    key = "earliest_price:1540"
+    if key in state:
+        return None
+    if result_path.exists():
+        result = json.loads(result_path.read_text())
+    else:
+        with get_connection() as conn:
+            rows = earliest_price.outcome_rows(conn)
+        result = earliest_price_eval.evaluate(rows)
+        if result["verdict"] is None:
+            return None
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with result_path.open("x") as handle:
+            json.dump(result, handle, ensure_ascii=False, indent=2)
+    overall = result["overall"]
+    message = (f"🎾 網球最早價研究夠數：{result['evaluable']} 場，未入分\n"
+               f"配對 log-loss 差 {overall['mean']:+.5f}，95% CI "
+               f"[{overall['ci_low']:+.5f}, {overall['ci_high']:+.5f}]；"
+               f"缺失率 {result['missing_rate']:.1%}；判決 {result['verdict']}。")
+    state[key] = {"verdict": result["verdict"], "sent_at": datetime.now().isoformat()}
+    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    try:
+        if not notify(message, audience="primary"):
+            logging.getLogger(__name__).warning("earliest price milestone notification failed; will not retry")
+    except Exception:
+        logging.getLogger(__name__).exception("earliest price milestone notification failed; will not retry")
+    return result["verdict"]
+
+
 def publish_forward_board(log_dir: Path) -> int:
     """共用 forward 總板（系統升級第 5 項）：精選、shadow arms、Sportsbet 對 Betfair 一份快照。唔推 Telegram。"""
     import importlib.util
@@ -371,5 +408,18 @@ def publish_forward_board(log_dir: Path) -> int:
                                status=status(p["settled"], sharp_forward.FINAL_VERDICT,
                                              f"sharp:{sharp_forward.FINAL_VERDICT}"),
                                **perf_fields(p, sharp_forward.verdict)))
+    from tennis_wc.select import earliest_price, earliest_price_eval
+    with get_connection() as conn:
+        ep_rows = earliest_price.outcome_rows(conn)
+    eligible = [r for r in ep_rows if r.get("decision_id") is not None]
+    missing = sum(r.get("early_id") is None or r["early_id"] == r["decision_id"] for r in eligible)
+    n = sum(r.get("early_id") is not None and r["early_id"] != r["decision_id"]
+            and r.get("winner_a") in (0, 1) and r["card_date"][:7] > earliest_price_eval.START_MONTH
+            for r in eligible)
+    rate = f"{missing / len(eligible):.1%}" if eligible else "—"
+    rows.append(fb.row("earliest_price", "最早價走勢（未入分）", "tennis-earliest-price",
+                       count=n, minimum=earliest_price_eval.MILESTONE, unit="場",
+                       status=status(n, earliest_price_eval.MILESTONE, "earliest_price:1540"),
+                       note=f"缺失率 {rate}（{missing}/{len(eligible)}）"))
     fb.publish("tennis", rows)
     return len(rows)
