@@ -19,6 +19,7 @@ sys.path.insert(0, str(SHARED_SKILLS))
 from shared_wong_choi.central_status import collect_status, render_telegram  # noqa: E402
 from shared_wong_choi.artifact_archive import (  # noqa: E402
     ArtifactArchiveError,
+    DEFAULT_COLD_ROOT,
     archive_copy,
     mirror_artifact,
     record_remote_mirror_proof,
@@ -57,6 +58,7 @@ from shared_wong_choi.storage_status import (  # noqa: E402
     DEFAULT_HOT_ROOT,
     DEFAULT_WARM_ROOT,
     collect_storage_status,
+    _catalog_cold_coverage,
     render_storage_telegram,
 )
 
@@ -126,6 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
     mirror.add_argument("--manifest", type=Path, required=True)
     mirror.add_argument("--cold-root", type=Path)
     mirror.add_argument("--json", action="store_true")
+    backfill = sub.add_parser("archive-mirror-backfill")
+    backfill.add_argument("--dry-run", action="store_true")
+    backfill.add_argument("--cold-root", type=Path, default=DEFAULT_COLD_ROOT)
     remote_proof = sub.add_parser("archive-remote-proof")
     remote_proof.add_argument("--manifest", type=Path, required=True)
     remote_proof.add_argument("--provider", choices=("google_drive",), required=True)
@@ -379,6 +384,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "archive-mirror-backfill":
+        coverage = _catalog_cold_coverage(state_root)
+        missing = [item for item in coverage["artifacts"] if not item["cold_verified"]]
+        if args.dry_run:
+            print(json.dumps({"status": "dry_run", "cold_root": str(args.cold_root),
+                              "missing": len(missing), "artifacts": missing}, ensure_ascii=False, indent=2))
+            return 0
+        records = state_root / "storage" / "catalog" / "records"
+        missing_ids = {item["artifact_id"] for item in missing}
+        results = []
+        for manifest in sorted(records.glob("*.json")):
+            try:
+                record = json.loads(manifest.read_text(encoding="utf-8"))
+                if record.get("artifact_id") in missing_ids:
+                    result = mirror_artifact(manifest, cold_root=args.cold_root)
+                    results.append(result)
+                    missing_ids.remove(record["artifact_id"])
+            except (ArtifactArchiveError, OSError, ValueError) as exc:
+                results.append({"status": "failed", "manifest": str(manifest), "error": str(exc)})
+        failed = bool(missing_ids) or any(item["status"] == "failed" for item in results)
+        print(json.dumps({"status": "failed" if failed else "pass", "results": results,
+                          "unresolved": sorted(missing_ids)}, ensure_ascii=False, indent=2))
+        return int(failed)
     if args.command == "archive-mirror":
         manifest = args.manifest.expanduser().resolve()
         catalog = (state_root / "storage" / "catalog" / "records").resolve()

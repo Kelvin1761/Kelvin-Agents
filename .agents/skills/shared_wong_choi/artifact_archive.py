@@ -13,6 +13,9 @@ from typing import Any, Iterable
 from urllib.parse import quote
 
 
+DEFAULT_COLD_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/artifact-mirror")
+
+
 class ArtifactArchiveError(RuntimeError):
     """Archive safety or integrity gate failed."""
 
@@ -125,7 +128,7 @@ def archive_copy(
             and existing_destination.exists()
             and artifact_digest(existing_destination) == source_digest
         ):
-            return {**existing, "status": "duplicate"}
+            return {**existing, "status": "duplicate", "manifest": str(record_path)}
         raise ArtifactArchiveError(f"immutable catalog conflict: {artifact_id}")
 
     # Keep the source basename unchanged for domain readers that derive meeting
@@ -251,8 +254,16 @@ def mirror_artifact(
     expected = manifest.get("destination_digest")
     if not archived.exists() or artifact_digest(archived) != expected:
         raise ArtifactArchiveError("warm artifact is missing or corrupt")
-    cold_root = cold_root.expanduser().resolve()
-    if not cold_root.is_dir():
+    cold_root = cold_root.expanduser().absolute()
+    if len(cold_root.parts) > 2 and cold_root.parts[1] == "Volumes":
+        mount = Path("/Volumes") / cold_root.parts[2]
+        if not os.path.ismount(mount):
+            raise ArtifactArchiveError(f"cold volume is not mounted: {mount}")
+        cold_root = cold_root.resolve()
+        if not _is_relative_to(cold_root, mount):
+            raise ArtifactArchiveError("cold mirror resolves outside mounted volume")
+        cold_root.mkdir(parents=True, exist_ok=True)
+    elif not cold_root.is_dir():
         raise ArtifactArchiveError(f"cold mirror is unavailable: {cold_root}")
     destination = (
         cold_root
@@ -261,6 +272,14 @@ def mirror_artifact(
         / str(expected["sha256"])[:12]
         / archived.name
     )
+    def _inside(child: Path, parent: Path) -> bool:
+        child_s, parent_s = os.path.realpath(child), os.path.realpath(parent)
+        return os.path.commonpath([child_s, parent_s]) == parent_s
+
+    if _inside(destination, archived.parent) or _inside(archived, cold_root) or (
+        destination.exists() and os.path.samefile(destination, archived)
+    ):
+        raise ArtifactArchiveError("cold mirror must not be the WARM original or contain it")
     catalog_root = manifest_path.parent.parent
     event_identity = "|".join(
         (str(manifest.get("artifact_id") or ""), str(destination), expected["sha256"])

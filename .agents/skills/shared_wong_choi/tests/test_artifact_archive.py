@@ -327,3 +327,70 @@ def test_remote_mirror_proof_requires_exact_digest_and_canonical_url(tmp_path: P
             verification_method="full_download_content_digest",
             actor="codex:drive-connector",
         )
+
+
+def test_cold_volume_mount_gate_and_digest_failure(tmp_path, monkeypatch):
+    import shared_wong_choi.artifact_archive as module
+
+    source = tmp_path / "source"
+    source.write_bytes(b"original")
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    record = archive_copy(source, warm_root=warm, catalog_root=tmp_path / "catalog",
+                          domain="central", artifact_class="backup", allowed_roots=[tmp_path])
+    target = Path("/Volumes/Fake-Artifact-Volume/mirror")
+    monkeypatch.setattr(module.os.path, "ismount", lambda _: False)
+    with pytest.raises(ArtifactArchiveError, match="not mounted"):
+        mirror_artifact(Path(record["manifest"]), cold_root=target)
+    assert not (tmp_path / "catalog" / "events").exists()
+
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    monkeypatch.setattr(module, "_copy", lambda _, dest: dest.write_bytes(b"bad"))
+    with pytest.raises(ArtifactArchiveError, match="hash mismatch"):
+        mirror_artifact(Path(record["manifest"]), cold_root=cold)
+    assert not (tmp_path / "catalog" / "events").exists()
+    assert source.read_bytes() == b"original"
+
+
+def test_mounted_volume_allows_new_mirror_directory(tmp_path, monkeypatch):
+    import shared_wong_choi.artifact_archive as module
+
+    source = tmp_path / "source"
+    source.write_bytes(b"data")
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    record = archive_copy(source, warm_root=warm, catalog_root=tmp_path / "catalog",
+                          domain="central", artifact_class="backup", allowed_roots=[tmp_path])
+    # Exercise the /Volumes branch without creating anything on the real volume.
+    original_resolve = module.Path.resolve
+    fake = Path('/Volumes/Fake-Artifact-Volume/mirror')
+    monkeypatch.setattr(module.os.path, 'ismount', lambda path: True)
+    monkeypatch.setattr(module.Path, 'resolve', lambda path, *a, **k: tmp_path / 'mirror'
+                        if path == fake else original_resolve(path, *a, **k))
+    monkeypatch.setattr(module, '_is_relative_to', lambda path, root: True)
+    result = mirror_artifact(Path(record['manifest']), cold_root=fake)
+    assert result['status'] == 'copied_verified'
+    assert artifact_digest(Path(result['destination'])) == record['destination_digest']
+
+
+def test_cold_mirror_rejects_warm_root_as_destination(tmp_path: Path) -> None:
+    hot = tmp_path / "hot"
+    hot.mkdir()
+    source = hot / "snapshot.db"
+    source.write_bytes(b"sqlite-data")
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    result = archive_copy(
+        source,
+        warm_root=warm,
+        catalog_root=tmp_path / "catalog",
+        domain="tennis",
+        artifact_class="db-snapshot",
+        allowed_roots=[hot],
+    )
+    import pytest
+
+    with pytest.raises(ArtifactArchiveError):
+        mirror_artifact(Path(result["manifest"]), cold_root=warm)
+    assert not (tmp_path / "catalog" / "events").exists() or not list((tmp_path / "catalog" / "events").glob("*.json"))

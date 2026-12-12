@@ -23,6 +23,7 @@ sys.path.insert(0, str(SKILLS_ROOT))
 sys.path.insert(0, str(SHARED_RACING))
 
 from racing_telegram import send_message  # noqa: E402
+from shared_wong_choi.artifact_archive import DEFAULT_COLD_ROOT  # noqa: E402
 from shared_wong_choi.dashboard_backup import (  # noqa: E402
     DashboardBackupError,
     backup_d1_ledger,
@@ -181,7 +182,7 @@ def main() -> int:
     parser.add_argument("--cold-root", type=Path)
     parser.add_argument("--no-notify", action="store_true")
     args = parser.parse_args()
-    cold_raw = args.cold_root or os.environ.get("WC_COLD_MIRROR_ROOT", "")
+    cold_raw = args.cold_root or DEFAULT_COLD_ROOT
     lock_path = args.state_root.expanduser() / "locks" / "central-durability.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock:
