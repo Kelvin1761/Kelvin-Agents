@@ -674,3 +674,10 @@ def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
     assert [l.p_final for l in original] == [l.p_final for l in baseline]
     assert featured.game_pick(odds, original) == featured.game_pick(odds, baseline)
     assert report.render(odds, package, original, [], None, {}) == report.render(odds, package, baseline, [], None, {})
+
+
+def test_missing_season_game_is_excluded_not_whole_history():
+    log = season_log(n=12)
+    log['PTS'][0] = None
+    assert len(model._games(log)) == 11
+    assert model.season_mu(log, 'REB', OPP, '2026-27', 'AAA') is not None

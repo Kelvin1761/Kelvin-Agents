@@ -34,6 +34,8 @@ def history_totals(log, cutoff):
             m = float(m)
             if m == 0:
                 continue
+            if a is None or str(a).strip().upper() in ("", "DNP"):
+                continue
             a = float(a)
             if a == 0 and fa is not None and pt is not None and float(fa) == 0 and float(pt) == 0:
                 continue

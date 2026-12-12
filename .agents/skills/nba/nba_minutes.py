@@ -104,10 +104,13 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
     history = defaultdict(list)                 # id -> [(day, team, minutes, started)], oldest first
     team_games = []                             # [(day, {ids that played})]
     for game in past:
+        # An unknown minutes cell cannot establish who missed this game.
+        if any(p.get("MIN") is None for p in game["players"]):
+            continue
         started = None
         played = set()
         for p in game["players"]:
-            if not p.get("espn_id") or p["MIN"] <= 0:
+            if not p.get("espn_id") or p.get("MIN") is None or p["MIN"] <= 0:
                 continue
             if started is None:
                 try:

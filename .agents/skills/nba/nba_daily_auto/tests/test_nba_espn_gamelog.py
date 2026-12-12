@@ -95,3 +95,20 @@ def test_extractor_has_no_nba_com_path():
     source = (NBA_ROOT / "nba_data_extractor" / "scripts" / "nba_extractor.py").read_text(encoding="utf-8")
     for retired in ("nba_api", "nba_api_breaker", "nba_league_snapshot", "nba_official_injuries", "stats.nba.com/"):
         assert retired not in source, retired
+
+
+def test_missing_cells_remain_unknown_and_real_zero_survives():
+    assert E._split('') == (None, None)
+    assert E._split('broken') == (None, None)
+    assert E._split('0-0') == (0, 0)
+    assert E._num('') is None and E._num('bad') is None
+    assert E._num('0') == 0
+    assert E._pct(None, None) is None
+    assert E._pct(0, 0) == 0.0
+
+
+def test_compact_log_preserves_missing_cells():
+    import pandas as pd
+    row = {k: 0 for k in X.SEASON_LOG_STATS}
+    row.update(GAME_DATE='OCT 28, 2026', _season='2026-27', _season_type='Regular Season', PTS=None)
+    assert X.compact_season_log(pd.DataFrame([row]))['PTS'] == [None]

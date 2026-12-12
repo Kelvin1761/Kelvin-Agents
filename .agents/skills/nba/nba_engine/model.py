@@ -159,7 +159,7 @@ def _games(season_log: dict) -> list[dict] | None:
     """Usable games, newest first: not preseason, MIN > 0, every field finite and >= 0."""
     try:
         dates = list(season_log["dates"])
-        cols = {f: [float(v) for v in season_log[f]] for f in LOG_FIELDS}
+        cols = {f: [float(v) if v is not None else float("nan") for v in season_log[f]] for f in LOG_FIELDS}
         kinds = list(season_log.get("season_types") or [""] * len(dates))
         seasons = list(season_log.get("seasons") or [None] * len(dates))
         teams = list(season_log.get("teams") or [None] * len(dates))

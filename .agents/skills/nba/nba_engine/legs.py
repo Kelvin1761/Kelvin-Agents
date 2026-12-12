@@ -294,12 +294,15 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 skipped["out"] = skipped.get("out", 0) + 1
                 continue
             gamelog = p.get("gamelog") or {}
-            l10 = [float(v) for v in gamelog.get(stat) or []]
+            l10 = [float(v) for v in gamelog.get(stat) or [] if v is not None and math.isfinite(float(v))]
             if len(l10) < MIN_HISTORY_GAMES:
                 skipped["short_history"] = skipped.get("short_history", 0) + 1
                 continue
-            mins = [float(m) for m in gamelog.get("MIN") or []]
-            minutes = sum(mins) / len(mins) if mins else 0.0
+            mins = [float(m) for m in gamelog.get("MIN") or [] if m is not None and math.isfinite(float(m))]
+            if not mins:
+                skipped["short_history"] = skipped.get("short_history", 0) + 1
+                continue
+            minutes = sum(mins) / len(mins)
             avg, median, cov = _stats(l10)
             l3 = l10[:3]
             opponent = home if team == away else away

@@ -30,7 +30,7 @@ def test_non_games_are_excluded_but_missing_attempts_in_game_fail_closed():
            "FG3A": [None, "DNP", 0, 4], "MIN": [None, 0, 20, 25]}
     assert history_totals(log, "2026-12-12") == (4, 45, 2)
     log["FG3A"][2] = None
-    assert history_totals(log, "2026-12-12") is None
+    assert history_totals(log, "2026-12-12") == (4, 25, 1)
 
 
 def test_role_prior_shrinks_rate_toward_peers():

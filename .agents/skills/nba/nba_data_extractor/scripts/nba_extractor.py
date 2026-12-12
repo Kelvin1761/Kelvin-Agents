@@ -74,8 +74,9 @@ TEAM_ABBR_ESPN_MAP = {
 # ==========================================
 def calc_stats(arr):
     """計算 AVG, MED, SD, CoV"""
-    if not arr or len(arr) == 0:
-        return {"avg": 0, "med": 0, "sd": 0, "cov": 0}
+    arr = [x for x in arr if x is not None and math.isfinite(float(x))]
+    if not arr:
+        return {"avg": None, "med": None, "sd": None, "cov": None}
     n = len(arr)
     avg = sum(arr) / n
     sorted_arr = sorted(arr)
@@ -87,6 +88,8 @@ def calc_stats(arr):
 
 
 def cov_label(cov):
+    if cov is None:
+        return "數據不足"
     if cov < 0.15:
         return "🛡️ 極度穩定"
     elif cov < 0.25:
@@ -332,20 +335,22 @@ def compute_fit_inputs(df, game_season):
     try:
         import pandas as pd
         same = df[(df["_season"] == game_season) & (df["_season_type"] == "Regular Season")]
-        mins = pd.to_numeric(same["MIN"], errors="coerce").fillna(0)
-        same = same[mins > 0]
-        mins = mins[mins > 0]
+        numeric = same[["MIN", *FIT_STATS]].apply(pd.to_numeric, errors="coerce")
+        same = same[numeric.notna().all(axis=1) & (numeric["MIN"] > 0)]
+        mins = pd.to_numeric(same["MIN"], errors="coerce")
         last10 = same.head(10)
         out = {
             "season": game_season,
             "same_season_rs_games": int(len(same)),
-            "totals": {stat: float(pd.to_numeric(same[stat], errors="coerce").fillna(0).sum()) for stat in FIT_STATS},
+            "totals": {stat: float(pd.to_numeric(same[stat], errors="coerce").sum(min_count=1)) for stat in FIT_STATS},
             "minutes_total": float(mins.sum()),
             "prior10_games": int(len(last10)),
             "prior10_mean_min": round(float(pd.to_numeric(last10["MIN"], errors="coerce").mean()), 3) if len(last10) else None,
             "prior10_mean": {stat: round(float(pd.to_numeric(last10[stat], errors="coerce").mean()), 3) if len(last10) else None
                              for stat in FIT_STATS},
         }
+        for key in ("totals", "prior10_mean"):
+            out[key] = {k: None if pd.isna(v) else v for k, v in out[key].items()}
         return out
     except Exception as exc:  # shadow data must never break extraction
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -370,7 +375,7 @@ def compact_season_log(df):
             # Team per game (first token of MATCHUP): S_v4 needs to know who moved.
             out["teams"] = [str(m).split()[0] if str(m).split() else "" for m in df["MATCHUP"]]
         for stat in SEASON_LOG_STATS:
-            out[stat] = [float(x) for x in pd.to_numeric(df[stat], errors="coerce").fillna(0)]
+            out[stat] = [float(x) if pd.notna(x) else None for x in pd.to_numeric(df[stat], errors="coerce")]
         return out
     except Exception as exc:  # shadow data must never break extraction
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -497,6 +502,9 @@ def fetch_player_gamelog(player_id, player_name, n=10, season=None, as_of=None, 
             "FTA": df_l10['FTA'].tolist(),
             "PLUS_MINUS": df_l10['PLUS_MINUS'].tolist(),
         }
+        # Preserve missing values as JSON null instead of pandas NaN.
+        for key in ("PTS", "REB", "AST", "STL", "BLK", "TOV", "MIN", "FGM", "FGA", "FG_PCT", "FG3M", "FG3A", "FTM", "FTA"):
+            record[key] = [None if pd.isna(x) else x for x in record[key]]
         # ESPN is the only feed (it has no PLUS_MINUS; written as 0).
         record["source"] = "espn"
         record["season_log"] = compact_season_log(df)

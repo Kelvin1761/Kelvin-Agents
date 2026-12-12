@@ -108,18 +108,18 @@ def _split(text):
     try:
         return int(made), int(attempted)
     except ValueError:
-        return 0, 0
+        return None, None
 
 
 def _num(text, cast=int):
     try:
         return cast(float(text))
-    except (TypeError, ValueError):
-        return cast(0)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _pct(made, attempted):
-    return round(made / attempted, 3) if attempted else 0.0
+    return None if made is None or attempted is None else (round(made / attempted, 3) if attempted else 0.0)
 
 
 def gamelog_rows(payload, season_type="Regular Season", date_to=None):
