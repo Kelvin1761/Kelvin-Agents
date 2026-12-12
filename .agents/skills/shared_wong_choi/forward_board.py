@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import json
+import fcntl
+from contextlib import contextmanager
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,20 +60,75 @@ def row(key: str, label: str, experiment: str, *, count=None, minimum=None, unit
     return out
 
 
-def publish(domain: str, rows: list[dict], *, root: Path | None = None, now: datetime | None = None) -> Path:
-    """寫 domain 快照（原子寫入）。tracker 用 try/except 包住呼叫 —— 總板壞咗唔可以阻住判決同推送。"""
-    if domain not in DOMAINS:
-        raise ValueError(f"unknown domain {domain!r}")
-    for r in rows:
-        if r.get("status") not in STATUSES:
-            raise ValueError(f"{domain}/{r.get('key')}: bad status {r.get('status')!r}")
-    folder = board_dir(root)
+@contextmanager
+def _board_lock(folder: Path, domain: str):
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{domain}.json"
-    payload = {"domain": domain, "updated_at": (now or datetime.now(timezone.utc)).isoformat(), "tests": rows}
+    with (folder / f".{domain}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _write_payload(path: Path, payload: dict) -> None:
+    for r in payload["tests"]:
+        if r.get("status") not in STATUSES:
+            raise ValueError(f"{payload['domain']}/{r.get('key')}: bad status {r.get('status')!r}")
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
+
+
+def _read_for_update(path: Path, default: dict) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        path.rename(path.with_name(f"{path.name}.corrupt-{stamp}"))
+        return default
+
+
+def publish(domain: str, rows: list[dict], *, root: Path | None = None, now: datetime | None = None,
+            preserve_prefix: str | None = None, observed_at: str | None = None) -> Path:
+    """Atomically publish a snapshot under the same lock as partial updates."""
+    if domain not in DOMAINS:
+        raise ValueError(f"unknown domain {domain!r}")
+    folder = board_dir(root)
+    path = folder / f"{domain}.json"
+    with _board_lock(folder, domain):
+        payload = {"domain": domain, "updated_at": (now or datetime.now(timezone.utc)).isoformat(), "tests": rows}
+        if preserve_prefix is not None:
+            previous = _read_for_update(path, {})
+            def instant(value):
+                try:
+                    parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+                    return parsed if parsed.utcoffset() is not None else None
+                except (ValueError, TypeError):
+                    return None
+            old_at, seen_at = instant(previous.get('rows_updated_at')), instant(observed_at)
+            if old_at is not None and (seen_at is None or old_at > seen_at):
+                payload['tests'] = [r for r in rows if not r['key'].startswith(preserve_prefix)] + [
+                    r for r in previous.get('tests', []) if r['key'].startswith(preserve_prefix)]
+                payload['rows_updated_at'] = previous['rows_updated_at']
+            elif observed_at is not None:
+                payload['rows_updated_at'] = observed_at
+        _write_payload(path, payload)
+    return path
+
+
+def replace_rows(domain: str, prefix: str, rows: list[dict], *, root: Path | None = None,
+                 rows_updated_at: str | None = None) -> Path:
+    """Replace matching rows in the latest snapshot without changing its timestamp."""
+    if domain not in DOMAINS:
+        raise ValueError(f"unknown domain {domain!r}")
+    folder = board_dir(root)
+    path = folder / f"{domain}.json"
+    with _board_lock(folder, domain):
+        payload = _read_for_update(path, {"domain": domain, "updated_at": datetime.now(timezone.utc).isoformat(), "tests": []})
+        payload["tests"] = [r for r in payload["tests"] if not r["key"].startswith(prefix)] + rows
+        if rows_updated_at is not None:
+            payload['rows_updated_at'] = rows_updated_at
+        _write_payload(path, payload)
     return path
 
 

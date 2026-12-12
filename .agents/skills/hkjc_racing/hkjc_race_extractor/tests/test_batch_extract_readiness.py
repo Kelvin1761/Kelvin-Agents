@@ -225,3 +225,46 @@ def test_apprentice_claim_and_scratched_runner_do_not_break_the_match(tmp_path: 
         fg_text = re.sub(r"(馬號: 2\n(?:.*\n){3})負磅: \d+", rf"\g<1>負磅: {carried}", fg_text)
         open(fg, "w", encoding="utf-8").write(fg_text)
         assert batch._kept_formguide_matches_racecard(rc, fg, "2026/11/22")[0] is expect
+
+
+def test_failed_race_details_remain_visible():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('batch_details', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._failure_details([{'formguide_extract_failed': True, 'formguide_usable': False,
+                                     'errors': ['Formguide R3: TimeoutExpired']}]) == ['Formguide R3: TimeoutExpired']
+
+
+def test_multiline_failure_summary_fits_scheduler_tail(tmp_path, monkeypatch, capsys):
+    reason = 'R5 first line\n' + '\n'.join('trace line' for _ in range(30))
+    with pytest.raises(SystemExit):
+        _run_main(tmp_path, monkeypatch, {'race': 5, 'racecard_ok': False,
+            'racecard_extract_failed': True, 'formguide_ok': False, 'errors': [reason]})
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1].startswith('❌ HKJC extractor failed：R5 first line ')
+    assert len(lines[-1]) < 250
+
+
+def test_multiple_failure_reasons_survive_scheduler_tail(tmp_path, monkeypatch, capsys):
+    reasons = [f'R{i} reason ' + 'x' * 190 for i in range(1, 4)]
+    with pytest.raises(SystemExit):
+        _run_main(tmp_path, monkeypatch, {'race': 5, 'racecard_ok': False,
+            'racecard_extract_failed': True, 'formguide_ok': False, 'errors': reasons})
+    line = capsys.readouterr().out.splitlines()[-1]
+    assert len(line) <= 300
+    assert 'R1 reason' in line[-300:]
+
+
+def test_orchestrator_tail_keeps_first_failure(tmp_path, monkeypatch, capsys):
+    reasons = [f'R{i} reason ' + 'x' * 190 for i in range(1, 4)]
+    monkeypatch.setattr(helpers, 'detect_total_races_from_url', lambda url: 3)
+    def run(*args, **kwargs):
+        with pytest.raises(SystemExit):
+            _run_main(tmp_path, monkeypatch, {'race': 5, 'racecard_ok': False,
+                'racecard_extract_failed': True, 'formguide_ok': False, 'errors': reasons})
+        raise helpers.subprocess.CalledProcessError(1, 'x' * 458)
+    monkeypatch.setattr(helpers.subprocess, 'run', run)
+    with pytest.raises(SystemExit):
+        helpers.trigger_extractor('url', str(tmp_path))
+    assert 'R1 reason' in capsys.readouterr().out[-300:]

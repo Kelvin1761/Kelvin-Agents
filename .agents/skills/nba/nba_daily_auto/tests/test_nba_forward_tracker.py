@@ -62,9 +62,9 @@ def test_registered_arm_forward_board_includes_pause(tmp_path, monkeypatch):
                                   'outcomes_visible': False, 'state': 'paused',
                                   'counts': {'legs': 0, 'games': 0, 'days': 0, 'excluded': {}},
                                   'sources': {'offline': ['witness']}}}})
-    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda **kwargs: tracker._registered_progress(lambda *a: None))
     published = []
-    fake = SimpleNamespace(row=forward_board.row, publish=lambda domain, rows: published.extend(rows))
+    fake = SimpleNamespace(row=forward_board.row, publish=lambda domain, rows, **kw: published.extend(rows))
     monkeypatch.setattr(tracker, '_forward_board', lambda: fake)
     tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
                   notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
@@ -81,9 +81,9 @@ def test_registered_judgment_and_error_reach_board(tmp_path, monkeypatch):
     data = {'arms': {'a': {'sha': sha, 'N': 3205, 'min_days': 30}}, 'statuses': {'a': base}, 'rejected': []}
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
     monkeypatch.setattr(tracker, '_registered_child', lambda: data)
-    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: tracker._registered_progress(lambda *a: None))
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda **kwargs: tracker._registered_progress(lambda *a: None))
     published = []
-    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(row=fb.row, publish=lambda domain, rows: published.extend(rows)))
+    monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(row=fb.row, publish=lambda domain, rows, **kw: published.extend(rows)))
     data['judgments'] = {'a': {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS', 'reason': 'paper_improvement_kelvin_decides',
         'statistics': {'delta_logloss': -.02, 'ci_95': [-.03, -.01]}, 'holm': {'p_holm': .01},
         'market': {'legs': 100, 'coverage': .5, 'a_minus_market_logloss': .02, 'b_minus_market_logloss': 0}}}}}
@@ -183,7 +183,7 @@ def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypat
     class Board:
         def row(self, *args, **kwargs):
             return {"key": args[0], **kwargs}
-        def publish(self, domain, rows):
+        def publish(self, domain, rows, **kwargs):
             published.extend(rows)
     monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=tests,
@@ -643,3 +643,101 @@ def test_pending_or_odd_verdict_never_replaces_cached_pass(tmp_path, monkeypatch
         tracker._scan_and_cache(tmp_path, lambda *a: None, 'T1')
         rows = json.loads((tmp_path / 'tracker-cache.json').read_text())['entries']
         assert rows[0][2]['judgment'] == old
+
+
+def test_background_refresh_replaces_initial_error_and_preserves_other_rows(tmp_path, monkeypatch):
+    fb = tracker._forward_board()
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    fb.publish('nba', [fb.row('ordinary', 'ordinary', 'exp'),
+                       fb.row('learn_registry_000', 'registry', 'registry', status='error')])
+    before = json.loads((tmp_path / 'nba.json').read_text())['updated_at']
+    tracker._write_cache(tmp_path, {'at': '2026-12-11T08:14:55+00:00', 'ok': True, 'entries': []})
+    tracker._refresh_registered_board(tmp_path)
+    board = json.loads((tmp_path / 'nba.json').read_text())
+    assert [r['key'] for r in board['tests']] == ['ordinary']
+    assert board['updated_at'] == before
+
+
+def test_corrupt_board_recovers_in_foreground_and_background(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    fb = tracker._forward_board()
+    path = tmp_path / 'nba.json'
+    path.write_text('{broken foreground')
+    fb.publish('nba', [fb.row('ordinary', 'ordinary', 'exp')], preserve_prefix='learn_')
+    assert json.loads(path.read_text())['tests'][0]['key'] == 'ordinary'
+    path.write_text('{broken background')
+    tracker._write_cache(tmp_path, {'at': '2026-12-11T08:14:55+00:00', 'ok': True,
+                                   'entries': [['registry', tracker._REGISTRY_ROW, {'error': 'fresh'}]]})
+    tracker._refresh_registered_board(tmp_path)
+    assert 'fresh' in json.loads(path.read_text())['tests'][0]['note']
+    assert {p.read_text() for p in tmp_path.glob('nba.json.corrupt-*')} == {
+        '{broken foreground', '{broken background'}
+
+
+def test_check_reports_background_start_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: (_ for _ in ()).throw(OSError('spawn denied')))
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
+    assert any('spawn denied' in str(item.get('error', '')) for item in report.values())
+    board = json.loads((tmp_path / 'nba.json').read_text())
+    assert any('spawn denied' in row['note'] for row in board['tests'])
+    assert 'spawn denied' in tracker.summary_line(report)
+    import nba_daily_schedule as schedule
+    from types import SimpleNamespace
+    steps = []
+    monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
+    monkeypatch.setattr(schedule, 'forward_tracker', tracker)
+    original_check = tracker.check
+    monkeypatch.setattr(tracker, 'check', lambda **kwargs: original_check(**kwargs, tests=tracker.FORWARD_TESTS))
+    schedule._forward_tracker(SimpleNamespace(step=lambda *args, **kwargs: steps.append((args, kwargs))))
+    assert 'spawn denied' in steps[0][1]['summary']
+
+
+def test_foreground_keeps_newer_background_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', ())
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    old = {'at': '2026-12-11T08:00:00+00:00', 'ok': True,
+           'entries': [['registry', tracker._REGISTRY_ROW, {'error': 'old'}]]}
+    new = {'at': '2026-12-11T09:00:00+00:00', 'ok': True,
+           'entries': [['registry', tracker._REGISTRY_ROW, {'error': 'new'}]]}
+    tracker._write_cache(tmp_path, old)
+    monkeypatch.setattr(tracker.subprocess, 'Popen', lambda *a, **k: None)
+    original = tracker._append_registered_rows
+    refreshed = []
+    def refresh_between_read_and_publish(board, rows, entries):
+        original(board, rows, entries)
+        if not refreshed:
+            refreshed.append(True)
+            tracker._write_cache(tmp_path, new)
+            tracker._refresh_registered_board(tmp_path)
+    monkeypatch.setattr(tracker, '_append_registered_rows', refresh_between_read_and_publish)
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, notify=lambda *a: None, tests=tracker.FORWARD_TESTS)
+    board = json.loads((tmp_path / 'nba.json').read_text())
+    assert any('new' in row['note'] for row in board['tests'])
+    assert not any('old' in row['note'] for row in board['tests'])
+
+
+def test_background_worker_keeps_newer_scheduler_board(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    fb = tracker._forward_board()
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
+    monkeypatch.setattr(tracker, '_tracker_folder', lambda: tmp_path)
+    monkeypatch.setitem(sys.modules, 'nba_daily_schedule', SimpleNamespace(notify_once=lambda *a, **k: None))
+    old = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    new = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    fb.publish('nba', [fb.row('ordinary', 'old', 'exp')], now=old)
+    monkeypatch.setattr(tracker, '_scan_and_cache', lambda *a: tracker._write_cache(tmp_path, {'at': 'x', 'ok': True, 'entries': []}))
+    original = tracker._read_cache
+    def concurrent_write(folder):
+        fb.publish('nba', [fb.row('ordinary', 'new', 'exp')], now=new)
+        return original(folder)
+    monkeypatch.setattr(tracker, '_read_cache', concurrent_write)
+    tracker._registered_background()
+    board = json.loads((tmp_path / 'nba.json').read_text())
+    assert board['updated_at'] == new.isoformat()
+    assert board['tests'][0]['label'] == 'new'
