@@ -8,55 +8,12 @@ live 定義（同回放近似）：事件報告表（R／W／B／S 旗）、form
 Δ = 候選 − live；forward Gold／Good／NDCG@5 全部 ≥ 0 → 建議入分（Kelvin 決定）。
 """
 import json
-import re
 from pathlib import Path
 
 ARM_NAME = "joint_signals_shadow"
-BETA = {"ride_q": 1.66, "wide2": 1.03, "blocked2": 0.77, "slow": 0.64, "rb_placed": 1.21, "rb_any": 0.29,
-        "drop_rb": 2.68, "old_won": -4.13, "gear_off": 0.76, "gear_on": -0.32, "dist_down": 0.09,
-        "class_pos": -0.30, "backup10": 0.20}
-BAND_HIGH = {"第三班": 80, "第四班": 60, "第五班": 40}
+from hkjc_racing_engine.joint_lock2 import BETA, BAND_HIGH, _num, features
+
 _STATE = {"cls": None, "date": None, "dist": None, "dir": None, "race": None}
-
-
-def _num(v):
-    m = re.search(r"-?\d+(?:\.\d+)?", str(v or ""))
-    return float(m.group()) if m else None
-
-
-def features(h, state, table, gear_codes):
-    from hkjc_racing_engine import incident_history as ih
-    from hkjc_racing_engine.form_patterns import _finishes, flags
-    from hkjc_racing_engine.market_history import horse_code
-    data = h.get("_data") if isinstance(h.get("_data"), dict) else {}
-    auto = h.get("python_auto") or {}
-    f = dict.fromkeys(BETA, 0.0)
-    code, d = horse_code(h), state["date"]
-    if table and code and d:
-        last, two = ih.prev_two(code, d, table)
-        if last is not None:
-            f["ride_q"] = float("R" in last)
-            f["wide2"] = float(two is not None and "W" in two and "W" not in last)
-            f["blocked2"] = float("B" in last or (two is not None and "B" in two))
-            f["slow"] = float("S" in last)
-    fp = flags(h, state["cls"], d)
-    r, w = fp.get("rating"), fp.get("win_rating")
-    back = r is not None and w is not None and r <= w
-    fin = _finishes(h)
-    f["rb_any"] = float(back and not fp["classdrop_rating_back"])
-    f["rb_placed"] = float(f["rb_any"] and bool(fin) and fin[0] is not None and fin[0] <= 3)
-    f["drop_rb"] = float(fp["classdrop_rating_back"])
-    f["old_won"] = float(fp["old_won_last"])
-    f["gear_off"] = float(any(str(g).strip().endswith("-") for g in gear_codes))
-    f["gear_on"] = float(any(re.fullmatch(r"[A-Z]+1", str(g).strip().upper()) for g in gear_codes))
-    prev, today = _num(data.get("prev_distance")), _num(state["dist"])
-    f["dist_down"] = float(bool(prev and today and prev - today >= 400))
-    rating = _num(data.get("current_rating"))
-    band = next((v for k, v in BAND_HIGH.items() if k in str(state["cls"] or "")), None)
-    f["class_pos"] = (rating - band) / 10.0 if (rating is not None and band is not None) else 0.0
-    days = auto.get("days_since_last", data.get("days_since_last"))
-    f["backup10"] = float(isinstance(days, (int, float)) and 0 < days <= 10)
-    return f
 
 
 def apply():
