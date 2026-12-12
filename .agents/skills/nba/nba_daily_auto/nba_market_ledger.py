@@ -491,6 +491,8 @@ def record_snapshot(
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
                 "p_final": _float(leg.get("p_final")),
+                "p_3pm_bb": _float(leg.get("p_3pm_bb")),
+                "p_3pm_bb_reason": leg.get("p_3pm_bb_reason"),
                 "p_l10_base_rate": _float(leg.get("p_l10_base_rate")),
                 "engine": leg.get("engine"),
                 # nba_engine (EXP-20261103-15) components, from the sidecar's own names.

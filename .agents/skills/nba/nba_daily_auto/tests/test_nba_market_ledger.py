@@ -750,3 +750,14 @@ def test_settlement_timing_write_failure_is_best_effort(raises, capsys):
     else:
         work()
     assert "Warning" in capsys.readouterr().err
+
+
+def test_3pm_shadow_is_recorded_in_ledger(root, tmp_path):
+    legs = [{"player": "Jayson Tatum", "team": "BOS", "market": "fg3m", "line": 2,
+             "side": "over", "price": 1.8, "p_final": .6, "p_3pm_bb": .55,
+             "p_3pm_bb_reason": None}]
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-22 00:30:00", legs=legs)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    row = next(r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs")
+    assert (row["p_final"], row["p_3pm_bb"], row["p_3pm_bb_reason"]) == (.6, .55, None)
