@@ -713,3 +713,4 @@
 - [EXP-20261211-01](EXP-20261211-01-hkjc-margins-prb.md) — HKJC 馬位抽取正確性修正（PR-B）：4 年回放中性（Δll +0.00000、Gold +0.00、市場尺 FAIL），唔聲稱改善，以正確性修正發佈。
 - [EXP-20261211-04](EXP-20261211-04-hkjc-foreign-score-live.md) — HKJC 外隊馬評估分入正式排名（Kelvin 拍板，未證實改善）；修 PDF 級別漏行 48 行；forward 40 匹次監察。
 - [EXP-20261211-03](EXP-20261211-03-au-pi-trend-direction.md) — AU PI 趨勢方向（最新−第三新）：801 匹／430 場分數變，AUC +0.0000、Gold −0.02pp、Good −0.05pp → REJECT 改善；標籤方向錯，以 §7 正確性修正上線，排名影響≈0。
+- EXP-20261212-05 HKJC J1 鎖頭二 dev 回放 walk-forward：capture@5 +0.10pp［−0.21,+0.42］INCONCLUSIVE → 唔開開關（Kelvin 12-12）
