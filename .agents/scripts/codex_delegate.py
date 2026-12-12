@@ -7,10 +7,11 @@ Kelvin 2026-11-24：佢自己唔再點用 Codex，全部交畀 Claude 決定幾�
 
 角色（模型一律揀該系列最新一代，Codex 出新版自動跟）：
   grunt   Terra  —— 粗重、重複、攰人嘅工作：寫測試、批量改、資料審計腳本、搵 code
-  review  Sol    —— 第二意見：同 Opus 獨立睇同一樣嘢（leakage、實驗結論、diff）
+  review  Astra  —— 第二意見：同 Opus 獨立睇同一樣嘢（leakage、實驗結論、diff）
   quick   Luna   —— （Codex 版，Gemini 停派時嘅後備）唯讀：查詢、摘要、搵 code、睇 log
   chore   Luna   —— （Codex 版，Gemini 停派時嘅後備）寫入：簡單機械式改動；做唔掂先升 Terra
-  deep    Astra  —— 只喺 Sol 同 Opus 意見唔同、又值得再判嗰陣先用
+  review_sol Sol —— review 後備（唯讀）
+  deep    Astra  —— 只喺獨立覆核同 Opus 意見唔同、又值得再判嗰陣先用
   design  Astra  —— 首席顧問：開工前睇架構／實驗設計夠唔夠穩、Hydrogen／Terra 做兩次都唔掂嘅難題
   scan    Gemini Hydrogen —— 唯讀，超大 context：一次過讀成堆 log／語料／實驗記錄再摘要
           （Kelvin 2026-11-25：唔用 Gemini Flash —— 就退役兼太弱，只揀非 flash／lite 系列）
@@ -19,9 +20,9 @@ Kelvin 2026-11-24：佢自己唔再點用 Codex，全部交畀 Claude 決定幾�
   chore   Gemini Hydrogen —— 寫入簡單改動（只改檔、行唔到 shell；Gemini 停派就退返 Luna）
   sprint  Gemini Hydrogen —— 寫入快手 feature／測試／批量改（Terra 級但快好多；Gemini 停派就退返 Terra）
 
-分工（Kelvin 2026-11-25；12-01 改）：Opus 總指揮；Terra（＋Claude Sonnet／Haiku subagent）做日常；Sol 把關；Astra 做設計同難題。
+分工（Kelvin 2026-11-25；12-01 改）：Opus 總指揮；Terra（＋Claude Sonnet／Haiku subagent）做日常；Astra 把關同做設計難題；Sol 後備。
 Hydrogen 只留畀自動化（覆盤寫手、自動維修診斷），route 唔再派日常（Kelvin 2026-12-01）。
-Codex 每週額度預算：Terra 45pp、Sol 30pp、Astra 15pp（design＋deep 共用），其餘預留。
+Codex 每週額度預算：Terra 45pp、Sol 10pp、Astra 35pp（review＋design＋deep 共用），其餘預留。
 每次 Codex run 記低前後 7 日窗讀數，重疊期間按時間分攤；超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 
 Gemini 經 Antigravity CLI（`agy`，Kelvin 嘅 Google 訂閱；舊 Gemini CLI 2026-11-25 已唔再支援個人用戶）。
@@ -58,14 +59,15 @@ LEDGER_NAME = "codex_delegations.jsonl"
 ROLES: dict[str, tuple[str, str, str]] = {
     "grunt": ("terra", "medium", "workspace-write"),
     "analyze": ("terra", "medium", "read-only"),  # 唯讀 Terra：安全分析不可信覆盤／診斷封包
-    "review": ("sol", "high", "read-only"),
+    "review": ("astra", "high", "read-only"),
+    "review_sol": ("sol", "high", "read-only"),
     "quick": ("luna", "low", "read-only"),
     "chore": ("luna", "medium", "workspace-write"),
     "deep": ("astra", "xhigh", "read-only"),
     "design": ("astra", "high", "read-only"),
 }
 # Codex 每週額度預算（7 日窗 pp，按模型系列；Luna 唔計）
-FAMILY_BUDGET_PP = {"terra": 45.0, "sol": 30.0, "astra": 15.0}
+FAMILY_BUDGET_PP = {"terra": 45.0, "sol": 10.0, "astra": 35.0}
 # 冇 models_cache.json 嗰陣嘅後備（2026-11-24 嘅最新）
 FALLBACK_MODELS = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol",
                    "luna": "gpt-6-luna", "astra": "gpt-6.2-astra"}
@@ -79,7 +81,7 @@ GEMINI_ROLES: dict[str, tuple[str, bool]] = {
     "quick": ("low", False),
     "chore": ("medium", True),
     "sprint": ("high", True),
-    "b_review": ("xhigh", False),  # Neon 獨立 B 級覆核（Sol 之後第二選，唔准用 Hydrogen）
+    "b_review": ("xhigh", False),  # Neon 獨立 B 級覆核（Astra／Sol 後備，唔准用 Hydrogen）
     "b_write": ("high", True),     # Neon B 級實作（寫完必經獨立 Sol／Opus 覆核）
 }
 GEMINI_ROLE_TIER: dict[str, str] = {
@@ -154,7 +156,7 @@ STOP_FIVE_HOUR = 85.0   # 5 小時窗 ≥ 呢個 = 停派（等佢重置）
 # 要問嘅係「剩低嗰份夠唔夠用到重置」。
 TIGHT_PER_DAY = 4.0
 # 收緊嗰陣仲准派嘅角色：review 最值錢；Luna（quick／chore）最平（Kelvin 2026-11-24：當免費勞工用）
-TIGHT_ROLES = frozenset({"review", "quick", "chore"})
+TIGHT_ROLES = frozenset({"review", "review_sol", "quick", "chore"})
 
 BRIEF_PREAMBLE = """\
 你係被 {orchestrator} 委派嘅子任務（主導／分擔分工，見 AGENTS.md）。
@@ -549,12 +551,12 @@ CODEX_AMPLE_PER_DAY = 8.0
 CLAUDE_SLACK_PP = 15.0
 
 MODES = {
-    "offload-max": "Claude 額度緊，或者 Codex 有大把：查詢／掃描／A 級改檔先派 Gemini Pro（Hydrogen／Neon）；重活／shell 派 Terra、覆核派 Sol（唔開 Opus subagent）；Gemini／Codex 用唔到先用 Sonnet／Haiku subagent；重算圖／回測派 Colab CLI",
+    "offload-max": "Claude 額度緊，或者 Codex 有大把：查詢／掃描／A 級改檔先派 Gemini Pro（Hydrogen／Neon）；重活／shell 派 Terra、覆核派 Astra（Sol 後備，唔開 Opus subagent）；Gemini／Codex 用唔到先用 Sonnet／Haiku subagent；重算圖／回測派 Colab CLI",
     "offload-light": "Claude 緊但 Codex 都緊：日常盡量派 Gemini Pro（quick／chore／scan）或 Colab CLI；Codex 只派 review／quick／chore；Claude 本週 ≥85% 先可以 --force 派 grunt",
-    "balanced": "四方均衡（Claude ＋ Codex ＋ Gemini Pro ＋ Colab CLI）：日常查詢／掃描／A 級改檔先派 Gemini Pro；重活／shell 測試派 Terra；B 級覆核派 Sol（次選 Neon）；重計算／GPU 派 Colab CLI；Opus 做總指揮同判決",
-    "keep-claude": "Codex 緊而 Claude 有大把：查詢／掃描先派 Gemini Pro、日常交 Sonnet／Haiku subagent，Opus 做判斷同難嘢，Codex 留畀 Sol review",
+    "balanced": "四方均衡（Claude ＋ Codex ＋ Gemini Pro ＋ Colab CLI）：日常查詢／掃描／A 級改檔先派 Gemini Pro；重活／shell 測試派 Terra；B 級覆核派 Astra（Sol 後備，其次 Neon）；重計算／GPU 派 Colab CLI；Opus 做總指揮同判決",
+    "keep-claude": "Codex 緊而 Claude 有大把：查詢／掃描先派 Gemini Pro、日常交 Sonnet／Haiku subagent，Opus 做判斷同難嘢，Codex 留畀 Astra review",
     "claude-only": "Codex 停派：查詢／掃描／A 級改檔先派 Gemini Pro（用唔到先交 Haiku／Sonnet），B 級覆核派 Gemini Neon 或 Opus 自己覆核",
-    "use-codex": "Codex 用得慢、就嚟重置（唔用就嘥）：日常類 Codex 行先（排喺 Gemini 前）、系列預算放寬；可以加開 Sol 覆核／Astra 預審；Opus 照做總指揮",
+    "use-codex": "Codex 用得慢、就嚟重置（唔用就嘥）：日常類 Codex 行先（排喺 Gemini 前）、系列預算放寬；可以加開 Astra 覆核／預審；Opus 照做總指揮",
     "use-claude": "Claude 用得慢、就嚟重置（唔用就嘥）：日常（查詢、改動、feature）交 Sonnet／Haiku subagent 或 Opus 自己做，覆核／設計照派 Sol／Astra 攞獨立意見",
 }
 
@@ -663,7 +665,7 @@ def claude_surplus(used: float | None, resets_at: float | None, now: float | Non
 
 
 SURPLUS_IDEAS = {
-    "codex": "Sol 覆核今週入 main 但未經 Sol 嘅改動；Astra 提早跑審計或者預審排緊嘅大工程；Terra 補測試、清技術債",
+    "codex": "Astra 覆核今週入 main 但未經獨立覆核嘅改動；Astra 提早跑審計或者預審排緊嘅大工程；Terra 補測試、清技術債",
     "claude": "Opus 親自做排緊嘅 feature／研究、重新覆核 Hydrogen／Terra 收貨、清 backlog",
 }
 
@@ -984,7 +986,7 @@ def cmd_status(args) -> int:
         if state in ("normal", "unknown") and (x := codex_surplus(limits)):
             print(f"  💡 {x.describe()} —— 可以加做：{SURPLUS_IDEAS['codex']}")
     if getattr(args, "orchestrator", "claude") == "gemini":
-        print("總指揮模式：Gemini Orchestrator / Neon（B 級獨立覆核必經 Codex Sol，其次 Opus）")
+        print("總指揮模式：Gemini Orchestrator / Neon（B 級獨立覆核先用 Codex Astra，次選 Sol，再選 Opus）")
         out["orchestrator"] = "gemini"
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
@@ -1130,7 +1132,7 @@ def shutil_which(name: str) -> str | None:
 PROBES = [  # (標籤, run 參數)：每日一次，最平設定
     ("Luna", ["quick", "--provider", "codex", "--effort", "low"]),
     ("Terra", ["grunt", "--effort", "low"]),
-    ("Sol", ["review", "--effort", "low"]),
+    ("Sol", ["review_sol", "--effort", "low"]),
     ("Astra", ["design", "--effort", "low"]),
     ("Hydrogen", ["quick", "--provider", "gemini", "--effort", "low"]),
 ]
@@ -1261,7 +1263,7 @@ def _probe_once() -> list[dict]:
 
 # ── 派工路由（Kelvin 2026-12-04）：四方均衡 ＋ 雙總指揮（Claude 預設 / Gemini 後備）──────────────
 # 每類工作嘅優先次序：(角色, provider)；"opus" = Claude 自己做；"gemini_orch" = Gemini 自己做。
-# B 級覆核必經跨家族獨立模型（Sol → Neon/Opus），絕不落到 Hydrogen／Sonnet 或自我覆核。
+# B 級覆核必經跨家族獨立模型（Astra → Sol → Neon/Opus），絕不落到 Hydrogen／Sonnet 或自我覆核。
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
     "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
@@ -1269,8 +1271,8 @@ ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改（Neon sprint 優先）"),
     "heavy": ("A", [("grunt", "codex"), ("sprint", "gemini"), ("sonnet", "claude"), ("opus", "")], "大型實作、要跑 shell 測試、重構"),
     "3d": ("C", [("grunt", "codex"), ("sprint", "gemini"), ("opus", "")], "3D／Blender（bpy）、Three.js（重算圖 offload 去 Colab）"),
-    "review": ("B", [("review", "codex"), ("b_review", "gemini"), ("opus", "")], "B 級獨立覆核：Sol 優先、次選 Gemini 4 Neon，唔落 Hydrogen／Sonnet"),
-    "design": ("C", [("design", "codex"), ("review", "codex"), ("b_review", "gemini"), ("opus", "")], "架構／實驗設計／難題"),
+    "review": ("B", [("review", "codex"), ("review_sol", "codex"), ("b_review", "gemini"), ("opus", "")], "B 級獨立覆核：Astra 優先、Sol 次選，其次 Gemini 4 Neon，唔落 Hydrogen／Sonnet"),
+    "design": ("C", [("design", "codex"), ("review_sol", "codex"), ("b_review", "gemini"), ("opus", "")], "架構／實驗設計／難題"),
     "arbitrate": ("C", [("deep", "codex"), ("b_review", "gemini"), ("opus", "")], "分歧終審"),
     "batch-llm": ("A", [("colab", "colab"), ("scan", "gemini"), ("quick", "codex"), ("opus", "")], "批量抽取／分類，Python 核輸出"),
     "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("opus", "")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
@@ -1282,8 +1284,8 @@ GEMINI_ORCH_ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "feature": ("A", [("gemini_orch", "gemini"), ("grunt", "codex"), ("sonnet", "claude")], "A 級細 feature、測試、批量改"),
     "heavy": ("A", [("grunt", "codex"), ("gemini_orch", "gemini"), ("sonnet", "claude")], "大型實作、要跑 shell 測試（Codex Terra 優先）"),
     "3d": ("C", [("grunt", "codex"), ("gemini_orch", "gemini")], "3D／Blender（bpy）、Three.js（重算圖 offload Colab）"),
-    "review": ("B", [("review", "codex"), ("opus", "")], "B 級獨立覆核（Gemini 做總指揮時必經 Codex Sol，其次 Opus；絕不自我覆核）"),
-    "design": ("C", [("design", "codex"), ("review", "codex"), ("opus", ""), ("gemini_orch", "gemini")], "架構／實驗設計／難題"),
+    "review": ("B", [("review", "codex"), ("review_sol", "codex"), ("opus", "")], "B 級獨立覆核（Gemini 做總指揮時 Astra 優先、Sol 次選，再選 Opus；絕不自我覆核）"),
+    "design": ("C", [("design", "codex"), ("review_sol", "codex"), ("opus", ""), ("gemini_orch", "gemini")], "架構／實驗設計／難題"),
     "arbitrate": ("C", [("deep", "codex"), ("opus", "")], "分歧終審（獨立於 Gemini）"),
     "batch-llm": ("A", [("colab", "colab"), ("scan", "gemini"), ("quick", "codex"), ("sonnet", "claude")], "批量抽取／分類，Python 核輸出"),
     "compute": ("A", [("colab", "colab"), ("grunt", "codex"), ("gemini_orch", "gemini")], "重型回測／消融／ML／Blender 渲染（Colab CLI 優先卸載）"),
@@ -1438,7 +1440,7 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         extra["claude"] = c
     if task == "review":
         writer = "gemini" if orchestrator == "gemini" and writer in (None, "unknown") else (writer or "unknown")
-        chain = list(ROUTES["review"][1])
+        chain = list(table["review"][1])
         families = {"codex": "openai", "gemini": "google", "agy": "anthropic", "": "anthropic"}
         excluded = {"codex": "openai", "gemini": "google", "claude": "anthropic"}.get(writer)
         chain = [c for c in chain if families.get(c[1]) != excluded or excluded is None]

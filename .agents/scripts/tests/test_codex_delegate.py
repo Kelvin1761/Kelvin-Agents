@@ -427,15 +427,15 @@ class TeamSplitTest(unittest.TestCase):
         lim = self.limits()
         now = time.time()
         entries = [
-            {"ts": now - 60, "model": "gpt-6.2-astra", "weekly_pp": 9.0},
-            {"ts": now - 50, "model": "gpt-6.2-astra", "weekly_pp": 7.0},
+            {"ts": now - 60, "model": "gpt-6.2-astra", "weekly_pp": 30.0},
+            {"ts": now - 50, "model": "gpt-6.2-astra", "weekly_pp": 16.0},
             {"ts": now - 40, "model": "gpt-6.1-terra", "weekly_pp": 2.0},
             {"ts": now - 30, "model": "gpt-6.1-terra", "weekly_pp": None},
             {"ts": now - 8 * 86400, "model": "gpt-6.2-sol", "weekly_pp": 50.0},  # 上個窗
             {"ts": now - 20, "type": "grade", "grade": "accepted", "run_ts": now - 40},
         ]
         spent = cd.family_spent(lim, entries)
-        self.assertAlmostEqual(spent["astra"], 16.0)
+        self.assertAlmostEqual(spent["astra"], 46.0)
         self.assertAlmostEqual(spent["terra"], 2.0)
         self.assertNotIn("sol", spent)
         self.assertIn("Astra", cd.over_budget("astra", lim, entries))
@@ -715,11 +715,15 @@ class RouteTest(unittest.TestCase):
         rl = self.r("lookup", gem="Gemini 額度用完")
         self.assertEqual((rl["role"], rl["provider"]), ("quick", "codex"))
 
-    def test_sol_over_budget_falls_to_neon_b_review_then_opus(self):
-        r = self.r("review", budget={"sol": "Sol 超預算"})
-        self.assertEqual((r["role"], r["provider"]), ("b_review", "gemini"))
-        r2 = self.r("review", budget={"sol": "Sol 超預算"}, gem="429")
-        self.assertEqual(r2["role"], "agy_opus")
+    def test_review_mapping_and_fallback(self):
+        self.assertEqual(cd.ROLES["review"], ("astra", "high", "read-only"))
+        self.assertEqual(cd.ROLES["review_sol"], ("sol", "high", "read-only"))
+        self.assertEqual(cd.FAMILY_BUDGET_PP, {"terra": 45.0, "sol": 10.0, "astra": 35.0})
+        for orch in ("claude", "gemini"):
+            self.assertEqual(self.r("review", orchestrator=orch)["role"], "review")
+            self.assertEqual(self.r("review", orchestrator=orch, budget={"astra": "x"})["role"], "review_sol")
+        self.assertEqual(self.r("review", budget={"astra": "x", "sol": "x"})["role"], "b_review")
+        self.assertEqual(self.r("review", budget={"astra": "x", "sol": "x"}, gem="429")["role"], "agy_opus")
 
     def test_review_never_falls_to_hydrogen(self):
         # B 級覆核用 Neon (`b_review`) 唔用 Hydrogen，Gemini 同 Codex 都停派就交 Opus
@@ -777,15 +781,15 @@ class RouteTest(unittest.TestCase):
         self.assertIsNone(cd.gemini_reset_seconds("429 too many requests"))
 
     def test_bad_model_is_skipped(self):
-        r = self.r("review", bad={"gpt-6.2-sol": "Sol 標咗唔正常"})
-        self.assertEqual(r["role"], "b_review")
-        r2 = self.r("review", bad={"gpt-6.2-sol": "bad", "gemini-4-neon-xhigh": "bad"})
+        r = self.r("review", bad={cd.FALLBACK_MODELS["astra"]: "Astra 標咗唔正常"})
+        self.assertEqual(r["role"], "review_sol")
+        r2 = self.r("review", bad={cd.FALLBACK_MODELS["astra"]: "bad", "gpt-6.2-sol": "bad", "gemini-4-neon-xhigh": "bad"})
         self.assertEqual(r2["role"], "agy_opus")
         r3 = self.r("feature", bad={"gemini-4-neon-high": "Neon 唔正常"})
         self.assertEqual(r3["role"], "grunt")
 
     def test_design_falls_back_to_sol_then_neon_then_opus(self):
-        self.assertEqual(self.r("design", budget={"astra": "x"})["role"], "review")
+        self.assertEqual(self.r("design", budget={"astra": "x"})["role"], "review_sol")
         self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"})["role"], "b_review")
         self.assertEqual(self.r("design", budget={"astra": "x", "sol": "y"}, gem="429")["role"], "agy_opus")
 
@@ -1065,9 +1069,9 @@ class HealthTest(unittest.TestCase):
                  mock.patch.object(cd, "_probe_slug", side_effect=lambda a: f"m-{a[0]}"):
                 return cd.main(["health", "--probe"])
         self.assertEqual(go([0, 0, 1, 0, 0]), 1)
-        self.assertEqual(cd.model_is_bad("m-review") is not None, True)
+        self.assertEqual(cd.model_is_bad("m-review_sol") is not None, True)
         self.assertEqual(go([0, 0, 0, 0, 0]), 0)
-        self.assertIsNone(cd.model_is_bad("m-review"))
+        self.assertIsNone(cd.model_is_bad("m-review_sol"))
         self.assertIn("已恢復", self.sent[-1])
 
     def test_skip_run_health_env(self):
