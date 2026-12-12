@@ -18,7 +18,7 @@ from tennis_wc.store.payload_archive import compact_payloads
 # excluded even though they are also superseded daily: they total ~37MB, and
 # scripts/backfill_match_start_times.py scans them ALL for `startTime`, so
 # blanking them would silently shrink a corpus for 3% of the benefit.
-REPLACEABLE_ENTITY_TYPES = ("match_history", "ranking", "ranking_source_evidence")
+REPLACEABLE_ENTITY_TYPES = ("match_history", "ranking", "ranking_source_evidence", "match")
 
 
 def prune_raw_response_bodies(
@@ -27,7 +27,7 @@ def prune_raw_response_bodies(
     keep_days: int = 7,
     dry_run: bool = False,
 ) -> dict:
-    """Compact old, superseded history and ranking bodies losslessly."""
+    """Compact old, superseded bodies with archive-aware readers losslessly."""
     if type(keep_days) is not int or keep_days < 0:
         raise ValueError("keep_days must be a nonnegative integer")
     if not entity_types or any(kind not in REPLACEABLE_ENTITY_TYPES for kind in entity_types):
@@ -35,6 +35,8 @@ def prune_raw_response_bodies(
     placeholders = ",".join("?" for _ in entity_types)
     predicate = f"""
         entity_type IN ({placeholders})
+          AND (entity_type != 'match' OR
+               (provider_name = 'composite' AND endpoint = '/mock/upcoming-matches'))
           AND response_json != ''
           AND fetched_at < date('now', ?)
           AND id NOT IN (
