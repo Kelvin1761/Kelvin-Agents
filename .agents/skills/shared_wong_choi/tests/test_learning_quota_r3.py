@@ -70,7 +70,8 @@ def test_migration_failure_rolls_back(tmp_path, monkeypatch):
     assert tables == {'slots'}
 
 
-def test_recovery_records_conflicting_sha_without_overwriting(tmp_path):
+def test_recovery_records_conflicting_sha_without_overwriting(tmp_path, caplog):
+    import learning_proposer
     db = _legacy_db(tmp_path)
     db.execute('ALTER TABLE slots RENAME TO slots_legacy')
     db.execute(quota._NEW_SLOTS_DDL)
@@ -81,6 +82,8 @@ def test_recovery_records_conflicting_sha_without_overwriting(tmp_path):
         quota.connect(tmp_path).close()
     assert quota.slots(tmp_path)[0]['manifest_sha256'] == B
     assert quota.migration_warnings(tmp_path) == [('slots_legacy', '2026-11', 'au', 'arm-au', B, A)]
+    assert 'quota migration conflicts recorded' in caplog.text
+    assert learning_proposer.status(tmp_path)['quota']['migration_conflicts'] == quota.migration_warnings(tmp_path)
 
 @pytest.mark.parametrize('current,legacy', [(None, A), (A, None)])
 def test_migration_null_sha_conflict_preserves_sha(tmp_path, current, legacy):

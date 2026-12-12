@@ -478,6 +478,11 @@ def main(argv=None):
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             json.dump(state, fh, ensure_ascii=False, indent=2); fh.flush(); os.fsync(fh.fileno())
         os.replace(tmp, folder / (args.arm + '.json'))
+        dir_fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
     return state
