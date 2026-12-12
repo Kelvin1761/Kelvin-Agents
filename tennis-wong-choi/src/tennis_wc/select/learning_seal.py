@@ -81,9 +81,31 @@ def resolve_event_start(conn, event_id, now) -> dict:
     return event
 
 
-def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None:
+def earliest_known_start(conn, event_id, moment):
+    """Earliest start reported by the time of sealing, including earlier schedules."""
+    starts = []
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_observations'").fetchone():
+        return None
+    for raw, observed in conn.execute(
+            'SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?', (event_id,)):
+        seen = _utc(observed)
+        if seen is None or seen > moment:
+            continue
+        try:
+            start = _utc(json.loads(raw).get('start_time_utc'))
+        except (TypeError, ValueError, AttributeError):
+            start = None
+        if start is not None:
+            starts.append(start)
+    return min(starts) if starts else None
+
+
+def seal_run(conn, match_date, run_label, run_id, now, root=None, *, sealed_at=None, published_clock=None) -> Path | None:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("aware decision time required")
+    sealed_at = sealed_at or datetime.now(timezone.utc)
+    if sealed_at.tzinfo is None or sealed_at.utcoffset() is None or sealed_at < now:
+        raise ValueError('aware sealing time at or after decision required')
     if any(not value or Path(value).name != value or value in ('.', '..')
            for value in (match_date, run_id)):
         raise ValueError("unsafe snapshot path")
@@ -194,6 +216,19 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
             for event in seal['events']:
                 event_id = event['event_id']
                 event_players.setdefault(event_id, event.get('players'))
+                if seal.get('schema_version') == 3:
+                    skills = Path(__file__).resolve().parents[4] / '.agents' / 'skills'
+                    if str(skills) not in sys.path:
+                        sys.path.insert(0, str(skills))
+                    from shared_wong_choi.tennis_learning_receipt import receipt_for_path, validate_receipt
+                    receipt, receipt_manifest = receipt_for_path(file, seal)
+                    try:
+                        completed = validate_receipt(seal, (file.parent / 'manifest.json').read_bytes(), event_id, receipt, receipt_manifest, file.parent.name)
+                        earliest = _utc(event.get('earliest_start_at_seal') or event.get('start_utc'))
+                        if earliest is None or completed >= earliest:
+                            continue
+                    except (ValueError, OSError):
+                        continue
                 if event_id not in previous or decided > previous[event_id][0]:
                     previous[event_id] = (decided, event)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -201,13 +236,18 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
     events = []
     for event_id in sorted(event_players, key=str):
         event = resolve_event_start(conn, event_id, now)
+        earliest = earliest_known_start(conn, event_id, sealed_at)
+        if event_id in current_events and earliest is not None and sealed_at >= earliest:
+            event['status'] = 'conflict'
+            event['seal_invalid_reason'] = 'started_before_seal'
+        event['earliest_start_at_seal'] = earliest.isoformat() if earliest else None
         event["players"] = event_players[event_id]
         old = previous.get(event_id)
         fields = ('status', 'start_utc', 'candidate_starts')
         if event_id in current_events or old is None or any(event.get(k) != old[1].get(k) for k in fields):
             events.append(event)
-    payload = {"schema_version": 2, "run_id": run_id, "run_label": run_label, "match_date": match_date,
-               "decided_at": now.isoformat(), "events": events, "picks": picks}
+    payload = {"schema_version": 3, "run_id": run_id, "run_label": run_label, "match_date": match_date,
+               "decided_at": now.isoformat(), "sealed_at": sealed_at.isoformat(), "events": events, "picks": picks}
     destination = (output_root / match_date / 'Learning_Snapshots' / run_id).resolve()
     skills = Path(__file__).resolve().parents[4] / '.agents' / 'skills'
     if str(skills) not in sys.path:
@@ -217,5 +257,31 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None) -> Path | None
         source = Path(temporary)
         (source / 'learning_seal.json').write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True,
                                                                indent=2) + '\n', encoding='utf-8')
-        return create_immutable_snapshot(source, domain='tennis', event_id=match_date,
-                                         patterns=['learning_seal.json'], root_name=str(destination), at=now)
+        sealed = create_immutable_snapshot(source, domain='tennis', event_id=match_date,
+                                           patterns=['learning_seal.json'], root_name=str(destination), at=now)
+    published = (published_clock or (lambda: datetime.now(timezone.utc)))()
+    if published.tzinfo is None or published.utcoffset() is None or published < sealed_at:
+        raise ValueError('aware publication time at or after sealing required')
+    results = {}
+    for event in events:
+        earliest = earliest_known_start(conn, event['event_id'], published)
+        invalid = earliest is None or published >= earliest or event['status'] != 'ok'
+        results[str(event['event_id'])] = {
+            'earliest_start_utc': earliest.isoformat() if earliest else None,
+            'status': 'invalid' if invalid else 'ok',
+            'reason': ('missing_start' if earliest is None else
+                       'started_before_seal' if published >= earliest else
+                       'fixture_' + event['status'] if event['status'] != 'ok' else None),
+        }
+    receipt = {'run_id': run_id, 'match_date': match_date, 'seal_dir': sealed.name,
+               'seal_manifest_sha256': hashlib.sha256((sealed / 'manifest.json').read_bytes()).hexdigest(),
+               'published_at': published.isoformat(), 'events': results}
+    with tempfile.TemporaryDirectory(prefix='tennis-learning-receipt-') as temporary:
+        source = Path(temporary)
+        (source / 'learning_seal_receipt.json').write_text(
+            json.dumps(receipt, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        create_immutable_snapshot(source, domain='tennis', event_id=match_date,
+                                  patterns=['learning_seal_receipt.json'],
+                                  root_name=str((output_root / match_date / 'Learning_Seal_Receipt' / run_id).resolve()),
+                                  at=published)
+    return sealed

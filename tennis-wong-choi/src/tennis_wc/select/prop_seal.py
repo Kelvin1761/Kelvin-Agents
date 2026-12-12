@@ -17,7 +17,7 @@ from pathlib import Path
 from tennis_wc.pricing.families import family_for_market
 from tennis_wc.pricing.props import PRICED_FAMILIES
 from tennis_wc.select.featured import _utc
-from tennis_wc.select.learning_seal import default_output_root, resolve_event_start
+from tennis_wc.select.learning_seal import default_output_root, earliest_known_start, resolve_event_start
 
 # Spread families grade player A's margin for BOTH rows; the bet is on A when side == 'over', on B otherwise.
 _SPREAD_FAMILIES = frozenset({'player_game_handicap', 'player_first_set_game_handicap', 'player_set_handicap'})
@@ -38,26 +38,6 @@ def _load(value) -> dict:
 
 def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def earliest_known_start(conn, event_id, moment: datetime) -> datetime | None:
-    """Earliest kick-off EVER reported by an observation seen at or before ``moment``.
-
-    Conservative on purpose: a start that was later moved later still counts as passed.
-    """
-    starts = []
-    for raw, observed in conn.execute(
-            "SELECT fixture_json, observed_at FROM fixture_observations WHERE match_id=?", (event_id,)):
-        seen = _utc(observed)
-        if seen is None or seen > moment:
-            continue
-        try:
-            start = _utc(json.loads(raw).get("start_time_utc"))
-        except (TypeError, ValueError, AttributeError):
-            start = None
-        if start is not None:
-            starts.append(start)
-    return min(starts) if starts else None
 
 
 def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=None,

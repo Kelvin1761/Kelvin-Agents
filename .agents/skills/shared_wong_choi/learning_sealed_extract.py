@@ -15,6 +15,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from learning_arm_dsl import _strict_json, _utc, atoms
+from tennis_learning_receipt import validate_receipt
 from learning_racing_time import sealed_race_times, valid_witness, parse_hkjc_card
 
 _RACING = Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'
@@ -424,7 +425,7 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         raise ValueError('no_seal')
     seal = _json(sources['learning_seal.json'])
     version = seal.get('schema_version', 1)
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError('unavailable')
     if seal.get('match_date') != manifest.get('event_id') or _utc(seal['decided_at']) != _utc(manifest['created_at']):
         raise ValueError('entity_key_mismatch')
@@ -454,7 +455,7 @@ def _tennis(manifest, sources, key, atom, *, time_only=False):
         if not any(_tennis_before_decision(p.get('priced_at'), seal['decided_at'])
                    and _tennis_before_decision(p.get('quote_at'), seal['decided_at']) for p in live):
             raise ValueError('unavailable')
-        if version == 2:
+        if version in (2, 3):
             selected = _one(live, 'unavailable')
             q = selected.get('quote') or {}
             players = (selected.get('player_a_id'), selected.get('player_b_id'))
@@ -593,7 +594,7 @@ def _verify_racing_timetable(domain, manifest, sources, recorded, *, allow_parti
         return complete
 
 
-def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False, _nba_include_unmatched=False):
+def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources, extractor_id, observation_root=None, comparison_only=False, _partial_comparison=False, _nba_include_unmatched=False, receipt_bytes=None, receipt_manifest_bytes=None, seal_dir=None):
     """Validate snapshot bytes; decision_at is created_at, not a later selection.
 
     Digests are not authentication.
@@ -667,6 +668,13 @@ def validate_sealed_extract(domain, atom, entity_key, *, manifest_bytes, sources
             extracted = _nba(manifest, verified_sources, entity_key, atom, include_unmatched=True)
         else:
             extracted = EXTRACTORS[domain][0](manifest, verified_sources, entity_key, atom)
+        if domain == 'tennis' and atom is not None:
+            seal = _json(verified_sources['learning_seal.json'])
+            completed = validate_receipt(seal, manifest_bytes, entity_key['match_id'], receipt_bytes, receipt_manifest_bytes, seal_dir)
+            if completed is not None:
+                if completed >= _utc(extracted['event_start']):
+                    raise ValueError('late_receipt')
+                extracted['completed_at'] = completed.isoformat()
         decision, start, cutoff = (_utc(extracted[k]) for k in ('decision_at', 'event_start', 'cutoff'))
         if not comparison_only and (not available <= decision < start or not decision < cutoff):
             raise ValueError('invalid_time_order')
@@ -968,13 +976,15 @@ def extract_nba_forward(atom, snapshots, *, registered_at, observation_root=None
 
 def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=None, tennis_db=None):
     """Group all sealed versions by match ID and enforce the earliest known start."""
-    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0, 'unverifiable': 0}
+    excluded = {'no_seal': 0, 'unavailable': 0, 'conflict': 0, 'no_witness': 0, 'order': 0, 'unverifiable': 0, 'missing_receipt': 0, 'invalid_receipt': 0, 'late_receipt': 0}
     groups = {}
     sealed_starts = {}
     for snapshot in snapshots:
         key = snapshot['entity_key']
         args = dict(manifest_bytes=snapshot['manifest_bytes'], sources=snapshot['sources'],
-                    extractor_id='tennis-v1', observation_root=observation_root, comparison_only=True)
+                    extractor_id='tennis-v1', observation_root=observation_root, comparison_only=True,
+                    receipt_bytes=snapshot.get('receipt_bytes'), receipt_manifest_bytes=snapshot.get('receipt_manifest_bytes'),
+                    seal_dir=snapshot.get('seal_dir'))
         time_ok, _, time_ev = validate_sealed_extract('tennis', None, key, **args)
         ok, reasons, ev = validate_sealed_extract('tennis', atom, key, **args)
         group = groups.setdefault((type(key['match_id']).__name__, key['match_id']), [])
@@ -1007,7 +1017,7 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
             if comparison:
                 continue
             if reason:
-                excluded['no_seal' if reason == 'no_seal' else 'unavailable'] += 1
+                excluded[reason if reason in ('no_seal', 'missing_receipt', 'invalid_receipt', 'late_receipt') else 'unavailable'] += 1
             elif ev['observed_at'] is None:
                 excluded['no_witness'] += 1
             elif registered_at is None or cutoff is None or not valid_witness(
@@ -1038,7 +1048,7 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                                 missed = True
                             if fixture.get('fixture_status', 'ACTIVE') != 'ACTIVE':
                                 missed = True
-                            if ev.get('seal_version') == 2:
+                            if ev.get('seal_version') in (2, 3):
                                 ids = [fixture.get('player_a_id'), fixture.get('player_b_id')]
                                 if all(v is not None for v in ids) and ids != ev['player_ids']:
                                     missed = True
@@ -1056,6 +1066,8 @@ def extract_tennis_samples(atom, snapshots, *, registered_at, observation_root=N
                         check = 'db_unavailable'
                 if missed or check != 'checked':
                     excluded['unverifiable'] += 1
+                elif ev.get('completed_at') and _utc(ev['completed_at']) >= cutoff:
+                    excluded['late_receipt'] += 1
                 elif _utc(ev['observed_at']) >= cutoff:
                     excluded['order'] += 1
                 else:
