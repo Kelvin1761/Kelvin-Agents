@@ -154,6 +154,9 @@ MODEL_EDGE_NOTICE = "⚠️ 模型對市場未有證據有優勢（系統校準�
 # 「可用」只用引擎自己嘅定義（serve.MIN_SAMPLES 場、有 hold_rate），唔另立門檻。WTA 125／ITF 冇免費逐場發球數據，
 # 自然被排除。冇門檻嘅舊規則由 featured_shadow 嘅 `no_data_gate` arm 紙上追蹤。
 DATA_GATE_SINCE = "2026-12-01"
+ODDS_CAP_SINCE = "2026-12-14"
+ODDS_CAP = 3.0
+ODDS_CAP_VERDICT = 300
 # 過渡日：2026-12-01 嘅 live 精選喺 11-30 21:37（悉尼）已凍結，當時 no_data_gate arm 未上線（第一輪 shadow 要到 23:41），
 # 所以嗰日冇配對對照。已凍結選注保留；嗰日剔出門檻比較，亦唔入舊規則序列（除非可核實係舊規則原輪次凍結）。
 TRANSITION_DAYS = frozenset({"2026-12-01"})
@@ -350,7 +353,10 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     ).fetchall()
     taken = {int(r["match_id"]) for r in existing}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-    picks = choose(candidates(conn, match_date, now), taken, MAX_PER_DAY - len(existing))
+    pool = candidates(conn, match_date, now)
+    if match_date >= ODDS_CAP_SINCE:
+        pool = [c for c in pool if c.odds < ODDS_CAP]
+    picks = choose(pool, taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
         row = {
@@ -465,7 +471,7 @@ def _day_profit(rows: list[dict]) -> tuple[dict[str, float], set[str]]:
     return profit, pending
 
 
-def gate_comparison(live_rows: list[dict], shadow_rows: list[dict], paired_days) -> dict:
+def gate_comparison(live_rows: list[dict], shadow_rows: list[dict], paired_days, *, threshold=GATE_FINAL_VERDICT) -> dict:
     """EXP-20261130-01：同日整個 arm 盈虧比較（門檻後 live − no_data_gate），按日 cluster bootstrap。
 
     資料一律係「已核實配對」：``paired_days`` = live 同 no_data_gate 兩邊都有跑完紀錄（run log）嘅日子（見
@@ -499,7 +505,7 @@ def gate_comparison(live_rows: list[dict], shadow_rows: list[dict], paired_days)
         draws = sorted(sum(rng.choice(diffs) for _ in range(n)) / n for _ in range(BOOTSTRAP_DRAWS))
         out["ci_low"] = draws[int(0.025 * BOOTSTRAP_DRAWS)]
         out["ci_high"] = draws[int(0.975 * BOOTSTRAP_DRAWS) - 1]
-    if live_settled >= GATE_FINAL_VERDICT and out["ci_low"] is not None:
+    if live_settled >= threshold and out["ci_low"] is not None:
         out["verdict"] = ("GATE_HURTS" if out["ci_high"] < 0
                           else "GATE_HELPS" if out["ci_low"] > 0 else "UNDECIDED")
     return out

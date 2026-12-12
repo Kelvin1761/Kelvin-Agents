@@ -238,8 +238,9 @@ def test_600_live_60_days_zero_shadow_records_is_not_judged():
     assert featured.performance(featured_shadow.gated_live_series(conn))["settled"] == 0
 
 
-def test_600_live_with_shadow_run_markers_but_zero_picks_is_judged_as_zero_days():
+def test_600_live_with_shadow_run_markers_but_zero_picks_is_judged_as_zero_days(monkeypatch):
     """對照：shadow 有 run log、零注 = 真零注；同一批 live 600 注先可以判（GATE_HELPS）。"""
+    monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
     conn = _db()
     _schemas(conn)
     days = [f"2026-12-{d:02d}" for d in range(2, 31)] + [f"2027-01-{d:02d}" for d in range(1, 32)]
@@ -484,11 +485,14 @@ def test_gate_inputs_uses_single_read_snapshot(tmp_path, monkeypatch):
     writer = sqlite3.connect(path)
     original = featured_shadow.paired_days
 
-    def concurrent_write(conn):
-        days = original(conn)
-        _insert_live(writer, 1, "2026-12-02", run_id="unmatched")
-        writer.execute("INSERT INTO featured_run_log VALUES ('2026-12-02','21:00','unmatched','t')")
-        writer.commit()
+    written = []
+    def concurrent_write(conn, *args):
+        days = original(conn, *args)
+        if not written:
+            _insert_live(writer, 1, "2026-12-02", run_id="unmatched")
+            writer.execute("INSERT INTO featured_run_log VALUES ('2026-12-02','21:00','unmatched','t')")
+            writer.commit()
+            written.append(True)
         return days
 
     monkeypatch.setattr(featured_shadow, "paired_days", concurrent_write)
@@ -505,6 +509,7 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     from tennis_wc.publish import telegram
     from tennis_wc.store import db
 
+    monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
     path = tmp_path / "board.sqlite"
     source = _db()
     _schemas(source)
@@ -534,8 +539,10 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     original = featured_shadow.gate_inputs
     calls = []
 
-    def settle_after_snapshot(conn):
-        result = original(conn)
+    def settle_after_snapshot(conn, *args):
+        result = original(conn, *args)
+        if args:
+            return result
         calls.append(1)
         writer.execute("UPDATE prop_tracker SET result_status='WON' WHERE id=600")
         writer.commit()
@@ -639,3 +646,23 @@ def test_replay_status_is_pre_change_state_of_first_later_transition(monkeypatch
     conn.execute("UPDATE matches SET fixture_status=NULL")
     with pytest.raises(featured.ReplayUnavailable, match="賽事狀態"):
         featured.candidates(conn, "2026-12-02", now, pending_only=False)
+
+
+def test_gate_switches_to_uncapped_gated_arm_and_its_run_log():
+    conn = _db()
+    _schemas(conn)
+    for day, base in [('2026-12-13', 10), ('2026-12-14', 20), ('2026-12-15', 30), ('2026-12-16', 40)]:
+        conn.execute("INSERT INTO prop_tracker (id, result_status) VALUES (?,'WON'),(?,'LOST'),(?,'WON')", (base, base+1, base+2))
+        _insert_live(conn, base, day)
+        _insert_shadow(conn, base+1, day)
+        _insert_shadow(conn, base+2, day)
+        conn.execute("UPDATE featured_shadow_picks SET arm='no_odds_cap' WHERE prop_id=?", (base+2,))
+        _run(conn, day)
+        if day != '2026-12-15':
+            conn.execute("INSERT INTO featured_shadow_runs VALUES ('no_odds_cap',?,?,?,?)", (day, '21:00', 'r1', day))
+        if day == '2026-12-16':
+            conn.execute("DELETE FROM featured_shadow_runs WHERE arm='no_data_gate' AND match_date=?", (day,))
+    inp = featured_shadow.gate_inputs(conn)
+    assert inp['paired_days'] == ['2026-12-13', '2026-12-14']
+    assert [r['prop_id'] for r in inp['live']] == [10, 22]
+    assert [r['prop_id'] for r in inp['shadow']] == [11, 21]

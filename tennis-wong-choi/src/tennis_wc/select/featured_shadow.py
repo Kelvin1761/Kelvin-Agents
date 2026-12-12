@@ -57,6 +57,7 @@ class ShadowArm:
 
 ARM_LABELS = {
     "cap3": "唔揀賠率 3.0 或以上",
+    "no_odds_cap": "冇賠率上限（保留數據完整度門檻）",
     "no_game_hcp": "唔揀全場讓局",
     "max_disagree20": "唔揀模型同市場差距 >20pp",
     "no_data_gate": "冇數據完整度門檻（舊規則；12-01 起 live 要兩位球員發球數據齊）",
@@ -64,6 +65,7 @@ ARM_LABELS = {
 
 
 ARMS: dict[str, ShadowArm] = {
+    "no_odds_cap": ShadowArm("no_odds_cap", float("inf"), "EXP-20261212-03", label=ARM_LABELS["no_odds_cap"], since=featured.ODDS_CAP_SINCE),
     "cap3": ShadowArm("cap3", 3.0, "EXP-20261116-14", label=ARM_LABELS["cap3"]),
     "no_game_hcp": ShadowArm("no_game_hcp", float("inf"), "EXP-20261120-51",
                              frozenset({"player_game_handicap"}), label=ARM_LABELS["no_game_hcp"]),
@@ -155,7 +157,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         ).fetchall()
         taken = {int(r["match_id"]) for r in existing}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-        picks = featured.choose(arm_candidates(arm, pool), taken, featured.MAX_PER_DAY - len(existing))
+        arm_pool = (featured.candidates(conn, match_date, now, require_complete=True)
+                    if arm.name == "no_odds_cap" and candidates is None else pool)
+        picks = featured.choose(arm_candidates(arm, arm_pool), taken, featured.MAX_PER_DAY - len(existing))
         rows = []
         for offset, c in enumerate(picks):
             row = {
@@ -217,7 +221,7 @@ def _runs(conn, sql: str, params=()) -> dict[str, set[tuple[str, str]]]:
     return out
 
 
-def paired_days(conn) -> list[str]:
+def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
     """live 同 no_data_gate 逐輪配對完整嘅賽日（唯讀；EXP-20261130-01）。
 
     配對單位 = 同一輪（run_label ＋ run_id，publish_featured 兩邊用同一個）。一日配對 =
@@ -228,21 +232,22 @@ def paired_days(conn) -> list[str]:
     """
     if not (_has_table(conn, "featured_run_log") and _has_table(conn, "featured_shadow_runs")):
         return []
+    since = since or featured.DATA_GATE_SINCE
     live = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_run_log WHERE match_date >= ?",
-                 (featured.DATA_GATE_SINCE,))
+                 (since,))
     shadow = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
-                         "WHERE arm = 'no_data_gate' AND match_date >= ?", (featured.DATA_GATE_SINCE,))
+                         "WHERE arm = ? AND match_date >= ?", (arm, since))
     # Legacy picks have no provable run identity; reject the entire day.
     picks = {}
     for table, where in (("featured_picks", "1=1"),
-                         ("featured_shadow_picks", "arm='no_data_gate'")):
+                         ("featured_shadow_picks", "arm=" + "'" + arm.replace("'", "''") + "'")):
         if not _has_table(conn, table):
             continue
         columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         run_column = "run_id" if "run_id" in columns else "NULL"
         for day, label, run_id in conn.execute(
                 f"SELECT match_date, run_label, {run_column} FROM {table} WHERE {where} AND match_date >= ?",
-                (featured.DATA_GATE_SINCE,)):
+                (since,)):
             picks.setdefault(day, set()).add((label, run_id))
     out = []
     for day, runs in live.items():
@@ -254,7 +259,7 @@ def paired_days(conn) -> list[str]:
     return sorted(out)
 
 
-def gate_inputs(conn) -> dict:
+def gate_inputs(conn, arm="no_data_gate", since=None) -> dict:
     """EXP-20261130-01 唯一資料來源（唯讀）：已核實配對日子，加兩邊喺嗰啲日子嘅注。
 
     進度（門檻後 live 已結算注數）、判決、dashboard 同總板全部由呢度出，唔會各自砌。
@@ -264,11 +269,20 @@ def gate_inputs(conn) -> dict:
     if own_transaction:
         conn.execute("BEGIN")
     try:
-        days = paired_days(conn)
+        since = since or featured.DATA_GATE_SINCE
+        if arm == "no_data_gate":
+            old_days = paired_days(conn, arm, since)
+            uncapped_days = set(paired_days(conn, "no_odds_cap", max(since, featured.ODDS_CAP_SINCE)))
+            days = [d for d in old_days if d < featured.ODDS_CAP_SINCE or d in uncapped_days]
+        else:
+            days = paired_days(conn, arm, since)
         keep = set(days)
-        live = [r for r in featured.picks_with_results(conn, since=featured.DATA_GATE_SINCE, read_only=True)
-                if r["match_date"] in keep]
-        shadow = [r for r in picks_with_results(conn, "no_data_gate", read_only=True) if r["match_date"] in keep]
+        live = [r for r in featured.picks_with_results(conn, since=since, read_only=True)
+                if r["match_date"] in keep and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
+        if arm == "no_data_gate":
+            live += [r for r in picks_with_results(conn, "no_odds_cap", read_only=True)
+                     if r["match_date"] in keep and r["match_date"] >= featured.ODDS_CAP_SINCE]
+        shadow = [r for r in picks_with_results(conn, arm, read_only=True) if r["match_date"] in keep]
         return {"paired_days": days, "live": live, "shadow": shadow}
     finally:
         if own_transaction:

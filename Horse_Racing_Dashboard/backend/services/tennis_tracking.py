@@ -180,6 +180,18 @@ def _shadow_arms(c, log_dir=None):
             dates = inp["paired_days"]
             progress = {"settled": cmp["live_settled"], "target": target, "paired_days": cmp["paired_days"],
                         "days": cmp["days"]}
+        if arm.name == "no_odds_cap":
+            inp = featured_shadow.gate_inputs(c, arm.name, featured.ODDS_CAP_SINCE)
+            cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
+            from tennis_wc.publish.telegram import load_forward_state
+            frozen = load_forward_state(log_dir).get(f"no_odds_cap:{featured.ODDS_CAP_VERDICT}", {})
+            verdict = frozen.get("verdict")
+            if verdict is None and cmp["verdict"] is not None:
+                verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
+            target = featured.ODDS_CAP_VERDICT
+            shadow, real, dates = inp["shadow"], inp["live"], inp["paired_days"]
+            perf = featured.performance(shadow)
+            progress = {"settled": cmp["live_settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
