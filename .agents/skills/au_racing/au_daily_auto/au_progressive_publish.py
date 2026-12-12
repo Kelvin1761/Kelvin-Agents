@@ -288,13 +288,14 @@ class ProgressivePublisher:
         return result
 
 
-def publish_batch(schedule, root, jobs, archived, number, review_day):
+def publish_batch(schedule, root, jobs, archived, number, review_day, generation_floor=None):
     """The worker exclusively owns these globals; the extractor is a process away."""
     work = root / "build"
     work.mkdir(exist_ok=True)
     schedule.WORK_DIR = work
     log = schedule.RunLog("evening", review_day, root / "batches" / f"{number:04d}.json",
                           notify=False)
+    log._progressive_generation_floor = generation_floor
     started = time.monotonic()
     ok = False
     try:
@@ -319,7 +320,8 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
               "rejected": log.data.get("publication_rejected", {}),
               "cloudflare_deployment": log.data.get("cloudflare_deployment"),
               "dashboard_validation": log.data.get("dashboard_validation"),
-              "errors": log.data.get("errors", []), "log": str(log.path)}
+              "errors": log.data.get("errors", []), "log": str(log.path),
+              "generation_floor": log._progressive_generation_floor}
     # Frozen inputs and batch JSON are sufficient to reproduce the build.
     # Do not retain N cumulative HTML/JSON copies on the internal disk.
     shutil.rmtree(work)
@@ -337,6 +339,8 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
     seen_ids = set()
     rejected_ids = set()
     attempted = False
+    generation_floor = None
+    failures = 0
     while True:
         # done is written only after the final atomic queue update. Read it
         # first, otherwise a stale queue read followed by done could lose a job.
@@ -346,12 +350,19 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
         for job in new:
             known[job["meeting"]] = job
             seen_ids.add(job["id"])
-        if new or (done and not attempted):
-            jobs = [j for j in known.values() if j["id"] not in rejected_ids]
+        if new or (done and not attempted) or (state["pending"] and failures < 3):
+            # step_dashboard starts from the current live snapshot under its
+            # publication lock. Re-merging successful jobs is both redundant
+            # and quadratic; failed or changed jobs still need another attempt.
+            jobs = [j for j in known.values() if j["id"] not in rejected_ids
+                    and state["published"].get(j["meeting"]) != j["id"]]
             state["batch_count"] += 1
             batch = publish_batch(schedule, root, jobs, queue.get("archived", []),
-                                  state["batch_count"], date.fromisoformat(queue["review_day"]))
+                                  state["batch_count"], date.fromisoformat(queue["review_day"]),
+                                  generation_floor)
             attempted = True
+            generation_floor = batch["generation_floor"]
+            failures = 0 if batch["ok"] else failures + 1
             state["publication_seconds"] += batch["elapsed_seconds"]
             for key in ("cloudflare_deployment", "dashboard_validation"):
                 if batch.get(key) is not None:

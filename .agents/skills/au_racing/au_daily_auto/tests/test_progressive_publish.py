@@ -114,12 +114,64 @@ def test_worker_coalesces_arrivals_and_keeps_prior_published_meetings(tmp_path, 
     monkeypatch.setattr(S, "step_dashboard", publish)
     assert P.run_worker(root, S, poll_seconds=0) == 0
     result = P.read_json(root / "result.json")
-    assert batches == [[jobs[0]["meeting"]], [j["meeting"] for j in jobs]]
+    assert batches == [[jobs[0]["meeting"]], [j["meeting"] for j in jobs[1:]]]
     assert len(result["published"]) == 3
     assert result["batch_count"] == result["deployment_count"] == 2
     assert result["complete"] and result["finished"]
     assert not (root / "build").exists()
     assert len(list((root / "batches").glob('*.json'))) == 2
+
+
+def test_incremental_batches_use_current_live_and_only_pay_for_new_merges(tmp_path, monkeypatch):
+    root = tmp_path / "spool"
+    jobs = [job(tmp_path, f"Venue{i}", i) for i in range(1, 7)]
+    queue(root, jobs[:1])
+    original = {"date": "2026-10-24", "venue": "Existing", "region": "HK", "data": "unchanged"}
+    live = {"meta": {"generated_at": "2026-10-23T10:00:00+00:00"}, "meetings": [original]}
+    calls = []
+    stale = json.dumps(live)
+
+    def download(log, dest):
+        dest.write_text(json.dumps(live))
+        return dest
+
+    def merge(cmd, **kwargs):
+        time.sleep(.01)  # Simulate an expensive merge, once per input meeting.
+        calls.append(cmd)
+        payload = json.loads(Path(cmd[cmd.index('--base-snapshot') + 1]).read_text())
+        folder = Path(cmd[cmd.index('--au-meeting-dir') + 1])
+        payload['meetings'].append({'date': '2026-10-24', 'venue': folder.name, 'region': 'AU'})
+        Path(cmd[cmd.index('--output-json') + 1]).write_text(json.dumps(payload))
+        return 0, ''
+
+    def publish(log, folders, archived, **kwargs):
+        nonlocal live
+        snapshot, _, _ = S.build_snapshot(log, folders, recover_unpublished=False,
+                                           isolate_failures=True, retain_intermediates=False)
+        live = json.loads(snapshot.read_text())
+        assert json.dumps(live['meetings'][0]) == json.dumps(original)
+        count = len(calls)
+        if count < len(jobs):
+            # A concurrent publication after the first batch is absent from the
+            # old base, but must survive the next batch.
+            if count == 1:
+                live['meetings'].append({'date': '2026-10-24', 'venue': 'Concurrent', 'region': 'HK'})
+            queue(root, jobs[:count + 1])
+        else:
+            (root / 'done').touch()
+        return result_ok(log)
+
+    monkeypatch.setattr(S, 'download_live_snapshot', download)
+    monkeypatch.setattr(S, 'run_cmd', merge)
+    monkeypatch.setattr(S, 'check_data_contract', lambda *a: [])
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    started = time.monotonic()
+    P.run_worker(root, S, poll_seconds=0)
+    elapsed = time.monotonic() - started
+    assert len(calls) == len(jobs)
+    assert elapsed < .5  # Six slow merges, not 1+2+...+6.
+    assert len(live['meetings']) == len(jobs) + 2
+    assert 'Concurrent' not in stale and any(m['venue'] == 'Concurrent' for m in live['meetings'])
 
 
 def test_failed_upload_does_not_discard_new_or_previous_jobs(tmp_path, monkeypatch):
@@ -143,6 +195,26 @@ def test_failed_upload_does_not_discard_new_or_previous_jobs(tmp_path, monkeypat
     assert batches[1] == [j["meeting"] for j in jobs]
     assert result["complete"] and not result["pending"]
     assert len(result["published"]) == 2
+
+
+def test_changed_meeting_is_published_again(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    first = job(tmp_path, 'Alpha', 1)
+    changed = dict(first, id='2')
+    queue(root, [first])
+    batches = []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append([p.name for p in folders])
+        if len(batches) == 1:
+            queue(root, [first, changed])
+            (root / 'done').touch()
+        return result_ok(log)
+
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    P.run_worker(root, S, poll_seconds=0)
+    assert batches == [[first['meeting']], [first['meeting']]]
+    assert P.read_json(root / 'result.json')['published'][first['meeting']] == '2'
 
 
 def test_bad_meeting_is_quarantined_while_healthy_meetings_publish(tmp_path, monkeypatch):
@@ -559,3 +631,52 @@ def test_cleanup_ignores_linked_base_and_non_regular_evidence(tmp_path):
     P.cleanup_completed_spools(base, base / '7', now=10_000_000)
     assert not (base / '0').exists()
     assert (base / '1').exists()
+
+
+def test_stale_alias_is_retried_before_building_next_batch(tmp_path, monkeypatch):
+    from datetime import datetime
+    S.WORK_DIR.mkdir(parents=True)
+    old = {'meta': {'generated_at': '2026-10-23T10:00:00+00:00'}, 'meetings': []}
+    new = {'meta': {'generated_at': '2026-10-23T11:00:00+00:00'}, 'meetings': [{'venue': 'A'}]}
+    reads = iter([old, new])
+    def download(log, dest):
+        dest.write_text(json.dumps(next(reads)))
+        return dest
+    monkeypatch.setattr(S, 'download_live_snapshot', download)
+    monkeypatch.setattr(S.time, 'sleep', lambda _: None)
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path/'batch.json', notify=False)
+    log._progressive_generation_floor = datetime.fromisoformat('2026-10-23T11:00:00+00:00')
+    snapshot, _, _ = S.build_snapshot(log, [], recover_unpublished=False)
+    assert json.loads(snapshot.read_text()) == new
+
+
+def test_tail_failed_batch_retries_without_new_job(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    j = job(tmp_path, 'Alpha', 1)
+    queue(root, [j])
+    (root / 'done').touch()
+    calls = []
+    def publish(log, *args, **kwargs):
+        calls.append(1)
+        return result_ok(log) if len(calls) == 2 else False
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    P.run_worker(root, S, poll_seconds=0)
+    assert len(calls) == 2
+    assert P.read_json(root / 'result.json')['complete']
+
+
+def test_persistent_stale_alias_fails_without_merging(tmp_path, monkeypatch):
+    from datetime import datetime
+    S.WORK_DIR.mkdir(parents=True)
+    reads = []
+    def download(log, dest):
+        reads.append(1)
+        dest.write_text(json.dumps({'meta': {'generated_at': '2026-10-23T10:00:00+00:00'}, 'meetings': []}))
+        return dest
+    monkeypatch.setattr(S, 'download_live_snapshot', download)
+    monkeypatch.setattr(S.time, 'sleep', lambda _: None)
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path/'batch.json', notify=False)
+    log._progressive_generation_floor = datetime.fromisoformat('2026-10-23T11:00:00+00:00')
+    with pytest.raises(S.TemporaryFailure, match='stale'):
+        S.build_snapshot(log, [], recover_unpublished=False)
+    assert len(reads) == 6

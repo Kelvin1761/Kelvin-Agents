@@ -4238,7 +4238,29 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
     停喺舊版本，而 4 個新分析好嘅場次一直發佈唔上去。
     """
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    base = download_live_snapshot(runlog, WORK_DIR / "live-dashboard-data.json")
+    base = None
+    progressive = "_progressive_generation_floor" in vars(runlog)
+    for attempt in range(1, 7 if progressive else 2):
+        base = download_live_snapshot(runlog, WORK_DIR / "live-dashboard-data.json")
+        if not progressive:
+            break
+        try:
+            generated = json.loads(base.read_text(encoding="utf-8"))["meta"]["generated_at"]
+            version = datetime.fromisoformat(generated)
+            if version.tzinfo is None:
+                version = version.astimezone()
+            floor = runlog._progressive_generation_floor
+            if floor is None or version >= floor:
+                runlog._progressive_generation_floor = version
+                break
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+        base = None
+        runlog.retry("dashboard-base", attempt, "missing or stale snapshot generation")
+        if attempt < 6:
+            time.sleep(10)
+    if progressive and base is None:
+        raise TemporaryFailure("production snapshot generation missing or stale after retries")
     current = base
     # ⚠️ 唔可以只信「今次 run 歸檔咗乜」。早更傳嘅係空名單，所以晚更歸檔完但發佈
     # 失敗之後，早更會把已歸檔場次原封不動再發佈一次，而佢自己嘅驗證仲會話冇問題
@@ -4708,6 +4730,21 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
             runlog.step("dashboard", "deploy-skipped-no-change")
             return True
 
+    if "_progressive_generation_floor" in vars(runlog):
+        try:
+            version = datetime.fromisoformat(json.loads(snapshot.read_text(encoding="utf-8"))["meta"]["generated_at"])
+            if version.tzinfo is None:
+                version = version.astimezone()
+            if version <= runlog._progressive_generation_floor:
+                # Generator timestamps have second precision. Give every write a
+                # strictly newer version even when two builds share a second.
+                version = runlog._progressive_generation_floor + timedelta(seconds=1)
+                body = json.loads(snapshot.read_text(encoding="utf-8"))
+                body["meta"]["generated_at"] = version.isoformat()
+                snapshot.write_text(json.dumps(body, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            runlog._progressive_generation_floor = version
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise TemporaryFailure(f"invalid progressive snapshot generation: {exc}") from exc
     result = deploy_dashboard(runlog, snapshot)
     runlog.data["cloudflare_deployment"] = result
     if not result["ok"]:
