@@ -8,6 +8,7 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1708,6 +1709,31 @@ class E1FollowupTests(unittest.TestCase):
         self.assertIn("已恢復", fake.telegrams[-1])
         st = json.loads((self.control / "self_repair_state.json").read_text())
         self.assertEqual(st["recovery_outbox"], [])
+
+    def test_e1_recovery_crash_after_outbox_write_replays_once(self):
+        class Crash(BaseException):
+            pass
+
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", **span(NOW - 120)}
+        self.make(fake, now=NOW).run()
+        self.fresh[SLOT] = {"fresh": True, "state": "succeeded", **span(NOW + 1200)}
+        repair = self.make(fake, now=NOW + 1800)
+
+        with mock.patch.object(repair, "_clear_alert_state", side_effect=Crash("crash")):
+            with self.assertRaisesRegex(Crash, "crash"):
+                repair.run()
+        state = json.loads((self.control / "self_repair_state.json").read_text())
+        self.assertEqual(state["recovery_outbox"], [SLOT])
+        self.assertIn(SLOT, json.loads((self.control / "self_repair/alert_state.json").read_text()))
+
+        before = len(fake.telegrams)
+        self.make(fake, now=NOW + 1801).run()
+        self.make(fake, now=NOW + 1802).run()
+        recovered = [msg for msg in fake.telegrams[before:] if "已恢復" in msg]
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(json.loads((self.control / "self_repair_state.json").read_text())["recovery_outbox"], [])
+        self.assertEqual(json.loads((self.control / "self_repair/alert_state.json").read_text()), {})
 
     def test_e1_tmp_dir_formal_filename_digits_not_masked(self):
         fp = lambda msg, label="x": sr.SelfRepair._alert_details(  # noqa: E731
