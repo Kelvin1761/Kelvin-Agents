@@ -308,7 +308,9 @@ def _gate_db(path, *, shadow_runs):
     c.close()
 
 
-def test_gate_arm_progress_uses_live_denominator_and_same_verified_pairs(tmp_path):
+def test_gate_arm_progress_uses_live_denominator_and_same_verified_pairs(tmp_path, monkeypatch):
+    from tennis_wc.select import featured
+    monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
     path = tmp_path / "paired"
     _gate_db(path, shadow_runs=True)
     arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["no_data_gate"]

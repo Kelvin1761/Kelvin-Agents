@@ -220,6 +220,27 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     with get_connection() as conn:
         for arm in featured_shadow.ARMS.values():
+            if arm.name == "no_odds_cap":
+                inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)
+                cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
+                key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
+                state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                if cmp["verdict"] is None or key in state:
+                    out[arm.name] = None
+                    continue
+                verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
+                message = (f"🎾 Tennis cap3 forward：{cmp['live_settled']} 注，{cmp['days']} 個完整配對日；"
+                           f"live − no_odds_cap 每日盈虧差 95% CI [{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u。"
+                           f"{verdict}（EXP-20261212-03）")
+                state[key] = {"verdict": verdict, "settled": cmp["live_settled"], "sent_at": datetime.now().isoformat()}
+                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+                try:
+                    if not notify(message, audience="primary"):
+                        _LOG.error("no_odds_cap verdict notification failed; state retained")
+                except Exception:
+                    _LOG.exception("no_odds_cap verdict notification failed; state retained")
+                out[arm.name] = verdict
+                continue
             if arm.name == "no_data_gate":
                 continue  # 判法係同日整個 arm 盈虧比較，見 gate_forward_milestone
             rows = featured_shadow.picks_with_results(conn, arm.name)
@@ -267,7 +288,7 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
         return None
     ci = f"[{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u/日"
     message = (f"🎾 Tennis 精選數據門檻判決夠數（有對照日子嘅門檻後 live {cmp['live_settled']} 注）\n"
-               f"同日比較（門檻後 live − 舊規則 no_data_gate，已核實配對 {cmp['paired_days']} 日）：{cmp['days']} 日｜總差 {cmp['total_diff']:+.2f}u｜"
+               f"同日比較（有門檻（12-14 起不設賠率上限）− 舊規則 no_data_gate，已核實配對 {cmp['paired_days']} 日）：{cmp['days']} 日｜總差 {cmp['total_diff']:+.2f}u｜"
                f"平均 {cmp['mean_daily_diff']:+.3f}u/日｜95% CI {ci}\n"
                f"預先登記判決：{cmp['verdict']}（GATE_HURTS＝門檻蝕底；GATE_HELPS＝門檻有幫助）\n"
                f"{featured.GATE_EXPERIMENT}。系統唔會自動改規則，由 Kelvin 決定。")
@@ -354,6 +375,17 @@ def publish_forward_board(log_dir: Path) -> int:
         for arm in featured_shadow.ARMS.values():
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）
+            if arm.name == "no_odds_cap":
+                inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)
+                cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
+                key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
+                verdict = state.get(key, {}).get("verdict")
+                if verdict is None and cmp["verdict"] is not None:
+                    verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
+                rows.append(fb.row(f"shadow_{arm.name}", f"精選 shadow：{arm.label or arm.name}", arm.experiment,
+                                   count=cmp["live_settled"], minimum=featured.ODDS_CAP_VERDICT, unit="注",
+                                   status=status(cmp["live_settled"], featured.ODDS_CAP_VERDICT, key), verdict=verdict))
+                continue
             p = featured.performance(featured_shadow.picks_with_results(conn, arm.name))
             rows.append(fb.row(f"shadow_{arm.name}", f"精選 shadow：{arm.label or arm.name}", arm.experiment,
                                count=p["settled"], minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
