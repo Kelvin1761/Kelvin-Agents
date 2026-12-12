@@ -132,7 +132,8 @@ def _shadow_ou(candidate, legs):
                 and MARKET[l.stat] == candidate["market"] and l.line == candidate["milestone_line"]), None)
     p = leg.p_3pm_bb if leg else None
     return {"p_3pm_bb": _round(p if candidate["side"] == "over" or p is None else 1 - p),
-            "p_3pm_bb_reason": leg.p_3pm_bb_reason if leg else "missing_leg"}
+            "p_3pm_bb_reason": leg.p_3pm_bb_reason if leg else "missing_leg",
+            "p_3pm_bb_formula": leg.p_3pm_bb_formula if leg else None}
 
 
 def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict:
@@ -172,7 +173,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "season_phase": meta.get("season_phase"), "strategy_profile": STRATEGY_PROFILE,
         "sgm_rule": diagnostics.get("sgm_rule"),
         "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "line": l.line, "side": "over",
-                  "price": l.price, "p_final": _round(l.p_final), "p_3pm_bb": _round(l.p_3pm_bb), "p_3pm_bb_reason": l.p_3pm_bb_reason, "p_market": _round(l.market),
+                  "price": l.price, "p_final": _round(l.p_final), "p_3pm_bb": _round(l.p_3pm_bb), "p_3pm_bb_reason": l.p_3pm_bb_reason, "p_3pm_bb_formula": l.p_3pm_bb_formula, "p_market": _round(l.market),
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
                   "p_s2": _round(l.p_s2), "p_ms2": _round(l.p_ms2), "p_legacy": _round(l.p_legacy), "minutes_ratio": l.minutes_ratio,
                   "p_s4": _round(l.p_s4), "p_ms4": _round(l.p_ms4), "p_ms2_m2": _round(l.p_ms2_m2), "minutes_ratio_m3": l.minutes_ratio_m3, "first_game_out_pool": l.first_game_out_pool, "returning_pool": l.returning_pool,
