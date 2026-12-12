@@ -651,6 +651,36 @@ def test_sidecar_uses_each_leg_effective_model_identity(monkeypatch):
     assert legacy.probability_model_id == model.legacy_probability_model_id()
 
 
+def test_value_pair_rows_use_c_pool_and_record_quote_failures():
+    from nba_daily_auto.nba_sgm_value import pair_rows
+    from types import SimpleNamespace
+    legs = [leg(name, p_ms2=0.8, avg=7.0) for name in ('A', 'A', 'B', 'C', 'D', 'E')]
+    calls = []
+    def fake_quote(odds, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise RuntimeError('offline')
+        return SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.4, 'quote_id': 'q',
+                                      'request_sha256': 'hash', 'captured_at': 'time'})
+    rows = pair_rows({'sgm_pricing': {'event_external_id': 'event'}}, legs,
+                     target_date='2026-12-12', game_tag='AAA_BBB', snapshot_id='s',
+                     model_commit='commit', quote=fake_quote)
+    assert len(rows) == 6  # unique pairs from the first five entries
+    assert rows[0]['failure_reason'] == 'quote_error:RuntimeError'
+    assert rows[1]['quote_id'] == 'q' and rows[1]['request_sha256'] == 'hash'
+    assert rows[1]['independence_product'] == pytest.approx(0.64)
+    assert all(x['probability_model_id'] for row in rows for x in row['legs'])
+    assert all(x['player'] != 'E' for row in rows for x in row['legs'])
+
+
+def test_c_selection_pool_preserves_fallback():
+    legs = [leg('A', hit_l10=0.7, hit_l5=0.7, avg=7.0),
+            leg('B', hit_l10=0.7, hit_l5=0.7, avg=7.0)]
+    selected, rule, candidates = banker.c_selection_and_pool(legs)
+    assert (selected, rule) == banker.select_c(legs)
+    assert rule == 'banker_c_fallback' and candidates == legs
+
+
 def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
     from nba_engine import legs as leg_module, featured
     odds, package = game()

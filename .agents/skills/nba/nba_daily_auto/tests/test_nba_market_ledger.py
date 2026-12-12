@@ -752,6 +752,137 @@ def test_settlement_timing_write_failure_is_best_effort(raises, capsys):
     assert "Warning" in capsys.readouterr().err
 
 
+def test_sgm_value_first_snapshot_and_no_requote(root, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from nba_engine import legs as engine_legs
+    import nba_sgm_value
+
+    fake_legs = [SimpleNamespace(player=p, team='BOS', stat='REB', line=5., p_final=.7,
+                                 probability_model_id='fixture') for p in ('A', 'B', 'C')]
+    monkeypatch.setattr(engine_legs, 'build_legs', lambda odds, package: (fake_legs, {}))
+    monkeypatch.setattr(nba_sgm_value, 'c_selection_and_pool', lambda legs, phase: (fake_legs, 'test', fake_legs))
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    snapshot_legs = [{'player': l.player, 'market': 'reb', 'line': l.line, 'side': 'over'} for l in fake_legs]
+    snap = _snapshot(tmp_path, role='production', created=future, extraction=future.isoformat(), legs=snapshot_legs)
+    path = snap / f'Sportsbet_Odds_{TAG}.json'
+    odds = json.loads(path.read_text())
+    odds.update(event_start_time=future.isoformat(), sgm_pricing={'event_external_id': 'event'})
+    path.write_text(json.dumps(odds))
+    (snap / f'nba_game_data_{TAG}.json').write_text('{}')
+    calls = []
+    def quote(odds, legs):
+        calls.append(legs)
+        if len(calls) == 2:
+            raise ValueError('fixture')
+        return SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.5})
+    assert ledger.record_sgm_value(snap, DAY, root=root, quote=quote)['appended'] == 4
+    assert ledger.record_sgm_value(snap, DAY, root=root, quote=quote)['appended'] == 0
+    rows = [r for r in ledger.read_rows(root, DAY) if r.get('pair_id') != 'snapshot']
+    assert len(calls) == len(rows) == 3
+    assert sum(r['failure_reason'] == 'quote_error:ValueError' for r in rows) == 1
+    other = _snapshot(tmp_path, role='final_refresh', created=future + timedelta(seconds=1), extraction=future.isoformat(), legs=[])
+    (other / path.name).write_text(path.read_text())
+    assert ledger.record_sgm_value(other, DAY, root=root, quote=quote)['appended'] == 0
+    assert len(calls) == 3
+
+
+def test_sgm_value_settlement_reuses_legs_and_retries(root, tmp_path):
+    def leg(player, line):
+        return {'player': player, 'market': 'pts', 'line': line, 'side': 'over'}
+    base = {'row_type': 'sgm_value_obs', 'target_date': DAY, 'game_tag': TAG,
+            'event_id': 'e', 'snapshot_id': 's'}
+    ledger.append_rows(root, DAY, [
+        {**base, 'pair_id': 'hit', 'legs': [leg('Jayson Tatum', 20), leg('Jayson Tatum', 25)]},
+        {**base, 'pair_id': 'miss', 'legs': [leg('Jayson Tatum', 20), leg('Jayson Tatum', 30)]},
+        {**base, 'pair_id': 'void', 'legs': [leg('Jayson Tatum', 30),
+          {'player': 'Bench Guy', 'market': 'reb', 'line': 4, 'side': 'over'}]},
+        {**base, 'pair_id': 'pending', 'legs': [leg('Jayson Tatum', 20), leg('Missing', 10)]},
+        {**base, 'pair_id': 'snapshot', 'legs': []},
+    ])
+    brief = _brief(tmp_path / 'brief.json')
+    ledger.settle(DAY, brief, root=root)
+    pairs = {r['pair_id']: r for r in ledger.read_rows(root, DAY)
+             if r['row_type'] == 'sgm_value_settlement'}
+    assert {k: v['outcome'] for k, v in pairs.items()} == {'hit': 'hit', 'miss': 'miss', 'void': 'void'}
+    assert [pairs[k]['y'] for k in ('hit', 'miss', 'void')] == [1, 0, None]
+    assert ledger.settle(DAY, brief, root=root)['appended'] == 0
+
+
+def test_sgm_value_budget_stops_new_quotes(monkeypatch):
+    from types import SimpleNamespace
+    import nba_sgm_value
+    legs = [SimpleNamespace(player=p, team='BOS', stat='REB', line=5., p_final=.7,
+                            probability_model_id='fixture') for p in ('A', 'B', 'C')]
+    monkeypatch.setattr(nba_sgm_value, 'c_selection_and_pool', lambda *_: (legs, 'test', legs))
+    ticks = iter([59.0, 60.0, 61.0])
+    monkeypatch.setattr(nba_sgm_value.time, 'monotonic', lambda: next(ticks))
+    calls = []
+    def quote(*args):
+        calls.append(args)
+        return SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2})
+    rows = nba_sgm_value.pair_rows({'sgm_pricing': {'event_external_id': 'e'}}, legs,
+        target_date=DAY, game_tag=TAG, snapshot_id='s', model_commit='m', quote=quote, deadline=60)
+    assert len(calls) == 1
+    assert [r['failure_reason'] for r in rows] == [None, 'budget_exhausted', 'budget_exhausted']
+
+
+def test_sgm_value_deduplicates_pairs_within_request(monkeypatch):
+    from types import SimpleNamespace
+    import nba_sgm_value
+    legs = [SimpleNamespace(player=p, team='BOS', stat='REB', line=5., p_final=.7,
+                            probability_model_id='fixture') for p in ('A', 'B', 'C', 'D', 'A')]
+    monkeypatch.setattr(nba_sgm_value, 'c_selection_and_pool', lambda *_: (legs, 'test', legs))
+    calls = []
+    def quote(*args):
+        calls.append(args)
+        return SimpleNamespace(quote={'status': 'ok'})
+    nba_sgm_value.pair_rows({'sgm_pricing': {'event_external_id': 'e'}}, legs,
+        target_date=DAY, game_tag=TAG, snapshot_id='s', model_commit='m', quote=quote)
+    assert len(calls) == 6
+
+
+def test_sgm_value_waits_for_complete_leg_pool(root, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from nba_engine import legs as engine_legs
+    import nba_sgm_value
+    legs = [SimpleNamespace(player=p, team='BOS', stat='REB', line=5., p_final=.7,
+                            probability_model_id='fixture') for p in ('A', 'B', 'C')]
+    monkeypatch.setattr(engine_legs, 'build_legs', lambda *_: (legs, {}))
+    monkeypatch.setattr(nba_sgm_value, 'c_selection_and_pool', lambda *_: (legs, 'test', legs))
+    future = datetime.now(timezone.utc) + timedelta(days=1)
+    calls = []
+    def quote(*args):
+        calls.append(args)
+        return SimpleNamespace(quote={'status': 'ok'})
+    for offset, complete in [(0, False), (1, True)]:
+        snap = _snapshot(tmp_path, role='production', created=future + timedelta(seconds=offset),
+                         extraction=future.isoformat(), legs=[])
+        path = snap / f'Sportsbet_Odds_{TAG}.json'
+        odds = json.loads(path.read_text())
+        odds.update(event_start_time=future.isoformat(), sgm_pricing={'event_external_id': 'event'})
+        path.write_text(json.dumps(odds))
+        (snap / f'nba_game_data_{TAG}.json').write_text('{}')
+        side = snap / f'Game_{TAG}_Full_Analysis.md{ledger.SIDECAR_SUFFIX}'
+        data = json.loads(side.read_text())
+        data['legs'] = [{'player': l.player, 'market': 'reb', 'line': l.line, 'side': 'over'}
+                        for l in (legs if complete else legs[:1])]
+        side.write_text(json.dumps(data))
+        ledger.record_sgm_value(snap, DAY, root=root, quote=quote)
+        assert len(calls) == (3 if complete else 0)
+
+
+def test_sgm_value_step_is_last_and_swallows_logging_failures(monkeypatch):
+    import inspect
+    import nba_daily_schedule as schedule
+    source = inspect.getsource(schedule.run_pregame)
+    assert source.index('_send_featured_card(target_date, snapshot, log)') < source.rindex('_sgm_value_step(')
+    class BadLog:
+        def step(self, *args, **kwargs):
+            raise RuntimeError('logging failed')
+    monkeypatch.setattr(schedule.market_ledger, 'record_sgm_value', lambda *a, **kw: {})
+    schedule._sgm_value_step(BadLog(), None, DAY, None)
+
+
 def test_3pm_shadow_is_recorded_in_ledger(root, tmp_path):
     legs = [{"player": "Jayson Tatum", "team": "BOS", "market": "fg3m", "line": 2,
              "side": "over", "price": 1.8, "p_final": .6, "p_3pm_bb": .55,

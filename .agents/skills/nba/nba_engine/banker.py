@@ -154,8 +154,8 @@ def select_b2(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str
     return combo, ("banker_fallback" if combo else "none")
 
 
-def select_c(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str]:
-    """Select the highest joint MS2 probability within the frozen B2 pools."""
+def c_selection_and_pool(legs: list[Leg], phase: str | None = None):
+    """Return C selection and the exact pool used, including fallback behaviour."""
     for pool_rule, name in ((STRICT, "banker_c"), (FALLBACK, "banker_c_fallback")):
         candidates = pool(legs, pool_rule, phase)[:C_TOP]
         lo, hi = pool_rule["target"]
@@ -170,5 +170,11 @@ def select_c(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str]
                     if best is None or rank > best[0]:
                         best = (rank, combo)
         if best:
-            return list(best[1]), name
-    return [], "none"
+            return list(best[1]), name, candidates
+    return [], "none", []
+
+
+def select_c(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str]:
+    """Select the highest joint probability within the frozen B2 pools."""
+    selected, rule, _ = c_selection_and_pool(legs, phase)
+    return selected, rule
