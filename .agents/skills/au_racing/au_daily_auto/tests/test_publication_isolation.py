@@ -35,15 +35,17 @@ def snapshot_fixture(tmp_path, monkeypatch):
         return target
 
     def merge(command, **kwargs):
-        folder = Path(command[command.index('--au-meeting-dir') + 1])
-        if 'Broken' in folder.name:
+        meeting_dirs = [Path(command[i + 1]) for i, arg in enumerate(command)
+                        if arg == '--au-meeting-dir']
+        if any('Broken' in folder.name for folder in meeting_dirs):
             return 2, 'parser rejected bad meeting'
         payload = json.loads(Path(command[command.index('--base-snapshot')+1]).read_text())
-        venue = S.venue_from_folder(folder.name)
-        key = f'2026-10-24|{venue}'
-        payload['meetings'] = [m for m in payload['meetings'] if m['venue'] != venue]
-        payload['meetings'].append({'date':'2026-10-24','venue':venue,'region':'AU'})
-        payload['races'][key] = {'races_by_analyst':{'Kelvin':[{'race_number':1}]}}
+        for folder in meeting_dirs:
+            venue = S.venue_from_folder(folder.name)
+            key = f'2026-10-24|{venue}'
+            payload['meetings'] = [m for m in payload['meetings'] if m['venue'] != venue]
+            payload['meetings'].append({'date':'2026-10-24','venue':venue,'region':'AU'})
+            payload['races'][key] = {'races_by_analyst':{'Kelvin':[{'race_number':1}]}}
         Path(command[command.index('--output-json')+1]).write_text(json.dumps(payload))
         Path(command[command.index('--output-html')+1]).write_text('html')
         return 0, 'ok'

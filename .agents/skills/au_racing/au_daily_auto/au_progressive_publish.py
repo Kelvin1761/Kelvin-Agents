@@ -293,6 +293,7 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
     work = root / "build"
     work.mkdir(exist_ok=True)
     schedule.WORK_DIR = work
+    schedule._progressive_drain_marker = root / "done"
     log = schedule.RunLog("evening", review_day, root / "batches" / f"{number:04d}.json",
                           notify=False)
     started = time.monotonic()

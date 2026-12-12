@@ -513,3 +513,37 @@ class RegionRoiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class MultiMeetingMergeTests(unittest.TestCase):
+    def test_multi_matches_sequential_snapshot_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'base.json'
+            generate_static._write_json(base, {'meetings': [], 'races': {}, 'consensus': {}})
+            def meeting(folder):
+                return SimpleNamespace(date='2026-12-12', venue=folder,
+                                       region=generate_static.Region.AU)
+            def collect(m):
+                key = f'{m.date}|{m.venue}'
+                return ({'date': m.date, 'venue': m.venue, 'region': 'AU'}, key,
+                        {'races_by_analyst': {}}, {})
+            with patch.object(generate_static, '_meeting_from_directory', side_effect=meeting), \
+                 patch.object(generate_static, '_collect_meeting', side_effect=collect), \
+                 patch.object(generate_static, '_attach_meeting_context'), \
+                 patch.object(generate_static, '_build_snapshot_meta', return_value={'generated': 'fixed'}):
+                sequential = Path(tmp) / 'sequential.json'
+                generate_static._write_json(sequential, generate_static.collect_incremental_au_data(base, 'A'))
+                generate_static._write_json(sequential, generate_static.collect_incremental_au_data(sequential, 'B'))
+                multi = Path(tmp) / 'multi.json'
+                generate_static._write_json(multi, generate_static.collect_incremental_meetings(base, ['A', 'B']))
+            self.assertEqual(sequential.read_bytes(), multi.read_bytes())
+
+    def test_cli_repeat_and_drop_exclusive(self):
+        with patch.object(sys, 'argv', ['generate_static', '--base-snapshot', 'base',
+                                        '--meeting-dir', 'A', '--au-meeting-dir', 'B']):
+            args, _ = generate_static.parse_args()
+            self.assertEqual(args.au_meeting_dir, ['A', 'B'])
+        with patch.object(sys, 'argv', ['generate_static', '--base-snapshot', 'base',
+                                        '--meeting-dir', 'A', '--drop-meeting', 'date|venue']):
+            with self.assertRaises(SystemExit) as error:
+                generate_static.main()
+            self.assertEqual(error.exception.code, 2)

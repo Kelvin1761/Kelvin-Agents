@@ -4264,9 +4264,6 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
                    retain_intermediates: bool = True) -> tuple[Path, list[str], list[Path]]:
     """由 live snapshot 剪走已歸檔場次，再串連合併每個場次 → 最終 JSON。
 
-    ⚠️ `generate_static.py` 一次只食一個 `--au-meeting-dir`，所以第二個場次嘅
-    `--base-snapshot` 一定要係第一個嘅輸出，唔係 live cache（會掉咗第一個）。
-
     ⚠️ 剪走一定要喺合併之前做，而且要真做。2026-08-05／08-06 兩個 run 都係
     喺呢一步之後撞牆：歸檔搬走咗 folder，但合併路徑只會**加**場次，於是發佈前
     驗證見到已歸檔場次仲喺 snapshot，正確咁拒絕發佈 —— Cloudflare 連續兩晚
@@ -4357,6 +4354,47 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
             f"其餘所有場次，所以唔做。今次想合併：{[f.name for f in meeting_dirs]}")
 
     merged_dirs = []
+    if len(meeting_dirs) > 1:
+        out_json = WORK_DIR / "merge-batch.json"
+        # A failed attempt must not be mistaken for an output from this run.
+        out_json.unlink(missing_ok=True)
+        cmd = [sys.executable, GENERATE_STATIC,
+               "--base-snapshot", str(current),
+               "--output-json", str(out_json),
+               "--output-html", str(WORK_DIR / "merge-batch.html")]
+        for folder in meeting_dirs:
+            cmd += ["--au-meeting-dir", str(folder)]
+        marker = getattr(sys.modules[__name__], "_progressive_drain_marker", None)
+        batch_timeout = 3600.0
+        if marker is not None:
+            drain_seconds = float(os.environ.get("WC_AU_PUBLICATION_DRAIN_SECONDS", "3600"))
+            # If drain has not started, the full drain window is the worst case:
+            # it could start immediately after this check.
+            try:
+                elapsed = max(0.0, time.time() - marker.stat().st_mtime)
+            except FileNotFoundError:
+                elapsed = 0.0
+            reserve = min(300.0, drain_seconds / 2)
+            batch_timeout = min(batch_timeout, drain_seconds - elapsed - reserve)
+        if batch_timeout > 0:
+            rc, out = run_cmd(cmd, cwd=DASHBOARD_DIR, timeout=batch_timeout)
+        else:
+            rc, out = 124, "drain 時間不足，跳過批次合併"
+        if rc == 0 and out_json.exists():
+            if not retain_intermediates and current.parent == WORK_DIR:
+                if current.name.startswith(("merge-", "pruned")):
+                    current.unlink(missing_ok=True)
+                    current.with_suffix(".html").unlink(missing_ok=True)
+            current = out_json
+            merged_dirs = list(meeting_dirs)
+            for folder in merged_dirs:
+                runlog.step("dashboard-merge", "ok", meeting=folder.name,
+                            snapshot=out_json.name)
+            meeting_dirs = []
+        else:
+            out_json.unlink(missing_ok=True)
+            out_json.with_suffix(".html").unlink(missing_ok=True)
+            runlog.warn(f"批次合併失敗（rc={rc}），改逐場重試：{error_excerpt(out, rc)}")
     for i, folder in enumerate(meeting_dirs, 1):
         out_json = WORK_DIR / f"merge-{i:02d}.json"
         cmd = [sys.executable, GENERATE_STATIC,

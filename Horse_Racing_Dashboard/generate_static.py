@@ -632,8 +632,18 @@ def _meeting_from_directory(meeting_dir):
 
 def collect_incremental_au_data(base_snapshot_path, meeting_dir):
     """Merge one fresh meeting (AU or HKJC) into a published snapshot."""
-    base_snapshot_path = Path(base_snapshot_path)
-    data = load_snapshot(base_snapshot_path)
+    return collect_incremental_meetings(base_snapshot_path, [meeting_dir])
+
+
+def collect_incremental_meetings(base_snapshot_path, meeting_dirs):
+    """Load the base once and apply meetings in the supplied order."""
+    data = load_snapshot(Path(base_snapshot_path))
+    for meeting_dir in meeting_dirs:
+        _merge_incremental_meeting(data, meeting_dir)
+    return data
+
+
+def _merge_incremental_meeting(data, meeting_dir):
     meeting = _meeting_from_directory(meeting_dir)
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
     _attach_meeting_context(meeting, meeting_data, races_data)
@@ -1454,7 +1464,8 @@ def parse_args():
         "--meeting-dir",
         "--au-meeting-dir",
         dest="au_meeting_dir",
-        default="",
+        action="append",
+        default=[],
         help="Meeting folder (AU `2026-09-04 Wyong ...` or HKJC "
              "`2026-09-06_ShaTin`) to merge into --base-snapshot. The old "
              "`--au-meeting-dir` spelling still works.",
@@ -1512,7 +1523,7 @@ def main():
     elif args.drop_meeting:
         data = drop_au_meetings(args.base_snapshot, args.drop_meeting)
     elif args.base_snapshot:
-        data = collect_incremental_au_data(args.base_snapshot, args.au_meeting_dir)
+        data = collect_incremental_meetings(args.base_snapshot, args.au_meeting_dir)
     else:
         data = collect_all_data(args.cache_path)
     

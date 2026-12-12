@@ -16,6 +16,7 @@ from datetime import date
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -2643,3 +2644,63 @@ def test_index_slug_for_prefers_exact_poly_over_turf():
     index = {"sunshine-coast": {}, "sunshine-coast-polytrack": {}}
     assert S.index_slug_for(index, "2026-12-03 Sunshine Coast Poly") == "sunshine-coast-polytrack"
     assert S.index_slug_for(index, "2026-12-03 Sunshine Coast") == "sunshine-coast"
+
+class TestBatchMergeFallback(unittest.TestCase):
+    def test_stuck_batch_times_out_and_fallback_finishes_before_drain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / 'live.json'
+            base.write_text('{"meetings": []}')
+            folders = [root / 'A', root / 'B']
+            for folder in folders:
+                folder.mkdir()
+            marker = root / 'done'
+            marker.touch()
+            deadline = time.time() + 2.0
+            calls = []
+            real_run = S.run_cmd
+            def run(cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    return real_run([sys.executable, '-c', 'import time; time.sleep(10)'], **kwargs)
+                Path(cmd[cmd.index('--output-json') + 1]).write_text('{}')
+                return 0, ''
+            runlog = S.RunLog('morning', date(2026, 12, 12), root / 'run.json')
+            with unittest.mock.patch.object(S, 'WORK_DIR', root), \
+                 unittest.mock.patch.object(S, 'ARCHIVE_ROOT', root / 'Archive'), \
+                 unittest.mock.patch.object(S, '_progressive_drain_marker', marker, create=True), \
+                 unittest.mock.patch.dict(os.environ, {'WC_AU_PUBLICATION_DRAIN_SECONDS': '2'}), \
+                 unittest.mock.patch.object(S, 'download_live_snapshot', return_value=base), \
+                 unittest.mock.patch.object(S, 'run_cmd', side_effect=run):
+                _, _, merged = S.build_snapshot(runlog, folders, recover_unpublished=False)
+            self.assertLess(time.time(), deadline)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(merged, folders)
+            self.assertTrue(any('TIMEOUT' in str(w) for w in runlog.data.get('warnings', [])))
+
+    def test_failed_batch_retries_each_meeting_from_original_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / 'live.json'
+            base.write_text('{"meetings": []}')
+            folders = [root / 'A', root / 'B']
+            for folder in folders:
+                folder.mkdir()
+            calls = []
+            def run(cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    return 1, 'batch failed'
+                Path(cmd[cmd.index('--output-json') + 1]).write_text('{}')
+                return 0, ''
+            runlog = S.RunLog('morning', date(2026, 12, 12), root / 'run.json')
+            with unittest.mock.patch.object(S, 'WORK_DIR', root), \
+                 unittest.mock.patch.object(S, 'ARCHIVE_ROOT', root / 'Archive'), \
+                 unittest.mock.patch.object(S, 'download_live_snapshot', return_value=base), \
+                 unittest.mock.patch.object(S, 'run_cmd', side_effect=run):
+                result, _, merged = S.build_snapshot(runlog, folders, recover_unpublished=False)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[1][calls[1].index('--base-snapshot') + 1], str(base))
+            self.assertEqual(calls[2][calls[2].index('--base-snapshot') + 1], str(root / 'merge-01.json'))
+            self.assertEqual(merged, folders)
+            self.assertEqual(result, root / 'merge-02.json')
