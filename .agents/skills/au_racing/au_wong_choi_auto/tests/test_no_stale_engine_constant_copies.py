@@ -33,8 +33,6 @@ from au_racing_engine import scoring  # noqa: E402
 
 # (file basename, constant name) -> why this one is allowed to be a subset.
 INTENTIONAL_SUBSETS = {
-    ("au_tactical_shadow_test.py", "NEW_TIGHTENING"):
-        "候選收緊實驗，故意只列受影響嘅 leaf",
     ("au_failure_cause_attribution.py", "CONTROL_FEATURE_KEYS"):
         "對照組，故意排除待測 leaf",
     ("au_failure_cohorts.py", "FEATURE_KEYS_FOR_COVERAGE"):
