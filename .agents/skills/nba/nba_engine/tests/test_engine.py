@@ -649,3 +649,28 @@ def test_sidecar_uses_each_leg_effective_model_identity(monkeypatch):
     legacy = leg('C', p_ms4=None, p_ms3=None, p_ms2=None, p_ms=.6)
     assert legacy.p_final == .6
     assert legacy.probability_model_id == model.legacy_probability_model_id()
+
+
+def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
+    from nba_engine import legs as leg_module, featured
+    odds, package = game()
+    package["meta"]["date"] = "2026-11-05T00:00:00Z"
+    for team, roster in package["players"].items():
+        for i, player in enumerate(roster):
+            player["player_id"] = f"{team}{i}"
+            player["position"] = "SG"
+    odds["player_props"]["threes_made"] = {"AAA Star0": {"lines": {"2": "1.5"}}}
+    odds["player_props_two_way"] = {"threes_made": {"AAA Star0": {"1.5": {"over": 1.9, "under": 1.9}}}}
+    original, _ = build_legs(odds, package)
+    shadow_leg = next(l for l in original if l.stat == "FG3M")
+    assert 0 < shadow_leg.p_3pm_bb < 1
+    side = report.sidecar("fixture", odds, package, original, [], None, {})
+    assert next(l for l in side["legs"] if l["market"] == "fg3m")["p_3pm_bb"] is not None
+    over, under = side["two_way_legs"]
+    assert over["p_3pm_bb"] + under["p_3pm_bb"] == pytest.approx(1)
+    with monkeypatch.context() as patch:
+        patch.setattr(leg_module, "_shadow_distribution", lambda *args: (None, "disabled"))
+        baseline, _ = build_legs(odds, package)
+    assert [l.p_final for l in original] == [l.p_final for l in baseline]
+    assert featured.game_pick(odds, original) == featured.game_pick(odds, baseline)
+    assert report.render(odds, package, original, [], None, {}) == report.render(odds, package, baseline, [], None, {})

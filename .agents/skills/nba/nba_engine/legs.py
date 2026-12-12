@@ -15,7 +15,9 @@ from nba_identity import player_name_key
 from nba_minutes import minutes_ratio, minutes_ratio_m2, minutes_ratio_m3
 from nba_schedule import canonical_team_abbr
 
-from . import model
+from . import model, three_point_shadow
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 CATEGORY = {"points": "PTS", "rebounds": "REB", "assists": "AST", "threes_made": "FG3M"}
 LABEL = {"PTS": "PTS", "REB": "REB", "AST": "AST", "FG3M": "3PM"}
@@ -57,6 +59,9 @@ class Leg:
     p_ms3: float | None = None   # MS2 formula on p_s3 —— published (Kelvin 2026-12-02)
     minutes_ratio_m2: float | None = None
     pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
+
+    p_3pm_bb: float | None = None
+    p_3pm_bb_reason: str | None = None
 
     p_s4: float | None = None
     p_ms2_m2: float | None = None
@@ -196,6 +201,42 @@ def _m3_history(package: dict, team: str):
     return raw.get(team) if isinstance(raw.get(team), dict) else {}
 
 
+def _shadow_role(position):
+    pos = str(position or "").upper().strip()
+    return {"PG": "guard", "SG": "guard", "G": "guard", "GUARD": "guard",
+            "SF": "forward", "PF": "forward", "F": "forward", "FORWARD": "forward",
+            "C": "center", "CENTER": "center"}.get(pos)
+
+
+def _shadow_distribution(player, players, tip, fit, ratio):
+    try:
+        dt = datetime.fromisoformat(str(tip).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return None, "invalid_tip"
+        cutoff = dt.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+    except (ValueError, TypeError):
+        return None, "invalid_tip"
+    role = _shadow_role(player.get("position"))
+    if role is None:
+        return None, "unknown_role"
+    totals = three_point_shadow.history_totals((player.get("gamelog") or {}).get("season_log") or {}, cutoff)
+    if totals is None:
+        return None, "missing_history"
+    peers = [three_point_shadow.history_totals((p.get("gamelog") or {}).get("season_log") or {}, cutoff)
+             for roster in players.values() for p in roster
+             if p is not player and str(p.get("player_id")) != str(player.get("player_id"))
+             and _shadow_role(p.get("position")) == role]
+    peers = [p for p in peers if p is not None]
+    rate = three_point_shadow.role_shrunk_rate(totals[0], totals[1],
+                                               sum(p[0] for p in peers), sum(p[1] for p in peers))
+    if rate is None:
+        return None, "missing_role_peers"
+    if fit is None or ratio is None:
+        return None, "missing_projection"
+    pmf, reason = three_point_shadow.probabilities(fit["mu"] * ratio, rate * fit["minutes"] * ratio)
+    return pmf, reason or "ok"
+
+
 def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
     """All scoreable milestone legs of one game, plus counts of what was skipped and why."""
     away, home = odds["away_team"], odds["home_team"]
@@ -288,6 +329,12 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 "mu": round(fit["mu"], 2), "minutes": round(fit["minutes"], 1),
                 "per_minute": None if fit["per_minute"] is None else round(fit["per_minute"], 4),
                 "opponent_factor": round(fit["opponent_factor"], 3), "games": fit["games"]}
+            shadow, shadow_reason = (None, None)
+            if stat == "FG3M":
+                try:  # shadow 出錯唔准拖死出腿（Sol 12-12）
+                    shadow, shadow_reason = _shadow_distribution(p, players, (package.get("meta") or {}).get("date"), fit, ratio_m2 if ratio_m2 is not None else (ratio if ratio is not None else 1.0))
+                except Exception as exc:  # noqa: BLE001
+                    shadow, shadow_reason = None, f"error:{type(exc).__name__}"
             for line_text, price_text in (entry.get("lines") or {}).items():
                 line, price = float(line_text), float(price_text)
                 if not line.is_integer() or line < 1 or price < 1.01:
@@ -308,6 +355,8 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     p_c=model.c_prob(stat, price, hit10),
                     p_s=p_s, p_ms=model.ms_prob(stat, price, p_s),
                     availability=level, flags=list(flags),
+                    p_3pm_bb=sum(shadow[int(line):]) if shadow is not None else None,
+                    p_3pm_bb_reason=shadow_reason,
                     p_s2=p_s2, p_ms2=model.ms2_prob(stat, price, p_s2),
                     minutes_ratio=None if ratio is None else round(ratio, 4), expect=expect,
                     p_s3=p_s3, p_ms3=model.ms2_prob(stat, price, p_s3),
