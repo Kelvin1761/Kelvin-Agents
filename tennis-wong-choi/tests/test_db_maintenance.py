@@ -144,6 +144,29 @@ def test_running_twice_is_a_no_op():
     assert second["bytes_freed"] == 0
 
 
+def test_composite_match_archive_roundtrip_and_research_reader_parity():
+    from types import SimpleNamespace
+    from shared_wong_choi.research_tennis_source import _Reader
+    from tennis_wc.store.payload_archive import read_payload
+
+    conn = _connect()
+    old = '[{"name":"網球", "round":"QF"}]\n'
+    _insert(conn, 1, 'composite', '/mock/upcoming-matches', 'match', 40, old)
+    _insert(conn, 2, 'composite', '/mock/upcoming-matches', 'match', 20, '[{"name":"new"}]')
+    _insert(conn, 3, 'bsd_tennis', '/mock/upcoming-matches', 'match', 40, 'untouched')
+    _insert(conn, 4, 'composite', '/other', 'match', 40, 'untouched too')
+    policy = SimpleNamespace(max_rows_per_match=100, max_raw_bytes=10000, max_json_bytes=10000)
+    before = _Reader(conn, policy, lambda: None).raw(1)
+    assert prune_raw_response_bodies(conn, entity_types=('match',))['rows'] == 1
+    row = conn.execute('SELECT response_json FROM raw_api_responses WHERE id=1').fetchone()
+    assert row[0] == ''
+    assert read_payload(conn, 'raw_response', 1, row[0]).encode() == old.encode()
+    assert _Reader(conn, policy, lambda: None).raw(1) == before
+    assert dict(conn.execute('SELECT id,response_json FROM raw_api_responses')) == {
+        1: '', 2: '[{"name":"new"}]', 3: 'untouched', 4: 'untouched too'}
+    assert prune_raw_response_bodies(conn, entity_types=('match',))['rows'] == 0
+
+
 def test_ranking_payloads_roundtrip_and_independent_latest():
     from tennis_wc.store.payload_archive import read_payload
     conn = _connect()
