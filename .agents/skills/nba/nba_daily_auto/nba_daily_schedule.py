@@ -934,6 +934,16 @@ def _market_ledger(log: Any, action: str, call) -> None:
         log.step("market_ledger", "ok", action=action, detail=detail)
 
 
+def _sgm_value_step(log, snapshot, target_date, event_starts):
+    """Research quotes are best effort, including timing and logging."""
+    try:
+        started = _time.monotonic()
+        _market_ledger(log, "record_sgm_value", lambda: market_ledger.record_sgm_value(
+            snapshot, target_date, event_starts=event_starts, step_started=started))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _record_no_prediction_ledger(
     written_off: "no_prediction.NoPredictionScope", target_date: str, log: Any
 ) -> None:
@@ -1678,6 +1688,7 @@ def run_pregame(
 
     if no_material_change:
         log.step("dashboard", "refresh_skipped_no_material_change")
+        _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
         return "complete"
 
     if freshness_role is FreshnessRole.FINAL_REFRESH:
@@ -1700,6 +1711,7 @@ def run_pregame(
             log.step("telegram_morning_update", str(sent.get("status") or "unknown"))
         else:
             log.step("dashboard", "final_refresh_no_slip_change")
+        _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
         return "complete"
 
     is_preseason = season_context["automation_mode"] == "shadow"
@@ -1737,6 +1749,7 @@ def run_pregame(
             "preseason_shadow",
             notify_status=shadow_notice.get("status"),
         )
+        _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
         return "shadow_complete"
 
     exported = export_nba_snapshot(PROJECT_ROOT, target_date=target_date, firewall=card_firewall(snapshot))
@@ -1775,6 +1788,7 @@ def run_pregame(
             recommendations=len(exported.get("recommendations") or []),
         )
     _send_featured_card(target_date, snapshot, log)
+    _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
     return "complete"
 
 
@@ -1926,10 +1940,10 @@ def results_due(folder: Path, target_date: str, now: datetime, *, rows=None, att
             continue
         if row.get("row_type") == "settlement" and row.get("outcome") in {"hit", "miss", "void"}:
             settled.add(market_ledger._leg_key(row))
-        elif (row.get("row_type") in {"model_obs", "sgm_obs"}
+        elif (row.get("row_type") in {"model_obs", "sgm_obs", "sgm_value_obs"}
               and row.get("snapshot_role") in {"production", "final_refresh"}
               and market_ledger._pre_tip(row)):
-            legs = row.get("legs", []) if row["row_type"] == "sgm_obs" else [row]
+            legs = row.get("legs", []) if row["row_type"] in {"sgm_obs", "sgm_value_obs"} else [row]
             for leg in legs:
                 wanted.setdefault(tag, set()).add(market_ledger._leg_key({**leg, "game_tag":tag, "target_date":target_date}))
     due = []
