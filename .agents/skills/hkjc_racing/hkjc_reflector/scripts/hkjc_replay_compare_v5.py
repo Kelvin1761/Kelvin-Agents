@@ -32,7 +32,10 @@ except ImportError:
     sys.path.insert(0, "/Users/imac/Antigravity-repo/.agents/skills/shared_racing")
     from eval_metrics import race_metrics  # noqa: E402
 
-AUC_GUARD = -0.0015   # v5.1：場內 AUC Δ 95% CI 下界要高過呢個（EXP-20261122-33）
+AUC_GUARD = -0.0015          # v5.1：場內 AUC Δ 95% CI 下界要高過呢個（EXP-20261122-33）
+GOLD_GOOD_GUARD_PP = -1.0    # v5.1：Gold、Good 點估計要高過呢個（pp，EXP-20261122-33）
+TOP2_PL_GUARD = 0.0          # v5.2：爭勝馬頭二 PL 損失 Δ 95% CI 下界要 ≤ 0（EXP-20261123-03）
+BOOTSTRAP = 2000
 WIN = {"dev": ("2020-09-01", "2024-07-31"), "holdout": ("2024-09-01", "2026-07-31"), "terminal": ("2026-08-01", "2099-12-31")}
 
 
@@ -113,9 +116,218 @@ def top2_loss(r, pos, ids, cset, b):
     i1, i2 = order[0], order[1]
     z = b * (rr - rr.mean())
     z = z - z.max()
-    e = np.exp(z)
-    s = e.sum()
-    return float(-(np.log(e[i1] / s) + np.log(e[i2] / (s - e[i1]))))
+    log_s1 = float(np.log(np.exp(z).sum()))
+    rem = np.delete(z, i1)
+    m2 = float(rem.max())
+    log_s2 = m2 + float(np.log(np.exp(rem - m2).sum()))
+    return float(-((z[i1] - log_s1) + (z[i2] - log_s2)))
+
+
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float, np.number)) and not isinstance(value, (bool, np.bool_)) and bool(np.isfinite(value))
+
+
+def v52_guardrail_verdict(*, auc_ci_low: float, gold_delta_pp: float,
+                          good_delta_pp: float, top2_pl_ci_low: float) -> dict:
+    """HKJC v5.2 護欄 2（場內 AUC CI 下界＋Gold/Good 點估計）同護欄 4（爭勝馬頭二 PL）唯一判決入口。"""
+    thresholds = {
+        "auc_ci_low_gt": AUC_GUARD,
+        "gold_good_pp_gt": GOLD_GOOD_GUARD_PP,
+        "top2_pl_ci_low_le": TOP2_PL_GUARD,
+    }
+    if not all(_is_finite_number(v) for v in (auc_ci_low, gold_delta_pp, good_delta_pp, top2_pl_ci_low)):
+        return {
+            "passed": False,
+            "guardrail_2": False,
+            "guardrail_4": False,
+            "checks": {
+                "auc_ci_low_gt_guard": False,
+                "gold_point_gt_guard": False,
+                "good_point_gt_guard": False,
+                "top2_pl_ci_low_le_0": False,
+            },
+            "thresholds": thresholds,
+        }
+    auc_ok = bool(float(auc_ci_low) > AUC_GUARD)
+    gold_ok = bool(float(gold_delta_pp) > GOLD_GOOD_GUARD_PP)
+    good_ok = bool(float(good_delta_pp) > GOLD_GOOD_GUARD_PP)
+    g2 = bool(auc_ok and gold_ok and good_ok)
+    g4 = bool(float(top2_pl_ci_low) <= TOP2_PL_GUARD)
+    return {
+        "passed": bool(g2 and g4),
+        "guardrail_2": g2,
+        "guardrail_4": g4,
+        "checks": {
+            "auc_ci_low_gt_guard": auc_ok,
+            "gold_point_gt_guard": gold_ok,
+            "good_point_gt_guard": good_ok,
+            "top2_pl_ci_low_le_0": g4,
+        },
+        "thresholds": thresholds,
+    }
+
+
+def _normalize_race_map(races) -> dict:
+    if isinstance(races, dict):
+        return dict(races)
+    out = {}
+    for row in races:
+        key = (row["meeting"], row["race"])
+        if key in out:
+            raise ValueError(f"duplicate race key: {key}")
+        out[key] = row
+    return out
+
+
+def _picks_for_race(x: dict) -> list:
+    if x.get("picks"):
+        return list(x["picks"])
+    hs = [h for h in x["horses"] if h.get("pos")]
+    return [h["n"] for h in sorted(hs, key=lambda h: (-float(h["raw"]), h["n"]))]
+
+
+def evaluate_v52_guardrails(
+    base_races,
+    cand_races,
+    *,
+    keys=None,
+    top2_beta=None,
+    bootstrap: int = BOOTSTRAP,
+    seed: int = 0,
+) -> dict:
+    """Evaluate HKJC v5.2 guardrails (護欄 2 & 護欄 4) on paired race records.
+
+    Single reusable entry point shared across replay and forward adjudication.
+    Caller must supply `top2_beta` as `(tb, tc)` or `callable(key) -> (tb, tc)`
+    so top-2 Plackett-Luce slopes are never fit in-sample on the evaluation window.
+    """
+    B = _normalize_race_map(base_races)
+    C = _normalize_race_map(cand_races)
+    if keys is None:
+        if set(B) != set(C):
+            raise ValueError("unpaired baseline and candidate races")
+        keys = sorted(B, key=lambda k: (B[k]["date"], k))
+    else:
+        keys = list(keys)
+    if top2_beta is None:
+        raise ValueError("top2_beta is required")
+    beta_fn = top2_beta if callable(top2_beta) else (lambda _k: top2_beta)
+
+    rows = []
+    auc_races = 0
+    top2_races = 0
+    for k in keys:
+        if k not in B or k not in C:
+            raise ValueError(f"missing paired race: {k}")
+        bx, cx = B[k], C[k]
+        if bx.get("date") != cx.get("date"):
+            raise ValueError(f"date mismatch for race: {k}")
+        bhs = [h for h in bx.get("horses") or [] if h.get("pos")]
+        chs = [h for h in cx.get("horses") or [] if h.get("pos")]
+        if any(not _is_finite_number(h.get("raw")) for h in (*bhs, *chs)):
+            raise ValueError(f"non-finite raw score for race: {k}")
+        b_pos = {h["n"]: int(h["pos"]) for h in bhs}
+        c_pos = {h["n"]: int(h["pos"]) for h in chs}
+        if len(b_pos) != len(bhs) or len(c_pos) != len(chs) or b_pos != c_pos:
+            raise ValueError(f"runner/placing mismatch for race: {k}")
+        if sum(1 for p in b_pos.values() if p <= 3) < 3:
+            continue
+        top = [n_ for n_, p in b_pos.items() if p <= 3]
+        mb = race_metrics(_picks_for_race(bx), top, actual_pos=b_pos)
+        mc = race_metrics(_picks_for_race(cx), top, actual_pos=b_pos)
+        ab, ac = auc(bx), auc(cx)
+        if ab is not None and ac is not None:
+            auc_races += 1
+            auc_d = ac - ab
+        else:
+            auc_d = 0.0
+        t2d = 0.0
+        if _top2_ok(bx):
+            rb2, pos2, ids2 = _top2_parts(bx)
+            cmap = {h["n"]: float(h["raw"]) for h in chs}
+            rc2 = np.array([cmap[n_] for n_ in ids2], dtype=float)
+            cs2 = _top4(rb2, ids2) | _top4(rc2, ids2)
+            if len(cs2) >= 2:
+                tb, tc = beta_fn(k)
+                if not (_is_finite_number(tb) and _is_finite_number(tc)):
+                    raise ValueError("non-finite top2_beta")
+                t2d = top2_loss(rc2, pos2, ids2, cs2, float(tc)) - top2_loss(rb2, pos2, ids2, cs2, float(tb))
+                top2_races += 1
+        rows.append({
+            "k": k,
+            "date": bx["date"],
+            "gold": float(mc["gold"]) - float(mb["gold"]),
+            "good": float(mc["good_positional"]) - float(mb["good_positional"]),
+            "auc": float(auc_d),
+            "t2": float(t2d),
+        })
+
+    thresholds = {
+        "auc_ci_low_gt": AUC_GUARD,
+        "gold_good_pp_gt": GOLD_GOOD_GUARD_PP,
+        "top2_pl_ci_low_le": TOP2_PL_GUARD,
+    }
+    if not rows or auc_races == 0 or top2_races == 0:
+        return {
+            "status": "unavailable",
+            "ruler": "hkjc_replay_compare_v5.2",
+            "passed": False,
+            "guardrail_2": False,
+            "guardrail_4": False,
+            "reason": "insufficient_races_for_v52_guardrail",
+            "races": len(rows),
+            "days": len({r["date"] for r in rows}),
+            "auc_races": auc_races,
+            "top2_races": top2_races,
+            "thresholds": thresholds,
+        }
+
+    days = sorted({r["date"] for r in rows})
+    by_day = defaultdict(list)
+    for i, r in enumerate(rows):
+        by_day[r["date"]].append(i)
+    gold_arr = np.array([r["gold"] for r in rows], dtype=float)
+    good_arr = np.array([r["good"] for r in rows], dtype=float)
+    auc_arr = np.array([r["auc"] for r in rows], dtype=float)
+    t2_arr = np.array([r["t2"] for r in rows], dtype=float)
+
+    rng = np.random.default_rng(seed)
+    bs_a = np.empty(bootstrap, dtype=float)
+    bs_t2 = np.empty(bootstrap, dtype=float)
+    for b_idx in range(bootstrap):
+        ii = np.concatenate([by_day[days[j]] for j in rng.integers(0, len(days), len(days))])
+        bs_a[b_idx] = auc_arr[ii].mean()
+        bs_t2[b_idx] = t2_arr[ii].mean()
+
+    auc_lo, auc_hi = map(float, np.percentile(bs_a, [2.5, 97.5]))
+    t2_lo, t2_hi = map(float, np.percentile(bs_t2, [2.5, 97.5]))
+    gold_pp = float(gold_arr.mean() * 100.0)
+    good_pp = float(good_arr.mean() * 100.0)
+    verdict = v52_guardrail_verdict(
+        auc_ci_low=auc_lo,
+        gold_delta_pp=gold_pp,
+        good_delta_pp=good_pp,
+        top2_pl_ci_low=t2_lo,
+    )
+    return {
+        "status": "available",
+        "ruler": "hkjc_replay_compare_v5.2",
+        **verdict,
+        "races": len(rows),
+        "days": len(days),
+        "auc_races": auc_races,
+        "top2_races": top2_races,
+        "bootstrap_replicates": int(bootstrap),
+        "seed": int(seed),
+        "metrics": {
+            "auc_delta": float(auc_arr.mean()),
+            "auc_ci": [auc_lo, auc_hi],
+            "gold_delta_pp": gold_pp,
+            "good_delta_pp": good_pp,
+            "top2_pl_delta": float(t2_arr.mean()),
+            "top2_pl_ci": [t2_lo, t2_hi],
+        },
+    }
 
 
 def _top2_ok(x):
@@ -202,7 +414,7 @@ def main():
     HT = np.array([r["hit"] for r in rows], dtype=float)
     rng = np.random.default_rng(0)
     bs_l, bs_m, bs_a, bs_t2, bs_h = [], [], [], [], []
-    for _ in range(2000):
+    for _ in range(BOOTSTRAP):
         ii = np.concatenate([by_day[days[j]] for j in rng.integers(0, len(days), len(days))])
         bs_l.append(dl[ii].sum() / nn[ii].sum())
         bs_m.append(M[ii].mean(0))
@@ -234,12 +446,14 @@ def main():
     # Gold／Good 只做明顯傷害護欄（點估計 > −1.0pp）。舊 v5 護欄照印，方便對照。
     auc_lo = np.percentile(bs_a, 2.5)
     pts = M.mean(0) * 100
-    pass2 = auc_lo > AUC_GUARD and pts[0] > -1.0 and pts[1] > -1.0
-    old_pass2 = lo_m[0] > -1.0 and lo_m[1] > -1.0
+    old_pass2 = lo_m[0] > GOLD_GOOD_GUARD_PP and lo_m[1] > GOLD_GOOD_GUARD_PP
     pass3 = (null > d_ll).mean() >= 0.95
     # v5.2 頭二護欄（EXP-20261123-03）：爭勝馬頭二 PL 損失唔准顯著變差（95% CI 下界 > 0 = 差咗 → REJECT）
     t2_lo, t2_hi = np.percentile(bs_t2, [2.5, 97.5])
-    pass4 = t2_lo <= 0
+    guard = v52_guardrail_verdict(auc_ci_low=auc_lo, gold_delta_pp=pts[0],
+                                  good_delta_pp=pts[1], top2_pl_ci_low=t2_lo)
+    pass2 = guard["guardrail_2"]
+    pass4 = guard["guardrail_4"]
     print(f"窗 {window}：{len(rows)} 場、{len(days)} 日｜v5 校準（baseline）{par(rows[0]['k'])[0]}" if rows else "冇場")
     print(f"baseline 絕對 log-loss（每匹）{sum(ll(B[r['k']], par(r['k'])[0])[0] for r in rows) / nn.sum():.5f}")
     print(f"Δlog-loss（每匹）{d_ll:+.5f} [{np.percentile(bs_l, 2.5):+.5f},{np.percentile(bs_l, 97.5):+.5f}]｜好過 null {(null > d_ll).mean() * 100:.0f}%")

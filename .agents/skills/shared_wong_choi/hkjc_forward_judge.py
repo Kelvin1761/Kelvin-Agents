@@ -71,8 +71,68 @@ def verified_sample(arm, seal_path, meetings_root, *, core=None, observation_roo
     return rebuilt
 
 
+def _load_v5_ruler():
+    """Import the single canonical HKJC replay ruler v5.2 module."""
+    import sys
+    reflector = Path(__file__).resolve().parents[1] / 'hkjc_racing' / 'hkjc_reflector' / 'scripts'
+    if str(reflector) not in sys.path:
+        sys.path.insert(0, str(reflector))
+    import hkjc_replay_compare_v5
+    return hkjc_replay_compare_v5
+
+
+def _guardrail_state(ev):
+    """Return ('ok' | 'failed' | 'unavailable', reason) from v5.2 guardrail output."""
+    guard = ev.get('guardrail') if isinstance(ev, dict) else None
+    if not isinstance(guard, dict) or guard.get('status') != 'available':
+        reason = guard.get('reason') if isinstance(guard, dict) and guard.get('reason') else 'guardrail_unavailable'
+        return 'unavailable', reason
+    if guard.get('passed') is True and guard.get('guardrail_2') is True and guard.get('guardrail_4') is True:
+        return 'ok', None
+    return 'failed', 'v52_guardrail_failed'
+
+
+def _market_state(ev):
+    """Return ('ok' | 'worsened' | 'unavailable', reason) from m3 market_ruler output."""
+    mkt = ev.get('market') if isinstance(ev, dict) else None
+    if not isinstance(mkt, dict) or mkt.get('status') != 'available':
+        return 'unavailable', 'market_unavailable'
+    gap = mkt.get('gap_change')
+    counted = mkt.get('counted_races')
+    if type(gap) not in (int, float) or not math.isfinite(gap):
+        return 'unavailable', 'market_unavailable'
+    if counted is not None and (type(counted) is not int or counted <= 0):
+        return 'unavailable', 'market_unavailable'
+    if gap > 0:
+        return 'worsened', 'market_gap_worsened'
+    return 'ok', None
+
+
+def _counts_summary(ev):
+    stats = ev.get('statistics') if isinstance(ev, dict) and isinstance(ev.get('statistics'), dict) else {}
+    guard = ev.get('guardrail') if isinstance(ev, dict) and isinstance(ev.get('guardrail'), dict) else {}
+    mkt = ev.get('market') if isinstance(ev, dict) and isinstance(ev.get('market'), dict) else {}
+    return {
+        'statistics_races': stats.get('races'),
+        'statistics_days': stats.get('days'),
+        'guardrail_races': guard.get('races'),
+        'guardrail_days': guard.get('days'),
+        'market_total_races': mkt.get('total_races'),
+        'market_common_races': mkt.get('common_races'),
+        'market_counted_races': mkt.get('counted_races'),
+        'market_counted_days': mkt.get('counted_days'),
+        'market_warmup_days': mkt.get('warmup_days'),
+    }
+
+
 def evaluate_sealed(arm, seal_path, meetings_root, *, core=None, observation_root=None):
-    """Return statistics and m3 market comparison; all outcomes read after verification."""
+    """Return statistics, m3 market comparison, and v5.2 guardrails; all outcomes read after verification.
+
+    Note on ``market_ruler`` warm-up: ``market_ruler.evaluate`` consumes its first
+    ``WARMUP_DAYS`` (20) distinct race days for walk-forward calibration before
+    scoring ``gap_change`` (so a 23-race, 23-day set counts 3 post-warmup races).
+    Both sealed totals and post-warmup counted N are reported explicitly.
+    """
     if core is None:
         import sys
         reflector = forward._RACING.parent / 'race_reflector' / 'scripts'
@@ -86,7 +146,7 @@ def evaluate_sealed(arm, seal_path, meetings_root, *, core=None, observation_roo
         if path is None or Path(path).suffix.lower() != '.json':
             raise ValueError('results_unavailable')
         results[meeting] = core.load_structured_results('hkjc', Path(path))
-    base, candidate = [], []
+    outcomes = []
     for race in races:
         outcome = results[race['meeting']].get(race['race'])
         if not outcome or outcome.get('scratched_horse_numbers') or outcome.get('scratched_horse_names'):
@@ -95,38 +155,102 @@ def evaluate_sealed(arm, seal_path, meetings_root, *, core=None, observation_roo
         outcome_by_no = {row['horse_no']: row for row in rows}
         if len(outcome_by_no) != len(rows) or set(outcome_by_no) != {row['horse_no'] for row in race['rows']}:
             raise ValueError('incomplete_result_field')
-        for side, target in (('a', base), ('b', candidate)):
+        for row in race['rows']:
+            row['winner'] = outcome_by_no[row['horse_no']]['placing'] == 1
+        outcomes.append(outcome_by_no)
+    stats = paired_logloss(races)
+    base, candidate = [], []
+    guard_base, guard_cand = [], []
+    for race, outcome_by_no in zip(races, outcomes):
+        ordered_rows = sorted(race['rows'], key=lambda r: r['horse_no'])
+        meta = {k: race[k] for k in ('date', 'meeting', 'race')}
+        for side, m_target, g_target in (('a', base, guard_base), ('b', candidate, guard_cand)):
             market_rows = []
-            for row in race['rows']:
+            guard_horses = []
+            for row in ordered_rows:
                 result = outcome_by_no[row['horse_no']]
-                row['winner'] = result['placing'] == 1
                 try:
                     price = float(result['odds'])
                     if not math.isfinite(price) or price <= 1:
                         price = None
                 except (TypeError, ValueError):
                     price = None
+                ability = math.log(row[side])
                 market_rows.append({'name': str(row['horse_no']), 'pos': result['placing'],
-                                    'ability': math.log(row[side]), 'sp': price})
-            target.append({k: race[k] for k in ('date', 'meeting', 'race')} | {'rows': market_rows})
-    stats = paired_logloss(races)
-    market = {'status': 'market_unavailable'}
+                                    'ability': ability, 'sp': price})
+                guard_horses.append({'n': row['horse_no'], 'pos': result['placing'], 'raw': ability})
+            m_target.append(meta | {'rows': market_rows})
+            g_target.append(meta | {'horses': guard_horses})
+    market = {
+        'status': 'market_unavailable',
+        'total_races': len(races),
+        'common_races': None,
+        'counted_races': None,
+        'counted_days': None,
+        'warmup_days': None,
+        'warmup_excluded_races': None,
+    }
     try:
         import market_ruler
+        warmup_days = getattr(market_ruler, 'WARMUP_DAYS', None)
         result = market_ruler.evaluate(base, candidate)
         gap = result['paired']['gap_change']
         value = gap.get('dll_per_race')
-        if (result.get('common_races') == len(races) and not result.get('mismatched_races')
-                and not result.get('fit_failures') and value is not None and math.isfinite(value)):
-            market = {'status': 'available', 'gap_change': value, 'details': gap}
+        common_races = result.get('common_races')
+        counted_races = gap.get('races') if type(gap.get('races')) is int else None
+        counted_days = gap.get('days') if type(gap.get('days')) is int else None
+        excluded = (common_races - counted_races) if (type(common_races) is int and type(counted_races) is int) else None
+        market.update({
+            'common_races': common_races,
+            'counted_races': counted_races,
+            'counted_days': counted_days,
+            'warmup_days': warmup_days,
+            'warmup_excluded_races': excluded,
+        })
+        if (common_races == len(races) and not result.get('mismatched_races')
+                and not result.get('fit_failures') and value is not None and math.isfinite(value)
+                and (counted_races is None or counted_races > 0)):
+            market.update({'status': 'available', 'gap_change': value, 'details': gap})
     except (ImportError, KeyError, ValueError, TypeError, ArithmeticError):
         pass
-    return {'statistics': stats, 'market': market, 'guardrail': 'guardrail_unavailable',
-            'verdict': 'UNDETERMINED', 'reason': 'guardrail_unavailable'}
+    guardrail = {
+        'status': 'unavailable',
+        'ruler': 'hkjc_replay_compare_v5.2',
+        'passed': False,
+        'guardrail_2': False,
+        'guardrail_4': False,
+        'reason': 'guardrail_unavailable',
+    }
+    try:
+        v5 = _load_v5_ruler()
+        # Inputs are pre-registered log-probabilities (`beta_win * raw + const`), so
+        # `top2_beta=(1.0, 1.0)` applies Plackett-Luce directly without in-sample fitting.
+        guardrail = v5.evaluate_v52_guardrails(guard_base, guard_cand, top2_beta=(1.0, 1.0))
+    except (ImportError, KeyError, ValueError, TypeError, ArithmeticError):
+        pass
+    ev = {'statistics': stats, 'market': market, 'guardrail': guardrail}
+    ev['counts'] = _counts_summary(ev)
+    g_state, g_reason = _guardrail_state(ev)
+    m_state, m_reason = _market_state(ev)
+    if g_state == 'unavailable':
+        verdict, reason = 'UNDETERMINED', g_reason
+    elif g_state == 'failed':
+        verdict, reason = 'NO_PASS', g_reason
+    elif m_state == 'unavailable':
+        verdict, reason = 'UNDETERMINED', m_reason
+    elif m_state == 'worsened':
+        verdict, reason = 'NO_PASS', m_reason
+    elif stats['delta_logloss'] >= 0:
+        verdict, reason = 'NO_PASS', 'insufficient_evidence'
+    else:
+        verdict, reason = 'PENDING_FAMILY', 'awaiting_family_holm'
+    ev['verdict'] = verdict
+    ev['reason'] = reason
+    return ev
 
 
 def family_statistics(family, evaluations):
-    """Compute Holm with the pre-registered family size; never issue a PASS."""
+    """Compute Holm with the pre-registered family size and enforce v5.2 guardrails + m3 market gate."""
     from holm import holm
     m = len(family['members'])
     if not m or len(evaluations) > m or family.get('alpha') != 0.05 or family.get('correction') != 'holm':
@@ -140,8 +264,31 @@ def family_statistics(family, evaluations):
     for i in range(m - len(evaluations)):
         pvalues[f'~missing-{i}'] = 1.0
     adjusted = holm(pvalues, 0.05)
-    return {arm_id: {'holm': adjusted[arm_id], 'verdict': 'UNDETERMINED',
-                     'reason': 'guardrail_unavailable'} for arm_id in evaluations}
+    out = {}
+    for arm_id, ev in evaluations.items():
+        holm_entry = adjusted[arm_id]
+        counts = _counts_summary(ev)
+        if not isinstance(ev, dict) or not isinstance(ev.get('statistics'), dict):
+            verdict = 'UNDETERMINED'
+            reason = (ev.get('reason') if isinstance(ev, dict) and ev.get('reason') else 'expired_missing_sample')
+        else:
+            g_state, g_reason = _guardrail_state(ev)
+            m_state, m_reason = _market_state(ev)
+            delta = ev['statistics'].get('delta_logloss')
+            if g_state == 'unavailable':
+                verdict, reason = 'UNDETERMINED', g_reason
+            elif g_state == 'failed':
+                verdict, reason = 'NO_PASS', g_reason
+            elif m_state == 'unavailable':
+                verdict, reason = 'UNDETERMINED', m_reason
+            elif m_state == 'worsened':
+                verdict, reason = 'NO_PASS', m_reason
+            elif type(delta) in (int, float) and math.isfinite(delta) and delta < 0 and holm_entry['reject']:
+                verdict, reason = 'PASS', 'paper_improvement_kelvin_decides'
+            else:
+                verdict, reason = 'NO_PASS', 'insufficient_evidence'
+        out[arm_id] = {'holm': holm_entry, 'verdict': verdict, 'reason': reason, 'counts': counts}
+    return out
 
 
 def _judge_family(family_id, root, meetings_root, *, today=None, core=None, observation_root=None):
@@ -218,6 +365,9 @@ def _judge_family(family_id, root, meetings_root, *, today=None, core=None, obse
             stats = family_statistics(family, evaluations)
             for aid in evaluations:
                 evaluations[aid]['family'] = stats[aid]['holm']
+                evaluations[aid]['verdict'] = stats[aid]['verdict']
+                evaluations[aid]['reason'] = stats[aid]['reason']
+                evaluations[aid]['counts'] = stats[aid]['counts']
             result = {'state': 'evaluated', 'family_id': family_id, 'family_sha256': family['sha256'],
                       'closure': closure, 'rejected': rejected, 'evaluations': evaluations}
             with unchanged_observations():
