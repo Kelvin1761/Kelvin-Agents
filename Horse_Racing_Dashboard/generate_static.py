@@ -944,15 +944,21 @@ def _merge_sports_feed(cached, fresh, today=None):
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', [])}
         )
-        lb_fresh_days -= set(fresh_tracking.get('ladbrokes_failed_days', []))
-        if 'ladbrokes_read_ids' in fresh_tracking:
-            lb_fresh_days = set(fresh_tracking.get('ladbrokes_cleared_days', []))
+        if 'ladbrokes_failed_ids' not in fresh_tracking:
+            lb_fresh_days -= set(fresh_tracking.get('ladbrokes_failed_days', []))
+            if 'ladbrokes_read_ids' in fresh_tracking:
+                lb_fresh_days = set(fresh_tracking.get('ladbrokes_cleared_days', []))
+        lb_failed_ids = set(fresh_tracking.get('ladbrokes_failed_ids', []))
+        lb_failed_ids -= set(fresh_tracking.get('ladbrokes_excluded_ids', []))
+        lb_failed_ids -= set(fresh_tracking.get('ladbrokes_read_ids', []))
+        lb_failed_ids = {i for i in lb_failed_ids if not any(i.startswith(f'nba:{day}:') for day in fresh_tracking.get('ladbrokes_cleared_days', []))}
         lb_fresh_ids = (set(fresh_tracking.get('ladbrokes_read_ids', []))
                         | {r['id'] for r in fresh_tracking.get('ladbrokes_records', [])}
                         | {r['id'] for r in fresh_tracking.get('ladbrokes_activity', [])})
         lb = {
             r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', [])
-            if r.get('day') not in lb_fresh_days and r.get('id') not in lb_fresh_ids
+            if (r.get('day') not in lb_fresh_days or r.get('id') in lb_failed_ids) and r.get('id') not in lb_fresh_ids
+            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', [])
         }
         lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', [])})
         nba['tracking']['ladbrokes_records'] = sorted(lb.values(), key=lambda r: (r.get('day', ''), r['id']))
@@ -960,7 +966,8 @@ def _merge_sports_feed(cached, fresh, today=None):
         lb_record_ids = {r['id'] for r in nba['tracking']['ladbrokes_records']}
         lb_act = {
             r['id']: r for r in (old_tracking or {}).get('ladbrokes_activity', [])
-            if r.get('day') not in lb_fresh_days and r.get('id') not in lb_fresh_ids
+            if (r.get('day') not in lb_fresh_days or r.get('id') in lb_failed_ids) and r.get('id') not in lb_fresh_ids
+            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', [])
             and (r.get('decision') != 'BET' or r.get('id') in lb_record_ids)
         }
         lb_act.update({r['id']: r for r in fresh_tracking.get('ladbrokes_activity', [])})

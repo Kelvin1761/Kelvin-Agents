@@ -359,7 +359,7 @@ def build_tracking(roots, ledger_root, firewall):
                 folders.setdefault(day, []).append(folder)
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
-    ladbrokes_read_ids, ladbrokes_cleared_days = set(), set()
+    ladbrokes_read_ids, ladbrokes_failed_ids, ladbrokes_excluded_ids, ladbrokes_cleared_days = set(), set(), set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -381,6 +381,7 @@ def build_tracking(roots, ledger_root, firewall):
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
+        ladbrokes_excluded_ids.update(f'nba:{day}:{tag}:ladbrokes_sgm' for tag in excluded if tag is not None)
         if None in excluded:
             if day >= '2026-12-04':
                 ladbrokes_scanned_days.add(day)
@@ -392,6 +393,7 @@ def build_tracking(roots, ledger_root, firewall):
         for tag, report, _o, _p in publications:
             bet_return_reports.setdefault((day, tag), []).append(report)
         if day >= '2026-12-04':
+            ladbrokes_scanned_days.add(day)
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
             reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
             for folder in sources:
@@ -474,9 +476,10 @@ def build_tracking(roots, ledger_root, firewall):
                         ladbrokes_seen.add(identity)
                         ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
-                        read_ok = False
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
-                        ladbrokes_failed_days.add(day)
+                        if not read_ok:
+                            ladbrokes_failed_days.add(day)
+                            ladbrokes_failed_ids.add(file_id)
                     finally:
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)
@@ -625,8 +628,10 @@ def build_tracking(roots, ledger_root, firewall):
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'bet_return_days': bet_return_days,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
-            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days - ladbrokes_failed_days),
+            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
             'ladbrokes_failed_days': sorted(ladbrokes_failed_days),
+            'ladbrokes_failed_ids': sorted(ladbrokes_failed_ids - ladbrokes_read_ids - ladbrokes_excluded_ids),
+            'ladbrokes_excluded_ids': sorted(ladbrokes_excluded_ids),
             'ladbrokes_read_ids': sorted(ladbrokes_read_ids),
             'ladbrokes_cleared_days': sorted(ladbrokes_cleared_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),

@@ -783,10 +783,10 @@ def test_ladbrokes_corrupt_file_keeps_cached_day(tmp_path):
     folder.mkdir()
     (folder / 'Ladbrokes_SGM_BAD.json').write_text('{broken')
     fresh = build_tracking([tmp_path], tmp_path, lambda *args, **kwargs: True)
-    old_row = {'id': 'old', 'day': day, 'state': 'pending'}
+    old_row = {'id': f'nba:{day}:BAD:ladbrokes_sgm', 'day': day, 'state': 'pending'}
     old = {'ladbrokes_records': [old_row], 'ladbrokes_activity': []}
     result = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
-    assert day not in fresh['ladbrokes_scanned_days']
+    assert day in fresh['ladbrokes_scanned_days']
     assert result['ladbrokes_records'] == [old_row]
 
 
@@ -811,3 +811,28 @@ def test_ladbrokes_mixed_success_replaces_only_read_id(tmp_path):
     assert fresh['ladbrokes_read_ids'] == [a]
     assert [row['id'] for row in result['ladbrokes_records']] == [b]
     assert {row['id']: row['decision'] for row in result['ladbrokes_activity']} == {a: 'NO_BET', b: 'BET'}
+
+
+def test_ladbrokes_missing_excluded_game_clears_cached_bet_and_activity(tmp_path):
+    from generate_static import _merge_sports_feed
+
+    day = '2026-12-05'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    (folder / 'Ladbrokes_SGM_A.json').write_text(json.dumps({
+        'target_date': day, 'tag': 'A', 'decision': 'NO_BET', 'odds': 1.9,
+        'captured_at': '2026-12-04T10:00:00+00:00',
+        'event_start_time': '2026-12-05T11:10:00+00:00',
+    }))
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    (ledger / f'{day}.jsonl').write_text(json.dumps(
+        {'row_type': 'no_prediction', 'target_date': day, 'game_tag': 'B'}) + '\n')
+    a, b = (f'nba:{day}:{tag}:ladbrokes_sgm' for tag in ('A', 'B'))
+    old = {'ladbrokes_records': [{'id': i, 'day': day, 'state': 'pending'} for i in (a, b)],
+           'ladbrokes_activity': [{'id': i, 'day': day, 'decision': 'BET'} for i in (a, b)]}
+    fresh = build_tracking([tmp_path], tmp_path, lambda *args, **kwargs: True)
+    result = _merge_sports_feed({'sports': {'nba': {'tracking': old}}},
+                                {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert result['ladbrokes_records'] == []
+    assert [(row['id'], row['decision']) for row in result['ladbrokes_activity']] == [(a, 'NO_BET')]
