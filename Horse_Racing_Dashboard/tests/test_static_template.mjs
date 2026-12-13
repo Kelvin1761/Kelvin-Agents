@@ -3332,6 +3332,22 @@ test('Bet Return cards share the SGM card layout, jerseys, both book links, and 
   assert.match(br,/得分 25\+/); assert.match(br,/<b>31<\/b><small>實際<\/small>/); assert.match(br,/1 \/ 2 腳命中/);
 });
 
+test('Bet Return legs open the same 點解揀 panel as SGM, with the Bet Return rule note and no banker ticks',()=>{
+  const why={p_s:.9,p_final:.8,l10:[27,22,18],avg:22.3,p_l10_base_rate:.9,hit_l5:1,cov:.2,rule:null};
+  const pick={target_date:'2026-01-01',platform:'Ladbrokes',leg_count:4,game_tag:'TOR_OKC',odds:2.52,p_win:.39,p_one_miss:.41,bet_edge:-.01,ev_bonus:.26,ev_cash:.39,state:'pending',legs:[
+    {player:'Scottie Barnes',team:'TOR',market:'pts',line:20,price_book:'Ladbrokes',leg_price:1.25,leg_edge:0,p_final:.7961,why,state:'pending',actual:null},
+    {player:'No Why',team:'OKC',market:'reb',line:8,price_book:'Ladbrokes',leg_price:1.2,leg_edge:0,p_final:.79,why:null,state:'pending',actual:null}]};
+  const tracking={status:'valid',records:[],featured_records:[],bet_return_days:[{target_date:'2026-01-01',picks:[pick],game_reasons:{}}]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+  const br=api.renderSportsWorkspace('nba').split('Bet Return SGM')[1];
+  assert.match(br,/<button type="button" class="leg-row"[^>]*onclick="nbaToggleLeg\(this\)"/);
+  assert.match(br,/點解揀 Scottie Barnes 得分 20\+？/);
+  assert.match(br,/近 3 場實際/); assert.match(br,/79\.6%|79\.61%/);
+  assert.match(br,/Bet Return 用同穩膽一樣嘅腿池/);
+  assert.doesNotMatch(br,/穩膽入選條件/); assert.doesNotMatch(br,/穩膽 SGM 係「命中率」產品/);
+  assert.match(br,/呢張單出嗰陣未有記錄分析數據/);
+});
+
 test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affecting other headers', () => {
   const api = loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
   const html = api.renderSportsWorkspace('tennis');

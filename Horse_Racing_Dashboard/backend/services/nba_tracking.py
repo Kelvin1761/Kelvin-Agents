@@ -275,8 +275,10 @@ def ladbrokes_summary(records):
             'pending': sum(r.get('state') == 'pending' for r in records)}
 
 
-def _bet_return_days(ledger_root):
-    """Read frozen paper cards and annotate their current settlement, without ROI aggregation."""
+def _bet_return_days(ledger_root, reports=None):
+    """Read frozen paper cards and annotate their current settlement, without ROI aggregation.
+
+    reports: {(target_date, game_tag): [verified published report paths]}，只用嚟畀每條腿加「點解揀」（顯示用）。"""
     nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
     if str(nba) not in sys.path:
         sys.path.insert(0, str(nba))
@@ -288,9 +290,40 @@ def _bet_return_days(ledger_root):
         # Match the dashboard's verified-settlement policy.
         rows = [r for r in rows if nba_bonus_sgm.verified_settlement(r)]
         result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows),
-                                         'legs': _bet_return_leg_results(p, rows, nba_market_ledger._leg_key)}
+                                         'legs': _bet_return_leg_why(p, _bet_return_leg_results(p, rows, nba_market_ledger._leg_key),
+                                                                     (reports or {}).get((day['target_date'], p.get('game_tag')), []))}
                                         for p in day.get('picks', [])]})
     return result
+
+
+def _bet_return_leg_why(pick, legs, reports):
+    """Kelvin 2026-12-13：Bet Return 都要好似 SGM 咁有「點解揀」。用同日同場已驗證發佈嘅 sidecar，
+    只認 p_final 同凍結卡一模一樣嗰條腿（即係揀注用嘅同一份快照）；對唔上就唔顯示，唔估。只顯示，唔影響結算。"""
+    tag = pick.get('game_tag')
+    sidecars = []
+    for report in reports:
+        try:
+            sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+        except (OSError, ValueError, TypeError):
+            continue
+        if isinstance(sidecar, dict):
+            sidecars.append((sidecar, {_key(tag, l): l for l in sidecar.get('legs') or [] if isinstance(l, dict)}))
+    out = []
+    for leg in legs:
+        why = None
+        for sidecar, priced in sidecars:
+            row = priced.get(_key(tag, leg))
+            if (isinstance(row, dict) and _number(row.get('p_final')) and _number(leg.get('p_final'))
+                    and abs(float(row['p_final']) - float(leg['p_final'])) < 1e-9):
+                why = _why(row, sidecar)
+                break
+        if why:
+            why['rule'] = None   # 入選條件係 Bet Return 自己嘅（同穩膽腿池，但唔係嗰張 SGM 嘅門檻），唔顯示穩膽剔號
+            if str(leg.get('price_book') or pick.get('platform') or '').lower() != 'sportsbet':
+                why.pop('price', None)
+                why.pop('p_market', None)
+        out.append({**leg, 'why': why})
+    return out
 
 
 def _bet_return_leg_results(pick, rows, key):
@@ -314,6 +347,7 @@ def build_tracking(roots, ledger_root, firewall):
     ledger_root = Path(ledger_root)
     folders = {}
     warnings = []
+    bet_return_reports = {}
     for root in roots:
         for folder in Path(root).glob('????-??-?? NBA Analysis*'):
             day = folder.name[:10]
@@ -353,6 +387,8 @@ def build_tracking(roots, ledger_root, firewall):
         publications = []
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
+        for tag, report, _o, _p in publications:
+            bet_return_reports.setdefault((day, tag), []).append(report)
         if day >= '2026-12-04':
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
             reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
@@ -563,7 +599,7 @@ def build_tracking(roots, ledger_root, firewall):
     except Exception:
         pass
     try:
-        bet_return_days = _bet_return_days(ledger_root)
+        bet_return_days = _bet_return_days(ledger_root, bet_return_reports)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         warnings.append(f'bet_return_unavailable:{type(exc).__name__}')
         bet_return_days = []

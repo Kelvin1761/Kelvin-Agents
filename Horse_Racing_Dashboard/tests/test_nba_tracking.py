@@ -738,3 +738,39 @@ def test_bet_return_export_reads_frozen_card_and_verified_settlement(tmp_path, m
     assert [l['state'] for l in legs] == ['won', 'lost']
     assert all(isinstance(l['actual'], (int, float)) for l in legs)
     assert result['records'] == [] or all(r.get('rule') != bonus.RULE for r in result['records'])
+
+
+def test_bet_return_legs_get_why_only_from_matching_frozen_probability(tmp_path, monkeypatch):
+    """Kelvin 2026-12-13：Bet Return 腿要有「點解揀」；只認 p_final 一樣嘅已發佈 sidecar 腿，對唔上就唔估。"""
+    from services import nba_tracking as nt
+    from nba_daily_auto import nba_bonus_sgm as bonus
+    folder = publication(tmp_path)
+    sidecar_path = folder / f'Game_{TAG}_Full_Analysis.md.market_legs.json'
+    sidecar = json.loads(sidecar_path.read_text())
+    sidecar['legs'] = [{'player': 'First Player', 'market': 'pts', 'line': 20.0, 'price': 1.3, 'p_market': .74,
+                        'p_final': .8123, 'p_s': .85, 'explain': {'l10': [25, 22, 18]}},
+                       {'player': 'Second Player', 'market': 'reb', 'line': 6.0, 'price': 1.4, 'p_market': .7,
+                        'p_final': .7, 'p_s': .72}]
+    sidecar['selection_diagnostics'] = {'rule': 'banker_c'}
+    sidecar_path.write_text(json.dumps(sidecar))
+    manifest = json.loads((folder / 'manifest.json').read_text())
+    for f in manifest['files']:
+        if f['name'].endswith('.market_legs.json'):
+            data = sidecar_path.read_bytes()
+            f['bytes'], f['sha256'] = len(data), hashlib.sha256(data).hexdigest()
+    (folder / 'manifest.json').write_text(json.dumps(manifest))
+    pick = {'target_date': DAY, 'game_tag': TAG, 'platform': 'Ladbrokes', 'leg_count': 2,
+            'legs': [{'player': 'First Player', 'market': 'pts', 'line': 20.0, 'side': 'over',
+                      'price_book': 'Ladbrokes', 'p_final': .8123},
+                     {'player': 'Second Player', 'market': 'reb', 'line': 6.0, 'side': 'over',
+                      'price_book': 'Ladbrokes', 'p_final': .65}]}
+    path = tmp_path / 'bet_return_sgm_records.jsonl'
+    path.write_text(json.dumps({'rule': bonus.RULE, 'target_date': DAY, 'picks': [pick]}) + '\n')
+    monkeypatch.setattr(bonus, 'records', lambda: [json.loads(path.read_text())])
+    legs = build(tmp_path)['bet_return_days'][0]['picks'][0]['legs']
+    first, second = legs
+    assert first['why']['p_s'] == .85 and first['why']['l10'] == [25, 22, 18]
+    assert first['why']['rule'] is None                       # 唔顯示穩膽 SGM 嘅入選剔號
+    assert 'price' not in first['why'] and 'p_market' not in first['why']   # Ladbrokes 卡唔顯示 Sportsbet 價
+    assert second['why'] is None                              # p_final 對唔上 = 唔係同一份快照
+    assert first['p_final'] == .8123 and first['state'] == 'pending'
