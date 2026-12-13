@@ -944,6 +944,7 @@ def _merge_sports_feed(cached, fresh, today=None):
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', [])}
         )
+        lb_fresh_days -= set(fresh_tracking.get('ladbrokes_failed_days', []))
         lb = {
             r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', [])
             if r.get('day') not in lb_fresh_days

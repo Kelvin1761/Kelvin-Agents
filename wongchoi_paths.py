@@ -248,7 +248,10 @@ def sb_archive_meeting_ids_read_path(seed_path: Path | None = None) -> Path:
         if valid and len(data) >= len(base) and base.keys() <= data.keys():
             return cache
         partial = {k: v for k, v in data.items() if _valid_sb_entry(k, v)} if isinstance(data, dict) else {}
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, UnicodeError) as exc:
+        print(f"⚠️ Sportsbet mapping cache 讀取失敗，改用 seed：{exc}")
+        return seed
+    except ValueError:
         partial = {}
     print(f"⚠️ Sportsbet mapping cache 不完整或損毀：{cache}；合併 repo seed")
     base.update(partial)

@@ -774,3 +774,17 @@ def test_bet_return_legs_get_why_only_from_matching_frozen_probability(tmp_path,
     assert 'price' not in first['why'] and 'p_market' not in first['why']   # Ladbrokes 卡唔顯示 Sportsbet 價
     assert second['why'] is None                              # p_final 對唔上 = 唔係同一份快照
     assert first['p_final'] == .8123 and first['state'] == 'pending'
+
+
+def test_ladbrokes_corrupt_file_keeps_cached_day(tmp_path):
+    from generate_static import _merge_sports_feed
+    day = '2026-12-05'
+    folder = tmp_path / f'{day} NBA Analysis'
+    folder.mkdir()
+    (folder / 'Ladbrokes_SGM_BAD.json').write_text('{broken')
+    fresh = build_tracking([tmp_path], tmp_path, lambda *args, **kwargs: True)
+    old_row = {'id': 'old', 'day': day, 'state': 'pending'}
+    old = {'ladbrokes_records': [old_row], 'ladbrokes_activity': []}
+    result = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert day not in fresh['ladbrokes_scanned_days']
+    assert result['ladbrokes_records'] == [old_row]

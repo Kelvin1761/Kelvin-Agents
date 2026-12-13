@@ -358,7 +358,7 @@ def build_tracking(roots, ledger_root, firewall):
             if day >= TRACKING_START_DATE:
                 folders.setdefault(day, []).append(folder)
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
-    ladbrokes_seen, ladbrokes_scanned_days = set(), set()
+    ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -468,6 +468,7 @@ def build_tracking(roots, ledger_root, firewall):
                         ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
+                        ladbrokes_failed_days.add(day)
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
         def publication_order(row):
             try:
@@ -613,7 +614,8 @@ def build_tracking(roots, ledger_root, firewall):
             'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'bet_return_days': bet_return_days,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
-            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
+            'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days - ladbrokes_failed_days),
+            'ladbrokes_failed_days': sorted(ladbrokes_failed_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),
