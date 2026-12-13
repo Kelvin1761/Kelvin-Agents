@@ -10,6 +10,9 @@
 from __future__ import annotations
 
 import sys
+import random
+import json
+import pytest
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,7 +165,7 @@ class OpponentDerivedRecordsTests(unittest.TestCase):
                       "header": {"track": "Flemington", "date": "06/03/2026", "race": "7"},
                       "opponents": []}],
         }], index=idx, save_now=False)
-        runs = idx["emery"]["runs"]
+        runs = IDX.lookup(["Emery"], index=idx)["emery"]["runs"]
         self.assertEqual(len(runs), 1, "同一場唔應該有兩條記錄")
         self.assertFalse(runs[0].get("partial"))
 
@@ -281,11 +284,12 @@ def test_pending_reasons_and_ambiguous_idempotence():
     assert n == 1 and merged[0]["is_trial"] is False
     for runs, reason in [([partial, {**base, "is_trial": True}], "trial_flag_conflict"),
                          ([partial, {**base, "race_no": "2"}], "race_no_conflict"),
-                         ([partial, {**base, "finish": 2}], "different_finish"),
-                         ([partial, base, {**base, "race_no": "2"}], "multiple_candidates")]:
+                         ([partial, {**base, "finish": 2}], "different_finish")]:
         cleaned, n, counts = IDX.dedupe_runs(runs)
         assert n == 0 and cleaned == runs and counts[reason] == 1
         assert IDX.dedupe_runs(cleaned)[0] == cleaned
+    cleaned, n, _ = IDX.dedupe_runs([partial, base, {**base, "race_no": "2"}])
+    assert n == 1 and len(cleaned) == 2
     assert IDX.dedupe_runs([{**partial, "race_no": None}, {**base, "race_no": None}])[1] == 1
 
 
@@ -313,3 +317,154 @@ def test_placeholder_race_no_does_not_overwrite_known_race_no():
                 {"date": "2026-02-28", "venue": "Wangaratta", "finish": 1, "race_no": placeholder}]
         merged, removed, _ = s.dedupe_runs(runs)
         assert removed == 1 and merged[0]["race_no"] == "7"
+
+
+def test_sparse_opponent_records_merge_without_partial_requirement():
+    for date, venue, finish, partial in [("2026-12-03", "Gosford", 1, True),
+                                         ("2026-05-24", "Hobart", 5, None)]:
+        sparse = {"date": date, "venue": venue, "finish": finish, "partial": partial}
+        rich = {**sparse, "race_no": "5", "distance": "1600", "is_trial": False}
+        merged, n, _ = IDX.dedupe_runs([sparse, rich])
+        assert n == 1 and merged == [{**rich, "partial": partial is True}]
+        assert IDX.dedupe_runs(merged)[0] == merged
+
+
+def test_first_start_three_records_merge():
+    base = {"date": "2026-10-11", "venue": "Mindarie Halidon", "finish": 3}
+    prefixed = {**base, "venue": "First Start Mindarie Halidon", "partial": True}
+    rich = {**prefixed, "race_no": "1", "distance": "1380"}
+    merged, n, _ = IDX.dedupe_runs([base, prefixed, rich])
+    assert n == 2
+    assert merged == [{**rich, "venue": "Mindarie Halidon", "partial": False}]
+
+
+def test_sparse_ambiguous_and_trial_records_are_kept():
+    sparse = {"date": "2026-12-03", "venue": "Gosford", "finish": 1, "partial": True}
+    rich = {**sparse, "race_no": "4", "distance": "1200", "is_trial": False}
+    for runs, reason in [([sparse, {**rich, "finish": 2}], "different_finish"),
+                         ([sparse, rich, {**rich, "race_no": "5"}], "multiple_candidates"),
+                         ([{**sparse, "is_trial": True}, rich], "trial_flag_conflict")]:
+        cleaned, n, counts = IDX.dedupe_runs(runs)
+        assert sorted(map(str, cleaned)) == sorted(map(str, runs)) and n == 0 and counts[reason] == 1
+    runs = [sparse, {**rich, "venue": "Barrier Trial Gosford"}]
+    cleaned, n, _ = IDX.dedupe_runs(runs)
+    assert sorted(map(str, cleaned)) == sorted(map(str, runs)) and n == 0
+
+
+def test_sparse_merge_preserves_known_values_and_starters_conflicts():
+    sparse = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
+              "is_trial": True, "starters": 5, "extra": "known"}
+    rich = {**sparse, "race_no": "4", "distance": "1200", "is_trial": None,
+            "starters": None, "extra": ""}
+    merged, n, _ = IDX.dedupe_runs([sparse, rich])
+    assert n == 1
+    assert (merged[0]["is_trial"], merged[0]["starters"], merged[0]["extra"]) == (True, 5, "known")
+    for records in ([sparse, {**rich, "starters": 12}],
+                    [sparse, {**sparse, "starters": 12}, rich]):
+        cleaned, stats = IDX.dedupe_existing({"horse": {"runs": records}})
+        assert cleaned["horse"]["runs"] == records
+        assert stats["pending_review"]["starters_conflict"] == 1
+    partial = {**rich, "is_trial": True, "starters": 5, "partial": True}
+    full = {**rich, "is_trial": True, "starters": 12}
+    assert IDX.dedupe_runs([partial, full])[2]["starters_conflict"] == 1
+
+
+def test_sparse_shuffles_have_stable_results_and_counts():
+    base = {"date": "2026-12-03", "venue": "Gosford"}
+    scenarios = [
+        [{**base, "race_no": "4", "finish": 1},
+         {**base, "finish": None}, {**base, "finish": 2}],
+        [{**base, "race_no": "4", "finish": 1, "is_trial": None},
+         {**base, "finish": 1, "extra": "a"},
+         {**base, "finish": 1, "is_trial": False, "extra": "b"}],
+    ]
+    scenarios.extend([
+        [{**base, "race_no": "4", "finish": 1, "is_trial": None, "starters": 8},
+         {**base, "venue": "First Start Gosford", "race_no": "4", "finish": 1, "is_trial": False}],
+        [{**base, "race_no": "4", "finish": 1, "starters": 8},
+         {**base, "venue": "First Start Gosford", "race_no": "4", "finish": 1, "starters": 9}],
+    ])
+    rng = random.Random(20261214)
+    for records in scenarios:
+        expected = IDX.dedupe_runs(records)
+        for _ in range(100):
+            assert IDX.dedupe_runs(rng.sample(records, len(records))) == expected
+
+
+def test_lookup_does_not_duplicate_streamed_launceston_race():
+    entry = {"runs": []}
+    for venue in ("Launceston", "First Start Launceston"):
+        IDX._merge(entry, {"date": "2026-12-09", "venue": venue,
+                           "race_no": "3", "finish": 1, "is_trial": False})
+    result = IDX.lookup(["Example"], index={"example": entry})
+    assert len(result["example"]["runs"]) == 1
+
+
+def test_rich_same_identity_merges_and_preserves_known_values():
+    base = {"date": "2026-12-09", "venue": "Launceston", "race_no": "3", "finish": 1}
+    records = [{**base, "is_trial": None, "starters": 9, "extra": "known"},
+               {**base, "venue": "First Start Launceston", "is_trial": False,
+                "starters": None, "extra": None}]
+    merged, n, _ = IDX.dedupe_runs(records)
+    assert n == 1
+    assert merged == [{**base, "is_trial": False, "starters": 9, "extra": "known"}]
+    assert IDX.dedupe_runs(merged)[1] == 0
+    for field, value, reason in [("finish", 2, "different_finish"),
+                                  ("is_trial", True, "trial_flag_conflict"),
+                                  ("starters", 12, "starters_conflict")]:
+        a = {**records[0], "is_trial": False}
+        b = {**records[1], field: value}
+        cleaned, n, counts = IDX.dedupe_runs([a, b])
+        assert n == 0 and len(cleaned) == 2 and counts[reason] == 1
+
+
+def test_r6_rich_duplicates_and_distinct_distance():
+    base = {"date": "2026-12-09", "venue": "Launceston", "finish": 1}
+    r3 = {**base, "race_no": "3", "distance": "1000"}
+    records = [r3, {**r3, "venue": "First Start Launceston"},
+               {**base, "race_no": "4", "partial": True}]
+    out, n, _ = IDX.dedupe_runs(records)
+    assert n == 1 and len(out) == 2
+    out, n, counts = IDX.dedupe_runs([{**base, "distance": "1000"},
+                                       {**base, "distance": "1200"}])
+    assert n == 0 and len(out) == 2 and counts["distance_conflict"] == 1
+
+
+def test_merged_records_have_stable_order():
+    base = {"date": "2026-12-09", "venue": "Launceston", "finish": 1}
+    records = [{**base, "race_no": "3", "partial": False},
+               {**base, "race_no": "3", "partial": True, "distance": "1000"},
+               {**base, "race_no": "4", "partial": False, "distance": "1200"}]
+    from itertools import permutations
+    expected = IDX.dedupe_runs(records)[0]
+    for permutation in permutations(records):
+        result = IDX.dedupe_runs(permutation)[0]
+        assert result == expected
+        assert IDX.dedupe_runs(result)[0] == result
+
+
+def test_r6_random_pairwise_invariants():
+    rng = random.Random(20261214)
+    for _ in range(500):
+        records = []
+        for i in range(rng.randint(1, 8)):
+            records.append({"date": "2026-12-09", "venue": rng.choice(["Launceston", "First Start Launceston"]),
+                            "finish": rng.choice([1, 2, None]), "race_no": rng.choice([None, "3", "4"]),
+                            "distance": rng.choice([None, "1000", "1200"]),
+                            "starters": rng.choice([None, 8, 10]), "is_trial": rng.choice([None, True, False]),
+                            "partial": rng.choice([True, False]), f"origin_{i}": True})
+        out, _, counts = IDX.dedupe_runs(records)
+        assert IDX.dedupe_runs(out)[0] == out
+        assert IDX.dedupe_runs(rng.sample(records, len(records))) == (out, len(records) - len(out), counts)
+        origins = [[i for i in range(len(records)) if row.get(f"origin_{i}")] for row in out]
+        assert sorted(i for group in origins for i in group) == list(range(len(records)))
+        assert all(IDX._conflict(records[i], records[j]) is None
+                   for group in origins for i in group for j in group if i != j)
+        ambiguous = {i for i in range(len(records)) if any(
+            IDX._conflict(records[i], records[j]) is None and
+            IDX._conflict(records[i], records[k]) is None and
+            IDX._conflict(records[j], records[k]) is not None
+            for j in range(len(records)) for k in range(j + 1, len(records)) if i not in (j, k))}
+        assert all(IDX._conflict(out[i], out[j]) is not None or
+                   any(k in ambiguous for k in origins[i] + origins[j])
+                   for i in range(len(out)) for j in range(i + 1, len(out)))

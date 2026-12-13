@@ -216,6 +216,14 @@ def _blank(field, value):
     return value is None or value == "" or (field == "race_no" and str(value).strip() in {"?", "-"})
 
 
+def _merge_known(base, preferred):
+    merged = dict(base)
+    for field, value in preferred.items():
+        if not _blank(field, value) or field not in merged:
+            merged[field] = value
+    return merged
+
+
 def _merge(entry, rec):
     # Streaming input cannot prove uniqueness of a missing race number.
     candidates = [i for i, old in enumerate(entry["runs"]) if _pair(old, rec, False)]
@@ -234,48 +242,89 @@ def _merge(entry, rec):
     return False
 
 
+def _conflict(a, b):
+    """Return the first known incompatibility, or None for compatible records."""
+    if a.get("finish") is None or b.get("finish") is None:
+        return "missing_finish"
+    if a.get("finish") != b.get("finish"):
+        return "different_finish"
+    ra, rb = _identity(a)[2], _identity(b)[2]
+    if ra and rb and ra != rb:
+        return "race_no_conflict"
+    for field, reason in (("distance", "distance_conflict"),
+                          ("starters", "starters_conflict"),
+                          ("is_trial", "trial_flag_conflict")):
+        x, y = a.get(field), b.get(field)
+        if _blank(field, x) or _blank(field, y):
+            continue
+        if field == "distance":
+            try:
+                x, y = float(x), float(y)
+            except (ValueError, TypeError):
+                pass
+        if x != y:
+            return reason
+    return None
+
+
 def dedupe_runs(runs):
-    """Merge only a unique partial/full pair; preserve ambiguous groups."""
+    """Merge pairwise compatible records; preserve every ambiguous observation."""
+    runs = sorted(runs, key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=True))
+    runs.sort(key=lambda r: r.get("date") or "", reverse=True)
     groups = {}
     for i, rec in enumerate(runs):
         groups.setdefault(_identity(rec)[:2], []).append(i)
+    counts = {k: 0 for k in ("multiple_candidates", "different_finish", "race_no_conflict",
+                              "trial_flag_conflict", "starters_conflict", "missing_finish",
+                              "distance_conflict")}
     removed, replacements = set(), {}
-    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
     for (date, venue), ids in groups.items():
-        partial = [i for i in ids if runs[i].get("partial")]
-        full = [i for i in ids if not runs[i].get("partial")]
-        if not date or not venue or not partial or not full:
+        if not date or not venue:
             continue
-        # Refuse the whole group if there are competing candidates: this also
-        # prevents a second pass from creating new matches after removal.
-        if len(ids) != 2:
-            counts["multiple_candidates"] += 1
-            continue
-        i, j = partial[0], full[0]
-        a, b = runs[i], runs[j]
-        ra, rb = _identity(a)[2], _identity(b)[2]
-        ta, tb = a.get("is_trial"), b.get("is_trial")
-        if ra and rb and ra != rb:
-            counts["race_no_conflict"] += 1
-        elif type(ta) is bool and type(tb) is bool and ta != tb:
-            counts["trial_flag_conflict"] += 1
-        elif a.get("finish") is None or b.get("finish") is None:
-            counts["missing_finish"] += 1
-        elif a.get("finish") != b.get("finish"):
-            counts["different_finish"] += 1
-        elif _pair(a, b, True):
-            merged = {**a, **b, "partial": False}
-            for field in ("race_no", "distance", "is_trial"):
-                if _blank(field, b.get(field)) and not _blank(field, a.get(field)):
-                    merged[field] = a[field]
-            replacements[j] = merged
-            removed.add(i)
-    return [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed], len(removed), counts
+        neighbors = {i: set() for i in ids}
+        reasons = set()
+        for pos, i in enumerate(ids):
+            for j in ids[pos + 1:]:
+                reason = _conflict(runs[i], runs[j])
+                if reason:
+                    reasons.add(reason)
+                else:
+                    neighbors[i].add(j)
+                    neighbors[j].add(i)
+        for reason in reasons:
+            counts[reason] += 1
+        ambiguous = {i for i in ids if any(
+            k not in neighbors[j] for j in neighbors[i] for k in neighbors[i] if j != k)}
+        counts["multiple_candidates"] += len(ambiguous)
+        remaining = set(ids) - ambiguous
+        while remaining:
+            i = min(remaining)
+            component = {i} | (neighbors[i] & remaining)
+            # Non-ambiguous vertices form complete components.
+            remaining -= component
+            if len(component) < 2:
+                continue
+            ordered = sorted(component, key=lambda j: (bool(runs[j].get("partial")),
+                                                        _is_first_start(runs[j]), j))
+            merged = {}
+            for j in reversed(ordered):
+                merged = _merge_known(merged, runs[j])
+            merged["venue"] = re.sub(r"^First\s*Start\s+", "", merged.get("venue") or "", flags=re.I)
+            if any("partial" in runs[j] for j in ordered):
+                merged["partial"] = all(bool(runs[j].get("partial")) for j in ordered)
+            replacements[ordered[0]] = merged
+            removed.update(ordered[1:])
+    result = [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed]
+    # Merging can change the JSON tie-breaker; sort the final records again so
+    # a second dedupe retains the same order, including within the same date.
+    result.sort(key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=True))
+    result.sort(key=lambda r: r.get("date") or "", reverse=True)
+    return result, len(removed), counts
 
 
 def dedupe_existing(index):
     result, merged = {}, 0
-    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
+    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "starters_conflict": 0, "missing_finish": 0, "distance_conflict": 0}
     for slug, entry in index.items():
         runs, n, c = dedupe_runs(entry.get("runs") or [])
         result[slug] = {**entry, "runs": runs} if n else entry

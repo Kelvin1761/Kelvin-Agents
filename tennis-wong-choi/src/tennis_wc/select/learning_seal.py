@@ -32,8 +32,13 @@ def _player_names(conn, match_id, a_id, b_id):
 
 
 def default_output_root(root=None) -> Path:
-    return Path(root) if root is not None else Path(os.environ.get(
-        'TENNIS_ANALYSIS_OUTPUT_ROOT') or '~/WongChoiData/Wong Choi Tennis Analysis').expanduser()
+    if root is not None:
+        return Path(root)
+    repo = Path(__file__).resolve().parents[4]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from wongchoi_paths import tennis_analysis_root
+    return tennis_analysis_root()
 
 
 def resolve_event_start(conn, event_id, now) -> dict:
