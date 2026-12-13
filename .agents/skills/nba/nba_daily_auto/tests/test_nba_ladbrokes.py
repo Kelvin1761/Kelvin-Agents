@@ -337,3 +337,51 @@ def test_hard_kill_sends_no_signal_when_process_table_unavailable(monkeypatch):
     with pytest.raises(Exit):
         handlers[mod.signal.SIGALRM](None, None)                    # 硬限時：ps 失敗
     assert killed == [] and exits == [124]
+
+
+def test_complete_production_snapshot_chains_bet_return_after_ladbrokes(tmp_path, monkeypatch):
+    """Kelvin 2026-12-13：Bet Return 要同其他 NBA 注單一齊出 —— Ladbrokes 抓完即刻串行行 Bet Return job。"""
+    import subprocess
+    import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)
+    class Log:
+        def step(self, *args, **kwargs):
+            pass
+    seen = {}
+    class Proc:
+        pid = 1
+    def popen(cmd, **kwargs):
+        seen['cmd'] = cmd
+        return Proc()
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', popen)
+    folder = tmp_path / 'day folder'          # 有空格：證明唔係砌字串
+    folder.mkdir()
+    schedule._ladbrokes_step('2026-12-04', folder, folder, Log(), then_bet_return=True)
+    cmd = seen['cmd']
+    assert cmd[0] == '/bin/sh' and cmd[3].endswith('run_nba_bet_return.sh') and cmd[4] == '2026-12-04'
+    assert any(str(part).endswith('nba_ladbrokes.py') for part in cmd[5:])
+    # 用假腳本真係行條鏈：先 Ladbrokes（收到原本參數），之後 Bet Return 收到 --date
+    out = tmp_path / 'order.txt'
+    fake_lb = tmp_path / 'lb.sh'
+    fake_lb.write_text(f'#!/bin/sh\necho "lb $*" >> "{out}"\nexit 3\n')
+    fake_br = tmp_path / 'br.sh'
+    fake_br.write_text(f'#!/bin/sh\necho "br $*" >> "{out}"\n')
+    fake_lb.chmod(0o755)
+    fake_br.chmod(0o755)
+    real = cmd[:3] + [str(fake_br), cmd[4], str(fake_lb), '--folder', str(folder)]
+    monkeypatch.undo()                        # 還原真 Popen 先行條鏈
+    subprocess.run(real, check=True)
+    assert out.read_text().splitlines() == [f'lb --folder {folder}', 'br --date 2026-12-04']
+
+
+def test_default_ladbrokes_step_does_not_chain_bet_return(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)
+    seen = {}
+    class Proc:
+        pid = 1
+    monkeypatch.setattr(schedule, 'snapshot_manifest', lambda _: {'snapshot_role': 'production'})
+    monkeypatch.setattr(schedule.subprocess, 'Popen', lambda cmd, **k: seen.update(cmd=cmd) or Proc())
+    schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, type('L', (), {'step': lambda *a, **k: None})())
+    assert seen['cmd'][0] != '/bin/sh'

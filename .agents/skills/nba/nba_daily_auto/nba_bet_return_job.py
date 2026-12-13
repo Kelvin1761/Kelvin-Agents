@@ -20,18 +20,23 @@ def _alarm(_signum, _frame):
 
 
 def notify_once(key, message, *, audience):
-    """Keep H2 dedup state separate from concurrent NBA scheduler writes."""
+    """Keep H2 dedup state separate from concurrent NBA scheduler writes.
+
+    全程持有獨立鎖：21:00 鏈同 21:50 launchd 可以重疊，錯誤通知又喺主鎖外發，
+    唔鎖就會讀舊狀態覆蓋人哋啱寫嘅成功紀錄、之後重發（Astra 2026-12-13）。"""
     path = schedule.STATE_DIR / 'bet_return_notifications.json'
-    state = schedule._read_json(path, {})
-    if not isinstance(state, dict):
-        state = {}
-    if key in state:
-        return {'ok': True, 'status': 'duplicate_skipped'}
-    result = schedule.send_message(message, audience=audience)
-    if isinstance(result, dict) and result.get('ok') and result.get('status') == 'sent':
-        state[key] = {'audience': audience, 'status': 'sent'}
-        schedule._write_json(path, state)
-    return result
+    with (schedule.STATE_DIR / 'bet_return_notifications.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = schedule._read_json(path, {})
+        if not isinstance(state, dict):
+            state = {}
+        if key in state:
+            return {'ok': True, 'status': 'duplicate_skipped'}
+        result = schedule.send_message(message, audience=audience)
+        if isinstance(result, dict) and result.get('ok') and result.get('status') == 'sent':
+            state[key] = {'audience': audience, 'status': 'sent'}
+            schedule._write_json(path, state)
+        return result
 
 
 def settle_recent(today):

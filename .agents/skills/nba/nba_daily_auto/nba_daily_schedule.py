@@ -1365,12 +1365,18 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
-def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
+def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any, *,
+                    then_bet_return: bool = False) -> None:
     """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
 
     子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S，再過 HARD_KILL_GRACE_S 硬殺），輸出寫入當日資料夾 Ladbrokes_Capture.log。
     WC_NBA_LADBROKES_DISABLED=1（測試 conftest 設）= 唔開子程序：2026-12-09 發現 pregame 測試冇 mock 呢步，
     每次 gate 都真係開 Ladbrokes 抓取，其中一個空轉咗 25 個鐘。
+
+    then_bet_return=True（完整 production snapshot 先傳）：Ladbrokes 抓完即刻喺同一條背景鏈行
+    Bet Return job，令 Bet Return SGM 同精選／SGM／Ladbrokes 差唔多同一時間出（Kelvin 2026-12-13）。
+    串行而唔係並行：兩邊都抓 Ladbrokes，唔好同時打。Bet Return 自己鎖、凍結一次、自己 deploy；
+    21:50 起嘅 launchd 照留做後備（已凍結就只補發）。partial snapshot 唔觸發（job 要完整 snapshot，否則報錯）。
     """
     if os.environ.get("WC_NBA_LADBROKES_DISABLED") == "1":
         log.step("ladbrokes", "skipped", reason="WC_NBA_LADBROKES_DISABLED")
@@ -1381,12 +1387,17 @@ def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any) ->
         with (folder / "Ladbrokes_Capture.log").open("a", encoding="utf-8") as stream:
             stream.write(f"--- {datetime.now(SYDNEY).isoformat()} snapshot={snapshot.name}\n")
             stream.flush()
+            command = [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
+                       "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)]
+            if then_bet_return:
+                # 參數用位置參數傳入 sh，唔砌字串，免路徑有空格／引號出事。
+                command = ["/bin/sh", "-c", 'd="$1"; shift; "$@"; exec "$0" --date "$d"',
+                           str(Path(__file__).with_name("run_nba_bet_return.sh")), target_date, *command]
             proc = subprocess.Popen(
-                [sys.executable, str(Path(__file__).with_name("nba_ladbrokes.py")),
-                 "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)],
+                command,
                 stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
             )
-        log.step("ladbrokes", "started", pid=proc.pid, snapshot=snapshot.name)
+        log.step("ladbrokes", "started", pid=proc.pid, snapshot=snapshot.name, then_bet_return=then_bet_return)
     except Exception as exc:
         log.step("ladbrokes", "failed", error=f"{type(exc).__name__}: {exc}")
 
@@ -1613,7 +1624,8 @@ def run_pregame(
             )
 
     if freshness_role is FreshnessRole.PRODUCTION:
-        _ladbrokes_step(target_date, folder, snapshot, log)
+        _ladbrokes_step(target_date, folder, snapshot, log,
+                        then_bet_return=season_context["automation_mode"] != "shadow")
 
     recorded_snapshot = snapshot
     _market_ledger(
