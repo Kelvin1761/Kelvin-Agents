@@ -314,7 +314,12 @@ def dedupe_runs(runs):
                 merged["partial"] = all(bool(runs[j].get("partial")) for j in ordered)
             replacements[ordered[0]] = merged
             removed.update(ordered[1:])
-    return [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed], len(removed), counts
+    result = [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed]
+    # Merging can change the JSON tie-breaker; sort the final records again so
+    # a second dedupe retains the same order, including within the same date.
+    result.sort(key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=True))
+    result.sort(key=lambda r: r.get("date") or "", reverse=True)
+    return result, len(removed), counts
 
 
 def dedupe_existing(index):

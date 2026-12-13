@@ -430,6 +430,19 @@ def test_r6_rich_duplicates_and_distinct_distance():
     assert n == 0 and len(out) == 2 and counts["distance_conflict"] == 1
 
 
+def test_merged_records_have_stable_order():
+    base = {"date": "2026-12-09", "venue": "Launceston", "finish": 1}
+    records = [{**base, "race_no": "3", "partial": False},
+               {**base, "race_no": "3", "partial": True, "distance": "1000"},
+               {**base, "race_no": "4", "partial": False, "distance": "1200"}]
+    from itertools import permutations
+    expected = IDX.dedupe_runs(records)[0]
+    for permutation in permutations(records):
+        result = IDX.dedupe_runs(permutation)[0]
+        assert result == expected
+        assert IDX.dedupe_runs(result)[0] == result
+
+
 def test_r6_random_pairwise_invariants():
     rng = random.Random(20261214)
     for _ in range(500):
@@ -441,6 +454,7 @@ def test_r6_random_pairwise_invariants():
                             "starters": rng.choice([None, 8, 10]), "is_trial": rng.choice([None, True, False]),
                             "partial": rng.choice([True, False]), f"origin_{i}": True})
         out, _, counts = IDX.dedupe_runs(records)
+        assert IDX.dedupe_runs(out)[0] == out
         assert IDX.dedupe_runs(rng.sample(records, len(records))) == (out, len(records) - len(out), counts)
         origins = [[i for i in range(len(records)) if row.get(f"origin_{i}")] for row in out]
         assert sorted(i for group in origins for i in group) == list(range(len(records)))
