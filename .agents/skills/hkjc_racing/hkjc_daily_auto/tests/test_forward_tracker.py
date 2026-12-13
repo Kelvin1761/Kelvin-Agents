@@ -771,6 +771,7 @@ def test_unknown_arm_count_renders_dash():
 
 
 def test_paused_real_runner_shape_renders_unknown_counts(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
     from shared_wong_choi.hkjc_registered_forward import _complete_state
     sha = 'a' * 64
     result = _complete_state({'state': 'paused', 'reason': 'arm_lock_timeout'}, 'hk', sha)
@@ -781,6 +782,51 @@ def test_paused_real_runner_shape_renders_unknown_counts(monkeypatch, tmp_path):
     line = tracker.section(state, root=tmp_path, ledger_path=None)
     assert '—/400' in line and '港日 —/30' in line
     assert '0/400' not in line and '港日 0/30' not in line
+
+
+def test_scheduler_lock_preserves_tracker_state_across_processes(tmp_path):
+    # The scheduler, not the tracker, owns the lock around state read/write.
+    import subprocess
+    script = r'''
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import hkjc_daily_schedule as schedule
+lock_path, state_path, role = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+with lock_path.open('a') as lock:
+    if role == 'second':
+        assert schedule._acquire_lock(lock, 0) is None
+        print('skipped', flush=True)
+        sys.stdin.readline()
+    assert schedule._acquire_lock(lock, 0) is not None
+    state = schedule.load_state(state_path)
+    state.setdefault('forward_tracker', {})[role] = 'saved'
+    if role == 'first':
+        print('locked', flush=True)
+        sys.stdin.readline()
+    schedule.save_state(state_path, state)
+    print('saved', flush=True)
+'''
+    lock, state = tmp_path / 'state.lock', tmp_path / 'state.json'
+    args = [sys.executable, '-c', script, str(Path(tracker.__file__).parent), str(lock), str(state)]
+    first = subprocess.Popen(args + ['first'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    second = None
+    try:
+        assert first.stdout.readline().strip() == 'locked'
+        second = subprocess.Popen(args + ['second'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert second.stdout.readline().strip() == 'skipped'
+        first.stdin.write('\n'); first.stdin.flush()
+        assert first.communicate(timeout=5)[0].strip() == 'saved'
+        assert first.returncode == 0
+        second.stdin.write('\n'); second.stdin.flush()
+        assert second.communicate(timeout=5)[0].strip() == 'saved'
+        assert second.returncode == 0
+        assert json.loads(state.read_text())['forward_tracker'] == {'first': 'saved', 'second': 'saved'}
+    finally:
+        for proc in (first, second):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
 
 
 def test_tracker_real_process_flock_timeout(monkeypatch, tmp_path):
