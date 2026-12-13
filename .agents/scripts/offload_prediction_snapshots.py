@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--au-root", type=Path, default=AU_RACING)
     ap.add_argument("--hk-root", type=Path, default=HK_RACING)
     ap.add_argument("--archive-root", type=Path, default=SNAPSHOT_ARCHIVE_ROOT)
-    ap.add_argument("--min-age-days", type=int, default=14)
+    ap.add_argument("--min-age-days", type=int, default=7)  # Kelvin 2026-12-13 批：14→7 日
     ap.add_argument("--time-budget", type=float, default=1800, help="seconds; stop starting new meetings after this")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--verify", action="store_true", help="check every marker resolves to a complete copy")

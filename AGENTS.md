@@ -217,7 +217,7 @@ Mac 內置碟淨 ~15GB。2026-10-12 一個 AU 消融實驗喺 `/private/tmp` 抄
   （`.agents/scripts/compress_data_root.py`）。路徑、內容、mtime 唔變，讀檔照讀；
   `du` 睇到嘅係壓縮後大細，`st_size` 照舊。**唔好用 symlink 將資料根或
   `_prediction_snapshots` 搬去外置碟** —— 拔碟 = 靜靜讀空。
-- 14 日以上嘅場次快照（AU `Archive/<場次>/_prediction_snapshots`、HKJC
+- 7 日以上嘅場次快照（Kelvin 2026-12-13 由 14 改 7）（AU `Archive/<場次>/_prediction_snapshots`、HKJC
   `<場次>/Prediction_Snapshots`）每晚會搬去
   `/Volumes/Kelvin Hardisk 1/WongChoi-Archive/prediction-snapshots/<au|hkjc>/`
   （`.agents/scripts/offload_prediction_snapshots.py`），場次留低
