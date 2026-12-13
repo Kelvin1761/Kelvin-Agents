@@ -377,6 +377,12 @@ def test_sparse_shuffles_have_stable_results_and_counts():
          {**base, "finish": 1, "extra": "a"},
          {**base, "finish": 1, "is_trial": False, "extra": "b"}],
     ]
+    scenarios.extend([
+        [{**base, "race_no": "4", "finish": 1, "is_trial": None, "starters": 8},
+         {**base, "venue": "First Start Gosford", "race_no": "4", "finish": 1, "is_trial": False}],
+        [{**base, "race_no": "4", "finish": 1, "starters": 8},
+         {**base, "venue": "First Start Gosford", "race_no": "4", "finish": 1, "starters": 9}],
+    ])
     rng = random.Random(20261214)
     for records in scenarios:
         expected = IDX.dedupe_runs(records)
@@ -391,3 +397,21 @@ def test_lookup_does_not_duplicate_streamed_launceston_race():
                            "race_no": "3", "finish": 1, "is_trial": False})
     result = IDX.lookup(["Example"], index={"example": entry})
     assert len(result["example"]["runs"]) == 1
+
+
+def test_rich_same_identity_merges_and_preserves_known_values():
+    base = {"date": "2026-12-09", "venue": "Launceston", "race_no": "3", "finish": 1}
+    records = [{**base, "is_trial": None, "starters": 9, "extra": "known"},
+               {**base, "venue": "First Start Launceston", "is_trial": False,
+                "starters": None, "extra": None}]
+    merged, n, _ = IDX.dedupe_runs(records)
+    assert n == 1
+    assert merged == [{**base, "is_trial": False, "starters": 9, "extra": "known"}]
+    assert IDX.dedupe_runs(merged)[1] == 0
+    for field, value, reason in [("finish", 2, "different_finish"),
+                                  ("is_trial", True, "trial_flag_conflict"),
+                                  ("starters", 12, "starters_conflict")]:
+        a = {**records[0], "is_trial": False}
+        b = {**records[1], field: value}
+        cleaned, n, counts = IDX.dedupe_runs([a, b])
+        assert n == 0 and len(cleaned) == 2 and counts[reason] == 1

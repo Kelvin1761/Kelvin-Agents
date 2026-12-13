@@ -261,6 +261,54 @@ def dedupe_runs(runs):
         sparse = [i for i in ids if not _identity(runs[i])[2]
                   and _blank("distance", runs[i].get("distance"))]
         rich = [i for i in ids if i not in sparse]
+        # Consolidate rich observations with the same complete identity before
+        # considering sparse matches. Never resolve contradictory observations.
+        identities = {}
+        for i in rich:
+            identities.setdefault(_identity(runs[i]), []).append(i)
+        # Preserve the existing ambiguity rule for competing partial/full races.
+        if partial and full and len(ids) > 2 and len(identities) > 1 and not sparse:
+            counts["multiple_candidates"] += 1
+            continue
+        conflict = None
+        for same in identities.values():
+            if len(same) < 2:
+                continue
+            finishes = {runs[i].get("finish") for i in same}
+            flags = {runs[i].get("is_trial") for i in same if runs[i].get("is_trial") is not None}
+            starters = {runs[i].get("starters") for i in same if not _blank("starters", runs[i].get("starters"))}
+            if len(flags) > 1:
+                conflict = "trial_flag_conflict"
+            elif len(starters) > 1:
+                conflict = "starters_conflict"
+            elif None in finishes:
+                conflict = "missing_finish"
+            elif len(finishes) > 1:
+                conflict = "different_finish"
+            if conflict:
+                break
+        if conflict:
+            counts[conflict] += 1
+            continue
+        for same in identities.values():
+            if len(same) < 2:
+                continue
+            # Prefer full records and an unprefixed venue, with stable tie order.
+            same.sort(key=lambda i: (bool(runs[i].get("partial")), _is_first_start(runs[i]), i))
+            j = same[0]
+            merged = {}
+            for i in reversed(same):
+                merged = _merge_known(merged, runs[i])
+            merged["venue"] = re.sub(r"^First\s*Start\s+", "", merged.get("venue") or "", flags=re.I)
+            if any("partial" in runs[i] for i in same):
+                merged["partial"] = all(bool(runs[i].get("partial")) for i in same)
+            runs[j] = merged
+            removed.update(same[1:])
+        ids = [i for i in ids if i not in removed]
+        sparse = [i for i in sparse if i not in removed]
+        rich = [i for i in rich if i not in removed]
+        partial = [i for i in ids if runs[i].get("partial")]
+        full = [i for i in ids if not runs[i].get("partial")]
         if sparse and rich:
             if len(rich) != 1:
                 counts["multiple_candidates"] += 1
