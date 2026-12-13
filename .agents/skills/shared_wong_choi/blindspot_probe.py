@@ -156,7 +156,7 @@ def latest_availability(snapshots, tag, cutoff):
     name = f'Game_{tag}_Full_Analysis.md.market_legs.json'
     valid = []
     for snap in snapshots:
-        path = snapshot_file(snap, name)
+        path = snapshot_file(snap, name, cutoff)
         obs = availability_observation(path, cutoff) if path else None
         if obs and all(isinstance(obs['injuries'].get(t), dict) for t in tag.split('_')):
             valid.append((obs['observed_at'], str(path), obs))
@@ -172,14 +172,14 @@ def latest_availability(snapshots, tag, cutoff):
 
 
 def prediction_cutoff(manifest, target_day, run_started_at=None):
-    """Freeze at the earlier of the recorded start/creation and Sydney 21:00."""
+    """Use the seal time as decision time; require a seal by Sydney 21:00."""
     created = _time(manifest.get('created_at'))
     started = _time(manifest.get('run_started_at')) or _time(run_started_at)
     if created is None or (started is not None and started > created):
         return None
     run_day = date.fromisoformat(target_day) - timedelta(days=1)
     scheduled = datetime.combine(run_day, datetime.min.time(), ZoneInfo('Australia/Sydney')).replace(hour=21)
-    return min(started or created, scheduled.astimezone(timezone.utc))
+    return created if created <= scheduled.astimezone(timezone.utc) else None
 
 
 def run_starts(log_dirs):

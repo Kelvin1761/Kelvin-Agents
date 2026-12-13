@@ -1506,33 +1506,8 @@ def classify_engine_type(entries: list[dict]) -> dict:
         result['evidence'].append('數據不足 (少於2場正式賽事)')
         return result
 
-    front_count = 0  # True leaders: 前領 only
-    presser_count = 0  # V3: 居中前 = pressers (tracking leader, NOT leading)
-    back_count = 0
-    mid_count = 0
-    l400_gains = []
-    total_valid = len(real_races)
-
-    for r in real_races:
-        run_profile = r.get('run_profile', {})
-        style = run_profile.get('run_style', '未知')
-
-        if style == '前領':  # V3: ONLY true leaders
-            front_count += 1
-        elif style == '居中前':  # V3: presser, NOT leader
-            presser_count += 1
-        elif style in ('後追', '慢出', '居中後'):
-            back_count += 1
-        else:
-            mid_count += 1
-
-        l400_pi = r.get('l400_pi')
-        if l400_pi is not None:
-            l400_gains.append(l400_pi)
-
-    # 顯示專用（B8）：只計正式賽、每場一次（影片跑法優先，冇就用 settled 位序，兩樣都冇 = 無走位）。
-    # 下面「走位後備」會令同一場再加一次同 total_valid（分類比例照舊用佢，唔改入分），
-    # 所以顯示唔可以用 *_count／total_valid（舊版 6 場正式賽可以印出 前0/居中前2/中6/後2 = 10）。
+    l400_gains = [r['l400_pi'] for r in real_races if r.get('l400_pi') is not None]
+    # One classification per formal race, shared with the displayed evidence.
     n_formal = len(real_races)
     d_front = d_presser = d_mid = d_back = d_none = 0
     for _r in real_races:
@@ -1561,18 +1536,8 @@ def classify_engine_type(entries: list[dict]) -> dict:
         return (f'前{d_front}/居中前{d_presser}/中{d_mid}/後{d_back}/無走位{d_none}'
                 f' (正式賽{n_formal}場，試閘不計)')
 
-    # Also use settled position as secondary signal
-    for r in real_races:
-        settled = r.get('settled')
-        if settled is not None and settled == 1 and r.get('run_profile', {}).get('run_style') == '未知':
-            front_count += 1  # V3: only pos=1 is leader
-            total_valid += 1
-        elif settled is not None and settled <= 3 and r.get('run_profile', {}).get('run_style') == '未知':
-            presser_count += 1  # V3: pos 2-3 = presser
-            total_valid += 1
-        elif settled is not None and settled >= 7 and r.get('run_profile', {}).get('run_style') == '未知':
-            back_count += 1
-            total_valid += 1
+    front_count, presser_count, mid_count, back_count = d_front, d_presser, d_mid, d_back
+    total_valid = n_formal
 
     avg_l400_gain = sum(l400_gains) / len(l400_gains) if l400_gains else 0
 
@@ -1609,7 +1574,7 @@ def classify_engine_type(entries: list[dict]) -> dict:
         elif back_pct >= 0.5 and avg_l400_gain < 1.5:
             result['type'] = 'B'
             result['type_cn'] = '後追型(爆發力一般)'
-            result['evidence'].append(f'後段跑法但 L400 位移 {avg_l400_gain:.1f} 偏低')
+            result['evidence'].append(f'後段跑法但 L400 位移 {avg_l400_gain:.1f} 偏低；' + _disp_counts())
             result['confidence'] = '低'
         elif abs(front_pct - back_pct) < 0.2:
             result['type'] = 'C'

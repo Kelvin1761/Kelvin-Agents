@@ -14,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 from . import debut_trainer
-from .margins import to_lengths
+from .margins import MARGIN_TOKENS, to_lengths
 from .market_history import horse_code
 
 ENABLED = False
@@ -29,6 +29,8 @@ def margin_lengths(text):
     if not raw:
         return 0.0
     u = raw.upper().rstrip('L').strip()
+    if u in MARGIN_TOKENS and u in {'SH', 'S/H', 'N', 'NOSE', 'HD', 'NECK', 'DH', '短馬頭位', 'SHORT HEAD', '馬頭位', '頭位', 'HEAD', '鼻位', '頸位', '短頭位', 'NK'}:
+        return to_lengths(u)
     abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .25, 'DH': 0.0}
     if u in abbr:
         return abbr[u]

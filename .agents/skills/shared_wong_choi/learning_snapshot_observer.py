@@ -108,8 +108,8 @@ def manifests(data_root=None, scheduler_root=None, optional=(), missing=None, on
     homes = {'au': base / 'Wong Choi Horse Race Analysis' / 'AU_Racing',
              'hkjc': base / 'Wong Choi Horse Race Analysis' / 'HK_Racing',
              'nba': base / 'Wong Choi NBA Analysis',
-             'tennis': base / 'Wong Choi Tennis Analysis'}
-    if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS, 'tennis': paths.TENNIS_ANALYSIS}
+             'tennis': paths.tennis_analysis_root(base)}
+    if data_root is None: homes = {'au': paths.AU_RACING, 'hkjc': paths.HK_RACING, 'nba': paths.NBA_ANALYSIS, 'tennis': paths.tennis_analysis_root()}
     for domain, home in homes.items():
         if only is not None and domain not in only: continue
         if not home.is_dir():
