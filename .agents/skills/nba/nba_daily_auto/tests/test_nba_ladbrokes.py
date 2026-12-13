@@ -359,8 +359,10 @@ def test_complete_production_snapshot_chains_bet_return_after_ladbrokes(tmp_path
     folder.mkdir()
     schedule._ladbrokes_step('2026-12-04', folder, folder, Log(), then_bet_return=True)
     cmd = seen['cmd']
+    marker = str(schedule._side_slip_marker(folder, folder))
     assert cmd[0] == '/bin/sh' and cmd[3].endswith('run_nba_bet_return.sh') and cmd[4] == '2026-12-04'
-    assert any(str(part).endswith('nba_ladbrokes.py') for part in cmd[5:])
+    assert cmd[5] == marker and cmd[-1] == '--no-deploy'
+    assert any(str(part).endswith('nba_ladbrokes.py') for part in cmd[6:])
     # 用假腳本真係行條鏈：先 Ladbrokes（收到原本參數），之後 Bet Return 收到 --date
     out = tmp_path / 'order.txt'
     fake_lb = tmp_path / 'lb.sh'
@@ -369,10 +371,43 @@ def test_complete_production_snapshot_chains_bet_return_after_ladbrokes(tmp_path
     fake_br.write_text(f'#!/bin/sh\necho "br $*" >> "{out}"\n')
     fake_lb.chmod(0o755)
     fake_br.chmod(0o755)
-    real = cmd[:3] + [str(fake_br), cmd[4], str(fake_lb), '--folder', str(folder)]
+    real = cmd[:3] + [str(fake_br), cmd[4], cmd[5], str(fake_lb), '--folder', str(folder), '--no-deploy']
     monkeypatch.undo()                        # 還原真 Popen 先行條鏈
     subprocess.run(real, check=True)
-    assert out.read_text().splitlines() == [f'lb --folder {folder}', 'br --date 2026-12-04']
+    assert out.read_text().splitlines() == [f'lb --folder {folder} --no-deploy',
+                                            f'br --date 2026-12-04 --deploy-if-marker {marker}']
+
+
+def test_wait_side_slips_waits_then_writes_marker(tmp_path):
+    import subprocess
+    import nba_daily_schedule as schedule
+    steps = []
+    log = type('L', (), {'step': lambda self, *a, **k: steps.append(a)})()
+    snap = tmp_path / 'snap1'
+    proc = subprocess.Popen(['/bin/sh', '-c', 'exit 0'])
+    schedule._wait_side_slips(proc, tmp_path, snap, log, timeout=10)
+    assert steps == [('side_slips', 'ok')] and schedule._side_slip_marker(tmp_path, snap).exists()
+    steps.clear()
+    slow = subprocess.Popen(['/bin/sh', '-c', 'sleep 5'])
+    try:
+        schedule._wait_side_slips(slow, tmp_path, tmp_path / 'snap2', log, timeout=0.2)
+    finally:
+        slow.kill()
+    assert steps == [('side_slips', 'late')] and schedule._side_slip_marker(tmp_path, tmp_path / 'snap2').exists()
+
+
+def test_ladbrokes_main_no_deploy_skips_dashboard(tmp_path, monkeypatch):
+    import nba_ladbrokes as mod
+    snap = tmp_path / 'snap'
+    snap.mkdir()
+    (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production'}))
+    deploys = []
+    monkeypatch.setattr(mod, 'install_runtime_limit', lambda: None)
+    monkeypatch.setattr(mod, 'capture', lambda *a, **k: {})
+    monkeypatch.setattr(mod, 'paper_arm', lambda *a, **k: {'written': ['X_Y']})
+    monkeypatch.setattr(mod, '_deploy_dashboard', lambda folder: deploys.append(folder) or 'ok')
+    mod.main(['--folder', str(tmp_path), '--date', '2026-12-04', '--snapshot', str(snap), '--no-deploy'])
+    assert deploys == []
 
 
 def test_default_ladbrokes_step_does_not_chain_bet_return(tmp_path, monkeypatch):

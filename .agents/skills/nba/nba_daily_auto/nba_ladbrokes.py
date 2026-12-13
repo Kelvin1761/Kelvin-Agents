@@ -397,6 +397,7 @@ def main(argv=None):
     parser.add_argument('--date', required=True)
     parser.add_argument('--snapshot', required=True)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--no-deploy', action='store_true', help='由 pregame 主 deploy 一次過出（Bet Return 鏈）')
     args = parser.parse_args(argv)
     install_runtime_limit()   # 背景子程序自己限時；playwright 嘅 with 會關瀏覽器，關唔到就硬殺
     snapshot = Path(args.snapshot)
@@ -419,7 +420,7 @@ def main(argv=None):
             run(Path(tmp))
     else:
         written = run(Path(args.folder))
-        if written:
+        if written and not args.no_deploy:
             signal.alarm(0)   # deploy 有自己嘅 lock 同限時；唔好喺中途被截
             print(json.dumps({'dashboard': _deploy_dashboard(Path(args.folder))}))
     return 0

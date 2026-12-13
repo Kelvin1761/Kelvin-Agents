@@ -1365,8 +1365,16 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
         return None
 
 
+SIDE_SLIP_WAIT_S = 360  # 主 deploy 最多等 Ladbrokes＋Bet Return 幾耐（Ladbrokes 自己 300 秒封頂）
+
+
+def _side_slip_marker(folder: Path, snapshot: Path) -> Path:
+    """主 pregame deploy 開始前寫；鏈尾見到就代表主 deploy 冇包到佢，要自己 deploy。"""
+    return folder / f".pregame_deploy_started-{snapshot.name}"
+
+
 def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any, *,
-                    then_bet_return: bool = False) -> None:
+                    then_bet_return: bool = False) -> Any:
     """EXP-20261203-41：Ladbrokes 抓價＋紙上 SGM，喺背景獨立行，唔等、唔阻 pregame 發佈（Sol 2026-12-03）。
 
     子程序自己限時（nba_ladbrokes.MAX_RUNTIME_S，再過 HARD_KILL_GRACE_S 硬殺），輸出寫入當日資料夾 Ladbrokes_Capture.log。
@@ -1375,15 +1383,19 @@ def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any, *,
 
     then_bet_return=True（完整 production snapshot 先傳）：Ladbrokes 抓完即刻喺同一條背景鏈行
     Bet Return job，令 Bet Return SGM 同精選／SGM／Ladbrokes 差唔多同一時間出（Kelvin 2026-12-13）。
-    串行而唔係並行：兩邊都抓 Ladbrokes，唔好同時打。Bet Return 自己鎖、凍結一次、自己 deploy；
+    串行而唔係並行：兩邊都抓 Ladbrokes，唔好同時打。鏈入面兩步都唔自己 deploy，交返主 pregame：
+    主 deploy 前最多等 SIDE_SLIP_WAIT_S（_wait_side_slips），咁一次 deploy 就包晒精選／SGM／Ladbrokes／Bet Return。
+    等唔切就寫 marker 照 deploy，鏈尾 Bet Return job 見到 marker 先自己補 deploy（--deploy-if-marker）。
+    2026-12-13 第一版各自 deploy：Ladbrokes deploy 排喺主 deploy 後面，Bet Return 21:15 先開始，dashboard 遲 10 分鐘。
     21:50 起嘅 launchd 照留做後備（已凍結就只補發）。partial snapshot 唔觸發（job 要完整 snapshot，否則報錯）。
+    回傳背景 Popen（冇開就 None）。
     """
     if os.environ.get("WC_NBA_LADBROKES_DISABLED") == "1":
         log.step("ladbrokes", "skipped", reason="WC_NBA_LADBROKES_DISABLED")
-        return
+        return None
     try:
         if snapshot_manifest(snapshot).get("snapshot_role") != "production":
-            return
+            return None
         with (folder / "Ladbrokes_Capture.log").open("a", encoding="utf-8") as stream:
             stream.write(f"--- {datetime.now(SYDNEY).isoformat()} snapshot={snapshot.name}\n")
             stream.flush()
@@ -1391,15 +1403,36 @@ def _ladbrokes_step(target_date: str, folder: Path, snapshot: Path, log: Any, *,
                        "--folder", str(folder), "--date", target_date, "--snapshot", str(snapshot)]
             if then_bet_return:
                 # 參數用位置參數傳入 sh，唔砌字串，免路徑有空格／引號出事。
-                command = ["/bin/sh", "-c", 'd="$1"; shift; "$@"; exec "$0" --date "$d"',
-                           str(Path(__file__).with_name("run_nba_bet_return.sh")), target_date, *command]
+                command = ["/bin/sh", "-c", 'd="$1"; m="$2"; shift 2; "$@"; exec "$0" --date "$d" --deploy-if-marker "$m"',
+                           str(Path(__file__).with_name("run_nba_bet_return.sh")), target_date,
+                           str(_side_slip_marker(folder, snapshot)), *command, "--no-deploy"]
             proc = subprocess.Popen(
                 command,
                 stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
             )
         log.step("ladbrokes", "started", pid=proc.pid, snapshot=snapshot.name, then_bet_return=then_bet_return)
+        return proc
     except Exception as exc:
         log.step("ladbrokes", "failed", error=f"{type(exc).__name__}: {exc}")
+        return None
+
+
+def _wait_side_slips(proc: Any, folder: Path, snapshot: Path, log: Any, timeout: float = SIDE_SLIP_WAIT_S) -> None:
+    """主 deploy 前等 Ladbrokes＋Bet Return 鏈（有上限），然後寫 marker。
+
+    marker 一定要喺主 deploy 開始前寫：鏈喺主 deploy 開始前完成 = 主 deploy 包到；之後先完成 = 鏈尾見到 marker 自己 deploy。"""
+    if proc is not None:
+        try:
+            proc.wait(timeout=timeout)
+            log.step("side_slips", "ok", exit_code=proc.returncode)
+        except subprocess.TimeoutExpired:
+            log.step("side_slips", "late", waited_s=timeout)
+        except Exception as exc:  # noqa: BLE001 — 等唔到都唔可以阻主發佈
+            log.step("side_slips", "failed", error=f"{type(exc).__name__}: {exc}")
+    try:
+        _side_slip_marker(folder, snapshot).write_text(datetime.now(SYDNEY).isoformat())
+    except OSError as exc:
+        log.step("side_slips", "marker_failed", error=f"{type(exc).__name__}: {exc}")
 
 
 def send_partial_betting_card(
@@ -1623,9 +1656,10 @@ def run_pregame(
                 refreshable_games=sorted(refreshable_tags),
             )
 
+    side_slips = None
     if freshness_role is FreshnessRole.PRODUCTION:
-        _ladbrokes_step(target_date, folder, snapshot, log,
-                        then_bet_return=season_context["automation_mode"] != "shadow")
+        side_slips = _ladbrokes_step(target_date, folder, snapshot, log,
+                                     then_bet_return=season_context["automation_mode"] != "shadow")
 
     recorded_snapshot = snapshot
     _market_ledger(
@@ -1727,6 +1761,8 @@ def run_pregame(
         return "complete"
 
     is_preseason = season_context["automation_mode"] == "shadow"
+    if not is_preseason and side_slips is not None:
+        _wait_side_slips(side_slips, folder, snapshot, log)
     deploy = (
         "shadow_skipped"
         if is_preseason

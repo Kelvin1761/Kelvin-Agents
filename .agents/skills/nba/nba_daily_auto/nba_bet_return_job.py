@@ -6,6 +6,7 @@ import argparse
 import fcntl
 import signal
 from datetime import date, timedelta
+from pathlib import Path
 
 import nba_daily_schedule as schedule
 from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
@@ -112,8 +113,11 @@ def publish_frozen(day, row, folder):
     return 'complete'
 
 
-def deploy_frozen(day):
-    """Deploy outside the H2 lock; serialize retries with a separate lock."""
+def deploy_frozen(day, *, mark=True):
+    """Deploy outside the H2 lock; serialize retries with a separate lock.
+
+    mark=False：21:00 鏈尾只係補 Ladbrokes（Bet Return 未凍結），唔好標全日 deployed，
+    否則 21:50 補抓成功都會跳過部署（Astra 2026-12-13）。"""
     with (schedule.STATE_DIR / 'nba_bet_return_deploy.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -123,7 +127,7 @@ def deploy_frozen(day):
         state = schedule._read_json(path, {})
         if not isinstance(state, dict):
             state = {}
-        if state.get(day) == 'deployed':
+        if mark and state.get(day) == 'deployed':
             return
         # 唔好加 SIGALRM timeout：父層逾時退出會放咗共用發布鎖，但 deploy.sh 子程序
         # 仍會上傳，可以蓋過原流程較新嘅 Dashboard（Sol r5）。H2 鎖已經喺部署前放咗。
@@ -131,7 +135,8 @@ def deploy_frozen(day):
             result = schedule._deploy('NBA Bet Return', schedule.live_dir(day))
             if result != 'ok':
                 raise RuntimeError(f'deploy returned {result}')
-            state[day] = 'deployed'
+            if mark:
+                state[day] = 'deployed'
         except Exception as exc:
             state[day] = {'status': 'failed', 'error': str(exc)}
             schedule._write_json(path, state)
@@ -143,6 +148,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--date', help='Sydney game date (default: pregame target)')
     parser.add_argument('--settle', action='store_true', help='only retry settlement summaries')
+    parser.add_argument('--deploy-if-marker', help='21:00 鏈用：marker 存在（主 pregame deploy 已開始、包唔到）先自己 deploy')
     args = parser.parse_args()
     now = schedule.now_sydney()
     day = date.fromisoformat(args.date).isoformat() if args.date else schedule.pregame_target(now).isoformat()
@@ -153,6 +159,13 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            # 另一個 Bet Return run 揸住鎖；21:00 鏈尾照要補 Ladbrokes 嘅 deploy（佢用咗 --no-deploy）。
+            if args.deploy_if_marker and Path(args.deploy_if_marker).exists():
+                try:
+                    deploy_frozen(day, mark=False)
+                except Exception as exc:
+                    log.finish('failed', error=str(exc))
+                    return 1
             return 0
         try:
             settlement_error = None
@@ -170,10 +183,16 @@ def main():
             error = f'{type(exc).__name__}: {exc}'
     # The freeze and notification are protected above. Deployment must never
     # hold that lock, even if the content notification failed.
-    if not args.settle and any(r.get('rule') == bonus.RULE and r.get('target_date') == day
-                               for r in bonus.records()):
+    frozen = not args.settle and any(r.get('rule') == bonus.RULE and r.get('target_date') == day
+                                     for r in bonus.records())
+    if args.deploy_if_marker and not Path(args.deploy_if_marker).exists():
+        # 主 pregame deploy 未開始 = 佢會包埋 Ladbrokes＋Bet Return，唔使自己 deploy。
+        # 唔標 deployed：主 deploy 萬一失敗，21:50 launchd 仲會補一次。
+        log.step('deploy', 'deferred_to_pregame')
+    elif frozen or args.deploy_if_marker:
+        # 鏈尾補 deploy：就算 Bet Return 失敗，Ladbrokes 紙上注單（--no-deploy）都要上 dashboard。
         try:
-            deploy_frozen(day)
+            deploy_frozen(day, mark=frozen)
         except Exception as exc:
             error = f'{error}; {exc}' if error else str(exc)
     if error:

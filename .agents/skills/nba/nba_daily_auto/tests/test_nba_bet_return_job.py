@@ -246,3 +246,73 @@ def test_plist_has_late_retry_slots():
     p = Path(job.__file__).parent / 'launchd' / 'com.antigravity.nba-wong-choi.bet-return.plist.template'
     slots = [(d['Hour'], d['Minute']) for d in plistlib.loads(p.read_bytes())['StartCalendarInterval']]
     assert slots[0] == (21, 50) and (23, 50) in slots
+
+
+@pytest.mark.parametrize('marker_exists, expected', [(False, ['notify']), (True, ['notify', 'deploy'])])
+def test_chain_defers_deploy_to_pregame_unless_marker(setup_job, monkeypatch, tmp_path, marker_exists, expected):
+    """21:00 鏈：主 pregame deploy 未開始（冇 marker）就唔自己 deploy，等主 deploy 一次過包晒。"""
+    calls, _ = setup_job
+    marker = tmp_path / '.pregame_deploy_started-x'
+    if marker_exists:
+        marker.write_text('t')
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None,
+                                                                            'step': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08', '--deploy-if-marker', str(marker)])
+    assert job.main() == 0
+    assert [c[0] for c in calls] == expected
+
+
+def test_chain_marker_deploys_ladbrokes_even_if_bet_return_failed(setup_job, monkeypatch, tmp_path):
+    calls, _ = setup_job
+    marker = tmp_path / '.pregame_deploy_started-x'
+    marker.write_text('t')
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None,
+                                                                            'step': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    monkeypatch.setattr(job, 'run_day', lambda day: (_ for _ in ()).throw(RuntimeError('boom')))
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08', '--deploy-if-marker', str(marker)])
+    assert job.main() == 1
+    assert 'deploy' in [c[0] for c in calls]
+
+
+def test_marker_deploy_without_frozen_card_does_not_block_later_deploy(setup_job, monkeypatch, tmp_path):
+    """Astra：凍結失敗、鏈尾淨係補 Ladbrokes deploy，唔可以令 21:50 成功凍結之後跳過部署。"""
+    calls, frozen = setup_job
+    marker = tmp_path / '.pregame_deploy_started-x'
+    marker.write_text('t')
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None,
+                                                                            'step': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    real_run_day = job.run_day
+    monkeypatch.setattr(job, 'run_day', lambda day: (_ for _ in ()).throw(RuntimeError('boom')))
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08', '--deploy-if-marker', str(marker)])
+    assert job.main() == 1
+    monkeypatch.setattr(job, 'run_day', real_run_day)
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08'])
+    assert job.main() == 0
+    assert [c[0] for c in calls if c[0] == 'deploy'] == ['deploy', 'deploy']
+
+
+def test_busy_lock_still_deploys_ladbrokes_when_marker_exists(setup_job, monkeypatch, tmp_path):
+    import fcntl
+    calls, _ = setup_job
+    marker = tmp_path / '.pregame_deploy_started-x'
+    marker.write_text('t')
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {'finish': lambda self, *a, **kw: None,
+                                                                            'step': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08', '--deploy-if-marker', str(marker)])
+    import os
+    fd = os.open(tmp_path / 'nba_bet_return.lock', os.O_CREAT | os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        import subprocess
+        # flock 係 per open-file；同一進程另開 fd 都會撞，所以 job 會見到鎖忙
+        assert job.main() == 0
+    finally:
+        os.close(fd)
+    assert [c[0] for c in calls] == ['deploy']
