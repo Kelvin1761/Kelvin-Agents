@@ -359,6 +359,7 @@ def build_tracking(roots, ledger_root, firewall):
                 folders.setdefault(day, []).append(folder)
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
+    ladbrokes_read_ids, ladbrokes_cleared_days = set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -383,6 +384,7 @@ def build_tracking(roots, ledger_root, firewall):
         if None in excluded:
             if day >= '2026-12-04':
                 ladbrokes_scanned_days.add(day)
+                ladbrokes_cleared_days.add(day)
             continue
         publications = []
         for folder in sources:
@@ -397,8 +399,13 @@ def build_tracking(roots, ledger_root, firewall):
                 if sgm_files:
                     ladbrokes_scanned_days.add(day)
                 for file in sgm_files:
+                    read_ok = False
+                    file_id = f'nba:{day}:{file.stem.removeprefix("Ladbrokes_SGM_")}:ladbrokes_sgm'
                     try:
                         data = json.loads(file.read_text())
+                        if not isinstance(data, dict):
+                            raise ValueError('invalid Ladbrokes payload')
+                        read_ok = True
                         tag = data.get('tag')
                         odds = data.get('odds')
                         identity = f'nba:{day}:{tag}:ladbrokes_sgm'
@@ -467,8 +474,12 @@ def build_tracking(roots, ledger_root, firewall):
                         ladbrokes_seen.add(identity)
                         ladbrokes_activity[identity] = activity_row
                     except (OSError, ValueError, TypeError, AttributeError):
+                        read_ok = False
                         warnings.append(f'ladbrokes_unavailable:{day}:{file.name}')
                         ladbrokes_failed_days.add(day)
+                    finally:
+                        if read_ok:
+                            ladbrokes_read_ids.add(file_id)
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
         def publication_order(row):
             try:
@@ -616,6 +627,8 @@ def build_tracking(roots, ledger_root, firewall):
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
             'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days - ladbrokes_failed_days),
             'ladbrokes_failed_days': sorted(ladbrokes_failed_days),
+            'ladbrokes_read_ids': sorted(ladbrokes_read_ids),
+            'ladbrokes_cleared_days': sorted(ladbrokes_cleared_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
             'featured_v2':_featured_v2(ledger_root),
