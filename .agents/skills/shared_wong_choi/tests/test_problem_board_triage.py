@@ -502,7 +502,7 @@ def test_prefilter_open_merges_same_registry_id_per_day(tmp_path):
     path = tmp_path / 'reviews/au/2026-12-09.investigate.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({'cases': [
-        {'findings_kept': [finding('試閘表現計錯'), finding('First Start 漏計')]},
+        {'findings_kept': [finding('試閘名次負數：First Start 計成 -1'), finding('First Start 負名次漏計')]},
         {'findings_kept': [
             finding('負名次被當正名次'),
             finding('距離分佈同 Formguide 自相矛盾：同程紀錄唔一致', 'extraction_error'),
@@ -517,3 +517,27 @@ def test_prefilter_open_merges_same_registry_id_per_day(tmp_path):
     rendered = triage.render(result)
     assert rendered.count('AU-FORMLINE-TRIAL') == 1
     assert '3 條（open，未修 0 日）' in rendered
+
+
+def test_formline_trial_regex_ignores_other_trial_findings_and_dup_has_own_bug(tmp_path, monkeypatch):
+    pb = triage
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    bugs = pb.registry(tmp_path)['bugs']
+    f = lambda claim: {'type': 'model_misuse', 'claim': claim, 'field': None}
+    assert pb.match_bug(bugs, 'au', f('#6 最近一次試閘已係 2026-10-13，trial_speed_score 滿分')) is None
+    assert pb.match_bug(bugs, 'au', f('First Start 試閘名次 -1 被計入賽績線'))['id'] == 'AU-FORMLINE-TRIAL'
+    assert pb.match_bug(bugs, 'au', f('#9 賽績線將對手之後嘅 6 場賽事重複計兩次'))['id'] == 'AU-FORMLINE-DUP'
+
+
+def test_registry_syncs_changed_seed_regex_and_keeps_counts(tmp_path):
+    import json
+    pb = triage
+    path = tmp_path / 'bugs/registry.json'
+    path.parent.mkdir(parents=True)
+    old = pb._seed_entry(next(s for s in pb.SEEDS if s['id'] == 'AU-FORMLINE-TRIAL'))
+    old.update(regex='(?:試閘)', count=278, status='fixed')
+    path.write_text(json.dumps({'version': 1, 'bugs': [old]}), encoding='utf-8')
+    got = {b['id']: b for b in pb.registry(tmp_path)['bugs']}
+    assert got['AU-FORMLINE-TRIAL']['regex'] != '(?:試閘)'
+    assert got['AU-FORMLINE-TRIAL']['count'] == 278 and got['AU-FORMLINE-TRIAL']['status'] == 'fixed'
+    assert json.loads(path.read_text())['bugs'][0]['regex'] == got['AU-FORMLINE-TRIAL']['regex']

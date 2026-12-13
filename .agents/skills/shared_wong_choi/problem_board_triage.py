@@ -27,8 +27,11 @@ SEEDS = [
          regex=r'(?=.*facts)(?=.*going)(?=.*(?:空|缺|missing|empty))', types=['data_gap'], status='open'),
     dict(id='AU-FACTS-GOING', domain='au', title='步速圖缺地況',
          regex=r'(?:going.*(?:空|缺|missing|empty)|(?:空|缺).*going|步速圖.*(?:地況|going))', types=[], status='open'),
+    # 12-14：舊 regex 見「試閘」就中，夾埋試閘分／備戰分等其他問題，令已修 bug 假「再出現」。
+    dict(id='AU-FORMLINE-DUP', domain='au', title='賽績線對手後續賽事重複計',
+         regex=r'(?=.*(?:賽績線|formline|對手|followup))(?=.*(?:重複|兩次|三次|去重|計兩|計三))', types=[], status='open'),
     dict(id='AU-FORMLINE-TRIAL', domain='au', title='試閘 First Start 負名次',
-         regex=r'(?:試閘|first\s*start|負名次)', types=[], status='open'),
+         regex=r'(?:負名次|first\s*start.{0,40}(?:負|-\s*\d))', types=[], status='open'),
     dict(id='AU-CLASS-LABEL', domain='au', title='班次獎金標籤',
          regex=r'(?=.*班次)(?=.*獎金)', types=[], status='open'),
     dict(id='AU-STRONG-RATIO-LABEL', domain='au', title='強組比例標籤',
@@ -132,6 +135,13 @@ def registry(base):
             raise ValueError('registry.json 格式錯誤')
         existing_ids = {b.get('id') for b in data['bugs'] if isinstance(b, dict)}
         added = False
+        # 種子嘅 regex／types 係唯一真源：改咗就同步落登記冊（計數、狀態保留）。
+        by_id = {s['id']: s for s in SEEDS}
+        for b in data['bugs']:
+            seed = by_id.get(b.get('id')) if isinstance(b, dict) else None
+            if seed and (b.get('regex') != seed['regex'] or b.get('types') != list(seed['types'])):
+                b['regex'], b['types'] = seed['regex'], list(seed['types'])
+                added = True
         for seed in SEEDS:
             if seed['id'] not in existing_ids:
                 data['bugs'].append(_seed_entry(seed))
