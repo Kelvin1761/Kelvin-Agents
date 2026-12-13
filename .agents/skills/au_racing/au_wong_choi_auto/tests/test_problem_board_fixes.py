@@ -76,8 +76,7 @@ def test_index_marks_trials_and_distinguishes_known_races():
     entry = {'runs': []}
     for venue, race in [('Launceston', '3'), ('First Start Launceston', '3'), ('Launceston', '4')]:
         idx._merge(entry, {'date': '2026-12-09', 'venue': venue, 'race_no': race, 'finish': 1, 'is_trial': False})
-    assert len(entry['runs']) == 3  # retain observations until batch deduplication
-    assert {idx._identity(record)[2] for record in entry['runs']} == {'3', '4'}
+    assert len(entry['runs']) == 2
 
 
 def test_formline_labels_are_compatible():

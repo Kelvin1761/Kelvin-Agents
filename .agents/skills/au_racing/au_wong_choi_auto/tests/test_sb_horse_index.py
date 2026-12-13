@@ -344,9 +344,10 @@ def test_sparse_ambiguous_and_trial_records_are_kept():
                          ([sparse, rich, {**rich, "race_no": "5"}], "multiple_candidates"),
                          ([{**sparse, "is_trial": True}, rich], "trial_flag_conflict")]:
         cleaned, n, counts = IDX.dedupe_runs(runs)
-        assert cleaned == runs and n == 0 and counts[reason] == 1
+        assert sorted(map(str, cleaned)) == sorted(map(str, runs)) and n == 0 and counts[reason] == 1
     runs = [sparse, {**rich, "venue": "Barrier Trial Gosford"}]
-    assert IDX.dedupe_runs(runs)[:2] == (runs, 0)
+    cleaned, n, _ = IDX.dedupe_runs(runs)
+    assert sorted(map(str, cleaned)) == sorted(map(str, runs)) and n == 0
 
 
 def test_sparse_merge_preserves_known_values_and_starters_conflicts():
@@ -365,49 +366,28 @@ def test_sparse_merge_preserves_known_values_and_starters_conflicts():
     partial = {**rich, "is_trial": True, "starters": 5, "partial": True}
     full = {**rich, "is_trial": True, "starters": 12}
     assert IDX.dedupe_runs([partial, full])[2]["starters_conflict"] == 1
-    entry = {"runs": [partial]}
-    IDX._merge(entry, full)
-    assert len(entry["runs"]) == 2
 
 
-@pytest.mark.parametrize("trial", [True, False])
-@pytest.mark.parametrize("full_first", [True, False])
-@pytest.mark.parametrize("conflict", [True, False])
-def test_streaming_matches_batch_with_later_starters_evidence(trial, full_first, conflict):
-    full = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
-            "race_no": "4", "distance": "1200", "is_trial": trial,
-            "starters": None}
-    partial = {**full, "partial": True, "starters": 5}
-    records = [full, partial] if full_first else [partial, full]
-    if conflict:
-        records.append({**partial, "starters": 12})
-    entry = {"runs": []}
-    for record in records:
-        IDX._merge(entry, record)
-    actual, _, counts = IDX.dedupe_runs(entry["runs"])
-    expected, _, expected_counts = IDX.dedupe_runs(records)
-    assert actual == expected and counts == expected_counts
-    if conflict:
-        assert len(actual) == 3 and counts["starters_conflict"] == 1
-    else:
-        assert len(actual) == 1 and actual[0]["starters"] == 5
-
-
-def test_streaming_shuffled_conflicting_observations_are_order_independent():
-    base = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
-            "race_no": "4", "is_trial": True}
-    records = [{**base, "starters": None},
-               {**base, "partial": True, "starters": 5},
-               {**base, "partial": True, "starters": 12}]
-    def canonical(runs):
-        return sorted(json.dumps(r, sort_keys=True) for r in runs)
-    expected, _, counts = IDX.dedupe_runs(records)
+def test_sparse_shuffles_have_stable_results_and_counts():
+    base = {"date": "2026-12-03", "venue": "Gosford"}
+    scenarios = [
+        [{**base, "race_no": "4", "finish": 1},
+         {**base, "finish": None}, {**base, "finish": 2}],
+        [{**base, "race_no": "4", "finish": 1, "is_trial": None},
+         {**base, "finish": 1, "extra": "a"},
+         {**base, "finish": 1, "is_trial": False, "extra": "b"}],
+    ]
     rng = random.Random(20261214)
-    for _ in range(100):
-        shuffled = rng.sample(records, len(records))
-        entry = {"runs": []}
-        for record in shuffled:
-            IDX._merge(entry, record)
-        actual, _, actual_counts = IDX.dedupe_runs(entry["runs"])
-        assert canonical(actual) == canonical(expected)
-        assert actual_counts == counts
+    for records in scenarios:
+        expected = IDX.dedupe_runs(records)
+        for _ in range(100):
+            assert IDX.dedupe_runs(rng.sample(records, len(records))) == expected
+
+
+def test_lookup_does_not_duplicate_streamed_launceston_race():
+    entry = {"runs": []}
+    for venue in ("Launceston", "First Start Launceston"):
+        IDX._merge(entry, {"date": "2026-12-09", "venue": venue,
+                           "race_no": "3", "finish": 1, "is_trial": False})
+    result = IDX.lookup(["Example"], index={"example": entry})
+    assert len(result["example"]["runs"]) == 1

@@ -205,8 +205,6 @@ def _pair(a, b, unique):
     ta, tb = a.get("is_trial"), b.get("is_trial")
     if type(ta) is bool and type(tb) is bool and ta != tb:
         return False
-    if not _blank("starters", a.get("starters")) and not _blank("starters", b.get("starters")) and a["starters"] != b["starters"]:
-        return False
     if ra and rb and ra != rb:
         return False
     # Streaming cannot establish uniqueness with incomplete identity.
@@ -227,16 +225,29 @@ def _merge_known(base, preferred):
 
 
 def _merge(entry, rec):
-    # Keep distinct observations: a later record may reveal an ambiguity or
-    # conflict, so merging them here would irreversibly discard evidence.
-    if rec in entry["runs"]:
-        return False
-    entry["runs"].append(rec)
-    return True
+    # Streaming input cannot prove uniqueness of a missing race number.
+    candidates = [i for i, old in enumerate(entry["runs"]) if _pair(old, rec, False)]
+    if len(candidates) != 1:
+        entry["runs"].append(rec)
+        return True
+    i = candidates[0]
+    old = entry["runs"][i]
+    if old.get("partial") and not rec.get("partial"):
+        merged = {**old, **rec, "partial": False}
+        for field in ("race_no", "distance", "is_trial"):
+            if _blank(field, rec.get(field)) and not _blank(field, old.get(field)):
+                merged[field] = old[field]
+        entry["runs"][i] = merged
+        return True
+    return False
 
 
 def dedupe_runs(runs):
     """Merge unique sparse/rich records and unambiguous partial/full pairs."""
+    # Canonicalize ties as well as dates so merges and diagnostics do not
+    # depend on the order observations arrived in. Keep newest dates first.
+    runs = sorted(runs, key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=True))
+    runs.sort(key=lambda r: r.get("date") or "", reverse=True)
     groups = {}
     for i, rec in enumerate(runs):
         groups.setdefault(_identity(rec)[:2], []).append(i)
