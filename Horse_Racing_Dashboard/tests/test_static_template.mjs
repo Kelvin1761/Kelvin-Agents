@@ -13,6 +13,20 @@ const EMPTY_DASHBOARD_DATA = {
   roi: {},
 };
 
+test('historical formline labels are normalized only for display', () => {
+  const { buildHorseAnalysisSections } = loadTemplateFunctions();
+  for (const horse of [
+    { raw_text: '#### 賽績線\n弱 (強組比例: 2/9)' },
+    { form_line: '弱 (強組比例: 2/9)' },
+  ]) {
+    const before = JSON.stringify(horse);
+    const displayed = JSON.stringify(buildHorseAnalysisSections(horse));
+    assert.match(displayed, /對手強度分／有效對手數: 2\/9/);
+    assert.doesNotMatch(displayed, /強組比例/);
+    assert.equal(JSON.stringify(horse), before);
+  }
+});
+
 function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
   let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
   html = html.replace('"__DATA_PLACEHOLDER__"', JSON.stringify(dashboardData).replaceAll("<", "\\u003c"));

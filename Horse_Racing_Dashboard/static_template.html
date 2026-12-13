@@ -6999,6 +6999,11 @@ function splitAnalysisByHeadings(raw) {
 }
 
 function buildHorseAnalysisSections(horse) {
+  // Historical analysis retains its original wording on disk; normalize only
+  // the text presented here, for both inline and lazily loaded snapshots.
+  const displayLabel = text => typeof text === 'string'
+    ? text.replaceAll('強組比例', '對手強度分／有效對手數') : text;
+  horse = { ...horse, raw_text: displayLabel(horse.raw_text), form_line: displayLabel(horse.form_line) };
   // Preferred path: split on the document's own headings.
   if (horse.raw_text && /^#{4}\s+/m.test(horse.raw_text)) {
     const structured = splitAnalysisByHeadings(horse.raw_text)
