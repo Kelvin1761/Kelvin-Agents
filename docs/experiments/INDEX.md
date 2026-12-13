@@ -715,3 +715,4 @@
 - [EXP-20261211-03](EXP-20261211-03-au-pi-trend-direction.md) — AU PI 趨勢方向（最新−第三新）：801 匹／430 場分數變，AUC +0.0000、Gold −0.02pp、Good −0.05pp → REJECT 改善；標籤方向錯，以 §7 正確性修正上線，排名影響≈0。
 - EXP-20261212-05 HKJC J1 鎖頭二 dev 回放 walk-forward：capture@5 +0.10pp［−0.21,+0.42］INCONCLUSIVE → 唔開開關（Kelvin 12-12）
 - [EXP-20261214-01](EXP-20261214-01-hkjc-exact-distance-interactions-prereg.md) — 四大模型：HKJC 7 項交互盤點；騎師×精確途程冇訊號、檔位×精確途程 INCONCLUSIVE（Δll −0.00007 CI 跨零）；AU 場地×檔段／×途程／×跑法冇訊號 → 唔上線，瓶頸係新資料
+- [EXP-20261214-02](EXP-20261214-02-hkjc-last200-deceleration.md) — HKJC 上仗最後 200 米減速（L200）：二元／連續兩臂 v5.2 REJECT（CI 上界 +0.00001／+0.00004、null 100%）；dev 三分二冇資料，建議 live shadow
