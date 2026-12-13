@@ -421,7 +421,9 @@ def build(today: str | None = None) -> dict:
     attach_experiments(domains, rej)
     for dom in domains:
         domains[dom]["old_rejects"] = rej.get(dom, [])[:8]
-    return {"version": "gap-report-v1", "date": today, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    from self_repair_weekly import weekly_self_repair
+    repair = weekly_self_repair(control_root(), today)
+    return {"self_repair_weekly": repair, "version": "gap-report-v1", "date": today, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "rule": "唔准講「已經做晒」：呢度係仲未補嘅輸入、仲喺觀察嘅假設、可以重評嘅舊 REJECT（Kelvin 2026-11-26）",
             "domains": domains, "watching_hypotheses": watching(control_root())}
 

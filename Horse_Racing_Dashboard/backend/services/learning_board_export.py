@@ -467,7 +467,7 @@ def export_learning_board(root: Path | None = None) -> dict:
                                         "old_rejects": rejects[:3]}
                 except (TypeError, ValueError):
                     projected_gap[k] = {"error": "改善空間資料格式唔啱"}
-            gap = {"date": gap.get("date"), "domains": projected_gap}
+            gap = {"date": gap.get("date"), "domains": projected_gap, "self_repair_weekly": gap.get("self_repair_weekly")}
         except (TypeError, ValueError):
             gap = {"date": gap.get("date"), "domains": {"unknown": {"error": "改善空間資料格式唔啱"}}}
     try:
