@@ -10,6 +10,9 @@
 from __future__ import annotations
 
 import sys
+import random
+import json
+import pytest
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,7 +165,7 @@ class OpponentDerivedRecordsTests(unittest.TestCase):
                       "header": {"track": "Flemington", "date": "06/03/2026", "race": "7"},
                       "opponents": []}],
         }], index=idx, save_now=False)
-        runs = idx["emery"]["runs"]
+        runs = IDX.lookup(["Emery"], index=idx)["emery"]["runs"]
         self.assertEqual(len(runs), 1, "同一場唔應該有兩條記錄")
         self.assertFalse(runs[0].get("partial"))
 
@@ -365,3 +368,46 @@ def test_sparse_merge_preserves_known_values_and_starters_conflicts():
     entry = {"runs": [partial]}
     IDX._merge(entry, full)
     assert len(entry["runs"]) == 2
+
+
+@pytest.mark.parametrize("trial", [True, False])
+@pytest.mark.parametrize("full_first", [True, False])
+@pytest.mark.parametrize("conflict", [True, False])
+def test_streaming_matches_batch_with_later_starters_evidence(trial, full_first, conflict):
+    full = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
+            "race_no": "4", "distance": "1200", "is_trial": trial,
+            "starters": None}
+    partial = {**full, "partial": True, "starters": 5}
+    records = [full, partial] if full_first else [partial, full]
+    if conflict:
+        records.append({**partial, "starters": 12})
+    entry = {"runs": []}
+    for record in records:
+        IDX._merge(entry, record)
+    actual, _, counts = IDX.dedupe_runs(entry["runs"])
+    expected, _, expected_counts = IDX.dedupe_runs(records)
+    assert actual == expected and counts == expected_counts
+    if conflict:
+        assert len(actual) == 3 and counts["starters_conflict"] == 1
+    else:
+        assert len(actual) == 1 and actual[0]["starters"] == 5
+
+
+def test_streaming_shuffled_conflicting_observations_are_order_independent():
+    base = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
+            "race_no": "4", "is_trial": True}
+    records = [{**base, "starters": None},
+               {**base, "partial": True, "starters": 5},
+               {**base, "partial": True, "starters": 12}]
+    def canonical(runs):
+        return sorted(json.dumps(r, sort_keys=True) for r in runs)
+    expected, _, counts = IDX.dedupe_runs(records)
+    rng = random.Random(20261214)
+    for _ in range(100):
+        shuffled = rng.sample(records, len(records))
+        entry = {"runs": []}
+        for record in shuffled:
+            IDX._merge(entry, record)
+        actual, _, actual_counts = IDX.dedupe_runs(entry["runs"])
+        assert canonical(actual) == canonical(expected)
+        assert actual_counts == counts

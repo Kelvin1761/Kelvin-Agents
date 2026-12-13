@@ -227,19 +227,12 @@ def _merge_known(base, preferred):
 
 
 def _merge(entry, rec):
-    # Streaming input cannot prove uniqueness of a missing race number.
-    candidates = [i for i, old in enumerate(entry["runs"]) if _pair(old, rec, False)]
-    if len(candidates) != 1:
-        entry["runs"].append(rec)
-        return True
-    i = candidates[0]
-    old = entry["runs"][i]
-    if old.get("partial") and not rec.get("partial"):
-        merged = _merge_known(old, rec)
-        merged["partial"] = False
-        entry["runs"][i] = merged
-        return True
-    return False
+    # Keep distinct observations: a later record may reveal an ambiguity or
+    # conflict, so merging them here would irreversibly discard evidence.
+    if rec in entry["runs"]:
+        return False
+    entry["runs"].append(rec)
+    return True
 
 
 def dedupe_runs(runs):
@@ -298,7 +291,10 @@ def dedupe_runs(runs):
         # Refuse the whole group if there are competing candidates: this also
         # prevents a second pass from creating new matches after removal.
         if len(ids) != 2:
-            counts["multiple_candidates"] += 1
+            starters = {runs[i].get("starters") for i in ids
+                        if not _blank("starters", runs[i].get("starters"))}
+            counts["starters_conflict" if len(starters) > 1
+                   else "multiple_candidates"] += 1
             continue
         i, j = partial[0], full[0]
         a, b = runs[i], runs[j]
