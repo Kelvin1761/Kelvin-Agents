@@ -2,9 +2,8 @@
 
 An observation timestamp is not an announcement timestamp.  This module treats
 it only as an upper bound on when information first became visible to us.
-Use production snapshots as in nba_tracking.py. The cutoff is the earlier of
-snapshot creation (or its explicitly linked pregame run start, when available)
-and 21:00 Sydney on the pregame run day (the day before target_date).
+Use verified production snapshots as in nba_tracking.py. The decision time is
+the seal time, which must be strictly earlier than the game start.
 Only the latest complete injury table observed by that cutoff is eligible;
 retain first observations and hashes. The 3PA baseline uses box scores from
 strictly earlier game dates (baseline_asof: game_date), not availability time.
@@ -156,7 +155,7 @@ def latest_availability(snapshots, tag, cutoff):
     name = f'Game_{tag}_Full_Analysis.md.market_legs.json'
     valid = []
     for snap in snapshots:
-        path = snapshot_file(snap, name)
+        path = snapshot_file(snap, name, cutoff)
         obs = availability_observation(path, cutoff) if path else None
         if obs and all(isinstance(obs['injuries'].get(t), dict) for t in tag.split('_')):
             valid.append((obs['observed_at'], str(path), obs))
@@ -171,15 +170,11 @@ def latest_availability(snapshots, tag, cutoff):
     return latest
 
 
-def prediction_cutoff(manifest, target_day, run_started_at=None):
-    """Freeze at the earlier of the recorded start/creation and Sydney 21:00."""
+def prediction_cutoff(manifest, game_start):
+    """Use the seal as decision time only when it precedes the game."""
     created = _time(manifest.get('created_at'))
-    started = _time(manifest.get('run_started_at')) or _time(run_started_at)
-    if created is None or (started is not None and started > created):
-        return None
-    run_day = date.fromisoformat(target_day) - timedelta(days=1)
-    scheduled = datetime.combine(run_day, datetime.min.time(), ZoneInfo('Australia/Sydney')).replace(hour=21)
-    return min(started or created, scheduled.astimezone(timezone.utc))
+    start = _time(game_start)
+    return created if created is not None and start is not None and created < start else None
 
 
 def run_starts(log_dirs):
@@ -387,9 +382,6 @@ def cohort(data_root, since, games):
     from backend.services.nba_published_analysis import verified_published_reports
     from backend.services.multisport_exporter import nba_publication_firewall
     counts, rows, events = Counter(), [], set()
-    log_dirs = [nba_dir / 'nba_daily_auto' / 'logs',
-                Path.home() / 'wongchoi-scheduler/.agents/skills/nba/nba_daily_auto/logs']
-    starts = run_starts(log_dirs)
     for meeting in sorted((data_root / 'Wong Choi NBA Analysis').glob('????-??-?? NBA Analysis')):
         day = meeting.name[:10]
         if day < since:
@@ -410,7 +402,7 @@ def cohort(data_root, since, games):
                     continue
                 path = snapshot_file(snap, f'Game_{tag}_Full_Analysis.md.market_legs.json')
                 side = _read_json(path) if path else None
-                cutoff = prediction_cutoff(manifest, day, starts.get((day, snap.name))) if isinstance(side, dict) else None
+                cutoff = prediction_cutoff(manifest, side.get('game_date')) if isinstance(side, dict) else None
                 if cutoff is None:
                     counts['missing_prediction_time'] += 1
                     continue

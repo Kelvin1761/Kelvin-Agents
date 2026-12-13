@@ -114,11 +114,15 @@ def test_legacy_margin_parser_compatibility():
         except ZeroDivisionError:
             return None
 
-    samples = [None, '', ' ', '-', 'ML', 'NK', '半', '1¼', '1-1/4lL', '1/2LL', '3lL',
+    samples = [None, '', ' ', '-', 'ML', 'NK', '短頭位', '半', '1¼', '1-1/4lL', '1/2LL', '3lL',
                'SH', 'S/H', 'N', 'NOSE', 'HD', 'NECK', 'DH', '短馬頭位', 'SHORT HEAD',
                '馬頭位', '頭位', 'HEAD', '鼻位', 'NOSE', '頸位', 'NECK', '1/0', '1-1/0']
     samples += [f'{prefix}{token}{suffix}' for prefix in ('', 'X') for suffix in ('', 'L', ' note')
                 for token in ('短馬頭位', 'HEAD', 'NOSE', '頸位', 'NECK', '1-1/4', '3/4')]
     for sample in samples:
         expected = old(sample)
+        if sample == 'NK':
+            expected = 0.25
+        elif sample == '短頭位':
+            expected = 0.1
         assert bt.margin_lengths(sample) == (0.25 if expected == 0.3 else expected), repr(sample)

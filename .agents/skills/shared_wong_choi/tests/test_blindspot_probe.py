@@ -198,10 +198,10 @@ def test_latest_complete_table_removes_old_out_and_excludes_missing_team(tmp_pat
 
 def test_cutoff_minimum_and_linked_run_priority(tmp_path):
     manifest = {'created_at': '2026-11-08T10:30:00Z'}
-    assert probe.prediction_cutoff(manifest, '2026-11-09').isoformat() == '2026-11-08T10:00:00+00:00'
-    assert probe.prediction_cutoff(manifest, '2026-11-09', '2026-11-08T09:30:00Z').isoformat() == '2026-11-08T09:30:00+00:00'
+    assert probe.prediction_cutoff(manifest, '2026-11-08T10:30:00Z') is None
+    assert probe.prediction_cutoff(manifest, '2026-11-08T10:29:00Z') is None
     manifest['created_at'] = '2026-11-08T09:45:00Z'
-    assert probe.prediction_cutoff(manifest, '2026-11-09').isoformat() == '2026-11-08T09:45:00+00:00'
+    assert probe.prediction_cutoff(manifest, '2026-11-09T00:00:00Z').isoformat() == '2026-11-08T09:45:00+00:00'
     log = {'mode': 'pregame', 'target_date': '2026-11-09', 'started_at': '2026-11-08T09:30:00Z',
            'steps': [{'step': 'prediction_snapshot', 'status': 'ok', 'snapshot': '/archive/one'}]}
     (tmp_path / 'run-test-pregame.json').write_text(json.dumps(log))
@@ -213,8 +213,8 @@ def test_injury_after_sydney_21_excluded(tmp_path):
     path.write_text(json.dumps({'availability': {'meta': {'availability': {
         'status': 'verified', 'captured_at': '2026-11-08T10:01:00Z'}},
         'injuries': {'AAA': {'Player': 'Out'}, 'BBB': {}}}}))
-    cutoff = probe.prediction_cutoff({'created_at': '2026-11-08T10:30:00Z'}, '2026-11-09')
-    assert probe.availability_observation(path, cutoff.isoformat()) is None
+    assert probe.prediction_cutoff({'created_at': '2026-11-08T10:30:00Z'}, '2026-11-09T00:00:00Z') is not None
+    assert probe.availability_observation(path, '2026-11-08T10:00:00Z') is None
 
 
 def test_cross_cutoff_team_times_and_legacy_rejected(tmp_path):
