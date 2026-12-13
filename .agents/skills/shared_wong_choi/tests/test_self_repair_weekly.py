@@ -31,3 +31,47 @@ def test_week_boundary(tmp_path):
     result = weekly_self_repair(tmp_path, '2026-12-07')
     assert result['week_start'] == '2026-12-07'
     assert result['recorded_actions'] == 2
+
+
+def test_ledger_cohort_and_sydney_week(tmp_path):
+    events = [
+        ('old', 'seen', '2026-12-06T12:00:00+11:00'),
+        ('a', 'seen', '2026-12-06T13:30:00+00:00'),  # Monday Sydney
+        ('a', 'action', '2026-12-07T01:00:00+11:00'),
+        ('a', 'verified_ok', '2026-12-08T01:00:00+11:00'),
+        ('a', 'resolved', '2026-12-08T01:00:00+11:00'),
+        ('b', 'seen', '2026-12-09T01:00:00+11:00'),
+        ('b', 'action', '2026-12-09T01:00:00+11:00'),
+        ('b', 'verify_failed', '2026-12-10T01:00:00+11:00'),
+        ('b', 'escalated_kelvin', '2026-12-10T01:00:00+11:00'),
+        ('old', 'resolved', '2026-12-11T01:00:00+11:00'),
+        ('future', 'seen', '2026-12-14T01:00:00+11:00'),
+    ]
+    (tmp_path / 'self_repair_incidents.jsonl').write_text(''.join(
+        json.dumps({'incident_id': i, 'event': event, 'ts': ts}) + '\n' for i, event, ts in events))
+    result = weekly_self_repair(tmp_path, '2026-12-13')
+    assert [result[k] for k in ('incidents_seen', 'attempted', 'verified_fixed', 'escalated', 'still_open', 'success_rate')] == [2, 2, 1, 1, 1, .5]
+    assert weekly_self_repair(tmp_path, '2026-12-20')['success_rate'] is None
+
+
+def test_corrupt_lines_and_replayed_events_are_skipped(tmp_path):
+    seen = {'incident_id': 'a', 'event': 'seen', 'ts': '2026-12-07T01:00:00+11:00', 'event_id': 'same'}
+    action = {'incident_id': 'a', 'event': 'action', 'ts': '2026-12-07T02:00:00+11:00', 'event_id': 'action'}
+    (tmp_path / 'self_repair_incidents.jsonl').write_text(
+        json.dumps(seen) + '\n{broken\n' + json.dumps(seen) + '\n' + json.dumps(action) + '\n')
+    result = weekly_self_repair(tmp_path, '2026-12-13')
+    assert (result['corrupt_lines'], result['incidents_seen'], result['attempted']) == (1, 1, 1)
+
+
+def test_invalid_utf8_and_resolved_action_success(tmp_path):
+    events = [
+        {'incident_id': 'a', 'event': 'seen', 'ts': '2026-12-07T01:00:00+11:00'},
+        {'incident_id': 'a', 'event': 'action', 'kind': 'kickstart', 'ts': '2026-12-07T02:00:00+11:00'},
+        {'incident_id': 'a', 'event': 'resolved', 'ts': '2026-12-07T03:00:00+11:00'},
+        {'incident_id': 'b', 'event': 'seen', 'ts': '2026-12-07T01:00:00+11:00'},
+        {'incident_id': 'b', 'event': 'resolved', 'ts': '2026-12-07T03:00:00+11:00'},
+    ]
+    (tmp_path / 'self_repair_incidents.jsonl').write_bytes(
+        b'\xff\n' + b''.join((json.dumps(event) + '\n').encode() for event in events))
+    result = weekly_self_repair(tmp_path, '2026-12-13')
+    assert (result['corrupt_lines'], result['attempted'], result['verified_fixed'], result['success_rate']) == (1, 1, 1, 1.0)

@@ -546,7 +546,11 @@ class SelfRepair:
         return removed
 
     def _resolve_alert(self, label: str) -> None:
+        if label in self.state.get("incident_ledger", {}) or label in self.state["incident_first_seen"]:
+            self._safe_ledger_event(label, "resolved")
+            self.state.get("incident_ledger", {}).pop(label, None)
         self.state["incident_first_seen"].pop(label, None)
+        self.state.get("incident_seeds", {}).pop(label, None)
         self._resolve_llm(label)
         self.resolved_alerts.add(label)
         if not self._alerts_loaded:
@@ -592,6 +596,78 @@ class SelfRepair:
         if not self.dry_run and self.state_ok:
             atomic_write(self.state_path, self.state)
 
+    def _safe_ledger_event(self, label: str, event: str, kind: str = "") -> None:
+        try:
+            self._ledger_event(label, event, kind)
+        except OSError as exc:
+            self.report.notes.append(f"warning: 事故帳寫入失敗 {label}/{event}: {exc}")
+
+    def _ledger_event(self, label: str, event: str, kind: str = "") -> None:
+        # run() holds self_repair.lock for both state and ledger writes.
+        if self.dry_run or not self.state_ok:
+            return
+        incidents = self.state.setdefault("incident_ledger", {})
+        incident = incidents.get(label)
+        if incident is None:
+            seeds = self.state.setdefault("incident_seeds", {})
+            if label not in seeds:
+                seeds[label] = self.state.get("incident_first_seen", {}).get(label) or _iso(self.now)
+                self._save_state()  # stable identity even if the append succeeds and the process dies
+            first = seeds[label]
+            incident = {"id": json.dumps([label, first], ensure_ascii=False), "escalations": []}
+            first_ts = _parse_iso_ts(first)
+            self._append_ledger(incident["id"], label, "seen", "", first_ts)
+            incidents[label] = incident  # only after durable append
+        if event == "seen":
+            return
+        if event.startswith("escalated_") and event in incident["escalations"]:
+            return
+        self._append_ledger(incident["id"], label, event, kind)
+        if event.startswith("escalated_"):
+            incident["escalations"].append(event)
+
+    def _append_ledger(self, incident_id: str, label: str, event: str, kind: str,
+                       timestamp: float | None = None) -> None:
+        ts = _iso(self.now if timestamp is None else timestamp)
+        day = ts[:10]
+        identity = json.dumps([incident_id, event, kind, day], ensure_ascii=False, separators=(",", ":"))
+        record = {"incident_id": incident_id, "label": label, "event": event,
+                  "kind": kind, "ts": ts, "event_id": hashlib.sha256(identity.encode()).hexdigest()}
+        pending = self.state.setdefault("incident_ledger_pending", [])
+        pending.append(record)
+        if len(pending) > 500:
+            del pending[:-500]
+            self.report.notes.append("warning: 事故帳待補隊列超過 500，已丟棄最舊事件")
+        self._save_state()  # persist before append; replay after a crash keeps the same event id
+        self._flush_ledger_pending()
+
+    def _write_ledger_record(self, record: dict) -> None:
+        path = self.control / "self_repair_incidents.jsonl"
+        with path.open("ab") as fh:
+            # 磁碟滿可能留低半行；先補換行，唔好將新事件接落殘行（週報會當成壞行跳過）。
+            if fh.tell() > 0:
+                with path.open("rb") as tail:
+                    tail.seek(-1, os.SEEK_END)
+                    if tail.read(1) != b"\n":
+                        fh.write(b"\n")
+            fh.write((json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _flush_ledger_pending(self) -> None:
+        if self.dry_run or not self.state_ok:
+            return
+        pending = self.state.get("incident_ledger_pending", [])
+        while pending:
+            record = pending[0]
+            try:
+                self._write_ledger_record(record)
+            except OSError as exc:
+                self.report.notes.append(f"warning: 事故帳寫入失敗 {record['label']}/{record['event']}: {exc}")
+                return
+            pending.pop(0)
+            self._save_state()
+
     def _act(self, kind: str, label: str, detail: str, fn) -> None:
         entry = {"kind": kind, "label": label, "detail": detail}
         if self.frozen_reason:
@@ -603,6 +679,7 @@ class SelfRepair:
         else:
             self._reserve(kind, label)  # crash 喺下一行都唔會今日再做多次
             rc, out = fn()
+            self._safe_ledger_event("disk" if kind == "cleaner" else label, "action", kind)
             entry["result"] = "ok" if rc == 0 else f"失敗 rc={rc}: {out.strip()[-300:]}"
         self.report.actions.append(entry)
 
@@ -926,6 +1003,8 @@ class SelfRepair:
         free = self.sys.disk_free_gb()
         self.report.notes.append(f"內置碟淨 {free:.1f} GB")
         if free >= DISK_MIN_GB:
+            for label in ("disk", "compress", "offload"):
+                self._resolve_alert(label)
             return
         py = sys.executable
         cleaners = [("compress", [py, str(REPO / ".agents/scripts/compress_data_root.py"),
@@ -1153,16 +1232,22 @@ class SelfRepair:
                 _wait("輸出未新鮮或狀態唔係健康")
                 continue
             if verdict == "ok":
+                self._safe_ledger_event(label, "verified_ok", commit)
+                self._safe_ledger_event(label, "resolved")
                 self._clear_alert_state(label)
                 pending.pop(label, None)
                 rec_outbox = self.state.setdefault("recovery_outbox", [])
                 rec_outbox[:] = [k for k in rec_outbox if k not in (label, f"{label}:lock_starvation")]
                 self._queue_event("ok", label, commit)
+                self.state.get("incident_ledger", {}).pop(label, None)
+                self.state.get("incident_seeds", {}).pop(label, None)
                 first_seen.pop(label, None)
                 self._resolve_llm(label)
                 self._record_daily("verified", label)
                 self._save_state()
             else:
+                self._safe_ledger_event(label, "verify_failed", commit)
+                self._safe_ledger_event(label, "escalated_opus")
                 pending.pop(label, None)
                 plist = self.sys.installed_plists().get(label)
                 if plist is not None:
@@ -1194,6 +1279,8 @@ class SelfRepair:
                 else:
                     first_seen[lab] = _iso(self.now)
                     just_seen.add(lab)
+        for lab in first_seen:
+            self._safe_ledger_event(lab, "seen")
         self.state["first_seen_migrated"] = True
 
         for label, since_iso in list(first_seen.items()):
@@ -1356,7 +1443,10 @@ class SelfRepair:
             self._alerts_loaded = True
         if self.state_ok:
             for u in self.report.unknown:
-                self._record_daily(u.get("bucket", "opus"), u["label"])
+                bucket = u.get("bucket", "opus")
+                if bucket in ("opus", "kelvin"):
+                    self._safe_ledger_event(u["label"], "escalated_" + bucket)
+                self._record_daily(bucket, u["label"])
         summary_line = self.summary_line()
         self.report.summary = self.summary_counts()
         self.report.summary_line = summary_line
@@ -1514,8 +1604,6 @@ class SelfRepair:
             except BlockingIOError:
                 self.report.notes.append("另一個 self_repair 跑緊，今輪唔做")
                 return self.report
-            self.alert_state = self._load_alert_state()
-            self._alerts_loaded = True
             try:
                 self.state = prune_state(load_state(self.state_path), self.today)
                 self.state_ok = True
@@ -1528,6 +1616,9 @@ class SelfRepair:
                 self.frozen_reason = f"state 檔壞咗（{exc}）"
                 if not any(u.get("label") == "self_repair.state" for u in self.report.unknown):
                     self.report.unknown.append({"label": "self_repair.state", "reason": self.frozen_reason})
+            self._flush_ledger_pending()
+            self.alert_state = self._load_alert_state()
+            self._alerts_loaded = True
             for step in (self.check_release_activity, self.check_jobs, self.check_shadow, self.check_holders,
                          self.check_disk, self.check_verifications, self.check_stale_worktrees):
                 try:

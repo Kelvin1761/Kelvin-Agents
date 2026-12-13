@@ -231,6 +231,126 @@ class SelfRepairTests(unittest.TestCase):
         self.assertEqual([u["label"] for u in report.unknown], ["au-wong-choi.bot"])
         self.assertEqual(len(fake.telegrams), 1)
 
+    def test_ledger_action_escalation_and_recovery(self):
+        label = "au-wong-choi.bot"
+        fake = FakeSystem(self.tmp, {label: loaded()})
+        self.stale(label)
+        self.make(fake).run()
+        self.make(fake, now=NOW + 1800).run()
+        self.fresh[label] = {"fresh": True, "state": "succeeded", **span(NOW + 3600)}
+        self.make(fake, now=NOW + 3700).run()
+        events = [json.loads(line) for line in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual([e["event"] for e in events], ["seen", "action", "escalated_opus", "resolved"])
+        self.assertEqual(len({e["incident_id"] for e in events}), 1)
+        self.assertEqual(events[1]["kind"], "kickstart")
+
+    def test_ledger_failure_and_crash_replay_keep_identity(self):
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        with mock.patch.object(repair, "_append_ledger", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                repair._ledger_event("job", "seen")
+        self.assertNotIn("job", repair.state.get("incident_ledger", {}))
+        repair = self.make(fake, now=NOW + 3600)
+        repair._ledger_event("job", "seen")
+        # Crash after append, before incident state is persisted.
+        again = self.make(fake, now=NOW + 7200)
+        again._ledger_event("job", "seen")
+        events = [json.loads(x) for x in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["event_id"], events[1]["event_id"])
+
+    def test_failed_action_and_resolution_replay_in_weekly_report(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "shared_wong_choi"))
+        from self_repair_weekly import weekly_self_repair
+        from zoneinfo import ZoneInfo
+
+        fake = FakeSystem(self.tmp, {})
+        repair = self.make(fake)
+        repair._ledger_event("job", "seen")
+        with mock.patch.object(repair, "_write_ledger_record", side_effect=OSError("disk full")):
+            repair._act("kickstart", "job", "test", lambda: (0, ""))
+        queued = json.loads(repair.state_path.read_text())["incident_ledger_pending"][0]
+        self.assertEqual(queued["event"], "action")
+        repair = self.make(fake, now=NOW + 60)
+        steps = ("check_release_activity", "check_jobs", "check_shadow", "check_holders",
+                 "check_disk", "check_verifications", "check_stale_worktrees", "notify")
+        with mock.patch.multiple(repair, **{name: mock.DEFAULT for name in steps}):
+            repair.run()
+        self.assertEqual(repair.state["incident_ledger_pending"], [])
+        repair.now = NOW + 120
+        with mock.patch.object(repair, "_write_ledger_record", side_effect=OSError("disk full")):
+            repair._resolve_alert("job")
+        pending = json.loads(repair.state_path.read_text())["incident_ledger_pending"]
+        self.assertEqual(pending[0]["event"], "resolved")
+        # Simulate an append that reached disk before a crash prevented dequeue.
+        with (self.control / "self_repair_incidents.jsonl").open("a") as fh:
+            fh.write(json.dumps(pending[0]) + "\n")
+        repair = self.make(fake, now=NOW + 180)
+        with mock.patch.multiple(repair, **{name: mock.DEFAULT for name in steps}):
+            repair.run()
+        records = [json.loads(line) for line in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual([r for r in records if r["event"] == "action"], [queued])
+        self.assertEqual([r["event_id"] for r in records if r["event"] == "resolved"],
+                         [pending[0]["event_id"]] * 2)
+        today = datetime.fromtimestamp(NOW, ZoneInfo("Australia/Sydney")).date().isoformat()
+        report = weekly_self_repair(self.control, today)
+        self.assertEqual((report["attempted"], report["verified_fixed"], report["still_open"], report["success_rate"]),
+                         (1, 1, 0, 1.0))
+        self.assertEqual(len(fake.calls), 0)
+        self.assertEqual(fake.telegrams, [])
+
+    def test_ledger_queue_limit_discards_oldest(self):
+        repair = self.make(FakeSystem(self.tmp, {}))
+        repair.state["incident_ledger_pending"] = [{"label": "old", "event": "seen"}] * 500
+        with mock.patch.object(repair, "_write_ledger_record", side_effect=OSError("disk full")):
+            repair._append_ledger("id", "new", "action", "kickstart")
+        pending = json.loads(repair.state_path.read_text())["incident_ledger_pending"]
+        self.assertEqual(len(pending), 500)
+        self.assertEqual(pending[-1]["label"], "new")
+        self.assertTrue(any("超過 500" in note for note in repair.report.notes))
+
+    def test_reservation_precedes_action_event_on_crash(self):
+        repair = self.make(FakeSystem(self.tmp, {}))
+        with mock.patch.object(repair, "_reserve", side_effect=OSError("crash")):
+            with self.assertRaises(OSError):
+                repair._act("kickstart", "job", "test", lambda: (0, ""))
+        self.assertFalse((self.control / "self_repair_incidents.jsonl").exists())
+        called = []
+        with mock.patch.object(repair, "_append_ledger", side_effect=OSError("disk full")):
+            repair._act("kickstart", "job", "test", lambda: (called.append(True) or (0, "")))
+            repair.report.unknown.append({"label": "job", "bucket": "opus", "reason": "failure"})
+            repair.notify()
+        self.assertEqual(called, [True])
+        self.assertEqual(self.make(FakeSystem(self.tmp, {}))._used("kickstart", "job"), 1)
+        self.assertTrue(any("warning" in note for note in repair.report.notes))
+
+    def test_disk_incident_recovery_and_legacy_incidents(self):
+        fake = FakeSystem(self.tmp, {}, free=5)
+        repair = self.make(fake)
+        repair.check_disk()
+        repair._ledger_event("compress", "action", "cleaner")
+        repair._ledger_event("offload", "action", "cleaner")
+        repair._save_state()
+        fake.free = 50
+        self.make(fake, now=NOW + 60).check_disk()
+        events = [json.loads(x) for x in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual({e["label"] for e in events if e["event"] == "resolved"}, {"disk", "compress", "offload"})
+        self.assertEqual({e["label"] for e in events if e["event"] == "action" and e["label"] == "disk"}, {"disk"})
+
+    def test_backfill_seen_uses_first_seen(self):
+        repair = self.make(FakeSystem(self.tmp, {}))
+        repair.state["incident_first_seen"]["old"] = "2026-12-01T10:00:00+11:00"
+        repair._ledger_event("old", "seen")
+        event = json.loads((self.control / "self_repair_incidents.jsonl").read_text().splitlines()[0])
+        self.assertEqual(sr._parse_iso_ts(event["ts"]), sr._parse_iso_ts("2026-12-01T10:00:00+11:00"))
+
+    def test_ledger_dry_run_writes_nothing(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        self.stale(SLOT)
+        self.make(fake, dry_run=True).run()
+        self.assertFalse((self.control / "self_repair_incidents.jsonl").exists())
+
     def test_calendar_slot_job_is_diagnosed_not_kickstarted(self):
         fake = FakeSystem(self.tmp, {SLOT: loaded()})
         self.stale(SLOT)
@@ -441,6 +561,9 @@ class SelfRepairTests(unittest.TestCase):
         self.assertIn("今日：benign 0｜等驗證 0｜已驗證 1｜要 Opus 1｜自動動作 0", fake.telegrams[1])
         state_after = json.loads((self.control / "self_repair_state.json").read_text())
         self.assertNotIn(SLOT, state_after["pending_verification"])
+        events = [json.loads(line) for line in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual([e["event"] for e in events], ["seen", "escalated_opus", "verified_ok", "resolved"])
+        self.assertEqual(len({e["incident_id"] for e in events}), 1)
 
     def test_pending_verification_failure_notifies_invalid_and_blocks_same_commit(self):
         class GitFake(FakeSystem):
@@ -459,6 +582,9 @@ class SelfRepairTests(unittest.TestCase):
         self.make(fake, now=NOW + 1800).run()
         self.assertEqual(len(fake.telegrams), 1)
         self.assertIn(f"❌ {SLOT} 修正無效", fake.telegrams[0])
+        events = [json.loads(line) for line in (self.control / "self_repair_incidents.jsonl").read_text().splitlines()]
+        self.assertEqual([e["event"] for e in events], ["seen", "verify_failed", "escalated_opus"])
+        self.assertEqual(len({e["incident_id"] for e in events}), 1)
         self.assertIn("今日：benign 0｜等驗證 0｜已驗證 0｜要 Opus 1｜自動動作 0", fake.telegrams[0])
         state = json.loads((self.control / "self_repair_state.json").read_text())
         self.assertNotIn(SLOT, state["pending_verification"])
@@ -1774,7 +1900,9 @@ class E1FollowupTests(unittest.TestCase):
         writes = []
 
         def crash_on_second_write(path, data):
-            writes.append(Path(path).name)
+            name = Path(path).name
+            if name == "alert_state.json" or writes:
+                writes.append(name)
             if len(writes) == 2:
                 raise CrashBetweenWrites("simulated crash between alert_state and state writes")
             orig_atomic_write(path, data)
@@ -1920,3 +2048,17 @@ def test_alert_fingerprint_r4_edges():
     assert fp("missing /tmp/tmpa1b2c3d4") == fp("missing /tmp/tmpz9y8x7w6")
     assert fp("missing /tmp/x/Race1") != fp("missing /tmp/x/Race2")
     assert fp("quota 10 GB exceeded", "job") != fp("quota 20 GB exceeded", "job")
+
+
+def test_ledger_append_after_partial_line_starts_on_new_line(tmp_path):
+    """Astra r4：磁碟滿留低半行，補寫唔可以接落殘行。"""
+    import json as _json
+    import self_repair as sr
+    obj = sr.SelfRepair.__new__(sr.SelfRepair)
+    obj.control = tmp_path
+    path = tmp_path / "self_repair_incidents.jsonl"
+    path.write_bytes(b'{"event_id": "a", "event": "act')   # 半行
+    obj._write_ledger_record({"event_id": "b", "event": "resolved"})
+    lines = path.read_text().splitlines()
+    assert _json.loads(lines[-1]) == {"event_id": "b", "event": "resolved"}
+    assert len(lines) == 2
