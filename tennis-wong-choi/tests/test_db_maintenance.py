@@ -302,3 +302,22 @@ def test_feature_prune_dry_run_and_second_run_change_nothing():
 
     prune_superseded_feature_snapshots(conn, keep_days=0)
     assert prune_superseded_feature_snapshots(conn, keep_days=0)["rows"] == 0
+
+
+def test_old_latest_snapshots_are_archived_losslessly_and_recent_ones_kept():
+    from datetime import date, timedelta
+    from tennis_wc.store.maintenance import archive_settled_feature_snapshots
+    from tennis_wc.store.payload_archive import read_payload
+
+    conn = _feature_conn()
+    recent = (date.today() - timedelta(days=3)).isoformat()
+    _snapshot(conn, 1, 10, 100, "2020-01-01", body='{"a": 1}' * 50)
+    _snapshot(conn, 2, 11, 100, recent, body='{"b": 2}' * 50)
+    assert archive_settled_feature_snapshots(conn, dry_run=True)["rows"] == 1
+    assert conn.execute("SELECT features_json FROM feature_snapshots WHERE id=1").fetchone()[0] != ""
+    assert archive_settled_feature_snapshots(conn)["rows"] == 1
+    assert archive_settled_feature_snapshots(conn)["rows"] == 0
+    rows = {r["id"]: r["features_json"] for r in conn.execute("SELECT id, features_json FROM feature_snapshots")}
+    assert rows[1] == "" and rows[2] == '{"b": 2}' * 50
+    assert read_payload(conn, "feature_snapshot", 1, "") == '{"a": 1}' * 50
+    assert conn.execute("SELECT COUNT(*), MIN(data_quality_score) FROM feature_snapshots").fetchone()[:] == (2, 90)

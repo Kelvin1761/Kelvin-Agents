@@ -188,7 +188,8 @@ def analyse(match_date: str, *, today: str) -> dict:
     """Price one date; raise when readiness says the board is broken or incomplete."""
     from tennis_wc import run
     from tennis_wc.store.db import get_connection
-    from tennis_wc.store.maintenance import prune_raw_response_bodies, prune_superseded_feature_snapshots
+    from tennis_wc.store.maintenance import (archive_settled_feature_snapshots, prune_raw_response_bodies,
+                                              prune_superseded_feature_snapshots)
 
     log(f"Running analysis for {match_date} (horizon={run.horizon(match_date, today)})")
     payload = run.price_day(match_date, today=today)
@@ -206,6 +207,7 @@ def analyse(match_date: str, *, today: str) -> dict:
         with get_connection() as conn:
             pruned = prune_raw_response_bodies(conn, keep_days=7, dry_run=False)
             prune_superseded_feature_snapshots(conn, keep_days=7, dry_run=False)
+            archive_settled_feature_snapshots(conn, keep_days=30, dry_run=False)
         if pruned.get("rows"):
             log(f"Compacted {pruned['rows']} superseded API payloads losslessly.")
     except Exception as exc:  # noqa: BLE001 - retention never fails a run

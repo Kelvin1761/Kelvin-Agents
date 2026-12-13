@@ -78,7 +78,8 @@ for mid,d,a,b,rnd,name,level,surface in meta.values():
     s=stats[(week,bucket(name,level))]
     for pid in (a,b):
         s['players']+=1
-        row=c.execute('SELECT features_json FROM feature_snapshots WHERE match_id=? AND player_id=? ORDER BY created_at,id LIMIT 1',(mid,pid)).fetchone()
+        row=c.execute('SELECT id, features_json FROM feature_snapshots WHERE match_id=? AND player_id=? ORDER BY created_at,id LIMIT 1',(mid,pid)).fetchone()
+        row=(read_payload(c,'feature_snapshot',row[0],row[1]),) if row else None
         if not row: s['missing']+=1; continue
         try:
             f=json.loads(row[0])
@@ -192,7 +193,8 @@ affected_fields=collections.Counter()
 for mid,d,a,b,rnd,name,level,surface in meta.values():
     missing_fields=set()
     for pid in (a,b):
-        row=c.execute('SELECT features_json FROM feature_snapshots WHERE match_id=? AND player_id=? ORDER BY created_at,id LIMIT 1',(mid,pid)).fetchone()
+        row=c.execute('SELECT id, features_json FROM feature_snapshots WHERE match_id=? AND player_id=? ORDER BY created_at,id LIMIT 1',(mid,pid)).fetchone()
+        row=(read_payload(c,'feature_snapshot',row[0],row[1]),) if row else None
         try: f=json.loads(row[0]) if row else None
         except (ValueError,TypeError): f=None
         if not isinstance(f,dict): missing_fields.add('快照缺失或無效'); continue

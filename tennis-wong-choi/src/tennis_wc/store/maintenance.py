@@ -69,3 +69,25 @@ def prune_superseded_feature_snapshots(
     params = (f"-{int(keep_days)} day",)
     result = compact_payloads(conn, "feature_snapshot", predicate, params, dry_run=dry_run)
     return {**result, "keep_days": keep_days}
+
+
+def archive_settled_feature_snapshots(
+    conn: sqlite3.Connection,
+    keep_days: int = 30,
+    dry_run: bool = False,
+) -> dict:
+    """Also compact the latest snapshot bodies once they are old (slimming 2026-12-13).
+
+    No live reader parses features_json (pricing and evidence read only
+    data_quality_score); research and audit readers resolve archived bodies via
+    payload_archive. Rows, ids, scores and timestamps stay unchanged.
+    """
+    if type(keep_days) is not int or keep_days < 7:
+        raise ValueError("keep_days must be an integer of at least 7")
+    predicate = """
+        features_json != ''
+          AND created_at < date('now', ?)
+    """
+    params = (f"-{int(keep_days)} day",)
+    result = compact_payloads(conn, "feature_snapshot", predicate, params, dry_run=dry_run)
+    return {**result, "keep_days": keep_days}

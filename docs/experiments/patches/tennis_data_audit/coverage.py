@@ -1,5 +1,7 @@
 """Weekly field coverage of the priced tennis population (Sportsbet matches), by level. Read-only."""
 import sqlite3, json, collections, sys
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[4] / "tennis-wong-choi" / "src"))
+from tennis_wc.store.payload_archive import read_payload  # archived bodies (slimming 2026-12-13)
 c = sqlite3.connect("file:/Users/imac/Antigravity-repo/tennis-wong-choi/tennis_wc.db?mode=ro", uri=True)
 lvl = {}
 for tid, level, surface in c.execute("select tournament_id, upper(level), surface from tournament_levels"):
@@ -20,12 +22,13 @@ def bucket(name, level):
     if level and level.startswith(("ATP", "WTA", "GRAND")): return "TOUR"
     return "UNK"
 stats = collections.defaultdict(lambda: collections.Counter())
-q = "select match_id, player_id, features_json, data_quality_score from feature_snapshots where match_id in (%s)"
+q = "select match_id, player_id, features_json, data_quality_score, id from feature_snapshots where match_id in (%s)"
 ids = list(meta)
 seen = set()
 for i in range(0, len(ids), 900):
     chunk = ids[i:i+900]
-    for mid, pid, fj, dq in c.execute(q % ",".join("?"*len(chunk)), chunk):
+    for mid, pid, fj, dq, sid in c.execute(q % ",".join("?"*len(chunk)), chunk):
+        fj = read_payload(c, "feature_snapshot", sid, fj)
         if (mid, pid) in seen: continue
         seen.add((mid, pid))
         _, d, tid, rnd, tname = meta[mid]
