@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import os
 import stat as stat_module
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -120,10 +121,14 @@ TENNIS_ANALYSIS: Path = DATA_ROOT / "Wong Choi Tennis Analysis"
 
 
 def tennis_analysis_root(data_root=None) -> Path:
-    """Shared seal/witness root; an explicit data root isolates test callers."""
+    """Use the data root for seals and witnesses, warning on stale overrides."""
     base = Path(data_root) if data_root is not None else DATA_ROOT
+    target = base / "Wong Choi Tennis Analysis"
     override = os.environ.get("TENNIS_ANALYSIS_OUTPUT_ROOT") if data_root is None else None
-    return Path(override).expanduser() if override else base / "Wong Choi Tennis Analysis"
+    if override and Path(override).expanduser().resolve() != target.resolve():
+        print(f"Warning: TENNIS_ANALYSIS_OUTPUT_ROOT={Path(override).expanduser()} "
+              f"differs from data root path {target}; using {target}", file=sys.stderr)
+    return target
 
 
 # Internal sub-structure preserved from the old Archive_Race_Analysis layout.

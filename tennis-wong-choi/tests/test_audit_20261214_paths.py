@@ -11,10 +11,12 @@ import learning_snapshot_observer as observer
 from tennis_wc.select.learning_seal import default_output_root, seal_run
 
 
-@pytest.mark.parametrize("override", [False, True])
-def test_writer_and_witness_follow_configured_data_root(tmp_path, monkeypatch, override):
-    if override:
-        monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'old-root' / 'reports'))
+@pytest.mark.parametrize("override", ['matching', 'stale', 'absent'])
+def test_writer_and_witness_follow_configured_data_root(tmp_path, monkeypatch, capsys, override):
+    expected = tmp_path / 'new-root' / 'Wong Choi Tennis Analysis'
+    old = tmp_path / 'old-root' / 'reports'
+    if override != 'absent':
+        monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(expected if override == 'matching' else old))
     else:
         monkeypatch.delenv('TENNIS_ANALYSIS_OUTPUT_ROOT', raising=False)
     monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
@@ -27,5 +29,11 @@ def test_writer_and_witness_follow_configured_data_root(tmp_path, monkeypatch, o
     now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
     path = seal_run(db, '2026-12-09', '23:00', 'run1', now, sealed_at=now, published_clock=lambda: now)
     db.close()
-    assert path.is_relative_to(default_output_root())
+    assert path.is_relative_to(expected)
+    assert default_output_root() == expected
     assert [p for _, p, _ in observer.manifests(only=('tennis',))] == [path / 'manifest.json']
+    warning = capsys.readouterr().err
+    if override == 'stale':
+        assert str(old) in warning and str(expected) in warning
+    else:
+        assert not warning

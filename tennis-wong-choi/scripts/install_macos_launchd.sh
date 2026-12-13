@@ -23,7 +23,7 @@ TENNIS_ENV_FILE="${TENNIS_ENV_FILE:-$TENNIS_RUNTIME_ROOT/.env}"
 TENNIS_PYTHON_BIN="${TENNIS_PYTHON_BIN:-$TENNIS_RUNTIME_ROOT/.venv/bin/python}"
 TENNIS_LOG_DIR="${TENNIS_LOG_DIR:-$TENNIS_RUNTIME_ROOT/data/logs}"
 # 2026-11-21：Google Drive 退役，報告留喺本機資料根。
-TENNIS_ANALYSIS_OUTPUT_ROOT="$(PYTHONPATH="$PROJECT_DIR/..${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'from wongchoi_paths import tennis_analysis_root; print(tennis_analysis_root())')"
+TENNIS_ANALYSIS_OUTPUT_ROOT="${TENNIS_ANALYSIS_OUTPUT_ROOT:-$HOME/WongChoiData/Wong Choi Tennis Analysis}"
 mkdir -p "$TENNIS_ANALYSIS_OUTPUT_ROOT"
 LABELS=(
   "com.antigravity.tennis-wong-choi.card"
