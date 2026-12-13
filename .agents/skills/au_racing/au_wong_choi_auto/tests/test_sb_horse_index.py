@@ -313,3 +313,34 @@ def test_placeholder_race_no_does_not_overwrite_known_race_no():
                 {"date": "2026-02-28", "venue": "Wangaratta", "finish": 1, "race_no": placeholder}]
         merged, removed, _ = s.dedupe_runs(runs)
         assert removed == 1 and merged[0]["race_no"] == "7"
+
+
+def test_sparse_opponent_records_merge_without_partial_requirement():
+    for date, venue, finish, partial in [("2026-12-03", "Gosford", 1, True),
+                                         ("2026-05-24", "Hobart", 5, None)]:
+        sparse = {"date": date, "venue": venue, "finish": finish, "partial": partial}
+        rich = {**sparse, "race_no": "5", "distance": "1600", "is_trial": False}
+        merged, n, _ = IDX.dedupe_runs([sparse, rich])
+        assert n == 1 and merged == [{**rich, "partial": partial is True}]
+        assert IDX.dedupe_runs(merged)[0] == merged
+
+
+def test_first_start_three_records_merge():
+    base = {"date": "2026-10-11", "venue": "Mindarie Halidon", "finish": 3}
+    prefixed = {**base, "venue": "First Start Mindarie Halidon", "partial": True}
+    rich = {**prefixed, "race_no": "1", "distance": "1380"}
+    merged, n, _ = IDX.dedupe_runs([base, prefixed, rich])
+    assert n == 2
+    assert merged == [{**rich, "venue": "Mindarie Halidon", "partial": False}]
+
+
+def test_sparse_ambiguous_and_trial_records_are_kept():
+    sparse = {"date": "2026-12-03", "venue": "Gosford", "finish": 1, "partial": True}
+    rich = {**sparse, "race_no": "4", "distance": "1200", "is_trial": False}
+    for runs, reason in [([sparse, {**rich, "finish": 2}], "different_finish"),
+                         ([sparse, rich, {**rich, "race_no": "5"}], "multiple_candidates"),
+                         ([{**sparse, "is_trial": True}, rich], "trial_flag_conflict")]:
+        cleaned, n, counts = IDX.dedupe_runs(runs)
+        assert cleaned == runs and n == 0 and counts[reason] == 1
+    runs = [sparse, {**rich, "venue": "Barrier Trial Gosford"}]
+    assert IDX.dedupe_runs(runs)[:2] == (runs, 0)

@@ -235,7 +235,7 @@ def _merge(entry, rec):
 
 
 def dedupe_runs(runs):
-    """Merge only a unique partial/full pair; preserve ambiguous groups."""
+    """Merge unique sparse/rich records and unambiguous partial/full pairs."""
     groups = {}
     for i, rec in enumerate(runs):
         groups.setdefault(_identity(rec)[:2], []).append(i)
@@ -244,7 +244,45 @@ def dedupe_runs(runs):
     for (date, venue), ids in groups.items():
         partial = [i for i in ids if runs[i].get("partial")]
         full = [i for i in ids if not runs[i].get("partial")]
-        if not date or not venue or not partial or not full:
+        if not date or not venue:
+            continue
+        sparse = [i for i in ids if not _identity(runs[i])[2]
+                  and _blank("distance", runs[i].get("distance"))]
+        rich = [i for i in ids if i not in sparse]
+        if sparse and rich:
+            if len(rich) != 1:
+                counts["multiple_candidates"] += 1
+                continue
+            j = rich[0]
+            b = runs[j]
+            reason = None
+            for i in sparse:
+                a = runs[i]
+                if type(a.get("is_trial")) is bool and type(b.get("is_trial")) is bool and a["is_trial"] != b["is_trial"]:
+                    reason = "trial_flag_conflict"
+                elif a.get("finish") is None or b.get("finish") is None:
+                    reason = "missing_finish"
+                elif a.get("finish") != b.get("finish"):
+                    reason = "different_finish"
+                if reason:
+                    break
+            # Sparse records can also contradict each other when the rich flag is absent.
+            flags = {runs[i].get("is_trial") for i in ids if type(runs[i].get("is_trial")) is bool}
+            if len(flags) > 1:
+                reason = "trial_flag_conflict"
+            if reason:
+                counts[reason] += 1
+                continue
+            merged = {}
+            for i in sparse:
+                merged.update(runs[i])
+            merged.update(b)
+            merged["partial"] = all(bool(runs[i].get("partial")) for i in ids)
+            merged["venue"] = re.sub(r"^First\s*Start\s+", "", b.get("venue") or "", flags=re.I)
+            replacements[j] = merged
+            removed.update(sparse)
+            continue
+        if not partial or not full:
             continue
         # Refuse the whole group if there are competing candidates: this also
         # prevents a second pass from creating new matches after removal.
