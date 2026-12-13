@@ -235,3 +235,19 @@ def test_legacy_migration_preserves_seed_legacy_and_cache(tmp_data_root, tmp_pat
     subprocess.run([sys.executable, str(AU_DAILY_DIR / "merge_mapping.py"), "--migrate", str(seed), str(legacy)], check=True)
     assert json.loads(cache.read_text()) == {**seed_data, **extra, **cache_extra}
     assert legacy.read_bytes() == before
+
+
+def test_mapping_cache_read_error_never_overwrites(tmp_data_root, monkeypatch, capsys):
+    cache = wongchoi_paths.sb_archive_meeting_ids_cache_path()
+    cache.parent.mkdir(parents=True)
+    original = b'{"extra": "keep"}'
+    cache.write_bytes(original)
+    read = Path.read_text
+    def failing_read(path, *args, **kwargs):
+        if path == cache:
+            raise OSError('temporary read error')
+        return read(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', failing_read)
+    assert wongchoi_paths.sb_archive_meeting_ids_read_path() == wongchoi_paths.SB_ARCHIVE_MEETING_IDS_SEED
+    assert cache.read_bytes() == original
+    assert '⚠️' in capsys.readouterr().out

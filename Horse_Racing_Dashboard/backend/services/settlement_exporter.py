@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from .multisport_exporter import export_nba_snapshot, nba_no_firewall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"))
-from nba_game_void import combo_outcome, game_final_seen, game_void_reason
+from nba_game_void import combo_outcome, game_void_reason
 
 
 SETTLED_MAP = {
@@ -394,7 +394,7 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
             warnings.append(f"nba_result_game_unmatched:{recommendation.get('id')}")
             continue
         game_void = game_void_reason(game)
-        if game_final_seen(game) and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I):
+        if not game_void and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I):
             warnings.append(f"nba_result_unconfirmed:{recommendation.get('id')}")
             continue
         if game_void:

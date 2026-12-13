@@ -130,6 +130,7 @@ class SettlementExporterTests(unittest.TestCase):
                         "date": "2026-04-14",
                         "games": [
                             {
+                                "status": "Final",
                                 "away": {"team": "CHI", "score": 110},
                                 "home": {"team": "WAS", "score": 105},
                                 "players": [
@@ -213,3 +214,17 @@ def test_nba_combo_dnp_matches_roi(tmp_path, monkeypatch):
     proposal = export_nba_settlements(folder)['settlements'][0]
     assert proposal['status'] == combo_outcome(['hit', 'void']) == 'void'
     assert [leg['status'] for leg in proposal['legs']] == ['won', 'void']
+
+
+def test_nba_unfinished_game_is_not_settled(tmp_path, monkeypatch):
+    from services import settlement_exporter as s
+    folder = tmp_path / '2026-12-14 NBA Analysis'
+    folder.mkdir()
+    (folder / 'Results_Brief_1.json').write_text('{}')
+    monkeypatch.setattr(s, 'export_nba_snapshot', lambda *a, **k: {'recommendations': [{'id': 'pick', 'event_name': 'game'}]})
+    monkeypatch.setattr(s, '_find_nba_game', lambda *a: {'status': '3rd Quarter'})
+    monkeypatch.setattr(s, 'game_void_reason', lambda game: None)
+    monkeypatch.setattr(s, '_settle_nba_leg', lambda *a: {'status': 'lost'})
+    result = s.export_nba_settlements(folder)
+    assert result['settlements'] == []
+    assert 'nba_result_unconfirmed:pick' in result['warnings']
