@@ -120,16 +120,11 @@ TENNIS_ANALYSIS: Path = DATA_ROOT / "Wong Choi Tennis Analysis"
 
 
 def tennis_analysis_root(data_root=None) -> Path:
-    """Shared seal/witness root; external paths cannot be witnessed safely."""
+    """Shared seal/witness root; an explicit data root isolates test callers."""
     base = Path(data_root) if data_root is not None else DATA_ROOT
-    default = base / "Wong Choi Tennis Analysis" if data_root is not None else TENNIS_ANALYSIS
     override = os.environ.get("TENNIS_ANALYSIS_OUTPUT_ROOT") if data_root is None else None
-    root = Path(override).expanduser() if override else default
-    try:
-        root.resolve().relative_to(base.resolve())
-    except ValueError:
-        raise ValueError("TENNIS_ANALYSIS_OUTPUT_ROOT must be inside WONGCHOI_DATA_ROOT")
-    return root
+    return Path(override).expanduser() if override else base / "Wong Choi Tennis Analysis"
+
 
 # Internal sub-structure preserved from the old Archive_Race_Analysis layout.
 # AU is separately relocatable so the launchd-driven AU pipeline can run entirely

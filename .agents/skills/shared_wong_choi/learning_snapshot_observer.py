@@ -143,7 +143,11 @@ def manifests(data_root=None, scheduler_root=None, optional=(), missing=None, on
                     path = snapshot / 'manifest.json'
                     if path.is_file() and not path.is_symlink():
                         try: relative = path.relative_to(base)
-                        except ValueError: raise ValueError('snapshot outside data root: ' + str(path))
+                        except ValueError:
+                            if domain != 'tennis':
+                                raise ValueError('snapshot outside data root: ' + str(path))
+                            # Preserve the external root in the witness identity.
+                            relative = path.absolute()
                         yield domain, path, relative.as_posix()
 
 def observe(*, root=None, data_root=None, scheduler_root=None, now=None):
