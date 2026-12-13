@@ -205,6 +205,8 @@ def _pair(a, b, unique):
     ta, tb = a.get("is_trial"), b.get("is_trial")
     if type(ta) is bool and type(tb) is bool and ta != tb:
         return False
+    if not _blank("starters", a.get("starters")) and not _blank("starters", b.get("starters")) and a["starters"] != b["starters"]:
+        return False
     if ra and rb and ra != rb:
         return False
     # Streaming cannot establish uniqueness with incomplete identity.
@@ -216,6 +218,14 @@ def _blank(field, value):
     return value is None or value == "" or (field == "race_no" and str(value).strip() in {"?", "-"})
 
 
+def _merge_known(base, preferred):
+    merged = dict(base)
+    for field, value in preferred.items():
+        if not _blank(field, value) or field not in merged:
+            merged[field] = value
+    return merged
+
+
 def _merge(entry, rec):
     # Streaming input cannot prove uniqueness of a missing race number.
     candidates = [i for i, old in enumerate(entry["runs"]) if _pair(old, rec, False)]
@@ -225,10 +235,8 @@ def _merge(entry, rec):
     i = candidates[0]
     old = entry["runs"][i]
     if old.get("partial") and not rec.get("partial"):
-        merged = {**old, **rec, "partial": False}
-        for field in ("race_no", "distance", "is_trial"):
-            if _blank(field, rec.get(field)) and not _blank(field, old.get(field)):
-                merged[field] = old[field]
+        merged = _merge_known(old, rec)
+        merged["partial"] = False
         entry["runs"][i] = merged
         return True
     return False
@@ -240,7 +248,7 @@ def dedupe_runs(runs):
     for i, rec in enumerate(runs):
         groups.setdefault(_identity(rec)[:2], []).append(i)
     removed, replacements = set(), {}
-    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
+    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "starters_conflict": 0, "missing_finish": 0}
     for (date, venue), ids in groups.items():
         partial = [i for i in ids if runs[i].get("partial")]
         full = [i for i in ids if not runs[i].get("partial")]
@@ -270,13 +278,16 @@ def dedupe_runs(runs):
             flags = {runs[i].get("is_trial") for i in ids if type(runs[i].get("is_trial")) is bool}
             if len(flags) > 1:
                 reason = "trial_flag_conflict"
+            starters = {runs[i].get("starters") for i in ids if not _blank("starters", runs[i].get("starters"))}
+            if len(starters) > 1 and not reason:
+                reason = "starters_conflict"
             if reason:
                 counts[reason] += 1
                 continue
             merged = {}
             for i in sparse:
-                merged.update(runs[i])
-            merged.update(b)
+                merged = _merge_known(merged, runs[i])
+            merged = _merge_known(merged, b)
             merged["partial"] = all(bool(runs[i].get("partial")) for i in ids)
             merged["venue"] = re.sub(r"^First\s*Start\s+", "", b.get("venue") or "", flags=re.I)
             replacements[j] = merged
@@ -297,15 +308,15 @@ def dedupe_runs(runs):
             counts["race_no_conflict"] += 1
         elif type(ta) is bool and type(tb) is bool and ta != tb:
             counts["trial_flag_conflict"] += 1
+        elif not _blank("starters", a.get("starters")) and not _blank("starters", b.get("starters")) and a["starters"] != b["starters"]:
+            counts["starters_conflict"] += 1
         elif a.get("finish") is None or b.get("finish") is None:
             counts["missing_finish"] += 1
         elif a.get("finish") != b.get("finish"):
             counts["different_finish"] += 1
         elif _pair(a, b, True):
-            merged = {**a, **b, "partial": False}
-            for field in ("race_no", "distance", "is_trial"):
-                if _blank(field, b.get(field)) and not _blank(field, a.get(field)):
-                    merged[field] = a[field]
+            merged = _merge_known(a, b)
+            merged["partial"] = False
             replacements[j] = merged
             removed.add(i)
     return [replacements.get(i, r) for i, r in enumerate(runs) if i not in removed], len(removed), counts
@@ -313,7 +324,7 @@ def dedupe_runs(runs):
 
 def dedupe_existing(index):
     result, merged = {}, 0
-    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "missing_finish": 0}
+    counts = {"multiple_candidates": 0, "different_finish": 0, "race_no_conflict": 0, "trial_flag_conflict": 0, "starters_conflict": 0, "missing_finish": 0}
     for slug, entry in index.items():
         runs, n, c = dedupe_runs(entry.get("runs") or [])
         result[slug] = {**entry, "runs": runs} if n else entry

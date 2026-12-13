@@ -344,3 +344,24 @@ def test_sparse_ambiguous_and_trial_records_are_kept():
         assert cleaned == runs and n == 0 and counts[reason] == 1
     runs = [sparse, {**rich, "venue": "Barrier Trial Gosford"}]
     assert IDX.dedupe_runs(runs)[:2] == (runs, 0)
+
+
+def test_sparse_merge_preserves_known_values_and_starters_conflicts():
+    sparse = {"date": "2026-12-03", "venue": "Gosford", "finish": 1,
+              "is_trial": True, "starters": 5, "extra": "known"}
+    rich = {**sparse, "race_no": "4", "distance": "1200", "is_trial": None,
+            "starters": None, "extra": ""}
+    merged, n, _ = IDX.dedupe_runs([sparse, rich])
+    assert n == 1
+    assert (merged[0]["is_trial"], merged[0]["starters"], merged[0]["extra"]) == (True, 5, "known")
+    for records in ([sparse, {**rich, "starters": 12}],
+                    [sparse, {**sparse, "starters": 12}, rich]):
+        cleaned, stats = IDX.dedupe_existing({"horse": {"runs": records}})
+        assert cleaned["horse"]["runs"] == records
+        assert stats["pending_review"]["starters_conflict"] == 1
+    partial = {**rich, "is_trial": True, "starters": 5, "partial": True}
+    full = {**rich, "is_trial": True, "starters": 12}
+    assert IDX.dedupe_runs([partial, full])[2]["starters_conflict"] == 1
+    entry = {"runs": [partial]}
+    IDX._merge(entry, full)
+    assert len(entry["runs"]) == 2
