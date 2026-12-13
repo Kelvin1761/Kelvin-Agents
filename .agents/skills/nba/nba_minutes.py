@@ -160,10 +160,11 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
         out[pid] = {
             "m_hl": sum(w * m for w, m in zip(weights, mins)) / sum(weights),
             "m_season": sum(mins) / len(mins), "m_l10": sum(mins[:10]) / len(mins[:10]), "m_last": mins[0],
-            "games": len(mins), "started_prev": bool(rows[-1][3]),
-            "start_share": sum(bool(v) for v in last_five) / len(last_five),
+            "games": len(mins), "started_prev": rows[-1][3],
+            "start_share": sum(known_five) / len(known_five) if known_five else None,
             "m3_start_share": sum(known_five) / len(known_five) if known_five else 1.0,
             "start_known": len(known_five),
+            "starters_unknown": len(last_five) - len(known_five),
             "rest": (game_day - date.fromisoformat(previous[0])).days if previous else 9,
             "gap_last": (game_day - date.fromisoformat(rows[-1][0])).days,
             "missed_prev": previous is not None and pid not in previous[1],
@@ -173,6 +174,8 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
 
 
 def feature_vector(f: dict, spread: float, favourite: bool) -> list[float]:
+    if f["started_prev"] is None or f["start_share"] is None:
+        raise ValueError("starter history unavailable")
     starter = 1.0 if f["m_hl"] >= STARTER else 0.0
     bench = 1.0 if f["m_hl"] < BENCH else 0.0
     sp = min(abs(float(spread)), 16.0)
@@ -302,7 +305,9 @@ def game_context(season: str, date_to: str, game_day: date, teams, *, get=None) 
     m3_history = {team: {} for team in teams}
     features = {team: team_features(_with_history(games, relevant, team), team, game_day, starters_of, absent[team], m3_history[team])
                 for team in teams}
+    unknown = sum(f["starters_unknown"] for team in features.values() for f in team.values())
     return {"status": "available", "contract": 1, "season": season, "history_date_to": date_to,
+            "starters_unknown": unknown,
             "teams": features, "absent_prev": absent, "m3_history": m3_history}
 
 

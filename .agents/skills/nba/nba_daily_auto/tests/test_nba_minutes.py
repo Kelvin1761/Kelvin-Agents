@@ -92,4 +92,29 @@ def test_malformed_legacy_boxscore_only_marks_that_game_unknown(tmp_path, monkey
     features = M.team_features(games, 'AAA', date(2026, 11, 6),
                                lambda game: M.starters(game['event_id'], date.fromisoformat(game['date'])))['p']
     assert features['games'] == 5 and features['start_known'] == 4
-    assert features['start_share'] == .8 and features['started_prev'] is True
+    assert features['start_share'] == 1.0 and features['started_prev'] is True
+
+
+def test_unknown_starters_use_known_history_and_fail_closed_when_latest_unknown():
+    games = [_game(f'2026-11-0{i}', str(i), {'p': 30}) for i in range(1, 6)]
+    coef = model.config()['minutes_v2']['coefficients']
+    def features(known, started):
+        return M.team_features(games, 'AAA', date(2026, 11, 6),
+            lambda g: M.StarterSet(['p'] if int(g['event_id']) in started else [],
+                                   ['p'] if int(g['event_id']) in known else []))['p']
+    all_unknown = features(set(), set())
+    assert all_unknown['start_share'] is None and all_unknown['started_prev'] is None
+    assert all_unknown['starters_unknown'] == 5
+    assert M.minutes_ratio(all_unknown, 2, True, coef) is None
+    assert M.minutes_ratio_m2(all_unknown, 2, True, [0] * (len(coef) + 3), 0) is None
+    partial = features({1, 3, 5}, {1, 5})
+    assert partial['start_share'] == 2 / 3 and partial['started_prev'] is True
+    assert partial['starters_unknown'] == 2
+    assert M.minutes_ratio(partial, 2, True, coef) is not None
+    latest_unknown = features({1, 2, 3, 4}, {1})
+    assert latest_unknown['started_prev'] is None
+    assert M.minutes_ratio(latest_unknown, 2, True, coef) is None
+    assert M.minutes_ratio_m2(latest_unknown, 2, True, [0] * (len(coef) + 3), 0) is None
+    complete = features({1, 2, 3, 4, 5}, {1, 5})
+    assert complete['start_share'] == 0.4 and complete['started_prev'] is True
+    assert M.feature_vector(complete, 2, True)[15:18] == [1.0, 0.4, 0.6]
