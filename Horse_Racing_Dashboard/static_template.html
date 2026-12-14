@@ -7005,7 +7005,11 @@ function buildHorseAnalysisSections(horse) {
   // Historical analysis retains its original wording on disk; normalize only
   // the text presented here, for both inline and lazily loaded snapshots.
   const displayLabel = text => typeof text === 'string'
-    ? text.replaceAll('強組比例', '對手強度分／有效對手數') : text;
+    ? text
+      .replaceAll('強組比例', '對手強度分／有效對手數')
+      .replaceAll('班底未算有壓過對手嘅把握', '今季未上名')
+      .replaceAll('class_edge_unproven', 'season_unplaced')
+    : text;
   horse = { ...horse, raw_text: displayLabel(horse.raw_text), form_line: displayLabel(horse.form_line) };
   // Preferred path: split on the document's own headings.
   if (horse.raw_text && /^#{4}\s+/m.test(horse.raw_text)) {
@@ -7339,6 +7343,7 @@ const VERDICT_SHORTHAND = [
   [/可用證據鏈未算完整/, '證據鏈唔完整'],
   [/若前段搶得太急/, '前段搶急有互燒風險'],
   [/路程仍未正式證明/, '路程未證明'],
+  [/班底未算有壓過對手嘅把握|class_edge_unproven/, '今季未上名'],
 ];
 
 function shortenVerdict(line) {

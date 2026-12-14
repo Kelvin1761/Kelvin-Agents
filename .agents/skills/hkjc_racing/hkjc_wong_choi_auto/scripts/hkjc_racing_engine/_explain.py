@@ -1099,11 +1099,15 @@ class Explanations:
         return text
 
     def _risk_phrase_for_flag(self, flag):
+        if flag in ("season_unplaced", "class_edge_unproven"):
+            season = self._season_record()
+            if season and season.get("starts", 0) > 0:
+                return f"今季 {season['starts']} 戰未上名"
+            return "今季未上名"
         mapping = {
             "debut_race_experience_unknown": "初出實戰感仍然係未知數",
             "draw_pressure": "排檔形勢有機會令早段走位先蝕",
             "distance_unproven": "今場路程仍未有足夠實績支持",
-            "class_edge_unproven": "班底未算有壓過對手嘅把握",
             "distance_record_weak": "同程往績未足以建立信心",
             "medical_record_unknown": "健康資料未算齊全，唔可以完全放鬆",
         }

@@ -608,8 +608,17 @@ def test_tennis_budget_stops_fallbacks(monkeypatch, tmp_path):
 
 def test_prompt_lists_known_definitions():
     for needle in ("加權分", "未觸發", "surface_transfer_unverified", "weight_score", "distance_score",
-                   "sectional_score", "disabled_neutral", "檔位分", "TRACKWORK_SCORING", "policy_neutral", "devig_p"):
+                   "sectional_score", "disabled_neutral", "檔位分", "TRACKWORK_SCORING", "policy_neutral", "devig_p",
+                   "foreign_scored", "foreign_live"):
         assert needle in RI.PRE_TASK
+
+
+def test_model_subset_includes_foreign_live_when_present():
+    fl = {"switched_from_debut": True, "replaced_dimensions": ["stability", "distance_fit"]}
+    sub = RI._model_subset({"horse_name": "VIS", "python_auto": {"rank": 1, "foreign_live": fl}}, 1)
+    assert sub["foreign_live"] == fl
+    local = RI._model_subset({"horse_name": "LOC", "python_auto": {"rank": 2}}, 2)
+    assert "foreign_live" not in local
 
 
 def test_extraction_error_needs_two_distinct_source_quotes(tmp_path):

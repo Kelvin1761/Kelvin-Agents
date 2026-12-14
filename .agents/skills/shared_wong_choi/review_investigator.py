@@ -89,6 +89,7 @@ MODEL_SUBSET_KEYS = (
     "feature_evidence_state",
     "reason_codes",
     "risk_flags",
+    "foreign_live",
 )
 
 HORSE_HEADER_RE = re.compile(r"^### (?:馬號\s+|馬匹\s+#)(\d+)\b")
@@ -130,7 +131,7 @@ PRE_TASK = """你係 Wong Choi 賽後覆盤調查員。`CASE.json` 講咗我哋�
   AU：`weight_score`（顯示用，2026-07-30 退出排名；`engine_core.py:2777`）、`distance_score`（參考分，唔入排名；`track_going.py:82`）、
   `sectional_score`（解說 leaf，冇權重；`dimensions.py` LeafSpec）、`trial_score`（已跑 ≥6 場正式賽恆 `disabled_neutral` = 60；`engine_core.py:226,1360`）、
   `pace_map_score` 而家係「檔位分」（`dimensions.py` LeafSpec）。
-  HKJC：晨操／`trackwork_trend_score` 恆 60（`TRACKWORK_SCORING="off"`，`scoring.py:674`）、`track_going_score` = `policy_neutral`（`_leaves.py:203`，唔係缺數據）。
+  HKJC：晨操／`trackwork_trend_score` 恆 60（`TRACKWORK_SCORING="off"`，`scoring.py:674`）、`track_going_score` = `policy_neutral`（`_leaves.py:203`，唔係缺數據）；外隊馬（`score_provenance` 為 `foreign_scored` 或有 `foreign_live`）由海外往績直接寫入 `matrix_scores`（`replaced_dimensions`）並轉用普通馬權重，本地 `feature_scores`／`derived_feature_scores` 保留原中性 60 唔再入分，唔好當缺數據或初出誤判。
 - 已量過、唔係漏咗嘅線索：AU 今仗配備變動（🔧 配備變更）只顯示唔入分（EXP-20260826-07 REJECT 做排名特徵）；HKJC 上仗競賽事件（受阻／受困／走外疊冇遮擋／醫療）同「連續兩仗有藉口」由獨立加減項入分（`scoring.py`「上仗事件報告」EXP-20261116-06、EXP-20261119-06），唔係經 `form_score` —— 「form_score 冇處理受阻」唔准當 model_misuse 或賽前線索。
 - AU 設計如此、唔係抽取錯：Formguide 嘅 `Class: -` 係固定佔位，`class_score` 唔讀佢；`class_score` 以 60 做底，只按出賽次數／上仗頭 25%／今仗降班加減，冇調整就係 60（問題板 AU-CLASS-MISSING 已 wontfix）。`official_settle`（Sportsbet SpeedPos）係今場預測走位，同近仗跑法唔同唔代表錯，只顯示唔入分；退出後已按現役馬重排。
 """
