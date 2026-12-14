@@ -268,8 +268,8 @@ def test_lookback_telegram_resends_only_for_new_domain(tmp_path, monkeypatch):
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('某網球異常')])
     triage.run(None, tmp_path, telegram=True)
     assert len(calls) == 2
-    assert '某網球異常' in calls[1][0] and '新到：tennis' in calls[1][0]
-    assert '試閘負名次' not in calls[1][0].split('新到：tennis', 1)[0]
+    assert '某網球異常' in calls[1][0] and '新到調查檔：tennis' in calls[1][0]
+    assert '試閘負名次' not in calls[1][0].split('新到調查檔：tennis', 1)[0]
     state = json.loads((tmp_path / 'bugs/telegram_state.json').read_text())
     assert state['sent_domains']['2026-12-09'] == ['au', 'tennis']
     triage.run(None, tmp_path, telegram=True)
@@ -406,7 +406,21 @@ def test_force_single_day_keeps_new_domain_candidate(tmp_path, monkeypatch):
     write_review(tmp_path, 'au', '2026-12-09', [finding(f'賽馬異常{chr(65 + i)}{i}') for i in range(12)])
     write_review(tmp_path, 'tennis', '2026-12-09', [finding('網球遲到異常')])
     triage.run('2026-12-09', tmp_path, telegram=True, force_telegram=True)
-    assert '網球遲到異常' in calls[0][0] and '新到：tennis' in calls[0][0]
+    assert '網球遲到異常' in calls[0][0] and '新到調查檔：tennis' in calls[0][0]
+
+
+def test_new_empty_domain_does_not_imply_old_candidates_are_new(tmp_path, monkeypatch):
+    freeze_today(monkeypatch, '2026-12-10')
+    calls = fake_telegram(monkeypatch)
+    write_review(tmp_path, 'au', '2026-12-09', [finding('澳洲新候選')])
+    triage.run(None, tmp_path, telegram=True)
+    write_review(tmp_path, 'tennis', '2026-12-09', [])
+    triage.run(None, tmp_path, telegram=True)
+    msg = calls[-1][0]
+    assert '新到調查檔：tennis' in msg
+    assert '新到調查檔無未分類候選：tennis' in msg
+    assert '澳洲新候選' in msg
+    assert '可能無賽事，未核實' in msg
 
 
 def test_first_single_day_send_keeps_every_domain_candidate(tmp_path, monkeypatch):
