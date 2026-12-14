@@ -420,3 +420,104 @@ def test_default_ladbrokes_step_does_not_chain_bet_return(tmp_path, monkeypatch)
     monkeypatch.setattr(schedule.subprocess, 'Popen', lambda cmd, **k: seen.update(cmd=cmd) or Proc())
     schedule._ladbrokes_step('2026-12-04', tmp_path, tmp_path, type('L', (), {'step': lambda *a, **k: None})())
     assert seen['cmd'][0] != '/bin/sh'
+
+
+def test_discover_events_skips_invalid_nodes_and_handles_null(capsys):
+    import nba_ladbrokes as mod
+
+    def discover(nodes):
+        body = {'data': {'upcomingEvents': {'events': {'nodes': nodes}}}}
+        class Page:
+            def on(self, _event, callback):
+                self.callback = callback
+            def goto(self, *args, **kwargs):
+                self.callback(type('Response', (), {
+                    'url': '?operationName=SportingCompetitionScreen',
+                    'json': lambda self: body,
+                })())
+            def wait_for_timeout(self, _timeout):
+                pass
+        class Instance:
+            def new_page(self, **kwargs):
+                return Page()
+            def close(self):
+                pass
+        class Browser:
+            def launch(self, **kwargs):
+                return Instance()
+        return mod.discover_events(Browser())
+
+    def event(event_id):
+        return {'id': event_id, 'name': 'game', 'advertisedStart': '2026-12-14',
+                'teams': [{'locale': 'HOME', 'name': 'BOS'}, {'locale': 'AWAY', 'name': 'MIA'}]}
+
+    invalid = [dict(event('bad'), teams=None), dict(event('missing'), name=None),
+               dict(event('one'), teams=[{'locale': 'HOME', 'name': 'BOS'}])]
+    assert len(discover([invalid[0], event('1'), event('2'), *invalid[1:]])) == 2
+    assert 'skipped 3' in capsys.readouterr().err
+    with pytest.raises(mod.LadbrokesUnavailable):
+        discover(None)
+
+
+def test_wait_side_slips_records_exit_status(tmp_path):
+    import nba_daily_schedule as schedule
+    steps = []
+    class Log:
+        def step(self, *args, **kwargs):
+            steps.append((args, kwargs))
+    class Proc:
+        def __init__(self, code):
+            self.returncode = code
+        def wait(self, timeout):
+            return self.returncode
+    for code, status in [(1, 'failed'), (0, 'ok')]:
+        schedule._wait_side_slips(Proc(code), tmp_path, tmp_path / 'snap', Log())
+        assert steps[-1] == (('side_slips', status), {'exit_code': code})
+
+
+def test_discover_events_uses_first_nonempty_response():
+    """Hydrogen 12-14：第一個回應 nodes=None，第二個有效 → 用第二個。"""
+    import nba_ladbrokes as mod
+    good = {'id': 'SportingEvent:9', 'name': 'g', 'advertisedStart': 't',
+            'teams': [{'locale': 'HOME', 'name': 'BOS'}, {'locale': 'AWAY', 'name': 'MIA'}]}
+    bodies = [{'data': {'upcomingEvents': {'events': {'nodes': None}}}},
+              {'data': {'upcomingEvents': {'events': {'nodes': [good]}}}}]
+    class Page:
+        def on(self, _e, cb): self.cb = cb
+        def goto(self, *a, **k):
+            for b in bodies:
+                self.cb(type('R', (), {'url': '?operationName=SportingCompetitionScreen', 'json': lambda self, b=b: b})())
+        def wait_for_timeout(self, _t): pass
+    class Inst:
+        def new_page(self, **k): return Page()
+        def close(self): pass
+    class Br:
+        def launch(self, **k): return Inst()
+    assert [e['event_id'] for e in mod.discover_events(Br())] == ['9']
+
+
+def test_discover_events_merges_responses_dedupes_and_raises_when_none_valid():
+    """Sol 12-14：第一個非空回應全壞／部分 → 合併後續回應；按 id 去重；零有效先 raise。"""
+    import nba_ladbrokes as mod
+    def ev(i):
+        return {'id': f'SportingEvent:{i}', 'name': 'g', 'advertisedStart': 't',
+                'teams': [{'locale': 'HOME', 'name': 'BOS'}, {'locale': 'AWAY', 'name': 'MIA'}]}
+    def run(bodies):
+        class Page:
+            def on(self, _e, cb): self.cb = cb
+            def goto(self, *a, **k):
+                for b in bodies:
+                    self.cb(type('R', (), {'url': '?operationName=SportingCompetitionScreen', 'json': lambda self, b=b: b})())
+            def wait_for_timeout(self, _t): pass
+        class Inst:
+            def new_page(self, **k): return Page()
+            def close(self): pass
+        class Br:
+            def launch(self, **k): return Inst()
+        return mod.discover_events(Br())
+    wrap = lambda nodes: {'data': {'upcomingEvents': {'events': {'nodes': nodes}}}}
+    bad = dict(ev(0), teams=None)
+    assert [e['event_id'] for e in run([wrap([bad]), wrap([ev(1), ev(2)])])] == ['1', '2']
+    assert [e['event_id'] for e in run([wrap([ev(1)]), wrap([ev(1), ev(2)])])] == ['1', '2']
+    with pytest.raises(mod.LadbrokesUnavailable):
+        run([wrap([bad]), wrap(None)])

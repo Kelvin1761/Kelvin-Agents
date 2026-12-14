@@ -1424,7 +1424,7 @@ def _wait_side_slips(proc: Any, folder: Path, snapshot: Path, log: Any, timeout:
     if proc is not None:
         try:
             proc.wait(timeout=timeout)
-            log.step("side_slips", "ok", exit_code=proc.returncode)
+            log.step("side_slips", "ok" if proc.returncode == 0 else "failed", exit_code=proc.returncode)
         except subprocess.TimeoutExpired:
             log.step("side_slips", "late", waited_s=timeout)
         except Exception as exc:  # noqa: BLE001 — 等唔到都唔可以阻主發佈

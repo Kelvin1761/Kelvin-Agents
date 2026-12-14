@@ -161,14 +161,38 @@ def discover_events(browser=None):
                 run(playwright.chromium)
         else:
             run(browser)
-        nodes = captured[0]['data']['upcomingEvents']['events']['nodes']
+        # Hydrogen／Sol 12-14：可能收到幾個回應（有啲 nodes=None、有啲只得部分場次）——
+        # 合併所有回應嘅節點、按 id 去重；一場有效都冇先 raise（唔好靜靜當今日冇場）。
+        nodes, seen_ids = [], set()
+        for body in captured:
+            batch = (((body.get('data') or {}).get('upcomingEvents') or {}).get('events') or {}).get('nodes')
+            for node in batch if isinstance(batch, list) else []:
+                key = node.get('id') if isinstance(node, dict) else None
+                if key is not None and key in seen_ids:
+                    continue
+                if key is not None:
+                    seen_ids.add(key)
+                nodes.append(node)
         events = []
+        skipped = 0
         for node in nodes:
-            teams = {t['locale']: _team_abbr(t['name']) for t in node['teams']}
-            if teams.get('HOME') and teams.get('AWAY'):
-                events.append({'event_id': node['id'].removeprefix('SportingEvent:'),
-                               'name': node['name'], 'advertised_start': node['advertisedStart'],
-                               'home_team': teams['HOME'], 'away_team': teams['AWAY']})
+            if (not isinstance(node, dict) or not isinstance(node.get('teams'), list)
+                    or not all(node.get(key) for key in ('id', 'name', 'advertisedStart'))
+                    or not isinstance(node['id'], str)):
+                skipped += 1
+                continue
+            teams = {t['locale']: _team_abbr(t['name']) for t in node['teams']
+                     if isinstance(t, dict) and t.get('locale') in ('HOME', 'AWAY') and t.get('name')}
+            if not teams.get('HOME') or not teams.get('AWAY'):
+                skipped += 1
+                continue
+            events.append({'event_id': node['id'].removeprefix('SportingEvent:'),
+                           'name': node['name'], 'advertised_start': node['advertisedStart'],
+                           'home_team': teams['HOME'], 'away_team': teams['AWAY']})
+        if skipped:
+            print(f'Ladbrokes event discovery skipped {skipped} invalid node(s)', file=sys.stderr)
+        if not events:
+            raise ValueError(f'no valid Ladbrokes events (responses={len(captured)}, skipped={skipped})')
         return events
     except Exception as exc:
         raise LadbrokesUnavailable(f'Ladbrokes event discovery unavailable: {exc}') from exc
