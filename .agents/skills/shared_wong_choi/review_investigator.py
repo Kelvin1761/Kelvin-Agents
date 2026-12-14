@@ -688,6 +688,14 @@ def build_packet(
         tw_text = tw_path.read_text(encoding="utf-8", errors="replace") if tw_path else ""
     _tw_pre, tw_sections = _split_horse_sections(tw_text) if tw_text else ("", {})
 
+    if platform == "au" and logic:
+        race = logic.get("race_analysis") or {}
+        meeting = race.get("meeting_intelligence") or {}
+        speed = race.get("speed_map") or {}
+        going = meeting.get("going") or speed.get("going") or speed.get("track_condition") or race.get("going")
+        if going:
+            preamble = f"場地分 Logic 地況輸入：{going}（步速圖的 going 欄另列）\n\n{preamble}"
+
     pre: dict[str, str] = {
         "CASE.json": _dump(_pre_case(kind, case, above, below)),
         "PRE_race.md": (preamble + "\n") if preamble else "（快照內冇場次前言或 Facts.md）\n",

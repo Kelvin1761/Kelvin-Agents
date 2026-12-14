@@ -188,9 +188,12 @@ def read_findings(base, day):
 def render(result, limit=10, new_domains=None):
     lines = [f"每日問題板 {result['date']}：新發現 {result['total']} 條"]
     if new_domains:
-        lines.insert(0, '新到：' + '、'.join(new_domains))
+        lines.insert(0, '新到調查檔：' + '、'.join(new_domains))
+        without_candidates = [d for d in new_domains if not any(c['domain'] == d for c in result['candidates'])]
+        if without_candidates:
+            lines.insert(1, '新到調查檔無未分類候選：' + '、'.join(without_candidates))
     if result['missing_domains']:
-        lines.append('未有調查檔：' + '、'.join(result['missing_domains']))
+        lines.append('未有調查檔（可能無賽事，未核實）：' + '、'.join(result['missing_domains']))
     wontfix_count = result.get('wontfix_count', 0)
     hypothesis_count = result.get('hypothesis_count', 0)
     bugs = []

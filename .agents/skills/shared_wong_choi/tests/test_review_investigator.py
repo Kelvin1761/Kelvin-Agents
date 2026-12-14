@@ -213,6 +213,21 @@ def test_pre_packet_has_no_result_details_and_has_manifest(tmp_path):
     assert not (pkt / "post").exists()                      # AU 冇競賽報告 → 冇賽後階段
 
 
+def test_au_packet_distinguishes_logic_going_from_speed_map_unknown(tmp_path):
+    m = _make_au_meeting(tmp_path / "au")
+    snap = next((m / "_prediction_snapshots").iterdir())
+    path = snap / "Race_1_Logic.json"
+    logic = json.loads(path.read_text(encoding="utf-8"))
+    logic["race_analysis"] = {"meeting_intelligence": {"going": "Good 4"}, "speed_map": {"going": ""}}
+    path.write_text(json.dumps(logic), encoding="utf-8")
+    facts = snap / "11-26 Race 1 Facts.md"
+    facts.write_text(facts.read_text(encoding="utf-8").replace("步速預判", "- **going:** 未知\n步速預判"), encoding="utf-8")
+    pkt = RI.build_packet(AU_CASE, "au", m, tmp_path / "pkt")
+    text = (pkt / "pre" / "PRE_race.md").read_text(encoding="utf-8")
+    assert "場地分 Logic 地況輸入：Good 4" in text
+    assert "**going:** 未知" in text
+
+
 def test_hkjc_trackwork_only_from_snapshot_and_post_phase_with_incidents(tmp_path):
     m = _make_hkjc_meeting(tmp_path / "hk")
     pkt = RI.build_packet(HK_CASE, "hkjc", m, tmp_path / "pkt", kind="a")
