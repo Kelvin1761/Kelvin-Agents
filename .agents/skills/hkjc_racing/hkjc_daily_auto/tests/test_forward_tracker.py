@@ -910,3 +910,76 @@ def test_joint_lock2_activation_marker_imported_once(tmp_path, monkeypatch):
     marker.write_text(json.dumps({'joint_lock2_post_live': '2026-12-20'}))
     assert tracker._activation_date(test, state) == '2026-12-13'
     assert state['activation_dates'][test.key] == '2026-12-13'
+
+
+def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-15_ShaTin'
+    meeting.mkdir()
+    results = [{'horse_no': str(i), 'pos': str(i)} for i in range(1, 6)]
+    results.append({'horse_no': '6', 'pos': 'WV'})
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': results}}))
+    snapshot = meeting / 'snapshot'
+    snapshot.mkdir()
+    horses = {}
+    for i in range(1, 7):
+        auto = {'ability_score_raw': 100 - i}
+        if i in (1, 2, 6):
+            auto['foreign_live'] = {'hk_standard': True, 'shadow_old': {'raw': 100-i},
+                                    'shadow_neutral': {'raw': 100-i}}
+        horses[str(i)] = {'python_auto': auto}
+    file = snapshot / 'Race_1_Logic.json'
+    file.write_text(json.dumps({'horses': horses}))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts'))
+    import hkjc_shadow_monitor
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    test = _test('foreign_hk_standard')
+    assert tracker.progress(test, root=tmp_path, ledger={}, state={})['count'] == 2
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['verdict'] == '保留試上線'
+    assert result['metrics']['new']['gold'] == 1
+    horses['1']['python_auto']['foreign_live']['shadow_old']['raw'] = 98
+    horses['2']['python_auto']['foreign_live']['shadow_old']['raw'] = 99
+    file.write_text(json.dumps({'horses': horses}))
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['verdict'] == '保留試上線'
+    horses['1']['python_auto']['ability_score_raw'] = 98
+    horses['2']['python_auto']['ability_score_raw'] = 99
+    horses['1']['python_auto']['foreign_live']['shadow_old']['raw'] = 99
+    horses['2']['python_auto']['foreign_live']['shadow_old']['raw'] = 98
+    file.write_text(json.dumps({'horses': horses}))
+    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['verdict'] == '建議撤回（等 Kelvin 決定）'
+    # Same foreign ordering, but the new scores drop the top finishers out of the field's picks.
+    horses['1']['python_auto']['ability_score_raw'] = 90
+    horses['2']['python_auto']['ability_score_raw'] = 89
+    file.write_text(json.dumps({'horses': horses}))
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['metrics']['new']['spearman'] == result['metrics']['old']['spearman']
+    assert result['metrics']['new']['gold'] < result['metrics']['old']['gold']
+    assert result['verdict'] == '建議撤回（等 Kelvin 決定）'
+    del horses['2']['python_auto']['foreign_live']['shadow_neutral']
+    file.write_text(json.dumps({'horses': horses}))
+    assert 'error' in tracker._foreign_standard_evaluate(tmp_path, test.since)
+
+
+def test_foreign_standard_freezes_and_notifies_once(tmp_path, monkeypatch):
+    test = _test('foreign_hk_standard')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
+    calls = []
+    def evaluate(*_):
+        calls.append(1)
+        return {'count': 60, 'metrics': {'new': {}, 'old': {}, 'neutral': {}},
+                'verdict': '保留試上線'}
+    monkeypatch.setattr(tracker, '_foreign_standard_evaluate', evaluate)
+    state = {}
+    kwargs = dict(root=tmp_path, run_cmd=None, harness=tmp_path, python='python3',
+                  out_dir=tmp_path, stamp=lambda: 'now')
+    tracker.judge_ready(state, **kwargs)
+    tracker.judge_ready(state, **kwargs)
+    assert len(calls) == 1
+    messages = []
+    notify = lambda message: messages.append(message) or True
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    assert len(messages) == 1
+    assert '保留試上線' in messages[0]

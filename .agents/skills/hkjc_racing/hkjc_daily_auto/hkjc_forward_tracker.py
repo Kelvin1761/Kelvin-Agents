@@ -60,6 +60,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
     ForwardTest("foreign_scored", "外隊馬海外往績逐維度入分 vs 中性做法", "foreign_scored", "foreign_starts", 40,
                 since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型"),
+    ForwardTest("foreign_hk_standard", "外隊馬香港標準計法（試上線）vs 舊換算 vs 全中性", "EXP-20261214-04", "foreign_hk_standard", 60,
+                since="2026-12-15", action="Spearman 低過舊版超過 0.05，或 Gold／Good 低過舊版 → 建議撤回（等 Kelvin 決定）；否則保留試上線"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
@@ -406,6 +408,101 @@ def _foreign_starts(root: Path, since: str) -> int:
     return count
 
 
+def _foreign_standard_races(root: Path, since: str):
+    """Yield only hash-verified prerace snapshots, paired with official results."""
+    scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_shadow_monitor import _prerace_snapshot
+    for meeting in _meetings(root, since):
+        try:
+            snapshot, _ = _prerace_snapshot(meeting)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            continue
+        for number, race in _results_races(meeting).items():
+            try:
+                logic = json.loads((snapshot / f"Race_{number}_Logic.json").read_text(encoding="utf-8"))
+                positions = {str(r['horse_no']): int(re.match(r'\d+', str(r['pos']).strip()).group())
+                             for r in race['results'] if isinstance(r, dict) and r.get('horse_no') is not None and _finished_pos(r.get('pos'))}
+                horses = logic.get('horses') or {}
+                eligible = {str(n) for n, h in horses.items() if str(n) in positions and isinstance(h, dict)
+                            and ((h.get('python_auto') or {}).get('foreign_live') or {}).get('hk_standard') is True}
+                if eligible:
+                    yield meeting.name, str(number), horses, positions, eligible
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+
+
+def _foreign_standard_count(root: Path, since: str) -> int:
+    return sum(len(eligible) for _, _, _, _, eligible in _foreign_standard_races(root, since))
+
+
+def _foreign_standard_evaluate(root: Path, since: str):
+    """Compare paired complete races; undefined correlations never become a keep verdict."""
+    shared = Path(__file__).resolve().parents[2] / 'shared_racing'
+    if str(shared) not in sys.path:
+        sys.path.insert(0, str(shared))
+    from eval_metrics import race_metrics
+    arms = ('new', 'old', 'neutral')
+    scores = {a: {'gold': [], 'good': [], 'rho': []} for a in arms}
+    count = 0
+    errors = []
+    def ranks(values):
+        return [sum(x < v for x in values) + (sum(x == v for x in values) - 1) / 2 for v in values]
+    def rho(x, y):
+        if len(x) < 2:
+            return None
+        a, b = ranks(x), ranks(y)
+        ma, mb = sum(a)/len(a), sum(b)/len(b)
+        den = math.sqrt(sum((v-ma)**2 for v in a) * sum((v-mb)**2 for v in b))
+        return sum((u-ma)*(v-mb) for u,v in zip(a,b))/den if den else None
+    for meeting, race, horses, positions, eligible in _foreign_standard_races(root, since):
+        count += len(eligible)
+        try:
+            # Include every finisher: an incomplete field would bias Gold/Good.
+            field = {}
+            for n in positions:
+                auto = horses[n]['python_auto']
+                raw = float(auto['ability_score_raw'])
+                if not math.isfinite(raw):
+                    raise ValueError('non-finite score')
+                field[n] = {a: raw for a in arms}
+                if n in eligible:
+                    live = auto['foreign_live']
+                    for a, key in (('old', 'shadow_old'), ('neutral', 'shadow_neutral')):
+                        value = float(live[key]['raw'])
+                        if not math.isfinite(value):
+                            raise ValueError('non-finite shadow')
+                        field[n][a] = value
+            top = [n for n, pos in positions.items() if pos <= 3]
+            if len(top) < 3:
+                raise ValueError('incomplete top three')
+            tie_key = lambda n: (0, int(n)) if n.isdigit() else (1, n)
+            for arm in arms:
+                picks = sorted(field, key=lambda n: (-field[n][arm], tie_key(n)))
+                m = race_metrics(picks, top, actual_pos=positions)
+                scores[arm]['gold'].append(float(m['gold']))
+                scores[arm]['good'].append(float(m['good_positional']))
+                ordered = sorted(eligible, key=tie_key)
+                corr = rho([field[n][arm] for n in ordered], [-positions[n] for n in ordered])
+                scores[arm]['rho'].append(corr)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            errors.append(f'{meeting} R{race}: {exc}')
+    if errors:
+        return {'count': count, 'error': '; '.join(errors)}
+    # Same races for all arms; correlation is defined only when all three are defined.
+    valid = [i for i, values in enumerate(zip(*(scores[a]['rho'] for a in arms))) if all(v is not None for v in values)]
+    if not valid or not scores['new']['gold']:
+        return {'count': count, 'error': '冇可比較的場內 Spearman；需繼續收集'}
+    metrics = {a: {'gold': sum(scores[a]['gold']) / len(scores[a]['gold']),
+                   'good': sum(scores[a]['good']) / len(scores[a]['good']),
+                   'spearman': sum(scores[a]['rho'][i] for i in valid) / len(valid)} for a in arms}
+    new, old = metrics['new'], metrics['old']
+    rollback = new['spearman'] < old['spearman'] - 0.05 or new['gold'] < old['gold'] or new['good'] < old['good']
+    return {'count': count, 'metrics': metrics, 'rho_races': len(valid),
+            'verdict': '建議撤回（等 Kelvin 決定）' if rollback else '保留試上線'}
+
+
 def _finished_pos(pos) -> bool:
     """同 rescore_backtest 一樣口徑：「3」「3 平頭馬」算完成；「0」／退出代碼唔算（Sol r2）。"""
     m = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(pos or "").strip())
@@ -681,6 +778,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         note = "已核實兩臂配對（上次評估）"
         if test.extra.get("count_filter") == "group":
             note += "；夠數後需要 Claude 手動評估分級賽"
+    elif test.kind == "foreign_hk_standard":
+        count = _foreign_standard_count(root, test.since)
+        note = "賽前快照中香港標準及已完成名次的匹次"
     elif test.kind == "foreign_starts":
         count = _foreign_starts(root, test.since)
         note = "已完賽外隊馬匹次；紙上記錄"
@@ -764,11 +864,11 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = test.kind == "harness_ab" and (first_decided or marker == "ready")
+        paired_notification = (test.kind == "harness_ab" and (first_decided or marker == "ready")) or (test.kind == "foreign_hk_standard" and first_decided)
         already = {marker, "ready"} if first_decided else {marker}
         if paired_sent.get(test.key) if paired_notification else sent.get(test.key) in already:
             continue
-        if first_decided and test.kind == "harness_ab":
+        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -888,6 +988,17 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
     for test in FORWARD_TESTS:
         # decided = 人手判完（例如 Kelvin 已決定上線）：唔再自動判，否則會對住已經改咗嘅 live
         # 再跑一次 arm，發出誤導嘅「建議上線／維持現狀」（2026-11-11，weight_rating_gap）。
+        if test.kind == "foreign_hk_standard":
+            if test.key in judged or _foreign_standard_count(root, test.since) < test.minimum:
+                continue
+            result = _foreign_standard_evaluate(root, test.since)
+            if result.get('error'):
+                lines.append(f"⚠️ {test.label} 未能判決：{result['error']}")
+                continue
+            line = f"{test.label}（{test.experiment}）{result['count']} 匹次：{result['metrics']} → {result['verdict']}"
+            judged[test.key] = {**result, 'line': line, 'decided_at': stamp(), 'first_enough_notify': True}
+            lines.append('🧪 ' + line)
+            continue
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
         if test.extra.get("activation_date_required"):

@@ -79,7 +79,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3520,4 +3520,13 @@ test('guest tooltip retains jockey facts in legacy reports without CSV', () => {
   assert.match(html, /title="[^"]*騎師擅此程/);
   assert.doesNotMatch(html, />騎師擅此程</);
   assert.match(html, />客串・港績好</);
+});
+
+
+test("foreign trial tag displays monitoring and its explanation", () => {
+  const { renderTagChips } = loadTemplateFunctions();
+  const html = renderTagChips({ tags: { note: [{ label: "外隊馬：試上線・forward 監察中", why: "香港標準計法（海外近3仗）；段速中性、賽績線用級別", scored: true }] } });
+  assert.match(html, /試上線・forward 監察中/);
+  assert.match(html, /香港標準計法（海外近3仗）/);
+  assert.match(html, /段速中性、賽績線用級別/);
 });

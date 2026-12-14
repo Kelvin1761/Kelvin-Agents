@@ -961,3 +961,16 @@ def test_history_unverified_zero_start_pp_is_not_hk_standard_eligible():
     assert foreign_scored.is_hk_standard_eligible(dict(base, career_tag='ESTABLISHED')) in (True, False)
     assert foreign_scored.is_hk_standard_eligible(dict(base, career_tag='HISTORY_UNVERIFIED')) is False
     assert foreign_scored.is_hk_standard_eligible(dict(base, _data={'career_tag': 'HISTORY_UNVERIFIED'})) is False
+
+
+def test_hk_standard_pp_tag_explains_trial_and_is_scored():
+    from hkjc_racing_engine.tags import _foreign_tag
+    horse = {'foreign_assessment': {'import_category': 'PP', 'dimensions': {
+        'stability': {'score': 70, 'text': '香港標準計法（海外近3仗）'}}},
+        'python_auto': {'foreign_live': {'hk_standard': True, 'switched_from_debut': True}}}
+    arm = {'neutral_rank': 3, 'official_rank': 2, 'replaced_dimensions': ['stability']}
+    tag = _foreign_tag(horse, arm)[0]
+    assert tag['scored'] is True
+    assert '試上線・forward 監察中' in tag['label']
+    assert '海外近3仗' in tag['why']
+    assert '段速中性、賽績線用級別' in tag['why']

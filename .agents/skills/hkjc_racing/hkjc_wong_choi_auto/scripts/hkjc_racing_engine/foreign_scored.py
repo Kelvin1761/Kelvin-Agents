@@ -800,7 +800,7 @@ def apply_live(horses):
                             sb['consistency_score']['source'] = 'foreign_hk_standard'
                 reasoning = (auto.get('matrix_reasoning') or {}).get(key)
                 if isinstance(reasoning, dict):
-                    mode_label = '香港標準計法' if (row['use_hk_standard'] and key in ('stability', 'distance_fit')) else '海外往績換算'
+                    mode_label = '香港標準計法・試上線・forward 監察中' if (row['use_hk_standard'] and key in ('stability', 'distance_fit')) else '海外往績換算'
                     reasoning['text'] = f"外隊馬：{dims[key]['text']} → {value:.0f}分（{mode_label}，未證實改善，forward 追蹤中）。"
                     reasoning['components'] = []
                     if row['use_hk_standard']:

@@ -7370,7 +7370,7 @@ function renderTagChips(summary, opts = {}) {
   const chip = t => {
     const tip = [t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${t.impact > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考']
       .filter(Boolean).join(' · ');
-    return `<span class="verdict__chip${t.scored ? '' : ' verdict__chip--info'}" title="${esc(tip)}">${esc(t.label)}</span>`;
+    return `<span class="verdict__chip${t.scored ? '' : ' verdict__chip--info'}" title="${esc(tip)}" aria-label="${esc([t.label, tip].filter(Boolean).join('：'))}">${esc(t.label)}</span>`;
   };
   const group = (label, cls, items, limit) => {
     if (!items || !items.length) return '';
