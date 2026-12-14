@@ -239,13 +239,37 @@ def roi(rows):
     return buckets
 
 
+def _ev10(value):
+    amount = round(value * 10, 1)
+    if amount == 0:
+        return '$0.0'
+    return f'{"+" if amount > 0 else "-"}${abs(amount):.1f}'
+
+
+def _edge_text(bet_edge):
+    pct = round(bet_edge * 100, 1)
+    if pct == 0:
+        return '單計全中，模型同賠率持平'
+    direction = '高' if pct > 0 else '低'
+    return f'單計全中，模型比賠率估{direction} {abs(pct):g}%'
+
+
 def card(target_date, picks, reasons=None, game_reasons=None):
     lines = [f'🎁 Bet Return SGM（紙上盤）｜{target_date}',
              '有 Bet Return promo 先落；只係失一腳先退注碼（bonus bet）。']
     for p in picks:
-        lines.append(f"{p['platform']} {p['leg_count']} 腿｜{p['game_tag']}｜報價 @{p['odds']:.2f}")
-        lines.extend(f"  {l['player']} {l['market']} 大 {l['line']:g}+ " + (f"@{l['price']:g}" if l['price'] is not None else '未有腿價') for l in p['legs'])
-        lines.append(f"模型全中 {p['p_win']:.1%}｜失一腳 {p['p_one_miss']:.1%}｜注單 edge {p['bet_edge']:+.1%}｜EV（c=0.70）{p['ev_bonus']:+.1%}｜EV（c=1.0）{p['ev_cash']:+.1%}")
+        lines.append(f"{p['platform']} {p['leg_count']} 腿｜{p['game_tag']}｜賠率 {p['odds']:.2f} 倍")
+        lines.extend(
+            f"  {l['player']} {nba_market_ledger.market_label(l.get('market'))} 大 {l['line']:g}+ "
+            + (f"@{l['price']:g}" if l['price'] is not None else '未有腿價')
+            for l in p['legs']
+        )
+        lines.append(
+            f"模型估全中 {p['p_win']:.1%}、失一腳（有退注）{p['p_one_miss']:.1%}｜{_edge_text(p['bet_edge'])}"
+        )
+        lines.append(
+            f"長遠每 $10 預期：用退注碼計 {_ev10(p['ev_bonus'])}（當 7 成現金）、當現金計 {_ev10(p['ev_cash'])}"
+        )
     for n in (4, 3):
         if not any(p['leg_count'] == n for p in picks):
             lines.append(f'{n} 腿：今日冇合資格組合')

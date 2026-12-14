@@ -83,6 +83,15 @@ HERE = Path(__file__).resolve().parent
 NBA_SKILL = HERE.parent
 
 MARKET_KEYS = {"points": "pts", "rebounds": "reb", "assists": "ast", "threes_made": "fg3m"}
+MARKET_LABEL = {"pts": "得分", "reb": "籃板", "ast": "助攻", "fg3m": "三分", "pra": "得分＋籃板＋助攻"}
+_MARKET_ALIASES = {"3pm": "fg3m", "threes": "fg3m", "threes_made": "fg3m"}
+
+
+def market_label(value: Any) -> str:
+    """User-facing Chinese label for an NBA stat market key."""
+    name = str(value or "").lower().replace("player", "").strip()
+    key = _MARKET_ALIASES.get(name, name)
+    return MARKET_LABEL.get(key, name.upper())
 MODEL_VARIANTS = ("p_final", "p_hit_rate_10f", "p_ml", "p_monte_carlo")
 ENGINE_COMPONENTS = ("p_market", "p_c", "p_s", "p_ms", "p_s2", "p_ms2", "p_legacy", "p_s3", "p_ms3")  # recorded, never evaluated
 ROLE_PRIORITY = {"final_refresh": 3, "production": 2, "warmup": 1}
