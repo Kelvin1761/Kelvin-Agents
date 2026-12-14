@@ -793,7 +793,8 @@ from .visitor import is_foreign
 def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     """外隊馬（Kelvin 2026-11-14 決定 4）：冇本地往績嘅維度用中性 60 —— 標明，唔當差。純顯示，唔郁分。"""
     from .foreign_shadow import is_visitor
-    if not is_visitor(horse):
+    hk_standard = bool(((horse.get("python_auto") or {}).get("foreign_live") or {}).get("hk_standard"))
+    if not is_visitor(horse) and not hk_standard:
         return []
     info = horse.get("foreign_assessment") or {}
     components = info.get("components") or {}
@@ -816,8 +817,9 @@ def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
         parts = [f"{names.get(k, k)} {float((dims.get(k) or {}).get('score', 60)):.0f}（{(dims.get(k) or {}).get('text', '')}）"
                  for k in arm['replaced_dimensions']]
         switched = ((horse.get('python_auto') or {}).get('foreign_live') or {}).get('switched_from_debut')
-        assessment['label'] = '外隊馬：海外往績入分（實驗性）'
-        assessment['why'] = ('唔當初出馬，用普通馬權重；' if switched else '') + '；'.join(parts) + \
+        assessment['label'] = '外隊馬：試上線・forward 監察中' if hk_standard else '外隊馬：海外往績入分（實驗性）'
+        assessment['scored'] = True
+        assessment['why'] = (('香港標準計法；段速中性、賽績線用級別；試上線・forward 監察中；' if hk_standard else '') + ('唔當初出馬，用普通馬權重；' if switched else '') + '；'.join(parts)) + \
             f"。第 {arm['official_rank']} 名（用中性分做法係第 {arm['neutral_rank']} 名）。未證實改善，forward 追蹤中；海外賠率唔入模型。"
     if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and not arm.get('replaced_dimensions'):
         assessment['why'] += ' 冇中性維度可換。'

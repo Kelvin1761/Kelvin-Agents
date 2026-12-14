@@ -14,6 +14,9 @@
 4. 加上下面逐項列明嘅 ranking adjustment → 綜合戰力分
 5. 場內由高到低排名，就係最終推介次序
 
+**外隊馬香港標準（試上線・forward 監察中）：** 零香港往績的合資格 VIS／PP 以海外往績套用香港近績、穩定及同程公式；段速中性，賽績線用級別。未驗證歷史者不走此路徑。
+香港公式不按海外班次折扣，同程分可能觸頂；未有 dev 驗證，未證實改善。由 2026-12-15 起收集 60 個完賽匹次，比較舊換算及全中性；只會建議撤回，由 Kelvin 決定。
+
 ### 每個維度佔幾重
 
 | 維度 | 權重 | 實測影響力 | 佔比圖 |
@@ -226,10 +229,10 @@ Grade 只係一個閱讀標籤，排名純粹按分數高低，唔會因為 Grad
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-13 03:00 AEDT`
-- Git commit：`b0abf88f`
+- 生成時間：`2026-12-14 21:11 AEDT`
+- Git commit：`07bfc945`
 - Scoring contract：`HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1`
-- `scoring.py` 指紋：`355f14a94c6e`
+- `scoring.py` 指紋：`cc0f29a1e3e5`
 - `matrix_mapper.py` 指紋：`a675ec199a4c`
 - `renderer.py` 指紋：`262472c19b46`
 - 實測樣本：**189 場、2339 匹馬**，由 `2026-10-11_ShaTin` 到 `2026-12-13_ShaTin`（跳過 351 個舊格式檔案）
