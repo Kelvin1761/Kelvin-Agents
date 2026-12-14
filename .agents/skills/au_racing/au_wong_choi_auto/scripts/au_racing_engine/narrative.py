@@ -10,6 +10,7 @@ import re
 from . import draw as _draw
 from . import speed as _speed
 from . import track_going as _track
+from .current_trials import current_prep_trials
 from .data_prep import _record_rows
 from .dimensions import DIMENSION_SPECS, LEAF_SPECS
 from .matrix_mapper import MATRIX_ADVANTAGE_CUTOFF, MATRIX_FORMULAS, canonical_matrix_key
@@ -857,9 +858,14 @@ class NarrativeMixin:
 
     def _trial_summary_text(self):
         trial_count, good = self._formguide_trial_counts()
+        _, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
+        if unverified:
+            trial_count = int(parse_float(self.data.get("trial_count")) or len(self._trial_places())) if self.data.get("fg_trials") is None else trial_count
+            good = int(parse_float(self.data.get("trial_top3_count")) or sum(1 for p in self._trial_places() if p <= 3)) if self.data.get("fg_trials") is None else good
         if trial_count <= 0:
             return ""
-        return f"今輪 {trial_count} 次試閘，其中 {good} 次前列"
+        label = "試閘（未能確認係咪今輪）" if unverified else "今輪試閘"
+        return f"{label} {trial_count} 次，其中 {good} 次前列"
 
     def _field_weight_delta(self):
         weight = parse_float(self.horse_data.get("weight"))

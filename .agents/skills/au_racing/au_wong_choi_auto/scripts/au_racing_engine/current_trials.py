@@ -29,20 +29,18 @@ def current_prep_trials(data, race_date, starts=None, facts_section=None, rows=N
     if cutoff is None:
         dates = [iso_date(c[2]) for c in records if '試閘' not in c[1]]
         cutoff = max((d for d in dates if d is not None and race is not None and d < race), default=None)
-    try:
-        debut = float(starts) == 0
-    except (TypeError, ValueError):
-        debut = False
-    unverified = cutoff is None and not debut
+    unverified = cutoff is None
     if rows is None:
         rows = data.get('fg_trials')
         if rows is None:
             rows = [{'date': c[2], 'finish_pos': c[7].split('/')[0].split(' ')[0], 'starters': None}
                     for c in records if '試閘' in c[1]]
+    if cutoff is None:
+        return list(rows), unverified
     selected = []
     for row in rows:
         day = iso_date(row.get('date') or row.get('run_date'))
-        if day is not None and race is not None and day < race and (cutoff is None or day > cutoff):
+        if day is None or day >= cutoff:
             selected.append(row)
     return selected, unverified
 
@@ -54,6 +52,8 @@ def trial_counts(rows):
             finish = int(row.get('finish_pos'))
             starters = int(row.get('starters') or 0)
         except (ValueError, TypeError):
+            continue
+        if finish == 0:
             continue
         good += ((finish - 1) / (starters - 1) <= .4) if starters >= 2 else finish <= 3
     return len(rows), good

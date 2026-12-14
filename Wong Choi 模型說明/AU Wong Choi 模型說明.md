@@ -187,28 +187,28 @@ R1 Benter combiner 量到模型對最早賽前市場冇增量資訊）。
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-14 19:32 AEDT`
-- Git commit：`05978afa`
+- 生成時間：`2026-12-14 19:38 AEDT`
+- Git commit：`7df6e394`
 - Scoring contract：`au/raw-matrix-preparation-v2`
 - `__init__.py` 指紋：`7546bcfb74f5`
 - `class_rating.py` 指紋：`d9d48a2ab037`
-- `current_trials.py` 指紋：`3ff3a45d15b2`
+- `current_trials.py` 指紋：`84989b863e61`
 - `data_prep.py` 指紋：`26302fd02490`
 - `dimensions.py` 指紋：`a92913e53583`
 - `draw.py` 指紋：`fdd62d01acdd`
-- `engine_core.py` 指紋：`41771e2ecdbe`
+- `engine_core.py` 指紋：`57d5d8bbb014`
 - `formguide_dedupe.py` 指紋：`af814b92713f`
 - `full_time_speed.py` 指紋：`cde292260587`
 - `io_utils.py` 指紋：`e797e808d6f6`
 - `jockey_trainer.py` 指紋：`49652509d61f`
 - `market_reference.py` 指紋：`bd5c8762f09e`
 - `matrix_mapper.py` 指紋：`270277b4a3a1`
-- `narrative.py` 指紋：`6275dcfc50e4`
+- `narrative.py` 指紋：`16576be50e06`
 - `overseas.py` 指紋：`b0211a36381d`
 - `people_overlays.py` 指紋：`c16fcc97616a`
 - `pit.py` 指紋：`2f1c747dd2ff`
 - `preparation_cycle.py` 指紋：`221b8c3a3d90`
-- `renderer.py` 指紋：`b16fc1415e22`
+- `renderer.py` 指紋：`be3bde37a85a`
 - `sb_full_time.py` 指紋：`698d73558b29`
 - `scoring.py` 指紋：`3ce03484f01a`
 - `source_alignment.py` 指紋：`a8fb592ab72e`

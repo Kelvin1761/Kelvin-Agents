@@ -1821,6 +1821,10 @@ class RacingEngine(NarrativeMixin):
         _, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
         score = 60.0 + sum(a["delta"] for a in selected)
         count, good = self._formguide_trial_counts()
+        if unverified and self.data.get("fg_trials") is None:
+            places = self._trial_places()
+            count = int(parse_float(self.data.get("trial_count")) or len(places))
+            good = int(parse_float(self.data.get("trial_top3_count")) or sum(1 for p in places if p <= 3))
         self.preparation_detail = {"base": 60.0, "adjustments": selected, "final": clip_score(score),
                                    "trial_count": count, "trial_good": good, "trial_cutoff_unverified": unverified}
         note = "；".join(a.get("evidence") or a["factor"] for a in selected)
@@ -1829,9 +1833,8 @@ class RacingEngine(NarrativeMixin):
     def _formguide_trial_counts(self):
         """(試閘課數, 前列課數)：前列 = 試閘場內百分位 ≤ 40%；冇馬匹數就照舊絕對 ≤ 3（EXP-20261016-75 P2）。"""
         rows, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
-        if unverified and self.data.get("fg_trials") is None and not self.facts_section:
-            return (int(parse_float(self.data.get("trial_count")) or 0),
-                    int(parse_float(self.data.get("trial_top3_count")) or 0))
+        if unverified:
+            return trial_counts(self.data.get("fg_trials") or [])
         return trial_counts(rows)
 
     def _jockey_horse_fit_score(self):
@@ -1845,7 +1848,10 @@ class RacingEngine(NarrativeMixin):
         legacy_count, legacy_top3 = trial_count, trial_top3
         if self.data.get("fg_trials") is not None:
             legacy_count, legacy_top3 = trial_counts(self.data["fg_trials"])
-        trial_count, trial_top3 = self._formguide_trial_counts()
+        selected, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
+        all_rows, _ = current_prep_trials(self.data, None, self.horse_data.get("career_race_starts"), self.facts_section)
+        trial_count, trial_top3 = ((legacy_count, legacy_top3) if unverified or len(selected) == len(all_rows)
+                                   else trial_counts(selected))
         signal = self._jockey_change_signal() or ""
         rides, places = self._current_jockey_formal_rides(), self._current_jockey_formal_places()
         parts = _jt.fit_parts({

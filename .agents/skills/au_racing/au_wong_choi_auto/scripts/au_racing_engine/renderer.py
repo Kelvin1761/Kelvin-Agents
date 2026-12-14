@@ -1461,6 +1461,8 @@ def _trial_anchor(data: dict, facts_section: str, auto: dict | None = None) -> s
     detail = (auto or {}).get("preparation_detail") or {}
     count = detail.get("trial_count", 0)
     good = detail.get("trial_good", 0)
+    if detail.get("trial_cutoff_unverified"):
+        return f"試閘（未能確認係咪今輪）{count} 次，其中 {good} 次前列" if count else "試閘（未能確認係咪今輪）：未見有效紀錄"
     return f"今輪 {count} 次試閘，其中 {good} 次前列" if count else "今輪未見有效試閘紀錄"
 
 
