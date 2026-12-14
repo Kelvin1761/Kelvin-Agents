@@ -128,6 +128,35 @@ def test_all_runs_without_approved_attestation_never_close_day(tmp_path):
         production_day_review_event(report)
 
 
+@pytest.mark.parametrize("variant", ["legacy", "unavailable", "partial", "invalid_pid", "extra"])
+def test_manifest_process_identity_schema_compatibility(tmp_path, variant):
+    runs = tmp_path / "runs"
+    _terminal_runs(runs, Domain.AU)
+    path = next(runs.rglob("attempt-*.json"))
+    payload = json.loads(path.read_text())
+    if variant == "legacy":
+        del payload["pid"]
+        del payload["process_start_token"]
+    elif variant == "unavailable":
+        payload["process_start_token"] = None
+    elif variant == "partial":
+        del payload["process_start_token"]
+    elif variant == "invalid_pid":
+        payload["pid"] = True
+    else:
+        payload["unexpected"] = "value"
+    path.write_text(json.dumps(payload, sort_keys=True) + "\n")
+    kwargs = dict(run_root=runs, attestation_path=_attestation(tmp_path, Domain.AU),
+                  domain=Domain.AU, production_day=DAY, as_of=AS_OF)
+    if variant in {"legacy", "unavailable"}:
+        report = inspect_production_day(**kwargs)
+        assert report["production_day_closed"] is True
+        verify_production_day_evidence(report, **kwargs, reverify_source=True)
+    else:
+        with pytest.raises(ValueError, match="identity mismatch"):
+            inspect_production_day(**kwargs)
+
+
 @pytest.mark.parametrize(
     ("omit", "running", "blocker"),
     [(0, None, "expected_run_missing"), (None, 0, "expected_run_nonterminal")],

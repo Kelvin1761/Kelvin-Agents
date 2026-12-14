@@ -178,8 +178,19 @@ def _manifest(
         "target_date", "scheduled_slot", "attempt", "state", "started_at",
         "completed_at", "operations", "warnings", "errors",
     }
+    process_fields = {"pid", "process_start_token"}
+    present_process_fields = set(value) & process_fields
     if (
-        set(value) != fields
+        set(value) - process_fields != fields
+        or present_process_fields not in (set(), process_fields)
+        or (present_process_fields and (
+            type(value["pid"]) is not int or value["pid"] <= 0
+            or (value["process_start_token"] is not None and (
+                not isinstance(value["process_start_token"], str)
+                or not value["process_start_token"].strip()
+                or len(value["process_start_token"]) > 128
+            ))
+        ))
         or value["schema_version"] != RUN_SCHEMA
         or value["run_id"] != RunIdentity(
             identity.domain, identity.mode, identity.target_date,

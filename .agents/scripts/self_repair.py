@@ -175,6 +175,12 @@ class System:
             return True
         return True
 
+    def process_start_token(self, pid: int) -> str | None:
+        # Use the same stable OS identity recorded in RunManifest.create.
+        sys.path.insert(0, str(REPO / '.agents' / 'skills'))
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        return probe_process_start_token(pid)
+
     def newest_mtime(self, folder: Path) -> float | None:
         try:
             return max((p.stat().st_mtime for p in folder.iterdir()), default=None)
@@ -824,6 +830,18 @@ class SelfRepair:
                 continue
             running_leftover = bool(not info.get("running")
                                     and state in (job_freshness.HEALTHY_STATES - job_freshness.COMPLETED_HEALTHY_STATES))
+            run_evidence = "unknown"
+            if running_leftover and state == "running" and fresh.get("manifest_path"):
+                data = self.sys.read_json(fresh["manifest_path"]) or {}
+                # Old manifests do not contain a PID. The per-identity lock
+                # also detects a manual control-plane attempt outside launchd.
+                if data.get("state") == "running" and data.get("started_at"):
+                    run_evidence = self_repair_triage.running_evidence(
+                        data, self.control, self.sys, self_repair_triage.boot_time())
+                if run_evidence in {"pid_alive", "identity_lock_in_use"}:
+                    self.report.skipped.append({"label": label, "reason":
+                                                f"run 有活動證據（{run_evidence}），等佢完成"})
+                    continue
             uncertain = not state or running_leftover or (
                 (benign or state in job_freshness.HEALTHY_STATES)
                 and not fresh.get("current_run_evidence", True)
@@ -831,7 +849,9 @@ class SelfRepair:
             if fresh.get("fresh") and uncertain:
                 if exit_bad or running_leftover:
                     exit_desc = last_signal or f"退出碼 {exit_code}"
-                    reason = (f"程序已停（{exit_desc}），但狀態仲寫住 {state}（可能被強殺）"
+                    reason = (("interrupted_by_reboot：重開機前開始，未有完成記錄；需核實後復原"
+                               if run_evidence == "interrupted_by_reboot" else
+                               f"launchd 冇跑（{exit_desc}），manifest 仲係 {state}；無法確認 run 有否停止")
                               if running_leftover else f"退出碼 {exit_code}，冇當前 run 狀態證明已自癒")
                     self._unknown(label, plist, info, fresh, reason)
                 continue
@@ -1074,7 +1094,7 @@ class SelfRepair:
             first_error = first_error.get("message") or first_error.get("error") or first_error.get("step")
         cause["message"] = str(first_error or (error_lines[-1] if error_lines else reason))[:500]
         payload = {"label": label, "reason": reason, "cause": cause,
-                   "at": datetime.fromtimestamp(self.now).isoformat(),
+                   "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
         bundle.parent.mkdir(parents=True, exist_ok=True)
@@ -1596,6 +1616,21 @@ class SelfRepair:
         except Exception as exc:  # shadow must not alter repairs or notifications
             self.report.notes.append(f"shadow 記錄失敗：{type(exc).__name__}")
 
+    def check_saved_candidates(self) -> None:
+        if self.dry_run:
+            return
+        sys.path.insert(0, str(REPO / ".agents/skills/shared_wong_choi"))
+        import self_repair_worker
+        observations = []
+        for item in self.report.unknown:
+            if item.get("bundle"):
+                data = self.sys.read_json(item["bundle"])
+                if isinstance(data, dict):
+                    observations.append(data)
+        self_repair_worker.verify_saved(
+            self.control, observations, lambda label: self.freshness(label, self.now),
+            self.sys.send_telegram, datetime.fromtimestamp(self.now).astimezone())
+
     def run(self) -> Report:
         self.control.mkdir(parents=True, exist_ok=True)
         with (self.control / "self_repair.lock").open("a") as lock:
@@ -1619,10 +1654,16 @@ class SelfRepair:
             self._flush_ledger_pending()
             self.alert_state = self._load_alert_state()
             self._alerts_loaded = True
-            for step in (self.check_release_activity, self.check_jobs, self.check_shadow, self.check_holders,
+            jobs_checked = False
+            for step in (self.check_release_activity, self.check_jobs, self.check_saved_candidates, self.check_shadow, self.check_holders,
                          self.check_disk, self.check_verifications, self.check_stale_worktrees):
+                if step == self.check_saved_candidates and not jobs_checked:
+                    self.report.notes.append("job 巡查失敗，暫緩發佈後驗證")
+                    continue
                 try:
                     step()
+                    if step == self.check_jobs:
+                        jobs_checked = True
                 except Exception as exc:  # noqa: BLE001 — 一步壞唔好令其他步唔做
                     self.report.unknown.append({"label": f"self_repair.{step.__name__}",
                                                 "reason": f"{type(exc).__name__}: {exc}"})

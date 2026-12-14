@@ -16,6 +16,7 @@ AI **永遠唔會自己改檔、merge、部署**：排程改動係 B 級，一�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import glob
 import plistlib
@@ -53,6 +54,48 @@ TASK = """你係 Wong Choi 排程維修員（第一線）。
   "escalate": true/false, "escalate_reason": "如果要升 Opus，點解"}}
 細修補 = 改一兩個檔、幾行、唔郁模型／入分。唔肯定就 confidence low、escalate true，唔好作。
 """
+
+
+def boot_time(system_run=subprocess.run) -> float | None:
+    """Read macOS boot time; unknown or malformed output must not imply reboot."""
+    try:
+        result = system_run(["sysctl", "-n", "kern.boottime"], capture_output=True,
+                            text=True, timeout=5, check=False)
+        match = re.search(r"\bsec\s*=\s*(\d+)", result.stdout or "")
+        return float(match.group(1)) if result.returncode == 0 and match else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def running_evidence(manifest: dict, control: Path, system, boot: float | None) -> str:
+    """Classify an unfinished run without treating launchd as its process owner.
+
+    An exact identity lock is also useful for old manifests that lack a PID.
+    A lock holder could be a later attempt: it is evidence of activity, not success.
+    """
+    if manifest.get("state") != "running" or manifest.get("completed_at"):
+        return "unknown"
+    # Check the exact identity lock first: a newer attempt can hold it even
+    # when this manifest predates reboot. Activity is not evidence of success.
+    key = manifest.get("idempotency_key")
+    if isinstance(key, str) and key.startswith("wc:"):
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        if system.file_in_use(control / "locks" / f"{digest}.lock"):
+            return "identity_lock_in_use"
+    try:
+        started = datetime.fromisoformat(manifest["started_at"].replace("Z", "+00:00"))
+        if started.tzinfo is None:
+            return "unknown"
+        if boot is not None and started.timestamp() < boot:
+            return "interrupted_by_reboot"
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return "unknown"
+    pid = manifest.get("pid")
+    token = manifest.get("process_start_token")
+    if (boot is not None and type(pid) is int and pid > 1 and isinstance(token, str) and token
+            and system.pid_alive(pid) and system.process_start_token(pid) == token):
+        return "pid_alive"
+    return "unknown"
 
 
 def _has_publication_rejected(obj) -> bool:
@@ -466,6 +509,22 @@ def main(argv=None) -> int:
     ap.add_argument("--no-telegram", action="store_true")
     a = ap.parse_args(argv)
     bundle, wt = Path(a.bundle), Path(a.worktree)
+    # A triage invocation is also an observation; the regular sweep handles quiet periods.
+    sys.path.insert(0, str(REPO / ".agents/skills/shared_wong_choi"))
+    import self_repair_worker
+    import job_freshness
+    try:
+        observation = json.loads(bundle.read_text(encoding="utf-8"))
+        def notify_regression(text):
+            if a.no_telegram:
+                return False
+            sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
+            import racing_telegram
+            return racing_telegram.send_message(text, audience="primary")
+        self_repair_worker.verify_saved(bundle.parent.parent.parent, [observation], job_freshness.check,
+                                        notify_regression, allow_completion=False)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"post-save verification failed: {exc}", file=sys.stderr)
     import fcntl
     try:
         lock = worktree_lock_path(wt).open("a")
