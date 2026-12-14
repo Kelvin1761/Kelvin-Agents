@@ -76,7 +76,7 @@ class LeafScores:
             elif season["places"] == 0:
                 score += scoring.CLASS_MICRO_WEIGHTS.get("season_place_0_pen", -4.0)
                 items.append((f"季內 {season['starts']} 戰未上名", scoring.CLASS_MICRO_WEIGHTS.get("season_place_0_pen", -4.0)))
-                self.risk_flags.append("class_edge_unproven")
+                self.risk_flags.append("season_unplaced")
                 notes.append("季內未上名")
         # 短而準：分數行頭，訊號做 tag；無訊號＝各項中性
         self._set_calc("class_score", _calc_line(60, items, clip_score(score)))

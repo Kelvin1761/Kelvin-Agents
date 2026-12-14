@@ -1,8 +1,9 @@
 """Foreign assessment scoring and neutral counterfactual."""
 FOREIGN_SCORE_LIVE = True
+FOREIGN_PROVENANCE = 'foreign_scored'
 import re
 
-from . import scoring, tags
+from . import dimensions, scoring, tags
 from .renderer import _horse_number_sort_key
 
 
@@ -175,6 +176,8 @@ def apply_live(horses):
                 info['sectional_removed'] = round(info['sectional_removed'] + row['sectional_delta'], 4)
         if row['foreign'] and row['replaced_dimensions']:
             dims = _dimensions(horses[row['horse_number']])
+            provenance = auto.get('score_provenance')
+            breakdown = auto.get('score_breakdown')
             for key in row['replaced_dimensions']:
                 value = float(row['new_scores'][key])
                 auto['matrix_scores'][key] = value
@@ -183,6 +186,12 @@ def apply_live(horses):
                     auto['matrix_scores_display'][key] = display_score
                 if key in auto.get('matrix', {}):
                     auto['matrix'][key] = scoring.score_band(display_score)
+                spec = dimensions.BY_KEY.get(key)
+                for leaf, _ in (spec.leaves if spec else ()):
+                    if isinstance(provenance, dict):
+                        provenance[leaf] = FOREIGN_PROVENANCE
+                    if isinstance(breakdown, dict) and isinstance(breakdown.get(leaf), dict):
+                        breakdown[leaf]['source'] = FOREIGN_PROVENANCE
                 reasoning = (auto.get('matrix_reasoning') or {}).get(key)
                 if isinstance(reasoning, dict):
                     reasoning['text'] = f"外隊馬：{dims[key]['text']} → {value:.0f}分（海外往績換算，未證實改善，forward 追蹤中）。"
@@ -214,6 +223,8 @@ def apply_live(horses):
                     auto['debut_trainer']['removed'] = '外隊馬有海外往績，唔當初出馬（只剩全場置中部分）'
                 auto['reason_codes'] = [c for c in auto.get('reason_codes', []) if 'debut' not in str(c).lower()]
                 auto['reason_codes'].append('foreign_overseas_form')
+                if isinstance(auto.get('risk_flags'), list):
+                    auto['risk_flags'] = [f for f in auto['risk_flags'] if f != 'debut_race_experience_unknown']
             auto['foreign_live'] = {'neutral_raw': row['neutral_raw'], 'switched_from_debut': row['switch_weights'],
                                     'replaced_dimensions': row['replaced_dimensions'], 'score': row['score']}
         # Local horses need their original raw too, for the field-wide counterfactual.

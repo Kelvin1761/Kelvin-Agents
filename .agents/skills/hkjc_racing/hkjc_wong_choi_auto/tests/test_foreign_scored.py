@@ -202,3 +202,67 @@ def test_switched_visitor_drops_debut_trainer_and_field_recentres():
     assert a['python_auto']['debut_trainer_delta'] + shift['1'] == pytest.approx(-dt.BETA * new_mean, abs=1e-9)
     assert b['python_auto']['debut_trainer_delta'] + shift['2'] == pytest.approx(dt.BETA * (z_deb - new_mean), abs=1e-9)
     assert c['python_auto']['debut_trainer_delta'] + shift['3'] == pytest.approx(-dt.BETA * new_mean, abs=1e-9)
+
+
+def test_apply_live_syncs_provenance_and_clears_debut_flag_without_changing_feature_scores():
+    """外隊馬入分後同步 provenance、清初出風險旗，唔改 feature_scores／derived_feature_scores。"""
+    from hkjc_racing_engine import summary as race_summary
+    old = {'stability': 60.0, 'trainer_signal': 60.0, 'sectional': 60.0, 'race_shape': 62.8,
+           'horse_health': 69.0, 'trackwork': 60.0, 'distance_fit': 60.0, 'form_line': 60.0, 'class_advantage': 63.1}
+    raw = sum(old[k] * w for k, w in scoring.DEBUT_MATRIX_WEIGHTS.items())
+    a = horse('L801', raw, 1, dict(old), None)
+    a['python_auto']['reason_codes'] = ['debut_class_unknown', 'debut_distance_unproven']
+    a['python_auto']['risk_flags'] = ['debut_race_experience_unknown', 'draw_pressure']
+    a['python_auto']['feature_scores'] = {'form_score': 60.0, 'consistency_score': 60.0, 'speed_score': 60.0, 'class_score': 60.0}
+    a['python_auto']['derived_feature_scores'] = {'formline_strength_score': 60.0}
+    a['python_auto']['score_provenance'] = {
+        'form_score': 'missing_neutral',
+        'consistency_score': 'missing_neutral',
+        'formline_strength_score': 'missing_neutral',
+        'distance_fit_score': 'missing_neutral',
+        'speed_score': 'missing_neutral',
+        'class_score': 'career_tag',
+    }
+    a['python_auto']['score_breakdown'] = {
+        'form_score': {'score': 60.0, 'note': 'n', 'source': 'missing_neutral'},
+        'class_score': {'score': 60.0, 'note': 'n', 'source': 'career_tag'},
+    }
+    a['foreign_assessment']['dimensions'] = {
+        'stability': {'score': 74.0, 'text': '海外近4仗'},
+        'form_line': {'score': 88.0, 'text': '海外賽事級別'},
+        'distance_fit': {'score': 72.0, 'text': '海外 ±200 米往績 3 仗 2 次前三'},
+    }
+    before_features = copy.deepcopy(a['python_auto']['feature_scores'])
+    before_derived = copy.deepcopy(a['python_auto']['derived_feature_scores'])
+    foreign_scored.apply_live({'1': a})
+    auto = a['python_auto']
+    assert auto['feature_scores'] == before_features
+    assert auto['derived_feature_scores'] == before_derived
+    assert auto['score_provenance']['form_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['consistency_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['formline_strength_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['distance_fit_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['speed_score'] == 'missing_neutral'
+    assert auto['score_provenance']['class_score'] == 'career_tag'
+    assert auto['score_breakdown']['form_score']['source'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_breakdown']['form_score']['score'] == 60.0
+    assert auto['score_breakdown']['class_score']['source'] == 'career_tag'
+    assert 'debut_race_experience_unknown' not in auto['risk_flags']
+    assert 'draw_pressure' in auto['risk_flags']
+    assert race_summary._gaps(auto) == []
+
+
+def test_apply_live_keeps_debut_flag_when_not_switched():
+    """只換騎練（冇海外往績維度）仍保留初出權重同 debut_race_experience_unknown。"""
+    a = horse('L802', 60.0, 1, {'trainer_signal': 60.0, 'stability': 60.0}, None)
+    a['python_auto']['reason_codes'] = ['debut_class_unknown']
+    a['python_auto']['risk_flags'] = ['debut_race_experience_unknown']
+    a['python_auto']['score_provenance'] = {'jockey_score': 'jockey', 'trainer_score': 'trainer', 'form_score': 'missing_neutral'}
+    a['foreign_assessment']['dimensions'] = {'trainer_signal': {'score': 66.0, 'text': '騎練國際賽'}}
+    foreign_scored.apply_live({'1': a})
+    auto = a['python_auto']
+    assert auto['foreign_live']['switched_from_debut'] is False
+    assert 'debut_race_experience_unknown' in auto['risk_flags']
+    assert auto['score_provenance']['jockey_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['trainer_score'] == foreign_scored.FOREIGN_PROVENANCE
+    assert auto['score_provenance']['form_score'] == 'missing_neutral'

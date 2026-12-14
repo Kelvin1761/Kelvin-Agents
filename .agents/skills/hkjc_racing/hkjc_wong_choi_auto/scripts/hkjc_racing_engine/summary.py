@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from . import tags as tag_builder
+from .foreign_scored import FOREIGN_PROVENANCE
 
 # 只講影響綜合分 ≥ 呢個數（原始尺）嘅維度。0.5 ≈ 顯示尺 1.1 分 —— 細過呢個唔值得寫。
 IMPACT_FLOOR = 0.5
@@ -93,13 +94,13 @@ def _watch(horse: dict, auto: dict) -> list[str]:
 def _gaps(auto: dict) -> list[str]:
     """Inputs that fell back to neutral 60 because the data was missing."""
     out = []
-    if any(d.get("factor") == "資料不足" for d in auto.get("speed_detail") or []):
-        out.append("段速")
     provenance = auto.get("score_provenance") or {}
+    if provenance.get("speed_score") != FOREIGN_PROVENANCE and any(d.get("factor") == "資料不足" for d in auto.get("speed_detail") or []):
+        out.append("段速")
     if provenance.get("form_score") == "missing_neutral" or provenance.get("consistency_score") == "missing_neutral":
         out.append("近績")
     derived = auto.get("derived_feature_scores") or {}
-    if derived.get("formline_strength_score") == 60.0:
+    if derived.get("formline_strength_score") == 60.0 and provenance.get("formline_strength_score") != FOREIGN_PROVENANCE:
         out.append("賽績線")
     return out
 
