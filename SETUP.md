@@ -755,6 +755,50 @@ GPU 供應同免費額度由 Google 決定。用 `./wongchoi-colab usage` 睇帳
 Colab 免費 runtime 供應同時限會變，適合可重跑嘅按需研究。模型評分、日常 launchd、Dashboard
 及 Telegram 發布使用本機現有流程。
 
+### AU / HKJC dev 重播（`.agents/scripts/colab_replay.py`）
+
+重型 AU / HKJC 引擎重播可以卸載去 Colab CPU runtime，**只准上傳 dev 期數據**，holdout 永遠留喺本機：
+
+- **AU**：由 2026-08-05 起乾淨語料經 `au_eval.date_partitions()` 切出 dev 日期（唯一日期尾 15% 係 holdout，唔上傳）。
+  打包同時過濾 `AU_Historical_Raw_Race_Results.csv`、`AU_Trainer_Residual.json`、`AU_People_Prize.json`、
+  `AU_Speed_Reference.json`、`AU_SB_FullTime_Events.json.gz`、`AU_Racing_Time_Evidence/` 同 PF 回填快取至嚴格早於 holdout 首日，並排除 `_prediction_snapshots`。
+- **HKJC**：按合約 dev 四季（`hkjc_replay_compare_v5.WIN["dev"]`：`2020-09-01`–`2024-07-31`），
+  連 2019/20 burn-in 舊季賽果、過濾後嘅 `pit_sections.json` 同 `horses.jsonl.gz` 打包；2024/25+ holdout 同 `2026-10-11` 起 forward holdout 一律唔上傳。
+- **逐檔把關**：`pack` 同 `build-job` 都會逐檔掃描，混入任何 holdout 日期或敏感路徑即刻 abort。
+- `--arm` 只收 UTF-8 Python 檔，會檢查原名、路徑及常見憑證樣式；`--env` 只收以下明確開關：
+  `WC_PF_BACKFILL`、`WC_AU_DRAW_LIVE`、`WC_AU_OVERSEAS_RATING_PROXY`、`WC_AU_SPEED_LIVE`、
+  `WC_AU_FQ_SD_FLOOR_LIVE`、`WC_AU_DEBUT_NEUTRAL`、`WC_AU_CLASS_SCORE_LIVE`、`WC_AU_S2_LIVE`、
+  `WC_AU_PROVEN_CLASS_LIVE`、`WC_AU_OLD_HORSE_LIVE`、`WC_AU_TRAINER_RESIDUAL_LIVE`、
+  `WC_AU_PEOPLE_PRIZE_LIVE`、`WC_AU_PEOPLE_PRIZE_LEAF_LIVE`（值只可 `0`／`1`），以及
+  `WC_HKJC_RACE_SHAPE_ROBUSTNESS`（`winsor10`／`legacy`／`legacy_unbounded`／`off`）。
+- HKJC repo 靜態 metadata 只豁免 `hkjc_standard_times.json` 嘅 `meta.update_date`、`meta.scraped_at`，
+  同 `hkjc_draw_style.json` 嘅 `last_date`；其他資料日期照檢查。`pit_sections.json` 剝走來源刷新日期 `last_date`。
+
+```bash
+# 1. 打包 dev-only 語料（暫存放外置碟）
+python3 .agents/scripts/colab_replay.py pack --platform au \
+  --out "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev/pack"
+
+# 2. 產生自足 job 資料夾同 colab_job 命令行（加 --run 即刻上 Colab 跑）
+python3 .agents/scripts/colab_replay.py build-job \
+  --pack "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev/pack" \
+  --job-dir "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev/job"
+
+# 3. 如有獨立 session，下載並驗 dev-only 後停機
+python3 .agents/scripts/colab_replay.py fetch \
+  --job-dir "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev/job" \
+  --session <SESSION_ID> --stop
+
+# 4. 本機 1e-9 逐行對數＋只報 dev 嘅 ruler 指標
+python3 .agents/scripts/colab_replay.py compare --platform au \
+  --local <local_base.json> --remote <colab_dev.json> [--cand <local_cand.json>]
+
+# 或一條命令串起 pack → Colab 執行 → 1e-9 驗收
+python3 .agents/scripts/colab_replay.py run --platform au \
+  --work-dir "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev" \
+  --local-base <local_base.json> [--local-cand <local_cand.json>]
+```
+
 參考 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli) 同
 [Qwen3 8B Q4](https://ollama.com/library/qwen3:8b)、
 [Qwen3.8 27B Q4](https://ollama.com/library/qwen3.8:27b-q4_K_M) 同
