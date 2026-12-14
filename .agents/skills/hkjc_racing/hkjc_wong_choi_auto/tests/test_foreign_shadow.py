@@ -346,3 +346,22 @@ def test_formsheet_random_trailing_odds_property_invariance():
             cur_sig = [(r.get('beaten_lengths'), r.get('sectional_positions'), r.get('final_section_position')) for r in cur_rows]
             assert cur_sig == base_sig, f"odds={odds} changed parsed tail for ({t1_tpl}, {t2_tpl})"
             assert foreign_shadow.dimension_scores(cur_rows, {}, 1200, None, 105, 115) == base_dims
+
+
+def test_margin_requires_true_odds_column_not_ascii_name():
+    """Astra r4：賠率欄只認數字／Evens＋熱門標記＋中文馬名；英文字（Evensong 等）唔算，勝負距離當冇。"""
+    import random
+    tpl = (
+        "1 測試馬 馬房 騎師 (1) 122 磅\n"
+        "4/16 23/11/25 - - 三捷馬賽 日京都 1200 右 好快 121武豊 7 23.20 22.20 22.601.08.00 {tail}\n"
+    )
+    rng = random.Random(7)
+    for word in ["Evensong", "Evenstar", "Fast", "Odds", "X", "Mon"] + ["".join(rng.choice("abcdefghij") for _ in range(6)) for _ in range(20)]:
+        for odds in ("41.0", "49.0", "7"):
+            for tail in (f"33.60 - 6 5 {odds} {word}", f"- 6 5 {odds} {word}"):
+                rows = foreign_shadow.formsheet_rows(tpl.format(tail=tail), 1, '測試馬', '2026-12-13')
+                assert len(rows) == 1 and rows[0].get('beaten_lengths') is None, (tail, rows)
+    # 真格式仍然讀到：margin 後面係賠率（可連中文馬名／熱門標記）
+    for tail, bl in (("- 6 5 42 41冠軍馬", 2.0), ("- 6 5 42 EvensF冠軍馬", 2.0), ("- 6 5 42 5JF", 2.0), ("- 6 5 42 2.7FMon", 2.0)):
+        rows = foreign_shadow.formsheet_rows(tpl.format(tail=tail), 1, '測試馬', '2026-12-13')
+        assert rows[0].get('beaten_lengths') == bl, tail

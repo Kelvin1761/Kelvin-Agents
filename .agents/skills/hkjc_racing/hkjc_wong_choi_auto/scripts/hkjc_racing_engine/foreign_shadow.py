@@ -118,7 +118,10 @@ def _parse_formsheet_tail(rest, rank, runners):
         return bool(re.fullmatch(r'\d{1,2}\.\d{2}', tok))
 
     def _looks_like_odds_col(tok):
-        return bool(re.match(r'^(?:\d+(?:\.\d+|/\d+)?|Evens)', tok, re.I))
+        # 賠率（例 41、23.13、12/1、Evens）＋可選熱門標記（F/CF/EF/JF），之後只准接冠軍馬名：
+        # 中文字或大楷英文開頭（日本賽事冠軍馬係英文，例 `2.7FMon`）。純英文字（例 Evensong、Mon）
+        # 唔算賠率 —— Astra r4。
+        return bool(re.fullmatch(r'(?:\d+(?:\.\d+|/\d+)?|Evens(?![a-z]))(?:[CEJ]?F)?(?:(?:[^\x00-\x7F]|[A-Z]).*)?', tok))
 
     # 勝負距離欄後面必定有賠率／冠軍欄（margin_token 永遠唔可以係行尾最後一個 token），
     # 防止行尾任何數字（例如 `- 6 5 4 41.0` 嘅 `41.0`）被誤當成勝負距離。
