@@ -836,3 +836,17 @@ def test_ladbrokes_missing_excluded_game_clears_cached_bet_and_activity(tmp_path
                                 {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
     assert result['ladbrokes_records'] == []
     assert [(row['id'], row['decision']) for row in result['ladbrokes_activity']] == [(a, 'NO_BET')]
+
+
+def test_featured_buffer_uses_same_direction_and_unknowns(tmp_path):
+    from services import nba_tracking as nt
+    report = tmp_path / 'report.md'
+    leg = {'player': 'P', 'market': 'ast', 'line': 5,
+           'probability_model_id': 'nba_engine:ms2m3:v1', 'minutes_ratio_m3': 0.8,
+           'explain': {'expect': {'mu': 5}}}
+    Path(str(report) + '.market_legs.json').write_text(json.dumps({'legs': [leg]}))
+    pick = {'player': 'P', 'market': 'ast', 'ou_line': 4.5, 'side': 'under'}
+    assert nt._featured_buffer(report, pick) == 0.5
+    assert nt._featured_buffer(report, {**pick, 'side': 'over'}) == -0.5
+    assert nt._featured_buffer(report, {**pick, 'player': 'missing'}) is None
+    assert nt._featured_buffer(tmp_path / 'missing', pick) is None

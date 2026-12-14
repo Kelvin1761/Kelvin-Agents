@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261214-05](EXP-20261214-05-nba-featured-buffer-balanced.md) | 2026-12-14 | NBA | 精選帶方向緩衝及平衡揀注 | **協議草稿，未啟動**：探索結果未證實；shadow 持久化、評估器及 tracker 未接好 |
 | [EXP-20261210-01](EXP-20261210-01-au-formline-trial-dedupe.md) | 2026-12-10 | AU | 對手後續排除試閘、重複及異常名次 | **未完成評估**：基線已有修正；補合成案例，dev 重播及市場尺未量度 |
 | [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) | 2026-11-30 | Tennis | 停 EXP-20261116-23（Sportsbet 對 Betfair 紙上測試）；Betfair 價改做精選嘅 CLV／模型對比診斷 | **停測試**（71 場只 1 注，冇樣本）；新診斷只量度、唔准擇參 |
 | [EXP-20261129-10](EXP-20261129-10-nba-sgm-c-golive-forward-protocol.md) | 2026-11-29 | NBA | SGM 揀腳改用 C（MS2 聯合機率最高）上線，B2 做 shadow，真報價比 ROI | **協議（上線前 commit）**：C 報價 ≥2.0 先出注、停損由零分開計；60 日＋C 150 注判一次；功效低，主要睇 C 會唔會明顯蝕多過 B2 |

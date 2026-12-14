@@ -138,9 +138,30 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
+
+
+def test_shadow_checkpoint_notifies_and_publishes(tmp_path, monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'BUF500')
+    sent, published = [], []
+    class Script:
+        def status(self, ledger, analysis):
+            return {'BUF500': {'ready': True, 'bets': 500, 'checkpoint': {'bets': 500}}}
+        def evaluate(self, ledger, analysis, reports, only=None):
+            return {only: {'test': only, 'interim': True, 'stop': True, 'n_bets': 500,
+                           'baseline_bets': 800, 'days': 60, 'primary_delta': -.1, 'ci95': [-.15, -.06]}}
+    class Board:
+        def row(self, *args, **kwargs):
+            return {'key': args[0], **kwargs}
+        def publish(self, domain, rows, **kwargs):
+            published.extend(rows)
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
+                  loader=lambda _: Script(), notify=lambda key, message: sent.append((key, message)))
+    assert sent[0][0] == 'forward-ready:shadow_buffer_500'
+    assert 'STOP' in sent[0][1] and published[0]['verdict'] == 'STOP'
 
 
 def test_not_ready_never_evaluates_or_notifies(tmp_path):
