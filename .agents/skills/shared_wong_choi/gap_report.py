@@ -48,6 +48,11 @@ EVENT_FIELDS = {
     "evidence.quote.line": "網球獨贏盤冇讓分線，只有有線嘅 family 先有",
 }
 
+# 舊記錄口徑唔當抓取 lag（health_sweep 共用同一標準）
+IGNORED_FIELDS = frozenset({"source_lag.tennismylife_history"})
+# 網球 profile 嘅實際採用場地口徑（空值推算回退全場地／冇指定場地，歸 information 唔當缺口）
+TENNIS_SURFACE_RE = re.compile(r"evidence\.profiles\.serve_return\.<id\d+>\.surface")
+
 
 def _week_start(week: str) -> Date:
     y, w = week.split("-W")
@@ -120,7 +125,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     mature = max(older_weeks) if older_weeks else None
     gaps, hidden, information = [], [], []
     for (src, field), wk in by.items():
-        if field == "source_lag.tennismylife_history":  # 舊記錄以賽事開始日計，不可當抓取 lag
+        if field in IGNORED_FIELDS:  # 舊記錄以賽事開始日計，不可當抓取 lag
             continue
         if field in EVENT_FIELDS or _numeric_segment(field):
             continue
@@ -132,7 +137,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
         earlier = [w for w in weeks if w < lat]
         prev = earlier[-1] if earlier else None
         now = wk.get(lat)
-        if re.fullmatch(r"evidence\.profiles\.serve_return\.<id\d+>\.surface", field):
+        if TENNIS_SURFACE_RE.fullmatch(field):
             if now and now.get("fill_rate") is not None:
                 information.append({"field": field, "source": src, "n": now.get("n"),
                                     "fallback_rate_inferred": round(1 - now["fill_rate"], 4),
