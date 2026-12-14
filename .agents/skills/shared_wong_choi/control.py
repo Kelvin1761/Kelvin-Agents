@@ -72,6 +72,8 @@ class RunManifest:
     ) -> "RunManifest":
         if path.exists():
             raise ManifestExistsError(f"run manifest already exists: {path}")
+        from .research_liveness import probe_process_start_token
+
         started_at = _timestamp(at)
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
@@ -82,6 +84,8 @@ class RunManifest:
             "target_date": identity.target_date.isoformat(),
             "scheduled_slot": identity.scheduled_slot,
             "attempt": identity.attempt,
+            "pid": os.getpid(),
+            "process_start_token": probe_process_start_token(os.getpid()),
             "state": RunState.READY.value,
             "started_at": started_at,
             "completed_at": None,

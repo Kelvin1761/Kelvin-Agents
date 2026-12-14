@@ -13,6 +13,45 @@ sys.path.insert(0, str(HERE.parents[1]))
 import self_repair_triage as T  # noqa: E402
 
 
+def test_running_evidence_checks_pid_and_reboot_before_pid(tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    started = datetime.fromisoformat("2026-12-15T00:25:16+11:00").timestamp()
+    calls = []
+    system = SimpleNamespace(pid_alive=lambda pid: calls.append(pid) or True,
+                             process_start_token=lambda pid: "start-1",
+                             file_in_use=lambda path: False)
+    manifest = {"state": "running", "started_at": "2026-12-15T00:25:16+11:00", "pid": 123, "process_start_token": "start-1"}
+    assert T.running_evidence(manifest, tmp_path, system, started - 60) == "pid_alive"
+    assert calls == [123]
+    calls.clear()
+    assert T.running_evidence(manifest, tmp_path, system, started + 60) == "interrupted_by_reboot"
+    assert not calls  # a recycled PID after a reboot cannot keep the old run alive
+    system.process_start_token = lambda pid: "old-process"
+    assert T.running_evidence(manifest, tmp_path, system, started - 60) == "unknown"
+    assert T.running_evidence(manifest, tmp_path, system, None) == "unknown"
+
+
+def test_legacy_manual_run_uses_exact_identity_lock(tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    key = "wc:au:run:2026-12-14:evening:22%3A00"
+    lock = tmp_path / "locks" / (hashlib.sha256(key.encode()).hexdigest() + ".lock")
+    system = SimpleNamespace(file_in_use=lambda path: path == lock)
+    data = {"state": "running", "started_at": "2026-12-14T13:25:16+00:00",
+            "idempotency_key": key}
+    assert T.running_evidence(data, tmp_path, system, None) == "identity_lock_in_use"
+    assert T.running_evidence(dict(data, idempotency_key="different"), tmp_path, system, None) == "unknown"
+    assert T.running_evidence(dict(data, completed_at="2026-12-14T14:00:00+00:00"), tmp_path, system, None) == "unknown"
+
+
+def test_boot_time_requires_valid_sysctl_output():
+    from types import SimpleNamespace
+    assert T.boot_time(lambda *a, **k: SimpleNamespace(returncode=0, stdout="{ sec = 1760000000, usec = 0 }")) == 1760000000
+    assert T.boot_time(lambda *a, **k: SimpleNamespace(returncode=1, stdout="{ sec = 1760000000 }")) is None
+    assert T.boot_time(lambda *a, **k: SimpleNamespace(returncode=0, stdout="invalid")) is None
+
+
 def _wt(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "x.py").write_text("\n".join(f"line {i}" for i in range(10)), encoding="utf-8")
@@ -602,3 +641,19 @@ def test_main_skips_when_worktree_parent_missing(tmp_path, monkeypatch):
     wt = tmp_path / "gone" / "self-repair-x"
     assert T.main(["--bundle", str(bundle), "--label", "x.job", "--worktree", str(wt), "--no-telegram"]) == 2
     assert not called
+
+
+def test_new_attempt_lock_precedes_reboot_and_old_pid_cannot_mask_failure(tmp_path):
+    from datetime import datetime
+    from types import SimpleNamespace
+    started = datetime.fromisoformat('2026-12-15T00:25:16+11:00').timestamp()
+    manifest = {'state': 'running', 'started_at': '2026-12-15T00:25:16+11:00',
+                'idempotency_key': 'wc:au:run', 'pid': 123, 'process_start_token': 'new'}
+    system = SimpleNamespace(file_in_use=lambda path: True, pid_alive=lambda pid: True,
+                             process_start_token=lambda pid: 'old')
+    assert T.running_evidence(manifest, tmp_path, system, started + 60) == 'identity_lock_in_use'
+    system.file_in_use = lambda path: False
+    assert T.running_evidence(manifest, tmp_path, system, started + 60) == 'interrupted_by_reboot'
+    assert T.running_evidence(manifest, tmp_path, system, started - 60) == 'unknown'
+    del manifest['process_start_token']
+    assert T.running_evidence(manifest, tmp_path, system, started - 60) == 'unknown'

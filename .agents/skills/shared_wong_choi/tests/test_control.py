@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -48,6 +49,7 @@ def test_manifest_records_operations_and_freezes_at_terminal_state(tmp_path: Pat
     manifest.transition(RunState.SUCCEEDED, at=started)
 
     saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["pid"] == os.getpid()
     assert saved["state"] == "succeeded"
     assert saved["operations"][0]["detail"] == {"events": 3}
     assert saved["completed_at"] == started.isoformat()
@@ -91,3 +93,10 @@ def test_single_run_lock_rejects_overlap_and_releases_afterward(tmp_path: Path) 
             assert second is False
     with single_run_lock(path) as third:
         assert third is True
+
+
+def test_manifest_captures_stable_process_start_identity(tmp_path):
+    from shared_wong_choi.research_liveness import probe_process_start_token
+    import os
+    manifest = RunManifest.create(tmp_path / 'run.json', _identity())
+    assert manifest.payload['process_start_token'] == probe_process_start_token(os.getpid())

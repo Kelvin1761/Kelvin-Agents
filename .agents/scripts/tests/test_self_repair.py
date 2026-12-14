@@ -370,6 +370,34 @@ class SelfRepairTests(unittest.TestCase):
         self.assertEqual(len(report.skipped), 2)
         self.assertEqual(report.unknown, [])
 
+    def test_manual_control_plane_lock_avoids_launchd_false_alarm(self):
+        import hashlib
+        label = "au-wong-choi.evening"
+        key = "wc:au:run:2026-12-14:evening:22%3A00"
+        lock = self.control / "locks" / (hashlib.sha256(key.encode()).hexdigest() + ".lock")
+        fake = FakeSystem(self.tmp, {label: loaded()}, busy={lock})
+        path = str(self.tmp / "attempt-2.json")
+        fake.jsons[path] = {"state": "running", "started_at": sr._iso(NOW - 600),
+                            "idempotency_key": key}
+        self.fresh[label] = {"fresh": True, "state": "running", "manifest_path": path,
+                             "current_run_evidence": True}
+        with mock.patch.object(sr.self_repair_triage, "boot_time", return_value=NOW - 1000):
+            report = self.make(fake, dry_run=True).run()
+        self.assertEqual(report.unknown, [])
+        self.assertTrue(any("identity_lock_in_use" in x["reason"] for x in report.skipped))
+
+    def test_unfinished_preboot_run_is_diagnosed_not_marked_success(self):
+        label = "au-wong-choi.evening"
+        fake = FakeSystem(self.tmp, {label: loaded()})
+        path = str(self.tmp / "attempt-2.json")
+        fake.jsons[path] = {"state": "running", "started_at": sr._iso(NOW - 600), "pid": 42}
+        self.fresh[label] = {"fresh": True, "state": "running", "manifest_path": path,
+                             "current_run_evidence": True}
+        with mock.patch.object(sr.self_repair_triage, "boot_time", return_value=NOW - 300):
+            report = self.make(fake, dry_run=True).run()
+        self.assertIn("interrupted_by_reboot", report.unknown[0]["reason"])
+        self.assertFalse(self.kinds(fake, "kickstart"))
+
     def test_fresh_but_failed_run_is_unknown_and_alerts_once_a_day(self):
         fake = FakeSystem(self.tmp, {"au-wong-choi.evening": loaded()})
         self.fresh["au-wong-choi.evening"] = {"fresh": True, "state": "partial"}
@@ -2062,3 +2090,28 @@ def test_ledger_append_after_partial_line_starts_on_new_line(tmp_path):
     lines = path.read_text().splitlines()
     assert _json.loads(lines[-1]) == {"event_id": "b", "event": "resolved"}
     assert len(lines) == 2
+
+
+def test_saved_candidate_is_checked_from_live_sweep(tmp_path):
+    from datetime import timedelta
+    shared = Path(__file__).resolve().parents[2] / 'skills/shared_wong_choi'
+    sys.path.insert(0, str(shared))
+    import self_repair_worker as worker
+    control = tmp_path / 'control'
+    root = control / 'self_repair'
+    saved = datetime.fromtimestamp(NOW, timezone.utc) - timedelta(hours=1)
+    cause = {'label': TICK, 'state': 'failed', 'exit': 1, 'error': 'ValueError'}
+    fp = worker.fingerprint({'cause': cause})
+    incident = '2026-12-15-' + fp[:20]
+    worker.atomic_json(root / 'ready' / (incident + '.json'),
+                       {'incident_id': incident, 'fingerprint': fp, 'label': TICK, 'status': 'ready'})
+    worker.mark_saved(incident, 'a' * 40, saved, control=control)
+    system = FakeSystem(tmp_path, {})
+    system.jsons['packet'] = {'cause': cause, 'at': datetime.fromtimestamp(NOW, timezone.utc).isoformat()}
+    repair = sr.SelfRepair(system, dry_run=False, now=NOW, control=control, freshness=lambda *args: {})
+    repair.report.unknown.append({'label': TICK, 'bundle': 'packet'})
+    repair.check_saved_candidates()
+    record = json.loads((root / 'ready' / (incident + '.json')).read_text())
+    assert record['status'] == 'regressed' and record['regression_notified']
+    repair.check_saved_candidates()
+    assert len(system.telegrams) == 1
