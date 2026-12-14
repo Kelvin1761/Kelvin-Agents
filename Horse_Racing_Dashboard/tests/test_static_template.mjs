@@ -99,7 +99,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3562,4 +3562,13 @@ test('NBA 精選 shows known signed buffer without inventing missing values',()=
   assert.match(html,/帶方向緩衝 \+0\.5/);assert.match(html,/帶方向緩衝 -0\.7/);
   assert.equal((html.match(/帶方向緩衝/g)||[]).length,2);
   assert.match(html,/forward 尚未啟動/);assert.match(html,/未入分/);
+});
+
+
+test("foreign trial tag displays monitoring and its explanation", () => {
+  const { renderTagChips } = loadTemplateFunctions();
+  const html = renderTagChips({ tags: { note: [{ label: "外隊馬：試上線・forward 監察中", why: "香港標準計法（海外近3仗）；段速中性、賽績線用級別", scored: true }] } });
+  assert.match(html, /試上線・forward 監察中/);
+  assert.match(html, /香港標準計法（海外近3仗）/);
+  assert.match(html, /段速中性、賽績線用級別/);
 });

@@ -650,6 +650,20 @@ def score_band(score):
         return "❌"
     return "❌❌"
 
+
+def matrix_score_tone(score):
+    """維度分數語氣唯一真源（供 _explain 與 foreign_scored 共用）。"""
+    score = float(score)
+    if score >= 80:
+        return "偏強"
+    if score >= 68:
+        return "中上"
+    if score >= 55:
+        return "中性"
+    if score >= 40:
+        return "偏弱"
+    return "明顯偏弱"
+
 # 完成時間趨勢 ±5（FINISH_TREND_MICRO_WEIGHTS）已於 2026-10-16 剷走（EXP-20261016-16，§7）：
 # 引擎搵「進步」但 Facts 寫「📈改善中」，+5 由 2026-06-19 接線起從未觸發，上線嘅只係單邊 −5；
 # 同一個完成時間偏差已經由 SpeedScorer 嘅「步速修正等級」計分。

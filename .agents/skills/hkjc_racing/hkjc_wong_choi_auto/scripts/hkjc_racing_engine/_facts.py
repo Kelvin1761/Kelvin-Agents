@@ -70,14 +70,9 @@ class HorseFacts:
         from .visitor import is_foreign
         if is_foreign(self.horse_data):
             return True
+        from .features.jockey import real_overseas_rows
         pdf = self.data.get("pdf_overseas_races") or self.horse_data.get("pdf_overseas_races") or []
-        real = any(
-            isinstance(r, dict) and any(
-                str(r.get(k, "-")).strip() not in ("-", "", "N/A", "--")
-                for k in ("class_level", "rank", "time", "margin")
-            )
-            for r in pdf
-        )
+        real = bool(real_overseas_rows(pdf))
         if not real:
             return False
         hk_form = str(self._value("last_6_finishes") or "").strip()

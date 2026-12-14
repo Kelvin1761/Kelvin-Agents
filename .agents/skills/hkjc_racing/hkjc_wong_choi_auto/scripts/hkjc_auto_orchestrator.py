@@ -1238,6 +1238,9 @@ class HKJCAutoOrchestrator:
             if isinstance(horse_obj, dict) and isinstance(horse_obj.setdefault("_data", {}), dict):
                 horse_obj["_data"]["official_injury_records"] = records
 
+        # 外隊馬（VIS／零港績 PP）海外往績喺入本地引擎（騎練／近績／段速）前經單一入口嚴格截日期；本地馬完全唔郁。
+        foreign_shadow.truncate_foreign_overseas_rows(horses, race_context.get("race_date"))
+
         for h_num, h_obj in horses.items():
             h_name = h_obj.get("horse_name", "Unknown")
             print(f"   - Scoring Horse {h_num}: {h_name}")

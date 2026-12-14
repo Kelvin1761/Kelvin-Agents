@@ -4,17 +4,15 @@ from hkjc_racing_engine.features.tier_loader import score_tier
 
 
 def real_overseas_rows(pdf_races):
-    """Drop placeholder rows (all-dash) so an empty overseas table is not treated
-    as real overseas history. The PDF extractor emits stub rows of '-' that were
-    spuriously bumping unknown jockeys/trainers to the 70 'overseas' tier."""
-    rows = []
-    for r in pdf_races or []:
+    """Drop placeholder rows (all-dash) so blank overseas tables don't trigger
+    foreign-runner boosts in jockey/trainer/form/speed leaves."""
+    return [
+        r for r in (pdf_races or [])
         if isinstance(r, dict) and any(
             str(r.get(k, "-")).strip() not in ("-", "", "N/A", "--")
             for k in ("class_level", "rank", "time", "margin")
-        ):
-            rows.append(r)
-    return rows
+        )
+    ]
 
 
 def continuous_rating(group, raw_name, *, as_of_date=None):

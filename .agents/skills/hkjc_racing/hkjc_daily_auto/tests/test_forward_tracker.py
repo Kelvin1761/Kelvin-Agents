@@ -922,3 +922,184 @@ def test_joint_lock2_activation_marker_imported_once(tmp_path, monkeypatch):
     marker.write_text(json.dumps({'joint_lock2_post_live': '2026-12-20'}))
     assert tracker._activation_date(test, state) == '2026-12-13'
     assert state['activation_dates'][test.key] == '2026-12-13'
+
+
+def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-15_ShaTin'
+    meeting.mkdir()
+    results = [{'horse_no': str(i), 'pos': str(i)} for i in range(1, 6)]
+    results.append({'horse_no': '6', 'pos': 'WV'})
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': results}}))
+    snapshot = meeting / 'snapshot'
+    snapshot.mkdir()
+    horses = {}
+    for i in range(1, 7):
+        auto = {'ability_score_raw': 100 - i}
+        if i in (1, 2, 6):
+            auto['foreign_live'] = {'hk_standard': True, 'shadow_old': {'raw': 100-i},
+                                    'shadow_neutral': {'raw': 100-i}}
+        horses[str(i)] = {'python_auto': auto}
+    file = snapshot / 'Race_1_Logic.json'
+    arms = {arm: {str(i): 100-i for i in range(1, 7)} for arm in ('new', 'old', 'neutral')}
+    def write():
+        for n in horses:
+            horses[n]['python_auto']['ability_score_raw'] = arms['new'][n]
+        file.write_text(json.dumps({'horses': horses, 'foreign_scored': {'arm_scores': arms}}))
+    write()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts'))
+    import hkjc_shadow_monitor
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    test = _test('foreign_hk_standard')
+    assert tracker.progress(test, root=tmp_path, ledger={}, state={})['count'] == 2
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['verdict'] == '保留試上線'
+    assert result['metrics']['new']['gold'] == 1
+    arms['old']['1'] = 98
+    arms['old']['2'] = 99
+    write()
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['verdict'] == '保留試上線'
+    arms['new']['1'] = 98
+    arms['new']['2'] = 99
+    arms['old']['1'] = 99
+    arms['old']['2'] = 98
+    write()
+    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['verdict'] == '建議撤回（等 Kelvin 決定）'
+    # Same foreign ordering, but the new scores drop the top finishers out of the field's picks.
+    arms['new']['1'] = 90
+    arms['new']['2'] = 89
+    write()
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['metrics']['new']['spearman'] == result['metrics']['old']['spearman']
+    assert result['metrics']['new']['gold'] < result['metrics']['old']['gold']
+    assert result['verdict'] == '建議撤回（等 Kelvin 決定）'
+    # A non-finisher remains in the ranked field; an actual withdrawal does not.
+    for arm in arms.values():
+        arm.update({'1': 99, '2': 98, '3': 97, '4': 99.5, '6': 100})
+    write()
+    result_path = meeting / '全日賽果.json'
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['metrics']['new']['gold'] == 1  # horse 6 withdrew
+    results[-1]['pos'] = 'PU'
+    result_path.write_text(json.dumps({'1': {'results': results}}))
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert result['metrics']['new']['gold'] == 0
+    assert result['metrics']['new']['good'] == 0
+    # Even an omitted result cannot silently remove a snapshot runner.
+    result_path.write_text(json.dumps({'1': {'results': results[:-1]}}))
+    assert tracker._foreign_standard_evaluate(tmp_path, test.since)['metrics']['new']['gold'] == 0
+    del arms['neutral']['2']
+    write()
+    assert tracker._foreign_standard_count(tmp_path, test.since) == 0
+    assert 'error' in tracker._foreign_standard_evaluate(tmp_path, test.since)
+
+
+def test_foreign_error_retries_and_legacy_error_is_unfrozen(tmp_path, monkeypatch):
+    test = _test('foreign_hk_standard')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
+    results = [
+        {'count': 60, 'error': '證據不足'},
+        {'count': 60, 'metrics': {}, 'verdict': '保留試上線'},
+    ]
+    monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: results.pop(0))
+    state = {tracker.STATE_KEY: {'judged': {test.key: {'error': '舊錯誤'}}}}
+    messages = []
+    notify = lambda message: messages.append(message) or True
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    assert test.key not in state[tracker.STATE_KEY]['judged']
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    assert state[tracker.STATE_KEY]['judged'][test.key]['verdict'] == '保留試上線'
+    assert len(messages) == 1
+
+
+def test_foreign_standard_freezes_and_notifies_once(tmp_path, monkeypatch):
+    test = _test('foreign_hk_standard')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
+    calls = []
+    def evaluate(*_):
+        calls.append(1)
+        return {'count': 60, 'metrics': {'new': {}, 'old': {}, 'neutral': {}},
+                'verdict': '保留試上線'}
+    monkeypatch.setattr(tracker, '_foreign_standard_evaluate', evaluate)
+    state = {}
+    kwargs = dict(root=tmp_path, run_cmd=None, harness=tmp_path, python='python3',
+                  out_dir=tmp_path, stamp=lambda: 'now')
+    tracker.judge_ready(state, **kwargs)
+    tracker.judge_ready(state, **kwargs)
+    assert len(calls) == 1
+    messages = []
+    notify = lambda message: messages.append(message) or True
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    assert len(messages) == 1
+    assert '保留試上線' in messages[0]
+
+
+def test_foreign_field_scores_and_nonfinishers(tmp_path, monkeypatch):
+    horses = {str(i): {'python_auto': {'ability_score_raw': 100-i}} for i in range(1, 7)}
+    positions = {'1': 1, '2': 2, '3': 3, '4': 4, '5': 5}
+    arms = {a: {str(i): 100-i for i in range(1, 7)} for a in ('new', 'old', 'neutral')}
+    # Two outsiders displace a top-three finisher: the sixth horse did start,
+    # but did not finish. Excluding it would incorrectly turn Gold from 0 to 1.
+    for arm in arms.values():
+        arm['6'] = 100
+        arm['4'] = 99.5
+    horses['6']['python_auto']['ability_score_raw'] = 100
+    horses['4']['python_auto']['ability_score_raw'] = 99.5
+    monkeypatch.setattr(tracker, '_foreign_standard_races', lambda *_: iter([
+        ('m', '1', horses, positions, {'1', '2'}, set(horses), arms)]))
+    result = tracker._foreign_standard_evaluate(tmp_path, '')
+    assert result['metrics']['new']['gold'] == 0
+    assert result['metrics']['new']['good'] == 0
+    for arm in arms.values():
+        arm['6'] = 90
+    horses['6']['python_auto']['ability_score_raw'] = 90
+    result = tracker._foreign_standard_evaluate(tmp_path, '')
+    assert result['metrics']['new']['gold'] == 1
+    # Old-arm centering lifts a local runner, changing positional Good.
+    arms['new']['4'] = arms['neutral']['4'] = 96
+    horses['4']['python_auto']['ability_score_raw'] = 96
+    result = tracker._foreign_standard_evaluate(tmp_path, '')
+    assert result['metrics']['new']['good'] == 1
+    assert result['metrics']['old']['good'] == 0
+    horses['6']['python_auto']['ability_score_raw'] = 99
+    assert 'live score changed' in tracker._foreign_standard_evaluate(tmp_path, '')['error']
+
+
+def test_foreign_postrace_freezes_at_60_before_weekly(tmp_path, monkeypatch):
+    test = _test('foreign_hk_standard')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    count = [60]
+    monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: count[0])
+    monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: {
+        'count': count[0], 'metrics': {'new': {}, 'old': {}, 'neutral': {}}, 'verdict': '保留試上線'})
+    state, messages = {}, []
+    notify = lambda message: messages.append(message) or True
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    count[0] = 64
+    tracker.judge_ready(state, root=tmp_path, run_cmd=None, harness=tmp_path,
+                        python='python3', out_dir=tmp_path, stamp=lambda: 'weekly')
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify)
+    assert state[tracker.STATE_KEY]['judged'][test.key]['count'] == 60
+    assert len(messages) == 1
+    assert '60 匹次' in messages[0]
+
+
+def test_foreign_legacy_ready_marker_and_board_unit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    test = _test('foreign_hk_standard')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    monkeypatch.setattr(tracker, '_foreign_standard_count', lambda *_: 60)
+    monkeypatch.setattr(tracker, '_foreign_standard_evaluate', lambda *_: {
+        'count': 60, 'metrics': {}, 'verdict': '保留試上線'})
+    published = []
+    board = SimpleNamespace(row=lambda *args, **kw: kw,
+                            publish=lambda domain, rows: published.extend(rows))
+    monkeypatch.setattr(tracker, '_forward_board', lambda: board)
+    state = {tracker.STATE_KEY: {'notified': {test.key: 'ready'}}}
+    tracker.remind(state, root=tmp_path, ledger_path=None,
+                   notify=lambda _: pytest.fail('legacy notification repeated'))
+    assert state[tracker.STATE_KEY]['judged'][test.key]['count'] == 60
+    assert published[0]['unit'] == '匹次'

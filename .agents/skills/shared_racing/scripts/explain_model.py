@@ -306,6 +306,10 @@ def render_markdown(platform: str, model: dict, stats: dict | None, engine_dir: 
         A("3. 維度分按下面嘅權重加權相加 → 綜合戰力分")
         A("4. 場內由高到低排名，就係最終推介次序")
     A("")
+    if platform == "hkjc":
+        A("**外隊馬香港標準（試上線・forward 監察中）：** 零香港往績的合資格 VIS／PP 以海外往績套用香港近績、穩定及同程公式；段速中性，賽績線用級別。未驗證歷史者不走此路徑。")
+        A("香港公式不按海外班次折扣，同程分可能觸頂；未有 dev 驗證，未證實改善。由 2026-12-15 起收集 60 個完賽匹次，比較舊換算及全中性；只會建議撤回，由 Kelvin 決定。")
+        A("")
     if platform == "hkjc" and model.get("joint_lock2_enabled"):
         A("**J1 試行：** 只按 J1 重排原本第 3–6 位，頭二及第七位起維持；遇指定原始分同分則全場保留原次序。")
         A("")
