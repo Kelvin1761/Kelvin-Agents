@@ -856,11 +856,10 @@ class NarrativeMixin:
         return "；".join(parts)
 
     def _trial_summary_text(self):
-        trial_count = int(parse_float(self.data.get("trial_count")) or len(self._trial_places()))
-        trial_top3 = int(parse_float(self.data.get("trial_top3_count")) or sum(1 for place in self._trial_places() if place <= 3))
+        trial_count, good = self._formguide_trial_counts()
         if trial_count <= 0:
             return ""
-        return f"共 {trial_count} 次試閘，其中 {trial_top3} 次跑入前三"
+        return f"今輪 {trial_count} 次試閘，其中 {good} 次前列"
 
     def _field_weight_delta(self):
         weight = parse_float(self.horse_data.get("weight"))

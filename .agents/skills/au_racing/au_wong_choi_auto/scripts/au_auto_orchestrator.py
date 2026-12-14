@@ -145,7 +145,7 @@ def score_logic_data(
     # 而檔位分桶同馬群摘要都食絕對檔位。函數係 idempotent，乾淨場次係 no-op。
     normalise_field_barriers(logic_data)
     prepare_field(logic_data, facts_path)
-    race_context["field_summary"] = _build_field_summary(logic_data.get("horses", {}))
+    race_context["field_summary"] = _build_field_summary(logic_data.get("horses", {}), race_context, facts_path)
     # Today's runner names so the engine can flag 賽績線 head-to-head rematches.
     race_context["field_horse_names"] = [
         h.get("horse_name") for h in logic_data.get("horses", {}).values()
@@ -365,7 +365,7 @@ def _logic_sort_key(path: Path):
         return 999
 
 
-def _build_field_summary(horses):
+def _build_field_summary(horses, race_context=None, facts_path=None):
     weights = []
     ratings = []
     performance_quality = []
@@ -419,7 +419,8 @@ def _build_field_summary(horses):
             form_q = None
         if form_q is not None and math.isfinite(form_q):
             form_quality.append(form_q)
-        ts_raw = trial_speed_raw(horse)
+        trial_engine = RacingEngine(horse, race_context or {}, facts_section=facts_section or "", facts_path=facts_path)
+        ts_raw = trial_speed_raw(horse, trial_engine._race_date(), facts_section)
         if ts_raw is not None:
             trial_speed.append(ts_raw)
         pf_agg = performance_pf_metrics(horse).get("pf_aggregates") or {}

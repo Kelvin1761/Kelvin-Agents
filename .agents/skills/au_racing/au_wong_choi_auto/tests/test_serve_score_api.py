@@ -15,7 +15,7 @@ def test_in_memory_scoring_does_not_call_output_writers(tmp_path, monkeypatch):
     monkeypatch.setattr(auto, "_prepare_logic_data", lambda value, **kwargs: (value, None))
     monkeypatch.setattr(auto, "backfill_pf_metrics", lambda *args: events.append("pf"))
     monkeypatch.setattr(auto, "normalise_field_barriers", lambda *args: events.append("barriers"))
-    monkeypatch.setattr(auto, "_build_field_summary", lambda horses: {"count": len(horses)})
+    monkeypatch.setattr(auto, "_build_field_summary", lambda horses, *args: {"count": len(horses)})
     class FakeEngine:
         def __init__(self, horse, context, **kwargs):
             assert context["field_summary"]["count"] == 1

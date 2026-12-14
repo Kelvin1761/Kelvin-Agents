@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from .current_trials import current_prep_trials, trial_counts
 from .preparation_cycle import preparation_cycle
 from .full_time_speed import contribution as full_time_contribution
 from . import pit as _pit
@@ -276,19 +277,22 @@ def trial_performance_applies(horse):
                 and starts >= TRIAL_PERFORMANCE_START_CUTOFF)
 
 
-def trial_speed_raw(horse):
-    """EXP-20261016-77：試閘 PF 行嘅個體 L600 平均（越細越快）；唔適用或者冇試閘 PF → None。"""
+def trial_speed_raw(horse, race_date=None, facts_section=None):
+    """Mean individual L600 for eligible current-preparation trials."""
     if not trial_performance_applies(horse):
         return None
-    metrics = ((horse.get("_data") or {}).get("pf_metrics") or {})
+    data = horse.get("_data") or {}
+    metrics = data.get("pf_metrics") or {}
     source = (metrics.get("pf_aggregates") or {}).get("source", "")
+    runs = [r for r in metrics.get("pf_runs") or [] if r.get("run_kind") == "trial"]
+    runs, _ = current_prep_trials(data, race_date, horse.get("career_race_starts"), facts_section, runs)
     values = []
-    for run in metrics.get("pf_runs") or []:
-        if run.get("run_kind") != "trial" or run.get("l600_delta") is None:
+    for run in runs:
+        if run.get("l600_delta") is None:
             continue
         base = float(run["l600_delta"])
         margin = run.get("margin")
-        own = (str(run.get("source") or source) == "sportsbet_race_context" and margin is not None)
+        own = str(run.get("source") or source) == "sportsbet_race_context" and margin is not None
         values.append(base + float(margin) * _SEC_PER_LENGTH if own else base)
     values = [v for v in values if math.isfinite(v)]
     return sum(values) / len(values) if values else None
@@ -815,6 +819,7 @@ class RacingEngine(NarrativeMixin):
         self.provenance["trial_speed_score"] = (
             "disabled_neutral" if not self.trial_speed_detail["applies"]
             else "trial_pf_own_l600_field_relative" if "z" in self.trial_speed_detail
+            else "trial_pf_insufficient_field" if self.trial_speed_detail["raw"] is not None
             else "missing_neutral"
         )
         self.evidence_state["trial_speed_score"] = self._feature_evidence_state(
@@ -1056,6 +1061,8 @@ class RacingEngine(NarrativeMixin):
             return "disabled"
         if source == "missing_neutral":
             return "missing"
+        if source == "trial_pf_insufficient_field":
+            return "fallback"
         if name == "form_score":
             return "observed" if (getattr(self, "form_detail", {}) or {}).get("rows") else "fallback"
         if name == "trial_score":
@@ -1811,23 +1818,21 @@ class RacingEngine(NarrativeMixin):
     def _preparation_score(self):
         """試閘備戰分 = 60 + 試閘密度兩項（由 `jockey_trainer.fit_parts` 出，喺人馬配搭分度分開）。"""
         selected = self.preparation_parts
+        _, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
         score = 60.0 + sum(a["delta"] for a in selected)
-        if selected:
-            self.preparation_detail = {"base": 60.0, "adjustments": selected, "final": clip_score(score)}
+        count, good = self._formguide_trial_counts()
+        self.preparation_detail = {"base": 60.0, "adjustments": selected, "final": clip_score(score),
+                                   "trial_count": count, "trial_good": good, "trial_cutoff_unverified": unverified}
         note = "；".join(a.get("evidence") or a["factor"] for a in selected)
-        return score, note or "未有額外試閘備戰證據", "trial_preparation"
+        return score, note or "未有額外試閘備戰證據", "trial_preparation+trial_cutoff_unverified" if unverified else "trial_preparation"
 
     def _formguide_trial_counts(self):
         """(試閘課數, 前列課數)：前列 = 試閘場內百分位 ≤ 40%；冇馬匹數就照舊絕對 ≤ 3（EXP-20261016-75 P2）。"""
-        trials = self.data.get("fg_trials") or []
-        good = 0
-        for t in trials:
-            f, n = t.get("finish_pos"), t.get("starters")
-            if f and n and int(n) >= 2:
-                good += (int(f) - 1) / (int(n) - 1) <= 0.4
-            elif f:
-                good += int(f) <= 3
-        return len(trials), good
+        rows, unverified = current_prep_trials(self.data, self._race_date(), self.horse_data.get("career_race_starts"), self.facts_section)
+        if unverified and self.data.get("fg_trials") is None and not self.facts_section:
+            return (int(parse_float(self.data.get("trial_count")) or 0),
+                    int(parse_float(self.data.get("trial_top3_count")) or 0))
+        return trial_counts(rows)
 
     def _jockey_horse_fit_score(self):
         """人馬配搭分：入分項見 `jockey_trainer.fit_parts`；呢度砌數字同唔入分嘅敘述。"""
@@ -1837,8 +1842,10 @@ class RacingEngine(NarrativeMixin):
         trial_top3 = int(parse_float(self.data.get("trial_top3_count"))
                          or sum(1 for place in self._trial_places() if place <= 3))
         # EXP-20261016-75 P2（§7）：試閘「入前三」按試閘場內百分位（前 40%）。
+        legacy_count, legacy_top3 = trial_count, trial_top3
         if self.data.get("fg_trials") is not None:
-            trial_count, trial_top3 = self._formguide_trial_counts()
+            legacy_count, legacy_top3 = trial_counts(self.data["fg_trials"])
+        trial_count, trial_top3 = self._formguide_trial_counts()
         signal = self._jockey_change_signal() or ""
         rides, places = self._current_jockey_formal_rides(), self._current_jockey_formal_places()
         parts = _jt.fit_parts({
@@ -1849,6 +1856,13 @@ class RacingEngine(NarrativeMixin):
             "current_trial_top3": self._current_jockey_trial_top3(), "change_signal": signal,
         })
         signal_factors = ("沿用歷來最佳人馬配搭", "試閘手接手，備戰線完整")
+        legacy_inputs = {"trial_count": legacy_count, "trial_top3": legacy_top3,
+                         "top_jt": self._is_top_jockey(jockey) or self._is_top_trainer(trainer),
+                         "current_rides": rides, "current_places": places,
+                         "current_wins": self._current_jockey_formal_wins(),
+                         "current_trial_rides": self._current_jockey_trial_rides(),
+                         "current_trial_top3": self._current_jockey_trial_top3(), "change_signal": signal, "jockey": jockey}
+        legacy_prep = [p for p in _jt.fit_parts(legacy_inputs) if p[1] in _jt.PREPARATION_FACTORS]
         prep = [p for p in parts if p[1] in _jt.PREPARATION_FACTORS]
         parts = [p for p in parts if p[1] not in _jt.PREPARATION_FACTORS]
         self.preparation_parts = [{"factor": f, "delta": round(float(d), 2), "evidence": str(e or "").strip()}
@@ -1908,14 +1922,14 @@ class RacingEngine(NarrativeMixin):
         score = 60.0
         for delta, _, _ in parts:
             score += float(delta)
-        if not adjustments and not self.preparation_parts:
+        if not adjustments and not legacy_prep:
             score = _jt.FIT_NO_EVIDENCE
             # 觸發條件係「冇任何一項調整中」，唔係「冇配搭紀錄」—— 有往績但未達門檻嘅馬一樣去 58，
             # 舊字眼同上面「歷來最佳配搭…」並排出現會自相矛盾（AU 標籤審計 2026-11-13 #4）。
             notes.append(f"人馬配搭各項調整都未觸發（新配搭／輕出賽馬多屬此類），"
                          f"呢批馬實測前三率低過平均，定為 {_jt.FIT_NO_EVIDENCE:.0f} 分")
         self.jt_fit_detail = {"base": 60.0, "final": round(clip_score(score), 2), "adjustments": adjustments,
-                              "no_evidence_default": bool(not adjustments and not self.preparation_parts)}
+                              "no_evidence_default": bool(not adjustments and not legacy_prep)}
         note = "；".join(notes) if notes else "未見特別人馬部署訊號"
         return score, f"{note}。人馬配搭分 {clip_score(score):.1f}。", \
             "jockey_trainer_fit+stage_stats+trial_continuity+formguide_jockey_history+track_combo_stats"
@@ -3076,7 +3090,7 @@ class RacingEngine(NarrativeMixin):
 
     def _merged_trial_speed(self):
         """EXP-20261016-77：試閘個體 L600 場內 z → 60 − 20z；場內有值少過 3 匹或者冇值 → 60。→ (score, note)"""
-        raw = trial_speed_raw(self.horse_data)
+        raw = trial_speed_raw(self.horse_data, self._race_date(), self.facts_section)
         field = self._field_summary()
         count = int(field.get("trial_speed_field_count") or 0)
         mean = parse_float(field.get("trial_speed_field_mean"))
@@ -3087,7 +3101,9 @@ class RacingEngine(NarrativeMixin):
         self.trial_speed_detail = detail
         if not detail["applies"]:
             return 60.0, "正式賽已有 6 場或以上，試閘速度唔計（中性 60）。"
-        if raw is None or count < 3 or mean is None or stdev <= 0:
+        if raw is not None and count >= 3 and mean is not None and stdev <= 0:
+            return 60.0, "同場試閘 L600 數據沒有差異，試閘 L600 分中性 60。"
+        if raw is None or count < 3 or mean is None:
             return 60.0, "冇足夠試閘 L600 數據（本駒冇或者同場少過 3 匹），試閘 L600 分中性 60。"
         score = clip_score(60.0 - 20.0 * (raw - mean) / stdev)
         detail.update(z=round((raw - mean) / stdev, 2), final=round(score, 1))

@@ -12,8 +12,8 @@ from au_racing_engine.engine_core import RacingEngine  # noqa: E402
 
 def engine(trials):
     horse = {"horse_name": "T", "horse_number": "1", "barrier": 5, "weight": 58.0,
-             "jockey": "Some Rider", "trainer": "Some Stable", "_data": {"fg_trials": trials}}
-    return RacingEngine(horse, {"race_class": "BM64", "distance": "1200m", "field_summary": {"count": 10}})
+             "jockey": "Some Rider", "trainer": "Some Stable", "_data": {"fg_trials": ([{"date": "2026-10-13", **t} for t in trials] if trials is not None else None)}}
+    return RacingEngine(horse, {"date": "2026-12-14", "race_class": "BM64", "distance": "1200m", "field_summary": {"count": 10}})
 
 
 def test_third_of_four_is_not_front_but_third_of_ten_is():

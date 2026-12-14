@@ -892,8 +892,10 @@ def _jt_detail_lines(auto, name):
             return ["正式賽已有 6 場或以上，試閘速度唔計（中性 60）"]
         if d.get("raw") is None:
             return ["冇試閘 L600 數據 → 中性 60"]
-        if (d.get("field_count") or 0) < 3 or d.get("z") is None:
+        if (d.get("field_count") or 0) < 3:
             return [f"試閘個體 L600 {float(d['raw']):+.2f} 秒；同場有試閘數據嘅馬少過 3 匹 → 中性 60"]
+        if d.get("z") is None:
+            return ["同場試閘 L600 數據沒有差異或缺少均值 → 中性 60"]
         rel = "快過" if float(d["raw"]) < float(d["mean"]) else "慢過"
         return [f"試閘個體 L600 平均 {float(d['raw']):+.2f} 秒（場級 L600 差 + 輸距 × 0.17；負數 = 快過基準）",
                 f"同場有試閘數據 {int(d['field_count'])} 匹，平均 {float(d['mean']):+.2f} 秒 → 本駒{rel}場均",
@@ -1455,14 +1457,11 @@ def _energy_summary(facts_section: str) -> str:
     return clean
 
 
-def _trial_anchor(data: dict, facts_section: str) -> str:
-    trial_count = int(float(data.get("trial_count") or 0))
-    trial_top3 = int(float(data.get("trial_top3_count") or 0))
-    latest = _latest_public_result(facts_section)
-    if trial_count > 0:
-        base = f"共 {trial_count} 次試閘，其中 {trial_top3} 次前三"
-        return f"{base}；最近一課為 {latest}" if latest else base
-    return latest
+def _trial_anchor(data: dict, facts_section: str, auto: dict | None = None) -> str:
+    detail = (auto or {}).get("preparation_detail") or {}
+    count = detail.get("trial_count", 0)
+    good = detail.get("trial_good", 0)
+    return f"今輪 {count} 次試閘，其中 {good} 次前列" if count else "今輪未見有效試閘紀錄"
 
 
 def _l400_anchor(horse: dict, data: dict) -> str:
@@ -1484,14 +1483,14 @@ def _matrix_fact_lines(key: str, horse: dict, auto: dict) -> list[str]:
             ("狀態週期", _status_cycle_display(horse, auto), 120),
             ("趨勢總評", _humanize_text(horse.get("trend_summary")), 140),
             ("最近正式賽果", _latest_formal_result(facts_section), 220),
-            ("試閘交代", _trial_anchor(data, facts_section), 180),
+            ("試閘交代", _trial_anchor(data, facts_section, auto), 180),
             ("走位消耗", _energy_summary(facts_section), 180),
         )
     if key == "pace_perf":
         return _compact_fact_lines(
             ("引擎與路程", _engine_distance_summary(data), 320),
             ("L400", _l400_anchor(horse, data), 80),
-            ("試閘交代", _trial_anchor(data, facts_section), 180),
+            ("試閘交代", _trial_anchor(data, facts_section, auto), 180),
             ("最近試閘 / 公開紀錄", _latest_public_result(facts_section), 220),
         )
     if key == "race_shape":
@@ -1505,7 +1504,7 @@ def _matrix_fact_lines(key: str, horse: dict, auto: dict) -> list[str]:
     if key == "jockey_trainer":
         return _compact_fact_lines(
             ("騎師 / 練馬師", " / ".join(part for part in (_inline_text(horse.get("jockey")), _inline_text(horse.get("trainer"))) if part and part != "-"), 180),
-            ("試閘交代", _trial_anchor(data, facts_section), 180),
+            ("試閘交代", _trial_anchor(data, facts_section, auto), 180),
             ("狀態週期", _status_cycle_display(horse, auto), 120),
             ("跑法摘要", _inline_text(data.get("running_style_line")), 120),
             ("戰術劇本", _humanize_text(_tactical_scenario(horse)), 260),

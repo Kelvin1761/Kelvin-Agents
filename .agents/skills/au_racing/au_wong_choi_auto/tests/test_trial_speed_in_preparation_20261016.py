@@ -19,7 +19,7 @@ def horse(starts, runs):
             "_data": {"pf_metrics": {"pf_runs": runs, "pf_aggregates": {"source": "sportsbet_race_context"}}}}
 
 
-TRIAL = {"run_kind": "trial", "l600_delta": 0.5, "margin": 2.0, "source": "sportsbet_race_context"}
+TRIAL = {"run_date": "2026-10-13", "run_kind": "trial", "l600_delta": 0.5, "margin": 2.0, "source": "sportsbet_race_context"}
 FORMAL = {"run_kind": "formal", "l600_delta": -0.2, "margin": 1.0, "source": "sportsbet_race_context"}
 
 
@@ -29,8 +29,8 @@ def test_l600_environment_never_sees_trials():
 
 
 def test_trial_speed_uses_own_l600_and_six_start_cutoff():
-    assert trial_speed_raw(horse(2, [TRIAL, FORMAL])) == pytest.approx(0.5 + 2.0 * 0.17)
-    assert trial_speed_raw(horse(6, [TRIAL, FORMAL])) is None
+    assert trial_speed_raw(horse(2, [TRIAL, FORMAL]), "2026-12-14") == pytest.approx(0.5 + 2.0 * 0.17)
+    assert trial_speed_raw(horse(6, [TRIAL, FORMAL]), "2026-12-14") is None
 
 
 def test_preparation_dimension_holds_both_trial_components():
@@ -39,7 +39,7 @@ def test_preparation_dimension_holds_both_trial_components():
 
 def test_field_relative_score_and_neutral_fallbacks():
     def score(raw_runs, field):
-        eng = RacingEngine(horse(2, raw_runs), {"field_summary": field})
+        eng = RacingEngine(horse(2, raw_runs), {"date": "2026-12-14", "field_summary": field})
         return eng._merged_trial_speed()[0]
     field = {"trial_speed_field_count": 5, "trial_speed_field_mean": 1.84, "trial_speed_field_stdev": 0.5}
     assert score([TRIAL], field) == pytest.approx(60.0 - 20.0 * (0.84 - 1.84) / 0.5)
