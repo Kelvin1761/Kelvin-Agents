@@ -40,16 +40,12 @@ class Explanations:
     def _overseas_form_interpretation(self):
         """海外往績獨立判讀（display-only）：新造馬／海外賽駒／香港樣本少嘅馬，
         海外賽績唔混入一般穩定性字句，喺呢度單獨交代含量同轉化保留。"""
-        pdf = self.data.get("pdf_overseas_races") or self.horse_data.get("pdf_overseas_races") or []
+        from .features.jockey import real_overseas_rows
+        pdf = real_overseas_rows(self.data.get("pdf_overseas_races") or self.horse_data.get("pdf_overseas_races") or [])
         # PDF 往績表包括本會賽事：日期同近6場對到嘅 rows 係本地賽，唔係海外，剔走。
         local_dates = self._text("recent_6_detail")
         rows = []
         for r in pdf:
-            if not isinstance(r, dict):
-                continue
-            if not any(str(r.get(k, "-")).strip() not in ("-", "", "N/A", "--")
-                       for k in ("class_level", "rank", "time", "margin")):
-                continue
             race_date = str(r.get("date", "")).strip()
             if race_date and race_date not in ("-", "N/A") and race_date in local_dates:
                 continue
@@ -966,16 +962,7 @@ class Explanations:
         }[key]
 
     def _matrix_score_tone(self, score):
-        score = float(score)
-        if score >= 80:
-            return "偏強"
-        if score >= 68:
-            return "中上"
-        if score >= 55:
-            return "中性"
-        if score >= 40:
-            return "偏弱"
-        return "明顯偏弱"
+        return _scoring_mod.matrix_score_tone(score)
 
     def _describe_trackwork_matrix(self, score, features, evidence):
         """晨操（9D 獨立維度）：沿用晨操分嘅判讀；冇料就明講中性。"""

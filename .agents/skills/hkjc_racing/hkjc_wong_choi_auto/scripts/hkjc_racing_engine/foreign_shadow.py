@@ -59,8 +59,17 @@ def _formsheet_section(text, horse_no, horse_name):
     if not header:
         return ''
     tail = text[header.end():]
-    next_header = re.search(r"(?m)^\s*\d+\s+[^\n]{1,100}\s+\(\d+\)\s+\d+\s*磅", tail)
-    return tail[:next_header.start()] if next_header else tail
+    race_title = r"(?m)^[ \t]*第[一二三四五六七八九十]+場[ \t]*RACE[ \t]*(\d+)"
+    previous_titles = list(re.finditer(race_title, text[:header.start()]))
+    current_race = previous_titles[-1].group(1) if previous_titles else None
+    boundaries = (
+        r"(?m)^[ \t]*\d+[ \t]+[^\n]{1,100}\s+\(\d+\)\s+\d+\s*磅",
+        r"(?m)^[ \t]*\d+[ \t]*匹出賽馬匹",
+    )
+    matches = [m.start() for pattern in boundaries if (m := re.search(pattern, tail))]
+    matches.extend(m.start() for m in re.finditer(race_title, tail)
+                   if current_race is None or m.group(1) != current_race)
+    return tail[:min(matches)] if matches else tail
 
 
 def formsheet_stats(text, horse_no, horse_name):
@@ -75,32 +84,112 @@ def formsheet_stats(text, horse_no, horse_name):
     return result
 
 
+def _parse_formsheet_tail(rest, rank, runners):
+    """解析排位表 PDF 檔位之後嘅時間／分段名次／勝負距離欄。
+
+    兼容兩種官方走位格式：
+    - 三段走位（如 1600–2400m，馬匹末段為 `-`）：`<頭馬時間> - p1 p2 p3 <名次+勝負距離> <賠率+冠軍>`
+    - 兩段走位（如日本 1000–1200m，馬匹末段為 `34.70`）：`<頭馬時間> 34.70 - p2 p3 <名次+勝負距離> <賠率+冠軍>`
+    勝負距離只讀對應嗰一欄，認唔到回 None，永遠唔讀下一欄（賠率）。
+    """
+    after_wt_str = None
+    wt = re.search(r'(?:^|\s|\d\.\d{2})(\d\.\d{2}\.\d{1,2})\s+(.*)$', rest)
+    if wt:
+        after_wt_str = wt.group(2)
+    else:
+        wt_dash = re.match(
+            r'^(?:-|\d{1,2}\.\d{2})\s+(?:-|\d{1,2}\.\d{2})\s+(?:-|\d{1,2}\.\d{2})\s+-\s+(.*)$',
+            rest.strip(),
+        )
+        if wt_dash:
+            after_wt_str = wt_dash.group(1)
+        elif rest.lstrip().startswith('- '):
+            after_wt_str = rest.lstrip()
+    if not after_wt_str:
+        return None
+
+    tokens = after_wt_str.split()
+    max_pos = runners if isinstance(runners, int) and runners > 0 else 30
+
+    def _is_pos(tok):
+        return tok == '-' or (tok.isdigit() and 1 <= int(tok) <= max_pos)
+
+    def _is_last_sec_float(tok):
+        return bool(re.fullmatch(r'\d{1,2}\.\d{2}', tok))
+
+    def _looks_like_odds_col(tok):
+        return bool(re.match(r'^(?:\d+(?:\.\d+|/\d+)?|Evens)', tok, re.I))
+
+    # 勝負距離欄後面必定有賠率／冠軍欄（margin_token 永遠唔可以係行尾最後一個 token），
+    # 防止行尾任何數字（例如 `- 6 5 4 41.0` 嘅 `41.0`）被誤當成勝負距離。
+    pos_tokens = None
+    margin_token = None
+    if len(tokens) >= 6 and _is_last_sec_float(tokens[0]) and all(_is_pos(t) for t in tokens[1:4]):
+        pos_tokens = tokens[1:4]
+        margin_idx = 4
+    elif len(tokens) >= 6 and tokens[0] == '-' and all(_is_pos(t) for t in tokens[1:4]) and _looks_like_odds_col(tokens[5]):
+        pos_tokens = tokens[1:4]
+        margin_idx = 4
+    elif len(tokens) >= 5 and tokens[0] == '-' and _is_pos(tokens[1]) and _is_pos(tokens[2]):
+        pos_tokens = tokens[0:3]
+        margin_idx = 3
+    else:
+        return None
+    # Astra r3：勝負距離欄後面一定要跟住賠率欄先信；冇（例如尾段 `- 6 5 41.0 冠軍馬`
+    # 缺勝負距離欄，41.0 其實係賠率）就當冇勝負距離，馬位留空。
+    margin_token = tokens[margin_idx]
+    if margin_idx + 1 >= len(tokens) or not _looks_like_odds_col(tokens[margin_idx + 1]):
+        margin_token = ''
+
+    sectional_positions = [int(x) if x.isdigit() else None for x in pos_tokens]
+    final_section_position = sectional_positions[-1]
+    if rank == 1:
+        beaten_lengths = 0.0
+    else:
+        rank_str = str(rank)
+        margin = margin_token[len(rank_str):] if margin_token.startswith(rank_str) else ''
+        if margin and '/' not in margin:  # 冇勝負距離或認唔到時回 None，永遠唔讀下一欄（賠率）
+            bl = margins.to_lengths(margin)
+            beaten_lengths = bl if isinstance(bl, (int, float)) and 0 < bl <= 60 else None
+        else:
+            beaten_lengths = None
+    return sectional_positions, final_section_position, beaten_lengths
+
+
 def formsheet_rows(text, horse_no, horse_name, as_of):
-    """Read the already-extracted starter PDF, in newest-first order."""
+    """Read the already-extracted starter PDF, in newest-first order.
+    日期截斷一律經 `pre_race_rows`：日期必須嚴格早過今仗賽日（date < as_of），同日／未來／冇日期一律丟棄。"""
+    if _parse_race_date(as_of) is None:
+        return []
     tail = _formsheet_section(text, horse_no, horse_name)
     rows = []
     for line in tail.splitlines():
         if '港沙田' in line or '港跑馬地' in line:
             continue
-        match = re.match(r"^\s*(\d+/\d+)(?:\([^)]*\))?\s+(\d{1,2}/\d{1,2}/\d{2,4})\s+(\d+|-)(?:\s+|(?=G[123]))(\S+)", line, re.I)
+        match = re.match(
+            r"^\s*(\d+/\d+)(?:\([^)]*\)\s*|\s+)(\d{1,2}/\d{1,2}/\d{2,4})\s+(\d+|-)(?:\s+|(?=G[123]))(\S+)",
+            line, re.I,
+        )
         perf_ok = bool(match)
         if not match:
             # 舊格式回退（Sol）：表現評分欄認唔到就照舊收名次／級別，表現評分當冇。
-            match = re.match(r"^\s*(\d+/\d+)(?:\([^)]*\))?\s+(\d{1,2}/\d{1,2}/\d{2,4})\s+(\S+)\s+(\S+)", line)
+            match = re.match(
+                r"^\s*(\d+/\d+)(?:\([^)]*\)\s*|\s+)(\d{1,2}/\d{1,2}/\d{2,4})\s+(\S+)\s+(\S+)",
+                line,
+            )
         if not match:
             continue
         try:
             raw = match.group(2)
-            date = datetime.strptime(raw, '%d/%m/%Y' if len(raw.rsplit('/', 1)[1]) == 4 else '%d/%m/%y').date().isoformat()
+            parsed_date = datetime.strptime(raw, '%d/%m/%Y' if len(raw.rsplit('/', 1)[1]) == 4 else '%d/%m/%y').date()
         except ValueError:
             continue
-        if not as_of or date >= as_of:
-            continue
+        date_iso = parsed_date.isoformat()
         token = match.group(4)
         group = re.match(r'^(G[123])', token, re.I)
         level = group.group(1).upper() if group else ('L' if token == 'L' else '其他')
         rank, runners = map(int, match.group(1).split('/'))
-        row = {'date': date, 'rank': match.group(1), 'finish_position': rank,
+        row = {'date': date_iso, 'rank': match.group(1), 'finish_position': rank,
                'runners': runners, 'class_level': level,
                'performance_rating': int(match.group(3)) if perf_ok and match.group(3).isdigit() else None}
         # Anchor on distance and direction; the race name itself can contain spaces.
@@ -109,30 +198,31 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
             row.update(venue=details.group('venue'), distance=int(details.group('distance')),
                        direction=details.group('direction'), going=details.group('going'),
                        weight=int(details.group('weight')), draw=int(details.group('draw')))
-            # Time fields may be joined; the hyphen preceding running positions is the delimiter.
             rest = line[match.end():][details.end():]
-            positions = re.search(r'(?:^|\s)-\s+(-|\d+)\s+(-|\d+)\s+(-|\d+)\s+(\S+)', rest)
-            if positions:
-                row['sectional_positions'] = [int(x) if x.isdigit() else None for x in positions.group(1, 2, 3)]
-                row['final_section_position'] = row['sectional_positions'][-1]
-                # Margin is joined to the finish position. Never read the following odds field.
-                token = positions.group(4)
-                margin = token[len(str(rank)):] if token.startswith(str(rank)) else ''
-                if rank == 1:
-                    row['beaten_lengths'] = 0.0
-                elif margin and '/' not in margin:  # 冇勝負距離時下一欄係賠率（例如 12/1），唔准當馬位
-                    bl = margins.to_lengths(margin)
-                    row['beaten_lengths'] = bl if isinstance(bl, (int, float)) and 0 < bl <= 60 else None
-                else:
-                    row['beaten_lengths'] = None
+            parsed_tail = _parse_formsheet_tail(rest, rank, runners)
+            if parsed_tail is not None:
+                row['sectional_positions'], row['final_section_position'], row['beaten_lengths'] = parsed_tail
         rows.append(row)
-    return sorted(rows, key=lambda r: r['date'], reverse=True)
+    return sorted(pre_race_rows(rows, as_of), key=lambda r: r['date'], reverse=True)
 
 
 def _parse_race_date(raw):
-    """Facts 用 20/07/2024，formsheet 轉咗 ISO；兩種都收，其他（空、'-'）當冇日期。"""
+    """Facts 用 20/07/2024，formsheet 轉咗 ISO；亦兼容 2026/05/01；其他（空、'-'）當冇日期。"""
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
     text = str(raw or '').strip()
-    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d/%m/%y'):
+    if not text:
+        return None
+    if len(text) >= 10 and text[4] in ('-', '/') and text[7] == text[4]:
+        head = text[:10]
+        for fmt in ('%Y-%m-%d', '%Y/%m/%d'):
+            try:
+                return datetime.strptime(head, fmt).date()
+            except ValueError:
+                pass
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%d/%m/%y'):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
@@ -140,19 +230,42 @@ def _parse_race_date(raw):
     return None
 
 
-def past_rows(rows, as_of):
-    try:
-        cutoff = datetime.strptime(as_of or '', '%Y-%m-%d').date()
-    except ValueError:
+def pre_race_rows(rows, race_date):
+    """單一日期截斷入口：日期嚴格早過 race_date（date < race_date）先留；
+    冇日期／無法解析／同日／未來／無有效 race_date 一律丟棄。"""
+    cutoff = _parse_race_date(race_date)
+    if cutoff is None:
         return []
     result = []
-    for row in rows:
+    for row in rows or []:
         if not isinstance(row, dict):
             continue
-        date = _parse_race_date(row.get('date'))
-        if date is not None and date < cutoff:
+        parsed = _parse_race_date(row.get('date') or row.get('Date'))
+        if parsed is not None and parsed < cutoff:
             result.append(row)
     return result
+
+
+def past_rows(rows, as_of):
+    return pre_race_rows(rows, as_of)
+
+
+def truncate_foreign_overseas_rows(horses, race_date):
+    """喺本地引擎（騎練／近績／段速）讀 horse dict 之前，只對外隊馬（VIS／零港績 PP）
+    經單一入口 `pre_race_rows` 截斷 `pdf_overseas_races`；本地馬完全唔郁。"""
+    if not isinstance(horses, dict):
+        return
+    from . import foreign_scored
+    for h in horses.values():
+        if not isinstance(h, dict):
+            continue
+        if not (is_visitor(h) or foreign_scored.is_zero_hk_pp(h)):
+            continue
+        data = h.get('_data')
+        if isinstance(data, dict) and 'pdf_overseas_races' in data:
+            data['pdf_overseas_races'] = pre_race_rows(data.get('pdf_overseas_races'), race_date)
+        if 'pdf_overseas_races' in h:
+            h['pdf_overseas_races'] = pre_race_rows(h.get('pdf_overseas_races'), race_date)
 
 
 def rating_score(value, top_rating):
@@ -257,7 +370,7 @@ def assess(horse, top_rating, counts, as_of=None, race_distance=None):
     gap = top_rating - rating if top_rating is not None and rating is not None else None
     data = horse.get('_data') or {}
     local_dates = str(data.get('recent_6_detail') or '')
-    rows = [r for r in past_rows(data.get('pdf_overseas_races', []), as_of)
+    rows = [r for r in pre_race_rows(data.get('pdf_overseas_races', []), as_of)
             if str(r.get('rank', '')).split('/')[0].strip().isdigit()
             and int(str(r['rank']).split('/')[0].strip()) > 0
             and not (str(r.get('date') or '').strip() not in ('', '-', 'N/A') and str(r['date']).strip() in local_dates)]
@@ -311,17 +424,45 @@ def apply(horses, race_date, history_path=None, meeting_dir=None, race_distance=
     ratings = [rating_value(h) for h in horses.values() if isinstance(h, dict)]
     ratings = [r for r in ratings if r is not None]
     top = max(ratings) if ratings else None
+    from . import foreign_scored
+    hk_std_on = bool(foreign_scored.FOREIGN_HK_STANDARD)
     for no, h in horses.items():
-        if isinstance(h, dict) and is_visitor(h):
-            data = h.get('_data') or {}
-            parsed = formsheet_rows(pdf_text, no, str(h.get('horse_name') or ''), str(race_date or '')) if pdf_text else []
+        if not isinstance(h, dict):
+            continue
+        visitor = is_visitor(h)
+        zero_hk_pp = hk_std_on and not visitor and foreign_scored.is_zero_hk_pp(h)
+        if not visitor and not zero_hk_pp:
+            continue
+        data = h.get('_data') or {}
+        parsed = formsheet_rows(pdf_text, no, str(h.get('horse_name') or ''), str(race_date or '')) if pdf_text else []
+        if zero_hk_pp:
+            # 零港績 PP 截完冇 row 照寫截點（空 list），後續一律唔准退讀原表。
+            overseas = pre_race_rows(
+                parsed if parsed else foreign_scored.overseas_rows_from_data(data, race_date),
+                race_date,
+            )
             h.setdefault('foreign_assessment', {})
             view = dict(h)
-            # PDF 行同 Facts 行按日期合併，同日重疊用 PDF（Sol：PDF 只解析到部分行唔可以蓋走其餘）。
-            seen = {_parse_race_date(r.get('date')) for r in parsed}
-            facts = [r for r in (data.get('pdf_overseas_races') or []) if isinstance(r, dict)
-                     and (_parse_race_date(r.get('date') or r.get('Date')) is None
-                          or _parse_race_date(r.get('date') or r.get('Date')) not in seen)]
-            stats = formsheet_stats(pdf_text, no, str(h.get('horse_name') or '')) if pdf_text else {}
-            view['_data'] = dict(data, pdf_overseas_races=parsed + facts, pdf_stats=stats)
+            view['_data'] = dict(data, pdf_overseas_races=overseas, pdf_stats={})
             assess(view, top, counts, race_date, race_distance)
+            h['foreign_assessment']['formsheet_rows'] = overseas
+            h['foreign_assessment']['race_distance'] = race_distance
+            h['foreign_assessment']['race_date'] = str(race_date or '')
+            continue
+        h.setdefault('foreign_assessment', {})
+        view = dict(h)
+        # PDF 行同 Facts 行按日期合併（一律經 pre_race_rows 嚴格截日期 < 今仗賽日），同日重疊用 PDF。
+        seen = {_parse_race_date(r.get('date')) for r in parsed}
+        facts = [r for r in pre_race_rows(data.get('pdf_overseas_races') or [], str(race_date or ''))
+                 if _parse_race_date(r.get('date') or r.get('Date')) not in seen]
+        stats = formsheet_stats(pdf_text, no, str(h.get('horse_name') or '')) if pdf_text else {}
+        view['_data'] = dict(data, pdf_overseas_races=parsed + facts, pdf_stats=stats)
+        assess(view, top, counts, race_date, race_distance)
+        if hk_std_on and foreign_scored.hk_starts(h) == 0:
+            # Opus 2026-12-14：只限香港 0 場 VIS／PP，只用 PDF 海外逐場 rows，唔合併香港資料。
+            h['foreign_assessment']['formsheet_rows'] = pre_race_rows(
+                parsed if parsed else foreign_scored.overseas_rows_from_data(data, race_date),
+                race_date,
+            )
+            h['foreign_assessment']['race_distance'] = race_distance
+            h['foreign_assessment']['race_date'] = str(race_date or '')

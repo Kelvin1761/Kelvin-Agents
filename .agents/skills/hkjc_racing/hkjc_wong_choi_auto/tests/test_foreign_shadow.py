@@ -202,3 +202,147 @@ def test_dimension_scores_use_class_and_overseas_form():
     weaker = [dict(r, class_level='其他') for r in rows]
     assert foreign_shadow.dimension_scores(weaker, {}, 2000)['form_line'][0] < dims['form_line'][0]
     assert foreign_shadow.dimension_scores(rows[:1], {}, 2000) == {}   # 一仗唔夠，保持中性
+
+
+def test_real_formsheet_last_horses_stop_at_race_boundary():
+    from pathlib import Path
+    text = (Path(__file__).parent / 'fixtures/foreign_20261213_boundaries.txt').read_text()
+    for number, name, expected in [('9', '風仙美韻', 10), ('13', '劇唱一姐', 10)]:
+        rows = foreign_shadow.formsheet_rows(text, number, name, '2026-12-13')
+        assert len(rows) == expected
+
+
+def test_formsheet_stops_at_next_race_title_without_footer():
+    text = "1 測試 馬房 騎師 (1) 126 磅\n3/10 1/1/25 100 G2海外賽\n## --- PAGE 2 ---\n第八場 RACE 8\n1/8 3/1/25 110 G1 海外賽\n"
+    assert len(foreign_shadow.formsheet_rows(text, 1, '測試', '2025-12-01')) == 1
+
+
+def test_formsheet_preserves_continuation_on_same_race_page():
+    text = "第五場 RACE 5\n1 測試 馬房 騎師 (1) 126 磅\n3/10 1/1/25 100 G2海外賽\n## --- PAGE 2 ---\n第五場 RACE 5\n2/8 3/1/25 110 G1 海外賽\n第六場 RACE 6\n1/8 4/1/25 110 G1 海外賽\n"
+    assert len(foreign_shadow.formsheet_rows(text, 1, '測試', '2025-12-01')) == 2
+
+
+def test_formsheet_two_section_wind_fairy_10_runs_exact_margins():
+    """12-13 PDF 風仙美韻 10 仗（含 28/12/25 平頭馬嗰仗，兩段走位格式）逐仗名次／馬位 = PDF 原文，並核劇唱一姐三段格式。"""
+    text = (Path(__file__).parent / 'fixtures/foreign_20261213_boundaries.txt').read_text(encoding='utf-8')
+    rows = foreign_shadow.formsheet_rows(text, '9', '風仙美韻', '2026-12-13')
+    assert len(rows) == 10
+    expected = [
+        ('2026-09-27', 3, 16, 3, 0.25),   # 3頸
+        ('2026-08-23', 1, 16, 2, 0.0),    # 11.3（勝出）
+        ('2026-07-05', 6, 13, 2, 3.8),    # 63.8
+        ('2026-04-26', 1, 16, 2, 0.0),    # 1頸（勝出）
+        ('2026-03-29', 1, 15, 1, 0.0),    # 10.5（勝出）
+        ('2025-12-28', 3, 10, 1, 1.0),    # 3/10(平頭)28/12/25，31 = 輸 1 個馬位
+        ('2025-11-23', 9, 16, 5, 3.3),    # 93.3
+        ('2025-09-06', 1, 16, 6, 0.0),    # 1頸（勝出）
+        ('2025-08-02', 1, 7, 3, 0.0),     # 11.3（勝出）
+        ('2025-07-06', 5, 12, 12, 5.5),   # 55.5
+    ]
+    actual = [
+        (r['date'], r['finish_position'], r['runners'], r['final_section_position'], r['beaten_lengths'])
+        for r in rows
+    ]
+    assert actual == expected
+    assert all(r['sectional_positions'][0] is None for r in rows)
+
+    # 三段走位（劇唱一姐 10 仗）亦全部精準解析
+    minnie = foreign_shadow.formsheet_rows(text, '13', '劇唱一姐', '2026-12-13')
+    assert len(minnie) == 10
+    assert [r['beaten_lengths'] for r in minnie] == [5.8, 0.0, 4.5, 2.5, 18.0, 4.0, 9.0, 0.0, 4.8, 0.2]
+
+
+def test_pre_race_rows_single_cutoff_rejects_missing_same_day_future():
+    rows = [
+        {'date': '2026-12-12', 'rank': '2/10'},
+        {'date': '12/12/2026', 'rank': '3/10'},
+        {'date': '2026-12-13', 'rank': '1/10'},
+        {'date': '2026-12-14', 'rank': '1/10'},
+        {'date': '', 'rank': '1/10'},
+        {'date': '-', 'rank': '1/10'},
+        {'rank': '1/10'},
+    ]
+    kept = foreign_shadow.pre_race_rows(rows, '2026-12-13')
+    assert kept == rows[:2]
+    assert foreign_shadow.pre_race_rows(rows, None) == []
+    assert foreign_shadow.pre_race_rows(rows, '') == []
+
+
+def test_formsheet_unrecognized_margin_never_reads_odds():
+    """兩段／三段走位：勝負距離只認緊貼名次嘅 margin token；行尾任何數字（含 `- 6 5 4 41.0`）一律唔讀。"""
+    tpl = (
+        "1 測試馬 馬房 騎師 (1) 122 磅\n"
+        "4/16 23/11/25 - - 三捷馬賽 日京都 1200 右 好快 121武豊 7 23.20 22.20 22.601.08.00 {tail}\n"
+    )
+    for tail_41, tail_49, expected_bl in [
+        ("33.60 - 6 5 42 41冠軍馬", "33.60 - 6 5 42 49冠軍馬", 2.0),
+        ("33.60 - 6 5 4 41冠軍馬", "33.60 - 6 5 4 49冠軍馬", None),
+        ("33.60 - 6 5 - 41冠軍馬", "33.60 - 6 5 - 49冠軍馬", None),
+        ("33.60 - 6 5 41.0", "33.60 - 6 5 49.0", None),
+        ("- 6 5 42 41冠軍馬", "- 6 5 42 49冠軍馬", 2.0),
+        ("- 6 5 4 41 冠軍馬", "- 6 5 4 49 冠軍馬", None),
+        ("- 6 5 4 41.0 冠軍馬", "- 6 5 4 49.0 冠軍馬", None),
+        ("- 6 5 4 41", "- 6 5 4 49", None),
+        ("- 6 5 4 41.0", "- 6 5 4 49.0", None),
+        ("- 6 5 41.0", "- 6 5 49.0", None),
+        ("- 5 6 5 - 41冠軍馬", "- 5 6 5 - 49冠軍馬", None),
+        ("- 5 6 5 4 41.0", "- 5 6 5 4 49.0", None),
+        # Astra r3：缺勝負距離欄、賠率後面跟冠軍馬名
+        ("33.60 - 6 5 41.0 冠軍馬", "33.60 - 6 5 49.0 冠軍馬", None),
+        ("- 6 5 41.0 冠軍馬", "- 6 5 49.0 冠軍馬", None),
+    ]:
+        r41 = foreign_shadow.formsheet_rows(tpl.format(tail=tail_41), 1, '測試馬', '2026-12-13')
+        r49 = foreign_shadow.formsheet_rows(tpl.format(tail=tail_49), 1, '測試馬', '2026-12-13')
+        assert len(r41) == 1 and len(r49) == 1
+        assert r41[0].get('beaten_lengths') == expected_bl
+        assert r49[0].get('beaten_lengths') == expected_bl
+
+
+def test_formsheet_random_trailing_odds_property_invariance():
+    """Property test：隨機改行尾賠率數字（整數／小數／分數／帶冠軍名），解析同維度分全部不變。"""
+    import random
+
+    rng = random.Random(20261214)
+    odds_pool = ['41.0', '49.0', '41', '49', '4.5', '49.5', '41/2', '4/1', 'EvensF']
+    for _ in range(30):
+        whole = rng.randint(1, 250)
+        frac = rng.randint(0, 9)
+        kind = rng.choice(('int', 'dec', 'frac', 'dec_name', 'int_name'))
+        if kind == 'int':
+            odds_pool.append(str(whole))
+        elif kind == 'dec':
+            odds_pool.append(f'{whole}.{frac}')
+        elif kind == 'frac':
+            odds_pool.append(f'{whole}/{rng.randint(1, 9)}')
+        elif kind == 'dec_name':
+            odds_pool.append(f'{whole}.{frac}冠軍馬')
+        else:
+            odds_pool.append(f'{whole}冠軍馬')
+
+    pdf_tpl = (
+        "1 測試馬 馬房 騎師 (1) 122 磅\n"
+        "4/16 23/11/25 105 G2 測試賽 日京都 1200 右 好快 121武豊 7 23.20 22.20 22.601.08.00 {t1}\n"
+        "4/16 23/10/25 104 G2 測試賽 日京都 1200 右 好快 121武豊 7 23.20 22.20 22.601.08.00 {t2}\n"
+    )
+    tail_pairs = [
+        ("33.60 - 6 5 42 {odds}", "33.60 - 6 5 4 {odds}"),
+        ("- 6 5 42 {odds}", "- 6 5 4 {odds}"),
+        ("- 6 5 4 {odds} 冠軍馬", "- 6 5 {odds}"),
+        ("- 5 6 5 42 {odds}", "- 5 6 5 4 {odds}"),
+        ("- 5 6 5 - {odds}", "33.60 - 6 5 - {odds}"),
+    ]
+    for t1_tpl, t2_tpl in tail_pairs:
+        base_rows = foreign_shadow.formsheet_rows(
+            pdf_tpl.format(t1=t1_tpl.format(odds=odds_pool[0]), t2=t2_tpl.format(odds=odds_pool[0])),
+            1, '測試馬', '2026-12-13',
+        )
+        base_sig = [(r.get('beaten_lengths'), r.get('sectional_positions'), r.get('final_section_position')) for r in base_rows]
+        base_dims = foreign_shadow.dimension_scores(base_rows, {}, 1200, None, 105, 115)
+        for odds in odds_pool[1:]:
+            cur_rows = foreign_shadow.formsheet_rows(
+                pdf_tpl.format(t1=t1_tpl.format(odds=odds), t2=t2_tpl.format(odds=odds)),
+                1, '測試馬', '2026-12-13',
+            )
+            cur_sig = [(r.get('beaten_lengths'), r.get('sectional_positions'), r.get('final_section_position')) for r in cur_rows]
+            assert cur_sig == base_sig, f"odds={odds} changed parsed tail for ({t1_tpl}, {t2_tpl})"
+            assert foreign_shadow.dimension_scores(cur_rows, {}, 1200, None, 105, 115) == base_dims
