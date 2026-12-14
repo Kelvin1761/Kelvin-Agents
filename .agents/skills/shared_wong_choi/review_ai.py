@@ -92,7 +92,7 @@ supported／rejected／undecided 已判，result 有 CI），同埋本週健康�
 用港式中文寫一份 ≤ 400 字嘅每週總結俾老闆（Kelvin）：
 - 每個 domain 一句：本週表現同市場比點。
 - 本週重複出現、跨日都成立嘅 pattern（引用 JSON 數字）。
-- 健康巡查有確認問題就排第一講（數據錯比模型差更貴）。
+- 健康巡查有確認問題就排第一講（數據錯比模型差更貴）。欄位停用／資訊分類（`known_retired_hidden`、`information`）以 `gap_report.json` 為準，`known_retired_fields` 入面已停用嘅欄唔准當異常重報。
 - **「改善空間」最少 3 項**：讀改善空間清單 {gap_report}（填唔滿嘅輸入欄、觀察中假設、可以重評嘅舊 REJECT），揀最值得做嘅 3 項，
   每項講：係咩、點解可能有用、下一步點做（新資料來源？新登記嘅 forward？）。**唔准寫「已經做晒／冇得再改善」**（Kelvin 2026-11-26）。
 - 本週有假設判咗 supported 就排前講，建議開預先登記 forward（AU：`au_hypothesis_forward.ARMS` 加一行）。

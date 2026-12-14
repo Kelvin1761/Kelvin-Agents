@@ -648,3 +648,10 @@ def test_order_exception_daily_reaches_python(tmp_path, monkeypatch, capsys):
     r = R.daily("hkjc", "2026-11-25", out_dir=tmp_path)
     assert r["writer"] == "python_fallback"
     assert "quota reader failed" in capsys.readouterr().err
+
+
+def test_weekly_prompt_defers_retired_fields_to_gap_report():
+    assert "gap_report.json" in R.OPUS_WEEKLY and "known_retired_fields" in R.OPUS_WEEKLY
+    rendered = R.OPUS_WEEKLY.format(reviews_dir="r", since="2026-12-07", until="2026-12-14",
+                                    ledger="l", sweep_dir="s", gap_report="g")
+    assert "唔准當異常重報" in rendered

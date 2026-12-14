@@ -68,6 +68,36 @@
    "reason": "官方傷停報告 EXP-20261101-60 剷走（Kelvin 決定）；EXP-20261127-02 重新量度：精選凍結嗰刻 0 個 ESPN 漏咗嘅開盤球員 → 確認停用",
    "exp": "EXP-20261127-02",
    "removed_from_writer": "2026-11-30"
+  },
+  {
+   "domain": "au",
+   "field": "proven_class_feature",
+   "reason": "高班實績證明退役（PROVEN_CLASS_LIVE=False，2026-W46 起退出排名／監測）",
+   "exp": "EXP-20261113-22"
+  },
+  {
+   "domain": "tennis",
+   "field": "evidence.profiles.aces.*",
+   "reason": "2026-11-05 暫停 aces 定價（tennis_wc/pricing/props.py docstring），唔再寫入定價證據",
+   "exp": "props.py 2026-11-05"
+  },
+  {
+   "domain": "nba",
+   "field": "prop_training.opportunity_history_status",
+   "reason": "opportunity 契約由 v1 升至 v2（停用 stats.nba.com 追蹤表，model_input_enabled=False），nba_prop_training 唔再寫入",
+   "exp": "EXP-20261101-60"
+  },
+  {
+   "domain": "nba",
+   "field": "prop_training.inputs.opportunity.*",
+   "reason": "opportunity 契約由 v1 升至 v2（停用 stats.nba.com 追蹤表，model_input_enabled=False），nba_prop_training 唔再寫入",
+   "exp": "EXP-20261101-60"
+  },
+  {
+   "domain": "nba",
+   "field": "prop_training.source_refs.*",
+   "reason": "opportunity 契約由 v1 升至 v2（停用 stats.nba.com 追蹤表，model_input_enabled=False），nba_prop_training 唔再寫入",
+   "exp": "EXP-20261101-60"
   }
  ]
 }

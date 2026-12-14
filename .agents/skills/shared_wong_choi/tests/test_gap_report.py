@@ -31,8 +31,17 @@ def test_known_list_wildcard_and_file():
     assert G._is_known("season_rate_v2_prob_S", [{"field": "season_rate_*"}])
     assert not G._is_known("availability.espn_level", G.known_retired("nba"))
     assert G._is_known("availability.official_level", G.known_retired("nba"))   # EXP-20261127-02 量度後確認停用
-    known = G.known_retired("nba")
-    assert len(known) >= 5 and all(k.get("reason") and k.get("exp") for k in known)   # 讀唔到唔可以 all([]) 過關
+    assert G._is_known("proven_class_feature", G.known_retired("au"))           # EXP-20261113-22 退役
+    assert G._is_known("evidence.profiles.aces.<id1>.ace_rate", G.known_retired("tennis"))
+    assert not G._is_known("evidence.profiles.serve_return.<id1>.serve.ace_count", G.known_retired("tennis"))
+    assert G._is_known("prop_training.opportunity_history_status", G.known_retired("nba"))
+    assert G._is_known("prop_training.inputs.opportunity.potential_ast_per_min", G.known_retired("nba"))
+    assert G._is_known("prop_training.source_refs.player_base.status", G.known_retired("nba"))
+    assert not G._is_known("prop_training.opportunity_status", G.known_retired("nba"))
+    assert not G._is_known("prop_training.source.artifact", G.known_retired("nba"))
+    for dom in ("au", "hkjc", "nba", "tennis"):
+        known = G.known_retired(dom)
+        assert known and all(k.get("reason") and k.get("exp") for k in known)   # 讀唔到唔可以 all([]) 過關
 
 
 def test_field_missing_in_latest_week_is_gap():

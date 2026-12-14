@@ -150,3 +150,74 @@ def test_health_order_stops_on_success(monkeypatch):
     monkeypatch.setattr(H.subprocess, 'run', run)
     data, err, who = H.run_ai({})
     assert data == {'spot_checks': []} and not err and who == 'Luna' and calls == ['quick']
+
+
+def test_build_aligns_with_gap_report_and_field_health_filters(monkeypatch):
+    import field_health as FH
+    import field_health_sports as FHS
+
+    seen = {}
+    monkeypatch.setattr(FH, "RETIRED_LEAVES", dict(FH.RETIRED_LEAVES, temp_retired_leaf="2026-W46"))
+    monkeypatch.setattr(H, "sample_platform", lambda plat, *a, **k: (
+        [SAMPLE] if plat == "au" else [], {"meetings": 1, "pool": 1, "sampled": 1 if plat == "au" else 0}))
+    monkeypatch.setattr(H, "field_health_table", lambda p, **k: {
+        "au": [
+            {"week": "2026-W50", "source": "leaf", "field": "proven_class_feature", "fill_rate": 0.0, "n": 200},
+            {"week": "2026-W45", "source": "leaf", "field": "temp_retired_leaf", "fill_rate": 1.0, "n": 200},
+            {"week": "2026-W50", "source": "leaf", "field": "temp_retired_leaf", "fill_rate": 0.0, "n": 200},
+            {"week": "2026-W48", "source": "results_csv", "field": "Time", "fill_rate": 0.95, "n": 300},
+            {"week": "2026-W49", "source": "results_csv", "field": "Time", "fill_rate": 0.30, "n": 300},
+            {"week": "2026-W50", "source": "results_csv", "field": "Time", "fill_rate": 0.10, "n": 300},
+            {"week": "2026-W50", "source": "results_csv", "field": "Pos", "fill_rate": 1.0, "n": 300},
+        ],
+        "hkjc": [
+            {"week": "2026-W50", "source": "adjustment", "field": "換騎", "fill_rate": 0.4, "n": 150},
+            {"week": "2026-W50", "source": "leaf", "field": "trackwork_trend_score", "fill_rate": 0.0, "n": 150},
+            {"week": "2026-W50", "source": "adjustment", "field": "人馬歷史", "fill_rate": 0.5, "n": 150},
+        ],
+    }[p])
+    monkeypatch.setattr(FHS, "weekly_table", lambda p, **k: {
+        "nba": [
+            {"week": "2026-W50", "source": "daily", "field": "prop_training.opportunity_history_status", "fill_rate": 0.0, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "prop_training.inputs.opportunity.potential_ast_per_min", "fill_rate": 0.0, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "prop_training.source_refs.player_base.status", "fill_rate": 0.0, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "prop_training.opportunity_status", "fill_rate": 1.0, "n": 100},
+        ],
+        "tennis": [
+            {"week": "2026-W50", "source": "daily", "field": "source_lag.tennismylife_history", "fill_rate": 1.0, "n": 1},
+            {"week": "2026-W50", "source": "daily", "field": "evidence.quote.line", "fill_rate": 0.4, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "evidence.profiles.serve_return.<id1>.surface", "fill_rate": 0.1, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "evidence.profiles.serve_return.7.serve.hold_rate", "fill_rate": 0.9, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "evidence.profiles.aces.<id1>.rate", "fill_rate": 0.0, "n": 100},
+            {"week": "2026-W50", "source": "daily", "field": "evidence.profiles.serve_return.<id1>.serve.hold_rate", "fill_rate": 0.85, "n": 100},
+        ],
+    }[p])
+    monkeypatch.setattr(H, "run_ai", lambda pkt, **k: seen.update(pkt) or ({"spot_checks": [], "field_health": []}, "", "Hydrogen"))
+    out = H.build(5, 1, "2026-12-14")
+    assert out["status"] == "ok"
+    assert [(r["field"], r["week"]) for r in seen["field_health"]["au"]] == [("Time", "2026-W48"), ("Pos", "2026-W50")]
+    assert [r["field"] for r in seen["field_health"]["hkjc"]] == ["人馬歷史"]
+    assert [r["field"] for r in seen["field_health"]["nba"]] == ["prop_training.opportunity_status"]
+    assert [r["field"] for r in seen["field_health"]["tennis"]] == ["evidence.profiles.serve_return.<id1>.serve.hold_rate"]
+
+
+def test_verify_rejects_unmatured_lagged_field_claims():
+    health = {
+        "au": [
+            {"week": "2026-W50", "source": "results_csv", "field": "Pos", "fill_rate": 1.0, "n": 300},
+            {"week": "2026-W48", "source": "results_csv", "field": "Time", "fill_rate": 0.20, "n": 300},
+            {"week": "2026-W46", "source": "results_csv", "field": "Time", "fill_rate": 0.95, "n": 300},
+        ],
+        "hkjc": [],
+    }
+    res = {
+        "spot_checks": [],
+        "field_health": [
+            {"platform": "au", "field": "Time", "issue": "W49 起消失", "weeks": "W48→W50"},
+            {"platform": "au", "field": "Time", "issue": "最近幾週消失", "weeks": ""},
+            {"platform": "au", "field": "Time", "issue": "由 0.95 跌到 0.20", "weeks": "W46→W48"},
+        ],
+    }
+    v = H.verify(res, [SAMPLE], health, today="2026-12-14")
+    assert [(t["field"], t["weeks"]) for t in v["trend_flags"]] == [("Time", "W46→W48")]
+    assert len(v["rejected_trends"]) == 2

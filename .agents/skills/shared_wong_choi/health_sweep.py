@@ -56,6 +56,7 @@ A. `spot_checks`：每個樣本有 `raw`（我哋抓返嚟嘅原文）同 `ours`
 B. `field_health`：每個平台（au／hkjc／nba／tennis）最近 8 週每個欄位嘅 fill_rate／weak_rate／distinct／n。搵：突然跌（例如由 >0.9 跌到 <0.5）、
    連續幾週慢慢變差、變咗常數、n 突然少咗好多。正常波動唔好報。
    **最新一週可能未完**：佢 n 細係正常，唔好報。field 要照抄表入面嘅欄位名（唔使加來源）。
+   **延遲補數欄（例如 AU `results_csv` 嘅 `Time`，3 週延遲）**：未成熟嘅最近幾週會刻意抽走，停喺幾週前係正常，唔好當「消失」；只有已成熟週異常先報。
 
 只輸出一個 JSON：
 {{"spot_checks": [{{"id": "…", "field": "…", "ours": "…", "raw": "原文入面嘅字（照抄）", "verdict": "match|mismatch|unclear"}}],
@@ -246,7 +247,21 @@ def _norm(s) -> str:
     return re.sub(r"\s+", "", str(s or "")).lower()
 
 
-def verify(result: dict, samples: list[dict], health: dict[str, list[dict]]) -> dict:
+def _cited_weeks(text: str, ref_year: int, ref_week: int) -> list[str]:
+    out = []
+    for yr, wk in re.findall(r"(?<!\d)(?:(\d{4})-)?[Ww](\d{1,2})(?!\d)", text or ""):
+        num = int(wk)
+        year = int(yr) if yr else (ref_year - 1 if num > ref_week + 10 else ref_year)
+        try:
+            Date.fromisocalendar(year, num, 1)
+        except ValueError:
+            continue
+        out.append(f"{year}-W{num:02d}")
+    return out
+
+
+def verify(result: dict, samples: list[dict], health: dict[str, list[dict]], today: str | Date | None = None) -> dict:
+    import field_health as FH
     by_id = {s["id"]: s for s in samples}
     confirmed, rejected, unclear = [], [], []
     for c in result.get("spot_checks") or []:
@@ -268,9 +283,20 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]]) -> 
         else:
             confirmed.append(dict(c, ours_actual=s["ours"].get(c["field"]), horse=s.get("horse")))
     values: dict[tuple, set[str]] = {}
+    sources: dict[tuple, set[str]] = {}
+    field_weeks: dict[tuple, set[str]] = {}
+    plat_max_week: dict[str, str] = {}
     for p, rows in health.items():
         for r in rows:
-            vs = values.setdefault((p, r["field"]), set())
+            wk = str(r.get("week") or "")
+            if wk and wk > plat_max_week.get(p, ""):
+                plat_max_week[p] = wk
+            key = (p, r["field"])
+            vs = values.setdefault(key, set())
+            if r.get("source"):
+                sources.setdefault(key, set()).add(str(r["source"]))
+            if wk:
+                field_weeks.setdefault(key, set()).add(wk)
             for k in ("fill_rate", "weak_rate", "distinct", "n"):
                 v = r.get(k)
                 if isinstance(v, (int, float)):
@@ -280,11 +306,31 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]]) -> 
         if not isinstance(t, dict):
             continue
         field = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", str(t.get("field") or "")).strip()   # 「x (leaf)」→「x」
-        key = (t.get("platform"), field)
+        plat = t.get("platform")
+        key = (plat, field)
         t = dict(t, field=field)
         if key not in values:
             trend_bad.append(dict(t, why="欄位唔存在"))
             continue
+        lagged_srcs = [s for s in sources.get(key, ()) if (s, field) in FH.LAGGED_FIELDS]
+        if lagged_srcs:
+            if today is not None:
+                as_of = Date.fromisoformat(today) if isinstance(today, str) else today
+            elif plat in plat_max_week:
+                as_of = Date.fromisoformat(FH.week_start(plat_max_week[plat])) + timedelta(days=7)
+            else:
+                as_of = Date.today()
+            ref_year, ref_wk, _ = as_of.isocalendar()
+            cited = _cited_weeks(f"{t.get('weeks') or ''} {t.get('issue') or ''}", ref_year, ref_wk)
+            if any(not FH.mature_week(wk, src, field, today=as_of) for wk in cited for src in lagged_srcs):
+                trend_bad.append(dict(t, why="延遲補數欄未成熟週"))
+                continue
+            if not cited and re.search(r"消失|冇咗|缺失|missing|中斷|停喺", str(t.get("issue") or ""), re.I):
+                max_wk = plat_max_week.get(plat)
+                if max_wk and all(FH._expected_check_week(max_wk, src, field, as_of) in field_weeks.get(key, set())
+                                  for src in lagged_srcs):
+                    trend_bad.append(dict(t, why="延遲補數欄喺成熟週仍有資料"))
+                    continue
         # 只核 ≥2 位小數嘅精確數字（最易作）；佢自己除出嚟嘅百分比、整數唔核
         nums = re.findall(r"(?<![\d.])\d+\.\d{2,}(?!%)", str(t.get("issue") or ""))
         if any(x not in values[key] for x in nums):     # 引用嘅數字要喺嗰個欄位嘅數據入面
@@ -293,6 +339,35 @@ def verify(result: dict, samples: list[dict], health: dict[str, list[dict]]) -> 
             trend_ok.append(t)
     return {"confirmed_mismatches": confirmed, "rejected_claims": rejected, "unclear": unclear,
             "trend_flags": trend_ok, "rejected_trends": trend_bad}
+
+
+def _filter_field_health(platform: str, rows: list[dict], today: str | Date | None = None) -> list[dict]:
+    """同 gap_report.py:123-140 同 field_health.py 對齊：排除已停用、事件／資訊欄、未成熟延遲欄。"""
+    import field_health as FH
+    import field_health_sports as FHS
+    import gap_report as GR
+
+    as_of = Date.fromisoformat(today) if isinstance(today, str) else (today or Date.today())
+    as_of_week = FH.iso_week(as_of.isoformat()) or ""
+    known = FHS._known(platform)
+    out = []
+    for r in rows:
+        field = str(r.get("field") or "")
+        source = str(r.get("source") or "")
+        week = str(r.get("week") or "")
+        if known and FHS._is_known(field, known):
+            continue
+        if (field in GR.IGNORED_FIELDS or field in GR.EVENT_FIELDS
+                or GR._numeric_segment(field) or GR.TENNIS_SURFACE_RE.fullmatch(field)):
+            continue
+        if platform in ("au", "hkjc") and field in FH.RETIRED_LEAVES:
+            retired_week = FH.RETIRED_LEAVES[field]
+            if (as_of_week and as_of_week >= retired_week) or (week and week >= retired_week):
+                continue
+        if (source, field) in FH.LAGGED_FIELDS and week and not FH.mature_week(week, source, field, today=as_of):
+            continue
+        out.append(r)
+    return out
 
 
 # ---------------------------------------------------------------- 主流程
@@ -309,9 +384,7 @@ def build(n: int = 20, seed: int | None = None, today: str | None = None) -> dic
     import field_health_sports as FHS          # NBA／網球（2026-11-26）：每日欄位健康按週彙總
     health.update({p: FHS.weekly_table(p, today=today) for p in ("nba", "tennis")})
     for p in tuple(health):
-        known = FHS._known(p)
-        if known:
-            health[p] = [r for r in health[p] if not FHS._is_known(str(r.get("field") or ""), known)]
+        health[p] = _filter_field_health(p, health[p], today=today)
     out = {"version": VERSION, "date": today, "window": [since, today], "sampling": meta,
            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "checked_by": None}
     if not samples:          # 冇樣本就唔叫 AI、唔當新鮮
@@ -322,7 +395,7 @@ def build(n: int = 20, seed: int | None = None, today: str | None = None) -> dic
     if not data or not isinstance(data.get("spot_checks", []), list) or not isinstance(data.get("field_health", []), list):
         out.update(status="ai_failed", error=err or "AI 輸出格式唔啱")
         return out
-    out.update(status="ok", **verify(data, samples, health), samples=len(samples))
+    out.update(status="ok", **verify(data, samples, health, today=today), samples=len(samples))
     return out
 
 
