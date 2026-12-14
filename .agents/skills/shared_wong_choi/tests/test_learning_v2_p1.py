@@ -67,11 +67,12 @@ def test_preregistration_dedup_and_time(tmp_path):
               'data': data, 'sha256': hashlib.sha256(canonical(data).encode()).hexdigest()}
     proposal = {'title': 'rest', 'cohort': ['tag:rest'], 'direction': 'model_under',
                 'baseline': 'frozen', 'metric': 'log loss', 'power': 'TBD', 'fold': 'chronological',
-                'seed': 7, 'stopping': 'fixed N', 'family': 'rest'}
+                'seed': 7, 'stopping': 'fixed N', 'family': 'rest', 'domain': 'nba', 'field': 'minutes',
+                'condition': {'b2b': True}, 'comparator': {'op': 'gt', 'value': 20}, 'mechanism': 'fatigue', 'pit_safe': True}
     row, created = factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)
     assert created and row['state'] == 'pending_review' and row['sources'][0]['sha256'] == source['sha256']
     assert factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)[1] is False
-    assert len((tmp_path / 'learning/hypotheses.jsonl').read_text().splitlines()) == 1
+    assert len((tmp_path / 'learning/hypothesis_queue.jsonl').read_text().splitlines()) == 1
     with pytest.raises(ValueError):
         factory.collect_sources('nba', [dict(source, **{'as_of': (now + timedelta(days=1)).isoformat()})], as_of=now)
     with pytest.raises(ValueError):
@@ -154,3 +155,51 @@ def test_external_knowledge_writer_and_invalid_output(tmp_path, monkeypatch):
     assert not candidates and 'bad JSON' in errors[0]['error']
     candidates, errors = factory.external_candidates('nba', [item], tmp_path, use_llm=False)
     assert not candidates and '關鍵詞' in errors[0]['error']
+
+
+def test_factory_routes_are_separate_and_specificity_required(tmp_path):
+    now = datetime.now(timezone.utc) - timedelta(seconds=1)
+    data = {'x': 1}
+    source = {'kind': 'knowledge', 'domain': 'nba', 'as_of': now.isoformat(), 'data': data,
+              'sha256': hashlib.sha256(canonical(data).encode()).hexdigest()}
+    proposal = {'domain': 'nba', 'field': 'minutes', 'condition': {'b2b': True},
+                'comparator': {'op': 'gt', 'value': 20}, 'mechanism': 'fatigue', 'pit_safe': True,
+                'title': 'test', 'cohort': ['tag:rest'], 'direction': 'model_under',
+                'baseline': 'frozen', 'metric': 'bias', 'power': 'TBD', 'fold': 'time',
+                'seed': 1, 'stopping': 'fixed', 'family': 'rest'}
+    legacy = tmp_path / 'learning/hypotheses.jsonl'
+    legacy.parent.mkdir()
+    old = {'domain': 'nba', 'cohort': ['tag:rest'], 'direction': 'model_under', 'state': 'watching'}
+    legacy.write_text(json.dumps(old) + '\n')
+    with pytest.raises(ValueError):
+        factory.preregister(tmp_path, 'nba', dict(proposal, condition={}), [source], as_of=now)
+    assert factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)[1]
+    assert json.loads(legacy.read_text()) == old
+
+
+def test_miss_frequency_prioritizes_and_power_recorded(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc) - timedelta(seconds=1)
+    reports = [{'races': [{'bucket': 'model_wrong', 'fields': ['speed_score']} for _ in range(3)]}]
+    monkeypatch.setattr(factory.specificity, 'load_dev_misses', lambda *a, **k: reports)
+    result = factory.build_queue(tmp_path, 'hkjc', {'items': []}, as_of=now, limit=10)
+    assert len(result['created']) == 10
+    assert all(row['field'] == 'speed_score' and row['priority_score'] == 3 for row in result['created'])
+    assert all(row['power_at_dev'] == 'unknown' for row in result['created'])
+
+
+def test_model_wrong_extracts_deviations_from_dev_csv(tmp_path, monkeypatch):
+    import learning_split
+    import wongchoi_paths
+    now = datetime.now(timezone.utc) - timedelta(seconds=1)
+    day = now.date().isoformat()
+    meeting = tmp_path / (day + '_test')
+    meeting.mkdir()
+    report = {'platform': 'hkjc', 'generated_at': now.isoformat(), 'evaluated': 'meeting_dir（搵唔到賽前快照）',
+              'races': [{'race': 1, 'bucket': 'model_wrong'}, {'race': 2, 'bucket': 'model_wrong'}]}
+    (meeting / 'Miss_Autopsy.json').write_text(json.dumps(report))
+    (meeting / 'Race_1_Auto_Scoring.csv').write_text('rank,speed_score,jockey_score,trainer_score\n1,9,8,7\n2,1,2,3\n3,1,2,3\n')
+    monkeypatch.setattr(learning_split, 'read_dev', lambda *a: [{'date': day}])
+    monkeypatch.setattr(wongchoi_paths, 'HK_RACING', tmp_path)
+    reports = factory.specificity.load_dev_misses(tmp_path, 'hkjc', as_of=now)
+    assert reports[0]['races'][0]['fields'] == ['speed_score', 'jockey_score', 'trainer_score']
+    assert factory.specificity.miss_field_counts(reports)['speed_score'] == 1

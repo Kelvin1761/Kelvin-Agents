@@ -1,4 +1,8 @@
-"""Stage preregistration drafts in the existing hypothesis ledger.
+"""Stage v2 drafts separately from the legacy review hypothesis ledger.
+
+Legacy review hypotheses continue to use hypotheses.jsonl unchanged; v2 factory
+drafts use hypothesis_queue.jsonl and must pass specificity validation. Neither
+write path blocks or deduplicates against the other.
 
 Drafts are explicitly not approved for judging or arm registration. Sources are
 untrusted data; this module neither executes them nor treats them as prompts.
@@ -74,10 +78,13 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
         any(not isinstance(proposal[k], str) or not proposal[k].strip()
             for k in ('title', 'baseline', 'metric', 'power', 'fold', 'stopping', 'family'))):
         raise ValueError('invalid preregistration fields')
+    reason = specificity.validate(proposal, domain)
+    if reason:
+        raise ValueError(reason)
     identity = review_ai.mechanism_key(domain, proposal['cohort'], proposal['direction'])
-    ledger = Path(root) / 'learning' / 'hypotheses.jsonl'
+    ledger = Path(root) / 'learning' / 'hypothesis_queue.jsonl'
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    with ledger.with_suffix('.lock').open('a') as lock:
+    with ledger.with_name('hypothesis_queue.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
@@ -86,7 +93,8 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
                 return row, False
         key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat()]).encode()).hexdigest()[:20]
         row = {'id': 'H-v2-' + key, 'domain': domain, 'born': birth.isoformat(),
-               'source_day': as_of.date().isoformat(), 'source': 'v2-preregistration', 'state': 'pending_review',
+               'source_day': as_of.date().isoformat(), 'source': {'kind': 'v2-preregistration'}, 'state': 'pending_review',
+               'fields': proposal['cohort'], 'power_at_dev': 'unknown',
                **{k: proposal[k] for k in REQUIRED}, 'as_of': as_of.astimezone(timezone.utc).isoformat(),
                'sources': [{'kind': s['kind'], 'as_of': s['as_of'], 'sha256': s['sha256'],
                             'url': s.get('url')} for s in sources],
@@ -184,7 +192,8 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
                            'source': {'kind': 'hypothesis_ledger', 'id': row.get('id'), 'born': row['born']}})
     candidates.extend(external_candidates)
     gaps = gap['data'].get('domains', {}).get(domain, {}).get('gaps', []) if gap else []
-    candidates.extend(specificity.generate(domain, gaps=gaps, limit=limit))
+    misses = specificity.load_dev_misses(root, domain, as_of=as_of)
+    candidates.extend(specificity.generate(domain, gaps=gaps, misses=misses, limit=limit))
     writer_result = None
     if use_writer:
         safe_review = {'domain': domain, 'catalogue': specificity.catalogue(domain),
@@ -205,6 +214,9 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             continue
         candidate = dict(candidate)
         candidate['ruler'] = ruler(domain)
+        counts = specificity.miss_field_counts(misses)
+        candidate['priority_score'] = counts[candidate['field']]
+        candidate['power_at_dev'] = specificity.power_at_dev(candidate.get('dev_power_result')) or 'unknown'
         candidate['fields'] = [candidate['field'], canonical(candidate['condition']), canonical(candidate['comparator'])]
         direction_zh = {'model_under': '可能被低估', 'model_over': '可能被高估',
                         'increase': '可能上升', 'decrease': '可能下降'}[candidate['direction']]
@@ -213,7 +225,7 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
         candidate.setdefault('metric', '依 domain 判決尺')
         candidate.setdefault('decision_rule', '草稿；須核實賽前快照、比較基準和功效，經審核後預登記')
         valid.append(candidate)
-    candidates = valid[:limit]
+    candidates = sorted(valid, key=lambda x: -x['priority_score'])[:limit]
     learning.mkdir(parents=True, exist_ok=True)
     queue = learning / 'hypothesis_queue.jsonl'
     created = []

@@ -69,6 +69,72 @@ def miss_field_counts(reports):
     return counts
 
 
+def load_dev_misses(root, domain, *, as_of):
+    """Read only meetings identified by the sealed dev export; unavailable data is skipped."""
+    if domain not in ('au', 'hkjc'):
+        return []
+    import csv
+    import re
+    import statistics
+    from datetime import datetime
+    import learning_split
+    try:
+        records = learning_split.read_dev(root, domain)
+    except (OSError, ValueError, KeyError):
+        return []
+    days = {str(r.get('date') or r.get('day') or '')[:10] for r in records}
+    days = {d for d in days if re.fullmatch(r'\d{4}-\d{2}-\d{2}', d) and d <= as_of.date().isoformat()}
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    import wongchoi_paths
+    base = wongchoi_paths.AU_RACING if domain == 'au' else wongchoi_paths.HK_RACING
+    known = {x['name'] for x in catalogue(domain)['fields']}
+    reports = []
+    for day in sorted(days):
+        for meeting in list(base.glob(day + '*')) + list((base / 'Archive').glob(day + '*')):
+            try:
+                report = json.loads((meeting / 'Miss_Autopsy.json').read_text(encoding='utf-8'))
+                stamp = datetime.fromisoformat(report['generated_at'].replace('Z', '+00:00'))
+                if stamp.tzinfo is None or stamp > as_of or report.get('platform') != domain:
+                    continue
+                evaluated = report.get('evaluated', '')
+                if evaluated.startswith('meeting_dir'):
+                    scoring_dir = meeting
+                else:
+                    relative = Path(evaluated)
+                    if relative.is_absolute() or '..' in relative.parts:
+                        continue
+                    scoring_dir = meeting / relative
+                for race in report.get('races', []):
+                    if race.get('bucket') != 'model_wrong' or race.get('fields'):
+                        continue
+                    number = race.get('race')
+                    if type(number) is not int or number < 1:
+                        continue
+                    try:
+                        with (scoring_dir / f'Race_{number}_Auto_Scoring.csv').open(encoding='utf-8-sig', newline='') as f:
+                            rows = list(csv.DictReader(f))
+                    except OSError:
+                        continue
+                    top = next((r for r in rows if r.get('rank') == '1'), None)
+                    if not top:
+                        continue
+                    deviations = []
+                    for field in known:
+                        try:
+                            values = [float(r[field]) for r in rows if r.get(field, '').strip()]
+                            value = float(top[field])
+                            if len(values) >= 2 and all(math.isfinite(x) for x in values) and math.isfinite(value):
+                                deviations.append((abs(value - statistics.median(values)), field))
+                        except (KeyError, ValueError, TypeError):
+                            continue
+                    race['fields'] = [field for _, field in sorted(deviations, key=lambda x: (-x[0], x[1]))[:3]]
+                reports.append(report)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return reports
+
+
 def power_at_dev(result):
     """Record a supplied dev precheck; failed seeds are not valid trials."""
     if not isinstance(result, dict) or result.get('window') != 'dev':
@@ -144,7 +210,7 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
     miss_counts = miss_field_counts(misses)
     coverage = {g.get('field'): g.get('fill_rate') for g in gaps if isinstance(g, dict)
                 and type(g.get('fill_rate')) in (int, float)}
-    fields.sort(key=lambda x: (x[0] not in gap_names, -miss_counts[x[0]],
+    fields.sort(key=lambda x: (-miss_counts[x[0]], x[0] not in gap_names,
                                by_name[x[0]]['scored'] is not False,
                                coverage.get(x[0], 1.0), x[0]))
     from hypothesis_factory import ruler
@@ -168,6 +234,5 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
         draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能{'低估' if direction == 'model_under' else '高估'}"
         if validate(draft, domain) is None:
             drafts.append(draft)
-        if len(drafts) >= limit:
-            break
+    drafts.sort(key=lambda draft: -miss_counts[draft['field']])
     return drafts[:limit]
