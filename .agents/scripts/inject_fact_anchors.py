@@ -1032,6 +1032,10 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
     profile_data = {}
     scraper_available = True
     
+    au_dir = str(Path(_SB_INDEX_PATH).parent)
+    if au_dir not in sys.path:
+        sys.path.insert(0, au_dir)
+    from sb_horse_index import counting_runs
     if unique_names:
         # `as_of` 係時點閘，唔係優化 —— 冇 as-of 就等於畀對手當日成績漏入去。
         try:
@@ -1073,6 +1077,7 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
         followups = []
 
         if 'runs' in opp_data:
+            eligible = []
             for record in opp_data['runs']:
                 if record.get('is_trial') or re.search(r'trial', record.get('venue') or '', re.I):
                     continue
@@ -1081,6 +1086,8 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
                         continue
                 except (ValueError, TypeError):
                     continue
+                eligible.append(record)
+            for record in counting_runs(eligible):
                 r = record
                 try:
                     r_dt = datetime.strptime(r['date'], '%Y-%m-%d')
@@ -1100,7 +1107,7 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
                         future_wins += 1
                     if finish is not None and 1 <= finish <= 3:
                         future_places += 1
-                        if not r.get('partial'):
+                        if r.get('_complete_placed'):
                             future_places_complete += 1
                 except Exception:
                     pass
