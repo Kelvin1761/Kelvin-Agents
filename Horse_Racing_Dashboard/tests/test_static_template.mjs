@@ -3328,7 +3328,11 @@ test('Bet Return paper section renders book-specific prices and missing reasons'
   const html=api.renderSportsWorkspace('nba');
   assert.match(html,/Bet Return SGM（紙上盤）/);
   assert.match(html,/Ladbrokes 4 腿/); assert.match(html,/腿價 1\.60 · 腿 edge/);
-  assert.match(html,/注單 edge/);assert.match(html,/失一腳退注碼/);
+  assert.match(html,/單計全中，模型同賠率持平/);
+  assert.match(html,/長遠每 \$10 預期：用退注碼計 \+\$2\.1、當現金計 \+\$3\.0/);
+  assert.match(html,/title="[^"]*注單 edge 0%/);
+  assert.match(html,/title="[^"]*退注碼只當 7 成現金（c=0\.70）[^"]*EV（c=0\.70）\+21%｜EV（c=1\.0）\+30%/);
+  assert.match(html,/失一腳退注碼/);
   assert.match(html,/3 腿 C_D：報價低於 2\.0/);
   assert.doesNotMatch(html,/9\.99|99%/);
 });
@@ -3356,14 +3360,23 @@ test('Bet Return legs open the same 點解揀 panel as SGM, with the Bet Return 
   const why={p_s:.9,p_final:.8,l10:[27,22,18],avg:22.3,p_l10_base_rate:.9,hit_l5:1,cov:.2,rule:null};
   const pick={target_date:'2026-01-01',platform:'Ladbrokes',leg_count:4,game_tag:'TOR_OKC',odds:2.52,p_win:.39,p_one_miss:.41,bet_edge:-.01,ev_bonus:.26,ev_cash:.39,state:'pending',legs:[
     {player:'Scottie Barnes',team:'TOR',market:'pts',line:20,price_book:'Ladbrokes',leg_price:1.25,leg_edge:0,p_final:.7961,why,state:'pending',actual:null},
+    {player:'Three Shooter',team:'OKC',market:'fg3m',line:2,price_book:'Ladbrokes',leg_price:1.3,leg_edge:0,p_final:.78,why,state:'pending',actual:null},
     {player:'No Why',team:'OKC',market:'reb',line:8,price_book:'Ladbrokes',leg_price:1.2,leg_edge:0,p_final:.79,why:null,state:'pending',actual:null}]};
   const tracking={status:'valid',records:[],featured_records:[],bet_return_days:[{target_date:'2026-01-01',picks:[pick],game_reasons:{}}]};
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
   const br=api.renderSportsWorkspace('nba').split('Bet Return SGM')[1];
   assert.match(br,/<button type="button" class="leg-row"[^>]*onclick="nbaToggleLeg\(this\)"/);
   assert.match(br,/點解揀 Scottie Barnes 得分 20\+？/);
+  assert.match(br,/三分 2\+/);
+  assert.match(br,/點解揀 Three Shooter 三分 2\+？/);
+  assert.doesNotMatch(br,/>[^<]*fg3m/i);
+  assert.match(br,/模型估全中 39%、失一腳（有退注）41%/);
+  assert.match(br,/單計全中，模型比賠率估低 1%/);
+  assert.match(br,/長遠每 \$10 預期：用退注碼計 \+\$2\.6、當現金計 \+\$3\.9/);
+  assert.match(br,/title="[^"]*注單 edge −1%/);
+  assert.match(br,/title="[^"]*退注碼只當 7 成現金（c=0\.70）[^"]*EV（c=0\.70）\+26%｜EV（c=1\.0）\+39%/);
   assert.match(br,/近 3 場實際/); assert.match(br,/79\.6%|79\.61%/);
-  assert.match(br,/Bet Return 用同穩膽一樣嘅腿池/);
+  assert.match(br,/目標係推高「全中＋只失一腳（有退注）」機率，所以同 Sportsbet 穩膽 SGM 揀出嚟唔同/);
   assert.doesNotMatch(br,/穩膽入選條件/); assert.doesNotMatch(br,/穩膽 SGM 係「命中率」產品/);
   assert.match(br,/呢張單出嗰陣未有記錄分析數據/);
 });

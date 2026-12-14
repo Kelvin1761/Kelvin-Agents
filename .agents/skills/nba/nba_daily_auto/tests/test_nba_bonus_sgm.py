@@ -67,7 +67,9 @@ def test_platforms_and_prices(tmp_path, monkeypatch):
     assert lb_pick['model_probability'] == pytest.approx(.8 ** 4)
     assert lb_pick['bet_edge'] == pytest.approx(.8 ** 4 - 1 / 3.)
     text = bonus.card('2026-12-07', result['picks'])
-    assert '注單 edge' in text and 'EV（c=0.70）' in text and 'EV（c=1.0）' in text
+    assert '籃板 大 5+' in text and 'reb' not in text
+    assert '模型估全中' in text and '失一腳（有退注）' in text
+    assert '單計全中，模型比賠率估高' in text and '長遠每 $10 預期：用退注碼計' in text
     saved = bonus.freeze('2026-12-07', result, tmp_path / 'records')
     assert saved['picks'][0]['bet_edge'] == lb_pick['bet_edge']
     bad_sb = lambda odds, legs: SimpleNamespace(quote={'status': 'failed'})
@@ -198,3 +200,35 @@ def test_failed_game_is_excluded_from_both_arms(tmp_path, monkeypatch):
                               excluded_tags={'A_B'}, exclude_failed_games=True)
     assert result['picks'] == []
     assert result['game_reasons']['3']['A_B'] == 'ladbrokes_unavailable'
+
+
+def test_card_plain_language_and_chinese_stat_labels():
+    picks = [
+        {
+            'platform': 'Ladbrokes', 'leg_count': 4, 'game_tag': 'TOR_OKC', 'odds': 2.52,
+            'p_win': 0.387, 'p_one_miss': 0.412, 'bet_edge': -0.01, 'ev_bonus': 0.264, 'ev_cash': 0.389,
+            'legs': [
+                {'player': 'Stephen Curry', 'market': 'fg3m', 'line': 2, 'price': 1.35},
+                {'player': 'Scottie Barnes', 'market': 'pts', 'line': 20, 'price': 1.25},
+                {'player': 'Chet Holmgren', 'market': 'reb', 'line': 6, 'price': 1.3},
+                {'player': 'Shai Gilgeous-Alexander', 'market': 'ast', 'line': 4, 'price': None},
+            ],
+        },
+        {
+            'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': 'A_B', 'odds': 2.0,
+            'p_win': 0.5, 'p_one_miss': 0.3, 'bet_edge': 0.0, 'ev_bonus': -0.12, 'ev_cash': -0.05,
+            'legs': [{'player': 'P1', 'market': '3pm', 'line': 1, 'price': 1.2}],
+        },
+    ]
+    text = bonus.card('2026-12-14', picks)
+    assert 'Stephen Curry 三分 大 2+ @1.35' in text
+    assert 'Scottie Barnes 得分 大 20+ @1.25' in text
+    assert 'Chet Holmgren 籃板 大 6+ @1.3' in text
+    assert 'Shai Gilgeous-Alexander 助攻 大 4+ 未有腿價' in text
+    assert 'P1 三分 大 1+ @1.2' in text
+    assert 'fg3m' not in text and '3pm' not in text
+    assert '賠率 2.52 倍' in text
+    assert '模型估全中 38.7%、失一腳（有退注）41.2%｜單計全中，模型比賠率估低 1%' in text
+    assert '長遠每 $10 預期：用退注碼計 +$2.6（當 7 成現金）、當現金計 +$3.9' in text
+    assert '單計全中，模型同賠率持平' in text
+    assert '用退注碼計 -$1.2（當 7 成現金）、當現金計 -$0.5' in text

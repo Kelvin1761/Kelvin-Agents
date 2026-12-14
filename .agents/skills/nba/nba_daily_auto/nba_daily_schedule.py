@@ -1242,13 +1242,12 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         log.step("telegram_featured_card", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
-MARKET_LABEL = {"pts": "得分", "reb": "籃板", "ast": "助攻", "fg3m": "三分"}
+MARKET_LABEL = market_ledger.MARKET_LABEL
 
 
 def _slip_text(legs, odds) -> str:
     def market(leg):
-        name = str(leg.get("market") or leg.get("category") or "").lower().replace("player", "").strip()
-        return MARKET_LABEL.get({"3pm": "fg3m"}.get(name, name), name.upper())
+        return market_ledger.market_label(leg.get("market") or leg.get("category"))
     parts = [f"{l.get('player')} {market(l)} {l.get('line'):g}+"
              for l in legs or [] if isinstance(l.get("line"), (int, float))]
     price = f" @{odds:g}" if isinstance(odds, (int, float)) else ""
