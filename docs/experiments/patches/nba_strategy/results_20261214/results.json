@@ -1,0 +1,5919 @@
+{
+  "meta": {
+    "bootstrap_draws": 2000,
+    "counts": {
+      "dev": {
+        "featured_days": 25,
+        "featured_pending": 0,
+        "featured_projection_sources": {
+          "missing": 0,
+          "reconstructed_season_fit": 11,
+          "sidecar_expect": 96
+        },
+        "featured_settled": 107,
+        "featured_total": 123,
+        "featured_void": 16,
+        "milestone_days": 44,
+        "milestone_settled": 68768,
+        "milestone_void": 2697,
+        "ou_two_way_days": 44,
+        "ou_two_way_settled": 11108,
+        "ou_two_way_void": 404
+      },
+      "holdout_counts_only": {
+        "date_range": [
+          "2026-12-08",
+          "2026-12-14"
+        ],
+        "featured_by_market": {
+          "ast": 3,
+          "fg3m": 4,
+          "pts": 5,
+          "reb": 9
+        },
+        "featured_by_side": {
+          "over": 4,
+          "under": 17
+        },
+        "featured_days": 6,
+        "featured_pending": 0,
+        "featured_settled": 18,
+        "featured_total": 21,
+        "featured_void": 3,
+        "milestone_days": 6,
+        "milestone_settled": 7398,
+        "milestone_void": 230,
+        "note": "day > dev_until: sample counts only; zero performance metrics computed",
+        "ou_two_way_days": 6,
+        "ou_two_way_settled": 1190,
+        "ou_two_way_void": 30
+      }
+    },
+    "data_roots": {
+      "analysis_roots": [
+        "/Users/imac/WongChoiData/Wong Choi NBA Analysis"
+      ],
+      "ledger_root": "/Users/imac/WongChoiData/NBA_Market_Eval"
+    },
+    "dev_date_ranges": {
+      "featured": [
+        "2026-11-11",
+        "2026-12-07"
+      ],
+      "milestone_legs": [
+        "2026-10-21",
+        "2026-12-07"
+      ],
+      "ou_two_way_legs": [
+        "2026-10-21",
+        "2026-12-07"
+      ]
+    },
+    "dev_until": "2026-12-07",
+    "generated_at": "2026-12-14T11:02:50.669507+00:00",
+    "seed": 20261214
+  },
+  "section_a_featured_buffer": {
+    "by_buffer_bucket": {
+      "0.5–1": {
+        "avg_odds": 1.7249,
+        "days": 20,
+        "hit_rate": 0.6098,
+        "hit_rate_ci95": [
+          0.4595,
+          0.7368
+        ],
+        "losses": 16,
+        "lost_by_1_n": 6,
+        "lost_by_1_of_all": 0.1463,
+        "lost_by_1_of_all_ci95": [
+          0.0541,
+          0.2368
+        ],
+        "lost_by_1_of_losses": 0.375,
+        "lost_by_1_of_losses_ci95": [
+          0.1765,
+          0.5625
+        ],
+        "n": 41,
+        "negative_buffer_n": 0,
+        "roi": 0.0429,
+        "roi_ci95": [
+          -0.221,
+          0.2728
+        ],
+        "roi_se_boot": 0.124573,
+        "wins": 25
+      },
+      "1–2": {
+        "avg_odds": 1.7867,
+        "days": 15,
+        "hit_rate": 0.6111,
+        "hit_rate_ci95": [
+          0.35,
+          0.8333
+        ],
+        "losses": 7,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 18,
+        "negative_buffer_n": 0,
+        "roi": 0.0761,
+        "roi_ci95": [
+          -0.395,
+          0.4706
+        ],
+        "roi_se_boot": 0.218719,
+        "wins": 11
+      },
+      "2–3": {
+        "avg_odds": 1.7967,
+        "days": 5,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.3333,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 6,
+        "negative_buffer_n": 0,
+        "roi": 0.1983,
+        "roi_ci95": [
+          -0.3917,
+          0.784
+        ],
+        "roi_se_boot": 0.293087,
+        "wins": 4
+      },
+      "<0.5": {
+        "avg_odds": 1.8767,
+        "days": 19,
+        "hit_rate": 0.4872,
+        "hit_rate_ci95": [
+          0.3158,
+          0.6591
+        ],
+        "losses": 20,
+        "lost_by_1_n": 6,
+        "lost_by_1_of_all": 0.1538,
+        "lost_by_1_of_all_ci95": [
+          0.0426,
+          0.3125
+        ],
+        "lost_by_1_of_losses": 0.3,
+        "lost_by_1_of_losses_ci95": [
+          0.0909,
+          0.55
+        ],
+        "n": 39,
+        "negative_buffer_n": 12,
+        "roi": -0.1049,
+        "roi_ci95": [
+          -0.426,
+          0.2095
+        ],
+        "roi_se_boot": 0.163117,
+        "wins": 19
+      },
+      "missing": {
+        "avg_odds": null,
+        "days": 0,
+        "hit_rate": null,
+        "hit_rate_ci95": [
+          null,
+          null
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": null,
+        "lost_by_1_of_all_ci95": [
+          null,
+          null
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 0,
+        "negative_buffer_n": 0,
+        "roi": null,
+        "roi_ci95": [
+          null,
+          null
+        ],
+        "roi_se_boot": null,
+        "wins": 0
+      },
+      "≥3": {
+        "avg_odds": 1.8133,
+        "days": 3,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": 0.8133,
+        "roi_ci95": [
+          0.68,
+          0.96
+        ],
+        "roi_se_boot": 0.06707,
+        "wins": 3
+      }
+    },
+    "by_buffer_x_side": [
+      {
+        "avg_odds": 1.8767,
+        "buffer": "<0.5",
+        "days": 19,
+        "hit_rate": 0.4872,
+        "hit_rate_ci95": [
+          0.3158,
+          0.6591
+        ],
+        "losses": 20,
+        "lost_by_1_n": 6,
+        "lost_by_1_of_all": 0.1538,
+        "lost_by_1_of_all_ci95": [
+          0.0426,
+          0.3125
+        ],
+        "lost_by_1_of_losses": 0.3,
+        "lost_by_1_of_losses_ci95": [
+          0.0909,
+          0.55
+        ],
+        "n": 39,
+        "negative_buffer_n": 12,
+        "roi": -0.1049,
+        "roi_ci95": [
+          -0.426,
+          0.2095
+        ],
+        "roi_se_boot": 0.163117,
+        "side": "under",
+        "wins": 19
+      },
+      {
+        "avg_odds": 1.7249,
+        "buffer": "0.5–1",
+        "days": 20,
+        "hit_rate": 0.6098,
+        "hit_rate_ci95": [
+          0.4595,
+          0.7368
+        ],
+        "losses": 16,
+        "lost_by_1_n": 6,
+        "lost_by_1_of_all": 0.1463,
+        "lost_by_1_of_all_ci95": [
+          0.0541,
+          0.2368
+        ],
+        "lost_by_1_of_losses": 0.375,
+        "lost_by_1_of_losses_ci95": [
+          0.1765,
+          0.5625
+        ],
+        "n": 41,
+        "negative_buffer_n": 0,
+        "roi": 0.0429,
+        "roi_ci95": [
+          -0.221,
+          0.2728
+        ],
+        "roi_se_boot": 0.124573,
+        "side": "under",
+        "wins": 25
+      },
+      {
+        "avg_odds": 1.7867,
+        "buffer": "1–2",
+        "days": 15,
+        "hit_rate": 0.6111,
+        "hit_rate_ci95": [
+          0.35,
+          0.8333
+        ],
+        "losses": 7,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 18,
+        "negative_buffer_n": 0,
+        "roi": 0.0761,
+        "roi_ci95": [
+          -0.395,
+          0.4706
+        ],
+        "roi_se_boot": 0.218719,
+        "side": "under",
+        "wins": 11
+      },
+      {
+        "avg_odds": 1.7967,
+        "buffer": "2–3",
+        "days": 5,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.3333,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 6,
+        "negative_buffer_n": 0,
+        "roi": 0.1983,
+        "roi_ci95": [
+          -0.3917,
+          0.784
+        ],
+        "roi_se_boot": 0.293087,
+        "side": "under",
+        "wins": 4
+      },
+      {
+        "avg_odds": 1.8133,
+        "buffer": "≥3",
+        "days": 3,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": 0.8133,
+        "roi_ci95": [
+          0.68,
+          0.96
+        ],
+        "roi_se_boot": 0.06707,
+        "side": "under",
+        "wins": 3
+      }
+    ],
+    "by_buffer_x_stat": [
+      {
+        "avg_odds": 1.8933,
+        "buffer": "<0.5",
+        "days": 5,
+        "hit_rate": 0.8333,
+        "hit_rate_ci95": [
+          0.4,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 6,
+        "negative_buffer_n": 2,
+        "roi": 0.5733,
+        "roi_ci95": [
+          -0.26,
+          0.9343
+        ],
+        "roi_se_boot": 0.318214,
+        "stat": "pts",
+        "wins": 5
+      },
+      {
+        "avg_odds": 2.1,
+        "buffer": "<0.5",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 1,
+        "lost_by_1_of_all": 1.0,
+        "lost_by_1_of_all_ci95": [
+          1.0,
+          1.0
+        ],
+        "lost_by_1_of_losses": 1.0,
+        "lost_by_1_of_losses_ci95": [
+          1.0,
+          1.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "stat": "reb",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.859,
+        "buffer": "<0.5",
+        "days": 15,
+        "hit_rate": 0.4516,
+        "hit_rate_ci95": [
+          0.2353,
+          0.6667
+        ],
+        "losses": 17,
+        "lost_by_1_n": 4,
+        "lost_by_1_of_all": 0.129,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.3077
+        ],
+        "lost_by_1_of_losses": 0.2353,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.5
+        ],
+        "n": 31,
+        "negative_buffer_n": 10,
+        "roi": -0.1784,
+        "roi_ci95": [
+          -0.5724,
+          0.2109
+        ],
+        "roi_se_boot": 0.198783,
+        "stat": "ast",
+        "wins": 14
+      },
+      {
+        "avg_odds": 2.1,
+        "buffer": "<0.5",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 1,
+        "lost_by_1_of_all": 1.0,
+        "lost_by_1_of_all_ci95": [
+          1.0,
+          1.0
+        ],
+        "lost_by_1_of_losses": 1.0,
+        "lost_by_1_of_losses_ci95": [
+          1.0,
+          1.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "stat": "fg3m",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.856,
+        "buffer": "0.5–1",
+        "days": 5,
+        "hit_rate": 0.6,
+        "hit_rate_ci95": [
+          0.2,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 5,
+        "negative_buffer_n": 0,
+        "roi": 0.092,
+        "roi_ci95": [
+          -0.644,
+          0.828
+        ],
+        "roi_se_boot": 0.40036,
+        "stat": "pts",
+        "wins": 3
+      },
+      {
+        "avg_odds": 1.8356,
+        "buffer": "0.5–1",
+        "days": 7,
+        "hit_rate": 0.4444,
+        "hit_rate_ci95": [
+          0.1429,
+          0.7778
+        ],
+        "losses": 5,
+        "lost_by_1_n": 3,
+        "lost_by_1_of_all": 0.3333,
+        "lost_by_1_of_all_ci95": [
+          0.1111,
+          0.6667
+        ],
+        "lost_by_1_of_losses": 0.6,
+        "lost_by_1_of_losses_ci95": [
+          0.2,
+          1.0
+        ],
+        "n": 9,
+        "negative_buffer_n": 0,
+        "roi": -0.2311,
+        "roi_ci95": [
+          -0.7429,
+          0.3733
+        ],
+        "roi_se_boot": 0.265379,
+        "stat": "reb",
+        "wins": 4
+      },
+      {
+        "avg_odds": 1.675,
+        "buffer": "0.5–1",
+        "days": 15,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.4545,
+          0.84
+        ],
+        "losses": 8,
+        "lost_by_1_n": 3,
+        "lost_by_1_of_all": 0.125,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.2778
+        ],
+        "lost_by_1_of_losses": 0.375,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.7
+        ],
+        "n": 24,
+        "negative_buffer_n": 0,
+        "roi": 0.1392,
+        "roi_ci95": [
+          -0.2192,
+          0.4435
+        ],
+        "roi_se_boot": 0.166689,
+        "stat": "ast",
+        "wins": 16
+      },
+      {
+        "avg_odds": 1.5733,
+        "buffer": "0.5–1",
+        "days": 2,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.0,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": 0.0133,
+        "roi_ci95": [
+          -1.0,
+          0.52
+        ],
+        "roi_se_boot": 0.557123,
+        "stat": "fg3m",
+        "wins": 2
+      },
+      {
+        "avg_odds": 1.8625,
+        "buffer": "1–2",
+        "days": 8,
+        "hit_rate": 0.625,
+        "hit_rate_ci95": [
+          0.25,
+          0.875
+        ],
+        "losses": 3,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 8,
+        "negative_buffer_n": 0,
+        "roi": 0.1763,
+        "roi_ci95": [
+          -0.5225,
+          0.7125
+        ],
+        "roi_se_boot": 0.320349,
+        "stat": "pts",
+        "wins": 5
+      },
+      {
+        "avg_odds": 1.8,
+        "buffer": "1–2",
+        "days": 2,
+        "hit_rate": 0.3333,
+        "hit_rate_ci95": [
+          0.0,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": -0.4533,
+        "roi_ci95": [
+          -1.0,
+          0.64
+        ],
+        "roi_se_boot": 0.601107,
+        "stat": "reb",
+        "wins": 1
+      },
+      {
+        "avg_odds": 1.6943,
+        "buffer": "1–2",
+        "days": 7,
+        "hit_rate": 0.7143,
+        "hit_rate_ci95": [
+          0.2857,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 7,
+        "negative_buffer_n": 0,
+        "roi": 0.1886,
+        "roi_ci95": [
+          -0.5086,
+          0.6886
+        ],
+        "roi_se_boot": 0.293949,
+        "stat": "ast",
+        "wins": 5
+      },
+      {
+        "avg_odds": 1.804,
+        "buffer": "2–3",
+        "days": 5,
+        "hit_rate": 0.8,
+        "hit_rate_ci95": [
+          0.4,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 5,
+        "negative_buffer_n": 0,
+        "roi": 0.438,
+        "roi_ci95": [
+          -0.288,
+          0.82
+        ],
+        "roi_se_boot": 0.32377,
+        "stat": "pts",
+        "wins": 4
+      },
+      {
+        "avg_odds": 1.76,
+        "buffer": "2–3",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "stat": "ast",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.88,
+        "buffer": "≥3",
+        "days": 2,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 2,
+        "negative_buffer_n": 0,
+        "roi": 0.88,
+        "roi_ci95": [
+          0.8,
+          0.96
+        ],
+        "roi_se_boot": 0.057118,
+        "stat": "pts",
+        "wins": 2
+      },
+      {
+        "avg_odds": 1.68,
+        "buffer": "≥3",
+        "days": 1,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": 0.68,
+        "roi_ci95": [
+          0.68,
+          0.68
+        ],
+        "roi_se_boot": 0.0,
+        "stat": "reb",
+        "wins": 1
+      }
+    ],
+    "by_buffer_x_stat_x_side": [
+      {
+        "avg_odds": 1.8933,
+        "buffer": "<0.5",
+        "days": 5,
+        "hit_rate": 0.8333,
+        "hit_rate_ci95": [
+          0.4,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 6,
+        "negative_buffer_n": 2,
+        "roi": 0.5733,
+        "roi_ci95": [
+          -0.26,
+          0.9343
+        ],
+        "roi_se_boot": 0.318214,
+        "side": "under",
+        "stat": "pts",
+        "wins": 5
+      },
+      {
+        "avg_odds": 2.1,
+        "buffer": "<0.5",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 1,
+        "lost_by_1_of_all": 1.0,
+        "lost_by_1_of_all_ci95": [
+          1.0,
+          1.0
+        ],
+        "lost_by_1_of_losses": 1.0,
+        "lost_by_1_of_losses_ci95": [
+          1.0,
+          1.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "side": "under",
+        "stat": "reb",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.859,
+        "buffer": "<0.5",
+        "days": 15,
+        "hit_rate": 0.4516,
+        "hit_rate_ci95": [
+          0.2353,
+          0.6667
+        ],
+        "losses": 17,
+        "lost_by_1_n": 4,
+        "lost_by_1_of_all": 0.129,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.3077
+        ],
+        "lost_by_1_of_losses": 0.2353,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.5
+        ],
+        "n": 31,
+        "negative_buffer_n": 10,
+        "roi": -0.1784,
+        "roi_ci95": [
+          -0.5724,
+          0.2109
+        ],
+        "roi_se_boot": 0.198783,
+        "side": "under",
+        "stat": "ast",
+        "wins": 14
+      },
+      {
+        "avg_odds": 2.1,
+        "buffer": "<0.5",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 1,
+        "lost_by_1_of_all": 1.0,
+        "lost_by_1_of_all_ci95": [
+          1.0,
+          1.0
+        ],
+        "lost_by_1_of_losses": 1.0,
+        "lost_by_1_of_losses_ci95": [
+          1.0,
+          1.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "side": "under",
+        "stat": "fg3m",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.856,
+        "buffer": "0.5–1",
+        "days": 5,
+        "hit_rate": 0.6,
+        "hit_rate_ci95": [
+          0.2,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 5,
+        "negative_buffer_n": 0,
+        "roi": 0.092,
+        "roi_ci95": [
+          -0.644,
+          0.828
+        ],
+        "roi_se_boot": 0.40036,
+        "side": "under",
+        "stat": "pts",
+        "wins": 3
+      },
+      {
+        "avg_odds": 1.8356,
+        "buffer": "0.5–1",
+        "days": 7,
+        "hit_rate": 0.4444,
+        "hit_rate_ci95": [
+          0.1429,
+          0.7778
+        ],
+        "losses": 5,
+        "lost_by_1_n": 3,
+        "lost_by_1_of_all": 0.3333,
+        "lost_by_1_of_all_ci95": [
+          0.1111,
+          0.6667
+        ],
+        "lost_by_1_of_losses": 0.6,
+        "lost_by_1_of_losses_ci95": [
+          0.2,
+          1.0
+        ],
+        "n": 9,
+        "negative_buffer_n": 0,
+        "roi": -0.2311,
+        "roi_ci95": [
+          -0.7429,
+          0.3733
+        ],
+        "roi_se_boot": 0.265379,
+        "side": "under",
+        "stat": "reb",
+        "wins": 4
+      },
+      {
+        "avg_odds": 1.675,
+        "buffer": "0.5–1",
+        "days": 15,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.4545,
+          0.84
+        ],
+        "losses": 8,
+        "lost_by_1_n": 3,
+        "lost_by_1_of_all": 0.125,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.2778
+        ],
+        "lost_by_1_of_losses": 0.375,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.7
+        ],
+        "n": 24,
+        "negative_buffer_n": 0,
+        "roi": 0.1392,
+        "roi_ci95": [
+          -0.2192,
+          0.4435
+        ],
+        "roi_se_boot": 0.166689,
+        "side": "under",
+        "stat": "ast",
+        "wins": 16
+      },
+      {
+        "avg_odds": 1.5733,
+        "buffer": "0.5–1",
+        "days": 2,
+        "hit_rate": 0.6667,
+        "hit_rate_ci95": [
+          0.0,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": 0.0133,
+        "roi_ci95": [
+          -1.0,
+          0.52
+        ],
+        "roi_se_boot": 0.557123,
+        "side": "under",
+        "stat": "fg3m",
+        "wins": 2
+      },
+      {
+        "avg_odds": 1.8625,
+        "buffer": "1–2",
+        "days": 8,
+        "hit_rate": 0.625,
+        "hit_rate_ci95": [
+          0.25,
+          0.875
+        ],
+        "losses": 3,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 8,
+        "negative_buffer_n": 0,
+        "roi": 0.1763,
+        "roi_ci95": [
+          -0.5225,
+          0.7125
+        ],
+        "roi_se_boot": 0.320349,
+        "side": "under",
+        "stat": "pts",
+        "wins": 5
+      },
+      {
+        "avg_odds": 1.8,
+        "buffer": "1–2",
+        "days": 2,
+        "hit_rate": 0.3333,
+        "hit_rate_ci95": [
+          0.0,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 3,
+        "negative_buffer_n": 0,
+        "roi": -0.4533,
+        "roi_ci95": [
+          -1.0,
+          0.64
+        ],
+        "roi_se_boot": 0.601107,
+        "side": "under",
+        "stat": "reb",
+        "wins": 1
+      },
+      {
+        "avg_odds": 1.6943,
+        "buffer": "1–2",
+        "days": 7,
+        "hit_rate": 0.7143,
+        "hit_rate_ci95": [
+          0.2857,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 7,
+        "negative_buffer_n": 0,
+        "roi": 0.1886,
+        "roi_ci95": [
+          -0.5086,
+          0.6886
+        ],
+        "roi_se_boot": 0.293949,
+        "side": "under",
+        "stat": "ast",
+        "wins": 5
+      },
+      {
+        "avg_odds": 1.804,
+        "buffer": "2–3",
+        "days": 5,
+        "hit_rate": 0.8,
+        "hit_rate_ci95": [
+          0.4,
+          1.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 5,
+        "negative_buffer_n": 0,
+        "roi": 0.438,
+        "roi_ci95": [
+          -0.288,
+          0.82
+        ],
+        "roi_se_boot": 0.32377,
+        "side": "under",
+        "stat": "pts",
+        "wins": 4
+      },
+      {
+        "avg_odds": 1.76,
+        "buffer": "2–3",
+        "days": 1,
+        "hit_rate": 0.0,
+        "hit_rate_ci95": [
+          0.0,
+          0.0
+        ],
+        "losses": 1,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": -1.0,
+        "roi_ci95": [
+          -1.0,
+          -1.0
+        ],
+        "roi_se_boot": 0.0,
+        "side": "under",
+        "stat": "ast",
+        "wins": 0
+      },
+      {
+        "avg_odds": 1.88,
+        "buffer": "≥3",
+        "days": 2,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 2,
+        "negative_buffer_n": 0,
+        "roi": 0.88,
+        "roi_ci95": [
+          0.8,
+          0.96
+        ],
+        "roi_se_boot": 0.057118,
+        "side": "under",
+        "stat": "pts",
+        "wins": 2
+      },
+      {
+        "avg_odds": 1.68,
+        "buffer": "≥3",
+        "days": 1,
+        "hit_rate": 1.0,
+        "hit_rate_ci95": [
+          1.0,
+          1.0
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 1,
+        "negative_buffer_n": 0,
+        "roi": 0.68,
+        "roi_ci95": [
+          0.68,
+          0.68
+        ],
+        "roi_se_boot": 0.0,
+        "side": "under",
+        "stat": "reb",
+        "wins": 1
+      }
+    ],
+    "by_side": {
+      "over": {
+        "avg_odds": null,
+        "days": 0,
+        "hit_rate": null,
+        "hit_rate_ci95": [
+          null,
+          null
+        ],
+        "losses": 0,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": null,
+        "lost_by_1_of_all_ci95": [
+          null,
+          null
+        ],
+        "lost_by_1_of_losses": null,
+        "lost_by_1_of_losses_ci95": [
+          null,
+          null
+        ],
+        "n": 0,
+        "negative_buffer_n": 0,
+        "roi": null,
+        "roi_ci95": [
+          null,
+          null
+        ],
+        "roi_se_boot": null,
+        "wins": 0
+      },
+      "under": {
+        "avg_odds": 1.7971,
+        "days": 25,
+        "hit_rate": 0.5794,
+        "hit_rate_ci95": [
+          0.4674,
+          0.6752
+        ],
+        "losses": 45,
+        "lost_by_1_n": 12,
+        "lost_by_1_of_all": 0.1121,
+        "lost_by_1_of_all_ci95": [
+          0.0579,
+          0.1744
+        ],
+        "lost_by_1_of_losses": 0.2667,
+        "lost_by_1_of_losses_ci95": [
+          0.1395,
+          0.4
+        ],
+        "n": 107,
+        "negative_buffer_n": 12,
+        "roi": 0.025,
+        "roi_ci95": [
+          -0.1732,
+          0.1925
+        ],
+        "roi_se_boot": 0.094243,
+        "wins": 62
+      }
+    },
+    "by_stat": {
+      "ast": {
+        "avg_odds": 1.769,
+        "days": 21,
+        "hit_rate": 0.5556,
+        "hit_rate_ci95": [
+          0.4091,
+          0.6901
+        ],
+        "losses": 28,
+        "lost_by_1_n": 7,
+        "lost_by_1_of_all": 0.1111,
+        "lost_by_1_of_all_ci95": [
+          0.0423,
+          0.2069
+        ],
+        "lost_by_1_of_losses": 0.25,
+        "lost_by_1_of_losses_ci95": [
+          0.1034,
+          0.4167
+        ],
+        "n": 63,
+        "negative_buffer_n": 10,
+        "roi": -0.0297,
+        "roi_ci95": [
+          -0.2939,
+          0.2077
+        ],
+        "roi_se_boot": 0.13005,
+        "wins": 35
+      },
+      "fg3m": {
+        "avg_odds": 1.705,
+        "days": 2,
+        "hit_rate": 0.5,
+        "hit_rate_ci95": [
+          0.0,
+          1.0
+        ],
+        "losses": 2,
+        "lost_by_1_n": 1,
+        "lost_by_1_of_all": 0.25,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.5
+        ],
+        "lost_by_1_of_losses": 0.5,
+        "lost_by_1_of_losses_ci95": [
+          0.5,
+          0.5
+        ],
+        "n": 4,
+        "negative_buffer_n": 0,
+        "roi": -0.24,
+        "roi_ci95": [
+          -1.0,
+          0.52
+        ],
+        "roi_se_boot": 0.542618,
+        "wins": 2
+      },
+      "pts": {
+        "avg_odds": 1.8585,
+        "days": 17,
+        "hit_rate": 0.7308,
+        "hit_rate_ci95": [
+          0.5263,
+          0.8889
+        ],
+        "losses": 7,
+        "lost_by_1_n": 0,
+        "lost_by_1_of_all": 0.0,
+        "lost_by_1_of_all_ci95": [
+          0.0,
+          0.0
+        ],
+        "lost_by_1_of_losses": 0.0,
+        "lost_by_1_of_losses_ci95": [
+          0.0,
+          0.0
+        ],
+        "n": 26,
+        "negative_buffer_n": 2,
+        "roi": 0.3562,
+        "roi_ci95": [
+          -0.0136,
+          0.6411
+        ],
+        "roi_se_boot": 0.163253,
+        "wins": 19
+      },
+      "reb": {
+        "avg_odds": 1.8357,
+        "days": 9,
+        "hit_rate": 0.4286,
+        "hit_rate_ci95": [
+          0.1818,
+          0.6667
+        ],
+        "losses": 8,
+        "lost_by_1_n": 4,
+        "lost_by_1_of_all": 0.2857,
+        "lost_by_1_of_all_ci95": [
+          0.0833,
+          0.5333
+        ],
+        "lost_by_1_of_losses": 0.5,
+        "lost_by_1_of_losses_ci95": [
+          0.1667,
+          1.0
+        ],
+        "n": 14,
+        "negative_buffer_n": 0,
+        "roi": -0.2686,
+        "roi_ci95": [
+          -0.6982,
+          0.1387
+        ],
+        "roi_se_boot": 0.210908,
+        "wins": 6
+      }
+    },
+    "candidate_rules": {
+      "baseline_all": {
+        "label": "全部精選（基線）",
+        "multi_2_all_combos": {
+          "avg_odds": 3.2155,
+          "days": 24,
+          "hit_rate": 0.4211,
+          "hit_rate_ci95": [
+            0.28,
+            0.5644
+          ],
+          "n": 209,
+          "roi": 0.3233,
+          "roi_ci95": [
+            -0.1306,
+            0.7803
+          ],
+          "roi_se_boot": 0.236993,
+          "wins": 88
+        },
+        "multi_2_top": {
+          "avg_odds": 3.1044,
+          "days": 24,
+          "hit_rate": 0.3333,
+          "hit_rate_ci95": [
+            0.1667,
+            0.5417
+          ],
+          "n": 24,
+          "roi": -0.0105,
+          "roi_ci95": [
+            -0.517,
+            0.5954
+          ],
+          "roi_se_boot": 0.292415,
+          "wins": 8
+        },
+        "multi_3_all_combos": {
+          "avg_odds": 5.7602,
+          "days": 21,
+          "hit_rate": 0.3265,
+          "hit_rate_ci95": [
+            0.1452,
+            0.5532
+          ],
+          "n": 245,
+          "roi": 0.8441,
+          "roi_ci95": [
+            -0.2126,
+            2.1227
+          ],
+          "roi_se_boot": 0.624369,
+          "wins": 80
+        },
+        "multi_3_top": {
+          "avg_odds": 5.3883,
+          "days": 21,
+          "hit_rate": 0.2381,
+          "hit_rate_ci95": [
+            0.0476,
+            0.4286
+          ],
+          "n": 21,
+          "roi": 0.2892,
+          "roi_ci95": [
+            -0.6949,
+            1.4007
+          ],
+          "roi_se_boot": 0.51777,
+          "wins": 5
+        },
+        "single": {
+          "avg_odds": 1.7971,
+          "days": 25,
+          "hit_rate": 0.5794,
+          "hit_rate_ci95": [
+            0.4674,
+            0.6752
+          ],
+          "losses": 45,
+          "lost_by_1_n": 12,
+          "lost_by_1_of_all": 0.1121,
+          "lost_by_1_of_all_ci95": [
+            0.0579,
+            0.1744
+          ],
+          "lost_by_1_of_losses": 0.2667,
+          "lost_by_1_of_losses_ci95": [
+            0.1395,
+            0.4
+          ],
+          "n": 107,
+          "negative_buffer_n": 12,
+          "roi": 0.025,
+          "roi_ci95": [
+            -0.1732,
+            0.1925
+          ],
+          "roi_se_boot": 0.094243,
+          "wins": 62
+        }
+      },
+      "buffer_ge_1": {
+        "label": "帶方向緩衝 ≥ 1.0",
+        "multi_2_all_combos": {
+          "avg_odds": 3.2225,
+          "days": 7,
+          "hit_rate": 0.5,
+          "hit_rate_ci95": [
+            0.25,
+            0.75
+          ],
+          "n": 12,
+          "roi": 0.5523,
+          "roi_ci95": [
+            -0.1753,
+            1.2901
+          ],
+          "roi_se_boot": 0.392817,
+          "wins": 6
+        },
+        "multi_2_top": {
+          "avg_odds": 3.1922,
+          "days": 7,
+          "hit_rate": 0.4286,
+          "hit_rate_ci95": [
+            0.1429,
+            0.8571
+          ],
+          "n": 7,
+          "roi": 0.2469,
+          "roi_ci95": [
+            -0.5877,
+            1.4843
+          ],
+          "roi_se_boot": 0.547055,
+          "wins": 3
+        },
+        "multi_3_all_combos": {
+          "avg_odds": 5.8545,
+          "days": 1,
+          "hit_rate": 0.25,
+          "hit_rate_ci95": [
+            0.25,
+            0.25
+          ],
+          "n": 4,
+          "roi": 0.4985,
+          "roi_ci95": [
+            0.4985,
+            0.4985
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 1
+        },
+        "multi_3_top": {
+          "avg_odds": 5.8608,
+          "days": 1,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 1,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.7919,
+          "days": 18,
+          "hit_rate": 0.6667,
+          "hit_rate_ci95": [
+            0.48,
+            0.8333
+          ],
+          "losses": 9,
+          "lost_by_1_n": 0,
+          "lost_by_1_of_all": 0.0,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.0
+          ],
+          "lost_by_1_of_losses": 0.0,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 27,
+          "negative_buffer_n": 0,
+          "roi": 0.1852,
+          "roi_ci95": [
+            -0.145,
+            0.4732
+          ],
+          "roi_se_boot": 0.15753,
+          "wins": 18
+        }
+      },
+      "buffer_ge_1_5": {
+        "label": "帶方向緩衝 ≥ 1.5",
+        "multi_2_all_combos": {
+          "avg_odds": 3.392,
+          "days": 2,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 2,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_2_top": {
+          "avg_odds": 3.392,
+          "days": 2,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 2,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_3_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.7967,
+          "days": 10,
+          "hit_rate": 0.5833,
+          "hit_rate_ci95": [
+            0.3333,
+            0.8182
+          ],
+          "losses": 5,
+          "lost_by_1_n": 0,
+          "lost_by_1_of_all": 0.0,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.0
+          ],
+          "lost_by_1_of_losses": 0.0,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 12,
+          "negative_buffer_n": 0,
+          "roi": 0.0525,
+          "roi_ci95": [
+            -0.3733,
+            0.4582
+          ],
+          "roi_se_boot": 0.208728,
+          "wins": 7
+        }
+      },
+      "buffer_ge_2": {
+        "label": "帶方向緩衝 ≥ 2.0",
+        "multi_2_all_combos": {
+          "avg_odds": 3.256,
+          "days": 1,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 1,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_2_top": {
+          "avg_odds": 3.256,
+          "days": 1,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 1,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_3_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.8022,
+          "days": 8,
+          "hit_rate": 0.7778,
+          "hit_rate_ci95": [
+            0.5455,
+            1.0
+          ],
+          "losses": 2,
+          "lost_by_1_n": 0,
+          "lost_by_1_of_all": 0.0,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.0
+          ],
+          "lost_by_1_of_losses": 0.0,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 9,
+          "negative_buffer_n": 0,
+          "roi": 0.4033,
+          "roi_ci95": [
+            -0.0227,
+            0.8175
+          ],
+          "roi_se_boot": 0.224055,
+          "wins": 7
+        }
+      },
+      "z_ge_0_5": {
+        "label": "z ≥ 0.5（用項目殘差 SD）",
+        "multi_2_all_combos": {
+          "avg_odds": 3.2928,
+          "days": 1,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 1,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_2_top": {
+          "avg_odds": 3.2928,
+          "days": 1,
+          "hit_rate": 0.0,
+          "hit_rate_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 1,
+          "roi": -1.0,
+          "roi_ci95": [
+            -1.0,
+            -1.0
+          ],
+          "roi_se_boot": 0.0,
+          "wins": 0
+        },
+        "multi_3_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.7444,
+          "days": 8,
+          "hit_rate": 0.5556,
+          "hit_rate_ci95": [
+            0.25,
+            0.875
+          ],
+          "losses": 4,
+          "lost_by_1_n": 0,
+          "lost_by_1_of_all": 0.0,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.0
+          ],
+          "lost_by_1_of_losses": 0.0,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 9,
+          "negative_buffer_n": 0,
+          "roi": -0.0311,
+          "roi_ci95": [
+            -0.585,
+            0.48
+          ],
+          "roi_se_boot": 0.256101,
+          "wins": 5
+        }
+      },
+      "z_ge_0_5_actual_sd": {
+        "label": "z ≥ 0.5（敏感度：項目實際值 SD）",
+        "multi_2_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_2_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.756,
+          "days": 5,
+          "hit_rate": 0.4,
+          "hit_rate_ci95": [
+            0.0,
+            0.8
+          ],
+          "losses": 3,
+          "lost_by_1_n": 0,
+          "lost_by_1_of_all": 0.0,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.0
+          ],
+          "lost_by_1_of_losses": 0.0,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.0
+          ],
+          "n": 5,
+          "negative_buffer_n": 0,
+          "roi": -0.304,
+          "roi_ci95": [
+            -1.0,
+            0.416
+          ],
+          "roi_se_boot": 0.385502,
+          "wins": 2
+        }
+      },
+      "z_ge_0_5_nb_sd": {
+        "label": "z ≥ 0.5（敏感度：每注 NB 模型 SD）",
+        "multi_2_all_combos": {
+          "avg_odds": 2.8469,
+          "days": 3,
+          "hit_rate": 0.6667,
+          "hit_rate_ci95": [
+            0.0,
+            1.0
+          ],
+          "n": 3,
+          "roi": 0.7493,
+          "roi_ci95": [
+            -1.0,
+            1.952
+          ],
+          "roi_se_boot": 0.735106,
+          "wins": 2
+        },
+        "multi_2_top": {
+          "avg_odds": 2.8469,
+          "days": 3,
+          "hit_rate": 0.6667,
+          "hit_rate_ci95": [
+            0.0,
+            1.0
+          ],
+          "n": 3,
+          "roi": 0.7493,
+          "roi_ci95": [
+            -1.0,
+            1.952
+          ],
+          "roi_se_boot": 0.735106,
+          "wins": 2
+        },
+        "multi_3_all_combos": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "multi_3_top": {
+          "avg_odds": null,
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ],
+          "roi_se_boot": null,
+          "wins": 0
+        },
+        "single": {
+          "avg_odds": 1.7053,
+          "days": 14,
+          "hit_rate": 0.6471,
+          "hit_rate_ci95": [
+            0.4,
+            0.875
+          ],
+          "losses": 6,
+          "lost_by_1_n": 1,
+          "lost_by_1_of_all": 0.0588,
+          "lost_by_1_of_all_ci95": [
+            0.0,
+            0.2
+          ],
+          "lost_by_1_of_losses": 0.1667,
+          "lost_by_1_of_losses_ci95": [
+            0.0,
+            0.5556
+          ],
+          "n": 17,
+          "negative_buffer_n": 0,
+          "roi": 0.0906,
+          "roi_ci95": [
+            -0.3187,
+            0.4541
+          ],
+          "roi_se_boot": 0.1963,
+          "wins": 11
+        }
+      }
+    },
+    "overall": {
+      "avg_odds": 1.7971,
+      "days": 25,
+      "hit_rate": 0.5794,
+      "hit_rate_ci95": [
+        0.4674,
+        0.6752
+      ],
+      "losses": 45,
+      "lost_by_1_n": 12,
+      "lost_by_1_of_all": 0.1121,
+      "lost_by_1_of_all_ci95": [
+        0.0579,
+        0.1744
+      ],
+      "lost_by_1_of_losses": 0.2667,
+      "lost_by_1_of_losses_ci95": [
+        0.1395,
+        0.4
+      ],
+      "n": 107,
+      "negative_buffer_n": 12,
+      "roi": 0.025,
+      "roi_ci95": [
+        -0.1732,
+        0.1925
+      ],
+      "roi_se_boot": 0.094243,
+      "wins": 62
+    },
+    "stat_sd_dev": {
+      "by_stat": {
+        "ast": {
+          "actual_sd": 2.729,
+          "n_residuals": 63,
+          "nb_ref_sd": 2.2321,
+          "sd": 2.2094,
+          "source": "dev_residual_sd"
+        },
+        "fg3m": {
+          "actual_sd": 2.1602,
+          "n_residuals": 4,
+          "nb_ref_sd": 1.6197,
+          "sd": 1.6197,
+          "source": "nb_ref_sd_fallback"
+        },
+        "pts": {
+          "actual_sd": 8.1671,
+          "n_residuals": 26,
+          "nb_ref_sd": 6.608,
+          "sd": 6.393,
+          "source": "dev_residual_sd"
+        },
+        "reb": {
+          "actual_sd": 4.2095,
+          "n_residuals": 14,
+          "nb_ref_sd": 2.867,
+          "sd": 2.3885,
+          "source": "dev_residual_sd"
+        }
+      },
+      "method": "empirical residual SD(actual - projection) on dev featured (fallback NB ref SD if n < 5)"
+    },
+    "with_projection": {
+      "avg_odds": 1.7971,
+      "days": 25,
+      "hit_rate": 0.5794,
+      "hit_rate_ci95": [
+        0.4674,
+        0.6752
+      ],
+      "losses": 45,
+      "lost_by_1_n": 12,
+      "lost_by_1_of_all": 0.1121,
+      "lost_by_1_of_all_ci95": [
+        0.0579,
+        0.1744
+      ],
+      "lost_by_1_of_losses": 0.2667,
+      "lost_by_1_of_losses_ci95": [
+        0.1395,
+        0.4
+      ],
+      "n": 107,
+      "negative_buffer_n": 12,
+      "roi": 0.025,
+      "roi_ci95": [
+        -0.1732,
+        0.1925
+      ],
+      "roi_se_boot": 0.094243,
+      "wins": 62
+    }
+  },
+  "section_b_priced_legs_odds_x_edge": {
+    "milestone_raw_implied": {
+      "by_edge_bucket": {
+        "-5–0pp": {
+          "avg_odds": 8.2954,
+          "calib_diff": -0.0111,
+          "calib_diff_ci95": [
+            -0.0162,
+            -0.0066
+          ],
+          "days": 44,
+          "hit_rate": 0.3104,
+          "hit_rate_ci95": [
+            0.3031,
+            0.3165
+          ],
+          "mean_p_final": 0.3215,
+          "n": 36961,
+          "roi": -0.2338,
+          "roi_ci95": [
+            -0.2678,
+            -0.2004
+          ]
+        },
+        "0–3pp": {
+          "avg_odds": 28.4288,
+          "calib_diff": -0.0342,
+          "calib_diff_ci95": [
+            -0.0417,
+            -0.0273
+          ],
+          "days": 43,
+          "hit_rate": 0.0647,
+          "hit_rate_ci95": [
+            0.0472,
+            0.0964
+          ],
+          "mean_p_final": 0.0989,
+          "n": 6448,
+          "roi": -0.6879,
+          "roi_ci95": [
+            -0.7489,
+            -0.5734
+          ]
+        },
+        "3–5pp": {
+          "avg_odds": 7.6843,
+          "calib_diff": -0.146,
+          "calib_diff_ci95": [
+            -0.2421,
+            -0.0571
+          ],
+          "days": 17,
+          "hit_rate": 0.3561,
+          "hit_rate_ci95": [
+            0.2027,
+            0.4457
+          ],
+          "mean_p_final": 0.502,
+          "n": 132,
+          "roi": -0.1299,
+          "roi_ci95": [
+            -0.6241,
+            0.22
+          ]
+        },
+        "5–10pp": {
+          "avg_odds": 4.6198,
+          "calib_diff": -0.1303,
+          "calib_diff_ci95": [
+            -0.2365,
+            -0.0172
+          ],
+          "days": 10,
+          "hit_rate": 0.4881,
+          "hit_rate_ci95": [
+            0.3091,
+            0.5813
+          ],
+          "mean_p_final": 0.6184,
+          "n": 168,
+          "roi": -0.2032,
+          "roi_ci95": [
+            -0.4866,
+            0.1008
+          ]
+        },
+        "<-5pp": {
+          "avg_odds": 2.714,
+          "calib_diff": 0.0373,
+          "calib_diff_ci95": [
+            0.0266,
+            0.0489
+          ],
+          "days": 44,
+          "hit_rate": 0.4426,
+          "hit_rate_ci95": [
+            0.4221,
+            0.4654
+          ],
+          "mean_p_final": 0.4053,
+          "n": 24726,
+          "roi": -0.1325,
+          "roi_ci95": [
+            -0.1569,
+            -0.1095
+          ]
+        },
+        "≥10pp": {
+          "avg_odds": 3.4732,
+          "calib_diff": -0.2577,
+          "calib_diff_ci95": [
+            -0.2969,
+            -0.1401
+          ],
+          "days": 9,
+          "hit_rate": 0.4324,
+          "hit_rate_ci95": [
+            0.3772,
+            0.5437
+          ],
+          "mean_p_final": 0.6901,
+          "n": 333,
+          "roi": -0.119,
+          "roi_ci95": [
+            -0.2712,
+            0.149
+          ]
+        }
+      },
+      "by_odds_band": {
+        "1.5–1.8": {
+          "avg_odds": 1.6322,
+          "calib_diff": 0.029,
+          "calib_diff_ci95": [
+            0.0154,
+            0.0421
+          ],
+          "days": 44,
+          "hit_rate": 0.566,
+          "hit_rate_ci95": [
+            0.5514,
+            0.5798
+          ],
+          "mean_p_final": 0.537,
+          "n": 4394,
+          "roi": -0.0785,
+          "roi_ci95": [
+            -0.1028,
+            -0.056
+          ]
+        },
+        "1.8–2.2": {
+          "avg_odds": 1.9892,
+          "calib_diff": 0.0381,
+          "calib_diff_ci95": [
+            0.0234,
+            0.0523
+          ],
+          "days": 44,
+          "hit_rate": 0.4661,
+          "hit_rate_ci95": [
+            0.4505,
+            0.4804
+          ],
+          "mean_p_final": 0.428,
+          "n": 4317,
+          "roi": -0.0755,
+          "roi_ci95": [
+            -0.1065,
+            -0.0469
+          ]
+        },
+        "2.2–3": {
+          "avg_odds": 2.5655,
+          "calib_diff": 0.0368,
+          "calib_diff_ci95": [
+            0.0242,
+            0.0505
+          ],
+          "days": 44,
+          "hit_rate": 0.3599,
+          "hit_rate_ci95": [
+            0.3469,
+            0.3735
+          ],
+          "mean_p_final": 0.323,
+          "n": 5705,
+          "roi": -0.0813,
+          "roi_ci95": [
+            -0.1141,
+            -0.0463
+          ]
+        },
+        "<1.5": {
+          "avg_odds": 1.1895,
+          "calib_diff": -0.0107,
+          "calib_diff_ci95": [
+            -0.0188,
+            -0.0024
+          ],
+          "days": 44,
+          "hit_rate": 0.7921,
+          "hit_rate_ci95": [
+            0.7826,
+            0.8007
+          ],
+          "mean_p_final": 0.8027,
+          "n": 16187,
+          "roi": -0.0714,
+          "roi_ci95": [
+            -0.083,
+            -0.0609
+          ]
+        },
+        ">3": {
+          "avg_odds": 13.3714,
+          "calib_diff": -0.0043,
+          "calib_diff_ci95": [
+            -0.0101,
+            0.0016
+          ],
+          "days": 44,
+          "hit_rate": 0.0978,
+          "hit_rate_ci95": [
+            0.091,
+            0.1049
+          ],
+          "mean_p_final": 0.1022,
+          "n": 38165,
+          "roi": -0.3708,
+          "roi_ci95": [
+            -0.425,
+            -0.3161
+          ]
+        }
+      },
+      "grid": [
+        {
+          "avg_odds": 1.2719,
+          "calib_diff": 0.0198,
+          "calib_diff_ci95": [
+            0.0036,
+            0.0376
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.7237,
+          "hit_rate_ci95": [
+            0.7094,
+            0.7374
+          ],
+          "mean_p_final": 0.7038,
+          "n": 6742,
+          "odds_band": "<1.5",
+          "roi": -0.088,
+          "roi_ci95": [
+            -0.1066,
+            -0.0706
+          ]
+        },
+        {
+          "avg_odds": 1.1277,
+          "calib_diff": -0.0288,
+          "calib_diff_ci95": [
+            -0.0368,
+            -0.0209
+          ],
+          "days": 44,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.843,
+          "hit_rate_ci95": [
+            0.8354,
+            0.8506
+          ],
+          "mean_p_final": 0.8718,
+          "n": 9041,
+          "odds_band": "<1.5",
+          "roi": -0.0595,
+          "roi_ci95": [
+            -0.0684,
+            -0.0511
+          ]
+        },
+        {
+          "avg_odds": 1.1673,
+          "calib_diff": -0.0524,
+          "calib_diff_ci95": [
+            -0.1067,
+            0.0222
+          ],
+          "days": 36,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.8229,
+          "hit_rate_ci95": [
+            0.7566,
+            0.8821
+          ],
+          "mean_p_final": 0.8753,
+          "n": 192,
+          "odds_band": "<1.5",
+          "roi": -0.0483,
+          "roi_ci95": [
+            -0.1129,
+            0.0422
+          ]
+        },
+        {
+          "avg_odds": 1.1549,
+          "calib_diff": -0.2332,
+          "calib_diff_ci95": [
+            -0.3815,
+            -0.1586
+          ],
+          "days": 6,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.6809,
+          "hit_rate_ci95": [
+            0.5652,
+            0.7857
+          ],
+          "mean_p_final": 0.914,
+          "n": 47,
+          "odds_band": "<1.5",
+          "roi": -0.2189,
+          "roi_ci95": [
+            -0.3786,
+            -0.1414
+          ]
+        },
+        {
+          "avg_odds": 1.1934,
+          "calib_diff": -0.116,
+          "calib_diff_ci95": [
+            -0.3011,
+            -0.0197
+          ],
+          "days": 7,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.8052,
+          "hit_rate_ci95": [
+            0.5938,
+            0.9189
+          ],
+          "mean_p_final": 0.9212,
+          "n": 77,
+          "odds_band": "<1.5",
+          "roi": -0.0457,
+          "roi_ci95": [
+            -0.2861,
+            0.07
+          ]
+        },
+        {
+          "avg_odds": 1.2853,
+          "calib_diff": -0.1808,
+          "calib_diff_ci95": [
+            -0.3053,
+            -0.0954
+          ],
+          "days": 8,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.7727,
+          "hit_rate_ci95": [
+            0.6429,
+            0.8667
+          ],
+          "mean_p_final": 0.9535,
+          "n": 88,
+          "odds_band": "<1.5",
+          "roi": -0.0159,
+          "roi_ci95": [
+            -0.196,
+            0.0819
+          ]
+        },
+        {
+          "avg_odds": 1.6341,
+          "calib_diff": 0.0561,
+          "calib_diff_ci95": [
+            0.036,
+            0.0753
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.57,
+          "hit_rate_ci95": [
+            0.5518,
+            0.587
+          ],
+          "mean_p_final": 0.514,
+          "n": 3291,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0714,
+          "roi_ci95": [
+            -0.1013,
+            -0.0438
+          ]
+        },
+        {
+          "avg_odds": 1.6265,
+          "calib_diff": -0.0297,
+          "calib_diff_ci95": [
+            -0.0591,
+            -0.0019
+          ],
+          "days": 44,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.5633,
+          "hit_rate_ci95": [
+            0.5341,
+            0.5909
+          ],
+          "mean_p_final": 0.5929,
+          "n": 996,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0849,
+          "roi_ci95": [
+            -0.1316,
+            -0.0402
+          ]
+        },
+        {
+          "avg_odds": 1.6214,
+          "calib_diff": -0.1282,
+          "calib_diff_ci95": [
+            -0.2547,
+            -0.0034
+          ],
+          "days": 25,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.5,
+          "hit_rate_ci95": [
+            0.3714,
+            0.6275
+          ],
+          "mean_p_final": 0.6282,
+          "n": 44,
+          "odds_band": "1.5–1.8",
+          "roi": -0.1898,
+          "roi_ci95": [
+            -0.3914,
+            0.0112
+          ]
+        },
+        {
+          "avg_odds": 1.6,
+          "calib_diff": -0.3786,
+          "calib_diff_ci95": [
+            -0.7,
+            -0.17
+          ],
+          "days": 3,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.2857,
+          "hit_rate_ci95": [
+            0.0,
+            0.5
+          ],
+          "mean_p_final": 0.6643,
+          "n": 7,
+          "odds_band": "1.5–1.8",
+          "roi": -0.5243,
+          "roi_ci95": [
+            -1.0,
+            -0.215
+          ]
+        },
+        {
+          "avg_odds": 1.6193,
+          "calib_diff": -0.3312,
+          "calib_diff_ci95": [
+            -0.6923,
+            -0.1592
+          ],
+          "days": 5,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.3571,
+          "hit_rate_ci95": [
+            0.0,
+            0.5294
+          ],
+          "mean_p_final": 0.6884,
+          "n": 14,
+          "odds_band": "1.5–1.8",
+          "roi": -0.4386,
+          "roi_ci95": [
+            -1.0,
+            -0.1565
+          ]
+        },
+        {
+          "avg_odds": 1.6352,
+          "calib_diff": -0.349,
+          "calib_diff_ci95": [
+            -0.5341,
+            -0.1765
+          ],
+          "days": 7,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.5,
+          "hit_rate_ci95": [
+            0.35,
+            0.6667
+          ],
+          "mean_p_final": 0.849,
+          "n": 42,
+          "odds_band": "1.5–1.8",
+          "roi": -0.1769,
+          "roi_ci95": [
+            -0.4365,
+            0.1105
+          ]
+        },
+        {
+          "avg_odds": 1.9893,
+          "calib_diff": 0.0554,
+          "calib_diff_ci95": [
+            0.0376,
+            0.0744
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.4593,
+          "hit_rate_ci95": [
+            0.4436,
+            0.4753
+          ],
+          "mean_p_final": 0.4039,
+          "n": 3131,
+          "odds_band": "1.8–2.2",
+          "roi": -0.089,
+          "roi_ci95": [
+            -0.1199,
+            -0.0571
+          ]
+        },
+        {
+          "avg_odds": 1.989,
+          "calib_diff": 0.0051,
+          "calib_diff_ci95": [
+            -0.0193,
+            0.0294
+          ],
+          "days": 43,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.4831,
+          "hit_rate_ci95": [
+            0.4588,
+            0.5071
+          ],
+          "mean_p_final": 0.478,
+          "n": 1064,
+          "odds_band": "1.8–2.2",
+          "roi": -0.0423,
+          "roi_ci95": [
+            -0.0919,
+            0.0068
+          ]
+        },
+        {
+          "avg_odds": 1.9887,
+          "calib_diff": 0.0185,
+          "calib_diff_ci95": [
+            -0.08,
+            0.1171
+          ],
+          "days": 22,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.5333,
+          "hit_rate_ci95": [
+            0.4364,
+            0.6333
+          ],
+          "mean_p_final": 0.5148,
+          "n": 60,
+          "odds_band": "1.8–2.2",
+          "roi": 0.0627,
+          "roi_ci95": [
+            -0.1304,
+            0.2589
+          ]
+        },
+        {
+          "avg_odds": 2.06,
+          "calib_diff": -0.1238,
+          "calib_diff_ci95": [
+            -0.5234,
+            0.2802
+          ],
+          "days": 5,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.4,
+          "hit_rate_ci95": [
+            0.0,
+            0.8
+          ],
+          "mean_p_final": 0.5238,
+          "n": 5,
+          "odds_band": "1.8–2.2",
+          "roi": -0.178,
+          "roi_ci95": [
+            -1.0,
+            0.682
+          ]
+        },
+        {
+          "avg_odds": 2.018,
+          "calib_diff": -0.0715,
+          "calib_diff_ci95": [
+            -0.3208,
+            0.3025
+          ],
+          "days": 5,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.5,
+          "hit_rate_ci95": [
+            0.25,
+            0.875
+          ],
+          "mean_p_final": 0.5715,
+          "n": 10,
+          "odds_band": "1.8–2.2",
+          "roi": 0.023,
+          "roi_ci95": [
+            -0.5092,
+            0.8213
+          ]
+        },
+        {
+          "avg_odds": 1.9791,
+          "calib_diff": -0.3003,
+          "calib_diff_ci95": [
+            -0.4152,
+            -0.0568
+          ],
+          "days": 5,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.4468,
+          "hit_rate_ci95": [
+            0.3448,
+            0.6667
+          ],
+          "mean_p_final": 0.7471,
+          "n": 47,
+          "odds_band": "1.8–2.2",
+          "roi": -0.1136,
+          "roi_ci95": [
+            -0.339,
+            0.3304
+          ]
+        },
+        {
+          "avg_odds": 2.5598,
+          "calib_diff": 0.0552,
+          "calib_diff_ci95": [
+            0.0364,
+            0.0747
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.3547,
+          "hit_rate_ci95": [
+            0.3385,
+            0.3716
+          ],
+          "mean_p_final": 0.2995,
+          "n": 3843,
+          "odds_band": "2.2–3",
+          "roi": -0.0956,
+          "roi_ci95": [
+            -0.137,
+            -0.052
+          ]
+        },
+        {
+          "avg_odds": 2.5799,
+          "calib_diff": 0.0072,
+          "calib_diff_ci95": [
+            -0.0167,
+            0.03
+          ],
+          "days": 43,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.3701,
+          "hit_rate_ci95": [
+            0.3461,
+            0.3925
+          ],
+          "mean_p_final": 0.363,
+          "n": 1713,
+          "odds_band": "2.2–3",
+          "roi": -0.0519,
+          "roi_ci95": [
+            -0.1116,
+            0.004
+          ]
+        },
+        {
+          "avg_odds": 2.5172,
+          "calib_diff": -0.0357,
+          "calib_diff_ci95": [
+            -0.1194,
+            0.0662
+          ],
+          "days": 23,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.3735,
+          "hit_rate_ci95": [
+            0.2917,
+            0.473
+          ],
+          "mean_p_final": 0.4092,
+          "n": 83,
+          "odds_band": "2.2–3",
+          "roi": -0.0616,
+          "roi_ci95": [
+            -0.2663,
+            0.1902
+          ]
+        },
+        {
+          "avg_odds": 2.5808,
+          "calib_diff": -0.1228,
+          "calib_diff_ci95": [
+            -0.3363,
+            0.0893
+          ],
+          "days": 9,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.3077,
+          "hit_rate_ci95": [
+            0.1,
+            0.5
+          ],
+          "mean_p_final": 0.4305,
+          "n": 13,
+          "odds_band": "2.2–3",
+          "roi": -0.2,
+          "roi_ci95": [
+            -0.7708,
+            0.365
+          ]
+        },
+        {
+          "avg_odds": 2.5627,
+          "calib_diff": -0.1882,
+          "calib_diff_ci95": [
+            -0.3871,
+            0.056
+          ],
+          "days": 6,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.2727,
+          "hit_rate_ci95": [
+            0.0714,
+            0.5
+          ],
+          "mean_p_final": 0.4609,
+          "n": 11,
+          "odds_band": "2.2–3",
+          "roi": -0.3318,
+          "roi_ci95": [
+            -0.8286,
+            0.245
+          ]
+        },
+        {
+          "avg_odds": 2.5924,
+          "calib_diff": -0.1814,
+          "calib_diff_ci95": [
+            -0.2683,
+            0.1511
+          ],
+          "days": 7,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.4286,
+          "hit_rate_ci95": [
+            0.3559,
+            0.7143
+          ],
+          "mean_p_final": 0.61,
+          "n": 42,
+          "odds_band": "2.2–3",
+          "roi": 0.0912,
+          "roi_ci95": [
+            -0.1163,
+            0.97
+          ]
+        },
+        {
+          "avg_odds": 4.8047,
+          "calib_diff": 0.0284,
+          "calib_diff_ci95": [
+            0.0189,
+            0.0372
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.1798,
+          "hit_rate_ci95": [
+            0.1677,
+            0.1914
+          ],
+          "mean_p_final": 0.1514,
+          "n": 7719,
+          "odds_band": ">3",
+          "roi": -0.2333,
+          "roi_ci95": [
+            -0.2828,
+            -0.1853
+          ]
+        },
+        {
+          "avg_odds": 11.9375,
+          "calib_diff": -0.0057,
+          "calib_diff_ci95": [
+            -0.0111,
+            -0.0008
+          ],
+          "days": 44,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.0887,
+          "hit_rate_ci95": [
+            0.0829,
+            0.0949
+          ],
+          "mean_p_final": 0.0945,
+          "n": 24147,
+          "odds_band": ">3",
+          "roi": -0.3265,
+          "roi_ci95": [
+            -0.3743,
+            -0.2772
+          ]
+        },
+        {
+          "avg_odds": 30.1014,
+          "calib_diff": -0.0335,
+          "calib_diff_ci95": [
+            -0.0399,
+            -0.0273
+          ],
+          "days": 38,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.0287,
+          "hit_rate_ci95": [
+            0.0211,
+            0.0422
+          ],
+          "mean_p_final": 0.0622,
+          "n": 6069,
+          "odds_band": ">3",
+          "roi": -0.7277,
+          "roi_ci95": [
+            -0.7832,
+            -0.621
+          ]
+        },
+        {
+          "avg_odds": 15.0833,
+          "calib_diff": -0.0574,
+          "calib_diff_ci95": [
+            -0.1587,
+            0.0488
+          ],
+          "days": 16,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.1167,
+          "hit_rate_ci95": [
+            0.0233,
+            0.2407
+          ],
+          "mean_p_final": 0.174,
+          "n": 60,
+          "odds_band": ">3",
+          "roi": 0.005,
+          "roi_ci95": [
+            -0.8762,
+            0.8246
+          ]
+        },
+        {
+          "avg_odds": 10.95,
+          "calib_diff": -0.0987,
+          "calib_diff_ci95": [
+            -0.1609,
+            0.0083
+          ],
+          "days": 9,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.125,
+          "hit_rate_ci95": [
+            0.0417,
+            0.24
+          ],
+          "mean_p_final": 0.2237,
+          "n": 56,
+          "odds_band": ">3",
+          "roi": -0.3759,
+          "roi_ci95": [
+            -0.8,
+            0.2155
+          ]
+        },
+        {
+          "avg_odds": 6.7798,
+          "calib_diff": -0.2939,
+          "calib_diff_ci95": [
+            -0.3563,
+            -0.2159
+          ],
+          "days": 7,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.1404,
+          "hit_rate_ci95": [
+            0.0588,
+            0.1887
+          ],
+          "mean_p_final": 0.4343,
+          "n": 114,
+          "odds_band": ">3",
+          "roi": -0.257,
+          "roi_ci95": [
+            -0.6633,
+            0.0846
+          ]
+        }
+      ],
+      "note": "全部去重 milestone 腿（單邊 X+，覆蓋 <1.5 至 >3），edge_raw = p_final − 1/price（含抽水，非去水）。",
+      "overall": {
+        "avg_odds": 8.1429,
+        "calib_diff": 0.0024,
+        "calib_diff_ci95": [
+          -0.0029,
+          0.0075
+        ],
+        "days": 44,
+        "hit_rate": 0.336,
+        "hit_rate_ci95": [
+          0.3247,
+          0.3462
+        ],
+        "mean_p_final": 0.3336,
+        "n": 68768,
+        "roi": -0.2391,
+        "roi_ci95": [
+          -0.2744,
+          -0.204
+        ]
+      }
+    },
+    "ou_two_way_devigged": {
+      "by_edge_bucket": {
+        "-5–0pp": {
+          "avg_odds": 1.9509,
+          "calib_diff": 0.0108,
+          "calib_diff_ci95": [
+            -0.0062,
+            0.028
+          ],
+          "days": 44,
+          "hit_rate": 0.4789,
+          "hit_rate_ci95": [
+            0.4619,
+            0.4959
+          ],
+          "mean_p_final": 0.4681,
+          "n": 3633,
+          "roi": -0.087,
+          "roi_ci95": [
+            -0.1196,
+            -0.0551
+          ]
+        },
+        "0–3pp": {
+          "avg_odds": 1.8939,
+          "calib_diff": -0.0096,
+          "calib_diff_ci95": [
+            -0.027,
+            0.0079
+          ],
+          "days": 43,
+          "hit_rate": 0.5104,
+          "hit_rate_ci95": [
+            0.4933,
+            0.5286
+          ],
+          "mean_p_final": 0.5199,
+          "n": 2463,
+          "roi": -0.0599,
+          "roi_ci95": [
+            -0.0944,
+            -0.0244
+          ]
+        },
+        "3–5pp": {
+          "avg_odds": 1.8334,
+          "calib_diff": -0.0136,
+          "calib_diff_ci95": [
+            -0.0455,
+            0.0194
+          ],
+          "days": 44,
+          "hit_rate": 0.5436,
+          "hit_rate_ci95": [
+            0.5113,
+            0.5769
+          ],
+          "mean_p_final": 0.5571,
+          "n": 1170,
+          "roi": -0.013,
+          "roi_ci95": [
+            -0.0722,
+            0.0473
+          ]
+        },
+        "5–10pp": {
+          "avg_odds": 1.8701,
+          "calib_diff": -0.0529,
+          "calib_diff_ci95": [
+            -0.0779,
+            -0.0239
+          ],
+          "days": 44,
+          "hit_rate": 0.5241,
+          "hit_rate_ci95": [
+            0.4993,
+            0.5535
+          ],
+          "mean_p_final": 0.577,
+          "n": 1639,
+          "roi": -0.0359,
+          "roi_ci95": [
+            -0.0829,
+            0.0181
+          ]
+        },
+        "<-5pp": {
+          "avg_odds": 1.9336,
+          "calib_diff": 0.0667,
+          "calib_diff_ci95": [
+            0.0372,
+            0.0942
+          ],
+          "days": 44,
+          "hit_rate": 0.4643,
+          "hit_rate_ci95": [
+            0.4364,
+            0.4911
+          ],
+          "mean_p_final": 0.3977,
+          "n": 1921,
+          "roi": -0.118,
+          "roi_ci95": [
+            -0.1703,
+            -0.0675
+          ]
+        },
+        "≥10pp": {
+          "avg_odds": 1.8198,
+          "calib_diff": -0.1467,
+          "calib_diff_ci95": [
+            -0.1941,
+            -0.0753
+          ],
+          "days": 27,
+          "hit_rate": 0.6028,
+          "hit_rate_ci95": [
+            0.5166,
+            0.6558
+          ],
+          "mean_p_final": 0.7496,
+          "n": 282,
+          "roi": 0.0899,
+          "roi_ci95": [
+            -0.0642,
+            0.1873
+          ]
+        }
+      },
+      "by_odds_band": {
+        "1.5–1.8": {
+          "avg_odds": 1.6534,
+          "calib_diff": 0.0018,
+          "calib_diff_ci95": [
+            -0.014,
+            0.017
+          ],
+          "days": 44,
+          "hit_rate": 0.5776,
+          "hit_rate_ci95": [
+            0.5637,
+            0.5922
+          ],
+          "mean_p_final": 0.5758,
+          "n": 3423,
+          "roi": -0.048,
+          "roi_ci95": [
+            -0.0713,
+            -0.0233
+          ]
+        },
+        "1.8–2.2": {
+          "avg_odds": 1.9625,
+          "calib_diff": -0.0015,
+          "calib_diff_ci95": [
+            -0.0097,
+            0.0064
+          ],
+          "days": 44,
+          "hit_rate": 0.4744,
+          "hit_rate_ci95": [
+            0.466,
+            0.4821
+          ],
+          "mean_p_final": 0.4759,
+          "n": 5761,
+          "roi": -0.0737,
+          "roi_ci95": [
+            -0.0906,
+            -0.0575
+          ]
+        },
+        "2.2–3": {
+          "avg_odds": 2.3979,
+          "calib_diff": 0.0122,
+          "calib_diff_ci95": [
+            -0.0082,
+            0.036
+          ],
+          "days": 44,
+          "hit_rate": 0.3891,
+          "hit_rate_ci95": [
+            0.3692,
+            0.4108
+          ],
+          "mean_p_final": 0.3768,
+          "n": 1519,
+          "roi": -0.0715,
+          "roi_ci95": [
+            -0.1185,
+            -0.0208
+          ]
+        },
+        "<1.5": {
+          "avg_odds": 1.4366,
+          "calib_diff": -0.0389,
+          "calib_diff_ci95": [
+            -0.0903,
+            0.0098
+          ],
+          "days": 44,
+          "hit_rate": 0.6247,
+          "hit_rate_ci95": [
+            0.5738,
+            0.6734
+          ],
+          "mean_p_final": 0.6636,
+          "n": 405,
+          "roi": -0.1037,
+          "roi_ci95": [
+            -0.1767,
+            -0.0341
+          ]
+        },
+        ">3": {
+          "avg_odds": null,
+          "calib_diff": null,
+          "calib_diff_ci95": [
+            null,
+            null
+          ],
+          "days": 0,
+          "hit_rate": null,
+          "hit_rate_ci95": [
+            null,
+            null
+          ],
+          "mean_p_final": null,
+          "n": 0,
+          "roi": null,
+          "roi_ci95": [
+            null,
+            null
+          ]
+        }
+      },
+      "grid": [
+        {
+          "avg_odds": 1.4409,
+          "calib_diff": 0.2708,
+          "calib_diff_ci95": [
+            0.0781,
+            0.4369
+          ],
+          "days": 10,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.8182,
+          "hit_rate_ci95": [
+            0.6,
+            1.0
+          ],
+          "mean_p_final": 0.5474,
+          "n": 11,
+          "odds_band": "<1.5",
+          "roi": 0.1818,
+          "roi_ci95": [
+            -0.138,
+            0.455
+          ]
+        },
+        {
+          "avg_odds": 1.4435,
+          "calib_diff": -0.0091,
+          "calib_diff_ci95": [
+            -0.0957,
+            0.0728
+          ],
+          "days": 39,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.62,
+          "hit_rate_ci95": [
+            0.5317,
+            0.7019
+          ],
+          "mean_p_final": 0.6291,
+          "n": 150,
+          "odds_band": "<1.5",
+          "roi": -0.1079,
+          "roi_ci95": [
+            -0.233,
+            0.0088
+          ]
+        },
+        {
+          "avg_odds": 1.433,
+          "calib_diff": -0.0766,
+          "calib_diff_ci95": [
+            -0.1646,
+            0.0035
+          ],
+          "days": 38,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.5849,
+          "hit_rate_ci95": [
+            0.5,
+            0.6648
+          ],
+          "mean_p_final": 0.6615,
+          "n": 159,
+          "odds_band": "<1.5",
+          "roi": -0.1629,
+          "roi_ci95": [
+            -0.2865,
+            -0.0498
+          ]
+        },
+        {
+          "avg_odds": 1.4224,
+          "calib_diff": -0.098,
+          "calib_diff_ci95": [
+            -0.2191,
+            0.0466
+          ],
+          "days": 22,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.5946,
+          "hit_rate_ci95": [
+            0.4762,
+            0.7353
+          ],
+          "mean_p_final": 0.6926,
+          "n": 37,
+          "odds_band": "<1.5",
+          "roi": -0.1546,
+          "roi_ci95": [
+            -0.3267,
+            0.0507
+          ]
+        },
+        {
+          "avg_odds": 1.4397,
+          "calib_diff": 0.0815,
+          "calib_diff_ci95": [
+            -0.071,
+            0.2286
+          ],
+          "days": 18,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.7931,
+          "hit_rate_ci95": [
+            0.6452,
+            0.9375
+          ],
+          "mean_p_final": 0.7117,
+          "n": 29,
+          "odds_band": "<1.5",
+          "roi": 0.1431,
+          "roi_ci95": [
+            -0.0723,
+            0.3525
+          ]
+        },
+        {
+          "avg_odds": 1.4326,
+          "calib_diff": -0.2071,
+          "calib_diff_ci95": [
+            -0.3811,
+            -0.0901
+          ],
+          "days": 7,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.6842,
+          "hit_rate_ci95": [
+            0.5,
+            0.7895
+          ],
+          "mean_p_final": 0.8913,
+          "n": 19,
+          "odds_band": "<1.5",
+          "roi": -0.0184,
+          "roi_ci95": [
+            -0.287,
+            0.1337
+          ]
+        },
+        {
+          "avg_odds": 1.6675,
+          "calib_diff": 0.0793,
+          "calib_diff_ci95": [
+            0.031,
+            0.1276
+          ],
+          "days": 41,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.5514,
+          "hit_rate_ci95": [
+            0.503,
+            0.5986
+          ],
+          "mean_p_final": 0.4721,
+          "n": 457,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0855,
+          "roi_ci95": [
+            -0.1679,
+            -0.0054
+          ]
+        },
+        {
+          "avg_odds": 1.6532,
+          "calib_diff": 0.0095,
+          "calib_diff_ci95": [
+            -0.0221,
+            0.0429
+          ],
+          "days": 44,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.5552,
+          "hit_rate_ci95": [
+            0.5239,
+            0.5889
+          ],
+          "mean_p_final": 0.5457,
+          "n": 987,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0848,
+          "roi_ci95": [
+            -0.1375,
+            -0.0281
+          ]
+        },
+        {
+          "avg_odds": 1.6402,
+          "calib_diff": 0.0212,
+          "calib_diff_ci95": [
+            -0.0071,
+            0.0513
+          ],
+          "days": 43,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.6064,
+          "hit_rate_ci95": [
+            0.5782,
+            0.6364
+          ],
+          "mean_p_final": 0.5852,
+          "n": 846,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0091,
+          "roi_ci95": [
+            -0.0544,
+            0.0399
+          ]
+        },
+        {
+          "avg_odds": 1.6513,
+          "calib_diff": -0.0232,
+          "calib_diff_ci95": [
+            -0.0705,
+            0.0261
+          ],
+          "days": 44,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.582,
+          "hit_rate_ci95": [
+            0.5347,
+            0.6315
+          ],
+          "mean_p_final": 0.6052,
+          "n": 500,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0403,
+          "roi_ci95": [
+            -0.1187,
+            0.0415
+          ]
+        },
+        {
+          "avg_odds": 1.6642,
+          "calib_diff": -0.0539,
+          "calib_diff_ci95": [
+            -0.0882,
+            -0.0188
+          ],
+          "days": 43,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.5792,
+          "hit_rate_ci95": [
+            0.5442,
+            0.6147
+          ],
+          "mean_p_final": 0.6331,
+          "n": 518,
+          "odds_band": "1.5–1.8",
+          "roi": -0.0375,
+          "roi_ci95": [
+            -0.0956,
+            0.021
+          ]
+        },
+        {
+          "avg_odds": 1.6558,
+          "calib_diff": -0.1563,
+          "calib_diff_ci95": [
+            -0.2512,
+            0.0034
+          ],
+          "days": 21,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.6348,
+          "hit_rate_ci95": [
+            0.4923,
+            0.75
+          ],
+          "mean_p_final": 0.7911,
+          "n": 115,
+          "odds_band": "1.5–1.8",
+          "roi": 0.0511,
+          "roi_ci95": [
+            -0.1866,
+            0.2318
+          ]
+        },
+        {
+          "avg_odds": 1.9586,
+          "calib_diff": 0.055,
+          "calib_diff_ci95": [
+            0.0233,
+            0.0859
+          ],
+          "days": 44,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.4436,
+          "hit_rate_ci95": [
+            0.4096,
+            0.4762
+          ],
+          "mean_p_final": 0.3886,
+          "n": 1233,
+          "odds_band": "1.8–2.2",
+          "roi": -0.135,
+          "roi_ci95": [
+            -0.2008,
+            -0.072
+          ]
+        },
+        {
+          "avg_odds": 1.9787,
+          "calib_diff": 0.0106,
+          "calib_diff_ci95": [
+            -0.0101,
+            0.0331
+          ],
+          "days": 44,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.4621,
+          "hit_rate_ci95": [
+            0.441,
+            0.4844
+          ],
+          "mean_p_final": 0.4515,
+          "n": 1796,
+          "odds_band": "1.8–2.2",
+          "roi": -0.0912,
+          "roi_ci95": [
+            -0.1329,
+            -0.0467
+          ]
+        },
+        {
+          "avg_odds": 1.9728,
+          "calib_diff": -0.0225,
+          "calib_diff_ci95": [
+            -0.0503,
+            0.0093
+          ],
+          "days": 43,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.4688,
+          "hit_rate_ci95": [
+            0.441,
+            0.5
+          ],
+          "mean_p_final": 0.4913,
+          "n": 1073,
+          "odds_band": "1.8–2.2",
+          "roi": -0.0779,
+          "roi_ci95": [
+            -0.1329,
+            -0.0145
+          ]
+        },
+        {
+          "avg_odds": 1.9491,
+          "calib_diff": -0.0079,
+          "calib_diff_ci95": [
+            -0.049,
+            0.032
+          ],
+          "days": 44,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.5145,
+          "hit_rate_ci95": [
+            0.4736,
+            0.5548
+          ],
+          "mean_p_final": 0.5224,
+          "n": 552,
+          "odds_band": "1.8–2.2",
+          "roi": -0.0011,
+          "roi_ci95": [
+            -0.0826,
+            0.0779
+          ]
+        },
+        {
+          "avg_odds": 1.9359,
+          "calib_diff": -0.0505,
+          "calib_diff_ci95": [
+            -0.0855,
+            -0.0163
+          ],
+          "days": 44,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.5061,
+          "hit_rate_ci95": [
+            0.4716,
+            0.54
+          ],
+          "mean_p_final": 0.5567,
+          "n": 978,
+          "odds_band": "1.8–2.2",
+          "roi": -0.0264,
+          "roi_ci95": [
+            -0.0939,
+            0.0393
+          ]
+        },
+        {
+          "avg_odds": 1.9496,
+          "calib_diff": -0.138,
+          "calib_diff_ci95": [
+            -0.2116,
+            -0.0251
+          ],
+          "days": 20,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.5736,
+          "hit_rate_ci95": [
+            0.4828,
+            0.6589
+          ],
+          "mean_p_final": 0.7116,
+          "n": 129,
+          "odds_band": "1.8–2.2",
+          "roi": 0.1234,
+          "roi_ci95": [
+            -0.0481,
+            0.2912
+          ]
+        },
+        {
+          "avg_odds": 2.3705,
+          "calib_diff": 0.0957,
+          "calib_diff_ci95": [
+            0.0251,
+            0.1659
+          ],
+          "days": 40,
+          "edge_bucket": "<-5pp",
+          "hit_rate": 0.3818,
+          "hit_rate_ci95": [
+            0.3275,
+            0.4372
+          ],
+          "mean_p_final": 0.2862,
+          "n": 220,
+          "odds_band": "2.2–3",
+          "roi": -0.1052,
+          "roi_ci95": [
+            -0.2328,
+            0.0265
+          ]
+        },
+        {
+          "avg_odds": 2.4079,
+          "calib_diff": 0.0176,
+          "calib_diff_ci95": [
+            -0.0084,
+            0.0459
+          ],
+          "days": 43,
+          "edge_bucket": "-5–0pp",
+          "hit_rate": 0.3843,
+          "hit_rate_ci95": [
+            0.3592,
+            0.4114
+          ],
+          "mean_p_final": 0.3667,
+          "n": 700,
+          "odds_band": "2.2–3",
+          "roi": -0.0751,
+          "roi_ci95": [
+            -0.1369,
+            -0.0067
+          ]
+        },
+        {
+          "avg_odds": 2.4217,
+          "calib_diff": -0.0133,
+          "calib_diff_ci95": [
+            -0.0616,
+            0.0344
+          ],
+          "days": 41,
+          "edge_bucket": "0–3pp",
+          "hit_rate": 0.3844,
+          "hit_rate_ci95": [
+            0.3362,
+            0.4319
+          ],
+          "mean_p_final": 0.3978,
+          "n": 385,
+          "odds_band": "2.2–3",
+          "roi": -0.0786,
+          "roi_ci95": [
+            -0.1963,
+            0.0417
+          ]
+        },
+        {
+          "avg_odds": 2.3574,
+          "calib_diff": 0.046,
+          "calib_diff_ci95": [
+            -0.0513,
+            0.1491
+          ],
+          "days": 35,
+          "edge_bucket": "3–5pp",
+          "hit_rate": 0.4815,
+          "hit_rate_ci95": [
+            0.3867,
+            0.5833
+          ],
+          "mean_p_final": 0.4355,
+          "n": 81,
+          "odds_band": "2.2–3",
+          "roi": 0.1389,
+          "roi_ci95": [
+            -0.0921,
+            0.3809
+          ]
+        },
+        {
+          "avg_odds": 2.3504,
+          "calib_diff": -0.1028,
+          "calib_diff_ci95": [
+            -0.1922,
+            -0.0073
+          ],
+          "days": 38,
+          "edge_bucket": "5–10pp",
+          "hit_rate": 0.3596,
+          "hit_rate_ci95": [
+            0.2696,
+            0.4554
+          ],
+          "mean_p_final": 0.4624,
+          "n": 114,
+          "odds_band": "2.2–3",
+          "roi": -0.1561,
+          "roi_ci95": [
+            -0.3674,
+            0.0652
+          ]
+        },
+        {
+          "avg_odds": 2.3184,
+          "calib_diff": -0.0882,
+          "calib_diff_ci95": [
+            -0.3271,
+            0.0473
+          ],
+          "days": 5,
+          "edge_bucket": "≥10pp",
+          "hit_rate": 0.5263,
+          "hit_rate_ci95": [
+            0.2308,
+            0.6897
+          ],
+          "mean_p_final": 0.6145,
+          "n": 19,
+          "odds_band": "2.2–3",
+          "roi": 0.2053,
+          "roi_ci95": [
+            -0.4462,
+            0.5914
+          ]
+        }
+      ],
+      "note": "兩邊大細盤（Over + Under），精確比例去水 edge = p_final − p_fair。",
+      "overall": {
+        "avg_odds": 1.9076,
+        "calib_diff": -0.0,
+        "calib_diff_ci95": [
+          -0.0,
+          -0.0
+        ],
+        "days": 44,
+        "hit_rate": 0.5,
+        "hit_rate_ci95": [
+          0.5,
+          0.5
+        ],
+        "mean_p_final": 0.5,
+        "n": 11108,
+        "roi": -0.0665,
+        "roi_ci95": [
+          -0.0691,
+          -0.0638
+        ]
+      }
+    }
+  },
+  "section_c_daily_selection_strategies": {
+    "baseline_featured": {
+      "avg_odds": 1.7971,
+      "days": 25,
+      "hit_rate": 0.5794,
+      "hit_rate_ci95": [
+        0.4674,
+        0.6752
+      ],
+      "label": "現行精選（基線）",
+      "max_drawdown": 14.54,
+      "max_drawdown_ci95": [
+        4.96,
+        21.5
+      ],
+      "max_drawdown_daily": 14.25,
+      "max_losing_streak": 4,
+      "max_losing_streak_ci95": [
+        4,
+        10
+      ],
+      "n": 107,
+      "picked_void_n": 0,
+      "roi": 0.025,
+      "roi_ci95": [
+        -0.1732,
+        0.1925
+      ],
+      "roi_se_boot": 0.094243,
+      "target_n": 107,
+      "wins": 62
+    },
+    "daily_n_summary": {
+      "avg_n": 4.28,
+      "days": 25,
+      "max_n": 8,
+      "min_n": 1,
+      "total_target_n": 107
+    },
+    "milestone_raw_implied": {
+      "balanced_edge5_p55_1_7_2_3": {
+        "avg_odds": null,
+        "days": 0,
+        "hit_rate": null,
+        "hit_rate_ci95": [
+          null,
+          null
+        ],
+        "label": "平衡（edge≥5pp 且 p≥55% 且 1.7–2.3）",
+        "max_drawdown": 0.0,
+        "max_drawdown_ci95": [
+          null,
+          null
+        ],
+        "max_drawdown_daily": 0.0,
+        "max_losing_streak": 0,
+        "max_losing_streak_ci95": [
+          null,
+          null
+        ],
+        "n": 0,
+        "picked_void_n": 0,
+        "roi": null,
+        "roi_ci95": [
+          null,
+          null
+        ],
+        "roi_se_boot": null,
+        "target_n": 107,
+        "wins": 0
+      },
+      "steady_max_p": {
+        "avg_odds": 1.0157,
+        "days": 25,
+        "hit_rate": 0.9798,
+        "hit_rate_ci95": [
+          0.9479,
+          1.0
+        ],
+        "label": "穩膽（p_final 最高）",
+        "max_drawdown": 1.13,
+        "max_drawdown_ci95": [
+          0.0,
+          4.21
+        ],
+        "max_drawdown_daily": 1.08,
+        "max_losing_streak": 1,
+        "max_losing_streak_ci95": [
+          0,
+          1
+        ],
+        "n": 99,
+        "picked_void_n": 8,
+        "roi": -0.0049,
+        "roi_ci95": [
+          -0.0379,
+          0.016
+        ],
+        "roi_se_boot": 0.014313,
+        "target_n": 107,
+        "wins": 97
+      },
+      "value_max_edge": {
+        "avg_odds": 10.9083,
+        "days": 25,
+        "hit_rate": 0.4804,
+        "hit_rate_ci95": [
+          0.37,
+          0.5849
+        ],
+        "label": "Value（edge 最大）",
+        "max_drawdown": 25.07,
+        "max_drawdown_ci95": [
+          12.72,
+          45.37
+        ],
+        "max_drawdown_daily": 25.07,
+        "max_losing_streak": 6,
+        "max_losing_streak_ci95": [
+          4,
+          15
+        ],
+        "n": 102,
+        "picked_void_n": 5,
+        "roi": -0.2458,
+        "roi_ci95": [
+          -0.4303,
+          -0.0487
+        ],
+        "roi_se_boot": 0.097845,
+        "target_n": 107,
+        "wins": 49
+      },
+      "value_mid_odds_1_7_2_3": {
+        "avg_odds": 1.9641,
+        "days": 25,
+        "hit_rate": 0.4752,
+        "hit_rate_ci95": [
+          0.3909,
+          0.5612
+        ],
+        "label": "中賠 Value（1.7–2.3 內 edge 最大）",
+        "max_drawdown": 15.64,
+        "max_drawdown_ci95": [
+          5.44,
+          27.86
+        ],
+        "max_drawdown_daily": 13.83,
+        "max_losing_streak": 8,
+        "max_losing_streak_ci95": [
+          4,
+          8
+        ],
+        "n": 101,
+        "picked_void_n": 6,
+        "roi": -0.0813,
+        "roi_ci95": [
+          -0.2493,
+          0.0865
+        ],
+        "roi_se_boot": 0.085557,
+        "target_n": 107,
+        "wins": 48
+      }
+    },
+    "ou_two_way_devigged": {
+      "balanced_edge5_p55_1_7_2_3": {
+        "avg_odds": 1.8459,
+        "days": 25,
+        "hit_rate": 0.5673,
+        "hit_rate_ci95": [
+          0.4948,
+          0.64
+        ],
+        "label": "平衡（edge≥5pp 且 p≥55% 且 1.7–2.3）",
+        "max_drawdown": 5.2,
+        "max_drawdown_ci95": [
+          3.58,
+          14.88
+        ],
+        "max_drawdown_daily": 3.2,
+        "max_losing_streak": 4,
+        "max_losing_streak_ci95": [
+          3,
+          8
+        ],
+        "n": 104,
+        "picked_void_n": 2,
+        "roi": 0.046,
+        "roi_ci95": [
+          -0.0907,
+          0.181
+        ],
+        "roi_se_boot": 0.070173,
+        "target_n": 107,
+        "wins": 59
+      },
+      "steady_max_p": {
+        "avg_odds": 1.4796,
+        "days": 25,
+        "hit_rate": 0.6442,
+        "hit_rate_ci95": [
+          0.5534,
+          0.7347
+        ],
+        "label": "穩膽（p_final 最高）",
+        "max_drawdown": 9.12,
+        "max_drawdown_ci95": [
+          4.07,
+          22.94
+        ],
+        "max_drawdown_daily": 7.62,
+        "max_losing_streak": 4,
+        "max_losing_streak_ci95": [
+          3,
+          6
+        ],
+        "n": 104,
+        "picked_void_n": 3,
+        "roi": -0.0457,
+        "roi_ci95": [
+          -0.1823,
+          0.0947
+        ],
+        "roi_se_boot": 0.071447,
+        "target_n": 107,
+        "wins": 67
+      },
+      "value_max_edge": {
+        "avg_odds": 1.8007,
+        "days": 25,
+        "hit_rate": 0.5283,
+        "hit_rate_ci95": [
+          0.4348,
+          0.6262
+        ],
+        "label": "Value（edge 最大）",
+        "max_drawdown": 15.13,
+        "max_drawdown_ci95": [
+          5.43,
+          27.51
+        ],
+        "max_drawdown_daily": 14.92,
+        "max_losing_streak": 6,
+        "max_losing_streak_ci95": [
+          4,
+          9
+        ],
+        "n": 106,
+        "picked_void_n": 1,
+        "roi": -0.0605,
+        "roi_ci95": [
+          -0.2285,
+          0.1196
+        ],
+        "roi_se_boot": 0.088489,
+        "target_n": 107,
+        "wins": 56
+      },
+      "value_mid_odds_1_7_2_3": {
+        "avg_odds": 1.8683,
+        "days": 25,
+        "hit_rate": 0.5577,
+        "hit_rate_ci95": [
+          0.4615,
+          0.6452
+        ],
+        "label": "中賠 Value（1.7–2.3 內 edge 最大）",
+        "max_drawdown": 9.52,
+        "max_drawdown_ci95": [
+          4.13,
+          18.77
+        ],
+        "max_drawdown_daily": 8.15,
+        "max_losing_streak": 5,
+        "max_losing_streak_ci95": [
+          3,
+          9
+        ],
+        "n": 104,
+        "picked_void_n": 3,
+        "roi": 0.0397,
+        "roi_ci95": [
+          -0.1423,
+          0.2113
+        ],
+        "roi_se_boot": 0.089485,
+        "target_n": 107,
+        "wins": 58
+      }
+    }
+  },
+  "section_d_calibration": {
+    "milestone_all": {
+      "fixed_deciles": [
+        {
+          "actual_rate": 0.0437,
+          "actual_rate_ci95": [
+            0.0377,
+            0.0498
+          ],
+          "avg_odds": 18.8891,
+          "bin": "0.0–0.1",
+          "calib_diff": -0.0095,
+          "calib_diff_ci95": [
+            -0.0151,
+            -0.0036
+          ],
+          "days": 44,
+          "mean_p": 0.0532,
+          "n": 22846,
+          "p_max": 0.0999,
+          "p_min": 0.0117,
+          "roi": -0.5069,
+          "roi_ci95": [
+            -0.5733,
+            -0.4358
+          ]
+        },
+        {
+          "actual_rate": 0.1508,
+          "actual_rate_ci95": [
+            0.1411,
+            0.1607
+          ],
+          "avg_odds": 5.7184,
+          "bin": "0.1–0.2",
+          "calib_diff": 0.0078,
+          "calib_diff_ci95": [
+            -0.0017,
+            0.0179
+          ],
+          "days": 44,
+          "mean_p": 0.1429,
+          "n": 10870,
+          "p_max": 0.1999,
+          "p_min": 0.1,
+          "roi": -0.1993,
+          "roi_ci95": [
+            -0.241,
+            -0.159
+          ]
+        },
+        {
+          "actual_rate": 0.2842,
+          "actual_rate_ci95": [
+            0.2731,
+            0.2964
+          ],
+          "avg_odds": 3.3798,
+          "bin": "0.2–0.3",
+          "calib_diff": 0.038,
+          "calib_diff_ci95": [
+            0.0267,
+            0.0506
+          ],
+          "days": 44,
+          "mean_p": 0.2462,
+          "n": 6157,
+          "p_max": 0.2999,
+          "p_min": 0.2,
+          "roi": -0.0728,
+          "roi_ci95": [
+            -0.108,
+            -0.0355
+          ]
+        },
+        {
+          "actual_rate": 0.3784,
+          "actual_rate_ci95": [
+            0.3656,
+            0.3922
+          ],
+          "avg_odds": 2.4371,
+          "bin": "0.3–0.4",
+          "calib_diff": 0.0301,
+          "calib_diff_ci95": [
+            0.0169,
+            0.0438
+          ],
+          "days": 44,
+          "mean_p": 0.3483,
+          "n": 4820,
+          "p_max": 0.3999,
+          "p_min": 0.3,
+          "roi": -0.0998,
+          "roi_ci95": [
+            -0.1311,
+            -0.0681
+          ]
+        },
+        {
+          "actual_rate": 0.4831,
+          "actual_rate_ci95": [
+            0.4689,
+            0.4968
+          ],
+          "avg_odds": 1.9594,
+          "bin": "0.4–0.5",
+          "calib_diff": 0.0355,
+          "calib_diff_ci95": [
+            0.0214,
+            0.0494
+          ],
+          "days": 44,
+          "mean_p": 0.4476,
+          "n": 4200,
+          "p_max": 0.4999,
+          "p_min": 0.4,
+          "roi": -0.0747,
+          "roi_ci95": [
+            -0.1032,
+            -0.0468
+          ]
+        },
+        {
+          "actual_rate": 0.5721,
+          "actual_rate_ci95": [
+            0.5563,
+            0.586
+          ],
+          "avg_odds": 1.6349,
+          "bin": "0.5–0.6",
+          "calib_diff": 0.0242,
+          "calib_diff_ci95": [
+            0.0085,
+            0.0379
+          ],
+          "days": 44,
+          "mean_p": 0.5479,
+          "n": 3725,
+          "p_max": 0.5999,
+          "p_min": 0.5,
+          "roi": -0.0783,
+          "roi_ci95": [
+            -0.1045,
+            -0.0551
+          ]
+        },
+        {
+          "actual_rate": 0.6502,
+          "actual_rate_ci95": [
+            0.6332,
+            0.6656
+          ],
+          "avg_odds": 1.4136,
+          "bin": "0.6–0.7",
+          "calib_diff": 0.0008,
+          "calib_diff_ci95": [
+            -0.0159,
+            0.0162
+          ],
+          "days": 44,
+          "mean_p": 0.6494,
+          "n": 3685,
+          "p_max": 0.6999,
+          "p_min": 0.6,
+          "roi": -0.0917,
+          "roi_ci95": [
+            -0.1149,
+            -0.0697
+          ]
+        },
+        {
+          "actual_rate": 0.7378,
+          "actual_rate_ci95": [
+            0.7189,
+            0.7535
+          ],
+          "avg_odds": 1.2539,
+          "bin": "0.7–0.8",
+          "calib_diff": -0.0133,
+          "calib_diff_ci95": [
+            -0.032,
+            0.0024
+          ],
+          "days": 44,
+          "mean_p": 0.7511,
+          "n": 3757,
+          "p_max": 0.7999,
+          "p_min": 0.7,
+          "roi": -0.0817,
+          "roi_ci95": [
+            -0.1045,
+            -0.0625
+          ]
+        },
+        {
+          "actual_rate": 0.8227,
+          "actual_rate_ci95": [
+            0.8081,
+            0.837
+          ],
+          "avg_odds": 1.1338,
+          "bin": "0.8–0.9",
+          "calib_diff": -0.0266,
+          "calib_diff_ci95": [
+            -0.0414,
+            -0.0124
+          ],
+          "days": 44,
+          "mean_p": 0.8493,
+          "n": 4021,
+          "p_max": 0.8999,
+          "p_min": 0.8,
+          "roi": -0.0693,
+          "roi_ci95": [
+            -0.0864,
+            -0.0529
+          ]
+        },
+        {
+          "actual_rate": 0.9089,
+          "actual_rate_ci95": [
+            0.898,
+            0.9197
+          ],
+          "avg_odds": 1.0487,
+          "bin": "0.9–1.0",
+          "calib_diff": -0.0358,
+          "calib_diff_ci95": [
+            -0.0482,
+            -0.0244
+          ],
+          "days": 44,
+          "mean_p": 0.9447,
+          "n": 4687,
+          "p_max": 0.9811,
+          "p_min": 0.9,
+          "roi": -0.0502,
+          "roi_ci95": [
+            -0.0588,
+            -0.041
+          ]
+        }
+      ],
+      "overall": {
+        "actual_rate": 0.336,
+        "actual_rate_ci95": [
+          0.3247,
+          0.3462
+        ],
+        "brier": 0.134,
+        "calib_diff": 0.0024,
+        "calib_diff_ci95": [
+          -0.0029,
+          0.0075
+        ],
+        "days": 44,
+        "ece": 0.01815,
+        "logloss": 0.4188,
+        "mean_p": 0.3336,
+        "n": 68768
+      },
+      "quantile_deciles": [
+        {
+          "actual_rate": 0.0144,
+          "actual_rate_ci95": [
+            0.0092,
+            0.0206
+          ],
+          "avg_odds": 30.9859,
+          "calib_diff": -0.0156,
+          "calib_diff_ci95": [
+            -0.0211,
+            -0.0091
+          ],
+          "days": 42,
+          "decile": "D1",
+          "mean_p": 0.03,
+          "n": 6876,
+          "p_max": 0.041,
+          "p_min": 0.0117,
+          "roi": -0.6545,
+          "roi_ci95": [
+            -0.7773,
+            -0.5076
+          ]
+        },
+        {
+          "actual_rate": 0.0445,
+          "actual_rate_ci95": [
+            0.0366,
+            0.0507
+          ],
+          "avg_odds": 17.7164,
+          "calib_diff": -0.0038,
+          "calib_diff_ci95": [
+            -0.0112,
+            0.002
+          ],
+          "days": 44,
+          "decile": "D2",
+          "mean_p": 0.0483,
+          "n": 6877,
+          "p_max": 0.055,
+          "p_min": 0.041,
+          "roi": -0.545,
+          "roi_ci95": [
+            -0.6099,
+            -0.4572
+          ]
+        },
+        {
+          "actual_rate": 0.0596,
+          "actual_rate_ci95": [
+            0.053,
+            0.0665
+          ],
+          "avg_odds": 11.2385,
+          "calib_diff": -0.0091,
+          "calib_diff_ci95": [
+            -0.0161,
+            -0.002
+          ],
+          "days": 44,
+          "decile": "D3",
+          "mean_p": 0.0687,
+          "n": 6877,
+          "p_max": 0.085,
+          "p_min": 0.055,
+          "roi": -0.379,
+          "roi_ci95": [
+            -0.4453,
+            -0.3111
+          ]
+        },
+        {
+          "actual_rate": 0.1066,
+          "actual_rate_ci95": [
+            0.096,
+            0.1186
+          ],
+          "avg_odds": 7.3501,
+          "calib_diff": -0.0017,
+          "calib_diff_ci95": [
+            -0.012,
+            0.0102
+          ],
+          "days": 44,
+          "decile": "D4",
+          "mean_p": 0.1083,
+          "n": 6877,
+          "p_max": 0.1341,
+          "p_min": 0.085,
+          "roi": -0.28,
+          "roi_ci95": [
+            -0.3357,
+            -0.222
+          ]
+        },
+        {
+          "actual_rate": 0.1839,
+          "actual_rate_ci95": [
+            0.1724,
+            0.1961
+          ],
+          "avg_odds": 4.8807,
+          "calib_diff": 0.0169,
+          "calib_diff_ci95": [
+            0.0054,
+            0.0289
+          ],
+          "days": 44,
+          "decile": "D5",
+          "mean_p": 0.1671,
+          "n": 6877,
+          "p_max": 0.208,
+          "p_min": 0.1341,
+          "roi": -0.1438,
+          "roi_ci95": [
+            -0.1934,
+            -0.0941
+          ]
+        },
+        {
+          "actual_rate": 0.2965,
+          "actual_rate_ci95": [
+            0.285,
+            0.309
+          ],
+          "avg_odds": 3.1896,
+          "calib_diff": 0.0328,
+          "calib_diff_ci95": [
+            0.0212,
+            0.0451
+          ],
+          "days": 44,
+          "decile": "D6",
+          "mean_p": 0.2638,
+          "n": 6876,
+          "p_max": 0.327,
+          "p_min": 0.208,
+          "roi": -0.0874,
+          "roi_ci95": [
+            -0.1239,
+            -0.05
+          ]
+        },
+        {
+          "actual_rate": 0.4339,
+          "actual_rate_ci95": [
+            0.4201,
+            0.4473
+          ],
+          "avg_odds": 2.166,
+          "calib_diff": 0.0333,
+          "calib_diff_ci95": [
+            0.0195,
+            0.0467
+          ],
+          "days": 44,
+          "decile": "D7",
+          "mean_p": 0.4007,
+          "n": 6877,
+          "p_max": 0.4798,
+          "p_min": 0.327,
+          "roi": -0.084,
+          "roi_ci95": [
+            -0.1132,
+            -0.0558
+          ]
+        },
+        {
+          "actual_rate": 0.5878,
+          "actual_rate_ci95": [
+            0.5767,
+            0.5984
+          ],
+          "avg_odds": 1.589,
+          "calib_diff": 0.017,
+          "calib_diff_ci95": [
+            0.0058,
+            0.0275
+          ],
+          "days": 44,
+          "decile": "D8",
+          "mean_p": 0.5708,
+          "n": 6877,
+          "p_max": 0.6645,
+          "p_min": 0.4798,
+          "roi": -0.0834,
+          "roi_ci95": [
+            -0.1016,
+            -0.066
+          ]
+        },
+        {
+          "actual_rate": 0.7463,
+          "actual_rate_ci95": [
+            0.7323,
+            0.7588
+          ],
+          "avg_odds": 1.2468,
+          "calib_diff": -0.011,
+          "calib_diff_ci95": [
+            -0.0248,
+            0.0015
+          ],
+          "days": 44,
+          "decile": "D9",
+          "mean_p": 0.7573,
+          "n": 6877,
+          "p_max": 0.8443,
+          "p_min": 0.6645,
+          "roi": -0.0775,
+          "roi_ci95": [
+            -0.0949,
+            -0.0621
+          ]
+        },
+        {
+          "actual_rate": 0.8866,
+          "actual_rate_ci95": [
+            0.8765,
+            0.8963
+          ],
+          "avg_odds": 1.0684,
+          "calib_diff": -0.0348,
+          "calib_diff_ci95": [
+            -0.0466,
+            -0.0238
+          ],
+          "days": 44,
+          "decile": "D10",
+          "mean_p": 0.9213,
+          "n": 6877,
+          "p_max": 0.9811,
+          "p_min": 0.8443,
+          "roi": -0.0563,
+          "roi_ci95": [
+            -0.066,
+            -0.0468
+          ]
+        }
+      ]
+    },
+    "ou_two_way": {
+      "fixed_deciles": [
+        {
+          "actual_rate": 0.48,
+          "actual_rate_ci95": [
+            0.3143,
+            0.8
+          ],
+          "avg_odds": 2.1884,
+          "bin": "0.0–0.1",
+          "calib_diff": 0.4294,
+          "calib_diff_ci95": [
+            0.266,
+            0.7527
+          ],
+          "days": 6,
+          "mean_p": 0.0506,
+          "n": 50,
+          "p_max": 0.08,
+          "p_min": 0.02,
+          "roi": 0.0298,
+          "roi_ci95": [
+            -0.2836,
+            0.7438
+          ]
+        },
+        {
+          "actual_rate": 0.2895,
+          "actual_rate_ci95": [
+            0.1667,
+            0.6667
+          ],
+          "avg_odds": 2.0818,
+          "bin": "0.1–0.2",
+          "calib_diff": 0.1428,
+          "calib_diff_ci95": [
+            0.0052,
+            0.5242
+          ],
+          "days": 6,
+          "mean_p": 0.1467,
+          "n": 38,
+          "p_max": 0.2,
+          "p_min": 0.1,
+          "roi": -0.3876,
+          "roi_ci95": [
+            -0.6917,
+            0.4193
+          ]
+        },
+        {
+          "actual_rate": 0.3889,
+          "actual_rate_ci95": [
+            0.3176,
+            0.4872
+          ],
+          "avg_odds": 2.2732,
+          "bin": "0.2–0.3",
+          "calib_diff": 0.1338,
+          "calib_diff_ci95": [
+            0.0569,
+            0.2192
+          ],
+          "days": 27,
+          "mean_p": 0.2551,
+          "n": 108,
+          "p_max": 0.299,
+          "p_min": 0.2,
+          "roi": -0.1252,
+          "roi_ci95": [
+            -0.3008,
+            0.1879
+          ]
+        },
+        {
+          "actual_rate": 0.3884,
+          "actual_rate_ci95": [
+            0.3661,
+            0.4103
+          ],
+          "avg_odds": 2.2954,
+          "bin": "0.3–0.4",
+          "calib_diff": 0.0223,
+          "calib_diff_ci95": [
+            0.0,
+            0.0445
+          ],
+          "days": 44,
+          "mean_p": 0.3661,
+          "n": 1519,
+          "p_max": 0.3999,
+          "p_min": 0.3,
+          "roi": -0.1141,
+          "roi_ci95": [
+            -0.1654,
+            -0.0641
+          ]
+        },
+        {
+          "actual_rate": 0.4561,
+          "actual_rate_ci95": [
+            0.4428,
+            0.4696
+          ],
+          "avg_odds": 2.0,
+          "bin": "0.4–0.5",
+          "calib_diff": 0.0055,
+          "calib_diff_ci95": [
+            -0.0077,
+            0.0188
+          ],
+          "days": 44,
+          "mean_p": 0.4507,
+          "n": 3830,
+          "p_max": 0.4999,
+          "p_min": 0.4,
+          "roi": -0.0937,
+          "roi_ci95": [
+            -0.1215,
+            -0.0669
+          ]
+        },
+        {
+          "actual_rate": 0.5432,
+          "actual_rate_ci95": [
+            0.5301,
+            0.5562
+          ],
+          "avg_odds": 1.7852,
+          "bin": "0.5–0.6",
+          "calib_diff": -0.0057,
+          "calib_diff_ci95": [
+            -0.0187,
+            0.0072
+          ],
+          "days": 44,
+          "mean_p": 0.5489,
+          "n": 3831,
+          "p_max": 0.5999,
+          "p_min": 0.5,
+          "roi": -0.0356,
+          "roi_ci95": [
+            -0.0594,
+            -0.0113
+          ]
+        },
+        {
+          "actual_rate": 0.6113,
+          "actual_rate_ci95": [
+            0.5892,
+            0.633
+          ],
+          "avg_odds": 1.5875,
+          "bin": "0.6–0.7",
+          "calib_diff": -0.0217,
+          "calib_diff_ci95": [
+            -0.044,
+            0.0001
+          ],
+          "days": 44,
+          "mean_p": 0.633,
+          "n": 1523,
+          "p_max": 0.6999,
+          "p_min": 0.6,
+          "roi": -0.0329,
+          "roi_ci95": [
+            -0.068,
+            0.0033
+          ]
+        },
+        {
+          "actual_rate": 0.6091,
+          "actual_rate_ci95": [
+            0.5,
+            0.6905
+          ],
+          "avg_odds": 1.6629,
+          "bin": "0.7–0.8",
+          "calib_diff": -0.125,
+          "calib_diff_ci95": [
+            -0.2327,
+            -0.0414
+          ],
+          "days": 27,
+          "mean_p": 0.7341,
+          "n": 110,
+          "p_max": 0.79,
+          "p_min": 0.7,
+          "roi": 0.0073,
+          "roi_ci95": [
+            -0.2244,
+            0.1686
+          ]
+        },
+        {
+          "actual_rate": 0.6905,
+          "actual_rate_ci95": [
+            0.2,
+            0.9167
+          ],
+          "avg_odds": 1.7781,
+          "bin": "0.8–0.9",
+          "calib_diff": -0.1411,
+          "calib_diff_ci95": [
+            -0.6371,
+            0.0858
+          ],
+          "days": 6,
+          "mean_p": 0.8316,
+          "n": 42,
+          "p_max": 0.89,
+          "p_min": 0.8,
+          "roi": 0.2486,
+          "roi_ci95": [
+            -0.6507,
+            0.626
+          ]
+        },
+        {
+          "actual_rate": 0.5614,
+          "actual_rate_ci95": [
+            0.25,
+            0.6857
+          ],
+          "avg_odds": 1.6575,
+          "bin": "0.9–1.0",
+          "calib_diff": -0.3819,
+          "calib_diff_ci95": [
+            -0.6994,
+            -0.2617
+          ],
+          "days": 6,
+          "mean_p": 0.9433,
+          "n": 57,
+          "p_max": 0.98,
+          "p_min": 0.9,
+          "roi": -0.086,
+          "roi_ci95": [
+            -0.6319,
+            0.0934
+          ]
+        }
+      ],
+      "overall": {
+        "actual_rate": 0.5,
+        "actual_rate_ci95": [
+          0.5,
+          0.5
+        ],
+        "brier": 0.2466,
+        "calib_diff": -0.0,
+        "calib_diff_ci95": [
+          -0.0,
+          -0.0
+        ],
+        "days": 44,
+        "ece": 0.01731,
+        "logloss": 0.69032,
+        "mean_p": 0.5,
+        "n": 11108
+      },
+      "quantile_deciles": [
+        {
+          "actual_rate": 0.3838,
+          "actual_rate_ci95": [
+            0.3578,
+            0.4108
+          ],
+          "avg_odds": 2.3321,
+          "calib_diff": 0.0628,
+          "calib_diff_ci95": [
+            0.0324,
+            0.0936
+          ],
+          "days": 44,
+          "decile": "D1",
+          "mean_p": 0.3209,
+          "n": 1110,
+          "p_max": 0.378,
+          "p_min": 0.02,
+          "roi": -0.1104,
+          "roi_ci95": [
+            -0.1757,
+            -0.044
+          ]
+        },
+        {
+          "actual_rate": 0.4023,
+          "actual_rate_ci95": [
+            0.3769,
+            0.4269
+          ],
+          "avg_odds": 2.1651,
+          "calib_diff": 0.0049,
+          "calib_diff_ci95": [
+            -0.0204,
+            0.0293
+          ],
+          "days": 44,
+          "decile": "D2",
+          "mean_p": 0.3974,
+          "n": 1111,
+          "p_max": 0.4142,
+          "p_min": 0.378,
+          "roi": -0.1334,
+          "roi_ci95": [
+            -0.1879,
+            -0.0801
+          ]
+        },
+        {
+          "actual_rate": 0.4536,
+          "actual_rate_ci95": [
+            0.4233,
+            0.4821
+          ],
+          "avg_odds": 2.0372,
+          "calib_diff": 0.0241,
+          "calib_diff_ci95": [
+            -0.0063,
+            0.0522
+          ],
+          "days": 44,
+          "decile": "D3",
+          "mean_p": 0.4296,
+          "n": 1111,
+          "p_max": 0.4435,
+          "p_min": 0.4142,
+          "roi": -0.0786,
+          "roi_ci95": [
+            -0.1407,
+            -0.021
+          ]
+        },
+        {
+          "actual_rate": 0.4581,
+          "actual_rate_ci95": [
+            0.4299,
+            0.4878
+          ],
+          "avg_odds": 1.9856,
+          "calib_diff": 0.0009,
+          "calib_diff_ci95": [
+            -0.0274,
+            0.0307
+          ],
+          "days": 44,
+          "decile": "D4",
+          "mean_p": 0.4573,
+          "n": 1111,
+          "p_max": 0.4711,
+          "p_min": 0.4436,
+          "roi": -0.0941,
+          "roi_ci95": [
+            -0.1512,
+            -0.035
+          ]
+        },
+        {
+          "actual_rate": 0.4788,
+          "actual_rate_ci95": [
+            0.4525,
+            0.5052
+          ],
+          "avg_odds": 1.9214,
+          "calib_diff": -0.0065,
+          "calib_diff_ci95": [
+            -0.0332,
+            0.0199
+          ],
+          "days": 44,
+          "decile": "D5",
+          "mean_p": 0.4854,
+          "n": 1111,
+          "p_max": 0.5,
+          "p_min": 0.4712,
+          "roi": -0.0882,
+          "roi_ci95": [
+            -0.1379,
+            -0.0372
+          ]
+        },
+        {
+          "actual_rate": 0.5216,
+          "actual_rate_ci95": [
+            0.4951,
+            0.5484
+          ],
+          "avg_odds": 1.8533,
+          "calib_diff": 0.007,
+          "calib_diff_ci95": [
+            -0.0196,
+            0.0338
+          ],
+          "days": 44,
+          "decile": "D6",
+          "mean_p": 0.5146,
+          "n": 1110,
+          "p_max": 0.5288,
+          "p_min": 0.5,
+          "roi": -0.0411,
+          "roi_ci95": [
+            -0.0888,
+            0.0086
+          ]
+        },
+        {
+          "actual_rate": 0.541,
+          "actual_rate_ci95": [
+            0.5114,
+            0.5691
+          ],
+          "avg_odds": 1.7965,
+          "calib_diff": -0.0017,
+          "calib_diff_ci95": [
+            -0.0315,
+            0.0266
+          ],
+          "days": 44,
+          "decile": "D7",
+          "mean_p": 0.5427,
+          "n": 1111,
+          "p_max": 0.5564,
+          "p_min": 0.5288,
+          "roi": -0.0312,
+          "roi_ci95": [
+            -0.085,
+            0.0227
+          ]
+        },
+        {
+          "actual_rate": 0.5482,
+          "actual_rate_ci95": [
+            0.5196,
+            0.5787
+          ],
+          "avg_odds": 1.7487,
+          "calib_diff": -0.0222,
+          "calib_diff_ci95": [
+            -0.0509,
+            0.0084
+          ],
+          "days": 44,
+          "decile": "D8",
+          "mean_p": 0.5704,
+          "n": 1111,
+          "p_max": 0.5858,
+          "p_min": 0.5564,
+          "roi": -0.0435,
+          "roi_ci95": [
+            -0.0925,
+            0.0094
+          ]
+        },
+        {
+          "actual_rate": 0.5968,
+          "actual_rate_ci95": [
+            0.572,
+            0.622
+          ],
+          "avg_odds": 1.6574,
+          "calib_diff": -0.0058,
+          "calib_diff_ci95": [
+            -0.0305,
+            0.0194
+          ],
+          "days": 44,
+          "decile": "D9",
+          "mean_p": 0.6026,
+          "n": 1111,
+          "p_max": 0.6219,
+          "p_min": 0.5858,
+          "roi": -0.0143,
+          "roi_ci95": [
+            -0.0546,
+            0.0291
+          ]
+        },
+        {
+          "actual_rate": 0.6157,
+          "actual_rate_ci95": [
+            0.5887,
+            0.6412
+          ],
+          "avg_odds": 1.5792,
+          "calib_diff": -0.0634,
+          "calib_diff_ci95": [
+            -0.0942,
+            -0.0331
+          ],
+          "days": 44,
+          "decile": "D10",
+          "mean_p": 0.679,
+          "n": 1111,
+          "p_max": 0.98,
+          "p_min": 0.622,
+          "roi": -0.0305,
+          "roi_ci95": [
+            -0.0823,
+            0.0251
+          ]
+        }
+      ]
+    }
+  },
+  "section_e_power": {
+    "parameters": {
+      "alpha_one_sided": 0.05,
+      "alpha_two_sided": 0.05,
+      "baseline_pnl_sd": 0.8832,
+      "power": 0.8,
+      "target_roi_diff": 0.05,
+      "z_alpha_one_sided": 1.6448536269514722,
+      "z_alpha_two_sided": 1.959963984540054,
+      "z_beta": 0.8416212335729143
+    },
+    "rules": {
+      "baseline_all": {
+        "avg_bets_per_featured_day": 4.28,
+        "avg_odds": 1.7971,
+        "days_dev": 25,
+        "design_effect": 1.218,
+        "est_days_1sample_two_sided_cluster": 698,
+        "est_days_1sample_two_sided_iid": 573,
+        "n_dev": 107,
+        "n_req_1sample_one_sided_iid": 1930,
+        "n_req_1sample_two_sided_cluster": 2984,
+        "n_req_1sample_two_sided_iid": 2450,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4899,
+        "pnl_sd_cluster": 0.9749,
+        "pnl_sd_iid_used": 0.8832,
+        "pnl_sd_observed": 0.8832,
+        "roi_se_boot": 0.094243,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "baseline_all_multi2_top": {
+        "avg_bets_per_featured_day": 0.96,
+        "avg_odds": 3.1044,
+        "days_dev": 24,
+        "design_effect": 0.997,
+        "est_days_1sample_two_sided_cluster": 6712,
+        "est_days_1sample_two_sided_iid": 6730,
+        "n_dev": 24,
+        "n_req_1sample_one_sided_iid": 5089,
+        "n_req_1sample_two_sided_cluster": 6443,
+        "n_req_1sample_two_sided_iid": 6460,
+        "n_req_2sample_vs_baseline_per_arm_iid": 8909,
+        "pnl_sd_cluster": 1.4325,
+        "pnl_sd_iid_used": 1.4344,
+        "pnl_sd_observed": 1.4344,
+        "roi_se_boot": 0.292415,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "baseline_all_multi3_top": {
+        "avg_bets_per_featured_day": 0.84,
+        "avg_odds": 5.3883,
+        "days_dev": 21,
+        "design_effect": 0.984,
+        "est_days_1sample_two_sided_cluster": 21043,
+        "est_days_1sample_two_sided_iid": 21393,
+        "n_dev": 21,
+        "n_req_1sample_one_sided_iid": 14155,
+        "n_req_1sample_two_sided_cluster": 17676,
+        "n_req_1sample_two_sided_iid": 17970,
+        "n_req_2sample_vs_baseline_per_arm_iid": 20419,
+        "pnl_sd_cluster": 2.3727,
+        "pnl_sd_iid_used": 2.3924,
+        "pnl_sd_observed": 2.3924,
+        "roi_se_boot": 0.51777,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "buffer_ge_1": {
+        "avg_bets_per_featured_day": 1.08,
+        "avg_odds": 1.7919,
+        "days_dev": 18,
+        "design_effect": 0.906,
+        "est_days_1sample_two_sided_cluster": 1949,
+        "est_days_1sample_two_sided_iid": 2150,
+        "n_dev": 27,
+        "n_req_1sample_one_sided_iid": 1829,
+        "n_req_1sample_two_sided_cluster": 2104,
+        "n_req_1sample_two_sided_iid": 2322,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4771,
+        "pnl_sd_cluster": 0.8185,
+        "pnl_sd_iid_used": 0.86,
+        "pnl_sd_observed": 0.86,
+        "roi_se_boot": 0.15753,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "buffer_ge_1_5": {
+        "avg_bets_per_featured_day": 0.48,
+        "avg_odds": 1.7967,
+        "days_dev": 10,
+        "design_effect": 0.603,
+        "est_days_1sample_two_sided_cluster": 3421,
+        "est_days_1sample_two_sided_iid": 5673,
+        "n_dev": 12,
+        "n_req_1sample_one_sided_iid": 2145,
+        "n_req_1sample_two_sided_cluster": 1642,
+        "n_req_1sample_two_sided_iid": 2723,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5172,
+        "pnl_sd_cluster": 0.7231,
+        "pnl_sd_iid_used": 0.9312,
+        "pnl_sd_observed": 0.9312,
+        "roi_se_boot": 0.208728,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "buffer_ge_1_5_multi2_top": {
+        "avg_bets_per_featured_day": 0.08,
+        "avg_odds": 3.392,
+        "days_dev": 2,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 93875,
+        "n_dev": 2,
+        "n_req_1sample_one_sided_iid": 5916,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 7510,
+        "n_req_2sample_vs_baseline_per_arm_iid": 9959,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.5466,
+        "pnl_sd_observed": 0.0,
+        "roi_se_boot": 0.0,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "buffer_ge_1_5_multi3_top": {
+        "avg_bets_per_featured_day": 0.0,
+        "avg_odds": null,
+        "days_dev": 0,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": null,
+        "n_dev": 0,
+        "n_req_1sample_one_sided_iid": 2474,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 3140,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5589,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.0,
+        "pnl_sd_observed": null,
+        "roi_se_boot": null,
+        "sd_source": "fallback_unit_sd"
+      },
+      "buffer_ge_1_multi2_top": {
+        "avg_bets_per_featured_day": 0.28,
+        "avg_odds": 3.1922,
+        "days_dev": 7,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 24583,
+        "n_dev": 7,
+        "n_req_1sample_one_sided_iid": 5422,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 6883,
+        "n_req_2sample_vs_baseline_per_arm_iid": 9332,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.4806,
+        "pnl_sd_observed": 1.5553,
+        "roi_se_boot": 0.547055,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "buffer_ge_1_multi3_top": {
+        "avg_bets_per_featured_day": 0.04,
+        "avg_odds": 5.8608,
+        "days_dev": 1,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 381525,
+        "n_dev": 1,
+        "n_req_1sample_one_sided_iid": 12021,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 15261,
+        "n_req_2sample_vs_baseline_per_arm_iid": 17710,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 2.2047,
+        "pnl_sd_observed": null,
+        "roi_se_boot": 0.0,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "buffer_ge_2": {
+        "avg_bets_per_featured_day": 0.36,
+        "avg_odds": 1.8022,
+        "days_dev": 8,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 6998,
+        "n_dev": 9,
+        "n_req_1sample_one_sided_iid": 1984,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 2519,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4968,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 0.8957,
+        "pnl_sd_observed": 0.7991,
+        "roi_se_boot": 0.224055,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "buffer_ge_2_multi2_top": {
+        "avg_bets_per_featured_day": 0.04,
+        "avg_odds": 3.256,
+        "days_dev": 1,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 177075,
+        "n_dev": 1,
+        "n_req_1sample_one_sided_iid": 5580,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 7083,
+        "n_req_2sample_vs_baseline_per_arm_iid": 9532,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.502,
+        "pnl_sd_observed": null,
+        "roi_se_boot": 0.0,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "buffer_ge_2_multi3_top": {
+        "avg_bets_per_featured_day": 0.0,
+        "avg_odds": null,
+        "days_dev": 0,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": null,
+        "n_dev": 0,
+        "n_req_1sample_one_sided_iid": 2474,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 3140,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5589,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.0,
+        "pnl_sd_observed": null,
+        "roi_se_boot": null,
+        "sd_source": "fallback_unit_sd"
+      },
+      "c_ms_balanced_edge5_p55_1_7_2_3": {
+        "avg_bets_per_featured_day": 0.0,
+        "avg_odds": null,
+        "days_dev": 0,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": null,
+        "n_dev": 0,
+        "n_req_1sample_one_sided_iid": 2474,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 3140,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5589,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.0,
+        "pnl_sd_observed": null,
+        "roi_se_boot": null,
+        "sd_source": "fallback_unit_sd"
+      },
+      "c_ms_steady_max_p": {
+        "avg_bets_per_featured_day": 3.96,
+        "avg_odds": 1.0157,
+        "days_dev": 25,
+        "design_effect": 0.982,
+        "est_days_1sample_two_sided_cluster": 17,
+        "est_days_1sample_two_sided_iid": 17,
+        "n_dev": 99,
+        "n_req_1sample_one_sided_iid": 52,
+        "n_req_1sample_two_sided_cluster": 64,
+        "n_req_1sample_two_sided_iid": 65,
+        "n_req_2sample_vs_baseline_per_arm_iid": 2514,
+        "pnl_sd_cluster": 0.1424,
+        "pnl_sd_iid_used": 0.1437,
+        "pnl_sd_observed": 0.1437,
+        "roi_se_boot": 0.014313,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ms_value_max_edge": {
+        "avg_bets_per_featured_day": 4.08,
+        "avg_odds": 10.9083,
+        "days_dev": 25,
+        "design_effect": 0.859,
+        "est_days_1sample_two_sided_cluster": 752,
+        "est_days_1sample_two_sided_iid": 875,
+        "n_dev": 102,
+        "n_req_1sample_one_sided_iid": 2811,
+        "n_req_1sample_two_sided_cluster": 3066,
+        "n_req_1sample_two_sided_iid": 3568,
+        "n_req_2sample_vs_baseline_per_arm_iid": 6017,
+        "pnl_sd_cluster": 0.9882,
+        "pnl_sd_iid_used": 1.066,
+        "pnl_sd_observed": 1.066,
+        "roi_se_boot": 0.097845,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ms_value_mid_odds_1_7_2_3": {
+        "avg_bets_per_featured_day": 4.04,
+        "avg_odds": 1.9641,
+        "days_dev": 25,
+        "design_effect": 0.776,
+        "est_days_1sample_two_sided_cluster": 575,
+        "est_days_1sample_two_sided_iid": 741,
+        "n_dev": 101,
+        "n_req_1sample_one_sided_iid": 2357,
+        "n_req_1sample_two_sided_cluster": 2322,
+        "n_req_1sample_two_sided_iid": 2992,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5441,
+        "pnl_sd_cluster": 0.8598,
+        "pnl_sd_iid_used": 0.9762,
+        "pnl_sd_observed": 0.9762,
+        "roi_se_boot": 0.085557,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ou_balanced_edge5_p55_1_7_2_3": {
+        "avg_bets_per_featured_day": 4.16,
+        "avg_odds": 1.8459,
+        "days_dev": 25,
+        "design_effect": 0.605,
+        "est_days_1sample_two_sided_cluster": 387,
+        "est_days_1sample_two_sided_iid": 639,
+        "n_dev": 104,
+        "n_req_1sample_one_sided_iid": 2094,
+        "n_req_1sample_two_sided_cluster": 1608,
+        "n_req_1sample_two_sided_iid": 2658,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5107,
+        "pnl_sd_cluster": 0.7156,
+        "pnl_sd_iid_used": 0.92,
+        "pnl_sd_observed": 0.92,
+        "roi_se_boot": 0.070173,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ou_steady_max_p": {
+        "avg_bets_per_featured_day": 4.16,
+        "avg_odds": 1.4796,
+        "days_dev": 25,
+        "design_effect": 1.03,
+        "est_days_1sample_two_sided_cluster": 401,
+        "est_days_1sample_two_sided_iid": 389,
+        "n_dev": 104,
+        "n_req_1sample_one_sided_iid": 1275,
+        "n_req_1sample_two_sided_cluster": 1667,
+        "n_req_1sample_two_sided_iid": 1618,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4067,
+        "pnl_sd_cluster": 0.7286,
+        "pnl_sd_iid_used": 0.7178,
+        "pnl_sd_observed": 0.7178,
+        "roi_se_boot": 0.071447,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ou_value_max_edge": {
+        "avg_bets_per_featured_day": 4.24,
+        "avg_odds": 1.8007,
+        "days_dev": 25,
+        "design_effect": 1.026,
+        "est_days_1sample_two_sided_cluster": 615,
+        "est_days_1sample_two_sided_iid": 600,
+        "n_dev": 106,
+        "n_req_1sample_one_sided_iid": 2002,
+        "n_req_1sample_two_sided_cluster": 2606,
+        "n_req_1sample_two_sided_iid": 2541,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4991,
+        "pnl_sd_cluster": 0.9111,
+        "pnl_sd_iid_used": 0.8996,
+        "pnl_sd_observed": 0.8996,
+        "roi_se_boot": 0.088489,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "c_ou_value_mid_odds_1_7_2_3": {
+        "avg_bets_per_featured_day": 4.16,
+        "avg_odds": 1.8683,
+        "days_dev": 25,
+        "design_effect": 0.955,
+        "est_days_1sample_two_sided_cluster": 629,
+        "est_days_1sample_two_sided_iid": 659,
+        "n_dev": 104,
+        "n_req_1sample_one_sided_iid": 2157,
+        "n_req_1sample_two_sided_cluster": 2615,
+        "n_req_1sample_two_sided_iid": 2738,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5187,
+        "pnl_sd_cluster": 0.9126,
+        "pnl_sd_iid_used": 0.9338,
+        "pnl_sd_observed": 0.9338,
+        "roi_se_boot": 0.089485,
+        "sd_source": "observed_dev_pnl_sd"
+      },
+      "z_ge_0_5": {
+        "avg_bets_per_featured_day": 0.36,
+        "avg_odds": 1.7444,
+        "days_dev": 8,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 6495,
+        "n_dev": 9,
+        "n_req_1sample_one_sided_iid": 1842,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 2338,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4787,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 0.8628,
+        "pnl_sd_observed": 0.9243,
+        "roi_se_boot": 0.256101,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "z_ge_0_5_actual_sd": {
+        "avg_bets_per_featured_day": 0.2,
+        "avg_odds": 1.756,
+        "days_dev": 5,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 11870,
+        "n_dev": 5,
+        "n_req_1sample_one_sided_iid": 1870,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 2374,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4823,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 0.8695,
+        "pnl_sd_observed": 0.954,
+        "roi_se_boot": 0.385502,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "z_ge_0_5_multi2_top": {
+        "avg_bets_per_featured_day": 0.04,
+        "avg_odds": 3.2928,
+        "days_dev": 1,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": 179975,
+        "n_dev": 1,
+        "n_req_1sample_one_sided_iid": 5671,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 7199,
+        "n_req_2sample_vs_baseline_per_arm_iid": 9648,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.5142,
+        "pnl_sd_observed": null,
+        "roi_se_boot": 0.0,
+        "sd_source": "fallback_odds_implied_sd"
+      },
+      "z_ge_0_5_multi3_top": {
+        "avg_bets_per_featured_day": 0.0,
+        "avg_odds": null,
+        "days_dev": 0,
+        "design_effect": null,
+        "est_days_1sample_two_sided_cluster": null,
+        "est_days_1sample_two_sided_iid": null,
+        "n_dev": 0,
+        "n_req_1sample_one_sided_iid": 2474,
+        "n_req_1sample_two_sided_cluster": null,
+        "n_req_1sample_two_sided_iid": 3140,
+        "n_req_2sample_vs_baseline_per_arm_iid": 5589,
+        "pnl_sd_cluster": null,
+        "pnl_sd_iid_used": 1.0,
+        "pnl_sd_observed": null,
+        "roi_se_boot": null,
+        "sd_source": "fallback_unit_sd"
+      },
+      "z_ge_0_5_nb_sd": {
+        "avg_bets_per_featured_day": 0.68,
+        "avg_odds": 1.7053,
+        "days_dev": 14,
+        "design_effect": 0.932,
+        "est_days_1sample_two_sided_cluster": 3025,
+        "est_days_1sample_two_sided_iid": 3248,
+        "n_dev": 17,
+        "n_req_1sample_one_sided_iid": 1739,
+        "n_req_1sample_two_sided_cluster": 2057,
+        "n_req_1sample_two_sided_iid": 2208,
+        "n_req_2sample_vs_baseline_per_arm_iid": 4657,
+        "pnl_sd_cluster": 0.8094,
+        "pnl_sd_iid_used": 0.8385,
+        "pnl_sd_observed": 0.8385,
+        "roi_se_boot": 0.1963,
+        "sd_source": "observed_dev_pnl_sd"
+      }
+    }
+  }
+}

@@ -1189,3 +1189,21 @@ def test_tip_seal_uses_current_schedule_and_earliest_source(tmp_path):
     schedule._seal_tip_offs(tmp_path, tmp_path, day, [tag], {tag: live}, cached - timedelta(minutes=45), copied)
     game = json.loads((tmp_path / 'Tip_Off_Times.sealed.json').read_text())['games'][tag]
     assert game['start_utc'] == live.isoformat() and game['espn_event_id'] == 'espn-1'
+
+
+def test_archive_retry_runs_tracker_after_shadow_settlement(tmp_path, monkeypatch):
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    calls = []
+    monkeypatch.setattr(schedule, 'live_dir', lambda day: tmp_path / 'missing')
+    monkeypatch.setattr(schedule, 'archived_dirs', lambda day: [archive])
+    monkeypatch.setattr(schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(schedule.no_prediction, 'scope', lambda path: None)
+    monkeypatch.setattr(schedule.no_prediction, 'covers_date', lambda path: False)
+    monkeypatch.setattr(schedule, '_record_settlement_evidence', lambda *a: None)
+    monkeypatch.setattr(schedule, '_record_no_prediction_ledger', lambda *a: None)
+    monkeypatch.setattr(schedule, '_settle_market_ledger', lambda *a: None)
+    monkeypatch.setattr(schedule, '_settle_featured_shadow', lambda *a: calls.append('settle'))
+    monkeypatch.setattr(schedule, '_forward_tracker', lambda *a: calls.append('tracker'))
+    assert schedule.run_postgame('2026-12-15', _Log()) == 'already_archived'
+    assert calls == ['settle', 'tracker']

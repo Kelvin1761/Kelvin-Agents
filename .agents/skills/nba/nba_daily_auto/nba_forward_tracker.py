@@ -131,6 +131,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
+    ForwardTest("shadow_buffer_500", "緩衝 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
+    ForwardTest("shadow_buffer_2500", "緩衝 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF2500", "紙上證據；由 Kelvin 決定"),
+    ForwardTest("shadow_balanced_500", "平衡 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
+    ForwardTest("shadow_balanced_2500", "平衡 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL2500", "紙上證據；由 Kelvin 決定"),
 )
 
 REGISTERED_TIMEOUT_SECONDS = 600
@@ -480,6 +484,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("test") in ("BUF500", "BAL500"):
+        return "⛔ STOP 建議（Kelvin 決定）" if result.get("stop") else "➡️ 中期只報（唔判 PASS）"
     if result.get("test") == "3PM_BB":
         return str(result.get("verdict", "未有判決"))
     if result.get("status") == "not_ready":
@@ -514,6 +520,9 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
+    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
+        return (f"{result.get('n_bets')} 注、同期基線 {result.get('baseline_bets')} 注、{result.get('days')} 日；"
+                f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]")
     if test.test == "SGM_AV":
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         a, c = result.get("avoid") or {}, result.get("clean") or {}
@@ -791,6 +800,10 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment} 已停（REJECT，Kelvin 2026-12-08）")
         elif item.get("error"):
             parts.append(f"{test.experiment} ⚠️")
+        elif test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
+            parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注"
+                         + (f"（{item['blocked_reason']}）" if item.get('blocked_reason') else "")
+                         + (" ✅" if item.get("ready") else ""))
         elif test.test.startswith(("F", "V2_")):
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (" ✅" if item.get("ready") else ""))

@@ -1,0 +1,197 @@
+"""Immutable pregame shadow decisions and separate postgame settlement."""
+from __future__ import annotations
+
+import hashlib
+import fcntl
+import json
+import os
+import tempfile
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from nba_engine.featured import daily_top
+from nba_engine.featured_strategy_shadow import select_balanced, select_buffer
+
+START = '2026-12-15'
+ARMS = ('buffer_ge_0_5', 'ou_balanced')
+
+
+def availability_file(arm):
+    if arm not in ARMS:
+        raise ValueError('unknown shadow arm')
+    return f'Featured_Shadow_Availability_{arm}.json'
+
+
+def check_availability(day, root, folder, tags, now):
+    """Track each shadow card's withdrawals without sending any notice."""
+    import nba_featured_availability as availability
+    path = Path(root) / 'research' / 'featured_shadow' / f'{day}.json'
+    if not path.exists():
+        return 0
+    payload = json.loads(path.read_text())
+    for arm in ARMS:
+        availability.check(folder, payload['arms'][arm], tags, now=now, filename=availability_file(arm))
+    return sum(len(payload['arms'][arm]) for arm in ARMS)
+
+
+def record(day, folder, snapshot, root, firewall, *, now=None):
+    path = Path(root) / 'research' / 'featured_shadow' / f'{day}.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / f'.{day}.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _record_locked(day, folder, snapshot, root, firewall, now=now)
+
+
+def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
+    from services.nba_published_analysis import verified_published_reports
+    from services.nba_tracking import _valid_pick, export_tracking
+    now = now or datetime.now(timezone.utc)
+    path = Path(root) / 'research' / 'featured_shadow' / f'{day}.json'
+    previous = json.loads(path.read_text()) if path.exists() else None
+    if previous and not previous.get('missing'):
+        return 'already_recorded'
+    if previous and (path.with_name(day + '.results.json').exists()
+                     or now >= datetime.fromisoformat(previous['cutoff_at'])):
+        return 'already_recorded'
+    if day < START:
+        return 'before_start'
+    manifest = json.loads((snapshot / 'manifest.json').read_text())
+    if manifest.get('snapshot_role') != 'production':
+        raise ValueError('non-production snapshot')
+    if previous and (manifest.get('completeness') == 'partial' or manifest.get('blocked_game_tags')):
+        return 'already_recorded'
+    tags = set(manifest.get('game_tags') or [])
+    if not tags:
+        raise ValueError('snapshot has no games')
+    publications = verified_published_reports(folder, day, firewall, all_publications=True)
+    verified = [(t, report, odds, at) for t, report, odds, at in publications
+                if report.parent == snapshot]
+    if {v[0] for v in verified} != tags:
+        raise ValueError('snapshot not fully verified')
+    for t, report, _, at in publications:
+        if t in tags and report.parent != snapshot and at < next(v[3] for v in verified if v[0] == t):
+            earlier = json.loads((report.parent / 'manifest.json').read_text())
+            if earlier.get('completeness') != 'partial':
+                raise ValueError('earlier featured publication exists')
+    seal_name = 'Tip_Off_Times.sealed.json'
+    seal_raw = (snapshot / seal_name).read_bytes()
+    seal_entry = next((entry for entry in manifest.get('files', []) if entry.get('name') == seal_name), None)
+    if not seal_entry or seal_entry.get('sha256') != hashlib.sha256(seal_raw).hexdigest() or seal_entry.get('bytes') != len(seal_raw):
+        raise ValueError('unverified sealed tip times')
+    seal = json.loads(seal_raw)
+    sidecars, picks, cutoffs, late = {}, [], [], []
+    for tag, report, odds, captured in verified:
+        tip = datetime.fromisoformat(json.loads(odds.read_text())['event_start_time'].replace('Z', '+00:00'))
+        official = datetime.fromisoformat(seal['games'][tag]['start_utc'].replace('Z', '+00:00'))
+        if tip.utcoffset() is None or official.utcoffset() is None:
+            raise ValueError('tip time must include timezone')
+        tip = min(tip, official)
+        data = json.loads(Path(str(report) + '.market_legs.json').read_text())
+        if not isinstance(data.get('two_way_legs'), list) or not isinstance(data.get('legs'), list):
+            raise ValueError('missing sidecar fields')
+        picks.extend({**p, 'game_tag': tag} for p in data.get('featured', []) if _valid_pick(p))
+        if now >= tip:
+            late.append(tag)
+        else:
+            cutoffs.append(tip)
+            sidecars[tag] = data
+    if previous and late:
+        return 'already_recorded'
+    if not sidecars:
+        return 'after_tip'
+    picks = [p for p in daily_top(picks) if p['game_tag'] in sidecars]
+    tracking = export_tracking(Path(__file__).resolve().parents[4])
+    if tracking.get('status') not in ('valid', 'stale'):
+        raise ValueError('featured tracking unavailable')
+    def identity(p):
+        return (p.get('game_tag'), p.get('player'), p.get('market'), p.get('ou_line'), p.get('side'), p.get('price'))
+    published = []
+    for row in tracking.get('featured_records') or []:
+        if row.get('day') == day and row.get('tracking_kind') == 'featured' and row.get('game_tag') in sidecars:
+            if len(row.get('legs') or []) != 1:
+                raise ValueError('invalid featured record')
+            published.append(identity({**row['legs'][0], 'game_tag': row.get('game_tag'), 'price': row.get('odds')}))
+    if Counter(published) != Counter(map(identity, picks)):
+        raise ValueError('snapshot does not match published featured card')
+    missing = ([{'game_tag': tag, 'reason': 'missing_partial_snapshot'}
+                for tag in sorted(set(manifest.get('blocked_game_tags') or []))]
+               + [{'game_tag': tag, 'reason': 'after_tip'} for tag in sorted(late)])
+    if manifest.get('completeness') == 'partial' and not manifest.get('blocked_game_tags'):
+        raise ValueError('partial snapshot lacks missing game details')
+    if previous and not set(item['game_tag'] for item in previous['missing']).issubset(tags):
+        raise ValueError('replacement does not include all missing games')
+    retained, unknown = select_buffer(picks, sidecars)
+    payload = {'missing': missing, 'cutoff_at': min(cutoffs).isoformat(), 'date': day, 'created_at': now.isoformat(), 'snapshot': str(snapshot),
+               'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(),
+               'baseline': picks, 'unknown_buffer': unknown,
+               'arms': {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(picks))}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f'.{day}.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        if previous:
+            os.replace(temporary, path)
+            temporary = None
+        else:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                return 'already_recorded'
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
+    return 'recorded'
+
+
+def settle(day, root, ledger, sources):
+    """Use dashboard's exact featured settlement, keeping the decision file unchanged."""
+    base = Path(root) / 'research' / 'featured_shadow'
+    if not (base / f'{day}.json').exists():
+        return 'not_recorded'
+    with (base / f'.{day}.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _settle_locked(day, root, ledger, sources)
+
+
+def _settle_locked(day, root, ledger, sources):
+    from services.nba_tracking import _featured_records, _key, _verified_settlement
+    base = Path(root) / 'research' / 'featured_shadow'
+    path = base / f'{day}.json'
+    payload = json.loads(path.read_text())
+    snapshot = Path(payload['snapshot'])
+    if not snapshot.exists():
+        candidates = [Path(source) / '_prediction_snapshots' / snapshot.name for source in sources]
+        candidates = [p for p in candidates if p.is_dir()]
+        if len(candidates) != 1:
+            raise ValueError('archived snapshot unavailable or ambiguous')
+        snapshot = candidates[0]
+    if hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest() != payload['manifest_sha256']:
+        raise ValueError('snapshot manifest changed')
+    actuals = {}
+    ledger_file = Path(ledger) / f'{day}.jsonl'
+    if ledger_file.exists():
+        for line in ledger_file.read_text().splitlines():
+            row = json.loads(line)
+            if (row.get('target_date') == day and row.get('row_type') == 'settlement'
+                    and row.get('outcome') in {'hit', 'miss', 'void'} and _verified_settlement(row)):
+                actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+    result = {'date': day, 'decision_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'arms': {}}
+    for arm, picks in {'baseline': payload['baseline'], **payload['arms']}.items():
+        rows = []
+        for pick in picks:
+            tag = pick['game_tag']
+            report = snapshot / f'Game_{tag}_Full_Analysis.md'
+            odds = json.loads((snapshot / f'Sportsbet_Odds_{tag}.json').read_text())
+            filename = availability_file(arm) if arm in ARMS else None
+            rows.extend(_featured_records(day, [(pick, tag, report, odds, payload['created_at'])], actuals, sources,
+                                          availability_filename=filename))
+        result['arms'][arm] = rows
+    out = base / f'{day}.results.json'
+    temp = out.with_suffix('.tmp')
+    temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    temp.replace(out)
+    return 'settled'

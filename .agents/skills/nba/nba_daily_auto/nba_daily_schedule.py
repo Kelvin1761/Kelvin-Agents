@@ -55,6 +55,7 @@ import nba_no_prediction as no_prediction  # noqa: E402
 import nba_forward_tracker as forward_tracker  # noqa: E402
 import nba_featured_card as featured_card  # noqa: E402
 import nba_featured_availability as featured_availability  # noqa: E402
+import nba_featured_shadow_record as featured_shadow_record  # noqa: E402
 
 HOOK_DIR = (
     PROJECT_ROOT
@@ -1242,6 +1243,22 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         log.step("telegram_featured_card", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
+def _record_featured_shadow(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
+    try:
+        status = featured_shadow_record.record(target_date, folder, snapshot, NBA_ANALYSIS, nba_publication_firewall)
+        log.step("featured_shadow_record", status)
+    except Exception as exc:  # noqa: BLE001 — research must not block production
+        log.step("featured_shadow_record", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
+def _settle_featured_shadow(target_date: str, sources: list[Path], log: Any) -> None:
+    try:
+        status = featured_shadow_record.settle(target_date, NBA_ANALYSIS, market_ledger.ledger_root() / 'ledger', sources)
+        log.step("featured_shadow_settle", status)
+    except Exception as exc:  # noqa: BLE001
+        log.step("featured_shadow_settle", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
 MARKET_LABEL = {"pts": "得分", "reb": "籃板", "ast": "助攻", "fg3m": "三分"}
 
 
@@ -1320,6 +1337,11 @@ def _check_featured_availability(
                 t for t in eligible_tags
                 if t in event_starts and _captured_before_tipoff(folder / f"Sportsbet_Odds_{t}.json", event_starts[t], check_now)
             }
+        try:
+            checked = featured_shadow_record.check_availability(target_date, NBA_ANALYSIS, folder, eligible_tags, check_now)
+            log.step("featured_shadow_availability", "ok", checked=checked)
+        except Exception as exc:  # noqa: BLE001 — shadow must not block the live check
+            log.step("featured_shadow_availability", "failed", error=f"{type(exc).__name__}: {exc}")
         rows = [r for r in export_tracking(PROJECT_ROOT).get("featured_records") or []
                 if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
         picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
@@ -1608,6 +1630,7 @@ def run_pregame(
                     and season_context["automation_mode"] != "shadow"):
                 _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
+                _record_featured_shadow(target_date, folder, partial, log)
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
             raise TemporaryFailure(
@@ -1836,6 +1859,7 @@ def run_pregame(
             recommendations=len(exported.get("recommendations") or []),
         )
     _send_featured_card(target_date, snapshot, log)
+    _record_featured_shadow(target_date, folder, snapshot, log)
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
     return "complete"
 
@@ -2101,6 +2125,8 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _record_settlement_evidence(archives[0], target_date, log)
                     _record_no_prediction_ledger(written_off, target_date, log)
                     _settle_market_ledger(archives[0], target_date, log)
+                    _settle_featured_shadow(target_date, archives, log)
+                    _forward_tracker(log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")
             pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"
@@ -2158,6 +2184,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         _record_settlement_evidence(archive, target_date, log)
         _record_no_prediction_ledger(written_off, target_date, log)
         _settle_market_ledger(archive if archive.is_dir() else folder, target_date, log)
+        _settle_featured_shadow(target_date, [archive if archive.is_dir() else folder], log)
         _forward_tracker(log)
         _post_review(target_date, log)
     board_has_bets = False

@@ -3541,3 +3541,12 @@ test('guest tooltip retains jockey facts in legacy reports without CSV', () => {
   assert.doesNotMatch(html, />騎師擅此程</);
   assert.match(html, />客串・港績好</);
 });
+
+test('NBA 精選 shows known signed buffer without inventing missing values',()=>{
+  const rec=(id,buffer)=>({id,day:'2026-12-15',event_name:'A @ B',game_tag:'A_B',start_time_utc:'2099-01-01T00:00:00Z',odds:1.8,stake:1,edge:0.08,p_model:0.6,p_fair:0.52,state:'pending',legs:[{player:'P',market:'ast',stat:'AST',ou_line:4.5,side:'under',signed_buffer:buffer}]});
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[rec('a',0.5),rec('b',null),rec('c',-0.7)]}}}}});
+  api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
+  assert.match(html,/帶方向緩衝 \+0\.5/);assert.match(html,/帶方向緩衝 -0\.7/);
+  assert.equal((html.match(/帶方向緩衝/g)||[]).length,2);
+  assert.match(html,/forward 尚未啟動/);assert.match(html,/未入分/);
+});

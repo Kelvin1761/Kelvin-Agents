@@ -121,16 +121,16 @@ def _daily_top(picks):
     return daily_top(picks)
 
 
-def _withdrawn(sources, *, legacy=False):
+def _withdrawn(sources, *, legacy=False, filename=None):
     """game_tag → availability entry for 精選 whose Sportsbet O/U was pulled before tip-off."""
     auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
     if str(auto) not in sys.path:
         sys.path.insert(0, str(auto))
     import nba_featured_availability as availability
-    return availability, availability.withdrawn(sources, filename='Featured_Availability_Legacy.json' if legacy else availability.FILE)
+    return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE))
 
 
-def _featured_records(day, day_picks, actuals, sources=()):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -138,7 +138,8 @@ def _featured_records(day, day_picks, actuals, sources=()):
     """
     if day < FEATURED_START_DATE or not day_picks:
         return []
-    availability, pulled = _withdrawn(sources)
+    availability, pulled = (_withdrawn(sources, filename=availability_filename)
+                            if availability_filename else _withdrawn(sources))
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -156,6 +157,7 @@ def _featured_records(day, day_picks, actuals, sources=()):
             state, actual = 'pending', None
         profit = round(pick['price'] - 1, 2) if state == 'won' else -1 if state == 'lost' else None
         why = _featured_why(report, pick)
+        buffer = _featured_buffer(report, pick)
         out.append({'id': f'nba:{day}:{tag}:featured', 'day': day, 'event_name': tag.replace('_', ' @ '),
                     'game_tag': tag, 'start_time_utc': odds.get('event_start_time'), 'published_at': published,
                     'sportsbet_event_id': odds.get('sportsbet_event_id'),
@@ -167,10 +169,23 @@ def _featured_records(day, day_picks, actuals, sources=()):
                        {'void_reason': row['void_reason']} if row.get('void_reason') else {}),
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
-                              'price': pick['price'], 'state': state, 'actual': actual,
+                              'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
                               'settled_at': row.get('settled_at'), 'why': why}],
                     'settled_at': row.get('settled_at')})
     return out
+
+
+def _featured_buffer(report, pick):
+    """Display the same pre-tip signed projection used by the shadow selector."""
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_engine.featured_strategy_shadow import signed_buffer
+    try:
+        sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+        return signed_buffer(pick, sidecar.get('legs') or [])
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def _featured_why(report, pick):
