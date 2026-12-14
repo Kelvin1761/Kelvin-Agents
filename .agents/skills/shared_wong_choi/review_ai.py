@@ -108,7 +108,21 @@ def _env() -> dict:
     return env
 
 
-def _json_from(text: str) -> dict | None:
+def _json_from(text: str, *, strict: bool = False) -> dict | None:
+    if strict:
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate JSON key")
+                result[key] = value
+            return result
+        try:
+            result = json.loads(text, object_pairs_hook=unique,
+                                parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            return result if isinstance(result, dict) else None
+        except (ValueError, TypeError):
+            return None
     text = (text or "").strip()
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
     cand = m.group(1) if m else text[text.find("{"): text.rfind("}") + 1] if "{" in text else ""
@@ -137,7 +151,7 @@ def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600, rol
         reply = out.read_text(encoding="utf-8") if out.exists() else ""
         if proc.returncode != 0 or not reply:
             return None, ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
-        data = _json_from(reply)
+        data = _json_from(reply, strict=task is not None)
         return (data, "") if data else (None, "Gemini 冇出合法 JSON")
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
@@ -157,7 +171,7 @@ def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180, t
         text, err = colab_llm.run_gemini_api(prompt, files={"review.json": raw}, timeout=min(timeout, 180))
         if err or not text:
             return None, err or "Gemini API 冇回覆"
-        data = _json_from(text)
+        data = _json_from(text, strict=task is not None)
         return (data, "") if data else (None, "Gemini API 冇出合法 JSON")
     except Exception as exc:  # noqa: BLE001
         return None, f"{type(exc).__name__}: {exc}"
@@ -182,7 +196,7 @@ def _run_codex_writer(domain: str, review_path: Path, role: str = "analyze", lab
         reply = out.read_text(encoding="utf-8") if out.exists() else ""
         if proc.returncode != 0 or not reply:
             return None, ((proc.stderr or "") + (proc.stdout or "")).strip()[-300:] or f"rc={proc.returncode}"
-        data = _json_from(reply)
+        data = _json_from(reply, strict=task is not None)
         return (data, "") if data else (None, f"{label} 冇出合法 JSON")
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"{type(exc).__name__}: {exc}"
@@ -202,7 +216,7 @@ def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900, task: 
         text, err = colab_llm.run_colab_llm(prompt, files={"review.json": raw}, tier="fast", timeout=timeout)
         if err or not text:
             return None, err or "Colab LLM 冇回覆"
-        data = _json_from(text)
+        data = _json_from(text, strict=task is not None)
         return (data, "") if data else (None, "Colab LLM 冇出合法 JSON")
     except Exception as exc:  # noqa: BLE001
         return None, f"{type(exc).__name__}: {exc}"
@@ -294,7 +308,7 @@ def _run_sonnet_writer(domain: str, review_path: Path, timeout: int = 600, task:
         text, err = _claude(prompt, "sonnet", timeout=timeout, read_dirs=(work,))
         if err or not text:
             return None, err or "Sonnet 冇回覆"
-        data = _json_from(text)
+        data = _json_from(text, strict=task is not None)
         return (data, "") if data else (None, "Sonnet 冇出合法 JSON")
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"

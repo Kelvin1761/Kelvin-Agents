@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,6 +21,17 @@ TENNIS = 'tennis-wong-choi/src/tennis_wc/model/features/'
 # (source, exact Python string or identifier, Chinese label, role, PIT review)
 # PIT = code has a pre-event use or explicit historical cutoff. Source-level
 # availability is weaker than snapshot-level availability: all drafts need audit.
+MARKET_INPUTS = {'nba': {'market', 'side', 'ou_line'}, 'tennis': {'player_a_odds'}}
+
+
+def current_racing_market(name):
+    lower = name.lower()
+    tokens = set(re.split(r'[^a-z0-9\u4e00-\u9fff]+', lower))
+    return not lower.startswith(('prev_', 'previous_', 'last_')) and bool(
+        tokens & {'odds', 'market', 'price', 'sp', '賠率', '盤口'}
+    )
+
+
 SPECS = {
  'hkjc': [
   (HK+'dimensions.py','trainer_signal','騎練訊號','field',True),
@@ -142,7 +154,9 @@ def generate():
                 sources[path] = hashlib.sha256(raw).hexdigest()
             if name not in symbols[path]:
                 raise ValueError(f'{path}: missing Python symbol {name}')
-            entry = {'name': name, 'zh': label, 'source': path, 'pit_safe': safe,
+            if domain in ('au', 'hkjc') and current_racing_market(name):
+                safe = False
+            entry = {'market_input': name in MARKET_INPUTS.get(domain, set()), 'name': name, 'zh': label, 'source': path, 'pit_safe': safe,
                      'coverage': None, 'scored': None, 'available_now': None if safe else False,
                      'availability': '需逐個賽前快照核實' if safe else '賽前歷史可用性未核實'}
             (conditions if role == 'condition' else fields).append(entry)
@@ -192,8 +206,9 @@ def generate():
                     if current['scored'] is None and scored is not None:
                         current['scored'] = scored
                 else:
+                    safe = not current_racing_market(name)
                     domains[domain]['fields'].append({'name': name, 'zh': zh, 'source': path,
-                        'pit_safe': True, 'available_now': None, 'coverage': None, 'scored': scored,
+                        'market_input': False, 'pit_safe': safe, 'available_now': None, 'coverage': None, 'scored': scored,
                         'availability': '需逐個賽前快照核實'})
                     existing.add(name)
     return {'version': 1, 'source_sha256': dict(sorted(sources.items())), 'domains': domains}

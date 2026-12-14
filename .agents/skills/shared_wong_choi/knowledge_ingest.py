@@ -115,10 +115,10 @@ def save_item(root, domain, url, published, license_name, raw, *, observed_at=No
     return record
 
 
-def collect(domain, *, root=None, sources_path=RESOURCES, now=None, fetcher=fetch, dry_run=False):
+def collect(domain, *, root=None, now=None, fetcher=fetch, dry_run=False):
     if domain not in DOMAINS:
         raise ValueError('invalid domain')
-    sources = json.loads(Path(sources_path).read_text(encoding='utf-8'))[domain]
+    sources = json.loads(RESOURCES.read_text(encoding='utf-8'))[domain]
     result, errors = [], []
     for source in sources:
         try:
