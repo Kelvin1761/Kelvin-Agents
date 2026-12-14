@@ -31,6 +31,33 @@ def test_reject_sensitive_and_directories(tmp_path):
     assert job.run_job(args(tmp_path)) == 2
 
 
+def test_reject_sensitive_assignments_in_uploaded_script(tmp_path):
+    import pytest
+
+    script = tmp_path / 'arm.py'
+    for assignment in (
+        'BETFAIR_PASSWORD="synthetic"', 'TELEGRAM_BOT_TOKEN="synthetic"',
+        'SERVICE_SECRET=synthetic', 'CUSTOM_KEY: synthetic', 'API_KEY="x"',
+        'Authorization: Bearer synthetic', '-----BEGIN RSA PRIVATE KEY-----',
+    ):
+        script.write_text(assignment)
+        with pytest.raises(ValueError, match='敏感'):
+            job.scan_sensitive_file(script)
+
+
+def test_invalid_date_arrays_fail_closed(tmp_path):
+    from datetime import date
+    import pytest
+
+    p = tmp_path / 'dates.json'
+    for value in (['invalid'], [None, False, 123], [['bad']]):
+        p.write_text(json.dumps({'race_date': value}))
+        with pytest.raises(ValueError, match='未掃描'):
+            job.check_dates(p, date(2024, 7, 31))
+        result = job.check_dates(p, date(2024, 7, 31), allow_post_holdout=True)
+        assert result['unscanned'] and result['unparsed'] > 0
+
+
 def test_failure_always_stops_and_records(tmp_path, monkeypatch):
     script = tmp_path / 'study.py'
     script.write_text('print(1)')
@@ -74,6 +101,7 @@ def test_dates_and_directory(tmp_path, capsys):
 def test_bundle_clean_dirty_and_blocked(tmp_path):
     import subprocess
     import tarfile
+    import pytest
     repo = tmp_path / 'repo'
     repo.mkdir()
     def git(*argv):
@@ -96,7 +124,6 @@ def test_bundle_clean_dirty_and_blocked(tmp_path):
     with tarfile.open(bundle) as archive:
         assert archive.extractfile('code/run.py').read() == b'version = 1'
     file.write_text('version = 2')
-    import pytest
     with pytest.raises(ValueError, match='allow-dirty'):
         job.build_bundle(repo, ['code'], bundle, False)
     assert job.build_bundle(repo, ['code'], bundle, True)[1]
@@ -126,6 +153,88 @@ def test_fake_runner_uploads_and_wrapper(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     assert job.run_job(args(script, input_dir=[str(data)]), fake) == 0
     assert [c[1] for c in calls] == ['new', 'upload', 'upload', 'exec', 'stop']
+
+
+def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
+    import shutil
+    script = tmp_path / 'run.py'
+    script.write_text("open('ran', 'w').write('yes')\n")
+    source = tmp_path / 'data.csv'
+    source.write_text('date,value\n2024-01-01,' + 'abc' * 100 + '\n')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    remote = tmp_path / 'remote'
+    remote.mkdir()
+    calls = []
+    corrupt = False
+    def fake(cmd, **kwargs):
+        calls.append(cmd[1])
+        if cmd[1] == 'upload':
+            assert Path(cmd[-2]).stat().st_size <= 64
+            shutil.copyfile(cmd[-2], remote / Path(cmd[-1]).name)
+        if cmd[1] == 'exec':
+            if corrupt:
+                part = next(remote.glob('*.part'))
+                part.write_bytes(b'corrupted')
+            code = Path(cmd[cmd.index('-f') + 1]).read_text().replace('/content/', str(remote) + '/')
+            import os
+            cwd, paths, pythonpath = os.getcwd(), sys.path[:], os.environ.get('PYTHONPATH')
+            try:
+                exec(compile(code, 'remote-wrapper', 'exec'), {})
+            except Exception as exc:
+                return SimpleNamespace(returncode=1, stdout='', stderr=str(exc))
+            finally:
+                os.chdir(cwd)
+                sys.path[:] = paths
+                if pythonpath is None:
+                    os.environ.pop('PYTHONPATH', None)
+                else:
+                    os.environ['PYTHONPATH'] = pythonpath
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), fake) == 0
+    assert (remote / 'data.csv').read_bytes() == source.read_bytes()
+    assert (remote / 'repo' / 'ran').read_text() == 'yes'
+    assert not list(remote.glob('*.part'))
+    shutil.rmtree(remote)
+    remote.mkdir()
+    calls.clear()
+    corrupt = True
+    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), fake) == 1
+    assert not (remote / 'repo' / 'ran').exists()
+    assert calls[-1] == 'stop'
+    assert 'SHA-256 mismatch' in json.loads((tmp_path / 'colab_jobs.jsonl').read_text().splitlines()[-1])['error']
+    assert job.run_job(args(script, upload_chunk_bytes=0), fake) == 2
+
+
+def test_split_large_directory_keeps_paths_and_validates_every_part(tmp_path, monkeypatch):
+    import tarfile
+    monkeypatch.setattr(job, 'MAX_BYTES', 2048)
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    data = tmp_path / 'data'
+    data.mkdir()
+    for name in ('a', 'b', 'c'):
+        (data / f'{name}.csv').write_text('date,value\n2024-01-01,' + name * 1200 + '\n')
+    calls, members = [], {}
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'upload' and cmd[-1].endswith('.tar.gz'):
+            with tarfile.open(cmd[-2]) as archive:
+                for member in archive:
+                    members[member.name] = archive.extractfile(member).read()
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    assert job.run_job(args(script, input_dir=[str(data)]), fake) == 2
+    assert not calls
+    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), fake) == 0
+    assert set(members) == {f'data/{name}.csv' for name in ('a', 'b', 'c')}
+    assert all(members[f'data/{name}.csv'] == (data / f'{name}.csv').read_bytes() for name in ('a', 'b', 'c'))
+    assert sum(c[1] == 'upload' for c in calls) == 4
+    (data / 'c.csv').write_text('date\n2025-01-01\n' + 'c' * 1200)
+    calls.clear()
+    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), fake) == 2
+    assert not calls
 
 
 def test_archive_rejects_sensitive_and_links(tmp_path):
