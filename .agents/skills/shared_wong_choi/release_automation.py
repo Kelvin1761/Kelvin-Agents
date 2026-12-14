@@ -201,10 +201,16 @@ def auto_approve_release(
     expected_results: tuple[str, ...] = (),
     gate_receipt=None,
 ) -> dict:
+    """Acquire the gate slot before the approval lock, including for replay.
+
+    Slot queue time precedes and is excluded from the bounded approval-lock wait.
+    Nested gates in this process reuse the held slot.
+    """
     from .release_activation import activate_release
     from .release_approval import _load_release, approve_release
     from .release_manager import ReleaseError, _notify
     from .release_events import ReleaseEventStore, effective_status
+    from .release_gate import full_gate_slot
 
     config = release_automation_config(repo)
     if not config["enabled"]:
@@ -219,7 +225,7 @@ def auto_approve_release(
         "Expected impact was not supplied; no measured improvement is claimed."
     ]
     try:
-        with _queued_release_lock(state_root, manifest=manifest) as waited:
+        with full_gate_slot(), _queued_release_lock(state_root, manifest=manifest) as waited:
             result["lock_waited_seconds"] = round(waited, 1)
             roots = production_roots()
             plan = manifest.get("activation_plan") or {}

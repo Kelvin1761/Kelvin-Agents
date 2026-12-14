@@ -16,7 +16,7 @@ import pytest
 
 from test_release_replay import auto, other_agent_lands, pending_release, remote_main, state
 from test_release_replay import repo as replay_repo
-from shared_wong_choi import release_approval, release_automation
+from shared_wong_choi import release_approval, release_automation, release_gate
 from shared_wong_choi.release_approval import pending_releases
 
 
@@ -123,3 +123,36 @@ def test_stale_holder_record_from_a_dead_process_does_not_block(repo, monkeypatc
 def test_default_wait_covers_a_full_gate():
     """The holder may run a full gate (and replays); a wait shorter than one gate just recreates the old failure."""
     assert release_automation.LOCK_WAIT_SECONDS >= 7200
+
+
+def test_waiting_for_gate_slot_does_not_hold_or_time_approval_lock(repo, monkeypatch, quick_queue):
+    monkeypatch.setenv("WC_RELEASE_GATE_SLOTS", "1")
+    monkeypatch.setattr(release_automation, "LOCK_WAIT_SECONDS", 0.2)
+    prepared = pending_release(repo, monkeypatch, {"engine.py": "VALUE = 1\n"})
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def occupy_slot():
+        with release_gate.full_gate_slot():
+            acquired.set()
+            assert release.wait(10)
+
+    holder = threading.Thread(target=occupy_slot)
+    holder.start()
+    assert acquired.wait(5)
+    result = {}
+    worker = threading.Thread(target=lambda: result.update(auto(repo, prepared["commit"])))
+    worker.start()
+    try:
+        time.sleep(0.5)
+        assert worker.is_alive()
+        with (state(repo) / "auto-release.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    finally:
+        release.set()
+        holder.join(5)
+        worker.join(30)
+    assert not worker.is_alive()
+    assert result["automation_status"] == "completed", result.get("error")
+    assert result["lock_waited_seconds"] < 0.2

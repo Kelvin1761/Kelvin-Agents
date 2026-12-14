@@ -162,8 +162,9 @@ def test_environment_fingerprint_changes_with_environment_and_marker(tmp_path, m
     assert release_gate.environment_fingerprint(tmp_path) != second
 
 
-def test_replay_runs_one_new_full_gate_and_never_reuses_old_sha(repo):
+def test_replay_runs_one_new_full_gate_and_never_reuses_old_sha(repo, monkeypatch):
     from test_release_replay import other_agent_lands
+    monkeypatch.setenv("WC_RELEASE_GATE_SLOTS", "1")
     prepared = save(repo, auto_approve=False)
     other_agent_lands(repo, {"other.py": "OTHER = 1\n"})
     result = auto_approve_release(repo, repo.parent / "state", selector=prepared["commit"], notify=False)

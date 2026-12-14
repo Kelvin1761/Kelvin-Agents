@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import fcntl
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 import json
 import os
 import signal
@@ -15,6 +18,9 @@ from pathlib import Path
 
 GATE_TIMEOUT_SECONDS = 7200
 GATE_PROGRESS_SECONDS = 30
+GATE_SLOT_DIRECTORY = Path(os.environ.get("WC_TEST_RELEASE_GATE_SLOT_DIRECTORY") or
+                           f"/tmp/wc-release-gate-slots-{os.getuid()}")
+_held_slot = ContextVar("release_gate_held_slot", default=None)
 
 
 @dataclass(frozen=True)
@@ -60,8 +66,66 @@ def environment_fingerprint(repo: Path) -> str:
     return hashlib.sha256(json.dumps([details, env, markers], sort_keys=True).encode()).hexdigest()
 
 
+@contextmanager
+def full_gate_slot():
+    """Share a fixed pool across worktrees and TMPDIRs; the OS releases dead holders."""
+    from .release_manager import ReleaseError
+
+    held = _held_slot.get()
+    if held is not None:
+        yield held
+        return
+    raw = os.environ.get("WC_RELEASE_GATE_SLOTS", "2")
+    try:
+        count = int(raw)
+        if count < 1 or count > 128:
+            raise ValueError(raw)
+    except ValueError as exc:
+        raise ReleaseError("WC_RELEASE_GATE_SLOTS must be an integer from 1 to 128") from exc
+    # Do not unlink slot files: flock protects inodes, not names. All gate callers
+    # on this Mac must use the same slot count when changing the configuration.
+    directory = GATE_SLOT_DIRECTORY
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handles = []
+    acquired = None
+    queued = False
+    try:
+        for index in range(count):
+            handles.append((directory / f"slot-{index}.lock").open("a"))
+        while acquired is None:
+            for handle in handles:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = handle
+                    break
+                except BlockingIOError:
+                    continue
+            if acquired is None:
+                if not queued:
+                    print("⏳ gate slot busy — queued", file=sys.stderr, flush=True)
+                    queued = True
+                time.sleep(0.25)
+        token = _held_slot.set(acquired.fileno())
+        try:
+            yield acquired.fileno()
+        finally:
+            _held_slot.reset(token)
+    finally:
+        if acquired is not None:
+            fcntl.flock(acquired.fileno(), fcntl.LOCK_UN)
+        for handle in handles:
+            handle.close()
+
+
 def run_gate(repo: Path, check: str, *, commit: str = "working-tree", attest: bool = True) -> GateReceipt:
     """One gate, one log; stdout stays available for the CLI's JSON result."""
+    from .release_manager import ReleaseError
+
+    with full_gate_slot() if check == "full" else nullcontext() as slot_fd:
+        return _run_gate(repo, check, commit=commit, attest=attest, slot_fd=slot_fd)
+
+
+def _run_gate(repo: Path, check: str, *, commit: str, attest: bool, slot_fd: int | None) -> GateReceipt:
     from .release_manager import ReleaseError
 
     try:
@@ -77,7 +141,8 @@ def run_gate(repo: Path, check: str, *, commit: str = "working-tree", attest: bo
     with os.fdopen(fd, "w", encoding="utf-8") as log:
         process = subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                                   env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                   env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                                   pass_fds=(slot_fd,) if slot_fd is not None else ())
         def relay():
             for line in process.stdout:
                 log.write(line)

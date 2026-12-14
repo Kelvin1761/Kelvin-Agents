@@ -13,6 +13,15 @@ runtime 預設用真實時鐘，所以 2026-11-28 起全部研究測試紅、擋
 """
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _isolate_release_gate_slots(tmp_path, monkeypatch):
+    """Release tests and their children never compete with the production gate."""
+    from shared_wong_choi import release_gate
+    directory = tmp_path / "release-gate-slots"
+    monkeypatch.setenv("WC_TEST_RELEASE_GATE_SLOT_DIRECTORY", str(directory))
+    monkeypatch.setattr(release_gate, "GATE_SLOT_DIRECTORY", directory)
+
 FIXED_RESEARCH_TIME = "2026-09-05T00:00:00+00:00"
 
 # 子進程開頭執行；主進程用同一段定義（經 monkeypatch 安裝，測試完還原）。
