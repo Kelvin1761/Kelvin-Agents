@@ -1,0 +1,55 @@
+{
+  "au": [
+    {
+      "kind": "feed",
+      "url": "https://rss.arxiv.org/rss/stat.AP",
+      "license": "unknown; see individual article"
+    },
+    {
+      "kind": "document",
+      "url": "https://raw.githubusercontent.com/eprochasson/horserace_data/master/README.md",
+      "license": "unknown; see repository"
+    }
+  ],
+  "hkjc": [
+    {
+      "kind": "feed",
+      "url": "https://rss.arxiv.org/rss/stat.ML",
+      "license": "unknown; see individual article"
+    },
+    {
+      "kind": "document",
+      "url": "https://raw.githubusercontent.com/awesomedata/awesome-public-datasets/master/README.md",
+      "license": "see individual dataset"
+    },
+    {
+      "kind": "document",
+      "url": "https://raw.githubusercontent.com/eprochasson/horserace_data/master/README.md",
+      "license": "unknown; see repository"
+    }
+  ],
+  "nba": [
+    {
+      "kind": "feed",
+      "url": "https://www.espn.com/espn/rss/nba/news",
+      "license": "unknown; see publisher"
+    },
+    {
+      "kind": "document",
+      "url": "https://raw.githubusercontent.com/swar/nba_api/master/README.md",
+      "license": "see repository"
+    }
+  ],
+  "tennis": [
+    {
+      "kind": "feed",
+      "url": "https://rss.arxiv.org/rss/stat.AP",
+      "license": "unknown; see individual article"
+    },
+    {
+      "kind": "document",
+      "url": "https://raw.githubusercontent.com/JeffSackmann/tennis_atp/master/README.md",
+      "license": "see repository"
+    }
+  ]
+}

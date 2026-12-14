@@ -1,0 +1,1331 @@
+{
+  "domains": {
+    "au": {
+      "conditions": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "stage",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/preparation_cycle.py",
+          "zh": "備戰階段"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trip_change_from_runs",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/stability.py",
+          "zh": "上仗至今路程變化"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "barrier",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/narrative.py",
+          "zh": "檔位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "distance",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/sb_full_time.py",
+          "zh": "路程"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "going",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/sb_full_time.py",
+          "zh": "場地狀況"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "track",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/winning_time_speed.py",
+          "zh": "場地"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "class",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/sb_full_time.py",
+          "zh": "班次"
+        }
+      ],
+      "fields": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "days_since_last_run",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/preparation_cycle.py",
+          "zh": "距上仗日數"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trip_change_from_runs",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/stability.py",
+          "zh": "上仗至今路程變化"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "official_settle",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/data_prep.py",
+          "zh": "官方預計走位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "our_settle",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/data_prep.py",
+          "zh": "自家預計走位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "timing_600m_avg_speed",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/data_prep.py",
+          "zh": "歷仗末600米均速"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "timing_same_dist_600m_speed",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/data_prep.py",
+          "zh": "歷仗同程末600米速度"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "stability",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "近績穩定性"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "form_quality_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "近績穩定性 / form_quality_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "pace_perf",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "速度考驗背景"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "pace_figure_score",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "速度考驗背景 / pace_figure_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "race_shape",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "檔位形勢"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "pace_map_score",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "檔位形勢 / pace_map_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "jockey_trainer",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "騎練訊號"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "jockey_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "騎練訊號 / jockey_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "騎練訊號 / trainer_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "jockey_horse_fit_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "騎練訊號 / jockey_horse_fit_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "class_weight",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "官方評分對位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "track",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "場地與地況適性"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "track_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "場地與地況適性 / track_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "form_line",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "賽績線"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "formline_score",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "賽績線 / formline_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "preparation",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "試閘備戰"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "preparation_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "試閘備戰 / preparation_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trial_speed_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine/dimensions.py",
+          "zh": "試閘備戰 / trial_speed_score"
+        }
+      ]
+    },
+    "hkjc": {
+      "conditions": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "draw",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/features/draw.py",
+          "zh": "檔位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "venue",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py",
+          "zh": "場地"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "distance",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/features/draw.py",
+          "zh": "路程"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "class_level",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_expanded_corpus.py",
+          "zh": "班次"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "rail",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py",
+          "zh": "欄位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "draw_band",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/draw_style.py",
+          "zh": "檔位段"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "_draw_group",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/rail_draw_context.py",
+          "zh": "欄位分析檔位段"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "_distance_band",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/rail_draw_context.py",
+          "zh": "路程段"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "classify",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/run_style.py",
+          "zh": "預計跑法"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "_is_jockey_changed",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py",
+          "zh": "換騎"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "foreign_assessment",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/foreign_shadow.py",
+          "zh": "外隊馬"
+        }
+      ],
+      "fields": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_signal",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "騎練訊號"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "jockey_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "騎師分"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "練馬師分"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trackwork_trend_score",
+          "pit_safe": true,
+          "scored": false,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "晨操趨勢"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_trials_21d",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/tags.py",
+          "zh": "練馬師親自試閘"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_gallops_21d",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/tags.py",
+          "zh": "練馬師親自快操"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "last_trial",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/barrier_trial.py",
+          "zh": "賽前試閘"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "swimming",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_explain.py",
+          "zh": "游水紀錄"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "classify",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/run_style.py",
+          "zh": "預計跑法"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "first",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/gear.py",
+          "zh": "配備"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "jockey_trainer_combo_prior",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/_facts.py",
+          "zh": "騎練組合"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "speed_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "段速"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "prev_log_odds",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/market_history.py",
+          "zh": "上仗市場資料"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "trainer_30d_rate",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_expanded_corpus.py",
+          "zh": "練馬師近30日上名率（研究語料）"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "stability",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "狀態與穩定性"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "form_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "狀態與穩定性 / form_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "consistency_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "狀態與穩定性 / consistency_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "sectional",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "段速表現"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "race_shape",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "檔位與走位（不含步速）"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "race_shape_context_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "檔位與走位（不含步速） / race_shape_context_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "horse_health",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "馬匹健康 / 新鮮感"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "risk_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "馬匹健康 / 新鮮感 / risk_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "trackwork",
+          "pit_safe": true,
+          "scored": false,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "晨操狀態"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "distance_fit",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "同程表現"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "distance_fit_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "同程表現 / distance_fit_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "form_line",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "賽績線"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "formline_strength_score",
+          "pit_safe": true,
+          "scored": true,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "賽績線 / formline_strength_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "class_advantage",
+          "pit_safe": true,
+          "scored": false,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "評分與經驗"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "class_score",
+          "pit_safe": true,
+          "scored": false,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "評分與經驗 / class_score"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "weight_score",
+          "pit_safe": true,
+          "scored": false,
+          "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/dimensions.py",
+          "zh": "評分與經驗 / weight_score"
+        }
+      ]
+    },
+    "nba": {
+      "conditions": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "b2b",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "背靠背"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "home_away",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_data_extractor/scripts/nba_extractor.py",
+          "zh": "主客場"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "injuries",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_data_extractor/scripts/nba_extractor.py",
+          "zh": "傷停"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "pace",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_daily_auto/tests/test_stage5_research_evidence.py",
+          "zh": "球隊節奏"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": true,
+          "name": "market",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "市場類別"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": true,
+          "name": "side",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "大細方向"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": true,
+          "name": "ou_line",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "大小盤線位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "opponent_factor",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "對手防守因子"
+        }
+      ],
+      "fields": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "minutes",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "預計上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "per_minute",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "每分鐘產出"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "opponent_context",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_team_context.py",
+          "zh": "對手防守"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "opponent_factor",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "對手因子"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "usage_redistribution",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_data_extractor/scripts/nba_extractor.py",
+          "zh": "傷停後使用率重分配"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "season_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "季均每分鐘產出"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "efficiency_prior",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "效率先驗"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "l10",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "近十仗數據"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "m_last",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "上仗上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "m_l10",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "近十仗平均上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "m_season",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "季均上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "rest",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "休息日數"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "start_share",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "歷史首發比例"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "injuries",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "傷停資料"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "start_known",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "首發狀態是否已知"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "matchup_history",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "對位歷史（待 stat sweep）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "team_pace",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "球隊節奏（待核實快照）"
+        }
+      ]
+    },
+    "tennis": {
+      "conditions": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "surface",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "場地"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "level",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "賽事級別"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "round",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "輪次"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "tour",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "男女巡迴賽"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": true,
+          "name": "player_a_odds",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "賽前賠率"
+        }
+      ],
+      "fields": [
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "current_rank",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "排名數字"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "surface_elo",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "場地Elo"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "head_to_head",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "對賽往績"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "rest_days",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "休息日數"
+        },
+        {
+          "availability": "賽前歷史可用性未核實",
+          "available_now": false,
+          "coverage": null,
+          "market_input": false,
+          "name": "serve_return",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "發球接發（此快照為佔位）"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "serve_return_profile",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "歷仗發球及接發概況"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "overall_elo",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "整體 Elo"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "fatigue",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "疲勞與休息"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "hold_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "保發率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "break_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "破發率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "first_serve_points_won_pct",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "一發得分率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "market_input": false,
+          "name": "return_points_won_pct",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "接發得分率"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "weather",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "天氣（待接入）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "handedness",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "左右手（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "age",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "年齡（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "home_country",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "主場國（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "ranking_difference",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "排名差（待核實快照）"
+        }
+      ]
+    }
+  },
+  "version": 1
+}
