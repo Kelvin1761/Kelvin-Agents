@@ -115,7 +115,7 @@ def test_forward_cohorts_and_day_bootstrap(tmp_path):
     path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_bet_return_sgm/evaluate.py'
     spec = importlib.util.spec_from_file_location('bonus_eval', path)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-    rows = [{'target_date': f'2026-01-{i + 1:02d}', 'leg_count': 4, 'platform': 'Ladbrokes', 'state': 'won', 'odds': 2} for i in range(20) for _ in range(10)]
+    rows = [{'rule': mod.EXPERIMENT, 'target_date': f'2026-01-{i + 1:02d}', 'leg_count': 4, 'platform': 'Ladbrokes', 'state': 'won', 'odds': 2} for i in range(20) for _ in range(10)]
     rows += [{'target_date': '2026-02-01', 'leg_count': 3, 'platform': 'Ladbrokes', 'state': 'won', 'odds': 2} for _ in range(200)]
     assert mod.status(rows=rows)['BR4']['ready'] and not mod.status(rows=rows)['BR3']['ready']
     result = mod.evaluate(out_dir=tmp_path, rows=rows, only='BR4')['BR4']
@@ -157,7 +157,7 @@ def test_forward_reads_200_real_settlements(tmp_path, monkeypatch):
     picks, settlements = [], []
     for i in range(200):
         legrow = {'player': f'P{i}', 'market': 'reb', 'line': 5, 'side': 'over'}
-        picks.append({'target_date': '2026-12-07', 'game_tag': 'A_B', 'platform': 'Ladbrokes',
+        picks.append({'rule': mod.EXPERIMENT, 'target_date': '2026-12-07', 'game_tag': 'A_B', 'platform': 'Ladbrokes',
                       'leg_count': 4, 'odds': 2.5, 'legs': [legrow]})
         settlements.append({**legrow, 'target_date': '2026-12-07', 'game_tag': 'A_B',
                             'row_type': 'settlement', 'outcome': 'hit', 'actual': 6,
@@ -232,3 +232,19 @@ def test_card_plain_language_and_chinese_stat_labels():
     assert '長遠每 $10 預期：用退注碼計 +$2.6（當 7 成現金）、當現金計 +$3.9' in text
     assert '單計全中，模型同賠率持平' in text
     assert '用退注碼計 -$1.2（當 7 成現金）、當現金計 -$0.5' in text
+
+
+def test_forward_excludes_other_or_missing_rule():
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_bet_return_sgm/evaluate.py'
+    spec = importlib.util.spec_from_file_location('bonus_eval_rules', path)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    row = {'target_date': '2026-12-10', 'leg_count': 3, 'platform': 'Sportsbet', 'state': 'won', 'odds': 2}
+    rows = [{**row, 'rule': mod.EXPERIMENT}, {**row, 'rule': 'bet_return_sgm_v2'}, row]
+    assert mod.status(rows=rows)['BR3']['bets'] == 1
+
+
+def test_historical_bonus_settlement_replay():
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_slips/golden/replay_check.py'
+    spec = importlib.util.spec_from_file_location('bonus_replay', path)
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    assert mod.check() == 6

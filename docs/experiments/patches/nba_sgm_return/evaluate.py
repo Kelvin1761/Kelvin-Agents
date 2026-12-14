@@ -32,6 +32,8 @@ def _days(ledger=None, analysis=None, details=None):
 def progress(days):
     used, bets = [], 0
     for day in days:
+        if not day['live']:
+            continue
         used.append(day)
         bets += len(day['live'])
         if len(used) >= CHECKPOINT['days'] and bets >= CHECKPOINT['bets']:
@@ -44,7 +46,7 @@ def progress(days):
 
 
 def judge(days):
-    used = days[:progress(days)['days']]
+    used = [day for day in days if day['live']][:progress(days)['days']]
     rows = [r for d in used for r in d['live']]
     roi = sum(r['pnl'] for r in rows) / len(rows) if rows else None
     rng = random.Random(20261202)

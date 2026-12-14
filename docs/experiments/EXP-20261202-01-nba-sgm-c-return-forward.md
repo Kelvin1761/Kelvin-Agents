@@ -10,3 +10,7 @@
 - **判決**：按日 bootstrap 2,000 次（seed 20261202）ROI 95% CI —— 下限 > 0 = **建議復出**（入 ROI 板＋恢復 SGM Telegram；Kelvin 決定）；上限 < 0 = 維持只追蹤；跨零 = 繼續追蹤（唔准提早停、唔准改窗救）。
 - **次要（只報）**：命中率、單位盈利。
 - 判決腳本：`docs/experiments/patches/nba_sgm_return/evaluate.py`（`status`／`evaluate`）。
+
+### 勘誤（12-15）
+
+`progress()` 原先連 `live=[]` 都計作一日，與預先登記「有注日」不符；判決及 SGM_AV 截取亦改用同一批有注日。以 2026-12-15 可讀 production／結算資料重算：舊 13 日、64 注；新 13 有注日、64 注，兩者均未達 30 日及 100 注。門檻及 bootstrap 不變；未做判決。

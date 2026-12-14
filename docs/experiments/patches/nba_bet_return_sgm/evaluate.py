@@ -23,7 +23,8 @@ def _used(rows, test):
     n, platform = TESTS[test]
     days = defaultdict(list)
     for r in rows:
-        if r['leg_count'] == n and r['platform'] == platform and r['state'] in ('won', 'one_miss', 'lost'):
+        if (r.get('rule') == EXPERIMENT and r['leg_count'] == n and r['platform'] == platform
+                and r['state'] in ('won', 'one_miss', 'lost')):
             days[r['target_date']].append(r)
     used = []
     for day in sorted(days):

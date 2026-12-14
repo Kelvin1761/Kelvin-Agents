@@ -147,3 +147,15 @@ def test_lost_then_pending_then_void_never_counts(tmp_path, monkeypatch):
     assert ev.load(ledger, root, diagnostics=details) == [] and details['pending'] == [day]
     path.write_text(''.join(json.dumps(row(leg, outcome)) + '\n' for leg, outcome in zip(legs, ('miss', 'void'))))
     assert ev.load(ledger, root)[0]['live'] == []
+
+
+def test_sr_counts_and_judges_only_bet_days(monkeypatch):
+    path = REPO / 'docs/experiments/patches/nba_sgm_return/evaluate.py'
+    spec = importlib.util.spec_from_file_location('sr_test', path)
+    ev = importlib.util.module_from_spec(spec); spec.loader.exec_module(ev)
+    monkeypatch.setattr(ev, 'CHECKPOINT', {'days': 2, 'bets': 2})
+    days = [{'live': []}, {'live': [{'pnl': 1, 'win': True}]}, {'live': []},
+            {'live': [{'pnl': -1, 'win': False}]}, {'live': [{'pnl': 9, 'win': True}]}]
+    assert ev.progress(days)['days'] == 2 and ev.progress(days)['bets'] == 2
+    result = ev.judge(days)
+    assert result['days'] == 2 and result['n_bets'] == 2 and result['roi'] == 0

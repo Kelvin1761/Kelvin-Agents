@@ -435,7 +435,7 @@ def _slip_tags(data, day, slip):
 
 def sgm_av(data, days):
     sr = _sgm_return()
-    used = days[:sr.progress(days)['days']]
+    used = [day for day in days if day['live']][:sr.progress(days)['days']]
     groups = {'avoid': [], 'clean': []}
     unknown = 0
     for d in used:

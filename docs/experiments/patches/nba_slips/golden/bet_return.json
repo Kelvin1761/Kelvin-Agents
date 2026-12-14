@@ -1,0 +1,1279 @@
+[
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-09",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-09",
+          "game_tag": "SAS_MEM",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Stephon Castle",
+              "team": "SAS",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.017199999999999993,
+              "p_final": 0.7828
+            },
+            {
+              "player": "Devin Vassell",
+              "team": "SAS",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.26,
+              "leg_price": 1.26,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.03775079365079359,
+              "p_final": 0.7559
+            },
+            {
+              "player": "Victor Wembanyama",
+              "team": "SAS",
+              "market": "pts",
+              "line": 25.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.032850000000000046,
+              "p_final": 0.7484
+            },
+            {
+              "player": "Dylan Harper",
+              "team": "SAS",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.35,
+              "leg_price": 1.35,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.04244074074074067,
+              "p_final": 0.6983
+            }
+          ],
+          "odds": 2.92,
+          "quoted_at": "2026-12-08T10:50:09.683392+00:00",
+          "model_probability": 0.3092366666189744,
+          "bet_edge": -0.033229086805683095,
+          "p_win": 0.3092366666189744,
+          "p_one_miss": 0.4232290151721024,
+          "ev_bonus": 0.19923137714787698,
+          "ev_cash": 0.3262000816995077
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-09",
+          "game_tag": "SAS_MEM",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Stephon Castle",
+              "team": "SAS",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.05053333333333332,
+              "p_final": 0.7828
+            },
+            {
+              "player": "Devin Vassell",
+              "team": "SAS",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.04410000000000003,
+              "p_final": 0.7559
+            },
+            {
+              "player": "Victor Wembanyama",
+              "team": "SAS",
+              "market": "pts",
+              "line": 25.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.05160000000000009,
+              "p_final": 0.7484
+            }
+          ],
+          "odds": 2.05,
+          "quoted_at": "2026-12-08T10:50:09.830250+00:00",
+          "model_probability": 0.442842140368,
+          "bet_edge": -0.04496273768078052,
+          "p_win": 0.442842140368,
+          "p_one_miss": 0.414755178896,
+          "ev_bonus": 0.19815501298159993,
+          "ev_cash": 0.32258156665039994
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {},
+        "3": {}
+      }
+    },
+    "settlements": [
+      {
+        "actual": 5,
+        "game_tag": "SAS_MEM",
+        "line": 2.0,
+        "market": "ast",
+        "outcome": "hit",
+        "player": "Devin Vassell",
+        "results_sha256": "2d8547073d8735c1ca5be7eb172e384a129cd8f771330c6886e72de9a0b7b300",
+        "row_type": "settlement",
+        "settled_at": "2026-12-09T05:31:38.006018+00:00",
+        "side": "over",
+        "target_date": "2026-12-09"
+      },
+      {
+        "actual": 1,
+        "game_tag": "SAS_MEM",
+        "line": 4.0,
+        "market": "reb",
+        "outcome": "miss",
+        "player": "Dylan Harper",
+        "results_sha256": "2d8547073d8735c1ca5be7eb172e384a129cd8f771330c6886e72de9a0b7b300",
+        "row_type": "settlement",
+        "settled_at": "2026-12-09T05:31:38.006018+00:00",
+        "side": "over",
+        "target_date": "2026-12-09"
+      },
+      {
+        "actual": 4,
+        "game_tag": "SAS_MEM",
+        "line": 4.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Stephon Castle",
+        "results_sha256": "2d8547073d8735c1ca5be7eb172e384a129cd8f771330c6886e72de9a0b7b300",
+        "row_type": "settlement",
+        "settled_at": "2026-12-09T05:31:38.006018+00:00",
+        "side": "over",
+        "target_date": "2026-12-09"
+      },
+      {
+        "actual": 35,
+        "game_tag": "SAS_MEM",
+        "line": 25.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Victor Wembanyama",
+        "results_sha256": "2d8547073d8735c1ca5be7eb172e384a129cd8f771330c6886e72de9a0b7b300",
+        "row_type": "settlement",
+        "settled_at": "2026-12-09T05:31:38.006018+00:00",
+        "side": "over",
+        "target_date": "2026-12-09"
+      }
+    ],
+    "expected_states": [
+      "one_miss",
+      "won"
+    ],
+    "expected_roi": {
+      "4_Ladbrokes": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      },
+      "3_Sportsbet": {
+        "bets": 1,
+        "pure": 1.0499999999999998,
+        "cash": 1.0499999999999998,
+        "bonus": 1.0499999999999998
+      }
+    }
+  },
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-11",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-11",
+          "game_tag": "NOP_BKN",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Jeremiah Fears",
+              "team": "NOP",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.16,
+              "leg_price": 1.16,
+              "price_book": "Ladbrokes",
+              "leg_edge": 0.005531034482758601,
+              "p_final": 0.8676
+            },
+            {
+              "player": "Zion Williamson",
+              "team": "NOP",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.18,
+              "leg_price": 1.18,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.01765762711864416,
+              "p_final": 0.8298
+            },
+            {
+              "player": "Michael Porter Jr.",
+              "team": "BKN",
+              "market": "reb",
+              "line": 6.0,
+              "side": "over",
+              "price": 1.35,
+              "leg_price": 1.35,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.048240740740740695,
+              "p_final": 0.6925
+            },
+            {
+              "player": "Saddiq Bey",
+              "team": "NOP",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.62,
+              "leg_price": 1.62,
+              "price_book": "Ladbrokes",
+              "leg_edge": 0.036116049382716064,
+              "p_final": 0.6534
+            }
+          ],
+          "odds": 3.23,
+          "quoted_at": "2026-12-10T10:50:31.964695+00:00",
+          "model_probability": 0.32575559354315997,
+          "bet_edge": 0.016158070323345708,
+          "p_win": 0.32575559354315997,
+          "p_one_miss": 0.43397614575936005,
+          "ev_bonus": 0.35597386917595875,
+          "ev_cash": 0.4861667129037668
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-11",
+          "game_tag": "TOR_MIL",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Kyle Kuzma",
+              "team": "MIL",
+              "market": "fg3m",
+              "line": 1.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.030933333333333368,
+              "p_final": 0.8024
+            },
+            {
+              "player": "Jakob Poeltl",
+              "team": "TOR",
+              "market": "reb",
+              "line": 6.0,
+              "side": "over",
+              "price": 1.22,
+              "leg_price": 1.22,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.030172131147541026,
+              "p_final": 0.7895
+            },
+            {
+              "player": "Immanuel Quickley",
+              "team": "TOR",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.29,
+              "leg_price": 1.29,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.025293798449612326,
+              "p_final": 0.7499
+            }
+          ],
+          "odds": 2.0,
+          "quoted_at": "2026-12-10T10:50:35.604025+00:00",
+          "model_probability": 0.47505775052000004,
+          "bet_edge": -0.024942249479999956,
+          "p_win": 0.47505775052000004,
+          "p_one_miss": 0.40208735844000004,
+          "ev_bonus": 0.2315766519480001,
+          "ev_cash": 0.35220285948000013
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {
+          "DEN_GSW": "no_eligible_game",
+          "HOU_LAC": "ladbrokes_unavailable",
+          "IND_WAS": "quote_below_2",
+          "MIN_SAC": "no_eligible_game",
+          "TOR_MIL": "quote_below_2",
+          "UTA_LAL": "no_eligible_game"
+        },
+        "3": {
+          "DET_PHI": "quote_below_2",
+          "HOU_LAC": "ladbrokes_unavailable",
+          "NYK_CHA": "quote_below_2",
+          "UTA_LAL": "no_eligible_game"
+        }
+      }
+    },
+    "settlements": [
+      {
+        "actual": 4,
+        "game_tag": "NOP_BKN",
+        "line": 10.0,
+        "market": "pts",
+        "outcome": "miss",
+        "player": "Jeremiah Fears",
+        "results_sha256": "5a2d9e2e5b0319730233db7fe23b8755553c58616c8a3c269741a540c249df0d",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:23:34.137048+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 13,
+        "game_tag": "NOP_BKN",
+        "line": 6.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Michael Porter Jr.",
+        "results_sha256": "5a2d9e2e5b0319730233db7fe23b8755553c58616c8a3c269741a540c249df0d",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:23:34.137048+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 2,
+        "game_tag": "NOP_BKN",
+        "line": 2.0,
+        "market": "ast",
+        "outcome": "hit",
+        "player": "Saddiq Bey",
+        "results_sha256": "5a2d9e2e5b0319730233db7fe23b8755553c58616c8a3c269741a540c249df0d",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:23:34.137048+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 5,
+        "game_tag": "NOP_BKN",
+        "line": 4.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Zion Williamson",
+        "results_sha256": "5a2d9e2e5b0319730233db7fe23b8755553c58616c8a3c269741a540c249df0d",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:23:34.137048+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 3,
+        "game_tag": "TOR_MIL",
+        "line": 2.0,
+        "market": "fg3m",
+        "outcome": "hit",
+        "player": "Immanuel Quickley",
+        "results_sha256": "ae55525b300618e08fb2b647a79ca32df6b97abd9c4328be5b9c1d6a8f2f6304",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:43:10.762346+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 9,
+        "game_tag": "TOR_MIL",
+        "line": 6.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Jakob Poeltl",
+        "results_sha256": "ae55525b300618e08fb2b647a79ca32df6b97abd9c4328be5b9c1d6a8f2f6304",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:43:10.762346+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      },
+      {
+        "actual": 1,
+        "game_tag": "TOR_MIL",
+        "line": 1.0,
+        "market": "fg3m",
+        "outcome": "hit",
+        "player": "Kyle Kuzma",
+        "results_sha256": "ae55525b300618e08fb2b647a79ca32df6b97abd9c4328be5b9c1d6a8f2f6304",
+        "row_type": "settlement",
+        "settled_at": "2026-12-11T03:43:10.762346+00:00",
+        "side": "over",
+        "target_date": "2026-12-11"
+      }
+    ],
+    "expected_states": [
+      "one_miss",
+      "won"
+    ],
+    "expected_roi": {
+      "4_Ladbrokes": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      },
+      "3_Sportsbet": {
+        "bets": 1,
+        "pure": 1.0,
+        "cash": 1.0,
+        "bonus": 1.0
+      }
+    }
+  },
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-12",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-12",
+          "game_tag": "SAS_BOS",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Stephon Castle",
+              "team": "SAS",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.045633333333333415,
+              "p_final": 0.7877
+            },
+            {
+              "player": "Jayson Tatum",
+              "team": "BOS",
+              "market": "pts",
+              "line": 20.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.04005000000000003,
+              "p_final": 0.7412
+            },
+            {
+              "player": "Devin Vassell",
+              "team": "SAS",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.35,
+              "leg_price": 1.35,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.018340740740740658,
+              "p_final": 0.7224
+            },
+            {
+              "player": "Derrick White",
+              "team": "BOS",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.38,
+              "leg_price": 1.38,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.05593768115942044,
+              "p_final": 0.6687
+            }
+          ],
+          "odds": 3.18,
+          "quoted_at": "2026-12-11T10:50:23.293746+00:00",
+          "model_probability": 0.2820365000423712,
+          "bet_edge": -0.03242890876266025,
+          "p_win": 0.2820365000423712,
+          "p_one_miss": 0.4226023416265152,
+          "ev_bonus": 0.1926977092733011,
+          "ev_cash": 0.3194784117612557
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-12",
+          "game_tag": "SAS_BOS",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Stephon Castle",
+              "team": "SAS",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.045633333333333415,
+              "p_final": 0.7877
+            },
+            {
+              "player": "Jayson Tatum",
+              "team": "BOS",
+              "market": "pts",
+              "line": 20.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.058800000000000074,
+              "p_final": 0.7412
+            },
+            {
+              "player": "Devin Vassell",
+              "team": "SAS",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.38,
+              "leg_price": 1.38,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.002237681159420357,
+              "p_final": 0.7224
+            }
+          ],
+          "odds": 2.25,
+          "quoted_at": "2026-12-11T10:50:24.161228+00:00",
+          "model_probability": 0.42176835657600004,
+          "bet_edge": -0.022676087868444383,
+          "p_win": 0.42176835657600004,
+          "p_one_miss": 0.423015530272,
+          "ev_bonus": 0.24508967348640004,
+          "ev_cash": 0.3719943325680001
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {},
+        "3": {}
+      }
+    },
+    "settlements": [
+      {
+        "actual": 19,
+        "game_tag": "SAS_BOS",
+        "line": 10.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Derrick White",
+        "results_sha256": "2ec17c1b6a52cea00f01159fe1285c1516cb74a2ec96548e633ddaf74b520888",
+        "row_type": "settlement",
+        "settled_at": "2026-12-12T03:43:22.107966+00:00",
+        "side": "over",
+        "target_date": "2026-12-12"
+      },
+      {
+        "actual": 3,
+        "game_tag": "SAS_BOS",
+        "line": 2.0,
+        "market": "ast",
+        "outcome": "hit",
+        "player": "Devin Vassell",
+        "results_sha256": "2ec17c1b6a52cea00f01159fe1285c1516cb74a2ec96548e633ddaf74b520888",
+        "row_type": "settlement",
+        "settled_at": "2026-12-12T03:43:22.107966+00:00",
+        "side": "over",
+        "target_date": "2026-12-12"
+      },
+      {
+        "actual": 14,
+        "game_tag": "SAS_BOS",
+        "line": 20.0,
+        "market": "pts",
+        "outcome": "miss",
+        "player": "Jayson Tatum",
+        "results_sha256": "2ec17c1b6a52cea00f01159fe1285c1516cb74a2ec96548e633ddaf74b520888",
+        "row_type": "settlement",
+        "settled_at": "2026-12-12T03:43:22.107966+00:00",
+        "side": "over",
+        "target_date": "2026-12-12"
+      },
+      {
+        "actual": 5,
+        "game_tag": "SAS_BOS",
+        "line": 4.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Stephon Castle",
+        "results_sha256": "2ec17c1b6a52cea00f01159fe1285c1516cb74a2ec96548e633ddaf74b520888",
+        "row_type": "settlement",
+        "settled_at": "2026-12-12T03:43:22.107966+00:00",
+        "side": "over",
+        "target_date": "2026-12-12"
+      }
+    ],
+    "expected_states": [
+      "one_miss",
+      "one_miss"
+    ],
+    "expected_roi": {
+      "4_Ladbrokes": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      },
+      "3_Sportsbet": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      }
+    }
+  },
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-13",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-13",
+          "game_tag": "NYK_MIA",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Mikal Bridges",
+              "team": "NYK",
+              "market": "ast",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.22,
+              "leg_price": 1.22,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.003072131147541013,
+              "p_final": 0.8166
+            },
+            {
+              "player": "Karl-Anthony Towns",
+              "team": "NYK",
+              "market": "reb",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.24,
+              "leg_price": 1.24,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.03445161290322585,
+              "p_final": 0.772
+            },
+            {
+              "player": "Davion Mitchell",
+              "team": "MIA",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.04425000000000001,
+              "p_final": 0.737
+            },
+            {
+              "player": "Landry Shamet",
+              "team": "NYK",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.46,
+              "leg_price": 1.46,
+              "price_book": "Ladbrokes",
+              "leg_edge": 0.013768493150684957,
+              "p_final": 0.6987
+            }
+          ],
+          "odds": 3.08,
+          "quoted_at": "2026-12-12T10:50:43.301490+00:00",
+          "model_probability": 0.32462720087688,
+          "bet_edge": -4.812379844465475e-05,
+          "p_win": 0.32462720087688,
+          "p_one_miss": 0.42461500147248,
+          "ev_bonus": 0.2970822797315264,
+          "ev_cash": 0.42446678017327044
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-13",
+          "game_tag": "NYK_MIA",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Karl-Anthony Towns",
+              "team": "NYK",
+              "market": "reb",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.22,
+              "leg_price": 1.22,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.047672131147540986,
+              "p_final": 0.772
+            },
+            {
+              "player": "Davion Mitchell",
+              "team": "MIA",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.06300000000000006,
+              "p_final": 0.737
+            },
+            {
+              "player": "Landry Shamet",
+              "team": "NYK",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.43,
+              "leg_price": 1.43,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.0006006993006993921,
+              "p_final": 0.6987
+            }
+          ],
+          "odds": 2.375,
+          "quoted_at": "2026-12-12T10:50:43.478597+00:00",
+          "model_probability": 0.3975351468,
+          "bet_edge": -0.02351748477894733,
+          "p_win": 0.3975351468,
+          "p_one_miss": 0.4306968596,
+          "ev_bonus": 0.24563377537000003,
+          "ev_cash": 0.37484283325000006
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {},
+        "3": {
+          "MIL_MEM": "quote_below_2",
+          "MIN_PHX": "quote_below_2"
+        }
+      }
+    },
+    "settlements": [
+      {
+        "actual": 15,
+        "game_tag": "NYK_MIA",
+        "line": 10.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Davion Mitchell",
+        "results_sha256": "e92f6f4674f1b63fbadec483a15d7cf135159688dc4f44174430873f0c74a153",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T04:24:39.767965+00:00",
+        "side": "over",
+        "target_date": "2026-12-13"
+      },
+      {
+        "actual": 15,
+        "game_tag": "NYK_MIA",
+        "line": 10.0,
+        "market": "reb",
+        "outcome": "hit",
+        "player": "Karl-Anthony Towns",
+        "results_sha256": "e92f6f4674f1b63fbadec483a15d7cf135159688dc4f44174430873f0c74a153",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T04:24:39.767965+00:00",
+        "side": "over",
+        "target_date": "2026-12-13"
+      },
+      {
+        "actual": 1,
+        "game_tag": "NYK_MIA",
+        "line": 2.0,
+        "market": "fg3m",
+        "outcome": "miss",
+        "player": "Landry Shamet",
+        "results_sha256": "e92f6f4674f1b63fbadec483a15d7cf135159688dc4f44174430873f0c74a153",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T04:24:39.767965+00:00",
+        "side": "over",
+        "target_date": "2026-12-13"
+      },
+      {
+        "actual": 4,
+        "game_tag": "NYK_MIA",
+        "line": 2.0,
+        "market": "ast",
+        "outcome": "hit",
+        "player": "Mikal Bridges",
+        "results_sha256": "e92f6f4674f1b63fbadec483a15d7cf135159688dc4f44174430873f0c74a153",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T04:24:39.767965+00:00",
+        "side": "over",
+        "target_date": "2026-12-13"
+      }
+    ],
+    "expected_states": [
+      "one_miss",
+      "one_miss"
+    ],
+    "expected_roi": {
+      "4_Ladbrokes": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      },
+      "3_Sportsbet": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      }
+    }
+  },
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-14",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-14",
+          "game_tag": "TOR_OKC",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Scottie Barnes",
+              "team": "TOR",
+              "market": "pts",
+              "line": 20.0,
+              "side": "over",
+              "price": 1.25,
+              "leg_price": 1.25,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.0039000000000000146,
+              "p_final": 0.7961
+            },
+            {
+              "player": "Immanuel Quickley",
+              "team": "TOR",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.037733333333333396,
+              "p_final": 0.7956
+            },
+            {
+              "player": "Isaiah Hartenstein",
+              "team": "OKC",
+              "market": "reb",
+              "line": 8.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.04363333333333341,
+              "p_final": 0.7897
+            },
+            {
+              "player": "Jared McCain",
+              "team": "OKC",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.008750000000000036,
+              "p_final": 0.7725
+            }
+          ],
+          "odds": 2.52,
+          "quoted_at": "2026-12-13T10:16:30.751561+00:00",
+          "model_probability": 0.38638746116216993,
+          "bet_edge": -0.010437935663226872,
+          "p_win": 0.38638746116216993,
+          "p_one_miss": 0.41491779572832,
+          "ev_bonus": 0.2641388591384922,
+          "ev_cash": 0.38861419785698825
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-14",
+          "game_tag": "DET_IND",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Pascal Siakam",
+              "team": "IND",
+              "market": "fg3m",
+              "line": 1.0,
+              "side": "over",
+              "price": 1.21,
+              "leg_price": 1.21,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.02034628099173552,
+              "p_final": 0.8061
+            },
+            {
+              "player": "Duncan Robinson",
+              "team": "DET",
+              "market": "pts",
+              "line": 10.0,
+              "side": "over",
+              "price": 1.22,
+              "leg_price": 1.22,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.03397213114754105,
+              "p_final": 0.7857
+            },
+            {
+              "player": "Isaiah Joe",
+              "team": "DET",
+              "market": "fg3m",
+              "line": 3.0,
+              "side": "over",
+              "price": 1.33,
+              "leg_price": 1.33,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.03447969924812022,
+              "p_final": 0.7174
+            }
+          ],
+          "odds": 2.2,
+          "quoted_at": "2026-12-13T10:16:25.596328+00:00",
+          "model_probability": 0.454367277198,
+          "bet_edge": -0.0001781773474545112,
+          "p_win": 0.454367277198,
+          "p_one_miss": 0.412208258406,
+          "ev_bonus": 0.28815379071980013,
+          "ev_cash": 0.41181626824160017
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {
+          "LAC_SAS": "ladbrokes_unavailable",
+          "NOP_SAC": "no_eligible_game"
+        },
+        "3": {
+          "BOS_BKN": "quote_below_2",
+          "LAC_SAS": "ladbrokes_unavailable",
+          "NOP_SAC": "no_eligible_game"
+        }
+      }
+    },
+    "settlements": [
+      {
+        "actual": 1,
+        "game_tag": "TOR_OKC",
+        "line": 2.0,
+        "market": "fg3m",
+        "outcome": "miss",
+        "player": "Immanuel Quickley",
+        "results_sha256": "38c20b98c6cb166b0470c85c7d41c929938f269185c8f3bace6fe9e8e189cdf6",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T23:23:56.396884+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": null,
+        "game_tag": "TOR_OKC",
+        "line": 8.0,
+        "market": "reb",
+        "outcome": "void",
+        "player": "Isaiah Hartenstein",
+        "results_sha256": "38c20b98c6cb166b0470c85c7d41c929938f269185c8f3bace6fe9e8e189cdf6",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T23:23:56.396884+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": 17,
+        "game_tag": "TOR_OKC",
+        "line": 10.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Jared McCain",
+        "results_sha256": "38c20b98c6cb166b0470c85c7d41c929938f269185c8f3bace6fe9e8e189cdf6",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T23:23:56.396884+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": 24,
+        "game_tag": "TOR_OKC",
+        "line": 20.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Scottie Barnes",
+        "results_sha256": "38c20b98c6cb166b0470c85c7d41c929938f269185c8f3bace6fe9e8e189cdf6",
+        "row_type": "settlement",
+        "settled_at": "2026-12-13T23:23:56.396884+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": 18,
+        "game_tag": "DET_IND",
+        "line": 10.0,
+        "market": "pts",
+        "outcome": "hit",
+        "player": "Duncan Robinson",
+        "results_sha256": "50514775bc17a7c37aba2cd94ea67fe8787bad74add31a77e5a0967b33b85394",
+        "row_type": "settlement",
+        "settled_at": "2026-12-14T00:44:48.556067+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": 1,
+        "game_tag": "DET_IND",
+        "line": 3.0,
+        "market": "fg3m",
+        "outcome": "miss",
+        "player": "Isaiah Joe",
+        "results_sha256": "50514775bc17a7c37aba2cd94ea67fe8787bad74add31a77e5a0967b33b85394",
+        "row_type": "settlement",
+        "settled_at": "2026-12-14T00:44:48.556067+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      },
+      {
+        "actual": 2,
+        "game_tag": "DET_IND",
+        "line": 1.0,
+        "market": "fg3m",
+        "outcome": "hit",
+        "player": "Pascal Siakam",
+        "results_sha256": "50514775bc17a7c37aba2cd94ea67fe8787bad74add31a77e5a0967b33b85394",
+        "row_type": "settlement",
+        "settled_at": "2026-12-14T00:44:48.556067+00:00",
+        "side": "over",
+        "target_date": "2026-12-14"
+      }
+    ],
+    "expected_states": [
+      "void_refund",
+      "one_miss"
+    ],
+    "expected_roi": {
+      "3_Sportsbet": {
+        "bets": 1,
+        "pure": -1.0,
+        "cash": 0.0,
+        "bonus": -0.30000000000000004
+      }
+    }
+  },
+  {
+    "record": {
+      "rule": "bet_return_sgm_v1",
+      "target_date": "2026-12-15",
+      "picks": [
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-15",
+          "game_tag": "PHI_ORL",
+          "platform": "Ladbrokes",
+          "leg_count": 4,
+          "legs": [
+            {
+              "player": "Tristan da Silva",
+              "team": "ORL",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Ladbrokes",
+              "leg_edge": 0.03554999999999997,
+              "p_final": 0.8168
+            },
+            {
+              "player": "Wendell Carter Jr.",
+              "team": "ORL",
+              "market": "reb",
+              "line": 6.0,
+              "side": "over",
+              "price": 1.24,
+              "leg_price": 1.24,
+              "price_book": "Ladbrokes",
+              "leg_edge": 0.003548387096774186,
+              "p_final": 0.81
+            },
+            {
+              "player": "Desmond Bane",
+              "team": "ORL",
+              "market": "pts",
+              "line": 15.0,
+              "side": "over",
+              "price": 1.24,
+              "leg_price": 1.24,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.0652516129032259,
+              "p_final": 0.7412
+            },
+            {
+              "player": "Jalen Suggs",
+              "team": "ORL",
+              "market": "reb",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.48,
+              "leg_price": 1.48,
+              "price_book": "Ladbrokes",
+              "leg_edge": -0.0071756756756756745,
+              "p_final": 0.6685
+            }
+          ],
+          "odds": 3.1,
+          "quoted_at": "2026-12-14T11:22:35.660400+00:00",
+          "model_probability": 0.3278216034576,
+          "bet_edge": 0.005240958296309661,
+          "p_win": 0.3278216034576,
+          "p_one_miss": 0.4274490947296,
+          "ev_bonus": 0.31546133702928,
+          "ev_cash": 0.44369606544816
+        },
+        {
+          "rule": "bet_return_sgm_v1",
+          "target_date": "2026-12-15",
+          "game_tag": "TOR_CHA",
+          "platform": "Sportsbet",
+          "leg_count": 3,
+          "legs": [
+            {
+              "player": "Scottie Barnes",
+              "team": "TOR",
+              "market": "ast",
+              "line": 4.0,
+              "side": "over",
+              "price": 1.2,
+              "leg_price": 1.2,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.04303333333333337,
+              "p_final": 0.7903
+            },
+            {
+              "player": "Brandon Miller",
+              "team": "CHA",
+              "market": "fg3m",
+              "line": 2.0,
+              "side": "over",
+              "price": 1.22,
+              "leg_price": 1.22,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.04727213114754103,
+              "p_final": 0.7724
+            },
+            {
+              "player": "Moussa Diabaté",
+              "team": "CHA",
+              "market": "reb",
+              "line": 8.0,
+              "side": "over",
+              "price": 1.28,
+              "leg_price": 1.28,
+              "price_book": "Sportsbet",
+              "leg_edge": -0.04664999999999997,
+              "p_final": 0.7346
+            }
+          ],
+          "odds": 2.05,
+          "quoted_at": "2026-12-14T11:22:37.390818+00:00",
+          "model_probability": 0.44842020311200004,
+          "bet_edge": -0.039384674936780495,
+          "p_win": 0.44842020311200004,
+          "p_one_miss": 0.413126530664,
+          "ev_bonus": 0.2084499878444,
+          "ev_cash": 0.33238794704360003
+        }
+      ],
+      "reasons": {
+        "4": [],
+        "3": []
+      },
+      "game_reasons": {
+        "4": {
+          "BKN_DET": "ladbrokes_unavailable",
+          "MIN_UTA": "ladbrokes_unavailable",
+          "NOP_LAL": "ladbrokes_unavailable",
+          "NYK_HOU": "ladbrokes_unavailable"
+        },
+        "3": {
+          "ATL_PHX": "quote_below_2",
+          "BKN_DET": "ladbrokes_unavailable",
+          "MIA_CHI": "quote_below_2",
+          "MIN_UTA": "ladbrokes_unavailable",
+          "NOP_LAL": "ladbrokes_unavailable",
+          "NYK_HOU": "ladbrokes_unavailable",
+          "PHI_ORL": "quote_below_2"
+        }
+      }
+    },
+    "settlements": [],
+    "expected_states": [
+      "pending",
+      "pending"
+    ],
+    "expected_roi": {}
+  }
+]
