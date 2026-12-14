@@ -60,3 +60,35 @@ def test_generated_drafts_are_specific_and_unpowered(domain):
         assert all(row['needed_n'] is None and '未執行' in row['power_note'] for row in rows)
     assert all(row['ruler'] for row in rows)
     assert S.generate(domain, limit=0) == []
+
+
+def test_directions_are_paired_and_gap_is_prioritized():
+    rows = S.generate('au', gaps=[{'field': 'days_since_last_run', 'fill_rate': .2}], limit=2)
+    assert [r['direction'] for r in rows] == ['model_under', 'model_over']
+    assert rows[0]['field'] == rows[1]['field'] == 'days_since_last_run'
+    assert rows[0]['condition'] == rows[1]['condition']
+
+
+def test_review_validation_does_not_change_legacy_review():
+    import review_ai as R
+    hyp = proposal('au', 'days_since_last_run', {'stage': 'first_up'}, 30)
+    hyp.update(title='test', cohort=['tag:x'])
+    good, bad = R.check_hypotheses([hyp, dict(hyp, field='unknown')], {'cohorts': [{'cohort': 'tag:x'}]}, 'au')
+    assert len(good) == 2 and not bad
+    assert S.validate(hyp, 'au') is None
+    assert S.validate(dict(hyp, field='unknown'), 'au') == '欄位唔喺目錄'
+
+
+def test_miss_counts_only_model_wrong_once_per_race():
+    reports = [{'races': [{'bucket': 'model_wrong', 'fields': ['a', 'a', 'b']},
+                          {'bucket': 'input_anomaly', 'fields': ['b']},
+                          {'bucket': 'model_wrong', 'fields': ['b']}]}]
+    assert S.miss_field_counts(reports) == {'a': 1, 'b': 2}
+
+
+def test_power_at_dev_rejects_errors_and_other_windows():
+    result = {'window': 'dev', 'gap_pp': 3, 'coverage': .2,
+              'runs': [{'verdict': 'PASS'}, {'verdict': 'REJECT'}]}
+    assert S.power_at_dev(result)['pass_rate'] == .5
+    assert S.power_at_dev(dict(result, window='holdout')) is None
+    assert S.power_at_dev(dict(result, runs=[{'verdict': 'ERROR'}])) is None

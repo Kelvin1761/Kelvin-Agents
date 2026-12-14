@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from collections import Counter
 
 CATALOGUE = Path(__file__).parent / 'resources' / 'learning_field_catalogue.json'
 
@@ -51,6 +52,35 @@ def validate(proposal, domain):
     if proposal.get('pit_safe') is not True:
         return '未確認賽前可用'
     return None
+
+
+def miss_field_counts(reports):
+    """Count explicitly recorded fields once per model-wrong race."""
+    counts = Counter()
+    for report in reports:
+        if not isinstance(report, dict):
+            continue
+        for race in report.get('races', []):
+            if not isinstance(race, dict) or race.get('bucket') != 'model_wrong':
+                continue
+            fields = race.get('fields', [])
+            if isinstance(fields, list):
+                counts.update({field for field in fields if isinstance(field, str) and field})
+    return counts
+
+
+def power_at_dev(result):
+    """Record a supplied dev precheck; failed seeds are not valid trials."""
+    if not isinstance(result, dict) or result.get('window') != 'dev':
+        return None
+    runs = result.get('runs')
+    if not isinstance(runs, list) or not runs or any(
+        not isinstance(run, dict) or run.get('verdict') not in ('PASS', 'REJECT') for run in runs
+    ):
+        return None
+    return {'pass_rate': sum(run['verdict'] == 'PASS' for run in runs) / len(runs),
+            'seeds': len(runs), 'gap_pp': result.get('gap_pp'),
+            'coverage': result.get('coverage'), 'window': 'dev'}
 
 
 def generate(domain, *, gaps=(), misses=(), limit=50):
@@ -111,22 +141,22 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
     by_name = {x['name']: x for x in cat['fields']}
     gap_names = {str(g.get('field', '')) for g in gaps if isinstance(g, dict)}
     fields, scenarios = templates[domain]
-    miss_names = {str(x.get('field', '')) for x in misses if isinstance(x, dict)}
+    miss_counts = miss_field_counts(misses)
     coverage = {g.get('field'): g.get('fill_rate') for g in gaps if isinstance(g, dict)
                 and type(g.get('fill_rate')) in (int, float)}
-    fields.sort(key=lambda x: (x[0] not in gap_names, x[0] not in miss_names,
+    fields.sort(key=lambda x: (x[0] not in gap_names, -miss_counts[x[0]],
                                by_name[x[0]]['scored'] is not False,
                                coverage.get(x[0], 1.0), x[0]))
     from hypothesis_factory import ruler
     drafts = []
-    for condition, (field, mechanism) in product(scenarios, fields):
+    for condition, (field, mechanism), direction in product(scenarios, fields, ('model_under', 'model_over')):
         # NBA minutes are compared with the player's own baseline; racing fields
         # with the race median, tennis fields with the opponent's value.
         reference = {'nba': '球員賽前歷史基準', 'tennis': '對手同欄位',
                      'au': '同場賽前中位數', 'hkjc': '同場賽前中位數'}[domain]
         power = ({str(pp): math.ceil(((1.9599639845 * math.sqrt(2 * ((0.5 + (0.5 + pp / 100)) / 2) * (1 - ((0.5 + (0.5 + pp / 100)) / 2))) + 0.8416212336 * math.sqrt(0.5 * 0.5 + (0.5 + pp / 100) * (0.5 - pp / 100))) / (pp / 100)) ** 2) for pp in (3, 5)} if domain in ('nba', 'tennis') else None)
         draft = {'domain': domain, 'field': field, 'condition': condition,
-                 'comparator': {'op': 'gt', 'value': reference}, 'direction': 'model_under',
+                 'comparator': {'op': 'gt', 'value': reference}, 'direction': direction,
                  'mechanism': mechanism, 'ruler': ruler(domain), 'needed_n': power,
                  'power_note': ('每組樣本數：獨立二項、基準50%、雙側α=0.05、功效80%；未計群聚及多重比較' if power else '未提供效應量及 dev 覆蓋率；power_precheck 未執行'),
                  'pit_safe': True, 'state': 'pending_review'}
@@ -135,7 +165,7 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
                   'second_up': '休後第二仗', 'third_up': '休後第三仗',
                   'established_prep': '備戰期', 'home': '主場', 'away': '客場'}
         context = '、'.join(f"{labels[key]}={values.get(value, value)}" for key, value in condition.items())
-        draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能低估"
+        draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能{'低估' if direction == 'model_under' else '高估'}"
         if validate(draft, domain) is None:
             drafts.append(draft)
         if len(drafts) >= limit:
