@@ -41,6 +41,9 @@ agy 讀 Gemini 同第三方模型兩個額度池；撞 429 會分池停派。
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import shlex
 import json
 import os
 import re
@@ -102,6 +105,8 @@ GEMINI_FALLBACK_ROLE = {
     "b_review": "review",
     "b_write": "grunt",
 }
+WRITE_TEST_RULES = "\n\n唔准跑完整 ./檢查.sh（冇 --quick）、run_tests.sh 全套或 release 整合測試；只跑相關 pytest＋./檢查.sh --quick。\n"
+
 GEMINI_WRITE_RULES = """- 改檔只可以用改檔工具；測試同 git commit 由 Claude 做。
 """
 # Hydrogen 唯一准行嘅命令：純 Python 唯讀搜尋 wrapper（Kelvin 2026-11-26：冇得 grep 就搵唔到 code）。
@@ -1057,7 +1062,7 @@ def caller_fault(error: str | None) -> bool:
 
 
 def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict] | None = None,
-                    fault: bool | None = None) -> None:
+                    fault: bool | None = None, suppress_notification: bool = False) -> None:
     """每次委派之後：同一個模型連續 HEALTH_FAIL_STREAK 次失敗 → 報一次；之後成功 → 報恢復。
     權限被拒（caller_fault）唔計：唔當失敗、亦唔打斷連續失敗。"""
     if os.environ.get("WC_SKIP_RUN_HEALTH") == "1":  # 健康探測自己處理結果
@@ -1073,7 +1078,7 @@ def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict]
     recent = runs[-HEALTH_FAIL_STREAK:]
     if not ok and len(recent) >= HEALTH_FAIL_STREAK and not any(e.get("ok") for e in recent):
         if not was_bad or not models[model].get("alerted"):  # 上次發唔到就下次再試
-            sent = alert(f"⚠️ 委派模型唔正常：{model} 連續 {HEALTH_FAIL_STREAK} 次失敗\n最後錯誤：{(error or '冇輸出')[:300]}\n"
+            sent = False if suppress_notification else alert(f"⚠️ 委派模型唔正常：{model} 連續 {HEALTH_FAIL_STREAK} 次失敗\n最後錯誤：{(error or '冇輸出')[:300]}\n"
                          "Claude 派工會跳過佢、改派後備或者自己做；每朝探測會再試。")
             models[model] = {"status": "bad", "since": time.time(), "error": (error or "")[:300], "alerted": sent}
             _save_health(state)
@@ -1752,7 +1757,8 @@ def cmd_run_gemini(args) -> int:
         preamble = preamble.replace("任務：\n", rules + "\n任務：\n")
         if write:
             task = stage_agy_refs(task, cwd)
-        brief.write_text(preamble + task.strip() + "\n", encoding="utf-8")
+        brief.write_text(preamble + task.strip() + (WRITE_TEST_RULES if write else "\n"), encoding="utf-8")
+        gate_warning = warn_release_gates()
         proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=args.timeout + 60)
         for line in reversed(proc.stdout.strip().splitlines()):
@@ -1773,6 +1779,7 @@ def cmd_run_gemini(args) -> int:
             raw_error = " | ".join(x for x in (str(data.get("error") or ""), proc.stderr.strip()) if x)
             error = (raw_error or f"冇輸出（returncode {proc.returncode}）")[-300:]
     except subprocess.TimeoutExpired:
+        args._timed_out = True
         error = f"timeout after {args.timeout}s"
     except FileNotFoundError:
         error = "agy 唔喺 PATH（brew install --cask antigravity-cli）"
@@ -1808,11 +1815,13 @@ def cmd_run_gemini(args) -> int:
         "input_tokens": usage.get("input_tokens"), "cached_input_tokens": usage.get("cache_read_tokens"),
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
         "title": args.title, "error": None if ok else (error or "冇輸出"),
+        "release_gate_warning": locals().get("gate_warning"),
         "caller_fault": (not ok) and (bool(denied) or caller_fault(raw_error)),
     }
     if append_ledger(entry) is None:
         print("⚠️ 記帳失敗（codex_delegations.jsonl 寫唔到）", file=sys.stderr)
-    note_run_health(model, ok, entry["error"], fault=entry["caller_fault"])
+    note_run_health(model, ok, entry["error"], fault=entry["caller_fault"],
+                    suppress_notification=getattr(args, "_timed_out", False))
     print(f"Gemini {role}（{model}）{'完成' if ok else '失敗'}，{entry['seconds']}s，"
           f"input {usage.get('input_tokens', '?')} / output {usage.get('output_tokens', '?')} tokens → {out_file}")
     if write:
@@ -1838,7 +1847,7 @@ def gemini_unavailable() -> str | None:
     return None
 
 
-def cmd_run(args) -> int:
+def _cmd_run(args) -> int:
     try:
         check_model_versions()
     except Exception as exc:  # 版本檢查出錯唔可以阻住派工
@@ -1921,7 +1930,7 @@ def cmd_run(args) -> int:
         print("⛔ 冇任務內容。", file=sys.stderr)
         return 2
     orch_label = "Gemini Orchestrator" if getattr(args, "orchestrator", "claude") == "gemini" else "Claude Code"
-    prompt = BRIEF_PREAMBLE.format(orchestrator=orch_label, limit=args.reply_limit) + task.strip() + "\n"
+    prompt = BRIEF_PREAMBLE.format(orchestrator=orch_label, limit=args.reply_limit) + task.strip() + (WRITE_TEST_RULES if sandbox != "read-only" else "\n")
 
     out_file = Path(args.out) if args.out else Path(
         os.environ.get("TMPDIR", "/tmp")) / f"codex_{role}_{int(time.time())}.md"
@@ -1938,6 +1947,7 @@ def cmd_run(args) -> int:
     completed = False
     errors: list[str] = []
     returncode = None
+    gate_warning = warn_release_gates()
     try:
         proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=args.timeout)
         returncode = proc.returncode
@@ -1958,6 +1968,7 @@ def cmd_run(args) -> int:
         if returncode != 0 and proc.stderr:
             errors.append(proc.stderr.strip()[-300:])
     except subprocess.TimeoutExpired:
+        args._timed_out = True
         errors.append(f"timeout after {args.timeout}s")
     except FileNotFoundError:
         errors.append("codex CLI 唔喺 PATH（brew install --cask codex）")
@@ -1985,11 +1996,12 @@ def cmd_run(args) -> int:
         "input_tokens": usage.get("input_tokens"), "cached_input_tokens": usage.get("cached_input_tokens"),
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
         "weekly_pp": weekly_pp, "weekly_observation": observation,
-        "title": args.title, "error": None if ok else (" | ".join(errors) or "冇輸出"),
+        "title": args.title, "error": None if ok else (" | ".join(errors) or (f"returncode {returncode}" if returncode else "冇輸出")),
+        "release_gate_warning": gate_warning,
     }
     if append_ledger(entry) is None:
         print("⚠️ 記帳失敗（codex_delegations.jsonl 寫唔到）", file=sys.stderr)
-    note_run_health(model, ok, entry["error"])
+    note_run_health(model, ok, entry["error"], suppress_notification=getattr(args, "_timed_out", False))
 
     print(f"Codex {role}（{model}）{'完成' if ok else '失敗'}，{entry['seconds']}s，"
           f"output {usage.get('output_tokens', '?')} tokens → {out_file}")
@@ -2001,6 +2013,83 @@ def cmd_run(args) -> int:
         print("-----")
         print(reply)
     return 0 if ok else 1
+
+
+def warn_release_gates() -> str | None:
+    """Count distinct matching process IDs; detection failure never blocks dispatch."""
+    pids = set()
+    for pattern in ("wc-release-gate", "保存.sh"):
+        try:
+            proc = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True, timeout=5)
+            if proc.returncode == 0:
+                pids.update(x for x in proc.stdout.splitlines() if x.strip().isdigit())
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if len(pids) >= 2:
+        warning = f"⚠️ 偵測到 {len(pids)} 個 release gate／保存.sh 程序，可能爭資源"
+        print(warning, file=sys.stderr)
+        return warning
+    return None
+
+
+def cmd_run(args) -> int:
+    started = time.time()
+    original_role = args.role
+    if args.timeout is None:
+        write = (not getattr(args, "read_only", False) and
+                 ((original_role in ROLES and ROLES[original_role][2] == "workspace-write") or
+                  (original_role in GEMINI_ROLES and GEMINI_ROLES[original_role][1])))
+        effort = args.effort or (ROLES[original_role][1] if original_role in ROLES else GEMINI_ROLES.get(original_role, ("", False))[0])
+        args.timeout = 3600 if write and effort in ("xhigh", "max") else 1800
+    class Tee:
+        def __init__(self, target):
+            self.target, self.buffer = target, io.StringIO()
+        def write(self, value):
+            self.buffer.write(value)
+            return self.target.write(value)
+        def flush(self):
+            self.target.flush()
+    err = Tee(sys.stderr)
+    try:
+        with contextlib.redirect_stderr(err):
+            rc = _cmd_run(args)
+    except Exception as exc:
+        rc = 1
+        print(f"⛔ 例外：{type(exc).__name__}: {exc}", file=err)
+    if rc:
+        elapsed = time.time() - started
+        cwd = _resolved(Path(args.cd or os.getcwd()))
+        try:
+            changes = changed_files(cwd) if args.out or getattr(args, "_timed_out", False) else []
+            files = "\n".join(f"- {name}" for name in changes) or "- 冇改動"
+        except Exception as exc:
+            changes = []
+            files = f"- 無法讀取改動：{exc}"
+        reason = err.buffer.getvalue().strip() or f"退出碼 {rc}"
+        retry = ["python3", str(Path(__file__)), "run", original_role]
+        for name in ("provider", "orchestrator", "cd", "prompt_file", "out", "title", "model", "effort", "timeout", "reply_limit"):
+            value = getattr(args, name, None)
+            if value is not None:
+                retry += ["--" + name.replace("_", "-"), str(value)]
+        for value in getattr(args, "add_dir", None) or []:
+            retry += ["--add-dir", value]
+        for name in ("force", "read_only"):
+            if getattr(args, name, False):
+                retry.append("--" + name.replace("_", "-"))
+        if not getattr(args, "prompt_file", None):
+            retry += ["--prompt-file", "<brief檔案>"]
+        summary = (f"## ❌ 派工失敗\n原因：{reason}\n用時：{elapsed:.1f}s\n"
+                   f"worktree 改動檔（{len(changes)}）：\n{files}\n建議重派命令：\n`{shlex.join(retry)}`\n")
+        if args.out:
+            try:
+                out = Path(args.out)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(summary, encoding="utf-8")
+            except OSError as exc:
+                print(f"⚠️ 寫唔到失敗輸出檔：{exc}", file=sys.stderr)
+        if getattr(args, "_timed_out", False):
+            alert(f"⚠️ 派工逾時：{original_role}，用時 {elapsed:.1f}s；worktree 有半成品 {len(changes)} 個檔\n{cwd}")
+    return rc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2030,7 +2119,7 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--read-only", action="store_true", help="強制 Codex 唯讀 sandbox")
     rn.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     rn.add_argument("--reply-limit", type=int, default=300)
-    rn.add_argument("--timeout", type=int, default=1800)
+    rn.add_argument("--timeout", type=int, default=None)
     rn.add_argument("--force", action="store_true", help="額度 tight 都照派（Claude 更緊先用）；越唔過 stop")
     rn.set_defaults(func=cmd_run)
     he = sub.add_parser("health", help="模型健康：睇狀態；--probe 每個模型試一句（排程每日跑）")

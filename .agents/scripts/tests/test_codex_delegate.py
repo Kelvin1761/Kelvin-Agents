@@ -200,10 +200,12 @@ class RunGuardTest(unittest.TestCase):
             with mock.patch.object(cd, "read_limits", return_value=None), \
                     mock.patch.object(cd, "_CATALOG", MODELS), \
                     mock.patch.object(cd, "append_ledger", return_value=Path(tmp) / "l"), \
+                    mock.patch.object(cd, "warn_release_gates", return_value=None), \
+                    mock.patch.object(cd, "changed_files", return_value=[]), \
                     mock.patch.object(cd.subprocess, "run", side_effect=fake_run):
                 rc = cd.cmd_run(self._args(role="review", prompt_file=str(brief), out=str(out), cd=tmp))
             self.assertEqual(rc, 1)  # 冇 turn.completed、舊輸出已刪
-            self.assertFalse(out.exists())
+            self.assertIn("## ❌ 派工失敗", out.read_text())
 
     def test_write_command_opens_dot_dirs_but_never_ephemeral(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -366,6 +368,8 @@ class GeminiRunTest(unittest.TestCase):
             fake = mock.Mock(stdout=stdout, stderr="", returncode=returncode)
             with mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \
                  mock.patch.object(cd, "latest_gemini", return_value="gemini-4-hydrogen-high"), \
+                 mock.patch.object(cd, "changed_files", return_value=[]), \
+                 mock.patch.object(cd, "warn_release_gates", return_value=None), \
                  mock.patch.object(cd.subprocess, "run", return_value=fake) as run:
                 rc = cd.main(["run", "third", "--cd", tmp, "--prompt-file", str(brief), "--out", str(out)])
                 ledger = (Path(tmp) / cd.LEDGER_NAME).read_text().strip().splitlines()
@@ -632,12 +636,14 @@ class TeamSplitTest(unittest.TestCase):
                  mock.patch.object(cd, "write_target_problem", return_value=None), \
                  mock.patch.object(cd, "changed_files", return_value=["a.py"]), \
                  mock.patch.object(cd, "latest_gemini", return_value="gemini-4-hydrogen-high"), \
+                 mock.patch.object(cd, "warn_release_gates", return_value=None), \
                  mock.patch.object(cd.subprocess, "run", side_effect=run):
                 rc = cd.main(["run", "sprint", "--cd", tmp, "--prompt-file", str(brief)])
                 entry = json.loads((Path(tmp) / cd.LEDGER_NAME).read_text().splitlines()[-1])
         self.assertEqual(rc, 0)
         self.assertIn("accept-edits", seen["cmd"])
         self.assertIn("改檔只可以用改檔工具", seen["brief"])
+        self.assertIn(cd.WRITE_TEST_RULES.strip(), seen["brief"])
         self.assertIn("hydrogen_ro.py grep", seen["brief"])
         allow = json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["permissions"]["allow"]
         self.assertEqual(len(allow), 1)  # 淨係 wrapper，冇 rg／git／cat
@@ -1328,3 +1334,73 @@ def test_codex_command_does_not_stage_agy_references(tmp_path, monkeypatch):
     monkeypatch.setattr(cd, "stage_agy_refs", lambda *args: (_ for _ in ()).throw(AssertionError()))
     cd.build_command("grunt", tmp_path, tmp_path / "out", model="terra")
     assert not (tmp_path / ".agy_refs").exists()
+
+
+def test_failure_summary_and_timeout_alert(tmp_path):
+    brief = tmp_path / 'brief'
+    brief.write_text('任務')
+    out = tmp_path / 'out'
+    def fail(args):
+        args._timed_out = True
+        print('timeout after 10s', file=sys.stderr)
+        return 1
+    with mock.patch.object(cd, '_cmd_run', side_effect=fail), \
+         mock.patch.object(cd, 'changed_files', return_value=['a.py', 'b.py']), \
+         mock.patch.object(cd, 'alert') as alert:
+        assert cd.main(['run', 'grunt', '--cd', str(tmp_path), '--prompt-file', str(brief), '--out', str(out)]) == 1
+    result = out.read_text()
+    assert all(x in result for x in ('## ❌ 派工失敗', 'timeout', '用時', 'a.py', 'b.py', '建議重派命令'))
+    alert.assert_called_once()
+    assert 'worktree 有半成品 2 個檔' in alert.call_args.args[0]
+
+
+def test_failure_exception_and_nonzero_summary(tmp_path):
+    out = tmp_path / 'out'
+    for effect, reason in [(RuntimeError('broken'), 'broken'), (3, '退出碼 3')]:
+        with mock.patch.object(cd, '_cmd_run', side_effect=effect if isinstance(effect, Exception) else None, return_value=effect), \
+             mock.patch.object(cd, 'changed_files', return_value=[]), mock.patch.object(cd, 'alert') as alert:
+            assert cd.main(['run', 'grunt', '--out', str(out)]) != 0
+            assert reason in out.read_text()
+            alert.assert_not_called()
+
+
+def test_default_timeout_for_write_xhigh_and_explicit_override():
+    seen = []
+    with mock.patch.object(cd, '_cmd_run', side_effect=lambda a: seen.append(a.timeout) or 0):
+        for options in (['grunt', '--effort', 'xhigh'], ['grunt', '--effort', 'max'],
+                        ['grunt', '--effort', 'high'], ['deep', '--effort', 'xhigh'],
+                        ['grunt', '--effort', 'xhigh', '--timeout', '42']):
+            assert cd.main(['run'] + options) == 0
+    assert seen == [3600, 3600, 1800, 1800, 42]
+
+
+def test_release_gate_count_deduplicated():
+    responses = [mock.Mock(returncode=0, stdout='10\n11\n'), mock.Mock(returncode=0, stdout='11\n')]
+    with mock.patch.object(cd.subprocess, 'run', side_effect=responses):
+        assert '2 個' in cd.warn_release_gates()
+    responses = [mock.Mock(returncode=0, stdout='10\n'), mock.Mock(returncode=0, stdout='10\n')]
+    with mock.patch.object(cd.subprocess, 'run', side_effect=responses):
+        assert cd.warn_release_gates() is None
+
+
+def test_codex_timeout_records_gate_and_writes_summary(tmp_path):
+    brief = tmp_path / 'brief'
+    brief.write_text('任務')
+    out = tmp_path / 'out'
+    ledger = []
+    def run(cmd, **kwargs):
+        assert cd.WRITE_TEST_RULES.strip() in kwargs['input']
+        raise cd.subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+    with mock.patch.object(cd, 'check_model_versions'), mock.patch.object(cd, 'read_limits', return_value=None), \
+         mock.patch.object(cd, 'write_target_problem', return_value=None), \
+         mock.patch.object(cd, 'latest_model', return_value='model'), \
+         mock.patch.object(cd, 'warn_release_gates', return_value='2 gates'), \
+         mock.patch.object(cd, 'changed_files', return_value=['partial.py']), \
+         mock.patch.object(cd, 'append_ledger', side_effect=lambda entry: ledger.append(entry) or tmp_path), \
+         mock.patch.object(cd, 'note_run_health'), mock.patch.object(cd, 'alert') as alert, \
+         mock.patch.object(cd.subprocess, 'run', side_effect=run):
+        assert cd.main(['run', 'grunt', '--provider', 'codex', '--cd', str(tmp_path),
+                        '--prompt-file', str(brief), '--out', str(out), '--timeout', '10']) == 1
+    assert ledger[0]['release_gate_warning'] == '2 gates'
+    assert 'timeout after 10s' in out.read_text()
+    alert.assert_called_once()

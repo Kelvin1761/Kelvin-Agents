@@ -86,6 +86,8 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 
 ## 5. 寫 brief、派工、收貨
 
+- 寫入任務只跑相關 pytest 同 `./檢查.sh --quick`；xhigh 預設 3600 秒，失敗摘要寫入 `--out`，逾時會通知 primary。
+
 - 寫入角色**必須喺獨立 git worktree** 跑（`--cd <worktree>`），主 checkout 禁止寫入；唯讀角色亦避免喺 repo 以外留寫入權。
 - 收貨後必評分：`python3 .agents/scripts/codex_delegate.py grade accepted|rework|redo --note "<一句>"`。
 - 詳見 `AGENTS.md` 嘅「Claude 主導、Codex 分擔」規則。
