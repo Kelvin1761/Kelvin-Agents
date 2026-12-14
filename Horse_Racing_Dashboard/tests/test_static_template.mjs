@@ -27,6 +27,26 @@ test('historical formline labels are normalized only for display', () => {
   }
 });
 
+test('historical class_edge_unproven labels are normalized only for display', () => {
+  const { buildHorseAnalysisSections, renderVerdictChips } = loadTemplateFunctions();
+  for (const horse of [
+    { raw_text: '#### 風險分析\n- 班底未算有壓過對手嘅把握\n- class_edge_unproven' },
+    { raw_text: '⚠️ 已觸發風險標記:\n  - 班底未算有壓過對手嘅把握' },
+  ]) {
+    const before = JSON.stringify(horse);
+    const displayed = JSON.stringify(buildHorseAnalysisSections(horse));
+    assert.match(displayed, /今季未上名/);
+    assert.doesNotMatch(displayed, /班底未算有壓過對手嘅把握/);
+    assert.doesNotMatch(displayed, /class_edge_unproven/);
+    assert.equal(JSON.stringify(horse), before);
+  }
+  for (const legacy of ['班底未算有壓過對手嘅把握', 'class_edge_unproven']) {
+    const chips = renderVerdictChips({ risk: legacy });
+    assert.match(chips, /今季未上名/);
+    assert.ok(!chips.includes(legacy));
+  }
+});
+
 function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
   let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
   html = html.replace('"__DATA_PLACEHOLDER__"', JSON.stringify(dashboardData).replaceAll("<", "\\u003c"));

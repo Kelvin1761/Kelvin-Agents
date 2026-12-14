@@ -23,6 +23,7 @@ class ZeroStartSeasonTests(unittest.TestCase):
         missing = evaluate("")
         self.assertEqual(empty[0], missing[0])
         self.assertNotIn("季內未上名", empty[1])
+        self.assertNotIn("season_unplaced", empty[2])
         self.assertNotIn("class_edge_unproven", empty[2])
 
     def test_actual_unplaced_start_still_counts(self):
@@ -30,7 +31,23 @@ class ZeroStartSeasonTests(unittest.TestCase):
         raced = evaluate("季內 (0-0-0-1)")
         self.assertEqual(raced[0], empty[0] - 4)
         self.assertIn("季內未上名", raced[1])
-        self.assertIn("class_edge_unproven", raced[2])
+        self.assertIn("season_unplaced", raced[2])
+        self.assertNotIn("class_edge_unproven", raced[2])
+
+    def test_season_unplaced_phrase_reports_starts_and_compat_old_flag(self):
+        horse = {"career_tag": "ESTABLISHED", "career_race_starts": 35,
+                 "is_debut": False, "season_stats": "季內 (0-0-0-3)"}
+        engine = RacingEngine(horse, {"distance": "1600"})
+        result = engine.analyze_horse()
+        self.assertIn("season_unplaced", result["risk_flags"])
+        self.assertNotIn("class_edge_unproven", result["risk_flags"])
+        summary = result["grade_transparency"]["summary"]
+        self.assertIn("今季 3 戰未上名", summary)
+        self.assertNotIn("班底未算有壓過對手", summary)
+        self.assertEqual(engine._risk_phrase_for_flag("class_edge_unproven"), "今季 3 戰未上名")
+        empty_engine = RacingEngine({"career_tag": "ESTABLISHED", "is_debut": False}, {})
+        self.assertEqual(empty_engine._risk_phrase_for_flag("season_unplaced"), "今季未上名")
+        self.assertEqual(empty_engine._risk_phrase_for_flag("class_edge_unproven"), "今季未上名")
 
     def test_perfect_record_keeps_season_bonus(self):
         empty = evaluate("季內 (0-0-0-0)")
