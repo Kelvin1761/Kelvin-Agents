@@ -216,11 +216,12 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_shadow.py",
                 action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
-    # 首個實際啟用賽日尚未發生；activation_dates 記錄確認後嘅日期，未確認時唔計舊場。
+    # Kelvin 12-12 決定唔開；唔會有啟用賽日（EXP-20261212-05）。
     ForwardTest("joint_lock2_post_live", "J1 lock2 試行後 vs 關閉", "EXP-20261212-04", "harness_ab", 156,
                 arm="docs/experiments/patches/hkjc_arm_joint_lock2_revert.py",
                 direction="OFF − ON",
                 action="ON−OFF capture@5 CI 下界 ≤ 0 或 Gold Δ < 0 → 建議撤回（等 Kelvin）",
+                decided="2026-12-12 Kelvin 決定唔開 J1 lock2：EXP-20261212-05 dev 回放 INCONCLUSIVE；試行及撤回監察不啟動",
                 extra={"base_arm": "docs/experiments/patches/hkjc_arm_joint_lock2_on.py",
                        "activation_date_required": True, "decision_rule": "joint_lock2_rollback"}),
     # EXP-20261117-06 K2：轉場（谷草／田草／泥地）入分；回放 dev／holdout Holm 3 PASS。退回式 forward 監察。

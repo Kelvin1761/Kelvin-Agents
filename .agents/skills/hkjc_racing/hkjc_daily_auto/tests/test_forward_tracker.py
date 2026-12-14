@@ -857,7 +857,8 @@ def test_foreign_scored_finish_parsing_matches_official_results():
 
 @pytest.mark.parametrize("off_gold,off_capture_upper,expected", [(0.0, 0.0, True), (0.01, -0.01, True), (-0.01, -0.01, False)])
 def test_joint_lock2_rollback_uses_paired_on_baseline_and_preregistered_rule(tmp_path, monkeypatch, off_gold, off_capture_upper, expected):
-    test = _test("joint_lock2_post_live")
+    from dataclasses import replace
+    test = replace(_test("joint_lock2_post_live"), decided="")
     monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
     monkeypatch.setattr(tracker, "_harness_count", lambda *_: 156)
     state = {tracker.STATE_KEY: {"activation_dates": {test.key: "2026-12-13"}}}
@@ -880,11 +881,22 @@ def test_joint_lock2_rollback_uses_paired_on_baseline_and_preregistered_rule(tmp
 
 
 def test_joint_lock2_waits_for_confirmed_live_date(tmp_path, monkeypatch):
-    test = _test("joint_lock2_post_live")
+    from dataclasses import replace
+    test = replace(_test("joint_lock2_post_live"), decided="")
     monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
     state = {}
     assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["status"] == "unknown"
     assert tracker.judge_ready(state, root=tmp_path, run_cmd=lambda *a, **k: pytest.fail("ran before activation"),
+                               harness=Path("h"), python="py", out_dir=tmp_path, stamp=lambda: "now") == []
+
+
+def test_joint_lock2_cancelled_trial_is_decided(tmp_path, monkeypatch):
+    test = _test("joint_lock2_post_live")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    state = {}
+    item = tracker.progress(test, root=tmp_path, ledger={}, state=state)
+    assert item["status"] == "decided" and "唔開" in item["note"]
+    assert tracker.judge_ready(state, root=tmp_path, run_cmd=lambda *a, **k: pytest.fail("cancelled trial ran"),
                                harness=Path("h"), python="py", out_dir=tmp_path, stamp=lambda: "now") == []
 
 def test_notification_marker_is_persisted_before_failed_send(tmp_path, capsys):
