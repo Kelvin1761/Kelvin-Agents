@@ -53,6 +53,10 @@ def test_generated_drafts_are_specific_and_unpowered(domain):
     rows = S.generate(domain)
     assert rows and len(rows) <= 50
     assert len({json.dumps(row, sort_keys=True) for row in rows}) == len(rows)
-    assert all(S.validate(row, domain) is None and row['needed_n'] is None for row in rows)
-    assert all(row['ruler'] and '未執行' in row['power_note'] for row in rows)
+    assert all(S.validate(row, domain) is None for row in rows)
+    if domain in ('nba', 'tennis'):
+        assert all(row['needed_n'] == {'3': 4356, '5': 1565} for row in rows)
+    else:
+        assert all(row['needed_n'] is None and '未執行' in row['power_note'] for row in rows)
+    assert all(row['ruler'] for row in rows)
     assert S.generate(domain, limit=0) == []

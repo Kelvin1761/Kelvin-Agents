@@ -4,6 +4,7 @@
       "conditions": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "stage",
           "pit_safe": true,
@@ -13,6 +14,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trip_change_from_runs",
           "pit_safe": true,
@@ -22,6 +24,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "barrier",
           "pit_safe": true,
@@ -31,6 +34,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "distance",
           "pit_safe": true,
@@ -40,6 +44,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "going",
           "pit_safe": true,
@@ -49,6 +54,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "track",
           "pit_safe": true,
@@ -58,6 +64,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "class",
           "pit_safe": true,
@@ -69,6 +76,7 @@
       "fields": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "days_since_last_run",
           "pit_safe": true,
@@ -78,6 +86,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trip_change_from_runs",
           "pit_safe": true,
@@ -87,6 +96,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "official_settle",
           "pit_safe": true,
@@ -96,6 +106,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "our_settle",
           "pit_safe": true,
@@ -105,6 +116,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "timing_600m_avg_speed",
           "pit_safe": true,
@@ -114,6 +126,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "timing_same_dist_600m_speed",
           "pit_safe": true,
@@ -123,6 +136,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "stability",
           "pit_safe": true,
@@ -132,6 +146,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "form_quality_score",
           "pit_safe": true,
@@ -141,6 +156,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "pace_perf",
           "pit_safe": true,
@@ -150,6 +166,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "pace_figure_score",
           "pit_safe": true,
@@ -159,6 +176,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "race_shape",
           "pit_safe": true,
@@ -168,6 +186,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "pace_map_score",
           "pit_safe": true,
@@ -177,6 +196,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "jockey_trainer",
           "pit_safe": true,
@@ -186,6 +206,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "jockey_score",
           "pit_safe": true,
@@ -195,6 +216,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trainer_score",
           "pit_safe": true,
@@ -204,6 +226,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "jockey_horse_fit_score",
           "pit_safe": true,
@@ -213,6 +236,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "class_weight",
           "pit_safe": true,
@@ -222,6 +246,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "track",
           "pit_safe": true,
@@ -231,6 +256,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "track_score",
           "pit_safe": true,
@@ -240,6 +266,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "form_line",
           "pit_safe": true,
@@ -249,6 +276,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "formline_score",
           "pit_safe": true,
@@ -258,6 +286,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "preparation",
           "pit_safe": true,
@@ -267,6 +296,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "preparation_score",
           "pit_safe": true,
@@ -276,6 +306,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trial_speed_score",
           "pit_safe": true,
@@ -289,6 +320,7 @@
       "conditions": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "draw",
           "pit_safe": true,
@@ -298,6 +330,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "venue",
           "pit_safe": true,
@@ -307,6 +340,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "distance",
           "pit_safe": true,
@@ -316,6 +350,7 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "class_level",
           "pit_safe": false,
@@ -325,6 +360,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "rail",
           "pit_safe": true,
@@ -334,6 +370,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "draw_band",
           "pit_safe": true,
@@ -343,6 +380,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "_draw_group",
           "pit_safe": true,
@@ -352,6 +390,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "_distance_band",
           "pit_safe": true,
@@ -361,6 +400,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "classify",
           "pit_safe": true,
@@ -370,6 +410,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "_is_jockey_changed",
           "pit_safe": true,
@@ -379,6 +420,7 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "foreign_assessment",
           "pit_safe": false,
@@ -390,6 +432,7 @@
       "fields": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trainer_signal",
           "pit_safe": true,
@@ -399,6 +442,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "jockey_score",
           "pit_safe": true,
@@ -408,6 +452,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trainer_score",
           "pit_safe": true,
@@ -417,6 +462,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trackwork_trend_score",
           "pit_safe": true,
@@ -426,6 +472,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trainer_trials_21d",
           "pit_safe": true,
@@ -435,6 +482,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trainer_gallops_21d",
           "pit_safe": true,
@@ -444,6 +492,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "last_trial",
           "pit_safe": true,
@@ -453,6 +502,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "swimming",
           "pit_safe": true,
@@ -462,6 +512,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "classify",
           "pit_safe": true,
@@ -471,6 +522,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "first",
           "pit_safe": true,
@@ -480,6 +532,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "jockey_trainer_combo_prior",
           "pit_safe": true,
@@ -489,6 +542,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "speed_score",
           "pit_safe": true,
@@ -498,6 +552,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "prev_log_odds",
           "pit_safe": true,
@@ -507,6 +562,7 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "trainer_30d_rate",
           "pit_safe": false,
@@ -516,6 +572,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "stability",
           "pit_safe": true,
@@ -525,6 +582,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "form_score",
           "pit_safe": true,
@@ -534,6 +592,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "consistency_score",
           "pit_safe": true,
@@ -543,6 +602,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "sectional",
           "pit_safe": true,
@@ -552,6 +612,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "race_shape",
           "pit_safe": true,
@@ -561,6 +622,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "race_shape_context_score",
           "pit_safe": true,
@@ -570,6 +632,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "horse_health",
           "pit_safe": true,
@@ -579,6 +642,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "risk_score",
           "pit_safe": true,
@@ -588,6 +652,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "trackwork",
           "pit_safe": true,
@@ -597,6 +662,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "distance_fit",
           "pit_safe": true,
@@ -606,6 +672,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "distance_fit_score",
           "pit_safe": true,
@@ -615,6 +682,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "form_line",
           "pit_safe": true,
@@ -624,6 +692,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "formline_strength_score",
           "pit_safe": true,
@@ -633,6 +702,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "class_advantage",
           "pit_safe": true,
@@ -642,6 +712,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "class_score",
           "pit_safe": true,
@@ -651,6 +722,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "weight_score",
           "pit_safe": true,
@@ -664,6 +736,7 @@
       "conditions": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "b2b",
           "pit_safe": true,
@@ -673,6 +746,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "home_away",
           "pit_safe": true,
@@ -682,6 +756,7 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "injuries",
           "pit_safe": false,
@@ -691,17 +766,59 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "pace",
           "pit_safe": false,
           "scored": null,
           "source": ".agents/skills/nba/nba_daily_auto/tests/test_stage5_research_evidence.py",
           "zh": "球隊節奏"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "market",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "市場類別"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "side",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "大細方向"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "ou_line",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/featured.py",
+          "zh": "大小盤線位"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "opponent_factor",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "對手防守因子"
         }
       ],
       "fields": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "minutes",
           "pit_safe": true,
@@ -711,6 +828,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "per_minute",
           "pit_safe": true,
@@ -720,6 +838,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "opponent_context",
           "pit_safe": true,
@@ -729,12 +848,143 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "opponent_factor",
           "pit_safe": true,
           "scored": null,
           "source": ".agents/skills/nba/nba_engine/model.py",
           "zh": "對手因子"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "usage_redistribution",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_data_extractor/scripts/nba_extractor.py",
+          "zh": "傷停後使用率重分配"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "season_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "季均每分鐘產出"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "efficiency_prior",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/model.py",
+          "zh": "效率先驗"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "l10",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "近十仗數據"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "m_last",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "上仗上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "m_l10",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "近十仗平均上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "m_season",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "季均上場時間"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "rest",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "休息日數"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "start_share",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_minutes.py",
+          "zh": "歷史首發比例"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "injuries",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "傷停資料"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "start_known",
+          "pit_safe": true,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "首發狀態是否已知"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "matchup_history",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "對位歷史（待 stat sweep）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "team_pace",
+          "pit_safe": false,
+          "scored": null,
+          "source": ".agents/skills/nba/nba_engine/legs.py",
+          "zh": "球隊節奏（待核實快照）"
         }
       ]
     },
@@ -742,6 +992,7 @@
       "conditions": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "surface",
           "pit_safe": true,
@@ -751,6 +1002,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "level",
           "pit_safe": true,
@@ -760,17 +1012,39 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "round",
           "pit_safe": true,
           "scored": null,
           "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
           "zh": "輪次"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "tour",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "男女巡迴賽"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "player_a_odds",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "賽前賠率"
         }
       ],
       "fields": [
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "current_rank",
           "pit_safe": true,
@@ -780,6 +1054,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "surface_elo",
           "pit_safe": true,
@@ -789,6 +1064,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "head_to_head",
           "pit_safe": true,
@@ -798,6 +1074,7 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "rest_days",
           "pit_safe": true,
@@ -807,6 +1084,7 @@
         },
         {
           "availability": "賽前歷史可用性未核實",
+          "available_now": false,
           "coverage": null,
           "name": "serve_return",
           "pit_safe": false,
@@ -816,12 +1094,123 @@
         },
         {
           "availability": "需逐個賽前快照核實",
+          "available_now": null,
           "coverage": null,
           "name": "serve_return_profile",
           "pit_safe": true,
           "scored": null,
           "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
           "zh": "歷仗發球及接發概況"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "overall_elo",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "整體 Elo"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "fatigue",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "疲勞與休息"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "hold_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "保發率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "break_rate",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "破發率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "first_serve_points_won_pct",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "一發得分率"
+        },
+        {
+          "availability": "需逐個賽前快照核實",
+          "available_now": null,
+          "coverage": null,
+          "name": "return_points_won_pct",
+          "pit_safe": true,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/serve.py",
+          "zh": "接發得分率"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "weather",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "天氣（待接入）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "handedness",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "左右手（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "age",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "年齡（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "home_country",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "主場國（待核實快照）"
+        },
+        {
+          "availability": "佔位：未確認欄位來源及賽前快照",
+          "available_now": false,
+          "coverage": null,
+          "name": "ranking_difference",
+          "pit_safe": false,
+          "scored": null,
+          "source": "tennis-wong-choi/src/tennis_wc/model/features/feature_builder.py",
+          "zh": "排名差（待核實快照）"
         }
       ]
     }
@@ -849,6 +1238,8 @@
     ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/tags.py": "6f81f5132d5884a87559494a144f2ec06655a7a830f2515a78664d49b19078df",
     ".agents/skills/nba/nba_daily_auto/tests/test_stage5_research_evidence.py": "ad033e13133062a8e1e03de3aca176c4c6126d2f195145951f6fb2b4eea13c26",
     ".agents/skills/nba/nba_data_extractor/scripts/nba_extractor.py": "f229b69f18cd696b55ae9cf111c00a620bee74de20a4daa6de1b05d8dd480223",
+    ".agents/skills/nba/nba_engine/featured.py": "2a8fd76a25860b9198748a94fc216137df81e53b2b9d35852a40d3d393765e79",
+    ".agents/skills/nba/nba_engine/legs.py": "5142c95127605040c75893602b4938df88e8f04d8880689730dea9e804313fc6",
     ".agents/skills/nba/nba_engine/model.py": "845d300ff64053d3b20b6a60c3c9471519012f59f4a7bb9c5df1ced049776422",
     ".agents/skills/nba/nba_minutes.py": "67210f39182ebc11df46b4d24ca74005e1d8240d45529e8576958db36a0652e7",
     ".agents/skills/nba/nba_team_context.py": "8a744800d276ce0b0ba149893a5dd6d8ddbbe56f6919616298dee699ccb31851",

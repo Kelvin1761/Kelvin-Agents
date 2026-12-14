@@ -87,6 +87,37 @@ SPECS = {
 }
 
 
+# Explicitly inventoried source symbols. A code symbol is not a guarantee that
+# a historical pre-event snapshot exists; unavailable placeholders stay excluded.
+SPECS['nba'] += [
+ (NBA+'nba_data_extractor/scripts/nba_extractor.py', 'usage_redistribution', '傷停後使用率重分配', 'field', True),
+ (NBA+'nba_engine/model.py', 'season_rate', '季均每分鐘產出', 'field', True),
+ (NBA+'nba_engine/model.py', 'efficiency_prior', '效率先驗', 'field', True),
+ (NBA+'nba_engine/legs.py', 'l10', '近十仗數據', 'field', True),
+ (NBA+'nba_minutes.py', 'm_last', '上仗上場時間', 'field', True),
+ (NBA+'nba_minutes.py', 'm_l10', '近十仗平均上場時間', 'field', True),
+ (NBA+'nba_minutes.py', 'm_season', '季均上場時間', 'field', True),
+ (NBA+'nba_minutes.py', 'rest', '休息日數', 'field', True),
+ (NBA+'nba_minutes.py', 'start_share', '歷史首發比例', 'field', True),
+ (NBA+'nba_engine/legs.py', 'injuries', '傷停資料', 'field', True),
+ (NBA+'nba_engine/legs.py', 'start_known', '首發狀態是否已知', 'field', True),
+ (NBA+'nba_engine/featured.py', 'market', '市場類別', 'condition', True),
+ (NBA+'nba_engine/featured.py', 'side', '大細方向', 'condition', True),
+ (NBA+'nba_engine/featured.py', 'ou_line', '大小盤線位', 'condition', True),
+ (NBA+'nba_engine/model.py', 'opponent_factor', '對手防守因子', 'condition', True),
+]
+SPECS['tennis'] += [
+ (TENNIS+'feature_builder.py', 'overall_elo', '整體 Elo', 'field', True),
+ (TENNIS+'feature_builder.py', 'fatigue', '疲勞與休息', 'field', True),
+ ('tennis-wong-choi/src/tennis_wc/model/serve.py', 'hold_rate', '保發率', 'field', True),
+ ('tennis-wong-choi/src/tennis_wc/model/serve.py', 'break_rate', '破發率', 'field', True),
+ ('tennis-wong-choi/src/tennis_wc/model/serve.py', 'first_serve_points_won_pct', '一發得分率', 'field', True),
+ ('tennis-wong-choi/src/tennis_wc/model/serve.py', 'return_points_won_pct', '接發得分率', 'field', True),
+ (TENNIS+'feature_builder.py', 'tour', '男女巡迴賽', 'condition', True),
+ (TENNIS+'feature_builder.py', 'player_a_odds', '賽前賠率', 'condition', True),
+]
+
+
 def _symbols(path):
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
     names = set()
@@ -112,10 +143,26 @@ def generate():
             if name not in symbols[path]:
                 raise ValueError(f'{path}: missing Python symbol {name}')
             entry = {'name': name, 'zh': label, 'source': path, 'pit_safe': safe,
-                     'coverage': None, 'scored': None,
+                     'coverage': None, 'scored': None, 'available_now': None if safe else False,
                      'availability': '需逐個賽前快照核實' if safe else '賽前歷史可用性未核實'}
             (conditions if role == 'condition' else fields).append(entry)
         domains[domain] = {'fields': fields, 'conditions': conditions}
+    # Requested but not yet mapped to a verifiable pre-event snapshot.
+    # The source is a related entry point, not evidence that the field exists.
+    placeholders = {
+        'nba': [('matchup_history', '對位歷史（待 stat sweep）', NBA+'nba_engine/legs.py'),
+                ('team_pace', '球隊節奏（待核實快照）', NBA+'nba_engine/legs.py')],
+        'tennis': [('weather', '天氣（待接入）', TENNIS+'feature_builder.py'),
+                   ('handedness', '左右手（待核實快照）', TENNIS+'feature_builder.py'),
+                   ('age', '年齡（待核實快照）', TENNIS+'feature_builder.py'),
+                   ('home_country', '主場國（待核實快照）', TENNIS+'feature_builder.py'),
+                   ('ranking_difference', '排名差（待核實快照）', TENNIS+'feature_builder.py')],
+    }
+    for domain, entries in placeholders.items():
+        for name, zh, path in entries:
+            domains[domain]['fields'].append({'name': name, 'zh': zh, 'source': path,
+                'pit_safe': False, 'available_now': False, 'coverage': None, 'scored': None,
+                'availability': '佔位：未確認欄位來源及賽前快照'})
     # Dimension labels and leaf names are read from the declarative registry;
     # do not import the engine or evaluate expressions with side effects.
     for domain, path in [('hkjc', HK + 'dimensions.py'), ('au', AU + 'dimensions.py')]:
@@ -146,7 +193,7 @@ def generate():
                         current['scored'] = scored
                 else:
                     domains[domain]['fields'].append({'name': name, 'zh': zh, 'source': path,
-                        'pit_safe': True, 'coverage': None, 'scored': scored,
+                        'pit_safe': True, 'available_now': None, 'coverage': None, 'scored': scored,
                         'availability': '需逐個賽前快照核實'})
                     existing.add(name)
     return {'version': 1, 'source_sha256': dict(sorted(sources.items())), 'domains': domains}

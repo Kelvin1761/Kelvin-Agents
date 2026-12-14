@@ -92,16 +92,18 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
         'nba': (
             [('minutes', '背靠背與出場時間預測可能出現系統偏差'),
              ('per_minute', '賽程與球員每分鐘產出可能互相影響'),
-             ('opponent_factor', '對手防守對個人表現的影響可能隨賽程改變')],
-            [{'home_away': side, 'b2b': flag} for side, flag in product(['home', 'away'], [True, False])
+             ('opponent_factor', '對手防守對個人表現的影響可能隨賽程改變'),
+             ('m_l10', '近十仗上陣時間可能影響預測'), ('season_rate', '季均產出可能影響預測')],
+            [{'home_away': side, 'b2b': flag, 'opponent_factor': opp, 'market': market, 'side': direction, 'ou_line': line}
+             for side, flag, opp, market, direction, line in product(['home', 'away'], [True, False], [0.9, 1.1], ['points', 'rebounds', 'assists'], ['over', 'under'], [10.5, 20.5])
              if side in nba_values]),
         'tennis': (
             [('current_rank', '排名差可能影響不同場地的賽前預測'),
              ('surface_elo', '場地能力可能影響不同賽事級別的預測'),
-             ('rest_days', '休息長短可能影響不同輪次的狀態')],
-            [{'surface': surface, 'level': level, 'round': rnd}
-             for surface, level, rnd in product(['Hard', 'Clay', 'Grass'], ['ATP_250', 'ATP_500', 'ATP_1000'], ['R32', 'QF', 'SF'])
-             if surface in tennis_values and level in tennis_values and rnd in tennis_rounds]),
+             ('rest_days', '休息長短可能影響不同輪次的狀態'), ('hold_rate', '保發能力可能影響預測'), ('break_rate', '接發能力可能影響預測')],
+            [{'surface': surface, 'level': level, 'round': rnd, 'tour': tour, 'player_a_odds': odds}
+             for surface, level, rnd, tour, odds in product(['Hard', 'Clay', 'Grass'], ['ATP_250', 'ATP_500', 'ATP_1000', 'WTA_250', 'WTA_500', 'WTA_1000'], ['R32', 'QF', 'SF'], ['ATP', 'WTA'], [1.5, 2.5])
+             if surface in tennis_values and level in tennis_values and rnd in tennis_rounds and level.startswith(tour + '_')]),
     }
     if domain not in templates or type(limit) is not int or limit < 0:
         raise ValueError('invalid domain or limit')
@@ -122,10 +124,11 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
         # with the race median, tennis fields with the opponent's value.
         reference = {'nba': '球員賽前歷史基準', 'tennis': '對手同欄位',
                      'au': '同場賽前中位數', 'hkjc': '同場賽前中位數'}[domain]
+        power = ({str(pp): math.ceil(((1.9599639845 * math.sqrt(2 * ((0.5 + (0.5 + pp / 100)) / 2) * (1 - ((0.5 + (0.5 + pp / 100)) / 2))) + 0.8416212336 * math.sqrt(0.5 * 0.5 + (0.5 + pp / 100) * (0.5 - pp / 100))) / (pp / 100)) ** 2) for pp in (3, 5)} if domain in ('nba', 'tennis') else None)
         draft = {'domain': domain, 'field': field, 'condition': condition,
                  'comparator': {'op': 'gt', 'value': reference}, 'direction': 'model_under',
-                 'mechanism': mechanism, 'ruler': ruler(domain), 'needed_n': None,
-                 'power_note': '未提供效應量及 dev 覆蓋率；power_precheck 未執行',
+                 'mechanism': mechanism, 'ruler': ruler(domain), 'needed_n': power,
+                 'power_note': ('每組樣本數：獨立二項、基準50%、雙側α=0.05、功效80%；未計群聚及多重比較' if power else '未提供效應量及 dev 覆蓋率；power_precheck 未執行'),
                  'pit_safe': True, 'state': 'pending_review'}
         labels = {item['name']: item['zh'] for item in cat['fields'] + cat['conditions']}
         values = {'inner': '內檔', 'outer': '外檔', 'first_up': '休後首仗',
