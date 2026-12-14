@@ -105,3 +105,32 @@ def freeze(root, inventory):
         chain.append(rows, {'event': 'freeze', 'domain': domain, 'inventory': inventory,
                             'recorded_at': datetime.now(timezone.utc).isoformat()})
     return inventory
+
+
+def main():
+    import argparse
+    import json
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from wongchoi_paths import control_state_root
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--domain', choices=('all', *DOMAINS), default='all')
+    parser.add_argument('--control-root', type=Path, default=control_state_root())
+    args = parser.parse_args()
+    failed = False
+    for domain in (DOMAINS if args.domain == 'all' else (args.domain,)):
+        try:
+            records = learning_split.read_dev(args.control_root, domain)
+            dates = sorted({str(r.get('date') or r.get('day') or r.get('match_date'))[:10]
+                            for r in records if r.get('date') or r.get('day') or r.get('match_date')})
+            print(json.dumps({'domain': domain, 'dev_records': len(records), 'unit': 'sealed dev records (not necessarily unique games)',
+                              'first_date': dates[0] if dates else None, 'last_date': dates[-1] if dates else None,
+                              'coverage': 'sealed dev export only; historical completeness not verified'}, ensure_ascii=False))
+        except (OSError, ValueError, KeyError) as exc:
+            failed = True
+            print(json.dumps({'domain': domain, 'error': str(exc)}, ensure_ascii=False), file=sys.stderr)
+    return int(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

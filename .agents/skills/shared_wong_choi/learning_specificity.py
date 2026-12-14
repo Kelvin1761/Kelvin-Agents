@@ -1,0 +1,140 @@
+"""Catalogue-backed review-draft grammar. No experiment or live model is run."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+CATALOGUE = Path(__file__).parent / 'resources' / 'learning_field_catalogue.json'
+
+
+def catalogue(domain):
+    data = json.loads(CATALOGUE.read_text(encoding='utf-8'))['domains']
+    if domain not in data:
+        raise ValueError('未知 domain')
+    return data[domain]
+
+
+def validate(proposal, domain):
+    """Return rejection reason, or None. Name matching never establishes PIT provenance."""
+    if not isinstance(proposal, dict) or proposal.get('domain') != domain:
+        return 'domain 唔相符'
+    cat = catalogue(domain)
+    fields = {x['name']: x for x in cat['fields']}
+    known = {x['name']: x for x in cat['fields'] + cat['conditions']}
+    field = proposal.get('field')
+    if not isinstance(field, str) or field not in fields:
+        return '欄位唔喺目錄'
+    if fields[field]['pit_safe'] is not True:
+        return '欄位賽前可用性未核實'
+    conditions = proposal.get('condition')
+    if not isinstance(conditions, dict) or not conditions:
+        return '欠具體條件'
+    for name, value in conditions.items():
+        if name not in known or known[name]['pit_safe'] is not True:
+            return '條件欄位唔喺目錄或賽前可用性未核實'
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            continue
+        if not isinstance(value, str) or not value.strip() or value.strip().lower() in {'高', '低', '未知', '待定', 'high', 'low', 'unknown'}:
+            return '條件值唔具體'
+    if proposal.get('direction') not in ('model_under', 'model_over', 'increase', 'decrease'):
+        return '方向唔合法'
+    comparator = proposal.get('comparator')
+    if (not isinstance(comparator, dict) or comparator.get('op') not in ('eq', 'gt', 'lt', 'ge', 'le')
+            or 'value' not in comparator or isinstance(comparator['value'], (dict, list))
+            or comparator['value'] is None or (isinstance(comparator['value'], str) and not comparator['value'].strip())):
+        return '比較方式唔具體'
+    if not isinstance(proposal.get('mechanism'), str) or not proposal['mechanism'].strip():
+        return '欠機制'
+    if proposal.get('pit_safe') is not True:
+        return '未確認賽前可用'
+    return None
+
+
+def generate(domain, *, gaps=(), misses=(), limit=50):
+    """Rank concrete, review-only crosses; counts and effect sizes are unknown.
+
+    Comparisons against the event median are draft definitions, never measured
+    effects. A researcher must verify historical snapshot coverage, choose an
+    effect size and run an appropriate power calculation before preregistration.
+    """
+    from itertools import product
+    from generate_learning_field_catalogue import ROOT, HK, AU, NBA, TENNIS
+    import ast
+
+    def literals(path):
+        return {n.value for n in ast.walk(ast.parse((ROOT / path).read_text(encoding='utf-8')))
+                if isinstance(n, ast.Constant) and isinstance(n.value, (str, int, float))}
+
+    hk_values = literals(HK + 'rail_draw_context.py')
+    au_values = literals(AU + 'preparation_cycle.py') | literals(AU + 'stability.py')
+    nba_values = literals(NBA + 'nba_data_extractor/scripts/nba_extractor.py')
+    tennis_values = literals('tennis-wong-choi/src/tennis_wc/sources/tennisdata_tournament_index.py')
+    tennis_rounds = literals(TENNIS + 'round_labels.py')
+    templates = {
+        'hkjc': (
+            [('trainer_score', '騎練部署可能影響狀態，模型未必完全反映'),
+             ('jockey_score', '騎師技術可能影響彎位處理'),
+             ('trackwork_trend_score', '晨操趨勢可能反映當前狀態'),
+             ('speed_score', '過往段速可能反映短途加速能力')],
+            [{'venue': v, 'distance': d, '_draw_group': g}
+             for v, d, g in product(['跑馬地', '沙田'], [1200, 1650], ['inner', 'outer'])
+             if v in hk_values and d in hk_values and g in hk_values]),
+        'au': (
+            [('timing_600m_avg_speed', '歷仗末段速度可能反映復出後狀態'),
+             ('timing_same_dist_600m_speed', '同程末段速度可能反映路程適性'),
+             ('days_since_last_run', '休息長短可能改變備戰狀態')],
+            [{'stage': stage, 'trip_change_from_runs': trip}
+             for stage, trip in product(['first_up', 'second_up', 'third_up', 'established_prep'], ['縮程', '增程'])
+             if stage in au_values and trip in au_values]),
+        'nba': (
+            [('minutes', '背靠背與出場時間預測可能出現系統偏差'),
+             ('per_minute', '賽程與球員每分鐘產出可能互相影響'),
+             ('opponent_factor', '對手防守對個人表現的影響可能隨賽程改變')],
+            [{'home_away': side, 'b2b': flag} for side, flag in product(['home', 'away'], [True, False])
+             if side in nba_values]),
+        'tennis': (
+            [('current_rank', '排名差可能影響不同場地的賽前預測'),
+             ('surface_elo', '場地能力可能影響不同賽事級別的預測'),
+             ('rest_days', '休息長短可能影響不同輪次的狀態')],
+            [{'surface': surface, 'level': level, 'round': rnd}
+             for surface, level, rnd in product(['Hard', 'Clay', 'Grass'], ['ATP_250', 'ATP_500', 'ATP_1000'], ['R32', 'QF', 'SF'])
+             if surface in tennis_values and level in tennis_values and rnd in tennis_rounds]),
+    }
+    if domain not in templates or type(limit) is not int or limit < 0:
+        raise ValueError('invalid domain or limit')
+    cat = catalogue(domain)
+    by_name = {x['name']: x for x in cat['fields']}
+    gap_names = {str(g.get('field', '')) for g in gaps if isinstance(g, dict)}
+    fields, scenarios = templates[domain]
+    miss_names = {str(x.get('field', '')) for x in misses if isinstance(x, dict)}
+    coverage = {g.get('field'): g.get('fill_rate') for g in gaps if isinstance(g, dict)
+                and type(g.get('fill_rate')) in (int, float)}
+    fields.sort(key=lambda x: (x[0] not in gap_names, x[0] not in miss_names,
+                               by_name[x[0]]['scored'] is not False,
+                               coverage.get(x[0], 1.0), x[0]))
+    from hypothesis_factory import ruler
+    drafts = []
+    for condition, (field, mechanism) in product(scenarios, fields):
+        # NBA minutes are compared with the player's own baseline; racing fields
+        # with the race median, tennis fields with the opponent's value.
+        reference = {'nba': '球員賽前歷史基準', 'tennis': '對手同欄位',
+                     'au': '同場賽前中位數', 'hkjc': '同場賽前中位數'}[domain]
+        draft = {'domain': domain, 'field': field, 'condition': condition,
+                 'comparator': {'op': 'gt', 'value': reference}, 'direction': 'model_under',
+                 'mechanism': mechanism, 'ruler': ruler(domain), 'needed_n': None,
+                 'power_note': '未提供效應量及 dev 覆蓋率；power_precheck 未執行',
+                 'pit_safe': True, 'state': 'pending_review'}
+        labels = {item['name']: item['zh'] for item in cat['fields'] + cat['conditions']}
+        values = {'inner': '內檔', 'outer': '外檔', 'first_up': '休後首仗',
+                  'second_up': '休後第二仗', 'third_up': '休後第三仗',
+                  'established_prep': '備戰期', 'home': '主場', 'away': '客場'}
+        context = '、'.join(f"{labels[key]}={values.get(value, value)}" for key, value in condition.items())
+        draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能低估"
+        if validate(draft, domain) is None:
+            drafts.append(draft)
+        if len(drafts) >= limit:
+            break
+    return drafts[:limit]

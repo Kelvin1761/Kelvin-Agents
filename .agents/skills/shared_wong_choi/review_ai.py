@@ -121,12 +121,12 @@ def _json_from(text: str) -> dict | None:
 
 # ---------------------------------------------------------------- 1. Gemini
 
-def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600, role: str = "third") -> tuple[dict | None, str]:
+def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600, role: str = "third", task: str | None = None) -> tuple[dict | None, str]:
     work = Path(tempfile.mkdtemp(prefix="review_ai_"))
     try:
         shutil.copy(review_path, work / "review.json")
         brief = work / "brief.md"
-        brief.write_text(GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
+        brief.write_text((task or GEMINI_TASK).format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
                                             max_hyp=MAX_HYP), encoding="utf-8")
         out = work / "out.md"
         proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, "--effort", "medium", "--cd", str(work), "--prompt-file", str(brief),
@@ -145,7 +145,7 @@ def _run_hydrogen_writer(domain: str, review_path: Path, timeout: int = 600, rol
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180) -> tuple[dict | None, str]:
+def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180, task: str | None = None) -> tuple[dict | None, str]:
     """官方 Gemini API（$10/月 Google AI Pro Cloud Credit）；未設 key 即跳過。"""
     try:
         sys.path.insert(0, str(DELEGATE.parent))
@@ -153,7 +153,7 @@ def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180) -
         if colab_llm._read_gemini_api_key() is None:
             return None, ""
         raw = review_path.read_text(encoding="utf-8", errors="replace")
-        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
+        prompt = (task or GEMINI_TASK).format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
         text, err = colab_llm.run_gemini_api(prompt, files={"review.json": raw}, timeout=min(timeout, 180))
         if err or not text:
             return None, err or "Gemini API 冇回覆"
@@ -164,13 +164,13 @@ def _run_gemini_api_writer(domain: str, review_path: Path, timeout: int = 180) -
 
 
 def _run_codex_writer(domain: str, review_path: Path, role: str = "analyze", label: str = "Terra",
-                      timeout: int = 600) -> tuple[dict | None, str]:
+                      timeout: int = 600, task: str | None = None) -> tuple[dict | None, str]:
     """唯讀 Codex 寫手（Terra `analyze` 或 Luna `quick`）；沙盒唯讀，唔改檔。"""
     work = Path(tempfile.mkdtemp(prefix=f"review_ai_{label.lower()}_"))
     try:
         shutil.copy(review_path, work / "review.json")
         brief = work / "brief.md"
-        brief.write_text(GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
+        brief.write_text((task or GEMINI_TASK).format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json",
                                             max_hyp=MAX_HYP), encoding="utf-8")
         out = work / "out.md"
         proc = subprocess.run([sys.executable, str(DELEGATE), "run", role, "--provider", "codex",
@@ -190,7 +190,7 @@ def _run_codex_writer(domain: str, review_path: Path, role: str = "analyze", lab
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900) -> tuple[dict | None, str]:
+def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900, task: str | None = None) -> tuple[dict | None, str]:
     """Plan B-2：Colab T4 開源模型（Qwen2.5-7B-Instruct）寫覆盤解讀。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None, "pytest skip colab_llm"
@@ -198,7 +198,7 @@ def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900) -> tup
         sys.path.insert(0, str(DELEGATE.parent))
         import colab_llm  # noqa: PLC0415
         raw = review_path.read_text(encoding="utf-8", errors="replace")[:55000]
-        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
+        prompt = (task or GEMINI_TASK).format(domain_zh=DOMAIN_ZH[domain], review_json="review.json（見下方）", max_hyp=MAX_HYP)
         text, err = colab_llm.run_colab_llm(prompt, files={"review.json": raw}, tier="fast", timeout=timeout)
         if err or not text:
             return None, err or "Colab LLM 冇回覆"
@@ -208,8 +208,8 @@ def _run_colab_writer(domain: str, review_path: Path, timeout: int = 900) -> tup
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def _run_agy_writer(domain, review_path, timeout):
-    return _run_hydrogen_writer(domain, review_path, timeout, role="agy_sonnet")
+def _run_agy_writer(domain, review_path, timeout, task=None):
+    return _run_hydrogen_writer(domain, review_path, timeout, role="agy_sonnet", task=task)
 
 
 def _safe_automation_order(candidates):
@@ -220,16 +220,17 @@ def _safe_automation_order(candidates):
         return list(candidates)
 
 
-def run_gemini(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+def run_gemini(domain: str, review_path: Path, timeout: int = 600, *, task: str | None = None) -> tuple[dict | None, str]:
     """按額度排序候選寫手；Python 確定性摘要由呼叫者最後啟用。"""
+    kw = {"task": task} if task is not None else {}
     candidates = {
-        "hydrogen": lambda: _run_hydrogen_writer(domain, review_path, timeout),
-        "gemini_api": lambda: _run_gemini_api_writer(domain, review_path, timeout),
-        "terra": lambda: _run_codex_writer(domain, review_path, role="analyze", label="Terra", timeout=timeout),
-        "luna": lambda: _run_codex_writer(domain, review_path, role="quick", label="Luna", timeout=timeout),
-        "agy_sonnet": lambda: _run_agy_writer(domain, review_path, timeout),
-        "sonnet": lambda: _run_sonnet_writer(domain, review_path, timeout),
-        "colab": lambda: _run_colab_writer(domain, review_path, timeout),
+        "hydrogen": lambda: _run_hydrogen_writer(domain, review_path, timeout, **kw),
+        "gemini_api": lambda: _run_gemini_api_writer(domain, review_path, timeout, **kw),
+        "terra": lambda: _run_codex_writer(domain, review_path, role="analyze", label="Terra", timeout=timeout, **kw),
+        "luna": lambda: _run_codex_writer(domain, review_path, role="quick", label="Luna", timeout=timeout, **kw),
+        "agy_sonnet": lambda: _run_agy_writer(domain, review_path, timeout, **kw),
+        "sonnet": lambda: _run_sonnet_writer(domain, review_path, timeout, **kw),
+        "colab": lambda: _run_colab_writer(domain, review_path, timeout, **kw),
     }
     errors = []
     for label in _safe_automation_order(list(candidates)):
@@ -285,11 +286,11 @@ def _python_fallback_review(domain: str, review: dict) -> dict:
     return {"narrative": "".join(parts)[:350], "hypotheses": []}
 
 
-def _run_sonnet_writer(domain: str, review_path: Path, timeout: int = 600) -> tuple[dict | None, str]:
+def _run_sonnet_writer(domain: str, review_path: Path, timeout: int = 600, task: str | None = None) -> tuple[dict | None, str]:
     work = Path(tempfile.mkdtemp(prefix="review_ai_sonnet_"))
     try:
         shutil.copy(review_path, work / "review.json")
-        prompt = GEMINI_TASK.format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json", max_hyp=MAX_HYP)
+        prompt = (task or GEMINI_TASK).format(domain_zh=DOMAIN_ZH[domain], review_json=work / "review.json", max_hyp=MAX_HYP)
         text, err = _claude(prompt, "sonnet", timeout=timeout, read_dirs=(work,))
         if err or not text:
             return None, err or "Sonnet 冇回覆"

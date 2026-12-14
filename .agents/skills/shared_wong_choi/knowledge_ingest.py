@@ -115,7 +115,7 @@ def save_item(root, domain, url, published, license_name, raw, *, observed_at=No
     return record
 
 
-def collect(domain, *, root=None, sources_path=RESOURCES, now=None, fetcher=fetch):
+def collect(domain, *, root=None, sources_path=RESOURCES, now=None, fetcher=fetch, dry_run=False):
     if domain not in DOMAINS:
         raise ValueError('invalid domain')
     sources = json.loads(Path(sources_path).read_text(encoding='utf-8'))[domain]
@@ -125,7 +125,29 @@ def collect(domain, *, root=None, sources_path=RESOURCES, now=None, fetcher=fetc
             raw = fetcher(source['url'])
             items = parse_feed(raw, source) if source['kind'] == 'feed' else [(source['url'], None, raw)]
             for url, published, body in items:
-                result.append(save_item(root or storage_root(), domain, url, published, source['license'], body, observed_at=now))
+                result.append({'domain': domain, 'url': url, 'published_at': published, 'content_sha256': hashlib.sha256(body).hexdigest()} if dry_run else save_item(root or storage_root(), domain, url, published, source['license'], body, observed_at=now))
         except (ValueError, OSError, ET.ParseError) as exc:
             errors.append({'url': source['url'], 'error': str(exc)})
     return {'items': result, 'errors': errors}
+
+
+def main():
+    import argparse
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from wongchoi_paths import control_state_root
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    cmd = sub.add_parser('run')
+    cmd.add_argument('--domain', choices=('all', *DOMAINS), default='all')
+    cmd.add_argument('--out-root', type=Path, default=control_state_root() / 'learning')
+    cmd.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args()
+    results = {d: collect(d, root=args.out_root / 'knowledge', dry_run=args.dry_run)
+               for d in (DOMAINS if args.domain == 'all' else (args.domain,))}
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    return int(any(v['errors'] for v in results.values()))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
