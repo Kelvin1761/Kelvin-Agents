@@ -636,7 +636,7 @@ def _time(value):
     return result.astimezone(timezone.utc)
 
 
-def mark_saved(incident_id, commit_sha, saved_at=None, *, control=CONTROL):
+def mark_saved(incident_id, commit_sha, saved_at=None, *, control=CONTROL, allow_saving=False):
     """Opus calls this after saving; repeated identical calls are idempotent."""
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}-[0-9a-f]{20}', str(incident_id)):
         raise ValueError('invalid incident id')
@@ -655,7 +655,7 @@ def mark_saved(incident_id, commit_sha, saved_at=None, *, control=CONTROL):
             if record.get('commit_sha') != commit_sha.lower():
                 raise ValueError('incident already saved with another commit')
             return record
-        if record.get('status') != 'ready':
+        if record.get('status') != 'ready' and not (allow_saving and record.get('status') == 'saving'):
             raise ValueError('incident is not ready')
         fp, job = record.get('fingerprint'), record.get('label')
         if not isinstance(fp, str) or not re.fullmatch(r'[0-9a-f]{64}', fp) or not isinstance(job, str) or not job:
@@ -727,9 +727,17 @@ def main(argv=None):
         results = mark_saved(args.incident, args.commit, args.saved_at, control=args.control)
         print(json.dumps(results, ensure_ascii=False, indent=2))
         return 0
-    results = Worker(args.repo, args.control, args.worktree_root, today=args.date, daily_limit=args.daily_limit).run_day()
-    print(json.dumps(results, ensure_ascii=False, indent=2))
-    return int(any(r['status'] == 'error' for r in results))
+    try:
+        results = Worker(args.repo, args.control, args.worktree_root, today=args.date, daily_limit=args.daily_limit).run_day()
+        failed = any(r['status'] == 'error' for r in results)
+        summary = {'status': 'failed' if failed else 'succeeded', 'results': results}
+    except Exception as exc:
+        summary = {'status': 'failed', 'reason': str(exc)}
+        failed = True
+    summary['completed_at'] = datetime.now(timezone.utc).isoformat()
+    atomic_json(args.control / 'self_repair' / 'worker-latest.json', summary)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return int(failed)
 
 
 if __name__ == '__main__':

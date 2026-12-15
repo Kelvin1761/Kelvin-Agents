@@ -119,6 +119,8 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 每 30 分鐘；live 寫 latest.json、dry-run 寫 latest-dryrun.json（任何一個新就算）。未安裝前唔會喺 LaunchAgents。
     "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
                                        f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
+    "central-wong-choi.self-repair-worker": ([f"{control_root()}/self_repair/worker-latest.json"], 1.5),
+    "central-wong-choi.self-repair-saver": ([f"{control_root()}/self_repair/saver-latest.json"], 2.5),
     # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
     "central-wong-choi.problem-board": ([f"{control_root()}/bugs/last_run.json"], 28),
     "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),

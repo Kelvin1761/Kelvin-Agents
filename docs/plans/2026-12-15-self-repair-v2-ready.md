@@ -2144,3 +2144,6 @@ golden 使用凍結輸入，無法保證捉到輸入生產者改動。白名單�
 - `.agents/scripts/tests/test_hkjc_standard_time_class_normalization.py`
 
 此統計只反映路徑規則，並非證明檔案行為安全；自動保存仍暫停，須獨立覆核。
+
+## Opus 拍板（2026-12-15，排程接駁 Astra r2）
+Astra 指 `review_ai._claude` 先 strip，所以 `\nSAVE` 都算批准。接受：嚴格首行規則要防嘅係「其他字／多個判決／注入文字」，前導空白唔改變判決來源（仍然係 Opus 本人輸出），亦唔會擴大可保存範圍（tier-1 白名單＋逐檔 scope 照守）。
