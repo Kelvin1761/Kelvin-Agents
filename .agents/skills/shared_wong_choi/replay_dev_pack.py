@@ -57,20 +57,73 @@ def au_formguide_fields(source, race):
     for i, head in enumerate(heads):
         section = text[head.start(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
         entries = [e for e in _parse_formguide_entries(section, head.group(2).strip())
-                   if e.get('date') and e['date'] < race['date'] and not e['is_trial']]
+                   if e.get('date') and e['date'] < race['date'] and not e['is_trial'] and not re.search(r'trial|jump[ -]?out|-bt|試閘', str(e.get('race_class') or '') + ' ' + str(e.get('kind') or ''), re.I)]
         runs = sorted(entries, key=lambda entry: entry['date'], reverse=True)
         if runs:
             result[int(head.group(1))] = runs
     return result
 
 
-def hkjc_records(path, days):
+def _top_date(line):
+    # Stop at the top-level date without decoding any later (possibly holdout) data.
+    decoder = json.JSONDecoder()
+    i = 1
+    while True:
+        while i < len(line) and line[i] in ' \t,\r\n':
+            i += 1
+        key, i = decoder.raw_decode(line, i)
+        if not isinstance(key, str):
+            raise ValueError('invalid replay key')
+        while i < len(line) and line[i] in ' \t:':
+            i += 1
+        if key == 'date':
+            value, _ = decoder.raw_decode(line, i)
+            if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                raise ValueError('invalid top-level date')
+            return value
+        if i >= len(line):
+            raise ValueError('missing replay value')
+        if line[i] in '[{':
+            stack = []
+            quoted = escaped = False
+            for j in range(i, len(line)):
+                char = line[j]
+                if quoted:
+                    if escaped:
+                        escaped = False
+                    elif char == '\\':
+                        escaped = True
+                    elif char == '"':
+                        quoted = False
+                elif char == '"':
+                    quoted = True
+                elif char in '[{':
+                    stack.append(char)
+                elif char in ']}':
+                    if not stack or (stack.pop(), char) not in (('[', ']'), ('{', '}')):
+                        raise ValueError('invalid replay structure')
+                    if not stack:
+                        i = j + 1
+                        break
+            else:
+                raise ValueError('invalid replay structure')
+        else:
+            _, i = decoder.raw_decode(line, i)
+
+
+def _nested_date_mismatch(value, day):
+    if isinstance(value, dict):
+        return any((k == 'date' and v != day) or _nested_date_mismatch(v, day)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(_nested_date_mismatch(v, day) for v in value)
+    return False
+
+
+def hkjc_records(path, days, counts=None):
     last = ''
     for line in Path(path).open(encoding='utf-8'):
-        match = re.search(r'"date"\s*:\s*"(\d{4}-\d{2}-\d{2})"', line[:500])
-        if not match:
-            raise ValueError('replay record lacks an early date')
-        day = match.group(1)
+        day = _top_date(line)
         if day < last:
             raise ValueError('replay is not chronological')
         last = day
@@ -79,6 +132,10 @@ def hkjc_records(path, days):
         if day not in days:
             continue
         race = json.loads(line)
+        if race.get('date') != day or _nested_date_mismatch({k: v for k, v in race.items() if k != 'date'}, day):
+            if counts is not None:
+                counts['nested_date_mismatch'] += 1
+            continue
         if not isinstance(race.get('horses'), list):
             raise ValueError('missing horses')
         barriers = hkjc_barriers(day, race['race'])
@@ -96,7 +153,7 @@ def hkjc_records(path, days):
                    for h in race['horses']]}
 
 
-def au_records(source, days):
+def au_records(source, days, counts=None):
     source = Path(source)
     manifest = json.loads((source / 'pack/manifest.json').read_text())
     dates = json.loads((source / 'pack/dev_dates.json').read_text())
@@ -107,6 +164,10 @@ def au_records(source, days):
     for race in races:
         if race.get('date') not in days:
             raise ValueError('AU replay contains date outside frozen dev split')
+        if _nested_date_mismatch({k: v for k, v in race.items() if k != 'date'}, race['date']):
+            if counts is not None:
+                counts['nested_date_mismatch'] += 1
+            continue
         runs = au_formguide_fields(source, race)
         from au_racing_engine.stability import trip_change_from_runs, distance_m
         for row in race['rows']:
@@ -135,7 +196,8 @@ def build(root, domain, source):
             raise ValueError('HKJC split outside approved dev boundary')
     if not days:
         raise ValueError('empty dev split')
-    records = list(hkjc_records(source, days) if domain == 'hkjc' else au_records(source, days))
+    counts = {'nested_date_mismatch': 0}
+    records = list(hkjc_records(source, days, counts) if domain == 'hkjc' else au_records(source, days, counts))
     ids = [(r['date'], r['meeting'], str(r['race'])) for r in records]
     if not ids or len(ids) != len(set(ids)):
         raise ValueError('empty or duplicate replay race')
@@ -143,7 +205,7 @@ def build(root, domain, source):
     return {'schema': 'learning-v2-replay-dev-research/v1', 'domain': domain,
             'split_manifest_sha256': split['manifest_sha256'], 'source': str(source),
             'frozen_dates': len(days), 'present_dates': len(present),
-            'missing_dates': sorted(days - present), 'race_count': len(records),
+            'missing_dates': sorted(days - present), 'race_count': len(records), 'excluded': counts,
             'limitations': ['race completeness and historical as-of provenance unverified',
                             'replay research only; no LORD decision or model approval'],
             'records': records}

@@ -235,6 +235,14 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     import lord
     if simulations < 1 or bootstrap_iterations < 100:
         raise ValueError('insufficient simulation or bootstrap iterations')
+    dev_paired.validate_selection(proposal)
+    identity = lord.fingerprint(proposal)
+    if identity in state['fingerprints']:
+        raise ValueError('duplicate hypothesis fingerprint')
+    alpha = lord.next_alpha(state)
+    bootstrap_iterations = max(bootstrap_iterations, int(1 / alpha))
+    if bootstrap_iterations > 50000:
+        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
     candidates = []
     for race in fitted:
@@ -262,10 +270,10 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     power_hits = 0
     for _ in range(simulations):
         values = np.array([v[rng.choice(len(q), p=q)] for (_, _, q), v in zip(candidates, losses)])
-        power_hits += int(np.quantile(bootstrap(values), .975) < 0)
+        power_hits += int((1 + int((bootstrap(values) >= 0).sum())) / (bootstrap_iterations + 1) <= alpha)
     power = power_hits / simulations
     p = (1 + int((boot >= 0).sum())) / (bootstrap_iterations + 1)
-    state, decision = lord.advance(state, power_at_dev=power, p_value=p)
+    state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
     return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],
             'p': p, 'lord': decision, 'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state

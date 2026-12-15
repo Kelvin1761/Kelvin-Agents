@@ -19,7 +19,7 @@ def paired_bootstrap(pairs, *, seed, iterations=10000):
     """Candidate-minus-baseline loss: negative values favour the candidate.
 
     Day clusters have equal sampling probability. Resamples are weighted by
-    their number of pairs; the centred one-sided null is P(delta* - delta <= delta).
+    their number of pairs; the one-sided p-value is P(delta* >= 0), with a finite-sample correction.
     """
     if type(seed) is not int or seed < 0 or type(iterations) is not int or iterations < 1000:
         raise ValueError('invalid bootstrap settings')
@@ -49,7 +49,7 @@ def paired_bootstrap(pairs, *, seed, iterations=10000):
     for _ in range(iterations):
         samples = rng.choices(aggregates, k=len(aggregates))
         estimate = sum(a for a, _ in samples) / sum(n for _, n in samples)
-        extreme += estimate - observed <= observed
+        extreme += estimate >= 0
         estimates.append(estimate)
     estimates.sort()
     return {'ci_95': [estimates[int(.025 * (iterations - 1))], estimates[int(.975 * (iterations - 1))]],

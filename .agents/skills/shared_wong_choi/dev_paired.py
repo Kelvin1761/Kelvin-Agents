@@ -9,6 +9,7 @@ from datetime import date
 
 import colab_job
 import lord
+import learning_specificity
 
 
 def _value(race, row, name):
@@ -22,8 +23,19 @@ def _value(race, row, name):
     raise ValueError('missing pre-race field: ' + name)
 
 
+def validate_selection(proposal):
+    domain = proposal.get('domain')
+    cat = learning_specificity.catalogue(domain)
+    allowed = {x['name'] for x in cat['fields'] + cat['conditions'] if x.get('pit_safe') is True}
+    allowed |= {'ability', 'raw'}
+    names = [proposal.get('field'), *proposal.get('condition', {})]
+    if any(name not in allowed for name in names):
+        raise ValueError('selection field not in pre-race whitelist')
+
+
 def candidate_distribution(race, proposal):
     import numpy as np
+    validate_selection(proposal)
     rows = race['rows']
     vals = [_value(race, row, proposal['field']) for row in rows]
     valid = [v for v in vals if type(v) in (int, float) and math.isfinite(v)]
@@ -75,7 +87,7 @@ def evaluate(records, proposal, *, allowed_dates, power_at_dev, state, seed=2026
     pairs = [pair for race in records if (pair := pairs_for_race(race, proposal)) is not None]
     result = colab_job.paired_bootstrap(pairs, seed=seed, iterations=iterations) if len({p['date'] for p in pairs}) >= 2 else None
     state, decision = lord.advance(state, power_at_dev=power_at_dev,
-                                   p_value=result['p_one_sided'] if result else None)
+                                   p_value=result['p_one_sided'] if result else None, proposal=proposal if result else None)
     return pairs, result, state, decision
 
 

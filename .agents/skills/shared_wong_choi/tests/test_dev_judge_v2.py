@@ -120,14 +120,16 @@ def test_au_replay_cutoff():
                             au_date_index=days)
 
 
-def test_fixed_tilt_median_and_condition():
+def test_fixed_tilt_median_and_condition(monkeypatch):
+    import learning_specificity
+    monkeypatch.setattr(learning_specificity, "catalogue", lambda domain: {"fields": [{"name": "x", "pit_safe": True}], "conditions": [{"name": "group", "pit_safe": True}]})
     import math
     import dev_paired
     race = {'date': '2024-01-01', 'meeting': 'm', 'race': 1, 'rows': [
         {'x': 1, 'group': 'a', 'win_probability': .2, 'pos': 2},
         {'x': 2, 'group': 'a', 'win_probability': .3, 'pos': 1},
         {'x': 3, 'group': 'a', 'win_probability': .5, 'pos': 3}]}
-    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
     pair = dev_paired.pairs_for_race(race, proposal)
     assert pair['baseline_loss'] == pytest.approx(-math.log(.3))
     assert pair['candidate_loss'] == pytest.approx(-math.log(.3 / 1.05))
@@ -174,6 +176,7 @@ def test_formguide_last_run_strictly_earlier_and_trial_excluded(tmp_path):
     (folder / '08-05 Race 1 Formguide.md').write_text('''[1] Horse (2)
 Track R1 2026-08-05 999m cond:Good $1000
 Track **(TRIAL)** R1 2026-08-04 800m cond:Good $0
+Track R1 2026-08-03 900m cond:Good $1200 RaceClass:[Barrier Trial]
 Track R1 2026-08-01 1200m cond:Good $1000
 Track R1 2026-07-01 1400m cond:Good $1000
 ''')
@@ -200,6 +203,8 @@ def test_walk_forward_uses_only_previous_dates(monkeypatch):
 
 
 def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
+    import learning_specificity
+    monkeypatch.setattr(learning_specificity, "catalogue", lambda domain: {"fields": [{"name": "x", "pit_safe": True}], "conditions": [{"name": "group", "pit_safe": True}]})
     import numpy as np
     import lord
     rng = np.random.default_rng(17)
@@ -212,7 +217,7 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
                                     {'x': 1, 'group': 'a', 'pos': 1 if winner == 1 else 2, 'win_probability': .5}]})
         return result
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
-    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
     records = races(12000, 1.1)
     outcome, _ = dev_judge.judge(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
                                   simulations=30, bootstrap_iterations=300)
@@ -225,11 +230,13 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
 
 
 def test_null_p_values_approximately_uniform(monkeypatch):
+    import learning_specificity
+    monkeypatch.setattr(learning_specificity, "catalogue", lambda domain: {"fields": [{"name": "x", "pit_safe": True}], "conditions": [{"name": "group", "pit_safe": True}]})
     import numpy as np
     import lord
     rng = np.random.default_rng(123)
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
-    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
     ps = []
     for trial in range(80):
         records = []
@@ -261,3 +268,65 @@ def test_hkjc_pack_rejects_outside_dev_before_opening_replay(tmp_path, monkeypat
                         lambda *args: {'keys': ['2024-08-01'], 'manifest_sha256': 'a' * 64})
     with pytest.raises(ValueError, match='boundary'):
         packs.build(tmp_path, 'hkjc', tmp_path / 'not-opened')
+
+
+def test_nested_date_cannot_mask_top_date_and_mismatch_count(tmp_path, monkeypatch):
+    import replay_dev_pack as pack
+    assert pack._top_date('{"date":"2025-01-01","nested":{"date":"2024-01-01"}}') == '2025-01-01'
+    assert pack._top_date('{"nested":{"date":"2024-01-01"},"date":"2025-01-01"}') == '2025-01-01'
+    race = {'date': '2024-01-01', 'nested': {'date': '2023-01-01'}, 'horses': []}
+    path = tmp_path / 'replay'
+    path.write_text(json.dumps(race) + '\n')
+    counts = {'nested_date_mismatch': 0}
+    assert list(pack.hkjc_records(path, {'2024-01-01'}, counts)) == []
+    assert counts['nested_date_mismatch'] == 1
+
+
+def test_selection_rejects_outcome_fields():
+    import dev_paired
+    for field, condition in [('pos', {}), ('raw', {'pos': 1}), ('win_probability', {})]:
+        with pytest.raises(ValueError, match='whitelist'):
+            dev_paired.candidate_distribution({'rows': []}, {'domain': 'au', 'field': field, 'condition': condition})
+
+
+def test_alpha_resolution_and_duplicate_before_processing(monkeypatch):
+    import lord
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
+    state = lord.initial_state()
+    for i in range(36):
+        state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
+    result, after = dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 999}}, allowed_dates={'2024-01-01'}, state=state)
+    assert result['lord']['status'] == 'alpha_below_resolution' and after == state
+    with pytest.raises(ValueError, match='duplicate'):
+        dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 1}}, allowed_dates={'2024-01-01'}, state=state)
+
+
+def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
+    import lord
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 900}, 'direction': 'model_under'}
+    state = lord.initial_state()
+    for i in range(6):
+        state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
+    races = [{'date': f'2024-01-0{i}', 'meeting': 'm', 'race': 1,
+              'rows': [{'raw': 0, 'pos': 1, 'win_probability': .5},
+                       {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in (1, 2)]
+    monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    result, after = dev_judge.judge(races, proposal, allowed_dates={r['date'] for r in races}, state=state,
+                                     simulations=10, bootstrap_iterations=100)
+    assert result['bootstrap_iterations'] == int(1 / lord.next_alpha(state))
+    assert 1 / (result['bootstrap_iterations'] + 1) < lord.next_alpha(state)
+    assert result['power'] == .3 and after == state
+
+
+def test_au_nested_mismatched_date_is_excluded(tmp_path, monkeypatch):
+    import replay_dev_pack as pack
+    (tmp_path / 'pack').mkdir()
+    (tmp_path / 'job').mkdir()
+    (tmp_path / 'pack/manifest.json').write_text(json.dumps({'dev_end': '2026-11-23', 'dev_dates_count': 1}))
+    (tmp_path / 'pack/dev_dates.json').write_text(json.dumps(['2026-11-23']))
+    (tmp_path / 'job/au_dev_replay_rerun.json').write_text(json.dumps({'races': [
+        {'date': '2026-11-23', 'rows': [{'date': '2026-11-24'}]}]}))
+    monkeypatch.setattr(pack, 'au_formguide_fields', lambda *args: pytest.fail('excluded race processed'))
+    counts = {'nested_date_mismatch': 0}
+    assert list(pack.au_records(tmp_path, {'2026-11-23'}, counts)) == []
+    assert counts['nested_date_mismatch'] == 1
