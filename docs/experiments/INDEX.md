@@ -722,3 +722,4 @@
 - [EXP-20261214-04 HKJC 外隊馬香港標準試上線及 forward 監察](EXP-20261214-04-hkjc-foreign-hk-standard.md)
 - [EXP-20261215-01](EXP-20261215-01-nba-stat-sweep-v3.md) — NBA 全統計掃描 v3：強 GLM 基準＋增量＋對位；B 層 2,780／A 層 1,328 測試全部 q≥0.05 → REJECT；強基準仍差過現有 S
 - [EXP-20261216-01](EXP-20261216-01-au-days-since-score-v1-exploratory.md) — AU 上次出賽相隔日數 score_v1 試判 p=0.0035（探索性、同一 dev 揀出）；機制同 forward EXP-20261201-07／H3 重疊 → 唔開新 arm，只記旁證
+- [EXP-20261216-02](EXP-20261216-02-hkjc-rail-draw-v2.md) — HKJC 欄位×檔位×跑法×當季偏差×場地 dev 探索：6 個 arm 冇一個改善；逐檔 vs 三級變差（+0.00086）→ 檔位分唔係太粗
