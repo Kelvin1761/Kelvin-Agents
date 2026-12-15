@@ -13,6 +13,7 @@ import unicodedata
 
 ALPHA = 0.05
 INITIAL_WEALTH = ALPHA / 2
+MIN_POWER = 0.5
 
 
 def gamma(index):
@@ -101,7 +102,10 @@ def fingerprint(proposal):
     keys = ('domain', 'field', 'condition', 'comparator', 'direction')
     if not isinstance(proposal, dict) or any(k not in proposal for k in keys):
         raise ValueError('complete hypothesis required')
-    raw = json.dumps(normalize({k: proposal[k] for k in keys}), ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    identity = {k: proposal[k] for k in keys}
+    if proposal.get('rule') is not None:
+        identity['rule'] = proposal['rule']
+    raw = json.dumps(normalize(identity), ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -118,7 +122,7 @@ def advance(state, *, p_value=None, power_at_dev, proposal=None):
     identity = fingerprint(proposal) if proposal is not None else None
     if identity is not None and identity in state['fingerprints']:
         raise ValueError('duplicate hypothesis fingerprint')
-    if power_at_dev < 0.5:
+    if power_at_dev < MIN_POWER:
         return new, {'status': 'underpowered', 'alpha': None}
     if type(p_value) not in (int, float) or not math.isfinite(p_value) or not 0 <= p_value <= 1:
         raise ValueError('valid p-value required')

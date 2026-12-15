@@ -51,7 +51,7 @@ def preflight(proposal, fitted, *, rule=None):
         usable.append(race)
     if rule == dev_judge.SCORE_RULE:
         try:
-            _, result = dev_judge.score_preflight(usable, proposal, lord.next_alpha(lord.initial_state()))
+            _, result = dev_judge.score_preflight(fitted, proposal, lord.next_alpha(lord.initial_state()))
         except ValueError:
             return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
         minimum = result['min_sample']
@@ -64,7 +64,7 @@ def preflight(proposal, fitted, *, rule=None):
     original = dev_judge.walk_forward_probabilities
     try:
         dev_judge.walk_forward_probabilities = lambda records, **kwargs: usable
-        result, _ = dev_judge.judge(usable, proposal, allowed_dates={r['date'] for r in usable}, state=lord.initial_state())
+        result, _ = dev_judge._judge_fixed(usable, proposal, allowed_dates={r['date'] for r in usable}, state=lord.initial_state())
     finally:
         dev_judge.walk_forward_probabilities = original
     power = result['power']
@@ -134,7 +134,7 @@ def scorecard(rows):
         pre = row['power_preflight']
         if pre['status'] == 'needs_data': c['needs_data'] += 1
         if pre['status'] == 'underpowered': c['min_sample_underpowered'] += 1
-        if pre['status'] == 'estimated' and pre['power_at_dev'] < .8: c['estimated_underpowered'] += 1
+        if pre['status'] == 'estimated' and pre['power_at_dev'] < lord.MIN_POWER: c['estimated_underpowered'] += 1
         if pre['status'] == 'unmapped': c['preflight_unmapped'] += 1
         for field in pre['missing_fields']: missing[row['domain']][field] += 1
     by_source = {s: {**dict(c), 'rates': {'needs_data': c['needs_data'] / c['total'], **{k: c[k] / c['judged'] if c['judged'] else None for k in ('supported', 'underpowered')}, 'unmapped_preflight_or_judged': c['unmapped'] / c['total']}} for s, c in sources.items()}
@@ -151,7 +151,7 @@ def load_fitted(pack_dir, au_dev_dates, control_root):
             continue
         allowed = set(json.loads(au_dev_dates.read_text())) if domain == 'au' else set(learning_split.read_split(control_root, domain)['keys'])
         pack = json.loads(pack_path.read_text())
-        if pack.get('domain') != domain or not allowed or any(r.get('date') not in allowed for r in pack['records']):
+        if pack.get('domain') != domain or not allowed or {r.get('date') for r in pack['records']} != allowed:
             raise ValueError('pack domain or frozen dev dates mismatch')
         fitted[domain] = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=allowed)
     return fitted

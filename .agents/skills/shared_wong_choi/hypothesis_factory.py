@@ -83,6 +83,18 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
     reason = specificity.validate(proposal, domain)
     if reason:
         raise ValueError(reason)
+    import lord
+    rule = proposal.get('rule', 'racing_fixed_tilt_v1')
+    if rule not in ('racing_fixed_tilt_v1', 'racing_dev_score_v1'):
+        raise ValueError('unknown preregistration rule')
+    if rule == 'racing_dev_score_v1' and domain not in ('au', 'hkjc'):
+        raise ValueError('score rule requires racing domain')
+    frozen = {k: proposal[k] for k in ('domain', 'field', 'condition', 'comparator', 'direction')}
+    if frozen['domain'] != domain:
+        raise ValueError('domain mismatch')
+    if rule != 'racing_fixed_tilt_v1':
+        frozen['rule'] = rule
+    fingerprint = lord.fingerprint(frozen)
     identity = review_ai.mechanism_key(domain, proposal['cohort'], proposal['direction'])
     ledger = Path(root) / 'learning' / 'hypothesis_queue.jsonl'
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -91,12 +103,14 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
             if (row.get('domain') == domain and row.get('state') in ('watching', 'covered', 'pending_review')
+                    and row.get('frozen_rule', 'racing_fixed_tilt_v1') == rule
                     and not row.get('merged_into') and review_ai.mechanism_key(domain, row.get('cohort') or [], row.get('direction')) == identity):
                 return row, False
-        key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat()]).encode()).hexdigest()[:20]
+        key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat(), rule]).encode()).hexdigest()[:20]
         row = {'id': 'H-v2-' + key, 'domain': domain, 'born': birth.isoformat(),
                'source_day': as_of.date().isoformat(), 'source': {'kind': 'v2-preregistration'}, 'state': 'pending_review',
                'fields': proposal['cohort'], 'power_at_dev': 'unknown',
+               'frozen_rule': rule, 'frozen_fingerprint': fingerprint, 'frozen_proposal': frozen,
                **{k: proposal[k] for k in REQUIRED}, 'as_of': as_of.astimezone(timezone.utc).isoformat(),
                'sources': [{'kind': s['kind'], 'as_of': s['as_of'], 'sha256': s['sha256'],
                             'url': s.get('url')} for s in sources],
@@ -278,6 +292,10 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
     if fitted is None:
         from itertools import combinations
         fallback = specificity.generate(domain, gaps=gaps, misses=misses, limit=max(100, limit * 4), early_limit=True)
+        if domain == 'au':
+            # Extra concrete PIT catalogue conditions remain unverified until a pack exists.
+            fallback += [dict(draft, condition={**draft['condition'], 'distance': distance})
+                         for draft in fallback for distance in (1200, 1600)]
         for draft in fallback:
             for size in (0, 1, 2):
                 for keys in combinations(draft['condition'], size):

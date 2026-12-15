@@ -229,12 +229,17 @@ def walk_forward_probabilities(records, *, allowed_dates):
     return output
 
 
-def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000, rule=None):
+def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000, rule=None, preregistration=None):
     if rule == SCORE_RULE:
-        return judge_score(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed)
+        return judge_score(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed, preregistration=preregistration)
     if rule is not None:
         raise ValueError('unknown rule')
-    """Research-only fixed tilt, block bootstrap, simulation power and LORD accounting."""
+    _verify_preregistration(proposal, preregistration, 'racing_fixed_tilt_v1')
+    return _judge_fixed(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed, simulations=simulations, bootstrap_iterations=bootstrap_iterations)
+
+
+def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000):
+    """Exploratory fixed tilt; caller is responsible for preregistration."""
     import numpy as np
     import dev_paired
     colab_job = dev_paired.colab_job
@@ -359,11 +364,37 @@ def wild_score_pvalue(day_scores, iterations, seed=20261215, batch_size=512):
     return (1 + hits) / (iterations + 1)
 
 
-def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_iterations=50000):
+def _verify_preregistration(proposal, registration, rule):
+    import lord
+    if not isinstance(registration, tuple) or len(registration) != 2:
+        raise ValueError('sealed preregistration required: (ledger path, id)')
+    path, identity = registration
+    rows = [json.loads(line) for line in Path(path).read_text(encoding='utf-8').splitlines() if line.strip()]
+    matches = [row for row in rows if row.get('id') == identity]
+    if len(matches) != 1 or matches[0].get('source', {}).get('kind') != 'v2-preregistration':
+        raise ValueError('sealed preregistration required')
+    registration = matches[0]
+    frozen_rule = registration.get('frozen_rule', 'racing_fixed_tilt_v1')
+    if frozen_rule != rule:
+        raise ValueError('preregistered rule mismatch')
+    frozen = registration.get('frozen_proposal')
+    digest = registration.get('frozen_fingerprint')
+    if not isinstance(frozen, dict) or not digest or lord.fingerprint(frozen) != digest:
+        raise ValueError('sealed preregistration fingerprint missing or invalid')
+    current = {k: proposal[k] for k in ('domain', 'field', 'condition', 'comparator', 'direction')}
+    if rule == SCORE_RULE:
+        current['rule'] = rule
+    if proposal.get('rule', rule) != rule or lord.fingerprint(current) != digest:
+        raise ValueError('preregistered hypothesis mismatch')
+
+
+def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_iterations=50000, preregistration=None):
     """Preregistered score rule; never changes the input LORD state."""
     import math
     from collections import defaultdict
     import lord
+    _verify_preregistration(proposal, preregistration, SCORE_RULE)
+    proposal = {**proposal, 'rule': SCORE_RULE}
     if lord.fingerprint(proposal) in state['fingerprints']:
         raise ValueError('duplicate hypothesis fingerprint')
     alpha = lord.next_alpha(state)
@@ -378,7 +409,7 @@ def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_i
     if not result.pop('min_sample'):
         result['lord'] = {'status': 'underpowered', 'reason': 'min_sample'}
         return result, state
-    if result['power'] < .5:
+    if result['power'] < lord.MIN_POWER:
         result['lord'] = {'status': 'underpowered', 'reason': 'power'}
         return result, state
     if type(max_iterations) is not int or max_iterations < 1:

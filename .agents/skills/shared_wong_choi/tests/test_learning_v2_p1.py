@@ -273,3 +273,22 @@ def test_nba_inventory_excludes_registered_holdout_dates(day):
     with pytest.raises(ValueError, match='holdout'):
         inv.build('nba', [{'id': '101', 'date': day, 'historical_odds_available': False}],
                   ['101'], as_of=date(2026, 12, 1), source_sha256='a' * 64)
+
+
+def test_preregistration_freezes_rule_and_creates_distinct_hypothesis(tmp_path):
+    import lord
+    now = datetime.now(timezone.utc)
+    data = {'text': 'source'}
+    source = {'kind': 'knowledge', 'domain': 'au', 'as_of': now.isoformat(),
+              'data': data, 'sha256': hashlib.sha256(canonical(data).encode()).hexdigest()}
+    proposal = {'title': 'rest', 'cohort': ['tag:rest'], 'direction': 'model_under',
+                'baseline': 'frozen', 'metric': 'log loss', 'power': 'TBD', 'fold': 'chronological',
+                'seed': 7, 'stopping': 'fixed N', 'family': 'rest', 'domain': 'au', 'field': 'days_since_last_run',
+                'condition': {'stage': 'first_up'}, 'comparator': {'op': 'gt', 'value': 20}, 'mechanism': 'fatigue', 'pit_safe': True}
+    old, _ = factory.preregister(tmp_path, 'au', proposal, [source], as_of=now)
+    new, created = factory.preregister(tmp_path, 'au', dict(proposal, rule='racing_dev_score_v1'), [source], as_of=now)
+    assert created and old['id'] != new['id']
+    assert old['frozen_rule'] == 'racing_fixed_tilt_v1'
+    assert new['frozen_rule'] == 'racing_dev_score_v1'
+    assert old['frozen_fingerprint'] != new['frozen_fingerprint']
+    assert lord.fingerprint(new['frozen_proposal']) == new['frozen_fingerprint']

@@ -219,12 +219,12 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
     proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
     records = races(12000, 1.1)
-    outcome, _ = dev_judge.judge(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
+    outcome, _ = dev_judge._judge_fixed(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
                                   simulations=30, bootstrap_iterations=300)
     assert outcome['delta'] < 0 and outcome['power'] > .5
     small = races(20, 1.)
     state = lord.initial_state()
-    outcome, after = dev_judge.judge(small, proposal, allowed_dates={'synthetic'}, state=state,
+    outcome, after = dev_judge._judge_fixed(small, proposal, allowed_dates={'synthetic'}, state=state,
                                      simulations=30, bootstrap_iterations=300)
     assert outcome['power'] is None and after == state and outcome['lord'] == {'status': 'underpowered', 'reason': 'min_sample'}
 
@@ -245,7 +245,7 @@ def test_null_p_values_approximately_uniform(monkeypatch):
             records.append({'date': f'day-{i // 5:03}', 'meeting': 'm', 'race': i,
                             'rows': [{'x': x, 'group': 'a', 'pos': 1 if x == winner else 2,
                                       'win_probability': .5} for x in range(2)]})
-        result, _ = dev_judge.judge(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
+        result, _ = dev_judge._judge_fixed(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
                                     seed=trial, simulations=1, bootstrap_iterations=300)
         ps.append(result['p'])
     assert .35 < np.mean(ps) < .65
@@ -295,10 +295,10 @@ def test_alpha_resolution_and_duplicate_before_processing(monkeypatch):
     state = lord.initial_state()
     for i in range(36):
         state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
-    result, after = dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 999}}, allowed_dates={'2024-01-01'}, state=state)
+    result, after = dev_judge._judge_fixed([], {**proposal, 'comparator': {'op': 'gt', 'value': 999}}, allowed_dates={'2024-01-01'}, state=state)
     assert result['lord'] == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
     with pytest.raises(ValueError, match='duplicate'):
-        dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 1}}, allowed_dates={'2024-01-01'}, state=state)
+        dev_judge._judge_fixed([], {**proposal, 'comparator': {'op': 'gt', 'value': 1}}, allowed_dates={'2024-01-01'}, state=state)
 
 
 def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
@@ -311,7 +311,7 @@ def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
               'rows': [{'raw': 0, 'pos': 1, 'win_probability': .5},
                        {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in range(1, 101)]
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
-    result, after = dev_judge.judge(races, proposal, allowed_dates={r['date'] for r in races}, state=state,
+    result, after = dev_judge._judge_fixed(races, proposal, allowed_dates={r['date'] for r in races}, state=state,
                                      simulations=10, bootstrap_iterations=100)
     assert result['bootstrap_iterations'] == int(1 / lord.next_alpha(state))
     assert 1 / (result['bootstrap_iterations'] + 1) < lord.next_alpha(state)
@@ -347,7 +347,7 @@ def test_comparator_changes_selection_and_unsupported(monkeypatch):
     proposal['comparator']['value'] = 'unknown'
     state = lord.initial_state()
     assert dev_paired.evaluate([race], proposal, allowed_dates={'2024-01-01'}, power_at_dev=1, state=state)[3]['status'] == 'unsupported_comparator'
-    assert dev_judge.judge([], proposal, allowed_dates={'2024-01-01'}, state=state)[0]['lord']['status'] == 'unsupported_comparator'
+    assert dev_judge._judge_fixed([], proposal, allowed_dates={'2024-01-01'}, state=state)[0]['lord']['status'] == 'unsupported_comparator'
 
 
 def test_paired_resolution_after_36_failures():
@@ -400,10 +400,10 @@ def test_minimum_sample_boundaries(monkeypatch):
               'rows': [{'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in range(100)]
     state = lord.initial_state()
     for subset in (races[:3], races[:99], [r for r in races if r['date'] != '2024-01-20']):
-        result, after = dev_judge.judge(subset, proposal, allowed_dates={r['date'] for r in subset}, state=state, simulations=2, bootstrap_iterations=100)
+        result, after = dev_judge._judge_fixed(subset, proposal, allowed_dates={r['date'] for r in subset}, state=state, simulations=2, bootstrap_iterations=100)
         assert result['power'] is None and result['lord'] == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
         _, paired, after, decision = dev_paired.evaluate(subset, proposal, allowed_dates={r['date'] for r in subset}, power_at_dev=1, state=state)
         assert paired is None and decision == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
-    result, _ = dev_judge.judge(races, proposal, allowed_dates={r['date'] for r in races}, state=state, simulations=2, bootstrap_iterations=100)
+    result, _ = dev_judge._judge_fixed(races, proposal, allowed_dates={r['date'] for r in races}, state=state, simulations=2, bootstrap_iterations=100)
     assert result['n_days'] == 20 and result['n_subgroup_runners'] == 100 and result['power'] is not None
     assert dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state, iterations=100)[1] is not None

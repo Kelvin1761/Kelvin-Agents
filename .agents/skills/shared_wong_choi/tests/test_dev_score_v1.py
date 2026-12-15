@@ -1,4 +1,5 @@
 import copy
+import json
 from datetime import date, timedelta
 import sys
 from pathlib import Path
@@ -21,19 +22,28 @@ def races(days, per_day=1, selected=5):
     return out
 
 
-def test_boundaries_and_direction(monkeypatch):
+def registration(tmp_path, proposal=P, rule=judge.SCORE_RULE):
+    frozen = {k: proposal[k] for k in ("domain", "field", "condition", "comparator", "direction")}
+    if rule == judge.SCORE_RULE: frozen["rule"] = rule
+    record = {"id": "h", "source": {"kind": "v2-preregistration"}, "frozen_rule": rule, "frozen_proposal": frozen, "frozen_fingerprint": lord.fingerprint(frozen)}
+    path = tmp_path / "queue.jsonl"
+    path.write_text(json.dumps(record))
+    return (path, "h")
+
+
+def test_boundaries_and_direction(monkeypatch, tmp_path):
     monkeypatch.setattr(judge, 'walk_forward_probabilities', lambda records, **kw: records)
     monkeypatch.setattr(judge, 'score_preflight', _powerful_preflight(judge.score_preflight))
     for days, count, expected in [(19,1,'underpowered'), (20,1,'dev_supported'), (3,1,'underpowered')]:
         data=races(days,count)
-        result, state=judge.judge_score(data,P,allowed_dates={r['date'] for r in data},state=lord.initial_state())
+        result, state=judge.judge_score(data,P,allowed_dates={r['date'] for r in data},state=lord.initial_state(), preregistration=registration(tmp_path))
         assert result['lord']['status']==expected
         assert state['tested']==(expected=='dev_supported')
     data=races(20); data[-1]['rows'].pop(0)
     for row in data[-1]['rows']: row['win_probability'] = 1/9
-    result,state=judge.judge_score(data,P,allowed_dates=set(),state=lord.initial_state())
+    result,state=judge.judge_score(data,P,allowed_dates=set(),state=lord.initial_state(), preregistration=registration(tmp_path))
     assert result['lord']['reason']=='min_sample' # 99 selected runners
-    result,_=judge.judge_score(races(20),dict(P,direction='model_over'),allowed_dates=set(),state=lord.initial_state())
+    result,_=judge.judge_score(races(20),dict(P,direction='model_over'),allowed_dates=set(),state=lord.initial_state(), preregistration=registration(tmp_path, dict(P,direction='model_over')))
     assert result['p'] > .99
 
 
@@ -43,15 +53,21 @@ def _powerful_preflight(original):
     return wrapped
 
 
-def test_fingerprint_and_resource(monkeypatch):
+def test_fingerprint_and_resource(monkeypatch, tmp_path):
     monkeypatch.setattr(judge, 'walk_forward_probabilities', lambda records, **kw: records)
     monkeypatch.setattr(judge, 'score_preflight', _powerful_preflight(judge.score_preflight))
     data=races(20); state=lord.initial_state()
-    result, unchanged=judge.judge_score(data,P,allowed_dates=set(),state=state,max_iterations=9998)
+    result, unchanged=judge.judge_score(data,P,allowed_dates=set(),state=state,max_iterations=9998, preregistration=registration(tmp_path))
     assert result['lord']['status']=='alpha_below_resolution' and unchanged==state
-    _, state=judge.judge_score(data,P,allowed_dates=set(),state=state)
-    with pytest.raises(ValueError,match='duplicate'):
-        judge.judge_score(data,dict(P,rule='other'),allowed_dates=set(),state=state)
+    _, state=judge.judge_score(data,P,allowed_dates=set(),state=state, preregistration=registration(tmp_path))
+    with pytest.raises(ValueError,match='mismatch'):
+        judge.judge_score(data,dict(P,rule='other'),allowed_dates=set(),state=state, preregistration=registration(tmp_path))
+    with pytest.raises(ValueError, match='duplicate'):
+        judge.judge_score(data,P,allowed_dates=set(),state=state, preregistration=registration(tmp_path))
+    with pytest.raises(ValueError, match='rule mismatch'):
+        judge.judge_score(data,P,allowed_dates=set(),state=lord.initial_state(), preregistration=registration(tmp_path, rule='racing_fixed_tilt_v1'))
+    with pytest.raises(ValueError, match='preregistration'):
+        judge.judge_score(data,P,allowed_dates=set(),state=lord.initial_state())
 
 
 def test_sign_flip_null_and_direction():
@@ -79,3 +95,16 @@ def test_walk_forward_no_future_or_same_day(monkeypatch):
     assert [[r['win_probability'] for r in x['rows']] for x in first] == [[r['win_probability'] for r in x['rows']] for x in second]
     with pytest.raises(ValueError,match='whitelist'):
         judge.walk_forward_probabilities(data,allowed_dates=allowed-{data[-1]['date']})
+
+
+def test_fixed_rule_requires_matching_sealed_registration(tmp_path, monkeypatch):
+    monkeypatch.setattr(judge, '_judge_fixed', lambda *a, **k: ('ok', k['state']))
+    state = lord.initial_state()
+    fixed = registration(tmp_path, rule='racing_fixed_tilt_v1')
+    assert judge.judge([], P, allowed_dates=set(), state=state, preregistration=fixed)[0] == 'ok'
+    with pytest.raises(ValueError, match='rule mismatch'):
+        judge.judge([], P, allowed_dates=set(), state=state, rule=judge.SCORE_RULE, preregistration=fixed)
+    with pytest.raises(ValueError, match='preregistration'):
+        judge.judge([], P, allowed_dates=set(), state=state)
+    with pytest.raises(ValueError, match='hypothesis mismatch'):
+        judge.judge([], dict(P, field='other'), allowed_dates=set(), state=state, preregistration=fixed)
