@@ -73,8 +73,8 @@ def prioritise(rows, fitted_by_domain):
         domain = row['domain']
         if domain not in DOMAINS:
             raise ValueError('unknown domain')
-        if domain not in fitted_by_domain:
-            pre = {'status': 'needs_data', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
+        if domain not in fitted_by_domain or fitted_by_domain[domain] is None:
+            pre = {'status': 'needs_data', 'reason': 'no_dev_pack', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
         else:
             pre = preflight(row, fitted_by_domain[domain])
         row['power_preflight'] = pre
@@ -130,8 +130,11 @@ def scorecard(rows):
 def load_fitted(pack_dir, au_dev_dates, control_root):
     fitted = {}
     for domain in ('au', 'hkjc'):
+        pack_path = pack_dir / (domain + '.p2g.dev.json')
+        if not pack_path.exists():
+            continue
         allowed = set(json.loads(au_dev_dates.read_text())) if domain == 'au' else set(learning_split.read_split(control_root, domain)['keys'])
-        pack = json.loads((pack_dir / (domain + '.p2g.dev.json')).read_text())
+        pack = json.loads(pack_path.read_text())
         if pack.get('domain') != domain or not allowed or any(r.get('date') not in allowed for r in pack['records']):
             raise ValueError('pack domain or frozen dev dates mismatch')
         fitted[domain] = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=allowed)
@@ -150,7 +153,7 @@ def main():
     (a.out / 'hypothesis_queue.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False) + '\n' for r in out))
     (a.out / 'source_scorecard.json').write_text(json.dumps(card, ensure_ascii=False, indent=2) + '\n')
     power = Counter(str(r['power_at_dev']) for r in out)
-    (a.out / 'report.json').write_text(json.dumps({'power_distribution': dict(power), 'diversity_before_after': diversity, 'missing_fields': card['domains']}, ensure_ascii=False, indent=2) + '\n')
+    (a.out / 'report.json').write_text(json.dumps({'power_distribution': dict(power), 'power_by_condition_count': {str(n): dict(Counter(str(r['power_at_dev']) for r in out if len(r['condition']) == n)) for n in (0, 1, 2)}, 'diversity_before_after': diversity, 'missing_fields': card['domains']}, ensure_ascii=False, indent=2) + '\n')
 
 
 if __name__ == '__main__': main()

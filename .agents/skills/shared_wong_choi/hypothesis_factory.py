@@ -173,10 +173,10 @@ def covered_templates(domain, fitted, observed, limit):
     fields = [x['name'] for x in cat['fields'] if x.get('pit_safe') is True and observed.get(x['name'])]
     keys = [x['name'] for x in cat['conditions'] if x.get('pit_safe') is True and observed.get(x['name'])]
     groups = {}
-    for size in (1, 2):
+    for size in (0, 1, 2):
         for keyset in combinations(keys, size):
             # Actual co-occurring values, rather than invented Cartesian combinations.
-            scenarios = set()
+            scenarios = {()} if not keyset else set()
             import dev_paired
             for race in fitted:
                 for row in race['rows']:
@@ -275,7 +275,19 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
     cat = specificity.catalogue(domain)
     names = {x['name'] for x in cat['fields'] + cat['conditions'] if x.get('pit_safe') is True}
     observed = learning_prioritiser.observed_values(names, fitted or [])
-    candidates.extend(covered_templates(domain, fitted or [], observed, limit))
+    if fitted is None:
+        from itertools import combinations
+        fallback = specificity.generate(domain, gaps=gaps, misses=misses, limit=max(100, limit * 4), early_limit=True)
+        for draft in fallback:
+            for size in (0, 1, 2):
+                for keys in combinations(draft['condition'], size):
+                    candidate = dict(draft, condition={k: draft['condition'][k] for k in keys},
+                                     source={'kind': 'template'}, data_status='needs_data',
+                                     data_reason='no_dev_pack')
+                    candidate.pop('hypothesis', None)
+                    candidates.append(candidate)
+    else:
+        candidates.extend(covered_templates(domain, fitted, observed, limit))
     writer_result = None
     if use_writer:
         safe_review = {'domain': domain, 'catalogue': specificity.catalogue(domain),
@@ -300,8 +312,10 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             rejected.append({'hypothesis': candidate.get('hypothesis'), 'reason': reason})
             continue
         candidate = dict(candidate)
+        if fitted is None:
+            candidate.update(data_status='needs_data', data_reason='no_dev_pack')
         missing = [name for name in [candidate['field'], *candidate['condition']] if not observed.get(name)]
-        if missing:
+        if missing and fitted is not None:
             rejected.append({'hypothesis': candidate.get('hypothesis'), 'reason': 'dev pack 欠覆蓋: ' + ', '.join(missing)})
             continue
         if not isinstance(candidate.get('source'), dict) or not candidate['source'].get('kind'):

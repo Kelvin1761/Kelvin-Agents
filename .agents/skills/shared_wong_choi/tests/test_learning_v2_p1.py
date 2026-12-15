@@ -76,6 +76,8 @@ def test_preregistration_dedup_and_time(tmp_path):
                 'condition': {'b2b': True}, 'comparator': {'op': 'gt', 'value': 20}, 'mechanism': 'fatigue', 'pit_safe': True}
     row, created = factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)
     assert created and row['state'] == 'pending_review' and row['sources'][0]['sha256'] == source['sha256']
+    with pytest.raises(ValueError):
+        factory.preregister(tmp_path, 'nba', dict(proposal, condition=None), [source], as_of=now)
     assert factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)[1] is False
     assert len((tmp_path / 'learning/hypothesis_queue.jsonl').read_text().splitlines()) == 1
     with pytest.raises(ValueError):
@@ -179,7 +181,7 @@ def test_factory_routes_are_separate_and_specificity_required(tmp_path):
     old = {'domain': 'nba', 'cohort': ['tag:rest'], 'direction': 'model_under', 'state': 'watching'}
     legacy.write_text(json.dumps(old) + '\n')
     with pytest.raises(ValueError):
-        factory.preregister(tmp_path, 'nba', dict(proposal, condition={}), [source], as_of=now)
+        factory.preregister(tmp_path, 'nba', dict(proposal, condition=None), [source], as_of=now)
     assert factory.preregister(tmp_path, 'nba', proposal, [source], as_of=now)[1]
     assert json.loads(legacy.read_text()) == old
 

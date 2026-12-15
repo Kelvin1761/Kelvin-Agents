@@ -8,7 +8,12 @@ import statistics
 import operator
 from datetime import date
 
-import colab_job
+# Load the adjacent research helper explicitly: .agents/scripts has a namesake.
+import importlib.util
+from pathlib import Path
+_spec = importlib.util.spec_from_file_location('_learning_colab_job', Path(__file__).with_name('colab_job.py'))
+colab_job = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(colab_job)
 import lord
 import learning_specificity
 

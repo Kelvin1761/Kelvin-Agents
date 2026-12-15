@@ -232,7 +232,7 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     """Research-only fixed tilt, block bootstrap, simulation power and LORD accounting."""
     import numpy as np
     import dev_paired
-    import colab_job
+    colab_job = dev_paired.colab_job
     import lord
     if simulations < 1 or bootstrap_iterations < 100:
         raise ValueError('insufficient simulation or bootstrap iterations')

@@ -37,3 +37,34 @@ def test_absent_field_is_not_zero_power():
     result = p.preflight(row(1), [race])
     assert result['power_at_dev'] == 'needs_data'
     assert result['missing_fields'] == ['speed_score']
+
+
+def test_no_pack_factory_produces_diverse_needs_data(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    import hypothesis_factory as factory
+    monkeypatch.setattr(factory.specificity, 'load_dev_misses', lambda *a, **k: [])
+    for domain in ('nba', 'tennis'):
+        result = factory.build_queue(tmp_path, domain, {'items': []}, as_of=datetime.now(timezone.utc), limit=30)
+        rows = result['created']
+        assert rows and all(r['data_reason'] == 'no_dev_pack' for r in rows)
+        assert {len(r['condition']) for r in rows} == {0, 1, 2}
+        from collections import Counter
+        assert max(Counter(tuple(sorted(r['condition'])) for r in rows).values()) <= len(rows) * .3
+        ranked, _ = p.prioritise(rows, {})
+        assert all(r['power_preflight']['reason'] == 'no_dev_pack' for r in ranked)
+        assert p.scorecard(ranked)['sources']['template']['needs_data'] == len(rows)
+
+
+def test_zero_condition_template_and_preflight(monkeypatch):
+    import hypothesis_factory as factory
+    fitted = [{'rows': [{'speed_score': 55, '_draw_group': 'inner', 'distance': 1200}]}]
+    monkeypatch.setattr(factory.specificity, 'catalogue', lambda domain: {
+        'fields': [{'name': 'speed_score', 'pit_safe': True}],
+        'conditions': [{'name': '_draw_group', 'pit_safe': True}, {'name': 'distance', 'pit_safe': True}]})
+    drafts = factory.covered_templates('hkjc', fitted, {'speed_score': 1, '_draw_group': 1, 'distance': 1}, 20)
+    assert {len(d['condition']) for d in drafts} == {0, 1, 2}
+
+
+def test_research_colab_helper_is_not_scripts_namesake():
+    assert Path(p.dev_paired.colab_job.__file__).resolve() == Path(p.dev_paired.__file__).with_name('colab_job.py').resolve()
+    assert callable(p.dev_paired.colab_job.resolution_iterations)
