@@ -361,3 +361,29 @@ def test_paired_resolution_after_36_failures():
         {'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1000, 'pos': 2, 'win_probability': .5}]} for i in (1, 2)]
     pairs, result, after, decision = dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state)
     assert len(pairs) == 2 and result is None and after == state and decision['status'] == 'alpha_below_resolution'
+
+
+def test_fingerprint_numeric_equivalence_property():
+    """規則（Opus 2026-12-15）：等值數字（2、2.0、2.00）同一指紋；不等值必須唔同。"""
+    import random
+    import lord
+    base = {'domain': 'hkjc', 'field': 'jockey_score', 'condition': {'distance': 1200},
+            'comparator': {'op': 'gt', 'value': 2}, 'direction': 'model_under'}
+    rng = random.Random(0)
+    for _ in range(200):
+        n = rng.randint(-50, 50)
+        a = dict(base, comparator={'op': 'gt', 'value': n}, condition={'distance': n})
+        b = dict(base, comparator={'op': 'gt', 'value': float(n)}, condition={'distance': float(n)})
+        assert lord.fingerprint(a) == lord.fingerprint(b)
+        c = dict(base, comparator={'op': 'gt', 'value': n + 0.5}, condition={'distance': n})
+        assert lord.fingerprint(a) != lord.fingerprint(c)
+    # 數字同字串唔撞
+    s = dict(base, comparator={'op': 'gt', 'value': '2'})
+    assert lord.fingerprint(s) != lord.fingerprint(base)
+
+
+def test_non_string_op_is_unsupported_not_crash():
+    import dev_paired
+    for op in ([], {}, None, 1):
+        with pytest.raises(ValueError, match='unsupported_comparator'):
+            dev_paired.validate_comparator({'comparator': {'op': op, 'value': 2}})

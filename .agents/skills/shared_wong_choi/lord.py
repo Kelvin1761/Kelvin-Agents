@@ -91,8 +91,12 @@ def fingerprint(proposal):
             return result
         if isinstance(value, list):
             return [normalize(item) for item in value]
-        if value is None or type(value) in (bool, int) or (type(value) is float and math.isfinite(value)):
+        if value is None or type(value) is bool:
             return value
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
+            # 規則：等值數字同一指紋（2 == 2.0），用最短十進制表示，避免改格式重複攞 wealth
+            f = float(value)
+            return {'__num__': repr(int(f)) if f.is_integer() else repr(f)}
         raise ValueError('invalid fingerprint value')
     keys = ('domain', 'field', 'condition', 'comparator', 'direction')
     if not isinstance(proposal, dict) or any(k not in proposal for k in keys):

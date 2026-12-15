@@ -37,7 +37,7 @@ def validate_selection(proposal):
 def validate_comparator(proposal):
     comparator = proposal.get('comparator')
     ops = {'eq': operator.eq, 'gt': operator.gt, 'lt': operator.lt, 'ge': operator.ge, 'le': operator.le}
-    if not isinstance(comparator, dict) or set(comparator) != {'op', 'value'} or comparator.get('op') not in ops:
+    if not isinstance(comparator, dict) or set(comparator) != {'op', 'value'} or not isinstance(comparator.get('op'), str) or comparator.get('op') not in ops:
         raise ValueError('unsupported_comparator')
     threshold = comparator['value']
     if threshold != '同場賽前中位數' and (type(threshold) not in (int, float) or not math.isfinite(threshold)):
