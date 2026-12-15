@@ -259,3 +259,10 @@ def test_market_metadata_and_rulers(tmp_path):
         assert entry['pit_safe'] and entry['market_input']
         result = factory.build_queue(tmp_path, domain, {'items': []}, as_of=datetime.now(timezone.utc), limit=2)
         assert all(row['market_input'] and 'market' in row['ruler'] for row in result['created'])
+
+
+@pytest.mark.parametrize('day', ['2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'])
+def test_nba_inventory_excludes_registered_holdout_dates(day):
+    with pytest.raises(ValueError, match='holdout'):
+        inv.build('nba', [{'id': '101', 'date': day, 'historical_odds_available': False}],
+                  ['101'], as_of=date(2026, 12, 1), source_sha256='a' * 64)

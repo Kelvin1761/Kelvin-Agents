@@ -14,6 +14,8 @@ from learning_chain import Chain, canonical
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 CUTOFF = date(2026, 12, 1)  # same boundary as learning_split for sports
+# EXP-20261103-15-nba-rebuild-formula-protocol.md, frozen evaluation dates.
+NBA_HOLDOUT_DAYS = frozenset(('2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'))
 
 
 def _day(s):
@@ -73,6 +75,8 @@ def build(domain, records, expected_ids, *, as_of, source_sha256, au_date_index=
             day = _day(row.get('date'))
             if day >= CUTOFF or day > as_of:
                 raise ValueError('future or non-dev sports date')
+            if domain == 'nba' and day.isoformat() in NBA_HOLDOUT_DAYS:
+                raise ValueError('NBA holdout day excluded from dev')
             if domain == 'nba' and not re.fullmatch(r'\d+', row['id']):
                 raise ValueError('NBA identity must be ESPN game ID')
             if domain == 'nba' and type(row.get('historical_odds_available')) is not bool:
