@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -37,6 +38,105 @@ def _hold(lock_path: Path, mode: str = "prerace"):
     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     sched._write_holder(lock_path, mode)
     return handle
+
+
+def test_weekly_replay_releases_scheduler_lock_and_serializes_forward(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    entered, release = threading.Event(), threading.Event()
+    messages, result = [], []
+    monkeypatch.setattr(sched, "run_weekly", lambda state, path, gate: sched.EXIT_OK)
+    def slow_replay(state):
+        entered.set()
+        assert release.wait(10)
+        state["first_section_forward_final"] = {"line": "決定"}
+        return "\n\n前速 forward 原文"
+    monkeypatch.setattr(sched, "first_section_forward_section", slow_replay)
+    monkeypatch.setattr(sched, "official_injury_forward_section", lambda state: "\n\n傷患原文")
+    def judge(state, **kw):
+        state.setdefault(sched.forward_tracker.STATE_KEY, {}).setdefault("judged", {})["test"] = {"line": "判決"}
+        return ["🧪 判決"]
+    monkeypatch.setattr(sched.forward_tracker, "judge_ready", judge)
+    monkeypatch.setattr(sched.forward_tracker, "section", lambda state, **kw: "\n\n追蹤原文")
+    monkeypatch.setattr(sched, "forward_tracker_remind", lambda *a: None)
+    monkeypatch.setattr(sched, "notify", lambda msg, **kw: messages.append(msg) or True)
+    def lineup(state, path, **kw):
+        state["lineup_update"] = True
+        state.setdefault(sched.forward_tracker.STATE_KEY, {})["reminded"] = {"other": True}
+        sched.save_state(path, state)
+        return sched.EXIT_OK
+    monkeypatch.setattr(sched, "run_lineup", lineup)
+    args = ["--state-file", str(state_path)]
+    worker = threading.Thread(target=lambda: result.append(sched.main(["--mode", "weekly", *args])))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert sched.main(["--mode", "lineup", *args]) == sched.EXIT_OK
+        assert sched.run_weekly_forward(state_path) == sched.EXIT_OK
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive()
+    assert result == [sched.EXIT_OK]
+    state = sched.load_state(state_path)
+    assert state["lineup_update"] and state["first_section_forward_final"]["line"] == "決定"
+    assert state[sched.forward_tracker.STATE_KEY]["reminded"] == {"other": True}
+    assert state[sched.forward_tracker.STATE_KEY]["judged"]["test"] == {"line": "判決"}
+    assert messages == ["📊 HKJC 每週模型 review｜forward\n\n前速 forward 原文\n\n傷患原文\n\n追蹤原文"]
+
+
+def test_weekly_reports_concurrent_frozen_decisions_not_replay(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    key = sched.forward_tracker.STATE_KEY
+    sched.save_state(path, {"weekly_forward_pending": "pending", "weekly_review_ready": True})
+    messages = []
+    def first(state):
+        state["first_section_forward_final"] = {"line": "舊前速"}
+        return "\n\n舊前速"
+    def judge(state, **kwargs):
+        state.setdefault(key, {}).setdefault("judged", {})["foreign"] = {"line": "舊判決"}
+        current = sched.load_state(path)
+        current["first_section_forward_final"] = {"line": "新前速"}
+        current[key] = {"judged": {"foreign": {"line": "新判決"}}}
+        sched.save_state(path, current)
+        return ["舊判決"]
+    monkeypatch.setattr(sched, "first_section_forward_section", first)
+    monkeypatch.setattr(sched, "official_injury_forward_section", lambda state: "")
+    monkeypatch.setattr(sched.forward_tracker, "judge_ready", judge)
+    monkeypatch.setattr(sched.forward_tracker, "section", lambda state, **kw: state[key]["judged"]["foreign"]["line"])
+    monkeypatch.setattr(sched, "forward_tracker_remind", lambda *args: None)
+    monkeypatch.setattr(sched, "notify", lambda message, **kw: messages.append(message))
+    assert sched.run_weekly_forward(path) == sched.EXIT_OK
+    assert "新前速" in messages[0] and "新判決" in messages[0]
+    assert "舊前速" not in messages[0] and "舊判決" not in messages[0]
+    assert "weekly_forward_pending" not in sched.load_state(path)
+
+
+def test_recovery_retries_pending_after_merge_lock_timeout(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    sched.save_state(path, {"weekly_forward_pending": "pending", "weekly_review_ready": True})
+    monkeypatch.setattr(sched, "first_section_forward_section", lambda state: "")
+    monkeypatch.setattr(sched, "official_injury_forward_section", lambda state: "")
+    def judge(state, **kwargs):
+        state.setdefault(sched.forward_tracker.STATE_KEY, {}).setdefault("judged", {})["test"] = {"line": "判決"}
+    monkeypatch.setattr(sched.forward_tracker, "judge_ready", judge)
+    monkeypatch.setattr(sched.forward_tracker, "section", lambda *args, **kwargs: "")
+    monkeypatch.setattr(sched, "forward_tracker_remind", lambda *args: None)
+    monkeypatch.setattr(sched, "notify", lambda *args, **kwargs: True)
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 0)
+    held = _hold(path.with_suffix(".lock"))
+    try:
+        with pytest.raises(RuntimeError):
+            sched.run_weekly_forward(path)
+    finally:
+        held.close()
+    assert sched.load_state(path)["weekly_forward_pending"] == "pending"
+    assert "last_weekly_review" not in sched.load_state(path)
+    monkeypatch.setattr(sched, "run_recovery", lambda state, path: sched.EXIT_OK)
+    assert sched.main(["--mode", "recovery", "--state-file", str(path)]) == sched.EXIT_OK
+    state = sched.load_state(path)
+    assert "weekly_forward_pending" not in state and state["last_weekly_review"]
+    assert state[sched.forward_tracker.STATE_KEY]["judged"]["test"]["line"] == "判決"
+    assert sched.main(["--mode", "recovery", "--state-file", str(path)]) == sched.EXIT_OK
 
 
 # ───────────────────────── 有界等待 ─────────────────────────

@@ -119,6 +119,8 @@ def _meeting_dead_fields(rows: list[dict]) -> list[str]:
 
 
 def run(args) -> int:
+    # A replay must never register live activation, even if its parent is a live job.
+    os.environ["WC_HKJC_LIVE_CARD"] = "0"
     os.environ.setdefault("WC_DISABLE_HKJC_PROFILE_ENRICH", "1")
     os.environ.setdefault("WC_DISABLE_POST_SUCCESS_DEPLOY", "1")
     arm_name = _load_arm(args.arm)
