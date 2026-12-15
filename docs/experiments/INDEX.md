@@ -4,6 +4,8 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261216-04](EXP-20261216-04-nba-midband-forward-deferred.md) | 2026-12-16 | NBA | 中間機率帶殘差 | **暫緩**：本月已有假設 forward；自動 DSL 配額口徑待確認 |
+| [EXP-20261216-03](EXP-20261216-03-au-wet-track-forward-deferred.md) | 2026-12-16 | AU | 濕地好手殘差 | **暫緩**：本月已有四個假設 arm；自動 DSL 配額口徑待確認 |
 | [EXP-20261214-05](EXP-20261214-05-nba-featured-buffer-balanced.md) | 2026-12-14 | NBA | 精選帶方向緩衝及平衡揀注 | **協議草稿，未啟動**：探索結果未證實；shadow 持久化、評估器及 tracker 未接好 |
 | [EXP-20261210-01](EXP-20261210-01-au-formline-trial-dedupe.md) | 2026-12-10 | AU | 對手後續排除試閘、重複及異常名次 | **未完成評估**：基線已有修正；補合成案例，dev 重播及市場尺未量度 |
 | [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) | 2026-11-30 | Tennis | 停 EXP-20261116-23（Sportsbet 對 Betfair 紙上測試）；Betfair 價改做精選嘅 CLV／模型對比診斷 | **停測試**（71 場只 1 注，冇樣本）；新診斷只量度、唔准擇參 |
