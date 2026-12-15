@@ -209,7 +209,8 @@ def _pair(a, b, unique):
 
 def _blank(field, value):
     """缺值：None／空字串；race_no 嘅「?」「-」係佔位，同缺值一樣（Sol r2：唔可以蓋過已知 race_no）。"""
-    return value is None or value == "" or (field == "race_no" and str(value).strip() in {"?", "-"})
+    return (value is None or (isinstance(value, str) and not value.strip())
+            or (field == "race_no" and str(value).strip() in {"?", "-"}))
 
 
 def _merge_known(base, preferred):

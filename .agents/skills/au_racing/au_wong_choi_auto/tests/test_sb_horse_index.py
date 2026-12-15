@@ -522,6 +522,27 @@ def test_streaming_preserves_starters_conflict_and_repeated_input():
     assert IDX.dedupe_runs(expected)[0] == expected
 
 
+@pytest.mark.parametrize("full_starters", [12, None, "", "   "])
+def test_streaming_starters_survive_json_roundtrip_and_replay(full_starters):
+    partial = {"date": "2026-12-09", "venue": "Randwick", "race_no": "3",
+               "finish": 1, "distance": "1200", "starters": 5, "partial": True}
+    full = {**partial, "starters": full_starters, "partial": False}
+    for records in ((partial, full), (full, partial)):
+        entry = {"runs": []}
+        for rec in records:
+            IDX._merge(entry, rec)
+        expected = json.loads(json.dumps(entry))
+        run = expected["runs"][0]
+        assert len(expected["runs"]) == 1
+        assert run["starters"] == (12 if full_starters == 12 else 5)
+        if full_starters == 12:
+            assert run["merge_conflicts"]["starters"] == [5, 12]
+        for rec in records:
+            IDX._merge(entry, rec)
+        assert entry == expected
+        assert IDX.dedupe_runs(expected["runs"])[0] == expected["runs"]
+
+
 def test_streaming_distance_conflict_keeps_both_and_marks_it():
     partial = {"date": "2026-12-09", "venue": "Balaklava", "race_no": "6",
                "finish": 1, "is_trial": True, "distance": "1000", "partial": True}
