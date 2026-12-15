@@ -204,3 +204,90 @@ def test_production_snapshot_defines_expected_games(tmp_path):
     games, found = _production_games([day])
     assert found and games == {'LAC_SAS', 'NOP_SAC'}
     assert _production_games([tmp_path / 'empty']) == (set(), False)
+
+
+def test_independent_writes_new_event_and_compares_leg_and_refunds(tmp_path):
+    import hashlib
+    from datetime import datetime, timezone
+    day = '2026-12-14'
+    row = {'day': day, 'target_date': day, 'game_tag': 'BOS_LAL', 'odds': 3,
+           'state': 'one_miss', 'legs': [{'player': 'A One', 'team': 'BOS', 'market': 'pts',
+                                           'line': 10, 'outcome': 'hit', 'actual': 20}]}
+    raw = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-13', 'games': [{'away': {'team': 'BOS'},
+        'home': {'team': 'LAL'}, 'status': 'Final', 'players': [
+            {'name': 'A One', 'team': 'BOS', 'minutes': '20', 'pts': 5}]}]}).encode()
+    evidence = {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+                'observed_at': '2026-12-14T00:00:00Z'}
+    report = reconcile.reconcile(day, tmp_path, {'return': [row]}, independent=True,
+                                 evidence=evidence, as_of=datetime(2026, 12, 15, tzinfo=timezone.utc))
+    fields = {d.get('field') for d in report['differences']}
+    assert {'legs[0].state', 'legs[0].actual'} <= fields
+    projected = ledger.project(tmp_path, day)[0]['settlement']
+    assert projected['source']['legs'][0]['actual'] == 5
+    assert projected['evidence_hash'] == ledger.evidence_hash(projected)
+    assert projected['source']['profit_bonus'] == pytest.approx(-.3)
+
+
+def test_bet_return_inception_exempts_earlier_days(tmp_path, monkeypatch):
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[5]
+    monkeypatch.syspath_prepend(str(repo / 'Horse_Racing_Dashboard'))
+    from backend.services import nba_tracking
+    from nba_daily_auto import nba_bonus_sgm, nba_market_ledger
+    monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', tmp_path / 'missing')
+    monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: tmp_path)
+    monkeypatch.setattr(nba_tracking, 'export_tracking', lambda *a, **k: {
+        'status': 'valid', 'covered_dates': ['2026-12-08', '2026-12-09']})
+    _, before, _ = reconcile._legacy('2026-12-08')
+    _, after, _ = reconcile._legacy('2026-12-09')
+    assert not any('Bet Return' in reason for reason in before)
+    assert 'Bet Return frozen card missing' in after
+    assert 'Bet Return source file missing' in after
+
+
+@pytest.mark.parametrize('legacy_state,new_state', [('one_miss', 'one_miss'), ('one_miss', 'void_refund')])
+def test_independent_compares_return_refunds(tmp_path, monkeypatch, legacy_state, new_state):
+    from nba_engine.slips import settlement
+    def fake_settle(decision, evidence, as_of):
+        event = {'day': decision['day'], 'slip_id': decision['slip_id'],
+                 'source': {'state': new_state, 'profit': -1 if new_state == 'one_miss' else None,
+                            'profit_bonus': -.5 if new_state == 'one_miss' else None,
+                            'profit_cash': 0 if new_state == 'one_miss' else None, 'legs': []}}
+        event['evidence_hash'] = ledger.evidence_hash(event)
+        return event
+    monkeypatch.setattr(settlement, 'settle', fake_settle)
+    row = {'day': '2026-12-14', 'odds': 2, 'state': legacy_state, 'legs': []}
+    report = reconcile.reconcile('2026-12-14', tmp_path, {'return': [row]}, independent=True)
+    fields = {item.get('field') for item in report['differences']}
+    assert 'profit_bonus' in fields
+    if new_state == 'void_refund':
+        assert {'state', 'profit_cash'} <= fields
+
+
+def test_return_swapped_legs_are_different(tmp_path, monkeypatch):
+    from nba_engine.slips import settlement
+    def fake(decision, evidence, as_of):
+        event = {'day': decision['day'], 'slip_id': decision['slip_id'],
+                 'source': {'state': 'one_miss', 'profit': -1, 'profit_bonus': -.3, 'profit_cash': 0,
+                            'legs': [{'state': 'lost', 'actual': 5}, {'state': 'won', 'actual': 15}]}}
+        event['evidence_hash'] = ledger.evidence_hash(event)
+        return event
+    monkeypatch.setattr(settlement, 'settle', fake)
+    row = {'day': '2026-12-14', 'odds': 3, 'state': 'one_miss',
+           'legs': [{'outcome': 'hit', 'actual': 15}, {'outcome': 'miss', 'actual': 5}]}
+    report = reconcile.reconcile('2026-12-14', tmp_path, {'return': [row]}, independent=True)
+    assert {'legs[0].state', 'legs[1].state'} <= {d.get('field') for d in report['differences']}
+
+
+def test_missing_return_leg_comparison_field_is_difference(tmp_path, monkeypatch):
+    from nba_engine.slips import settlement
+    def fake(decision, evidence, as_of):
+        event = {'day': decision['day'], 'slip_id': decision['slip_id'],
+                 'source': {'state': 'pending', 'profit': None, 'profit_bonus': None,
+                            'profit_cash': None, 'legs': [{'state': 'pending', 'actual': None}]}}
+        event['evidence_hash'] = ledger.evidence_hash(event)
+        return event
+    monkeypatch.setattr(settlement, 'settle', fake)
+    row = {'day': '2026-12-14', 'state': 'pending', 'legs': [{'player': 'A'}]}
+    report = reconcile.reconcile('2026-12-14', tmp_path, {'return': [row]}, independent=True)
+    assert {d.get('field') for d in report['differences'] if d.get('reason') == 'legacy comparison field missing'} == {'legs[0].state', 'legs[0].actual'}

@@ -1,7 +1,8 @@
 """Offline shadow replay and comparison; never writes to the legacy sources."""
 import argparse
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -76,7 +77,7 @@ def _legacy(day, cache_dir=None):
     reasons = []
     if not (nba_market_ledger.read_root() / 'ledger' / (day + '.jsonl')).is_file():
         reasons.append('market ledger source missing for day')
-    if not bonus.RECORDS.is_file():
+    if day >= '2026-12-09' and not bonus.RECORDS.is_file():
         reasons.append('Bet Return source file missing')
     if tracking.get('status') != 'valid' or day not in tracking.get('covered_dates', []):
         reasons.append('tracking source missing for day')
@@ -111,11 +112,23 @@ def _legacy(day, cache_dir=None):
     path = bonus.RECORDS
     cards = bonus.records(path) if path.exists() else []
     matching = [c for c in cards if c.get('target_date') == day]
-    if not matching:
+    if day >= '2026-12-09' and not matching:
         reasons.append('Bet Return frozen card missing')
     if len(matching) > 1:
         reasons.append('duplicate Bet Return frozen cards')
     settled = [r for r in bonus.settled_records(path) if r.get('target_date') == day] if matching else []
+    rows = nba_market_ledger.read_rows(nba_market_ledger.read_root(), day) if matching else []
+    leg_results = {}
+    for entry in rows:
+        if bonus.verified_settlement(entry):
+            leg_results.setdefault(nba_market_ledger._leg_key(entry), entry)
+    for pick in settled:
+        for leg in pick.get('legs', []):
+            key = nba_market_ledger._leg_key({**leg, 'game_tag': pick['game_tag'], 'target_date': day})
+            result = leg_results.get(key, {})
+            for field in ('outcome', 'actual'):
+                if field in result:
+                    leg[field] = result[field]
     groups = {'sgm': [r for r in tracking.get('records', []) if r.get('day') == day],
               'featured': [r for r in tracking.get('featured_records', []) if r.get('day') == day],
               'ladbrokes': ([r for r in tracking.get('ladbrokes_records', []) if r.get('day') == day]
@@ -151,9 +164,45 @@ def _buckets(pairs):
     return buckets
 
 
-def reconcile(day, root, groups, incomplete=(), cards=()):
+def _raw_evidence(day):
+    from backend.services.nba_tracking import _tracking_roots
+    repo = Path(__file__).resolve().parents[5]
+    folders = [f for root in _tracking_roots(repo) for f in root.glob(day + ' NBA Analysis*') if f.is_dir()]
+    name = 'Results_Brief_' + (date.fromisoformat(day) - timedelta(days=1)).isoformat() + '.json'
+    files = [f / name for f in folders if (f / name).is_file()]
+    errors, availability = [], []
+    raw = None
+    if files:
+        contents = [p.read_bytes() for p in files]
+        if len({hashlib.sha256(x).hexdigest() for x in contents}) != 1:
+            errors.append('conflicting results briefs')
+        else:
+            raw = contents[0]
+            try:
+                brief = json.loads(raw)
+                if not isinstance(brief, dict) or brief.get('_version') != 'RESULTS_BRIEF_V1' or brief.get('index_partial'):
+                    errors.append('invalid or partial results brief')
+            except (ValueError, UnicodeDecodeError):
+                errors.append('invalid results brief')
+    else:
+        errors.append('results brief missing')
+    for folder in folders:
+        path = folder / 'Featured_Availability.json'
+        if path.is_file():
+            try:
+                for tag, entry in json.loads(path.read_text()).items():
+                    if isinstance(entry, dict):
+                        availability.append({**entry, 'game_tag': tag})
+            except (OSError, ValueError, AttributeError):
+                errors.append(f'invalid availability: {path}')
+    return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest() if raw else None,
+            'observed_at': datetime.now(timezone.utc).isoformat(),
+            'availability': availability}, errors
+
+
+def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, evidence=None, as_of=None):
     date.fromisoformat(day)
-    expected, conflicts = {}, []
+    expected, legacy_expected, conflicts = {}, {}, []
     for kind, rows in groups.items():
         for row in rows:
             decision, event = adapters.adapt(kind, row)
@@ -161,6 +210,43 @@ def reconcile(day, root, groups, incomplete=(), cards=()):
             if key in expected:
                 conflicts.append({'slip_id': key, 'reason': 'duplicate legacy slot'})
                 continue
+            legacy_expected[key] = (decision, event)
+            if independent and decision['source'].get('decision') != 'NO_BET':
+                from .settlement import settle
+                new_event = settle(decision, evidence or {}, as_of or datetime.now(timezone.utc))
+                old_source, new_source = event['source'], new_event['source']
+                comparisons = [(field, old_source.get(field), new_source.get(field))
+                               for field in ('state', 'profit', 'profit_bonus', 'profit_cash')
+                               if field in old_source]
+                old_legs, new_legs = old_source.get('legs') or [], new_source.get('legs') or []
+                if len(old_legs) != len(new_legs):
+                    comparisons.append(('legs.length', len(old_legs), len(new_legs)))
+                for index, (old_leg, new_leg) in enumerate(zip(old_legs, new_legs)):
+                    fields = {'sgm': {'state': 'state', 'actual': 'actual'},
+                              'ladbrokes': {'state': 'state', 'actual': 'actual'},
+                              'featured': {'state': 'state', 'actual': 'actual'},
+                              'return': {'state': 'outcome', 'actual': 'actual'}}[kind]
+                    for field, legacy_field in fields.items():
+                        if kind == 'featured' and old_source.get('state') == new_source.get('state') == 'void':
+                            continue
+                        if legacy_field not in old_leg:
+                            conflicts.append({'slip_id': key, 'kind': kind, 'game_tag': row.get('game_tag'),
+                                              'field': f'legs[{index}].{field}', 'reason': 'legacy comparison field missing'})
+                            continue
+                        old_value = old_leg[legacy_field]
+                        if kind == 'return' and field == 'state':
+                            old_value = {'hit': 'won', 'miss': 'lost', 'void': 'void', 'unresolved': 'pending'}.get(old_value, old_value)
+                        comparisons.append((f'legs[{index}].{field}', old_value, new_leg.get(field)))
+                for field, old, new in comparisons:
+                    if isinstance(old, (int, float)) and isinstance(new, (int, float)):
+                        equal = math.isclose(old, new, rel_tol=0, abs_tol=1e-9)
+                    else:
+                        equal = old == new
+                    if not equal:
+                        conflicts.append({'slip_id': key, 'kind': kind, 'game_tag': row.get('game_tag'),
+                                          'field': field, 'legacy': old, 'independent': new,
+                                          'legs': new_legs})
+                event = new_event
             expected[key] = (decision, event)
             result = ledger.append_decision(root, decision)
             if result == 'conflict':
@@ -178,6 +264,7 @@ def reconcile(day, root, groups, incomplete=(), cards=()):
             conflicts.append({'slip_id': identity, 'reason': 'duplicate legacy card'})
             continue
         expected[identity] = (decision, event)
+        legacy_expected[identity] = (decision, event)
         if ledger.append_decision(root, decision) == 'conflict':
             conflicts.append({'slip_id': identity, 'reason': 'decision hash conflict'})
         else:
@@ -200,7 +287,7 @@ def reconcile(day, root, groups, incomplete=(), cards=()):
         if (not observed['settlement'] or ledger.evidence_hash(event) != ledger.evidence_hash(observed['settlement'])
                 or ledger.evidence_hash(observed['settlement']) != observed['settlement'].get('evidence_hash')):
             differences.append({'slip_id': key, 'reason': 'settlement mismatch'})
-    legacy_buckets = _buckets(expected.values())
+    legacy_buckets = _buckets(legacy_expected.values())
     projected_buckets = _buckets((value['decision'], value['settlement']) for value in actual.values())
     if legacy_buckets != projected_buckets:
         differences.append({'reason': 'daily strategy and book totals mismatch'})
@@ -217,6 +304,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--day', required=True, type=lambda x: date.fromisoformat(x).isoformat())
     parser.add_argument('--root', type=Path)
+    parser.add_argument('--independent', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--write', action='store_true')
@@ -227,13 +315,20 @@ def main(argv=None):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             groups, cards = {}, []
             incomplete = [f'legacy source unavailable: {type(exc).__name__}: {exc}']
+        evidence = None
+        if args.independent:
+            try:
+                evidence, errors = _raw_evidence(args.day)
+                incomplete.extend(errors)
+            except (OSError, ValueError, TypeError) as exc:
+                incomplete.append(f'raw evidence unavailable: {type(exc).__name__}: {exc}')
         if not args.write:
-            report = reconcile(args.day, tmp, groups, incomplete, cards)
+            report = reconcile(args.day, tmp, groups, incomplete, cards, independent=args.independent, evidence=evidence)
         else:
             from nba_daily_auto import nba_market_ledger
             root = args.root or nba_market_ledger.ledger_root() / 'slips' / 'v1'
             print(f'write root: {root}', file=sys.stderr)
-            report = reconcile(args.day, root, groups, incomplete, cards)
+            report = reconcile(args.day, root, groups, incomplete, cards, independent=args.independent, evidence=evidence)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 0 if report['status'] == 'matched' else 1
 

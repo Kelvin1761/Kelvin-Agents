@@ -3,9 +3,10 @@ from copy import deepcopy
 
 from .ledger import slip_id
 from .payout import profit
+from nba_daily_auto.nba_bonus_sgm import REFUND
 
 _OUTCOME = {'state', 'profit', 'settled_at', 'actual', 'void_reason', 'withdrawn_at',
-            'clv', 'closing_price', 'close_price', 'closing_odds', 'close_odds'}
+            'outcome', 'clv', 'closing_price', 'close_price', 'closing_odds', 'close_odds'}
 
 
 def adapt(kind, row):
@@ -22,7 +23,7 @@ def adapt(kind, row):
     if kind == 'return':
         state = row.get('state')
         outcome['profit'] = profit(state, row.get('odds'))
-        outcome['profit_bonus'] = profit(state, row.get('odds'), .7)
+        outcome['profit_bonus'] = profit(state, row.get('odds'), REFUND)
         outcome['profit_cash'] = profit(state, row.get('odds'), 1)
     return ({'day': day, 'slip_id': identity, 'schema_version': 1, 'kind': kind,
              'legacy_id': row.get('id'), 'tracking_kind': row.get('tracking_kind'),
