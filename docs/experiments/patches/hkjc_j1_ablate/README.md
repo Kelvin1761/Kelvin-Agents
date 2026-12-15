@@ -15,3 +15,5 @@ Colab CLI log 同 `WongChoiControl/colab_jobs.jsonl` 不在本 sandbox 可寫範
 驗證以合成資料測試日期隔離；現有 dev pack 日期另作獨立檢查。`./檢查.sh --quick` 的營運健康檢查會讀近期資料，依本次指示不作 holdout 評估或調參。沒有執行完整測試或研究。
 
 配備 `gear_on`／`gear_off` 沿用 EXP-20261117-05 的馬匹頁歷史配備欄，當日資料沒有確認為賽前快照，屬原實驗同樣的已知限制；贏馬分亦需核對 replay／live。事件資料缺失須與確實沒有事件區分，不能直接當零。現時未產生特徵，因此尚未檢驗特徵 as-of 日期。
+
+2026-12-16 核對：`build_joint.page_feats` 讀目標日馬匹頁的 `rating`、`class`、`distance` 和 `gear`，而 pack 只保存按賽事日期標記的往績，沒有這些欄位的賽前發佈時間或快照；不能憑日期斷言它們賽前已知。原 `diag_full.load_runs` 使用全庫索引，事件報告缺失時亦回傳 `None`，不能直接用來建立隔離 pack。待找到可核實賽前來源及 dev 隔離的事件資料後，才能產生 13 項、計算觸發率／缺值率及逐馬核對；目前沒有這些結果。
