@@ -15,6 +15,7 @@ import os
 from . import featured, model
 from .slips.pricing import MIN_SGM_PRICE
 from .slips.joint import all_hit
+from .slips.payout import expected_value
 from .legs import MARKET, Leg
 
 SCHEMA = "nba-market-eval-legs/v1"
@@ -40,7 +41,7 @@ def joint(combo) -> float:
 def leg_row(i: int, leg: Leg) -> str:
     p = leg.p_final
     return (f"| 🧩 {i} | {leg.desc} | @{leg.price:g} | {_pct(leg.hit_l10)} | {_pct(p)} | "
-            f"{100 * (p - leg.market):+.1f}% | {100 * (p * leg.price - 1):+.1f}% | CoV {leg.cov:.2f} |")
+            f"{100 * (p - leg.market):+.1f}% | {100 * (expected_value(p, leg.price)):+.1f}% | CoV {leg.cov:.2f} |")
 
 
 def heading(combo, price) -> str:
@@ -72,7 +73,7 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
         p = joint(combo)
         out += [f"### {heading(combo, price)}", "",
                 f"揀法：{diagnostics.get('rule')} | 模型組合命中率 {_pct(p)} | 真實 SGM 報價 @{price:g} | "
-                f"模型 EV {100 * (p * price - 1):+.1f}%" + ("（模型預期 EV 為負）" if p * price <= 1 else ""), "",
+                f"模型 EV {100 * (expected_value(p, price)):+.1f}%" + ("（模型預期 EV 為負）" if p * price <= 1 else ""), "",
                 "| # | 選項 | 賠率 | L10 命中 | 模型機率 | Edge | EV | 波幅 |",
                 "|---|---|---|---|---|---|---|---|"]
         out += [leg_row(i, leg) for i, leg in enumerate(combo, 1)]
@@ -116,7 +117,7 @@ def research_record(proposal, quote, verified, paused=None) -> dict:
         reasons.append(f"真實組合價低於穩膽最低{MIN_SGM_PRICE}倍。")
     if paused:
         reasons.append(f"正式穩膽停損暫停中（{paused}）。")
-    ev = round(p * price - 1, 6) if price else None
+    ev = round(expected_value(p, price), 6) if price else None
     if ev is not None and ev <= 0:
         reasons.append("按真實組合價計算模型 EV 非正：命中率產品線，見 EXP-20261027-21。")
     return {"candidate_id": "steady", "label": "穩膽研究記錄", "version": RESEARCH_VERSION,
@@ -154,7 +155,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
                       "p_final": round(l.p_final, 4), "desc": l.desc} for l in combo],
             "product_of_leg_prices": round(math.prod(l.price for l in combo), 4),
             "naive_joint_prob": p, "correlation_penalty": 0.0, "adjusted_joint_prob": p,
-            "combo_ev_pct": round(100 * (p * quote["decimal_odds"] - 1), 2),
+            "combo_ev_pct": round(100 * (expected_value(p, quote["decimal_odds"])), 2),
             "sportsbet_sgm_price": quote["decimal_odds"], "sportsbet_sgm_status": "ok", "sgm_quote": quote,
         })
     return {

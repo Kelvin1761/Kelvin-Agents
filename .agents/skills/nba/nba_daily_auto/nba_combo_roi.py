@@ -33,6 +33,7 @@ if str(NBA_SKILL) not in sys.path:
 
 import nba_market_ledger as ledger
 from nba_game_void import combo_outcome
+from nba_engine.slips.payout import profit as slip_profit
 
 COMBO_LABELS = {"1": "穩膽", "2": "價值膽", "3": "高倍率", "X": "Value Bomb"}
 LABEL_ORDER = ("1", "2", "3", "X")
@@ -140,7 +141,7 @@ def _bucket(items: Iterable[dict]) -> dict:
     }
     for basis, field in (("sgm", "sgm_price"), ("product", "product_price")):
         priced = [i for i in decided if i[field]]
-        profit = sum((i[field] - 1.0) if i["state"] == "win" else -1.0 for i in priced)
+        profit = sum(float(slip_profit(i["state"], i[field])) for i in priced)
         result[basis] = {
             "n": len(priced), "wins": sum(i["state"] == "win" for i in priced),
             "profit_units": round(profit, 3),
@@ -331,7 +332,7 @@ def banker_shadow(until: str, root: Path | None = None, *, model_id: str | None 
     for item in clean:
         if item['state'] in ('win', 'loss') and item['sgm_price']:
             values = daily_returns[item['combo_id']][item['target_date']]
-            values[0] += item['sgm_price']-1 if item['state'] == 'win' else -1
+            values[0] += float(slip_profit(item['state'], item['sgm_price']))
             values[1] += 1
     days = sorted({day for day, _ in opportunities})
     def interval(left, right=None):

@@ -14,6 +14,7 @@ from nba_engine.banker import STRICT, FALLBACK, allowed, pool
 from nba_engine.slips.pricing import (MIN_SGM_PRICE, bettable, reprice, ladbrokes_lookup,
                                       ladbrokes_leg, sportsbet_quote, ladbrokes_quote, validate_quote)
 from nba_engine.slips.joint import outcomes
+from nba_engine.slips.payout import expected_value, profit as slip_profit
 from nba_engine.legs import MARKET, build_legs
 from nba_sgm_quote import quote_combo
 from nba_daily_auto import nba_ladbrokes, nba_market_ledger
@@ -28,8 +29,8 @@ def probabilities(ps, odds):
     if not ps or any(not isinstance(p, (int, float)) or isinstance(p, bool) or not math.isfinite(p) or not 0 <= p <= 1 for p in ps):
         raise ValueError('invalid probability')
     win, one, _ = outcomes(ps)
-    return {'p_win': win, 'p_one_miss': one, 'ev_bonus': win * odds - 1 + REFUND * one,
-            'ev_cash': win * odds - 1 + one}
+    return {'p_win': win, 'p_one_miss': one, 'ev_bonus': expected_value(win, odds, one, REFUND),
+            'ev_cash': expected_value(win, odds, one, 1)}
 
 
 def choose(legs, n, phase=None, frozen=None):
@@ -212,8 +213,9 @@ def roi(rows):
         key = f"{row['leg_count']}_{row['platform']}"
         b = buckets.setdefault(key, {'bets': 0, 'pure': 0., 'cash': 0., 'bonus': 0.})
         b['bets'] += 1
-        profit = row['odds'] - 1 if row['state'] == 'won' else -1
-        b['pure'] += profit; b['cash'] += profit + (row['state'] == 'one_miss'); b['bonus'] += profit + REFUND * (row['state'] == 'one_miss')
+        b['pure'] += slip_profit(row['state'], row.get('odds'))
+        b['cash'] += slip_profit(row['state'], row.get('odds'), 1)
+        b['bonus'] += slip_profit(row['state'], row.get('odds'), REFUND)
     for b in buckets.values():
         for k in ('pure', 'cash', 'bonus'):
             b[k] /= b['bets']

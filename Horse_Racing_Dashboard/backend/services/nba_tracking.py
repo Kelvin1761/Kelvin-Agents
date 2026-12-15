@@ -55,11 +55,17 @@ def _upgrade(published_rule, refresh_rule, day, role):
     return role == 'final_refresh' and day == SGM_SWITCH_DAY and (published_rule, refresh_rule) in SGM_UPGRADES
 
 
+def _slip_profit(state, odds):
+    from .nba_payout import profit
+    value = profit(state, odds)
+    return round(value, 2) if state == 'won' and value is not None else value
+
+
 def settle_sgm(odds, states):
     """Apply the dashboard's whole-slip void and settlement policy."""
     state = ('void' if 'void' in states else 'unpriced' if not _number(odds)
              else 'lost' if 'lost' in states else 'pending' if 'pending' in states else 'won')
-    profit = round(odds - 1, 2) if state == 'won' else -1 if state == 'lost' else None
+    profit = _slip_profit(state, odds)
     return state, profit
 
 
@@ -155,7 +161,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
             state = 'won' if won else 'lost'
         else:
             state, actual = 'pending', None
-        profit = round(pick['price'] - 1, 2) if state == 'won' else -1 if state == 'lost' else None
+        profit = _slip_profit(state, pick['price'])
         why = _featured_why(report, pick)
         buffer = _featured_buffer(report, pick)
         out.append({'id': f'nba:{day}:{tag}:featured', 'day': day, 'event_name': tag.replace('_', ' @ '),

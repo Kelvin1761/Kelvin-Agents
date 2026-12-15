@@ -24,6 +24,11 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+_NBA_SKILL = Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"
+if str(_NBA_SKILL) not in sys.path:
+    sys.path.insert(0, str(_NBA_SKILL))
+from nba_engine.slips.payout import expected_value  # noqa: E402  single EV definition
+
 
 SCHEMA_VERSION = 2
 NBA_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) NBA Analysis$")
@@ -207,7 +212,7 @@ def _nba_leg(leg: Dict[str, Any], reference: Dict[str, Any]) -> Dict[str, Any]:
             "model_probability": probability,
             "edge": rounded(probability - market_probability)
             if probability is not None and market_probability is not None else None,
-            "expected_value": rounded(probability * price - 1) if probability is not None and price else None,
+            "expected_value": rounded(expected_value(probability, price)) if probability is not None and price else None,
             "coefficient_of_variation": _safe_float(reference.get("cov")),
         },
     }
@@ -285,7 +290,7 @@ def nba_combos(
                        quote_expires_at=quote.get("expires_at"))
             row["metrics"].update(
                 model_probability=joint,
-                expected_value=None if joint is None else joint * combined_odds - 1,
+                expected_value=None if joint is None else expected_value(joint, combined_odds),
                 correlation_penalty=combo.get("correlation_penalty"),
                 product_of_leg_prices=combo.get("product_of_leg_prices"),
             )

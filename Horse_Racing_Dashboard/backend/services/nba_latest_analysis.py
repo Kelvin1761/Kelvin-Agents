@@ -6,6 +6,11 @@ import math
 from pathlib import Path
 import sys
 
+_NBA_SKILL = Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"
+if str(_NBA_SKILL) not in sys.path:
+    sys.path.insert(0, str(_NBA_SKILL))
+from nba_engine.slips.payout import expected_value  # noqa: E402  single EV definition
+
 NBA_DIR = Path(__file__).resolve().parents[3] / '.agents/skills/nba'
 
 
@@ -78,7 +83,7 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
                 markets = [{'player': row.get('player'), 'market': row.get('market'), 'line': row.get('line'),
                             'odds': row['price'], 'model_probability': row['p_final'],
                             'l10_hit_rate': row.get('p_l10_base_rate'),
-                            'expected_value': row['p_final']*row['price']-1} for row in legs]
+                            'expected_value': expected_value(row['p_final'], row['price'])} for row in legs]
                 markets.sort(key=lambda row: (-row['expected_value'], str(row['player']), str(row['market']), row['line']))
                 reviews = []
                 for item in sidecar.get('review_candidates', [])[:3]:

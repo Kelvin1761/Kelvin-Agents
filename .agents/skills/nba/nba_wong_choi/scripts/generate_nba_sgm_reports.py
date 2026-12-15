@@ -22,6 +22,11 @@ from pathlib import Path
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+NBA_SKILL = Path(__file__).resolve().parents[2]
+if str(NBA_SKILL) not in sys.path:
+    sys.path.insert(0, str(NBA_SKILL))
+from nba_engine.slips.payout import expected_value
+
 SIDECAR_SUFFIX = ".market_legs.json"
 LABELS = {"pts": "PTS", "reb": "REB", "ast": "AST", "fg3m": "3PM"}
 
@@ -55,8 +60,8 @@ def banker_leg(sidecar):
     legs = [l for l in (combo or {}).get("legs") or [] if l.get("p_final") is not None and l.get("price")]
     if not legs:
         return None
-    best = max(legs, key=lambda l: l["p_final"] * l["price"] - 1)
-    return f"{_desc(best)} @{best['price']:g} (EV {100 * (best['p_final'] * best['price'] - 1):+.1f}%)"
+    best = max(legs, key=lambda l: expected_value(l["p_final"], l["price"] ))
+    return f"{_desc(best)} @{best['price']:g} (EV {100 * (expected_value(best['p_final'], best['price'])):+.1f}%)"
 
 
 def combo_lines(sidecar):
@@ -68,7 +73,7 @@ def combo_lines(sidecar):
     joint = combo.get("adjusted_joint_prob")
     out = [combo.get("heading") or f"🛡️ 組合 1 — 組合賠率 @{price}",
            f"   模型組合命中率 {_pct(joint)} | 真實 SGM 報價 @{price} | 模型 EV "
-           + ("—" if joint is None or not price else f"{100 * (joint * price - 1):+.1f}%")]
+           + ("—" if joint is None or not price else f"{100 * (expected_value(joint, price)):+.1f}%")]
     reference = {(l.get("player"), l.get("market"), l.get("line")): l for l in sidecar.get("legs") or []}
     for i, leg in enumerate(combo.get("legs") or [], 1):
         l10 = reference.get((leg.get("player"), leg.get("market"), leg.get("line")), {}).get("p_l10_base_rate")
