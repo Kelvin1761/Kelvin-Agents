@@ -18,12 +18,16 @@ def test_archive_copies_snapshots_and_moves_the_rest(tmp_path, monkeypatch):
     snap.mkdir(parents=True)
     (snap / "manifest.json").write_text('{"a": 1}')
     (source / "Game_A_B_Full_Analysis.md").write_text("report")
+    versions = source / "_results_brief_versions"
+    versions.mkdir()
+    (versions / "version.json").write_text("result evidence")
     before = _sha(snap / "manifest.json")
     monkeypatch.setattr(archive, "NBA_ANALYSIS", tmp_path / "archive")
     monkeypatch.setattr(archive, "emit", lambda status, day, msg, **kw: 0)
     assert archive._archive(source, tmp_path / "archive" / source.name, "2026-11-24") == 0
     dest = tmp_path / "archive" / source.name
     assert (dest / "Game_A_B_Full_Analysis.md").read_text() == "report"
+    assert (dest / "_results_brief_versions" / "version.json").read_text() == "result evidence"
     assert _sha(dest / "_prediction_snapshots" / "20261124-210000-1" / "manifest.json") == before
     assert _sha(snap / "manifest.json") == before                 # 證據原位留低、bytes 一樣
     assert not (source / "Game_A_B_Full_Analysis.md").exists()

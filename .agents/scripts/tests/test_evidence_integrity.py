@@ -49,3 +49,19 @@ class EvidenceIntegrityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_nba_results_archive_relocation(tmp_path, monkeypatch):
+    import wongchoi_paths
+    archive = tmp_path / 'archive'
+    day = '2026-12-02 NBA Analysis'
+    target = archive / day / '_results_brief_versions' / 'abc.json'
+    target.parent.mkdir(parents=True)
+    target.write_text('{}')
+    monkeypatch.setattr(wongchoi_paths, 'NBA_ANALYSIS', archive)
+    original = tmp_path / 'live' / day / '_results_brief_versions' / 'abc.json'
+    assert ei._resolver()(original) == target
+    rerun = archive / (day + ' rerun 123') / '_results_brief_versions' / 'abc.json'
+    rerun.parent.mkdir(parents=True)
+    target.rename(rerun)
+    assert ei._resolver()(original) == rerun

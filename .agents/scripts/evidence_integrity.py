@@ -46,6 +46,15 @@ def _resolver():
         if alt is not None and Path(alt).is_file():
             return alt
         parts = path.parts
+        if "_results_brief_versions" in parts:
+            i = parts.index("_results_brief_versions")
+            meeting = Path(*parts[:i])
+            if meeting.name.endswith(" NBA Analysis"):
+                root = wongchoi_paths.NBA_ANALYSIS
+                for folder in [root / meeting.name, *sorted(root.glob(f"{meeting.name} rerun *"))]:
+                    candidate = folder / Path(*parts[i:])
+                    if candidate.is_file():
+                        return candidate
         if "_prediction_snapshots" in parts:
             i = parts.index("_prediction_snapshots")
             meeting = Path(*parts[:i])

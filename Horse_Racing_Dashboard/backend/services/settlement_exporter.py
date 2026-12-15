@@ -20,6 +20,8 @@ from .multisport_exporter import export_nba_snapshot, nba_no_firewall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"))
 from nba_game_void import combo_outcome, game_void_reason
+from nba_results_brief import EVIDENCE_ARCHIVE_FROM, results_brief_bytes_by_sha
+from nba_daily_auto import nba_market_ledger
 
 
 SETTLED_MAP = {
@@ -363,92 +365,125 @@ def export_nba_settlements(analysis_dir: Path) -> Dict[str, Any]:
             "warnings": ["nba_analysis_directory_not_found"],
         }
     result_paths = sorted(analysis_dir.glob("Results_Brief_*.json"))
-    if not result_paths:
-        return {
-            "sport": "nba",
-            "generated_at": _utc_now(),
-            "validation_status": "unavailable",
-            "settlements": [],
-            "warnings": ["nba_results_brief_not_found"],
-        }
-    result_path = result_paths[-1]
+    current_path = result_paths[-1] if result_paths else None
+    current_error = None
     try:
-        results = json.loads(result_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        results = {}
-    if results.get("index_partial"):
-        return {"sport": "nba", "generated_at": _utc_now(), "validation_status": "unavailable",
-                "settlements": [], "warnings": ["nba_results_index_partial"]}
-    # Settlement grades picks that were already frozen/published; it is not a
-    # publication decision, so a later change to a firewall rule must not stop
-    # a finished day from being graded.
+        current_results = json.loads(current_path.read_bytes()) if current_path else {}
+    except OSError as exc:
+        current_error = exc
+        current_results = {}
+    except ValueError:
+        current_results = {}
     snapshot = export_nba_snapshot(
         analysis_dir.parent, target_date=date_match.group(1), firewall=nba_no_firewall,
         include_legacy_strategies=True,
     )
+    rows = nba_market_ledger.read_rows(nba_market_ledger.read_root(), date_match.group(1))
+    def canonical_tag(value):
+        return "_".join(_canonical_nba_team(team) for team in str(value).split("_"))
+
+    ledger = {}
+    for row in rows:
+        if row.get("row_type") != "settlement":
+            continue
+        key = (canonical_tag(row.get("game_tag") or ""), _normalise_name(row.get("player") or ""),
+               str(row.get("market") or "").lower(), row.get("line"), row.get("side") or "over")
+        ledger.setdefault(key, row)
     settlements: List[Dict[str, Any]] = []
     warnings: List[str] = []
+    source_files = {current_path.name} if current_path else set()
     for recommendation in snapshot.get("recommendations") or []:
-        game = _find_nba_game(results, recommendation.get("event_name") or "")
-        if not game:
-            warnings.append(f"nba_result_game_unmatched:{recommendation.get('id')}")
-            continue
-        game_void = game_void_reason(game)
-        if not game_void and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I):
-            warnings.append(f"nba_result_unconfirmed:{recommendation.get('id')}")
-            continue
-        if game_void:
-            legs = []
-            status = "void"
-        elif recommendation.get("bet_type") == "combo":
-            resolved = [
-                _settle_nba_leg(game, leg, result_path.name)
-                for leg in recommendation.get("legs") or []
-            ]
-            if not resolved or any(leg is None for leg in resolved):
-                warnings.append(f"nba_combo_leg_unresolved:{recommendation.get('id')}")
-                continue
-            legs = [leg for leg in resolved if leg is not None]
-            outcomes = {"won": "hit", "lost": "miss", "void": "void", "pending": "unresolved"}
-            state = combo_outcome([outcomes.get(leg.get("status"), "unresolved") for leg in legs])
-            status = {"win": "won", "loss": "lost", "void": "void", "pending": "pending"}[state]
+        event = recommendation.get("event_name") or ""
+        tag = canonical_tag("_".join(part.strip() for part in event.split("@")))
+        if recommendation.get("bet_type") == "combo":
+            requested = recommendation.get("legs") or []
         else:
-            contract = recommendation.get("settlement_contract") or {}
-            leg = _settle_nba_leg(
-                game,
-                {
-                    **contract,
-                    "selection": recommendation.get("selection"),
-                    "market": recommendation.get("market"),
-                    "odds": recommendation.get("odds"),
-                },
-                result_path.name,
-            )
-            if not leg:
-                warnings.append(f"nba_single_unresolved:{recommendation.get('id')}")
-                continue
+            requested = [{**(recommendation.get("settlement_contract") or {}),
+                          "selection": recommendation.get("selection"),
+                          "market": recommendation.get("market"), "odds": recommendation.get("odds")}]
+        resolved = []
+        reason = None
+        refs = []
+        unverified = False
+        for leg in requested:
+            stat = str(leg.get("stat") or "").lower()
+            stat = {"3pm": "fg3m"}.get(stat, stat)
+            key = (tag, _normalise_name(leg.get("player") or ""), stat, leg.get("line"), "over")
+            row = ledger.get(key)
+            sha = row.get("results_sha256") if row else None
+            try:
+                match = results_brief_bytes_by_sha(analysis_dir, sha) if sha else None
+            except OSError:
+                warnings.append(f"evidence_missing:{recommendation.get('id')}:{sha}")
+                break
+            settled = nba_market_ledger._aware(row.get("settled_at")) if row else None
+            historical = bool(settled and settled.astimezone(nba_market_ledger.SYDNEY).date().isoformat() < EVIDENCE_ARCHIVE_FROM)
+            if row and not match and not historical:
+                warnings.append(f"evidence_missing:{recommendation.get('id')}:{sha}")
+                break
+            if row and not match:
+                unverified = True
+            if match:
+                path, raw = match
+                try:
+                    results = json.loads(raw)
+                    if not isinstance(results, dict) or results.get("index_partial"):
+                        raise ValueError("invalid or partial results")
+                except (OSError, ValueError):
+                    warnings.append(f"evidence_missing:{recommendation.get('id')}:{sha}")
+                    break
+            else:
+                if current_error:
+                    warnings.append(f"evidence_missing:{recommendation.get('id')}:{sha}")
+                    break
+                if not current_path or current_results.get("index_partial"):
+                    warnings.append("nba_results_index_partial" if current_path else "nba_results_brief_not_found")
+                    break
+                path, results = current_path, current_results
+            game = _find_nba_game(results, event)
+            if not game:
+                warnings.append(f"nba_result_game_unmatched:{recommendation.get('id')}")
+                break
+            game_void = game_void_reason(game)
+            if not game_void and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I):
+                warnings.append(f"nba_result_unconfirmed:{recommendation.get('id')}")
+                break
+            ref = str(path.relative_to(analysis_dir))
+            source_files.add(ref)
+            refs.append(ref)
+            if game_void:
+                reason = game_void
+                resolved.append({"status": "void", "settlement_ref": ref})
+            else:
+                outcome = _settle_nba_leg(game, leg, ref)
+                if outcome is None:
+                    warnings.append(f"nba_{'combo_leg' if recommendation.get('bet_type') == 'combo' else 'single'}_unresolved:{recommendation.get('id')}")
+                    break
+                resolved.append(outcome)
+        if not requested or len(resolved) != len(requested):
+            continue
+        if recommendation.get("bet_type") == "combo":
+            outcomes = {"won": "hit", "lost": "miss", "void": "void", "pending": "unresolved"}
+            state = combo_outcome([outcomes.get(leg.get("status"), "unresolved") for leg in resolved])
+            status = {"win": "won", "loss": "lost", "void": "void", "pending": "pending"}[state]
+            legs = [] if reason else resolved
+        else:
             legs = []
-            status = leg["status"]
-        settlements.append(
-            {
-                "source_id": recommendation["id"],
-                "sport": "nba",
-                "status": status,
-                "legs": legs,
-                "source": "nba_reflector",
-                "source_ref": result_path.name,
-                "reason": game_void or "NBA Results Brief box-score settlement",
-                "settled_at": _utc_now(),
-                "idempotency_key": (
-                    f"nba:{date_match.group(1)}:{recommendation['id']}:{status}"
-                ),
-            }
-        )
+            status = resolved[0]["status"]
+        settlement = {
+            "source_id": recommendation["id"], "sport": "nba", "status": status,
+            "legs": legs, "source": "nba_reflector", "source_ref": refs[0],
+            "reason": reason or "NBA Results Brief box-score settlement", "settled_at": _utc_now(),
+            "idempotency_key": f"nba:{date_match.group(1)}:{recommendation['id']}:{status}",
+        }
+        if unverified:
+            settlement["evidence_unverified"] = True
+        settlements.append(settlement)
     return {
         "sport": "nba",
         "generated_at": _utc_now(),
         "validation_status": "valid" if settlements else "unavailable",
         "settlements": settlements,
         "warnings": warnings,
-        "source_files": [result_path.name],
+        "source_files": sorted(source_files),
     }

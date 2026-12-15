@@ -44,6 +44,7 @@ from nba_schedule import canonical_team_abbr, canonical_game_tag, events_for_syd
 from nba_game_void import game_final_seen, game_void_reason  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
+from nba_results_brief import write_results_brief  # noqa: E402
 
 
 def _us_day(game_date_file):
@@ -777,9 +778,7 @@ def main():
 
     # Save
     out_path = os.path.join(target_dir, f'Results_Brief_{game_date_file}.json')
-    with open(out_path+'.tmp', 'w', encoding='utf-8') as f:
-        json.dump(brief, f, ensure_ascii=False, indent=2)
-    os.replace(out_path+'.tmp', out_path)
+    write_results_brief(out_path, brief)
 
     print(f"\n{'=' * 60}")
     print(f"🏆 完成！{len(results)} 場賽果已擷取")

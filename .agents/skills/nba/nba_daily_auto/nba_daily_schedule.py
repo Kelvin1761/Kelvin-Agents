@@ -2323,6 +2323,11 @@ def health_payload(target_date: str) -> tuple[dict[str, Any], int]:
         "live_dir": str(live_dir(target_date)),
         "archive_root": str(NBA_ANALYSIS),
     }
+    archives = archived_dirs(target_date)
+    if len(archives) == 1:
+        payload["warnings"] = market_ledger.missing_results_evidence(archives[0], target_date)
+    elif not archives:
+        payload["warnings"] = market_ledger.missing_results_evidence(live_dir(target_date), target_date)
     if not reachable:
         payload["status"] = "degraded"
         payload["reason"] = "schedule_unavailable"

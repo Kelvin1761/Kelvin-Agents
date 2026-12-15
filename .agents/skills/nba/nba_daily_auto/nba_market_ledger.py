@@ -829,6 +829,26 @@ def _excluded(row: Mapping[str, Any], exclusions: set[tuple]) -> bool:
     return (day, None) in exclusions or (day, row.get("game_tag")) in exclusions
 
 
+def missing_results_evidence(folder: Path, target_date: str, *, root: Path | None = None) -> list[str]:
+    """Read-only diagnostics for ledger result hashes that cannot be verified."""
+    sys.path.insert(0, str(NBA_SKILL))
+    from nba_results_brief import results_brief_by_sha
+    rows = read_rows(root or read_root(), target_date)
+    hashes = {str(row["results_sha256"]) for row in rows
+              if row.get("row_type") in {"settlement", "sgm_value_settlement"}
+              and row.get("results_sha256")}
+    warnings = []
+    for sha in sorted(hashes):
+        try:
+            found = results_brief_by_sha(folder, sha)
+        except OSError as exc:  # unreadable evidence is a warning, never a health crash
+            warnings.append(f"nba_results_evidence_unreadable:{sha}:{type(exc).__name__}")
+            continue
+        if found is None:
+            warnings.append(f"nba_results_evidence_missing:{sha}")
+    return warnings
+
+
 def settle(
     target_date: str,
     results_path: Path,
