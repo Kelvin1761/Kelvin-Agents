@@ -9,6 +9,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hkjc_daily_schedule as schedule  # noqa: E402
@@ -127,9 +129,26 @@ def test_weekly_message_carries_the_line(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "results_db_reconcile_section", lambda: "")
     monkeypatch.setattr(schedule, "first_section_forward_section", lambda state: "\n\n🏇 前速 forward：stub")
     monkeypatch.setattr(schedule, "official_injury_forward_section", lambda state: "")
-    monkeypatch.setattr(schedule, "forward_tracker_section", lambda state, path: "")
+    monkeypatch.setattr(schedule.forward_tracker, "judge_ready", lambda *a, **k: [])
+    monkeypatch.setattr(schedule, "forward_tracker_remind", lambda *a: None)
+    monkeypatch.setattr(schedule.forward_tracker, "section", lambda *a, **k: "")
     monkeypatch.setattr(schedule, "win_tracking_section", lambda: "")
     monkeypatch.setattr(schedule, "notify", lambda message, **_k: sent.append(message) or True)
     code = schedule.run_weekly({}, tmp_path / "state.json", tmp_path / "gate.json")
     assert code == schedule.EXIT_OK
-    assert sent and sent[0].endswith("🏇 前速 forward：stub")
+    assert schedule.run_weekly_forward(tmp_path / "state.json") == schedule.EXIT_OK
+    assert len(sent) == 2
+    assert sent[0].startswith("📊 HKJC 每週模型 review\n")
+    assert sent[1].endswith("🏇 前速 forward：stub")
+
+
+def test_weekly_interrupted_before_review_leaves_recovery_marker(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("interrupted")
+    monkeypatch.setattr(schedule, "run_cmd", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        schedule.run_weekly({}, path, tmp_path / "gate.json")
+    state = schedule.load_state(path)
+    assert state["weekly_forward_pending"]
+    assert "last_weekly_review" not in state
