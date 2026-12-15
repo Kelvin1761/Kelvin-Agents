@@ -23,11 +23,13 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import fcntl
 import html
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -129,7 +131,8 @@ def load_day(day: str, root: Path | None = None) -> list[dict]:
     for path in sorted(folder.glob("*.json.gz")) if folder.exists() else []:
         try:
             out.append(json.loads(gzip.decompress(path.read_bytes()).decode("utf-8")))
-        except (OSError, ValueError):
+        except Exception as exc:  # damaged gzip/JSON must not stop capture
+            print(f"⚠️ 手機分段頁讀取失敗 {path}: {exc}", file=sys.stderr)
             continue
     return out
 
@@ -186,13 +189,87 @@ def au_events(payload: dict) -> list[dict]:
     return out
 
 
+def result_events(payload: dict) -> tuple[list[dict], int]:
+    """AllRacing R = resulted; absent status is unknown, never assumed resulted."""
+    events, unknown = [], 0
+    for block in payload.get("dates") or []:
+        for section in block.get("sections") or []:
+            if section.get("raceType") != "horse":
+                continue
+            for meeting in section.get("meetings") or []:
+                if meeting.get("regionName") != "Australia":
+                    continue
+                for ev in meeting.get("events") or []:
+                    if not ev.get("id") or not ev.get("raceNumber"):
+                        continue
+                    trial_text = " ".join(str(item.get(key) or "") for item in (meeting, ev)
+                                          for key in ("name", "eventName", "meetingName", "type", "raceType"))
+                    if (meeting.get("isTrial") or ev.get("isTrial")
+                            or re.search(r"\btrials?\b", trial_text, re.I)):
+                        continue
+                    code = ev.get("statusCode")
+                    if code not in ("R", "B"):
+                        unknown += 1
+                    if code == "R":
+                        events.append({"event_id": int(ev["id"]), "venue": meeting.get("name") or "",
+                                       "race": int(ev["raceNumber"])})
+    return events, unknown
+
+
+def write_coverage(base: Path, day: str, expected: list[dict], unknown: int,
+                   started_at: str, interrupted: bool) -> None:
+    """Serialize the read/union/write transaction across concurrent fetches."""
+    folder = base / "_coverage"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / f"{day}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _write_coverage_locked(base, day, expected, unknown, started_at, interrupted)
+
+
+def _write_coverage_locked(base: Path, day: str, expected: list[dict], unknown: int,
+                           started_at: str, interrupted: bool) -> None:
+    dest = base / "_coverage" / f"{day}.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous = json.loads(dest.read_text(encoding="utf-8"))
+        old = previous.get("expected", [])
+    except FileNotFoundError:
+        old = []
+    incoming_empty = not expected  # 今次名單空：唔可以靠舊並集當 100%
+    by_id = {int(e["event_id"]): e for e in old + expected}
+    expected = sorted(by_id.values(), key=lambda e: e["event_id"])
+    records = {r.get("event_id"): r for r in load_day(day, base.parent) if r.get("event_id") in by_id}
+    captured = [e for e in expected if e["event_id"] in records]
+    missing = [e for e in expected if e["event_id"] not in records]
+    runs = [run for record in records.values() for runner in record.get("runners", [])
+            for run in runner.get("runs", [])]
+    rates = {f"{field}.{col}": (sum((run.get(field) or {}).get(col) is None for run in runs) / len(runs)
+                                if runs else None)
+             for field in ("split", "kmh") for col in COLS}
+    payload = {"day": day, "source": "Sportsbet AllRacing: Australian horse events statusCode=R",
+               "unknown_status_count": unknown, "expected_unknown": bool(unknown or incoming_empty or not expected), "expected": expected, "captured": captured,
+               "missing": missing, "coverage": len(captured) / len(expected) if expected else None,
+               "missing_rates": rates, "missing_rate_denominator": len(runs),
+               "missing_rate_scope": "parsed historical runner runs in captured pages",
+               "started_at": started_at, "updated_at": datetime.now().isoformat(timespec="seconds"),
+               "interrupted": interrupted}
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{day}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(name, dest)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
 def in_window(now: datetime) -> bool:
     return WINDOW[0] <= now.hour < WINDOW[1]
 
 
 def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sleep, now=datetime.now,
           root: Path | None = None, force_window: bool = False, log=print, days: list[str] | None = None,
-          only_analysed: bool = False) -> dict:
+          only_analysed: bool = False, coverage_only: bool = False) -> dict:
     """抓前一日至前 days_back 日（≥ FORWARD_START）未有嘅場次；`days` 畀咗就照呢個清單（回填用）。
     任何非 200／逾時／內容唔啱即停；過咗 09:00 即停。`only_analysed` = 只抓我哋有 Logic 嘅場次。"""
     status = {"started_at": now().isoformat(timespec="seconds"), "fetched": 0, "skipped_existing": 0,
@@ -202,6 +279,12 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
         return status
     base = store_dir(root)
     requests_made = 0
+
+    def save_coverage(day, expected, unknown, interrupted):
+        try:
+            write_coverage(base, day, expected, unknown, status["started_at"], interrupted)
+        except Exception as exc:  # coverage is advisory; never interrupt the fetch
+            log(f"⚠️ {day} coverage 寫入／讀取失敗: {type(exc).__name__}: {exc}")
 
     def polite():
         nonlocal requests_made
@@ -227,28 +310,47 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
         if not force_window and not in_window(now()):
             status.update(state="window_closed", stop_reason=f"{WINDOW[1]:02d}:00 時間窗已過")
             return status
-        polite()
-        try:
-            resp = session.get(API.format(day=day), timeout=30)
-        except Exception as exc:  # noqa: BLE001 — 任何網絡錯誤都即停
-            status.update(state="stopped", stop_reason=f"AllRacing {day}: {type(exc).__name__}")
-            return status
-        if resp.status_code != 200:
-            status.update(state="stopped", stop_reason=f"AllRacing {day}: HTTP {resp.status_code}")
-            return status
-        try:
-            events = au_events(resp.json())
-        except ValueError:
-            status.update(state="stopped", stop_reason=f"AllRacing {day}: 唔係 JSON")
-            return status
+        if coverage_only:
+            try:
+                previous = json.loads((base / "_coverage" / f"{day}.json").read_text(encoding="utf-8"))
+                if previous["day"] != day:
+                    raise ValueError("coverage 日期不符")
+                events = previous["missing"]
+                expected, unknown = previous["expected"], previous["unknown_status_count"]
+                if not isinstance(events, list) or not isinstance(expected, list):
+                    raise ValueError("coverage 名單無效")
+                if any(not isinstance(e, dict) or "event_id" not in e for e in events + expected):
+                    raise ValueError("coverage 名單項目無效")
+            except Exception as exc:  # advisory read failure cannot determine a safe backfill
+                log(f"⚠️ {day}: 冇有效 coverage，無法確定缺場: {type(exc).__name__}")
+                continue
+        else:
+            polite()
+            try:
+                resp = session.get(API.format(day=day), timeout=30)
+            except Exception as exc:  # noqa: BLE001 — 任何網絡錯誤都即停
+                status.update(state="stopped", stop_reason=f"AllRacing {day}: {type(exc).__name__}")
+                return status
+            if resp.status_code != 200:
+                status.update(state="stopped", stop_reason=f"AllRacing {day}: HTTP {resp.status_code}")
+                return status
+            try:
+                payload = resp.json()
+                events = au_events(payload)
+                expected, unknown = result_events(payload)
+            except ValueError:
+                status.update(state="stopped", stop_reason=f"AllRacing {day}: 唔係 JSON")
+                return status
         folder.mkdir(parents=True, exist_ok=True)
         if only_analysed:
             events = [ev for ev in events if matches_analysed(ev, wanted)]
             listed.write_text(json.dumps(events, ensure_ascii=False), encoding="utf-8")
+        else:
+            save_coverage(day, expected, unknown, True)
         got = 0
         for ev in events:
             target = folder / f"{ev['event_id']}.json.gz"
-            if target.exists():
+            if target.exists() or (coverage_only and (folder / f"{ev['event_id']}.html.gz").exists()):
                 status["skipped_existing"] += 1
                 continue
             if status["fetched"] >= max_pages:
@@ -278,8 +380,12 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
             target.write_bytes(gzip.compress(json.dumps(record, ensure_ascii=False).encode("utf-8")))
             status["fetched"] += 1
             got += 1
+            if not only_analysed:
+                save_coverage(day, expected, unknown, True)
             log(f"{day} {ev['venue']} R{ev['race']} {len(record['runners'])} runners")
         status["days"][day] = got
+        if not only_analysed:
+            save_coverage(day, expected, unknown, False)
     return status
 
 
@@ -289,7 +395,7 @@ def main(argv=None) -> int:
     f = sub.add_parser("fetch")
     f.add_argument("--days-back", type=int, default=8)
     f.add_argument("--max-pages", type=int, default=None)
-    f.add_argument("--backfill", action="store_true", help=f"EXP-20261120-87：回填 {BACKFILL_FROM} → {BACKFILL_TO}")
+    f.add_argument("--backfill", nargs="?", const="legacy", help="指定最近 7 日賽日只補缺場；不帶日期執行舊回填")
     f.add_argument("--status", default="")
     f.add_argument("--force-window", action="store_true", help="只供人手測試；排程唔好用")
     p = sub.add_parser("parse")
@@ -300,10 +406,19 @@ def main(argv=None) -> int:
         return 0
     from curl_cffi import requests  # 同 claw_sportsbet_form 一樣嘅 client
 
-    max_pages = args.max_pages or (BACKFILL_MAX_PAGES if args.backfill else 180)
+    recent_backfill = bool(args.backfill and args.backfill != "legacy")
+    if recent_backfill:
+        try:
+            age = (date.today() - date.fromisoformat(args.backfill)).days
+        except ValueError:
+            ap.error("--backfill 日期須為 YYYY-MM-DD")
+        if not 1 <= age <= 7:
+            ap.error("--backfill 只接受過去 7 日嘅賽日")
+    max_pages = args.max_pages or (BACKFILL_MAX_PAGES if args.backfill == "legacy" else 180)
     status = fetch(days_back=args.days_back, max_pages=max_pages, today=date.today(),
                    session=requests.Session(impersonate="chrome120"), force_window=args.force_window,
-                   days=backfill_days() if args.backfill else None, only_analysed=args.backfill)
+                   days=[args.backfill] if recent_backfill else backfill_days() if args.backfill else None,
+                   only_analysed=args.backfill == "legacy", coverage_only=recent_backfill)
     status["finished_at"] = datetime.now().isoformat(timespec="seconds")
     if args.status:
         Path(args.status).parent.mkdir(parents=True, exist_ok=True)

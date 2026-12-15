@@ -536,6 +536,49 @@ def mobile_sectionals_advisories(day: str, *, root: Path | None = None,
     return out
 
 
+def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]:
+    """Recent seven completed race days; missing legacy records are informational."""
+    try:
+        today = date.fromisoformat(day)
+    except ValueError:
+        return ["⚠️ 手機分段 coverage 日期無效"]
+    if root is None:
+        from wongchoi_paths import AU_RACING
+        root = Path(AU_RACING)
+    folder = Path(root) / "AU_Mobile_Sectionals" / "_coverage"
+    out, old = [], []
+    for back in range(1, 8):
+        d = (today - timedelta(days=back)).isoformat()
+        path = folder / f"{d}.json"
+        if d < "2026-12-16":
+            old.append(d)
+            continue
+        if not path.exists():
+            if d < "2026-12-16":
+                old.append(d)
+            else:
+                out.append(f"⚠️ 手機分段 {d} 冇 coverage 記錄")
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            expected, missing = data["expected"], data["missing"]
+            if not isinstance(expected, list) or not isinstance(missing, list):
+                raise ValueError("invalid lists")
+            rate = (len(expected) - len(missing)) / len(expected) if expected else None
+            if missing or (rate is not None and rate < 0.9):
+                out.append(f"⚠️ 手機分段 {d} 覆蓋 {rate:.0%}，缺 {len(missing)} 場"
+                           if rate is not None else f"⚠️ 手機分段 {d} 缺 {len(missing)} 場")
+            if data.get("expected_unknown") or data.get("unknown_status_count") or not expected:
+                out.append(f"ℹ️ 手機分段 {d} 預期名單未明，未知狀態 {data.get('unknown_status_count', 0)} 場")
+            if data.get("interrupted"):
+                out.append(f"⚠️ 手機分段 {d} 抓取中斷")
+        except (OSError, ValueError, KeyError, TypeError):
+            out.append(f"⚠️ 手機分段 {d} coverage 讀取失敗")
+    if old:
+        out.append(f"ℹ️ 手機分段舊日子不評估 coverage：{'、'.join(old)}")
+    return out
+
+
 def quality_issues(day: str) -> tuple[list[str], list[str]]:
     """`(阻塞, best-effort)`。
 
@@ -559,6 +602,7 @@ def quality_issues(day: str) -> tuple[list[str], list[str]]:
     advisories.extend(yesterday_odds_advisories(day))
     advisories.extend(snapshot_headroom_advisories())
     advisories.extend(mobile_sectionals_advisories(day))
+    advisories.extend(mobile_coverage_advisories(day))
     return blocking, advisories
 
 

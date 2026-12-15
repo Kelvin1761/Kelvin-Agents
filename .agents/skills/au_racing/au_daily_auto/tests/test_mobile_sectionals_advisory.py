@@ -49,3 +49,29 @@ def test_missing_status_file_speaks_up(tmp_path):
     out = H.mobile_sectionals_advisories("2026-11-24", root=tmp_path, status_path=tmp_path / "nope.json",
                                          now=datetime(2026, 11, 24, 10))
     assert any("冇狀態檔" in x for x in out)
+
+
+def test_coverage_health_legacy_missing_incomplete_and_complete(tmp_path):
+    folder = tmp_path / "AU_Mobile_Sectionals" / "_coverage"
+    folder.mkdir(parents=True)
+    out = H.mobile_coverage_advisories("2026-12-17", root=tmp_path)
+    assert any("⚠️" in x and "2026-12-16" in x for x in out)
+    assert any("ℹ️" in x and "2026-12-15" in x for x in out)
+    path = folder / "2026-12-16.json"
+    path.write_text(json.dumps({"expected": [1, 2], "missing": [2], "interrupted": False}))
+    out = H.mobile_coverage_advisories("2026-12-17", root=tmp_path)
+    assert any("⚠️" in x and "缺 1 場" in x for x in out)
+    path.write_text(json.dumps({"expected": [1, 2], "missing": [], "interrupted": False}))
+    out = H.mobile_coverage_advisories("2026-12-17", root=tmp_path)
+    assert not any("⚠️" in x for x in out)
+
+
+def test_coverage_old_missing_and_corrupt_are_never_warnings(tmp_path):
+    folder = tmp_path / "AU_Mobile_Sectionals" / "_coverage"
+    folder.mkdir(parents=True)
+    (folder / "2026-12-15.json").write_text(json.dumps({"expected": [1], "missing": [1], "interrupted": True}))
+    (folder / "2026-12-14.json").write_text("broken")
+    (folder / "2026-12-16.json").write_text(json.dumps({"expected": [], "missing": [], "expected_unknown": True}))
+    out = H.mobile_coverage_advisories("2026-12-17", root=tmp_path)
+    assert not any("⚠️" in x for x in out)
+    assert any("ℹ️" in x and "2026-12-16" in x and "未明" in x for x in out)

@@ -85,6 +85,43 @@ def test_fetch_stops_on_first_bad_page_without_retry(tmp_path):
     assert saved["venue"] == "Moe" and saved["race"] == 1 and saved["runners"][0]["name"] == "Fast & Free"
 
 
+def test_coverage_interrupted_union_and_backfill(tmp_path):
+    payload = json.loads(json.dumps(ALLR))
+    events = payload["dates"][0]["sections"][0]["meetings"][0]["events"]
+    for event in events:
+        event["statusCode"] = "R"
+    session = _Session([_Resp(200, payload=payload), _Resp(200, GOOD), _Resp(403)])
+    kwargs = dict(days_back=1, max_pages=50, today=date(2026, 11, 20), root=tmp_path,
+                  sleep=lambda _: None, now=EARLY, log=lambda *_: None)
+    ams.fetch(session=session, **kwargs)
+    path = tmp_path / "AU_Mobile_Sectionals" / "_coverage" / "2026-11-19.json"
+    first = json.loads(path.read_text())
+    assert first["interrupted"] and len(first["expected"]) == 2
+    assert [e["event_id"] for e in first["missing"]] == [12]
+    assert first["missing_rate_denominator"] == 1 and first["missing_rates"]["split.Fnsh"] == 0
+    assert first["missing_rates"]["split.1000m"] == 1
+    session = _Session([_Resp(200, GOOD)])
+    ams.fetch(session=session, days=["2026-11-19"], coverage_only=True, **kwargs)
+    assert len(session.urls) == 1 and session.urls[0].endswith("/mobile/12/1/")
+    done = json.loads(path.read_text())
+    assert not done["interrupted"] and done["coverage"] == 1 and not done["missing"]
+    assert len(done["captured"]) == 2
+    # A later incomplete API response cannot erase earlier expected races.
+    ams.write_coverage(path.parent.parent, "2026-11-19", [done["expected"][0]], 0, "run", False)
+    assert len(json.loads(path.read_text())["expected"]) == 2
+
+
+def test_result_event_status_is_explicit():
+    payload = json.loads(json.dumps(ALLR))
+    events = payload["dates"][0]["sections"][0]["meetings"][0]["events"]
+    events[0]["statusCode"] = "R"
+    events[1]["statusCode"] = "B"
+    selected, unknown = ams.result_events(payload)
+    assert [e["event_id"] for e in selected] == [11] and unknown == 0
+    del events[1]["statusCode"]
+    assert ams.result_events(payload)[1] == 1
+
+
 def test_fetch_stops_on_timeout_and_short_body(tmp_path):
     s = _Session([_Resp(200, payload=ALLR), TimeoutError("t")])
     st = ams.fetch(days_back=1, max_pages=50, today=date(2026, 11, 20), session=s, sleep=lambda _x: None,
@@ -219,3 +256,97 @@ def test_backfill_status_does_not_look_at_results_until_complete(tmp_path, monke
     assert st["state"] == "evaluated" and st["evaluation"] == {"verdict": "X"} and called == [1]
     B.main(["--data-root", str(tmp_path), "--output", str(out)])        # 凍結：唔會再判
     assert called == [1]
+
+
+def test_coverage_failures_are_advisory(tmp_path, monkeypatch):
+    folder = tmp_path / "AU_Mobile_Sectionals" / "2026-11-19"
+    folder.mkdir(parents=True)
+    (folder / "999.json.gz").write_bytes(gzip.compress(b"{}")[:-3])
+    (folder / "998.json.gz").write_bytes(gzip.compress(b"broken json"))
+    warnings = []
+    s = _Session([_Resp(200, payload=ALLR), _Resp(200, GOOD), _Resp(200, GOOD)])
+    monkeypatch.setattr(ams, "write_coverage", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    st = ams.fetch(days_back=1, max_pages=5, today=date(2026, 11, 20), session=s,
+                   sleep=lambda _: None, now=EARLY, root=tmp_path, log=warnings.append)
+    assert st["state"] == "ok" and st["fetched"] == 2
+    assert any("coverage" in x for x in warnings)
+    assert len(ams.load_day("2026-11-19", tmp_path)) == 2
+
+
+def test_backfill_rejects_wrong_day_and_preserves_existing_pages(tmp_path):
+    base = tmp_path / "AU_Mobile_Sectionals"
+    folder = base / "2026-11-19"
+    folder.mkdir(parents=True)
+    coverage = base / "_coverage" / "2026-11-19.json"
+    coverage.parent.mkdir()
+    events = [{"event_id": n, "venue": "Moe", "race": n} for n in (11, 12, 13)]
+    data = {"day": "2026-11-18", "missing": events, "expected": events, "unknown_status_count": 0}
+    coverage.write_text(json.dumps(data))
+    kwargs = dict(days_back=1, max_pages=5, today=date(2026, 11, 20), root=tmp_path,
+                  days=["2026-11-19"], coverage_only=True, sleep=lambda _: None, now=EARLY)
+    s = _Session([])
+    assert ams.fetch(session=s, **kwargs)["state"] == "ok" and not s.urls
+    data["day"] = "2026-11-19"
+    coverage.write_text(json.dumps(data))
+    (folder / "11.json.gz").write_bytes(b"existing")
+    (folder / "12.html.gz").write_bytes(b"existing html")
+    s = _Session([_Resp(200, GOOD)])
+    assert ams.fetch(session=s, **kwargs)["fetched"] == 1
+    assert (folder / "11.json.gz").read_bytes() == b"existing"
+    assert (folder / "12.html.gz").read_bytes() == b"existing html"
+    assert "/13/" in s.urls[0]
+
+
+def test_result_events_excludes_trials_and_unknown_codes(tmp_path):
+    payload = json.loads(json.dumps(ALLR))
+    meeting = payload["dates"][0]["sections"][0]["meetings"][0]
+    meeting["events"] = [{"id": 1, "raceNumber": 1, "statusCode": "R", "name": "Barrier Trial"},
+                         {"id": 2, "raceNumber": 2, "statusCode": "X"},
+                         {"id": 3, "raceNumber": 3, "statusCode": "B"}]
+    assert ams.result_events(payload) == ([], 1)
+    ams.write_coverage(tmp_path, "2026-12-16", [], 1, "run", False)
+    assert json.loads((tmp_path / "_coverage/2026-12-16.json").read_text())["expected_unknown"]
+
+
+def test_coverage_union_is_locked_across_processes(tmp_path):
+    import multiprocessing
+    processes = [multiprocessing.Process(target=ams.write_coverage,
+                  args=(tmp_path, "2026-12-16", [{"event_id": n}], 0, "run", False))
+                 for n in range(12)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join()
+        assert process.exitcode == 0
+    data = json.loads((tmp_path / "_coverage/2026-12-16.json").read_text())
+    assert len(data["expected"]) == 12
+
+
+def test_corrupt_previous_coverage_is_not_overwritten(tmp_path):
+    path = tmp_path / "AU_Mobile_Sectionals/_coverage/2026-11-19.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("broken")
+    s = _Session([_Resp(200, payload=ALLR), _Resp(200, GOOD), _Resp(200, GOOD)])
+    logs = []
+    st = ams.fetch(days_back=1, max_pages=5, today=date(2026, 11, 20), session=s,
+                   sleep=lambda _: None, now=EARLY, root=tmp_path, log=logs.append)
+    assert st["state"] == "ok" and st["fetched"] == 2
+    assert path.read_text() == "broken" and any("coverage" in x for x in logs)
+
+
+def test_empty_current_list_is_unknown_even_with_full_old_union(tmp_path):
+    ams.write_coverage(tmp_path, "2026-12-16", [{"event_id": 1}], 0, "run", False)
+    ams.write_coverage(tmp_path, "2026-12-16", [], 0, "run", False)
+    assert json.loads((tmp_path / "_coverage/2026-12-16.json").read_text())["expected_unknown"]
+
+
+def test_backfill_skips_malformed_missing_entries(tmp_path):
+    base = tmp_path / "AU_Mobile_Sectionals"
+    (base / "2026-11-19").mkdir(parents=True)
+    coverage = base / "_coverage" / "2026-11-19.json"
+    coverage.parent.mkdir()
+    coverage.write_text(json.dumps({"day": "2026-11-19", "missing": [{}], "expected": [], "unknown_status_count": 0}))
+    logs, s = [], _Session([])
+    st = ams.fetch(days_back=1, max_pages=5, today=date(2026, 11, 20), root=tmp_path, days=["2026-11-19"],
+                   coverage_only=True, sleep=lambda _: None, now=EARLY, session=s, log=logs.append)
+    assert st["state"] == "ok" and not s.urls and any("coverage" in x for x in logs)
