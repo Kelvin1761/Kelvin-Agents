@@ -184,7 +184,7 @@ def _open_text_stream(path: Path, content=None):
     return io.TextIOWrapper(content, encoding='utf-8-sig', newline=''), False
 
 
-def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False, metadata_fields=frozenset(), scan_all_values=False):
+def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False, metadata_fields=frozenset(), scan_all_values=False, forbidden_dates=frozenset()):
     """Scan structured data recursively; unsupported formats require explicit override."""
     path = Path(path)
     suffix = path.suffix.lower()
@@ -209,6 +209,8 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
             unparsed += 1
             return
         parsed += 1
+        if day in forbidden_dates:
+            raise ValueError(f'禁止日期：{path} {key}={item}')
         if not allow_post_holdout and cutoff is not None and day > cutoff:
             raise ValueError(f'超出日期限制：{path} {key}={item}')
 
@@ -272,7 +274,7 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
     return {'path': str(path), 'has_date_field': has_date_field, 'parsed': parsed, 'unparsed': unparsed, 'unscanned': not has_date_field}
 
 
-def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False):
+def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False, forbidden_dates=frozenset()):
     unscanned = []
     with tarfile.open(path, 'r:gz') as archive:
         total = 0
@@ -290,12 +292,12 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
                     extracted = archive.extractfile(member)
                     try:
                         res = check_dates(member.name, cutoff, allow_unscanned, extracted, allow_post_holdout=allow_post_holdout,
-                                          metadata_fields=HKJC_STATIC_METADATA.get(member.name, frozenset()) if hkjc_static_metadata else frozenset(), scan_all_values=scan_all_values)
+                                          metadata_fields=HKJC_STATIC_METADATA.get(member.name, frozenset()) if hkjc_static_metadata else frozenset(), scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
                     finally:
                         if extracted is not None:
                             extracted.close()
                 else:
-                    res = check_dates(member.name, cutoff, allow_unscanned, allow_post_holdout=allow_post_holdout)
+                    res = check_dates(member.name, cutoff, allow_unscanned, allow_post_holdout=allow_post_holdout, forbidden_dates=forbidden_dates)
                 if res.get('unscanned'):
                     unscanned.append(member.name)
     if Path(path).stat().st_size > limit:
@@ -358,6 +360,7 @@ def run_job(args, runner=None):
 def _run_job(args, temp, runner):
     try:
         cutoff = date.fromisoformat(args.holdout_after)
+        forbidden_dates = frozenset(date.fromisoformat(x) for item in getattr(args, "holdout_dates", []) for x in item.split(","))
         scan_all_values = getattr(args, 'hkjc_static_metadata', False)
         allow_unscanned = getattr(args, 'allow_unscanned', False)
         if allow_unscanned and not args.title.strip():
@@ -376,7 +379,7 @@ def _run_job(args, temp, runner):
             item = copy_and_hash(source, snapshot)
             if snapshot.suffix.lower() == '.py':
                 scan_sensitive_file(snapshot)
-            scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values)
+            scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
             if scan_res.get('unscanned'):
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
@@ -402,7 +405,7 @@ def _run_job(args, temp, runner):
                         raise ValueError(f'資料夾超過 2GB：{root}')
                     groups.append(files)
                     files, total = [], 0
-                check_dates(p, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values)
+                check_dates(p, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
                 inputs.append(item)
                 files.append(p)
                 total += item['bytes']
@@ -413,14 +416,14 @@ def _run_job(args, temp, runner):
                 with tarfile.open(dest, 'w:gz') as archive:
                     for p in group:
                         archive.add(p, arcname=str(Path(root.name) / p.relative_to(root)), recursive=False)
-                unscanned_files.extend(check_tar(dest, MAX_BYTES, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values))
+                unscanned_files.extend(check_tar(dest, MAX_BYTES, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates))
                 archives.append((inspect_file(dest), '/content', 'input'))
         git_sha, dirty = None, False
         if args.repo_bundle:
             repo = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
             dest = temp / 'wc-repo.tar.gz'
             git_sha, dirty = build_bundle(repo, args.repo_bundle, dest, args.allow_dirty)
-            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values))
+            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates))
             archives.append((inspect_file(dest), '/content/repo', 'repo'))
         outputs = []
         for item in args.output:
@@ -549,7 +552,7 @@ def _run_job(args, temp, runner):
     after = delegate.read_colab_usage(runner=runner)
     record = {'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'inputs': inputs, 'archives': [x[0] for x in archives],
-              'holdout_after': args.holdout_after, 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
+              'holdout_after': args.holdout_after, 'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
               'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
               'seconds': round(time.time() - started, 1), 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
@@ -599,6 +602,7 @@ def main(argv=None):
     run.add_argument('--allow-unscanned', action='store_true')
     run.add_argument('--workdir', default='/content/repo')
     run.add_argument('--holdout-after', default='2024-07-31')
+    run.add_argument('--holdout-dates', action='append', default=[], help='逗號分隔禁止日期，可重複；同時保留截止日期守門')
     run.add_argument('--allow-post-holdout', action='store_true')
     run.add_argument('--hkjc-static-metadata', action='store_true', help='Allow only designated HKJC repo metadata dates')
     run.add_argument('--output', action='append', default=[])

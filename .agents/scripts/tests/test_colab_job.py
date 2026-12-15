@@ -542,3 +542,16 @@ def test_csv_with_spaced_date_column_blocks_post_holdout(tmp_path):
     f.write_text('Race Date,horse\n2024-01-01,a\n2025-02-01,b\n')
     with pytest.raises(ValueError):
         cj.check_dates(f, date(2024, 7, 31))
+
+
+def test_forbidden_dates_apply_even_with_cutoff_and_post_override(tmp_path):
+    from datetime import date
+    import json
+    import pytest
+    path = tmp_path / 'dev.jsonl'
+    path.write_text(json.dumps({'target_date': '2026-11-04'}) + '\n')
+    forbidden = {date(2026, 11, 2)}
+    job.check_dates(path, date(2026, 12, 7), forbidden_dates=forbidden)
+    path.write_text(json.dumps({'target_date': '2026-11-02'}) + '\n')
+    with pytest.raises(ValueError, match='禁止日期'):
+        job.check_dates(path, date(2026, 12, 7), allow_post_holdout=True, forbidden_dates=forbidden)

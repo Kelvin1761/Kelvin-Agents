@@ -720,3 +720,4 @@
 - [EXP-20261214-03](EXP-20261214-03-au-trial-current-prep.md) — AU 試閘只計今輪備戰（問題板 P1）：Δll +0.00043［+0.00024,+0.00063］、AUC −0.0013 → REJECT；舊備戰試閘有預測價值，問題板改標 design
 
 - [EXP-20261214-04 HKJC 外隊馬香港標準試上線及 forward 監察](EXP-20261214-04-hkjc-foreign-hk-standard.md)
+- [EXP-20261215-01](EXP-20261215-01-nba-stat-sweep-v3.md) — NBA 全統計掃描 v3：強 GLM 基準＋增量＋對位；B 層 2,780／A 層 1,328 測試全部 q≥0.05 → REJECT；強基準仍差過現有 S
