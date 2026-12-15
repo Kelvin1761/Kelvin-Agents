@@ -685,7 +685,7 @@ Deploy wrapper：
   `featured_records`（**唔入** `records`，所以 SGM 嗰行 ROI、穩膽停損、SGM 顯示都唔受影響）；21:00 card 同覆盤文字喺
   `nba_daily_auto/nba_featured_card.py`。改揀注規則 = 開新版本（新 `RULE`），唔准改舊版。
 - **朝早唔換注單（Kelvin 2026-12-01，取代 11-11 朝早更新）**：由 2026-12-02 賽日起，21:00 已出嘅 SGM 注單，朝早 final refresh
-  唔會替換、唔會作廢（多數注前一晚已落）；21:00 未有注單嘅場朝早先出就照記（`nba_tracking.NO_MORNING_CHANGE_FROM`）。
+  唔會替換、唔會作廢（多數注前一晚已落）；21:00 未有注單嘅場朝早都唔補記 —— SGM tracking 只認 production（21:00）快照（Kelvin 2026-12-01「只認 21:00」，87a82908；`nba_tracking.NO_MORNING_CHANGE_FROM`）；精選唔受影響。
   之前賽日嘅朝早更新紀錄（`morning_update`）照保留。SGM 卡同大細盤／網球一樣有 Sportsbet 連結（未結算先出）。
 - **S2 shadow（EXP-20261111-05）**：`nba_minutes.py` 計賽前時間特徵 → package `minutes_context` → 每條腿 `p_s2`（sidecar／ledger）。
   **唔入 `p_final`**；forward 判 MS2（S 份額 0.35）對現行 MS。
