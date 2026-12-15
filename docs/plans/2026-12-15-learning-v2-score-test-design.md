@@ -137,3 +137,21 @@ return lord.advance(state, proposal=proposal,
 ## Opus 拍板（2026-12-15）
 
 接受 `racing_dev_score_v1`：二元子組單邊 score test、賽日 wild sign-flip bootstrap、功效規劃 γ*=0.10、保留 50%／最低樣本門檻。舊固定傾側照原規則記帳唔重判。LORD α 衰減問題另案審議，今次唔改。
+
+## Monte Carlo 驗證（Opus 2026-12-15，Colab，只用 HKJC dev pack）
+
+結構：真 HKJC dev pack（352 日、3,323 場）；每日共同衝擊 sd 0.12 ＋ AR(1) 漂移（0.8，創新 sd 0.04）；
+傾斜加喺同 fitted ability 獨立嘅 `raw` 欄位（第一版加喺 ability>中位數，會被 walk-forward 斜率食咗，量唔到 power，已棄）。
+α = 0.0125，平均 information ≈ 764。
+
+| γ | 中／次數 | 實測 | 理論（獨立） |
+|---|---|---|---|
+| 0 | 5/300 | 1.67% ± 0.74% | 1.25% |
+| +0.05 | 15/100 | 15% | 19.5% |
+| +0.10 | 67/100 | 67% | 69.9% |
+| +0.20 | 100/100 | 100% | 99.95% |
+| −0.05／−0.10／−0.20 | 0/100 | 0% | ≈0 |
+
+判斷：錯判率喺 MC 誤差內（二項 P(X≥5 | n=300, p=0.0125) ≈ 0.32），日內相關＋序列相關下冇膨脹；
+power 貼近理論公式 Φ(γ√I − z)，所以 preflight power 可以照用。結果檔：外置碟
+`scratch/learning-v2-p25c/mc-hkjc/results-{A,B}.json`。
