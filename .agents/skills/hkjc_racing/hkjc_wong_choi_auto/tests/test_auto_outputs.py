@@ -536,6 +536,26 @@ class AutoOutputTests(unittest.TestCase):
         same_distance_only = {**weak_line, "same_distance_signal_score": 90}
         self.assertEqual(map_features_to_matrix_scores(same_distance_only)["form_line"], weak_scores["form_line"])
 
+    def test_formline_rating_prefix_ignores_ratio_label(self) -> None:
+        cases = [("✅✅ 極強", "elite", 88), ("✅ 強", "strong", 78),
+                 ("中強", "strong", 78), ("中弱", "weak", 54),
+                 ("❌ 弱", "weak", 54), ("無資料", "unknown", 60)]
+        for rating, signal, score in cases:
+            for label in ("強組比例", "對手強度分／有效對手數"):
+                with self.subTest(rating=rating, label=label):
+                    engine = RacingEngine({"_data": {"formline_strength": f"{rating} ({label}: 0/7)"}}, {})
+                    self.assertEqual(engine._formline_strength_signal(), signal)
+                    self.assertEqual(engine._formline_strength_score()[0], score)
+
+    def test_formline_20261213_minimal_regressions(self) -> None:
+        cases = [("R7 #5", "❌ 弱", 0, 54), ("R7 #4", "✅ 強", 2, 76),
+                 ("R9 #14", "無資料", 0, 60)]
+        for horse, rating, lower, expected in cases:
+            with self.subTest(horse=horse):
+                engine = RacingEngine({"_data": {"formline_strength": f"{rating} (對手強度分／有效對手數: 0/7)",
+                                                   "formline_lower_win_count": lower}}, {})
+                self.assertEqual(engine._formline_strength_score()[0], expected)
+
     def test_formline_strength_rewards_higher_class_follow_up_more_than_lower_class(self) -> None:
         base_horse = {
             "_data": {

@@ -594,13 +594,14 @@ class HorseFacts:
 
     def _formline_strength_signal(self):
         text = self._clean(self._value("formline_strength") or "")
-        if "極強" in text:
+        rating = text.split("(", 1)[0].split("（", 1)[0].strip(" ✅❌⚠️➖")
+        if rating == "極強":
             return "elite"
-        if "強" in text:
+        if rating in ("強", "中強"):
             return "strong"
-        if "弱" in text:
+        if rating in ("弱", "中弱"):
             return "weak"
-        if text and text != "N/A":
+        if rating and rating not in ("N/A", "無資料"):
             return "neutral"
         return "unknown"
 
