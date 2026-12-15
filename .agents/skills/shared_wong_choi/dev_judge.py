@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import learning_split
+import learning_specificity
 from learning_chain import canonical, atomic_replace
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
@@ -80,7 +81,13 @@ def triage(rows):
                 row['state'] = 'pending_pack'
                 row['dev_blocker'] = 'full historical dev pack builder unavailable'
             else:
-                row['dev_blocker'] = 'racing race-level completeness, preregistration and paired evaluator unverified'
+                reason = learning_specificity.validate(row, domain)
+                if reason is None:
+                    row['state'] = 'queued'
+                    row['dev_blocker'] = 'racing provenance, preregistration and paired evaluator unverified'
+                else:
+                    row['state'] = 'pending_review'
+                    row['dev_blocker'] = 'specificity: ' + reason
         output.append(row)
     return output
 
@@ -112,12 +119,15 @@ def run_queue(path, *, dry_run=True, limit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--control-root', required=True, type=Path)
+    parser.add_argument('--control-root', type=Path)
+    parser.add_argument('--queue', type=Path, help='explicit queue path')
     parser.add_argument('--limit', type=int)
     parser.add_argument('--build-pack', choices=('au', 'hkjc'))
     parser.add_argument('--apply', action='store_true', help='write pending states or pack; default is read-only')
     args = parser.parse_args(argv)
     if args.build_pack:
+        if args.control_root is None:
+            parser.error('--build-pack requires --control-root')
         pack = racing_pack(args.control_root, args.build_pack)
         summary = {k: v for k, v in pack.items() if k != 'records'}
         summary['record_count'] = len(pack['records'])
@@ -125,7 +135,9 @@ def main(argv=None):
             summary['pack_sha256'] = write_pack(args.control_root, args.build_pack)
         print(json.dumps(summary, ensure_ascii=False))
         return 0
-    path = args.control_root / 'learning' / 'hypothesis_queue.jsonl'
+    if args.queue is None and args.control_root is None:
+        parser.error('provide --queue or --control-root')
+    path = args.queue if args.queue is not None else args.control_root / 'learning' / 'hypothesis_queue.jsonl'
     if not path.exists():
         print(json.dumps({'error': 'queue missing', 'path': str(path)}))
         return 2

@@ -49,3 +49,40 @@ def test_paired_bootstrap_direction_and_validation():
     assert colab_job.paired_bootstrap(pairs, seed=7, iterations=1000) == result
     with pytest.raises(ValueError, match='duplicate'):
         colab_job.paired_bootstrap(pairs + [pairs[0]], seed=7)
+
+
+def test_queue_requires_specificity_and_explicit_path(tmp_path, monkeypatch, capsys):
+    proposal = {'id': 'valid', 'domain': 'hkjc', 'state': 'pending_review',
+                'field': 'speed_score', 'condition': {'distance': 1200},
+                'comparator': {'op': 'gt', 'value': 50}, 'direction': 'model_under',
+                'mechanism': 'speed', 'pit_safe': True}
+    path = tmp_path / 'queue.jsonl'
+    path.write_text(json.dumps(proposal) + '\n')
+    assert dev_judge.main(['--queue', str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)[0]['state'] == 'queued'
+    assert json.loads(path.read_text())['state'] == 'pending_review'
+    dev_judge.main(['--queue', str(path), '--apply'])
+    assert json.loads(path.read_text())['state'] == 'queued'
+
+
+def test_replay_respects_frozen_dates_and_does_not_decode_later_record(tmp_path, monkeypatch):
+    import replay_dev_pack as packs
+    day = '2024-07-14'
+    replay = tmp_path / 'hk.jsonl'
+    race = {'date': day, 'meeting': 'm', 'race': 1, 'venue': '沙田', 'distance': 1200,
+            'awt': False, 'picks': [1], 'horses': [{'n': 1, 'pos': 1, 'f': {'speed_score': 60}}]}
+    replay.write_text(json.dumps(race) + '\n' + '{"date": "2024-08-01", invalid later content\n')
+    monkeypatch.setattr(packs.learning_split, 'read_split', lambda *args: {'keys': [day], 'manifest_sha256': 'a' * 64})
+    pack = packs.build(tmp_path, 'hkjc', replay)
+    assert pack['race_count'] == 1
+    assert pack['records'][0]['rows'][0]['features']['speed_score'] == 60
+
+
+def test_au_replay_is_not_opened_when_frozen_dates_differ(tmp_path):
+    import replay_dev_pack as packs
+    folder = tmp_path / 'pack'
+    folder.mkdir()
+    (folder / 'manifest.json').write_text(json.dumps({'dev_end': '2026-11-23', 'dev_dates_count': 1}))
+    (folder / 'dev_dates.json').write_text(json.dumps(['2026-11-23']))
+    with pytest.raises(ValueError, match='replay not opened'):
+        list(packs.au_records(tmp_path, {'2026-11-19'}))
