@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261216-05](EXP-20261216-05-au-combo-zero-place.md) | 2026-12-16 | AU | 合作過零上名配搭 | **未開（功效不足）**：理想訊號 PASS 0.4（gap 2.5pp）；姓名漏配 0.04% 唔係成因 |
 | [EXP-20261216-04](EXP-20261216-04-nba-midband-forward-deferred.md) | 2026-12-16 | NBA | 中間機率帶殘差 | **暫緩**：本月已有假設 forward；自動 DSL 配額口徑待確認 |
 | [EXP-20261216-03](EXP-20261216-03-au-wet-track-forward-deferred.md) | 2026-12-16 | AU | 濕地好手殘差 | **暫緩**：本月已有四個假設 arm；自動 DSL 配額口徑待確認 |
 | [EXP-20261214-05](EXP-20261214-05-nba-featured-buffer-balanced.md) | 2026-12-14 | NBA | 精選帶方向緩衝及平衡揀注 | **協議草稿，未啟動**：探索結果未證實；shadow 持久化、評估器及 tracker 未接好 |
