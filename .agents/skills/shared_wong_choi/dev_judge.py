@@ -1,0 +1,279 @@
+"""V2 dev-pack staging and queue triage; no model or holdout access.
+
+The existing sealed racing exports are accepted only as inputs; a matched date
+index does not establish race-level completeness or point-in-time provenance.
+Consequently this module cannot issue dev_supported/dev_rejected verdicts yet.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+import learning_split
+import learning_specificity
+from learning_chain import canonical, atomic_replace
+
+DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+
+
+def racing_pack(root, domain):
+    """Copy a verified sealed dev export, checking every frozen date is present."""
+    if domain not in ('au', 'hkjc'):
+        raise ValueError('racing pack unavailable for domain')
+    split = learning_split.read_split(root, domain)
+    rows, digest = learning_split.read_dev(root, domain, with_digest=True)
+    expected = set(split['keys'])
+    if not expected or {row.get('date') for row in rows} != expected:
+        raise ValueError('sealed dev export does not cover every frozen dev date')
+    identities = []
+    for row in rows:
+        meeting, race = row.get('meeting'), row.get('race')
+        if not isinstance(meeting, str) or not meeting or race is None or isinstance(race, (dict, list, bool)):
+            raise ValueError('missing racing identity')
+        identities.append((row['date'], meeting, str(race)))
+    if len(identities) != len(set(identities)):
+        raise ValueError('duplicate racing identity')
+    return {'schema_version': 2, 'domain': domain,
+            'created_at': datetime.now(timezone.utc).isoformat(),
+            'source': {'kind': 'sealed_dev_export', 'sha256': digest,
+                       'split_manifest_sha256': split['manifest_sha256']},
+            'coverage': 'all sealed dates present; race completeness and PIT provenance unverified',
+            'records': rows}
+
+
+def write_pack(root, domain):
+    """Build from verified inputs and write once without altering older splits."""
+    pack = racing_pack(root, domain)
+    target = learning_split._reject_symlinks(Path(root) / 'learning' / 'splits_v2' / (domain + '.dev.json'))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = (canonical(pack) + '\n').encode()
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        from learning_chain import fsync_dir
+        fsync_dir(target.parent)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return hashlib.sha256(raw).hexdigest()
+
+
+def triage(rows):
+    """Preserve research drafts: neither unsupported packs nor drafts get judged."""
+    seen = set()
+    output = []
+    for original in rows:
+        row = dict(original)
+        identity, domain = row.get('id'), row.get('domain')
+        if not isinstance(identity, str) or not identity or identity in seen or domain not in DOMAINS:
+            raise ValueError('invalid or duplicate queue identity/domain')
+        seen.add(identity)
+        if row.get('state') in ('pending_review', 'pending_pack'):
+            if domain in ('nba', 'tennis'):
+                row['state'] = 'pending_pack'
+                row['dev_blocker'] = 'full historical dev pack builder unavailable'
+            else:
+                reason = learning_specificity.validate(row, domain)
+                if reason is None:
+                    row['state'] = 'queued'
+                    row['dev_blocker'] = 'racing provenance, preregistration and paired evaluator unverified'
+                else:
+                    row['state'] = 'pending_review'
+                    row['dev_blocker'] = 'specificity: ' + reason
+        output.append(row)
+    return output
+
+
+def run_queue(path, *, dry_run=True, limit=None):
+    path = Path(path)
+    if not path.exists():
+        return []
+    # The factory and this writer share one lock; never truncate the lock file.
+    def process():
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError('limit must be positive')
+        count = len(rows) if limit is None else min(limit, len(rows))
+        updated = triage(rows[:count])
+        # Detect duplicate IDs across the entire queue before any write.
+        ids = [r.get('id') for r in rows]
+        if len(set(ids)) != len(ids):
+            raise ValueError('duplicate queue identity')
+        if not dry_run:
+            atomic_replace(path, ''.join(canonical(r) + '\n' for r in updated + rows[count:]).encode())
+        return updated
+    if dry_run:
+        return process()
+    with path.with_name('hypothesis_queue.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return process()
+
+
+def select_structured(rows, per_domain=3):
+    """Select eligible drafts deterministically; selection is not a judgment."""
+    if type(per_domain) is not int or per_domain < 1:
+        raise ValueError('invalid selection count')
+    seen = set()
+    eligible = {'au': [], 'hkjc': []}
+    for row in rows:
+        identity, domain = row.get('id'), row.get('domain')
+        if not isinstance(identity, str) or not identity or identity in seen or domain not in DOMAINS:
+            raise ValueError('invalid or duplicate queue identity/domain')
+        seen.add(identity)
+        score = row.get('priority_score')
+        if domain not in eligible or row.get('state') != 'pending_review':
+            continue
+        if type(score) not in (int, float) or not __import__('math').isfinite(score):
+            raise ValueError('invalid priority score')
+        if learning_specificity.validate(row, domain) is None:
+            eligible[domain].append(row)
+    selected = []
+    for domain in ('au', 'hkjc'):
+        ranked = sorted(eligible[domain], key=lambda row: (-row['priority_score'], row['id']))
+        if len(ranked) < per_domain:
+            raise ValueError('insufficient eligible ' + domain + ' drafts')
+        selected.extend(ranked[:per_domain])
+    return selected
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--control-root', type=Path)
+    parser.add_argument('--queue', type=Path, help='explicit queue path')
+    parser.add_argument('--limit', type=int)
+    parser.add_argument('--select-structured', action='store_true', help='read-only priority selection of three AU and three HKJC drafts')
+    parser.add_argument('--build-pack', choices=('au', 'hkjc'))
+    parser.add_argument('--apply', action='store_true', help='write pending states or pack; default is read-only')
+    args = parser.parse_args(argv)
+    if args.build_pack:
+        if args.control_root is None:
+            parser.error('--build-pack requires --control-root')
+        pack = racing_pack(args.control_root, args.build_pack)
+        summary = {k: v for k, v in pack.items() if k != 'records'}
+        summary['record_count'] = len(pack['records'])
+        if args.apply:
+            summary['pack_sha256'] = write_pack(args.control_root, args.build_pack)
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
+    if args.queue is None and args.control_root is None:
+        parser.error('provide --queue or --control-root')
+    path = args.queue if args.queue is not None else args.control_root / 'learning' / 'hypothesis_queue.jsonl'
+    if not path.exists():
+        print(json.dumps({'error': 'queue missing', 'path': str(path)}))
+        return 2
+    if args.select_structured:
+        if args.apply or args.limit is not None:
+            parser.error('--select-structured is read-only and cannot use --limit')
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        print(json.dumps(select_structured(rows), ensure_ascii=False))
+        return 0
+    print(json.dumps(run_queue(path, dry_run=not args.apply, limit=args.limit), ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+
+
+def walk_forward_probabilities(records, *, allowed_dates):
+    """Fit the market ruler's pure ability model on strictly earlier dev days."""
+    import sys
+    from collections import defaultdict
+    import numpy as np
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts'))
+    import market_ruler
+    allowed = set(allowed_dates)
+    if not allowed or any(r.get('date') not in allowed for r in records):
+        raise ValueError('date outside dev whitelist')
+    by_day = defaultdict(list)
+    identities = set()
+    for race in records:
+        key = (race['date'], race['meeting'], str(race['race']))
+        if key in identities:
+            raise ValueError('duplicate race')
+        identities.add(key)
+        rows = race['rows']
+        abilities = [row.get('ability', row.get('raw')) for row in rows]
+        if len(rows) < 2 or any(type(x) not in (int, float) or not np.isfinite(x) for x in abilities):
+            continue
+        winners = [i for i, row in enumerate(rows) if row.get('pos') == 1]
+        if len(winners) != 1:
+            continue
+        a = np.asarray(abilities, dtype=float)
+        z = (a - a.mean()) / a.std() if a.std() else np.zeros(len(a))
+        by_day[race['date']].append((race, {'z': z, 'logp': np.zeros(len(a)), 'win': winners[0]}))
+    days = sorted(by_day)
+    training = []
+    output = []
+    theta = None
+    for j, day in enumerate(days):
+        if j >= market_ruler.WARMUP_DAYS:
+            if theta is None or (j - market_ruler.WARMUP_DAYS) % market_ruler.REFIT_EVERY == 0:
+                theta = market_ruler._fit(market_ruler._win_nll, [0., 0.], training, True)
+            for race, model in by_day[day]:
+                logits = theta[1] * model['z']
+                weights = np.exp(logits - logits.max())
+                probabilities = weights / weights.sum()
+                output.append({**race, 'rows': [dict(row, win_probability=float(p))
+                                               for row, p in zip(race['rows'], probabilities)]})
+        training.extend(model for _, model in by_day[day])
+    return output
+
+
+def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000):
+    """Research-only fixed tilt, block bootstrap, simulation power and LORD accounting."""
+    import numpy as np
+    import dev_paired
+    import colab_job
+    import lord
+    if simulations < 1 or bootstrap_iterations < 100:
+        raise ValueError('insufficient simulation or bootstrap iterations')
+    dev_paired.validate_selection(proposal)
+    try:
+        dev_paired.validate_comparator(proposal)
+    except ValueError:
+        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'unsupported_comparator'}}, state
+    identity = lord.fingerprint(proposal)
+    if identity in state['fingerprints']:
+        raise ValueError('duplicate hypothesis fingerprint')
+    alpha = lord.next_alpha(state)
+    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
+    if bootstrap_iterations is None:
+        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
+    fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
+    candidates = []
+    for race in fitted:
+        candidate = dev_paired.candidate_distribution(race, proposal)
+        if candidate is not None:
+            candidates.append((race, *candidate))
+    days = sorted({race['date'] for race, _, _ in candidates})
+    if len(days) < 2:
+        return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
+                'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'insufficient_data'}}, state
+    day_idx = {day: i for i, day in enumerate(days)}
+    day_ids = np.array([day_idx[race['date']] for race, _, _ in candidates])
+    rng = np.random.default_rng(seed)
+    indices = rng.integers(0, len(days), size=(bootstrap_iterations, len(days)))
+    losses = [np.log(np.array([row['win_probability'] for row in race['rows']]) / q)
+              for race, _, q in candidates]
+    observed = np.array([v[next(i for i, row in enumerate(race['rows']) if row.get('pos') == 1)]
+                         for (race, _, _), v in zip(candidates, losses)])
+    boot, p = colab_job.bootstrap_samples(day_ids, observed, indices)
+    power_hits = 0
+    for _ in range(simulations):
+        values = np.array([v[rng.choice(len(q), p=q)] for (_, _, q), v in zip(candidates, losses)])
+        _, simulated_p = colab_job.bootstrap_samples(day_ids, values, indices)
+        power_hits += int(simulated_p <= alpha)
+    power = power_hits / simulations
+    state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
+    return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
+            'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],
+            'p': p, 'lord': decision, 'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state

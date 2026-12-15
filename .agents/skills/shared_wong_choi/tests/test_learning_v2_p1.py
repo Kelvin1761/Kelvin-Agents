@@ -49,13 +49,13 @@ def test_dev_inventory_completeness_and_holdout(tmp_path):
         inv.freeze(tmp_path, changed)
 
 
-def test_au_official_partition_and_tennis_cutoff():
+def test_au_replay_index_and_tennis_cutoff():
     days = ['2026-08-05', '2026-08-06', '2026-08-07', '2026-08-08']
     selected = inv.au_dates(days, as_of=date(2026, 9, 1))
     kw = {'as_of': date(2026, 9, 1), 'source_sha256': 'a' * 64, 'au_date_index': days}
     inv.build('au', [{'id': d} for d in selected], selected, **kw)
-    with pytest.raises(ValueError, match='date_partitions'):
-        inv.build('au', [{'id': d} for d in days], days, **kw)
+    with pytest.raises(ValueError, match='replay date index'):
+        inv.build('au', [{'id': d} for d in days[:-1]], days[:-1], **kw)
     with pytest.raises(ValueError, match='non-dev'):
         inv.build('tennis', [{'id': 'x', 'date': '2026-12-01'}], ['x'], as_of=date(2026, 12, 1), source_sha256='b'*64)
 
@@ -259,3 +259,10 @@ def test_market_metadata_and_rulers(tmp_path):
         assert entry['pit_safe'] and entry['market_input']
         result = factory.build_queue(tmp_path, domain, {'items': []}, as_of=datetime.now(timezone.utc), limit=2)
         assert all(row['market_input'] and 'market' in row['ruler'] for row in result['created'])
+
+
+@pytest.mark.parametrize('day', ['2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'])
+def test_nba_inventory_excludes_registered_holdout_dates(day):
+    with pytest.raises(ValueError, match='holdout'):
+        inv.build('nba', [{'id': '101', 'date': day, 'historical_odds_available': False}],
+                  ['101'], as_of=date(2026, 12, 1), source_sha256='a' * 64)

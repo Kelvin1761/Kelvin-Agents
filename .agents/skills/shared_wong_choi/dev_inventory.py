@@ -13,7 +13,10 @@ import learning_split
 from learning_chain import Chain, canonical
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+AU_REPLAY_END = date(2026, 11, 23)
 CUTOFF = date(2026, 12, 1)  # same boundary as learning_split for sports
+# EXP-20261103-15-nba-rebuild-formula-protocol.md, frozen evaluation dates.
+NBA_HOLDOUT_DAYS = frozenset(('2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'))
 
 
 def _day(s):
@@ -39,7 +42,7 @@ def au_dates(date_index, *, as_of):
     for day in dates:
         if _day(day) > as_of or day < '2026-08-05':
             raise ValueError('future or outside AU date index')
-    return learning_split.au_dev_dates(dates)
+    return [day for day in dates if _day(day) <= AU_REPLAY_END]
 
 
 def hkjc_seasons():
@@ -67,12 +70,14 @@ def build(domain, records, expected_ids, *, as_of, source_sha256, au_date_index=
             if _day(value) > as_of or value < '2026-08-05':
                 raise ValueError('invalid AU dev day')
         if au_date_index is None or ids != au_dates(au_date_index, as_of=as_of):
-            raise ValueError('AU IDs do not match date_partitions')
+            raise ValueError('AU IDs do not match replay date index')
     else:
         for row in rows:
             day = _day(row.get('date'))
             if day >= CUTOFF or day > as_of:
                 raise ValueError('future or non-dev sports date')
+            if domain == 'nba' and day.isoformat() in NBA_HOLDOUT_DAYS:
+                raise ValueError('NBA holdout day excluded from dev')
             if domain == 'nba' and not re.fullmatch(r'\d+', row['id']):
                 raise ValueError('NBA identity must be ESPN game ID')
             if domain == 'nba' and type(row.get('historical_odds_available')) is not bool:
