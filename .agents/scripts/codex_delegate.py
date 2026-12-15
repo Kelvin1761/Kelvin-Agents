@@ -850,55 +850,132 @@ GRADES = ("accepted", "rework", "redo")
 
 
 def grade_summary(days: int = 14, entries: list[dict] | None = None) -> dict[str, dict[str, int]]:
-    """按模型計收貨評分：grade 記錄經 run_ts 對返 run 嘅模型。"""
+    """按模型計收貨評分：grade 記錄經 thread_id 或 run_ts 對返 run 嘅模型。"""
     entries = _ledger_entries() if entries is None else entries
     cutoff = time.time() - days * 86400
-    runs = {e.get("ts"): e for e in entries if e.get("type") != "grade"}
+    runs_by_ts: dict = {}
+    runs_by_thread: dict = {}
+    for e in entries:
+        if e.get("type") != "grade":
+            runs_by_ts.setdefault(e.get("ts"), []).append(e)
+            if e.get("thread_id"):
+                runs_by_thread[e["thread_id"]] = e
     latest: dict = {}
     for e in entries:  # 同一次 run 評咗幾次，只計最後一次
         if e.get("type") == "grade" and e.get("ts", 0) >= cutoff:
-            latest[e.get("run_ts")] = e
+            tid = e.get("thread_id")
+            if tid:
+                key: tuple = ("thread", tid)
+            else:
+                cands = runs_by_ts.get(e.get("run_ts")) or []
+                if len(cands) == 1 and cands[0].get("thread_id"):
+                    key = ("thread", cands[0]["thread_id"])
+                elif len(cands) > 1 and e.get("title"):
+                    key = ("ts_title", e.get("run_ts"), e.get("title"))
+                else:
+                    key = ("ts", e.get("run_ts"))
+            latest[key] = e
     out: dict[str, dict[str, int]] = {}
     for e in latest.values():
-        run = runs.get(e.get("run_ts"))
+        run = runs_by_thread.get(e["thread_id"]) if e.get("thread_id") else None
+        if run is None:
+            cands = runs_by_ts.get(e.get("run_ts")) or []
+            run = cands[-1] if cands else None
         model = e.get("model") or (run or {}).get("model") or "?"
         row = out.setdefault(model, {})
         row[e["grade"]] = row.get(e["grade"], 0) + 1
     return out
 
 
+def _format_grade_collision(ts_label, candidates: list[dict], *, reason: str) -> str:
+    lines = [f"⛔ ts={ts_label} 有 {len(candidates)} 個 run {reason}，請貼完整 ts 或改用 --thread："]
+    for c in candidates:
+        tid = c.get("thread_id") or "(無)"
+        title = c.get("title") or "(無)"
+        lines.append(
+            f"  - thread_id={tid} | title={title} | role={c.get('role') or '?'} "
+            f"| model={c.get('model') or '?'} | ts={c.get('ts')}"
+        )
+    return "\n".join(lines)
+
+
 def cmd_grade(args) -> int:
+    run_arg = getattr(args, "run", None)
+    thread_arg = getattr(args, "thread", None)
+    title_arg = getattr(args, "title", None)
+    selectors = [name for name, val in (("--run", run_arg), ("--thread", thread_arg), ("--title", title_arg))
+                 if val is not None]
+    if len(selectors) > 1:
+        print(f"⛔ --run、--thread、--title 只准揀一個（畀咗：{'、'.join(selectors)}）", file=sys.stderr)
+        return 2
+
     entries = _ledger_entries()
     all_runs = [e for e in entries if e.get("type") != "grade"]
     runs = [e for e in all_runs if e.get("ok")]
     if not runs:
         print("⛔ 記帳入面冇成功嘅 run 可以評", file=sys.stderr)
         return 2
-    if args.run in (None, "last"):
-        target = runs[-1]
+
+    if thread_arg is not None:
+        if not thread_arg.strip():
+            print("⛔ --thread 唔可以係空", file=sys.stderr)
+            return 2
+        matches = [e for e in runs if e.get("thread_id") == thread_arg]
+        if not matches:
+            print(f"⛔ 搵唔到 thread_id={thread_arg} 嘅成功 run", file=sys.stderr)
+            return 2
+        if len(matches) > 1:
+            print(f"⛔ thread_id={thread_arg} 有 {len(matches)} 個 run 重複", file=sys.stderr)
+            return 2
+        target = matches[0]
+    elif title_arg is not None:
+        if not title_arg.strip():
+            print("⛔ --title 唔可以係空", file=sys.stderr)
+            return 2
+        matches = [e for e in runs if e.get("title") == title_arg]
+        if not matches:
+            print(f"⛔ 搵唔到 title=「{title_arg}」嘅成功 run", file=sys.stderr)
+            return 2
+        target = max(enumerate(matches), key=lambda p: (float(p[1].get("ts") or 0), p[0]))[1]
     else:
-        try:
-            ts = float(args.run)
-        except ValueError:
-            print("⛔ --run 要係 run 嘅 ts（status --json 或者記帳入面）或者 last", file=sys.stderr)
+        if run_arg in (None, "last"):
+            target = runs[-1]
+        else:
+            try:
+                ts = float(run_arg)
+            except ValueError:
+                print("⛔ --run 要係 run 嘅 ts（status --json 或者記帳入面）或者 last", file=sys.stderr)
+                return 2
+            # 揀最接近嗰個：並行開嘅 run ts 可以只差 0.0002 秒（2026-11-30 評錯人）。
+            near = sorted((abs(float(e.get("ts", 0)) - ts), i) for i, e in enumerate(runs))
+            near = [(d, i) for d, i in near if d < 1e-3]
+            target = runs[near[0][1]] if near else None
+            exact = [i for d, i in near if d <= 1e-9]
+            if len(exact) > 1 or (len(near) > 1 and near[0][0] > 1e-9):
+                print(_format_grade_collision(run_arg, [runs[i] for _, i in near], reason="重複或太接近"),
+                      file=sys.stderr)
+                return 2
+            if target is None:
+                print(f"⛔ 搵唔到 ts={run_arg} 嘅 run", file=sys.stderr)
+                return 2
+        dups = [e for e in all_runs if e.get("ts") == target.get("ts")]
+        if len(dups) > 1:
+            print(_format_grade_collision(target.get("ts"), dups, reason="重複"), file=sys.stderr)
             return 2
-        # 揀最接近嗰個：並行開嘅 run ts 可以只差 0.0002 秒（2026-11-30 評錯人）。
-        near = sorted((abs(float(e.get("ts", 0)) - ts), i) for i, e in enumerate(runs))
-        near = [(d, i) for d, i in near if d < 1e-3]
-        target = runs[near[0][1]] if near else None
-        exact = [i for d, i in near if d <= 1e-9]
-        if len(exact) > 1 or (len(near) > 1 and near[0][0] > 1e-9):
-            print(f"⛔ ts={args.run} 有 {len(near)} 個 run 重複或太接近，請貼完整 ts", file=sys.stderr)
-            return 2
-        if target is None:
-            print(f"⛔ 搵唔到 ts={args.run} 嘅 run", file=sys.stderr)
-            return 2
-    dup_count = sum(1 for e in all_runs if e.get("ts") == target.get("ts"))
-    if dup_count > 1:
-        print(f"⛔ ts={target.get('ts')} 有 {dup_count} 個 run 重複，請貼完整 ts", file=sys.stderr)
-        return 2
-    entry = {"type": "grade", "ts": time.time(), "run_ts": target["ts"], "grade": args.grade,
-             "note": args.note or "", "model": target.get("model"), "role": target.get("role")}
+
+    entry = {
+        "type": "grade",
+        "ts": time.time(),
+        "run_ts": target["ts"],
+        "grade": args.grade,
+        "note": args.note or "",
+        "model": target.get("model"),
+        "role": target.get("role"),
+    }
+    if target.get("thread_id"):
+        entry["thread_id"] = target["thread_id"]
+    if target.get("title"):
+        entry["title"] = target["title"]
     if append_ledger(entry) is None:
         print("⛔ 記帳寫唔到", file=sys.stderr)
         return 1
@@ -2139,6 +2216,8 @@ def main(argv: list[str] | None = None) -> int:
     gr = sub.add_parser("grade", help="收貨評分：accepted（收貨）／rework（要改）／redo（重做）")
     gr.add_argument("grade", choices=GRADES)
     gr.add_argument("--run", help="run 嘅 ts；預設 last（最近一次成功 run）")
+    gr.add_argument("--thread", help="run 嘅 thread_id（同秒並行撞 ts 時用）")
+    gr.add_argument("--title", help="完整 title（揀最近一次同名成功 run）")
     gr.add_argument("--note")
     gr.set_defaults(func=cmd_grade)
     args = parser.parse_args(argv)

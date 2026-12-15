@@ -546,6 +546,70 @@ class TeamSplitTest(unittest.TestCase):
             self.assertIn("完整 ts", err2.getvalue())
             self.assertEqual(cd.grade_summary(), {})
 
+    def test_grade_cli_by_thread_disambiguates_same_ts(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}):
+            cd.append_ledger({
+                "ts": 200.0, "role": "grunt", "model": "m1", "ok": True,
+                "thread_id": "th-1", "title": "任務甲",
+            })
+            cd.append_ledger({
+                "ts": 200.0, "role": "sprint", "model": "m2", "ok": True,
+                "thread_id": "th-2", "title": "任務乙",
+            })
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(cd.main(["grade", "accepted", "--run", "200.0"]), 2)
+            msg = err.getvalue()
+            self.assertIn("th-1", msg)
+            self.assertIn("th-2", msg)
+            self.assertIn("任務甲", msg)
+            self.assertIn("任務乙", msg)
+            self.assertIn("--thread", msg)
+
+            self.assertEqual(cd.main(["grade", "accepted", "--thread", "th-1"]), 0)
+            self.assertEqual(cd.grade_summary(), {"m1": {"accepted": 1}})
+            self.assertEqual(cd.main(["grade", "rework", "--thread", "th-2"]), 0)
+            self.assertEqual(cd.grade_summary(), {"m1": {"accepted": 1}, "m2": {"rework": 1}})
+            # 同一個 thread_id 重評只計最後一次，唔影響同 ts 另一單
+            self.assertEqual(cd.main(["grade", "redo", "--thread", "th-1"]), 0)
+            self.assertEqual(cd.grade_summary(), {"m1": {"redo": 1}, "m2": {"rework": 1}})
+            self.assertEqual(cd.main(["grade", "accepted", "--thread", "th-missing"]), 2)
+
+    def test_grade_cli_by_title_picks_latest(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}):
+            cd.append_ledger({"ts": 100.0, "role": "sprint", "model": "old", "ok": True, "title": "修 bug"})
+            cd.append_ledger({"ts": 300.0, "role": "sprint", "model": "newest", "ok": True, "title": "修 bug"})
+            cd.append_ledger({"ts": 200.0, "role": "sprint", "model": "mid", "ok": True, "title": "修 bug"})
+            cd.append_ledger({"ts": 400.0, "role": "sprint", "model": "other", "ok": True, "title": "修 bug 2"})
+            self.assertEqual(cd.main(["grade", "accepted", "--title", "修 bug"]), 0)
+            self.assertEqual(cd.grade_summary(), {"newest": {"accepted": 1}})
+            # 只接受完整 title，唔接受前綴
+            self.assertEqual(cd.main(["grade", "accepted", "--title", "修"]), 2)
+
+    def test_grade_cli_rejects_multiple_selectors(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}):
+            cd.append_ledger({
+                "ts": 100.0, "role": "grunt", "model": "m1", "ok": True,
+                "thread_id": "th-1", "title": "任務甲",
+            })
+            combos = [
+                ["grade", "accepted", "--run", "100.0", "--thread", "th-1", "--title", "任務甲"],
+                ["grade", "accepted", "--run", "100.0", "--thread", "th-1"],
+                ["grade", "accepted", "--run", "100.0", "--title", "任務甲"],
+                ["grade", "accepted", "--thread", "th-1", "--title", "任務甲"],
+            ]
+            for argv in combos:
+                err = io.StringIO()
+                with mock.patch("sys.stderr", err):
+                    self.assertEqual(cd.main(argv), 2)
+                self.assertIn("只准揀一個", err.getvalue())
+            self.assertEqual(cd.grade_summary(), {})
+
     def test_quick_falls_back_to_luna_when_gemini_paused(self):
         with tempfile.TemporaryDirectory() as tmp, \
              mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \
