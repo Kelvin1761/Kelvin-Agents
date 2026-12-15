@@ -1,0 +1,206 @@
+from copy import deepcopy
+import json
+
+import pytest
+
+from nba_engine.slips import adapters, ledger, reconcile
+
+
+@pytest.fixture
+def groups():
+    def row(kind):
+        return {'id': kind, 'day': '2026-12-14', 'game_tag': kind, 'rule': 'v1',
+                'odds': 2.5, 'stake': 1, 'state': 'pending', 'profit': None,
+                'legs': [{'player': 'Player A', 'line': 10, 'price': 1.5, 'state': 'pending'}]}
+    return {k: [row(k)] for k in ('sgm', 'featured', 'ladbrokes', 'return')}
+
+
+def test_golden_replay_idempotent_and_settlement_update(tmp_path, groups):
+    groups['featured'][0].update(state='void', void_reason='market_withdrawn')
+    groups['sgm'][0]['legs'][0]['state'] = 'void'
+    first = reconcile.reconcile('2026-12-14', tmp_path, groups)
+    assert first['status'] == 'matched'
+    assert reconcile.reconcile('2026-12-14', tmp_path, groups)['status'] == 'matched'
+    assert len(ledger.project(tmp_path, '2026-12-14')) == 4
+    groups['return'][0]['state'] = 'one_miss'
+    assert reconcile.reconcile('2026-12-14', tmp_path, groups)['status'] == 'matched'
+    projected = ledger.project(tmp_path, '2026-12-14')
+    event = next(r['settlement']['source'] for r in projected if r['decision']['kind'] == 'return')
+    assert event['profit_bonus'] == pytest.approx(-.3)
+
+
+def test_changed_price_conflict_and_incomplete(tmp_path, groups):
+    reconcile.reconcile('2026-12-14', tmp_path, groups)
+    groups['sgm'][0]['odds'] = 3
+    report = reconcile.reconcile('2026-12-14', tmp_path, groups, ['missing source'])
+    assert report['status'] == 'incomplete'
+    assert any(x['reason'] == 'decision hash conflict' for x in report['differences'])
+    assert (tmp_path / 'conflicts' / '2026-12-14.jsonl').exists()
+
+
+def test_duplicate_slot_is_reported(tmp_path, groups):
+    groups['sgm'].append(deepcopy(groups['sgm'][0]))
+    report = reconcile.reconcile('2026-12-14', tmp_path, groups)
+    assert any(x['reason'] == 'duplicate legacy slot' for x in report['differences'])
+
+
+def test_mirrors_late_price_without_repricing():
+    row = {'day': '2026-12-14', 'game_tag': 'A_B', 'rule': 'x', 'odds': None,
+           'published_at': '2026-12-14T12:00:00Z', 'start_time_utc': '2026-12-14T11:00:00Z',
+           'state': 'pending', 'legs': []}
+    decision, _ = adapters.featured(row)
+    assert decision['source']['odds'] is None
+    assert decision['source']['published_at'] == row['published_at']
+
+
+def test_clv_update_settles_without_decision_conflict(tmp_path, groups):
+    reconcile.reconcile('2026-12-14', tmp_path, groups)
+    groups['featured'][0].update(clv={'pp': 2}, state='won', profit=1.5)
+    report = reconcile.reconcile('2026-12-14', tmp_path, groups)
+    assert report['status'] == 'matched'
+    featured = next(x for x in ledger.project(tmp_path, '2026-12-14') if x['decision']['kind'] == 'featured')
+    assert featured['settlement']['source']['clv'] == {'pp': 2}
+    assert featured['settlement']['source']['state'] == 'won'
+
+
+def test_actual_tampering_and_duplicate_reported(tmp_path, groups):
+    import json
+    groups['sgm'][0]['legs'].append({'player': 'B', 'line': 5})
+    reconcile.reconcile('2026-12-14', tmp_path, groups)
+    path = tmp_path / 'decisions' / '2026-12-14.jsonl'
+    rows = [json.loads(x) for x in path.read_text().splitlines()]
+    row = next(x for x in rows if x['kind'] == 'sgm')
+    row['source']['legs'].reverse()
+    rows.append(deepcopy(row))
+    path.write_text(''.join(json.dumps(x) + '\n' for x in rows))
+    report = reconcile.reconcile('2026-12-14', tmp_path, groups)
+    assert report['status'] == 'different'
+    assert {'decision mismatch', 'duplicate ledger decision'} <= {x['reason'] for x in report['differences']}
+
+
+def test_no_bet_card_and_missing_source(tmp_path, groups):
+    card = {'target_date': '2026-12-14', 'state': 'NO_BET', 'rule': 'v1'}
+    report = reconcile.reconcile('2026-12-14', tmp_path, groups, ['missing source'], [card])
+    assert report['status'] == 'incomplete'
+    assert any(x['decision']['kind'] == 'return_card' for x in ledger.project(tmp_path, '2026-12-14'))
+
+
+def test_default_dry_run_leaves_source_untouched(tmp_path, monkeypatch):
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'data').write_text('original')
+    before = {p.relative_to(source): (p.stat().st_mtime_ns, p.read_bytes()) for p in source.rglob('*') if p.is_file()}
+    def legacy(day, cache_dir):
+        (cache_dir / 'reports').mkdir(parents=True)
+        (cache_dir / 'reports' / 'cache').write_text('cache')
+        return {}, [], []
+    monkeypatch.setattr(reconcile, '_legacy', legacy)
+    assert reconcile.main(['--day', '2026-12-14', '--root', str(source)]) == 0
+    after = {p.relative_to(source): (p.stat().st_mtime_ns, p.read_bytes()) for p in source.rglob('*') if p.is_file()}
+    assert before == after
+
+
+def test_dry_run_export_cache_and_missing_market_source(tmp_path, monkeypatch, capsys):
+    import json
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[5]
+    monkeypatch.syspath_prepend(str(repo / 'Horse_Racing_Dashboard'))
+    monkeypatch.syspath_prepend(str(repo / '.agents' / 'skills' / 'nba'))
+    from backend.services import nba_tracking
+    from nba_daily_auto import nba_bonus_sgm, nba_market_ledger
+    source = tmp_path / 'source'
+    source.mkdir()
+    cards = source / 'cards.jsonl'
+    cards.write_text(json.dumps({'target_date': '2026-12-14', 'picks': []}) + '\n')
+    monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', cards)
+    monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: source)
+    def export(repo, clv_cache_dir=None):
+        clv_cache_dir.mkdir(parents=True, exist_ok=True)
+        (clv_cache_dir / 'cache').write_text('cached')
+        return {'status': 'valid', 'covered_dates': ['2026-12-14']}
+    monkeypatch.setattr(nba_tracking, 'export_tracking', export)
+    before = {p.relative_to(source): (p.stat().st_mtime_ns, p.read_bytes()) for p in source.rglob('*') if p.is_file()}
+    assert reconcile.main(['--day', '2026-12-14', '--root', str(source)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result['status'] == 'incomplete'
+    assert 'market ledger source missing for day' in result['incomplete']
+    assert result['return_cards'] == 1
+    assert before == {p.relative_to(source): (p.stat().st_mtime_ns, p.read_bytes()) for p in source.rglob('*') if p.is_file()}
+
+
+def test_missing_ladbrokes_files_are_incomplete(tmp_path, monkeypatch):
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[5]
+    monkeypatch.syspath_prepend(str(repo / 'Horse_Racing_Dashboard'))
+    monkeypatch.syspath_prepend(str(repo / '.agents' / 'skills' / 'nba'))
+    from backend.services import nba_tracking
+    from nba_daily_auto import nba_bonus_sgm, nba_market_ledger
+    day = '2026-12-14'
+    folder = tmp_path / (day + ' NBA Analysis')
+    folder.mkdir()
+    (tmp_path / 'ledger').mkdir()
+    (tmp_path / 'ledger' / (day + '.jsonl')).write_text('')
+    cards = tmp_path / 'cards.jsonl'
+    cards.write_text('{"target_date":"2026-12-14","picks":[]}\n')
+    monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', cards)
+    monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: tmp_path)
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    monkeypatch.setattr(nba_tracking, 'export_tracking', lambda *a, **k: {
+        'status': 'valid', 'covered_dates': [day], 'ladbrokes_inception_date': day,
+        'ladbrokes_scanned_days': [day]})
+    _, reasons, _ = reconcile._legacy(day, tmp_path / 'cache')
+    assert 'ladbrokes source files missing for day' in reasons
+
+
+def test_ladbrokes_per_game_missing_and_no_bet(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    repo = Path(__file__).resolve().parents[5]
+    monkeypatch.syspath_prepend(str(repo / 'Horse_Racing_Dashboard'))
+    monkeypatch.syspath_prepend(str(repo / '.agents' / 'skills' / 'nba'))
+    from backend.services import nba_tracking
+    from nba_daily_auto import nba_bonus_sgm, nba_market_ledger
+    day = '2026-12-14'
+    folder = tmp_path / (day + ' NBA Analysis')
+    folder.mkdir()
+    (folder / 'Ladbrokes_SGM_NOP_SAC.json').write_text('{}')
+    (folder / 'Ladbrokes_Capture.log').write_text(json.dumps({
+        'capture': {'written': ['NOP_SAC'], 'unmatched': ['LAC_SAS']},
+        'paper_arm': {'written': ['NOP_SAC'], 'skipped': {'LAC_SAS': 'missing odds'}}}))
+    (tmp_path / 'ledger').mkdir()
+    (tmp_path / 'ledger' / (day + '.jsonl')).write_text('')
+    cards = tmp_path / 'cards.jsonl'
+    cards.write_text(json.dumps({'target_date': day, 'picks': []}) + '\n')
+    monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', cards)
+    monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: tmp_path)
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    monkeypatch.setattr(nba_tracking, 'export_tracking', lambda *a, **k: {
+        'status': 'valid', 'covered_dates': [day], 'ladbrokes_inception_date': day,
+        'ladbrokes_scanned_days': [day], 'ladbrokes_activity': [
+            {'id': 'no-bet', 'day': day, 'game_tag': 'NOP_SAC', 'decision': 'NO_BET',
+             'no_bet_reason': 'no_c_combo'}]})
+    groups, reasons, frozen = reconcile._legacy(day, tmp_path / 'cache')
+    report = reconcile.reconcile(day, tmp_path / 'shadow', groups, reasons, frozen)
+    assert report['status'] == 'incomplete'
+    assert any('LAC_SAS' in reason and 'missing odds' in reason for reason in reasons)
+    entry = next(x for x in ledger.project(tmp_path / 'shadow', day)
+                 if x['decision']['kind'] == 'ladbrokes')
+    assert entry['decision']['source']['decision'] == 'NO_BET'
+    assert report['legacy_buckets']['ladbrokes|legacy-unknown|ladbrokes']['bets'] == 0
+
+
+def test_production_snapshot_defines_expected_games(tmp_path):
+    from nba_engine.slips.reconcile import _production_games
+    day = tmp_path / '2026-12-14 NBA Analysis'
+    prod = day / 'snapshots' / 'production'
+    prod.mkdir(parents=True)
+    (prod / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production'}))
+    for tag in ('LAC_SAS', 'NOP_SAC'):
+        (prod / f'Sportsbet_Odds_{tag}.json').write_text('{}')
+    refresh = day / 'snapshots' / 'refresh'
+    refresh.mkdir()
+    (refresh / 'manifest.json').write_text(json.dumps({'snapshot_role': 'final_refresh'}))
+    (refresh / 'Sportsbet_Odds_ZZZ_YYY.json').write_text('{}')
+    games, found = _production_games([day])
+    assert found and games == {'LAC_SAS', 'NOP_SAC'}
+    assert _production_games([tmp_path / 'empty']) == (set(), False)

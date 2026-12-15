@@ -363,7 +363,7 @@ def _bet_return_leg_results(pick, rows, key):
     return legs
 
 
-def build_tracking(roots, ledger_root, firewall):
+def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None):
     from .multisport_exporter import nba_combos, nba_report_sidecar
     ledger_root = Path(ledger_root)
     folders = {}
@@ -630,7 +630,7 @@ def build_tracking(roots, ledger_root, firewall):
         if str(auto) not in sys.path:
             sys.path.insert(0, str(auto))
         import nba_featured_clv
-        nba_featured_clv.annotate(featured_records, ledger_root / 'ledger', ledger_root / 'reports')
+        nba_featured_clv.annotate(featured_records, ledger_root / 'ledger', clv_cache_dir or ledger_root / 'reports')
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
@@ -678,13 +678,13 @@ def _tracking_roots(repo_root):
         sys.path.remove(added)
 
 
-def export_tracking(repo_root):
+def export_tracking(repo_root, clv_cache_dir=None):
     """Locate installed runtime and archives, never production data during tests."""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
     if 'pytest' in sys.modules:
-        return build_tracking([Path(repo_root)], ledger, _firewall()) if ledger else {
+        return build_tracking([Path(repo_root)], ledger, _firewall(), clv_cache_dir) if ledger else {
             'schema_version':1,'status':'unavailable','records':[], 'warnings':['test_isolation']}
-    return build_tracking(_tracking_roots(repo_root), ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval', _firewall())
+    return build_tracking(_tracking_roots(repo_root), ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval', _firewall(), clv_cache_dir)
 
 
 def _firewall():
