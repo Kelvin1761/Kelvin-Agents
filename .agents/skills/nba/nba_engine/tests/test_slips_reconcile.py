@@ -114,9 +114,9 @@ def test_dry_run_export_cache_and_missing_market_source(tmp_path, monkeypatch, c
     cards.write_text(json.dumps({'target_date': '2026-12-14', 'picks': []}) + '\n')
     monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', cards)
     monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: source)
-    def export(repo, clv_cache_dir=None):
-        clv_cache_dir.mkdir(parents=True, exist_ok=True)
-        (clv_cache_dir / 'cache').write_text('cached')
+    def export(repo, cache_dir=None):
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / 'cache').write_text('cached')
         return {'status': 'valid', 'covered_dates': ['2026-12-14']}
     monkeypatch.setattr(nba_tracking, 'export_tracking', export)
     before = {p.relative_to(source): (p.stat().st_mtime_ns, p.read_bytes()) for p in source.rglob('*') if p.is_file()}

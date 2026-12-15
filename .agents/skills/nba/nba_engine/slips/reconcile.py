@@ -73,7 +73,7 @@ def _legacy(day, cache_dir=None):
     sys.path.insert(0, str(repo / 'Horse_Racing_Dashboard'))
     from backend.services.nba_tracking import export_tracking, _tracking_roots
     from nba_daily_auto import nba_bonus_sgm as bonus, nba_market_ledger
-    tracking = export_tracking(repo, clv_cache_dir=cache_dir)
+    tracking = export_tracking(repo, cache_dir=cache_dir)
     reasons = []
     if not (nba_market_ledger.read_root() / 'ledger' / (day + '.jsonl')).is_file():
         reasons.append('market ledger source missing for day')

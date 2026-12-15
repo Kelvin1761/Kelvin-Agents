@@ -36,6 +36,7 @@ STATE_DIR = HERE / "state"
 NOTIFICATION_STATE = STATE_DIR / "telegram_notifications.json"
 SYDNEY = ZoneInfo("Australia/Sydney")
 TEMPORARY_FAILURE = 75
+SLIPS_SHADOW = True
 
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(NBA_SKILL))
@@ -991,9 +992,38 @@ def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
             report = market_ledger.evaluate(root=root)
         with _timed_settlement(log, "settlement_ledger_write_evaluation"):
             market_ledger.write_evaluation(report, root=root)
+        _slips_shadow(target_date, root, log)
         return {**settled, "verdict_status": report.get("verdict_status")}
 
     _market_ledger(log, "settle", call)
+
+
+def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
+    """Best effort only; target_date is the postgame's previous game day."""
+    if not SLIPS_SHADOW:
+        return
+    if getattr(log, '_slips_shadow_attempted', False):
+        return
+    log._slips_shadow_attempted = True
+    try:
+        if _time.monotonic() - getattr(log, '_postgame_started', _time.monotonic()) > 5400:
+            log.payload['warnings'].append('slips shadow skipped: budget')
+            log.write()
+            return
+        result = subprocess.run(
+            [sys.executable, "-m", "nba_engine.slips.reconcile", "--day", target_date,
+             "--root", str(root / "slips" / "v1"), "--write", "--independent"],
+            cwd=NBA_SKILL, capture_output=True, encoding="utf-8", errors="replace", timeout=90, check=False,
+        )
+        report = _last_json_line(result.stdout) or {}
+        if result.returncode not in (0, 1) or report.get("status") not in ("matched", "different", "incomplete"):
+            raise RuntimeError(f"reconcile exit {result.returncode}: {result.stderr[-500:]}")
+    except Exception as exc:  # noqa: BLE001 — shadow failures and logging must never affect postgame
+        try:
+            log.payload["warnings"].append(f"slips shadow: {type(exc).__name__}: {exc}")
+            log.write()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def refresh_sportsbet_odds(
@@ -2462,6 +2492,7 @@ def lock_wait_seconds(mode: str, freshness_role: str) -> float:
 
 
 def main() -> int:
+    process_started = _time.monotonic()
     parser = argparse.ArgumentParser(description="NBA Wong Choi daily automation")
     parser.add_argument(
         "--mode",
@@ -2524,6 +2555,7 @@ def main() -> int:
             return 0
 
         log = RunLog(args.mode, target_date)
+        log._postgame_started = process_started
         try:
             if args.mode == "pregame":
                 # ESPN injuries/depth charts exist only as "today"; one capture a

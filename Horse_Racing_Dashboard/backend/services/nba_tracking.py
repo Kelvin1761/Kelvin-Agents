@@ -245,7 +245,7 @@ def _slip(record):
                      'category':l.get('category'), 'line':l.get('line')} for l in record.get('legs') or []]}
 
 
-def _featured_v2(ledger_root):
+def _featured_v2(ledger_root, cache_dir=None):
     """EXP-20261120-60 paper arm: picks straight from the frozen evaluator, never published."""
     try:
         import importlib.util
@@ -254,14 +254,14 @@ def _featured_v2(ledger_root):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         root = Path(ledger_root)
-        rows = module.records(root / 'ledger', cache_dir=root / 'reports')
+        rows = module.records(root / 'ledger', cache_dir=cache_dir if cache_dir is not None else root / 'reports')
         return {'status':'valid', 'experiment':module.EXPERIMENT, 'start':module.START, 'records':rows}
     except Exception as exc:  # noqa: BLE001 — a paper arm must never break tracking
         return {'status':'unavailable', 'error':f'{type(exc).__name__}: {exc}', 'records':[]}
 
 
 
-def _recal_forward(ledger_root):
+def _recal_forward(ledger_root, cache_dir=None):
     """Paper calibration monitoring must never interrupt tracking."""
     try:
         import importlib.util
@@ -270,7 +270,7 @@ def _recal_forward(ledger_root):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         root = Path(ledger_root)
-        return {'status': 'valid', **module.dashboard(root / 'ledger', cache_dir=root / 'reports')}
+        return {'status': 'valid', **module.dashboard(root / 'ledger', cache_dir=cache_dir if cache_dir is not None else root / 'reports')}
     except Exception as exc:  # noqa: BLE001 — monitoring must never break tracking
         return {'status': 'unavailable', 'error': f'{type(exc).__name__}: {exc}'}
 
@@ -363,7 +363,7 @@ def _bet_return_leg_results(pick, rows, key):
     return legs
 
 
-def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None):
+def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None):
     from .multisport_exporter import nba_combos, nba_report_sidecar
     ledger_root = Path(ledger_root)
     folders = {}
@@ -630,7 +630,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None):
         if str(auto) not in sys.path:
             sys.path.insert(0, str(auto))
         import nba_featured_clv
-        nba_featured_clv.annotate(featured_records, ledger_root / 'ledger', clv_cache_dir or ledger_root / 'reports')
+        nba_featured_clv.annotate(featured_records, ledger_root / 'ledger', clv_cache_dir or cache_dir or ledger_root / 'reports')
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
@@ -657,8 +657,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None):
             'ladbrokes_cleared_days': sorted(ladbrokes_cleared_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
-            'featured_v2':_featured_v2(ledger_root),
-            'recal_forward':_recal_forward(ledger_root),
+            'featured_v2':_featured_v2(ledger_root, cache_dir),
+            'recal_forward':_recal_forward(ledger_root, cache_dir),
             'warnings':sorted(set(warnings))}
 
 
@@ -678,13 +678,13 @@ def _tracking_roots(repo_root):
         sys.path.remove(added)
 
 
-def export_tracking(repo_root, clv_cache_dir=None):
+def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None):
     """Locate installed runtime and archives, never production data during tests."""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
     if 'pytest' in sys.modules:
-        return build_tracking([Path(repo_root)], ledger, _firewall(), clv_cache_dir) if ledger else {
+        return build_tracking([Path(repo_root)], ledger, _firewall(), clv_cache_dir, cache_dir) if ledger else {
             'schema_version':1,'status':'unavailable','records':[], 'warnings':['test_isolation']}
-    return build_tracking(_tracking_roots(repo_root), ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval', _firewall(), clv_cache_dir)
+    return build_tracking(_tracking_roots(repo_root), ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval', _firewall(), clv_cache_dir, cache_dir)
 
 
 def _firewall():

@@ -303,6 +303,15 @@ else:
 
 # NBA off-season `dormant` is healthy. In season the immutable snapshot and
 # reflector ledger are separate liveness/evidence signals.
+try:  # shadow ledger health must never break the NBA section
+    sys.path.insert(0, os.path.join(os.getcwd(), ".agents/skills/nba/nba_daily_auto"))
+    from nba_market_ledger import read_root as nba_ledger_read_root
+    from nba_slips_health import summary as nba_slips_health
+    for line in nba_slips_health(nba_ledger_read_root()):
+        print(f"  {line}")
+except Exception as exc:  # noqa: BLE001
+    print(f"  ⚠️ NBA 注單 shadow：健康檢查讀唔到（{type(exc).__name__}）")
+
 nba_runs = []
 for root in ("/Users/imac/wongchoi-scheduler/.agents/skills/nba/nba_daily_auto/logs",
              ".agents/skills/nba/nba_daily_auto/logs",
