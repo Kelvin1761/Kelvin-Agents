@@ -899,11 +899,11 @@ def _horse_number_sort_key(value):
     return (0, int(text)) if text.isdigit() else (1, text)
 
 
-# 只准回放入口改做 True（Sol B7 r2：正式運行就算繼承環境變數都唔可以信冇截點嘅舊 Facts）。
+# 正式運行不信沒有截點證明的舊 Facts；回放只可透過實例參數指定。
 TRUST_LEGACY_FORMLINE_FACTS = False
 
 
-def _load_formline_opponent_summaries(logic_path, race_context, horses):
+def _load_formline_opponent_summaries(logic_path, race_context, horses, *, trust_legacy=False):
     facts_path = _facts_path_for_logic(logic_path, race_context.get("race_number"))
     if not facts_path or not facts_path.exists():
         return {}
@@ -917,9 +917,8 @@ def _load_formline_opponent_summaries(logic_path, race_context, horses):
         cutoff = str(race_context.get("race_date") or "")
         proof = re.search(r"\*\*後續賽績截點（不含）:\*\*\s*(\d{4}-\d{2}-\d{2})", section)
         # 舊 Facts 冇截點標記 → 證明唔到對手後續賽績冇越過今仗，正式運行唔入分。
-        # 只限回放量度：回放入口（hkjc_history_replay_eval.py）設 TRUST_LEGACY_FORMLINE_FACTS 沿用舊 Facts，
-        # 咁 A/B 先係單純量「同對手去重」，唔係量「舊 Facts 全部剷走」。
-        legacy_ok = not proof and TRUST_LEGACY_FORMLINE_FACTS
+        # 只限明確指定的回放實例，正式路徑保持 False。
+        legacy_ok = not proof and trust_legacy
         if not cutoff or not (legacy_ok or (proof and proof.group(1) == cutoff)):
             continue
         rows = before_cutoff(_parse_formline_rows(section), cutoff)
@@ -1024,8 +1023,9 @@ DEFAULT_SHADOW_PROFILES = SHADOW_PROFILES
 
 
 class HKJCAutoOrchestrator:
-    def __init__(self, target_path, scoring_profile="mainline", shadow_profile=None):
+    def __init__(self, target_path, scoring_profile="mainline", shadow_profile=None, *, trust_legacy_formline_facts=False):
         self.target_path = Path(target_path)
+        self.trust_legacy_formline_facts = trust_legacy_formline_facts
         self.is_meeting = self.target_path.is_dir()
         self.scoring_profile = scoring_profile
         raw_profiles = shadow_profile or ""
@@ -1208,7 +1208,8 @@ class HKJCAutoOrchestrator:
                         for key in tuple(data):
                             if key.startswith("formline_"):
                                 data.pop(key)
-        formline_summaries = _load_formline_opponent_summaries(race_file, race_context, horses)
+        formline_summaries = _load_formline_opponent_summaries(
+            race_file, race_context, horses, trust_legacy=self.trust_legacy_formline_facts)
         for h_num, summary in formline_summaries.items():
             horse_obj = horses.get(h_num)
             if not isinstance(horse_obj, dict):

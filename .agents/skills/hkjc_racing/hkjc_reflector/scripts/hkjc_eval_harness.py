@@ -118,18 +118,20 @@ def _meeting_dead_fields(rows: list[dict]) -> list[str]:
                 spreads[key].append(statistics.pstdev(values))
     from hkjc_racing_engine.leaf_policy import policy_neutral_leaves
 
+    provenance = [p for row in rows for p in row.get("_provenance", [])]
+    neutral = policy_neutral_leaves(provenance)
     return sorted(key for key, values in spreads.items()
-                  if values and max(values) == 0.0 and key not in policy_neutral_leaves())
+                  if values and max(values) == 0.0 and key not in neutral)
 
 
-@contextlib.contextmanager
-def _replay_formline_policy(orch, day: str):
-    previous = orch.TRUST_LEGACY_FORMLINE_FACTS
-    orch.TRUST_LEGACY_FORMLINE_FACTS = day < FORMLINE_CUTOFF_PROOF_SINCE
-    try:
-        yield
-    finally:
-        orch.TRUST_LEGACY_FORMLINE_FACTS = previous
+def _replay_formline_policy(orch, race_file: Path, folder_day: str):
+    """Use the scoring engine's date; disagreement never permits legacy Facts."""
+    logic = json.loads(race_file.read_text(encoding="utf-8"))
+    context = logic.get("race_analysis") or {}
+    race_date = orch._meeting_date_for_logic(race_file, context)
+    day = race_date.isoformat() if race_date else None
+    mismatch = day is not None and day != folder_day
+    return bool(day and not mismatch and day < FORMLINE_CUTOFF_PROOF_SINCE), mismatch
 
 
 def run(args) -> int:
@@ -153,19 +155,22 @@ def run(args) -> int:
     all_rows = None if args.no_pit else pit_backtest.load_all_rows()
     out = open(args.out, "w", encoding="utf-8")
     written = 0
+    date_mismatches = 0
     for md in meetings:
         day = MEETING_RE.match(md.name).group(1)
         if all_rows is not None:
             pit_backtest.inject_as_of(all_rows, day)
         actual = rescore_backtest.load_results(rescore_backtest.find_results_json(md))
-        orchestrator = orch.HKJCAutoOrchestrator(md)
         meeting_rows = []
         for race_file in sorted(md.glob("Race_*_Logic.json"), key=rescore_backtest.race_num_from_path):
             race_no = rescore_backtest.race_num_from_path(race_file)
             if race_no not in actual:
                 continue
             try:
-                with _replay_formline_policy(orch, day), contextlib.redirect_stdout(io.StringIO()):
+                trust_legacy, mismatch = _replay_formline_policy(orch, race_file, day)
+                date_mismatches += int(mismatch)
+                orchestrator = orch.HKJCAutoOrchestrator(md, trust_legacy_formline_facts=trust_legacy)
+                with contextlib.redirect_stdout(io.StringIO()):
                     logic = orchestrator.score_race(race_file)
             except Exception as exc:  # recorded per race; both arms drop the same race
                 meeting_rows.append({"meeting": md.name, "race": race_no,
@@ -183,8 +188,10 @@ def run(args) -> int:
             )
             metrics["mean_top3_model_rank"] = metrics.get("top3_mean_model_rank")
             leaf_values = defaultdict(list)
+            provenance = []
             for horse in (logic.get("horses") or {}).values():
                 auto = horse.get("python_auto") or {}
+                provenance.append(auto.get("score_provenance") or {})
                 for block in ("feature_scores", "derived_feature_scores"):
                     for key, value in (auto.get(block) or {}).items():
                         if isinstance(value, (int, float)):
@@ -222,6 +229,8 @@ def run(args) -> int:
                 "picks": picks,
                 **{k: metrics.get(k) for k in ("gold", "gold_strict", "good_positional", "champion", *RANKING_METRICS)},
                 "_leaf_values": leaf_values,
+                "_provenance": provenance,
+                "race_date_mismatch": mismatch,
             }
             if dump is not None:
                 row["horses"] = dump
@@ -231,16 +240,18 @@ def run(args) -> int:
         dead = _meeting_dead_fields([r for r in meeting_rows if "error" not in r])
         from hkjc_racing_engine.leaf_policy import policy_neutral_leaves
         observed = {key for row in meeting_rows for key in row.get("_leaf_values", {})}
-        policy_neutral = sorted(observed & policy_neutral_leaves())
+        provenance = [p for row in meeting_rows for p in row.get("_provenance", [])]
+        policy_neutral = sorted(observed & policy_neutral_leaves(provenance))
         for row in meeting_rows:
             row.pop("_leaf_values", None)
+            row.pop("_provenance", None)
             row["meeting_dead_fields"] = dead
             row["policy_neutral"] = policy_neutral
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             written += 1
         print(f"{md.name}: {len(meeting_rows)} races  dead={dead or '-'} policy_neutral={policy_neutral}", file=sys.stderr)
     out.close()
-    print(f"wrote {written} rows → {args.out}", file=sys.stderr)
+    print(f"wrote {written} rows → {args.out}; race_date_mismatches={date_mismatches}", file=sys.stderr)
     return 0
 
 
