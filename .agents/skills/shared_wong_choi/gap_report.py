@@ -422,6 +422,20 @@ def build(today: str | None = None) -> dict:
                     domains[dom]["gaps_total"] += 1
         except Exception as exc:  # noqa: BLE001 — 一個 domain 讀唔到唔阻其他
             domains[dom] = {"error": f"{type(exc).__name__}: {exc}"}
+    # Queue preflight gaps describe unavailable research inputs, not field-health outages.
+    scorecard = control_root() / "learning" / "source_scorecard.json"
+    if scorecard.exists():
+        try:
+            extra = json.loads(scorecard.read_text(encoding="utf-8"))
+            for dom, data in extra.get("domains", {}).items():
+                if dom not in domains or not isinstance(data, dict):
+                    continue
+                gaps = [g for g in data.get("gaps", []) if isinstance(g, dict)
+                        and isinstance(g.get("field"), str) and g.get("source") == "learning_preflight"]
+                domains[dom].setdefault("gaps", []).extend(gaps)
+                domains[dom]["gaps_total"] = domains[dom].get("gaps_total", 0) + len(gaps)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
     rej = old_rejects(today, limit=None)
     attach_experiments(domains, rej)
     for dom in domains:

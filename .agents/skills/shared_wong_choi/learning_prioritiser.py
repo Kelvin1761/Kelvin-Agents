@@ -1,0 +1,145 @@
+"""Research-only queue preflight. Never advances the real LORD ledger or changes models."""
+import argparse
+from collections import Counter, defaultdict
+import json
+import math
+from pathlib import Path
+
+import dev_judge
+import dev_paired
+import learning_split
+import lord
+
+DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+
+
+def preflight(proposal, fitted):
+    names = [proposal['field'], *proposal['condition']]
+    observed = Counter()
+    for race in fitted:
+        for row in race['rows']:
+            for name in names:
+                try:
+                    val = dev_paired._value(race, row, name)
+                except ValueError:
+                    continue
+                if val is not None and val != '':
+                    observed[name] += 1
+    missing = [name for name in names if not observed[name]]
+    if missing:
+        return {'status': 'needs_data', 'missing_fields': missing, 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
+    try:
+        dev_paired.validate_selection(proposal)
+        dev_paired.validate_comparator(proposal)
+    except (ValueError, KeyError, TypeError):
+        return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
+    # P2 evaluator requires each input field to exist for every runner in a race.
+    usable = []
+    for race in fitted:
+        try:
+            for row in race['rows']:
+                for name in names:
+                    dev_paired._value(race, row, name)
+        except ValueError:
+            continue
+        usable.append(race)
+    original = dev_judge.walk_forward_probabilities
+    try:
+        dev_judge.walk_forward_probabilities = lambda records, **kwargs: usable
+        result, _ = dev_judge.judge(usable, proposal, allowed_dates={r['date'] for r in usable}, state=lord.initial_state())
+    finally:
+        dev_judge.walk_forward_probabilities = original
+    power = result['power']
+    return {'status': 'estimated' if power is not None else 'insufficient_data', 'missing_fields': [],
+            'power_at_dev': power if power is not None else 'unknown', 'n_races': result['n_races'],
+            'n_subgroup_runners': result['n_subgroup_runners'], 'usable_races': len(usable),
+            'excluded_races_missing_fields': len(fitted)-len(usable),
+            'alpha_assumption': lord.next_alpha(lord.initial_state()), 'simulations': 200, 'seed': 20261215}
+
+
+def prioritise(rows, fitted_by_domain):
+    ids = [r['id'] for r in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError('duplicate queue ID')
+    output = []
+    for row in rows:
+        row = dict(row)
+        domain = row['domain']
+        if domain not in DOMAINS:
+            raise ValueError('unknown domain')
+        if domain not in fitted_by_domain:
+            pre = {'status': 'needs_data', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
+        else:
+            pre = preflight(row, fitted_by_domain[domain])
+        row['power_preflight'] = pre
+        row['power_at_dev'] = pre['power_at_dev']
+        row['priority_score'] = pre['power_at_dev'] if isinstance(pre['power_at_dev'], (int, float)) else 0.0
+        output.append(row)
+    distribution = {}
+    for domain in DOMAINS:
+        group = [r for r in output if r['domain'] == domain]
+        counts = Counter(tuple(sorted(r['condition'])) for r in group)
+        cap = math.floor(len(group) * .3)
+        ranked = sorted(group, key=lambda r: (-r['priority_score'], r['id']))
+        seen = Counter()
+        for r in ranked:
+            key = tuple(sorted(r['condition']))
+            seen[key] += 1
+            r['diversity_excess'] = seen[key] > cap
+            if r['diversity_excess']:
+                r['priority_score'] -= 1.0
+        distribution[domain] = {'total': len(group), 'cap_count': cap,
+            'condition_keys': [{'keys': list(k), 'count': n, 'fraction': n / len(group)} for k, n in sorted(counts.items())],
+            'penalised': sum(r['diversity_excess'] for r in group),
+            'after_condition_keys': [{'keys': list(k), 'count': n, 'fraction': n / len(group)} for k, n in sorted(counts.items())],
+            'note': 'Reordering cannot change the composition of the retained queue.'}
+    output.sort(key=lambda r: (r['domain'], -r['priority_score'], r['id']))
+    return output, distribution
+
+
+def scorecard(rows):
+    sources = defaultdict(Counter)
+    missing = defaultdict(Counter)
+    for row in rows:
+        source = row.get('source')
+        source = source.get('kind', 'unknown') if isinstance(source, dict) else (source or 'unknown')
+        c = sources[source]; c['total'] += 1
+        state = row.get('state')
+        if state in ('dev_supported', 'supported', 'dev_rejected', 'rejected', 'underpowered', 'unmapped'):
+            c['judged'] += 1
+        if state in ('dev_supported', 'supported'): c['supported'] += 1
+        if state == 'underpowered': c['underpowered'] += 1
+        if state == 'unmapped' or row['power_preflight']['status'] == 'unmapped': c['unmapped'] += 1
+        pre = row['power_preflight']
+        if pre['status'] == 'needs_data': c['needs_data'] += 1
+        if pre['status'] == 'estimated' and pre['power_at_dev'] < .8: c['estimated_underpowered'] += 1
+        if pre['status'] == 'unmapped': c['preflight_unmapped'] += 1
+        for field in pre['missing_fields']: missing[row['domain']][field] += 1
+    by_source = {s: {**dict(c), 'rates': {'needs_data': c['needs_data'] / c['total'], **{k: c[k] / c['judged'] if c['judged'] else None for k in ('supported', 'underpowered')}, 'unmapped_preflight_or_judged': c['unmapped'] / c['total']}} for s, c in sources.items()}
+    gaps = {d: [{'field': f, 'source': 'learning_preflight', 'fill_rate': None, 'weak_rate': None, 'n': n,
+                 'why': f'{n} 條假設缺少 dev pack 或欄位'} for f, n in sorted(counts.items(), key=lambda x: (-x[1], x[0]))] for d, counts in missing.items()}
+    return {'research_only': True, 'sources': by_source, 'domains': {d: {'gaps': g, 'gaps_total': len(g)} for d, g in gaps.items()}}
+
+
+def main():
+    p = argparse.ArgumentParser(); p.add_argument('--queue', type=Path, required=True); p.add_argument('--pack-dir', type=Path, required=True)
+    p.add_argument('--au-dev-dates', type=Path, required=True); p.add_argument('--control-root', type=Path, required=True); p.add_argument('--out', type=Path, required=True)
+    a = p.parse_args()
+    rows = [json.loads(x) for x in a.queue.read_text().splitlines() if x.strip()]
+    fitted = {}
+    for domain in ('au', 'hkjc'):
+        allowed = set(json.loads(a.au_dev_dates.read_text())) if domain == 'au' else set(learning_split.read_split(a.control_root, domain)['keys'])
+        pack = json.loads((a.pack_dir / (domain + '.p2g.dev.json')).read_text())
+        if pack.get('domain') != domain or not allowed or any(r.get('date') not in allowed for r in pack['records']):
+            raise ValueError('pack domain or frozen dev dates mismatch')
+        fitted[domain] = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=allowed)
+    out, diversity = prioritise(rows, fitted)
+    card = scorecard(out)
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / 'hypothesis_queue.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False) + '\n' for r in out))
+    (a.out / 'source_scorecard.json').write_text(json.dumps(card, ensure_ascii=False, indent=2) + '\n')
+    power = Counter(str(r['power_at_dev']) for r in out)
+    (a.out / 'report.json').write_text(json.dumps({'power_distribution': dict(power), 'diversity_before_after': diversity, 'missing_fields': card['domains']}, ensure_ascii=False, indent=2) + '\n')
+
+
+if __name__ == '__main__': main()
