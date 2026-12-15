@@ -19,6 +19,7 @@ import learning_specificity
 from learning_chain import canonical, atomic_replace
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+MIN_SAMPLE = {'days': 20, 'subgroup_runners': 100}
 
 
 def racing_pack(root, domain):
@@ -244,10 +245,6 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     identity = lord.fingerprint(proposal)
     if identity in state['fingerprints']:
         raise ValueError('duplicate hypothesis fingerprint')
-    alpha = lord.next_alpha(state)
-    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
-    if bootstrap_iterations is None:
-        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
     candidates = []
     for race in fitted:
@@ -255,9 +252,17 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
         if candidate is not None:
             candidates.append((race, *candidate))
     days = sorted({race['date'] for race, _, _ in candidates})
-    if len(days) < 2:
-        return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
-                'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'insufficient_data'}}, state
+    subgroup_runners = sum(sum(mask) for _, mask, _ in candidates)
+    if len(days) < MIN_SAMPLE['days'] or subgroup_runners < MIN_SAMPLE['subgroup_runners']:
+        return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
+                'power': None, 'delta': None, 'ci': None, 'p': None,
+                'lord': {'status': 'underpowered', 'reason': 'min_sample'}}, state
+    alpha = lord.next_alpha(state)
+    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
+    if bootstrap_iterations is None:
+        return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
+                'power': None, 'delta': None, 'ci': None, 'p': None,
+                'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     day_idx = {day: i for i, day in enumerate(days)}
     day_ids = np.array([day_idx[race['date']] for race, _, _ in candidates])
     rng = np.random.default_rng(seed)
@@ -274,6 +279,6 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
         power_hits += int(simulated_p <= alpha)
     power = power_hits / simulations
     state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
-    return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
+    return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],
             'p': p, 'lord': decision, 'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state

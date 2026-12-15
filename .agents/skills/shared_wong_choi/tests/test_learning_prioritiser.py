@@ -24,7 +24,7 @@ def test_preflight_calls_p2_with_temporary_state_and_restores(monkeypatch):
     def judge(records, proposal, **kw):
         assert kw['state'] == p.lord.initial_state()
         assert p.dev_judge.walk_forward_probabilities(records) == [race]
-        return {'power': .2, 'n_races': 1, 'n_subgroup_runners': 1}, {}
+        return {'power': .2, 'n_races': 1, 'n_subgroup_runners': 1, 'lord': {}}, {}
     monkeypatch.setattr(p.dev_judge, 'judge', judge)
     monkeypatch.setattr(p.dev_paired, 'validate_selection', lambda row: None)
     got = p.preflight(row(1), [race])

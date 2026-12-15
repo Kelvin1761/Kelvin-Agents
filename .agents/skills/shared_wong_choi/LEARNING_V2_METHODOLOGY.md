@@ -19,3 +19,8 @@ AU log-loss 尺係全語料逐週 walk-forward，冇獨立 holdout 日期。dev_
 baseline 為 softmax(b·z)，HKJC raw、AU ability 各場標準化；b 以 market_ruler 的純模型 `_win_nll` 擬合，logp 設零，只用之前賽日，WARMUP_DAYS 和 REFIT_EVERY 沿用該模組。warm-up 不計。候選子組機率乘 1.10（model_under）或 0.90（model_over），全場歸一；只計子組有馬的場次。Δ 為候選減 baseline 的頭馬負 log 機率。
 
 功效：假設候選機率為真，抽 200 次模擬頭馬，每次按賽日 block bootstrap 計 95% CI，上界小於零的比例為 power_at_dev；低於 0.5 記 underpowered，不推進 LORD、不扣 alpha。觀察資料的單側 p 為賽日 block bootstrap Δ≥0 的比例，依序輸入 LORD++。Opus 接受這是近似：共用資料及 bootstrap p 不保證 LORD++ 在相依下達到 5% FDR；dev_supported 只觸發正式 A/B，不代表批准入模。資料不完整或賽前來源未核實要清楚列明，不能憑空補值。
+
+
+## 最低樣本
+
+子組 distinct 賽日少於 20 日或子組馬次少於 100，判 `underpowered`（原因 `min_sample`）；不模擬功效、不扣 alpha、不推進 LORD 時間。兩項均達門檻才進行功效模擬。

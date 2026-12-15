@@ -56,11 +56,14 @@ def preflight(proposal, fitted):
     finally:
         dev_judge.walk_forward_probabilities = original
     power = result['power']
-    return {'status': 'estimated' if power is not None else 'insufficient_data', 'missing_fields': [],
-            'power_at_dev': power if power is not None else 'unknown', 'n_races': result['n_races'],
+    min_sample = result['lord'].get('reason') == 'min_sample'
+    return {'status': 'underpowered' if min_sample else ('estimated' if power is not None else 'insufficient_data'),
+            **({'reason': 'min_sample', 'min_sample': dev_judge.MIN_SAMPLE} if min_sample else {}), 'missing_fields': [],
+            'power_at_dev': power if power is not None else ('underpowered' if min_sample else 'unknown'), 'n_races': result['n_races'],
+            'n_days': result.get('n_days'),
             'n_subgroup_runners': result['n_subgroup_runners'], 'usable_races': len(usable),
             'excluded_races_missing_fields': len(fitted)-len(usable),
-            'alpha_assumption': lord.next_alpha(lord.initial_state()), 'simulations': 200, 'seed': 20261215}
+            'alpha_assumption': lord.next_alpha(lord.initial_state()), 'simulations': 200 if power is not None else 0, 'seed': 20261215}
 
 
 def prioritise(rows, fitted_by_domain):
@@ -118,6 +121,7 @@ def scorecard(rows):
         if state == 'unmapped' or row['power_preflight']['status'] == 'unmapped': c['unmapped'] += 1
         pre = row['power_preflight']
         if pre['status'] == 'needs_data': c['needs_data'] += 1
+        if pre['status'] == 'underpowered': c['min_sample_underpowered'] += 1
         if pre['status'] == 'estimated' and pre['power_at_dev'] < .8: c['estimated_underpowered'] += 1
         if pre['status'] == 'unmapped': c['preflight_unmapped'] += 1
         for field in pre['missing_fields']: missing[row['domain']][field] += 1

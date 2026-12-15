@@ -226,7 +226,7 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
     state = lord.initial_state()
     outcome, after = dev_judge.judge(small, proposal, allowed_dates={'synthetic'}, state=state,
                                      simulations=30, bootstrap_iterations=300)
-    assert outcome['power'] < .5 and after == state and outcome['lord']['status'] == 'underpowered'
+    assert outcome['power'] is None and after == state and outcome['lord'] == {'status': 'underpowered', 'reason': 'min_sample'}
 
 
 def test_null_p_values_approximately_uniform(monkeypatch):
@@ -296,7 +296,7 @@ def test_alpha_resolution_and_duplicate_before_processing(monkeypatch):
     for i in range(36):
         state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
     result, after = dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 999}}, allowed_dates={'2024-01-01'}, state=state)
-    assert result['lord']['status'] == 'alpha_below_resolution' and after == state
+    assert result['lord'] == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
     with pytest.raises(ValueError, match='duplicate'):
         dev_judge.judge([], {**proposal, 'comparator': {'op': 'gt', 'value': 1}}, allowed_dates={'2024-01-01'}, state=state)
 
@@ -307,9 +307,9 @@ def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
     state = lord.initial_state()
     for i in range(6):
         state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
-    races = [{'date': f'2024-01-0{i}', 'meeting': 'm', 'race': 1,
+    races = [{'date': f'day-{i % 20:02}', 'meeting': 'm', 'race': i,
               'rows': [{'raw': 0, 'pos': 1, 'win_probability': .5},
-                       {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in (1, 2)]
+                       {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in range(1, 101)]
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
     result, after = dev_judge.judge(races, proposal, allowed_dates={r['date'] for r in races}, state=state,
                                      simulations=10, bootstrap_iterations=100)
@@ -357,10 +357,11 @@ def test_paired_resolution_after_36_failures():
     state = lord.initial_state()
     for i in range(36):
         state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
-    races = [{'date': f'2024-01-0{i}', 'meeting': 'm', 'race': 1, 'rows': [
-        {'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1000, 'pos': 2, 'win_probability': .5}]} for i in (1, 2)]
+    from datetime import date, timedelta
+    races = [{'date': (date(2024, 1, 1) + timedelta(days=i % 20)).isoformat(), 'meeting': 'm', 'race': i, 'rows': [
+        {'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1000, 'pos': 2, 'win_probability': .5}]} for i in range(100)]
     pairs, result, after, decision = dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state)
-    assert len(pairs) == 2 and result is None and after == state and decision['status'] == 'alpha_below_resolution'
+    assert len(pairs) == 100 and result is None and after == state and decision['status'] == 'alpha_below_resolution'
 
 
 def test_fingerprint_numeric_equivalence_property():
@@ -387,3 +388,22 @@ def test_non_string_op_is_unsupported_not_crash():
     for op in ([], {}, None, 1):
         with pytest.raises(ValueError, match='unsupported_comparator'):
             dev_paired.validate_comparator({'comparator': {'op': op, 'value': 2}})
+
+
+def test_minimum_sample_boundaries(monkeypatch):
+    import lord
+    import dev_paired
+    from datetime import date, timedelta
+    monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
+    races = [{'date': (date(2024, 1, 1) + timedelta(days=i % 20)).isoformat(), 'meeting': 'm', 'race': i,
+              'rows': [{'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1, 'pos': 2, 'win_probability': .5}]} for i in range(100)]
+    state = lord.initial_state()
+    for subset in (races[:3], races[:99], [r for r in races if r['date'] != '2024-01-20']):
+        result, after = dev_judge.judge(subset, proposal, allowed_dates={r['date'] for r in subset}, state=state, simulations=2, bootstrap_iterations=100)
+        assert result['power'] is None and result['lord'] == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
+        _, paired, after, decision = dev_paired.evaluate(subset, proposal, allowed_dates={r['date'] for r in subset}, power_at_dev=1, state=state)
+        assert paired is None and decision == {'status': 'underpowered', 'reason': 'min_sample'} and after == state
+    result, _ = dev_judge.judge(races, proposal, allowed_dates={r['date'] for r in races}, state=state, simulations=2, bootstrap_iterations=100)
+    assert result['n_days'] == 20 and result['n_subgroup_runners'] == 100 and result['power'] is not None
+    assert dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state, iterations=100)[1] is not None

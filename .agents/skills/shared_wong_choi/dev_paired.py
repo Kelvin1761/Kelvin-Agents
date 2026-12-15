@@ -108,7 +108,14 @@ def evaluate(records, proposal, *, allowed_dates, power_at_dev, state, seed=2026
             validate_comparator(proposal)
         except ValueError:
             return [], None, state, {'status': 'unsupported_comparator'}
-    pairs = [pair for race in records if (pair := pairs_for_race(race, proposal)) is not None]
+    from dev_judge import MIN_SAMPLE
+    candidates = [(race, candidate_distribution(race, proposal)) for race in records]
+    candidates = [(race, candidate) for race, candidate in candidates if candidate is not None]
+    pairs = [pairs_for_race(race, proposal) for race, _ in candidates]
+    days = len({race['date'] for race, _ in candidates})
+    runners = sum(sum(mask) for _, (mask, _) in candidates)
+    if days < MIN_SAMPLE['days'] or runners < MIN_SAMPLE['subgroup_runners']:
+        return pairs, None, state, {'status': 'underpowered', 'reason': 'min_sample'}
     alpha = lord.next_alpha(state)
     iterations = colab_job.resolution_iterations(alpha, iterations)
     if iterations is None:
