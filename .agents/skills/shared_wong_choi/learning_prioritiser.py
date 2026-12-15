@@ -13,9 +13,9 @@ import lord
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 
 
-def preflight(proposal, fitted):
-    names = [proposal['field'], *proposal['condition']]
-    observed = Counter()
+def observed_values(names, fitted):
+    """Use the same dev-pack lookup and nonempty rule for generation and preflight."""
+    values = Counter()
     for race in fitted:
         for row in race['rows']:
             for name in names:
@@ -24,7 +24,13 @@ def preflight(proposal, fitted):
                 except ValueError:
                     continue
                 if val is not None and val != '':
-                    observed[name] += 1
+                    values[name] += 1
+    return values
+
+
+def preflight(proposal, fitted):
+    names = [proposal['field'], *proposal['condition']]
+    observed = observed_values(names, fitted)
     missing = [name for name in names if not observed[name]]
     if missing:
         return {'status': 'needs_data', 'missing_fields': missing, 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
@@ -121,18 +127,23 @@ def scorecard(rows):
     return {'research_only': True, 'sources': by_source, 'domains': {d: {'gaps': g, 'gaps_total': len(g)} for d, g in gaps.items()}}
 
 
+def load_fitted(pack_dir, au_dev_dates, control_root):
+    fitted = {}
+    for domain in ('au', 'hkjc'):
+        allowed = set(json.loads(au_dev_dates.read_text())) if domain == 'au' else set(learning_split.read_split(control_root, domain)['keys'])
+        pack = json.loads((pack_dir / (domain + '.p2g.dev.json')).read_text())
+        if pack.get('domain') != domain or not allowed or any(r.get('date') not in allowed for r in pack['records']):
+            raise ValueError('pack domain or frozen dev dates mismatch')
+        fitted[domain] = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=allowed)
+    return fitted
+
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument('--queue', type=Path, required=True); p.add_argument('--pack-dir', type=Path, required=True)
     p.add_argument('--au-dev-dates', type=Path, required=True); p.add_argument('--control-root', type=Path, required=True); p.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
     rows = [json.loads(x) for x in a.queue.read_text().splitlines() if x.strip()]
-    fitted = {}
-    for domain in ('au', 'hkjc'):
-        allowed = set(json.loads(a.au_dev_dates.read_text())) if domain == 'au' else set(learning_split.read_split(a.control_root, domain)['keys'])
-        pack = json.loads((a.pack_dir / (domain + '.p2g.dev.json')).read_text())
-        if pack.get('domain') != domain or not allowed or any(r.get('date') not in allowed for r in pack['records']):
-            raise ValueError('pack domain or frozen dev dates mismatch')
-        fitted[domain] = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=allowed)
+    fitted = load_fitted(a.pack_dir, a.au_dev_dates, a.control_root)
     out, diversity = prioritise(rows, fitted)
     card = scorecard(out)
     a.out.mkdir(parents=True, exist_ok=True)
