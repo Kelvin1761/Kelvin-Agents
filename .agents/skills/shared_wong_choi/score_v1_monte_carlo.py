@@ -16,15 +16,25 @@ sys.modules['learning_split'] = types.ModuleType('learning_split')
 import dev_judge
 
 
-def run(pack, repetitions=200):
-    rng=np.random.default_rng(20261215)
+GAMMAS=(0., -.05, .05, -.10, .10, -.20, .20)
+
+
+def run(pack, repetitions=200, gammas=GAMMAS, workers=1):
+    if workers>1:
+        from multiprocessing import Pool
+        with Pool(workers) as pool:
+            parts=pool.starmap(run,[(pack,repetitions,(g,),1) for g in gammas])
+        return [row for part in parts for row in part]
     source=pack['records']
     allowed={r['date'] for r in source}
     days=sorted(allowed)
-    proposal={'domain':pack['domain'], 'field':'ability', 'condition':{}, 'comparator':{'op':'gt','value':'同場賽前中位數'}, 'direction':'model_under'}
+    # Tilt on 'raw', an i.i.d. N(0,1) column independent of the ability the
+    # baseline is fitted on; tilting on ability>median is absorbed by the refit slope.
+    proposal={'domain':pack['domain'], 'field':'raw', 'condition':{}, 'comparator':{'op':'gt','value':'同場賽前中位數'}, 'direction':'model_under'}
     alpha=.0125
     output=[]
-    for gamma in (0., -.05, .05, -.10, .10, -.20, .20):
+    for gamma in gammas:
+        rng=np.random.default_rng([20261215, int(round(gamma*1000))+1000])
         hits=0; infos=[]
         for rep in range(repetitions):
             # Common day shock and AR(1) drift induce within-day dependence and
@@ -38,12 +48,12 @@ def run(pack, repetitions=200):
                 rows=race['rows']; vals=[r.get('ability',r.get('raw')) for r in rows]
                 if len(rows)<2 or any(type(v) not in (int,float) or not math.isfinite(v) for v in vals): continue
                 a=np.array(vals); z=(a-a.mean())/a.std() if a.std() else np.zeros(len(a))
-                x=a>np.median(a)
+                raw=rng.normal(0,1,len(rows)); x=raw>np.median(raw)
                 logits=.5*z+(gamma+shocks[race['date']])*x
                 prob=np.exp(logits-logits.max()); prob/=prob.sum()
                 winner=int(rng.choice(len(rows),p=prob))
                 for i,row in enumerate(rows):
-                    row['ability']=float(a[i]); row['pos']=1 if i==winner else 2
+                    row['ability']=float(a[i]); row['raw']=float(raw[i]); row['pos']=1 if i==winner else 2
             fitted=dev_judge.walk_forward_probabilities(records,allowed_dates=allowed)
             candidates, pre=dev_judge.score_preflight(fitted,proposal,alpha)
             scores=defaultdict(float)
@@ -61,5 +71,6 @@ def run(pack, repetitions=200):
 
 if __name__=='__main__':
     path=Path(os.environ.get('DEV_PACK','/content/dev.json'))
-    result=run(json.loads(path.read_text()),int(os.environ.get('REPETITIONS','200')))
-    Path(os.environ.get('OUTPUT','/content/score-v1-mc.json')).write_text(json.dumps({'exploratory':True,'day_shock_sd':.12,'drift_ar':.8,'drift_innovation_sd':.04,'results':result},indent=2)+'\n')
+    gammas=tuple(float(g) for g in os.environ['GAMMAS'].split(',')) if os.environ.get('GAMMAS') else GAMMAS
+    result=run(json.loads(path.read_text()),int(os.environ.get('REPETITIONS','200')),gammas,int(os.environ.get('WORKERS',os.cpu_count() or 1)))
+    Path(os.environ.get('OUTPUT','/content/score-v1-mc.json')).write_text(json.dumps({'exploratory':True,'day_shock_sd':.12,'drift_ar':.8,'drift_innovation_sd':.04,'tilt_field':'raw (iid N(0,1), independent of fitted ability)','results':result},indent=2)+'\n')
