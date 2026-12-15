@@ -84,7 +84,7 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
     if reason:
         raise ValueError(reason)
     import lord
-    rule = proposal.get('rule', 'racing_fixed_tilt_v1')
+    rule = (proposal.get('rule') or lord.DEFAULT_RULE)
     if rule not in ('racing_fixed_tilt_v1', 'racing_dev_score_v1'):
         raise ValueError('unknown preregistration rule')
     if rule == 'racing_dev_score_v1' and domain not in ('au', 'hkjc'):
@@ -103,7 +103,7 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
             if (row.get('domain') == domain and row.get('state') in ('watching', 'covered', 'pending_review')
-                    and row.get('frozen_rule', 'racing_fixed_tilt_v1') == rule
+                    and row.get('frozen_rule', lord.DEFAULT_RULE) == rule
                     and not row.get('merged_into') and review_ai.mechanism_key(domain, row.get('cohort') or [], row.get('direction')) == identity):
                 return row, False
         key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat(), rule]).encode()).hexdigest()[:20]

@@ -374,7 +374,7 @@ def _verify_preregistration(proposal, registration, rule):
     if len(matches) != 1 or matches[0].get('source', {}).get('kind') != 'v2-preregistration':
         raise ValueError('sealed preregistration required')
     registration = matches[0]
-    frozen_rule = registration.get('frozen_rule', 'racing_fixed_tilt_v1')
+    frozen_rule = registration.get('frozen_rule', lord.DEFAULT_RULE)
     if frozen_rule != rule:
         raise ValueError('preregistered rule mismatch')
     frozen = registration.get('frozen_proposal')

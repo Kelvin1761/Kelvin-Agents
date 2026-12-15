@@ -407,3 +407,13 @@ def test_minimum_sample_boundaries(monkeypatch):
     result, _ = dev_judge._judge_fixed(races, proposal, allowed_dates={r['date'] for r in races}, state=state, simulations=2, bootstrap_iterations=100)
     assert result['n_days'] == 20 and result['n_subgroup_runners'] == 100 and result['power'] is not None
     assert dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state, iterations=100)[1] is not None
+
+
+def test_fingerprint_default_rule_equals_explicit():
+    """規則（Opus 2026-12-15，Astra score r2）：省略 rule 同明寫 DEFAULT_RULE 同一指紋；唔同 RULE 唔同指紋。"""
+    import lord
+    base = {'domain': 'au', 'field': 'days_since_last_run', 'condition': {},
+            'comparator': {'op': 'gt', 'value': '同場賽前中位數'}, 'direction': 'model_over'}
+    assert lord.fingerprint(base) == lord.fingerprint(dict(base, rule=lord.DEFAULT_RULE))
+    assert lord.fingerprint(base) == lord.fingerprint(dict(base, rule=None))
+    assert lord.fingerprint(base) != lord.fingerprint(dict(base, rule='racing_dev_score_v1'))

@@ -76,6 +76,9 @@ def next_alpha(state):
     return amount
 
 
+DEFAULT_RULE = 'racing_fixed_tilt_v1'
+
+
 def fingerprint(proposal):
     def normalize(value):
         if isinstance(value, str):
@@ -103,8 +106,8 @@ def fingerprint(proposal):
     if not isinstance(proposal, dict) or any(k not in proposal for k in keys):
         raise ValueError('complete hypothesis required')
     identity = {k: proposal[k] for k in keys}
-    if proposal.get('rule') is not None:
-        identity['rule'] = proposal['rule']
+    # 規則：判決方法一律入指紋，省略 = DEFAULT_RULE（Astra score r2：省略／明寫預設唔可以出兩個指紋）
+    identity['rule'] = proposal.get('rule') or DEFAULT_RULE
     raw = json.dumps(normalize(identity), ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
