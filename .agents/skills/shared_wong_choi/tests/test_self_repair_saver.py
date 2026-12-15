@@ -1,0 +1,148 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import self_repair_saver as saver
+
+INCIDENT = '2026-12-15-' + 'a' * 20
+BASE = 'b' * 40
+SHA = 'c' * 40
+
+
+def candidate(tmp_path):
+    root = tmp_path / 'self_repair' / 'ready'
+    root.mkdir(parents=True)
+    wt = tmp_path / 'wt'
+    wt.mkdir()
+    record = {'status': 'ready', 'incident_id': INCIDENT, 'worktree': str(wt),
+              'base_commit': BASE, 'changed_files': ['tests/test_fix.py'], 'diff': 'diff',
+              'expected_result': 'fix the pipeline', 'fingerprint': 'd' * 64, 'label': 'job'}
+    path = root / (INCIDENT + '.json')
+    path.write_text(json.dumps(record))
+    return path
+
+
+def setup(monkeypatch):
+    monkeypatch.setattr(saver, 'release_busy', lambda control: False)
+    monkeypatch.setattr(saver.worker.Worker, 'changes', lambda *args: (['tests/test_fix.py'], 'diff'))
+    monkeypatch.setattr(saver.review_ai, '_claude', lambda *args, **kwargs: ('SAVE\nSafe.', ''))
+
+
+def test_dry_run_and_busy_do_not_call_claude(tmp_path, monkeypatch):
+    candidate(tmp_path)
+    setup(monkeypatch)
+    claude = Mock(side_effect=AssertionError('should not run'))
+    monkeypatch.setattr(saver.review_ai, '_claude', claude)
+    assert saver.run(tmp_path, tmp_path, True)['status'] == 'dry_run'
+    monkeypatch.setattr(saver, 'release_busy', lambda control: True)
+    assert saver.run(tmp_path, tmp_path)['status'] == 'skipped_release_busy'
+    claude.assert_not_called()
+
+
+def test_save_and_mark_actual_replayed_commit(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    calls = []
+    def command(cmd, **kwargs):
+        current = json.loads(path.read_text())
+        assert current['status'] == 'saving'
+        assert current['saving_pid'] == os.getpid()
+        assert current['saving_at']
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({'automation_status': 'completed', 'status': 'merged', 'commit': SHA}), '')
+    monkeypatch.setattr(saver.subprocess, 'run', command)
+    result = saver.run(tmp_path, tmp_path)
+    assert result['commit'] == SHA
+    record = json.loads(path.read_text())
+    assert record['status'] == 'saved' and record['commit_sha'] == SHA
+    assert record['verify_after']['deadline']
+    assert calls[0][0][:3] == ['./保存.sh', '--path', 'tests/test_fix.py']
+    assert '--expected-result' in calls[0][0]
+
+
+def test_failed_or_unmerged_save_escalates(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    alerts = []
+    monkeypatch.setattr(saver, 'notify', alerts.append)
+    monkeypatch.setattr(saver.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, '{"status":"pushed"}', ''))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    assert json.loads(path.read_text())['status'] == 'needs_opus'
+    assert (tmp_path / 'self_repair' / 'needs_opus' / path.name).exists()
+    assert alerts
+
+
+def test_changed_candidate_escalates_before_review(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    monkeypatch.setattr(saver.worker.Worker, 'changes', lambda *args: (['tests/test_fix.py'], 'changed'))
+    monkeypatch.setattr(saver.review_ai, '_claude', Mock(side_effect=AssertionError('should not review')))
+    monkeypatch.setattr(saver, 'notify', lambda message: None)
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    assert json.loads(path.read_text())['status'] == 'needs_opus'
+
+
+def test_opus_block_escalates_without_save(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    monkeypatch.setattr(saver.review_ai, '_claude', lambda *args, **kw: ('BLOCK\nMissing evidence', ''))
+    monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('save must not run')))
+    monkeypatch.setattr(saver, 'notify', lambda message: None)
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    assert json.loads(path.read_text())['status'] == 'needs_opus'
+
+
+@pytest.mark.parametrize('reply', ['SHIP', 'ship', 'SHIP\nHOLD', 'save', 'SAVE HOLD', '\nSAVE', ''])
+def test_only_exact_first_line_save_approves(tmp_path, monkeypatch, reply):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    monkeypatch.setattr(saver.review_ai, '_claude', lambda *args, **kw: (reply, ''))
+    save = Mock(side_effect=AssertionError('save must not run'))
+    monkeypatch.setattr(saver.subprocess, 'run', save)
+    monkeypatch.setattr(saver, 'notify', lambda message: None)
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    assert json.loads(path.read_text())['status'] == 'needs_opus'
+    save.assert_not_called()
+
+
+def test_save_first_line_with_whitespace_and_later_hold_is_accepted(tmp_path, monkeypatch):
+    candidate(tmp_path)
+    setup(monkeypatch)
+    monkeypatch.setattr(saver.review_ai, '_claude', lambda *args, **kw: ('  SAVE  \nHOLD', ''))
+    monkeypatch.setattr(saver.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, json.dumps({'automation_status': 'completed', 'status': 'merged', 'commit': SHA}), ''))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'saved'
+
+
+def test_scoring_path_error_escalates(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    monkeypatch.setattr(saver.worker.Worker, 'changes', Mock(side_effect=saver.worker.ScoringPathError('outside allowlist')))
+    alerts = []
+    monkeypatch.setattr(saver, 'notify', alerts.append)
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    assert json.loads(path.read_text())['status'] == 'needs_opus'
+    assert alerts
+
+
+@pytest.mark.parametrize('alive', [True, False])
+def test_interrupted_saving_is_never_retried(tmp_path, monkeypatch, alive):
+    path = candidate(tmp_path)
+    record = json.loads(path.read_text())
+    record.update(status='saving', saving_pid=12345, saving_at='2026-12-15T00:00:00+00:00')
+    path.write_text(json.dumps(record))
+    setup(monkeypatch)
+    monkeypatch.setattr(saver, 'pid_alive', lambda pid: alive)
+    monkeypatch.setattr(saver, 'release_busy', Mock(side_effect=AssertionError('must check recovery first')))
+    save = Mock(side_effect=AssertionError('save must not run'))
+    monkeypatch.setattr(saver.subprocess, 'run', save)
+    alerts = []
+    monkeypatch.setattr(saver, 'notify', alerts.append)
+    result = saver.run(tmp_path, tmp_path)
+    assert result['status'] == ('skipped_saving' if alive else 'failed')
+    assert json.loads(path.read_text())['status'] == ('saving' if alive else 'needs_opus')
+    assert bool(alerts) is not alive
+    save.assert_not_called()
