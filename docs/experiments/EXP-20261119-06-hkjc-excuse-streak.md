@@ -75,3 +75,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 docs/experiments/patches/hkjc_excuse_streak/di
 PYTHONDONTWRITEBYTECODE=1 python3 docs/experiments/patches/hkjc_excuse_streak/build_excuse_streak.py "$B" "$I" "$O/cand"
 for w in dev holdout; do for a in X1 X2; do PYTHONDONTWRITEBYTECODE=1 python3 .agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_replay_compare_v4.py "$B" "$O/cand_$a.jsonl" --window $w --null 200; done; done
 ```
+
+## Forward 判決（2026-12-15，70／60 場）
+退回版對現行：Gold Δ +0.00pp、Good Δ +0.00pp、NDCG@5 Δ −0.0022 → 退回版唔好過現行，**保留現行**（Kelvin 2026-12-15 確認）。

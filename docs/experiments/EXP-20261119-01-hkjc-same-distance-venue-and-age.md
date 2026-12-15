@@ -46,3 +46,6 @@
 - A2 主要改善機率校準，排名指標（AUC、capture）holdout 輕微負；live 用真馬齡、回放用推算，係量度誤差來源。
 - 回放 profile 冇馬齡（`hkjc_history_replay_profile` age=None）→ 用回放重建 base 時馬齡組件係 0；之後 A/B 請用 `base_venue_age.jsonl`。
 - 今仗 holdout 殘差喺診斷時睇過（同 EXP-20261117-06 做法一樣）。
+
+## Forward 判決（2026-12-15，70／60 場）
+退回版對現行：Gold Δ +0.00pp、Good Δ −1.43pp、NDCG@5 Δ −0.0051 → 退回版較差，**保留現行**（Kelvin 2026-12-15 確認）。
