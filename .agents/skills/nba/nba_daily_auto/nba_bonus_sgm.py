@@ -19,6 +19,7 @@ from nba_sgm_quote import quote_combo
 from nba_daily_auto import nba_ladbrokes, nba_market_ledger
 
 RULE = 'bet_return_sgm_v1'
+REFUND = .7
 # Shared data root keeps frozen cards visible across scheduler and dashboard checkouts.
 RECORDS = nba_market_ledger.read_root() / 'bet_return_sgm_records.jsonl'
 
@@ -27,24 +28,16 @@ def probabilities(ps, odds):
     if not ps or any(not isinstance(p, (int, float)) or isinstance(p, bool) or not math.isfinite(p) or not 0 <= p <= 1 for p in ps):
         raise ValueError('invalid probability')
     win, one, _ = outcomes(ps)
-    return {'p_win': win, 'p_one_miss': one, 'ev_bonus': win * odds - 1 + .7 * one,
+    return {'p_win': win, 'p_one_miss': one, 'ev_bonus': win * odds - 1 + REFUND * one,
             'ev_cash': win * odds - 1 + one}
 
 
 def choose(legs, n, phase=None, frozen=None):
-    """Highest-p compatible combination, strict pool first then fallback."""
-    frozen = frozen or {}
-    for rule in (STRICT, FALLBACK):
-        candidates = pool(legs, rule, phase)
-        def probability(leg):
-            return frozen.get((leg.player, MARKET[leg.stat], leg.line), leg.p_final)
-        candidates = [l for l in candidates if probability(l) is not None and 0 <= probability(l) <= 1]
-        candidates.sort(key=lambda l: (-probability(l), l.player, l.stat, l.line))
-        # The first compatible tuple in lexicographic rank is the highest ranked set.
-        for combo in itertools.combinations(candidates, n):
-            if allowed(combo):
-                return list(combo)
-    return []
+    from nba_engine.slips.selection import return_selection
+    from nba_engine.slips.policies import policy
+    name = "return_lb4" if n == 4 else "return_sb3"
+    return return_selection(legs, n, phase, frozen, policy(name), pool, allowed)
+
 
 
 def _payload(combo, frozen, platform, price_for):
@@ -147,7 +140,8 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb
         failed_tags = {tag for games in details.values() for tag, reason in games.items() if reason in failures}
         candidates = {n: [pick for pick in rows if pick['game_tag'] not in failed_tags]
                       for n, rows in candidates.items()}
-    picks = [max(candidates[n], key=lambda r: r['ev_bonus']) for n in (4, 3) if candidates[n]]
+    from nba_engine.slips.selection import return_day
+    picks = return_day(candidates)
     return {'picks': picks, 'reasons': {str(n): sorted(diagnostics[n]) if not candidates[n] else [] for n in (4, 3)},
             'game_reasons': {str(n): details[n] for n in (4, 3)}}
 
@@ -219,7 +213,7 @@ def roi(rows):
         b = buckets.setdefault(key, {'bets': 0, 'pure': 0., 'cash': 0., 'bonus': 0.})
         b['bets'] += 1
         profit = row['odds'] - 1 if row['state'] == 'won' else -1
-        b['pure'] += profit; b['cash'] += profit + (row['state'] == 'one_miss'); b['bonus'] += profit + .7 * (row['state'] == 'one_miss')
+        b['pure'] += profit; b['cash'] += profit + (row['state'] == 'one_miss'); b['bonus'] += profit + REFUND * (row['state'] == 'one_miss')
     for b in buckets.values():
         for k in ('pure', 'cash', 'bonus'):
             b[k] /= b['bets']

@@ -56,17 +56,16 @@ def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
 
 
 def game_pick(odds: dict, legs: list, prob: str = "p_final") -> dict | None:
-    """The one featured bet of this game, or None. Ties break on a fixed key, never on order."""
-    pool = [c for c in candidates(odds, legs, prob) if c["edge"] >= MIN_EDGE and c["price"] <= MAX_PRICE]
-    if not pool:
-        return None
-    return max(pool, key=lambda c: (c["edge"], c["player"], c["market"], -c["ou_line"], c["side"]))
+    from .slips.selection import featured_game
+    from .slips.policies import policy
+    return featured_game(candidates(odds, legs, prob), policy("featured_ou"))
+
 
 
 def daily_top(picks: list[dict], limit: int = DAILY_LIMIT) -> list[dict]:
-    """Same-day cap shared by the card, the dashboard and the evaluation."""
-    ranked = sorted(picks, key=lambda c: (-c["edge"], str(c.get("game_tag")), c["player"]))
-    return ranked[:limit]
+    from .slips.selection import featured_day
+    return featured_day(picks, limit)
+
 
 
 # Sportsbet's own wording, so a pick can be found on the site: market "{Player} - Points",

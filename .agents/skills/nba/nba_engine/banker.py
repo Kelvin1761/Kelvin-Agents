@@ -156,27 +156,14 @@ def select_b2(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str
     return combo, ("banker_fallback" if combo else "none")
 
 
-def c_selection_and_pool(legs: list[Leg], phase: str | None = None):
-    """Return C selection and the exact pool used, including fallback behaviour."""
-    for pool_rule, name in ((STRICT, "banker_c"), (FALLBACK, "banker_c_fallback")):
-        candidates = pool(legs, pool_rule, phase)[:C_TOP]
-        lo, hi = pool_rule["target"]
-        best = None
-        for n in range(MIN_LEGS, MAX_LEGS + 1):
-            for combo in itertools.combinations(candidates, n):
-                if not allowed(combo) or max(Counter(l.team for l in combo).values()) > 3:
-                    continue
-                price = product(combo)
-                if lo <= price <= hi * TOLERANCE:
-                    rank = (all_hit(l.p_final for l in combo), -n, price)
-                    if best is None or rank > best[0]:
-                        best = (rank, combo)
-        if best:
-            return list(best[1]), name, candidates
-    return [], "none", []
+def c_selection_and_pool(legs: list[Leg], phase: str | None = None, *, policy_name: str = "banker_c_sb"):
+    from .slips.selection import c_selection
+    from .slips.policies import policy
+    return c_selection(legs, phase, policy(policy_name))
 
 
-def select_c(legs: list[Leg], phase: str | None = None) -> tuple[list[Leg], str]:
+
+def select_c(legs: list[Leg], phase: str | None = None, *, policy_name: str = "banker_c_sb") -> tuple[list[Leg], str]:
     """Select the highest joint probability within the frozen B2 pools."""
-    selected, rule, _ = c_selection_and_pool(legs, phase)
+    selected, rule, _ = c_selection_and_pool(legs, phase, policy_name=policy_name)
     return selected, rule

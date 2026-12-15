@@ -280,7 +280,8 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
     manifest = json.loads((snapshot / 'manifest.json').read_text())
     if manifest.get('snapshot_role') != 'production':
         raise ValueError('Ladbrokes paper arm requires production snapshot')
-    build, select = build or build_legs, select or select_c
+    build = build or build_legs
+    select = select or (lambda legs, phase: select_c(legs, phase, policy_name="banker_c_lb"))
     reverse_market = {v: k for k, v in MARKET.items()}
     results = {'written': [], 'existing': [], 'skipped': {}}
     for source in sorted(snapshot.glob('Sportsbet_Odds_*.json')):
