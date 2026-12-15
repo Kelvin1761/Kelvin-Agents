@@ -156,6 +156,8 @@ def generate():
             entry = {'market_input': name in MARKET_INPUTS.get(domain, set()), 'name': name, 'zh': label, 'source': path, 'pit_safe': safe,
                      'coverage': None, 'scored': None, 'available_now': None if safe else False,
                      'availability': '需逐個賽前快照核實' if safe else '賽前歷史可用性未核實'}
+            if domain == 'au' and name == 'stage':
+                entry['aliases'] = ['prep_stage']
             (conditions if role == 'condition' else fields).append(entry)
         domains[domain] = {'fields': fields, 'conditions': conditions}
     # Requested but not yet mapped to a verifiable pre-event snapshot.

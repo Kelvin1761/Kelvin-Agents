@@ -7,12 +7,61 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import learning_split
+import dev_inventory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 HKJC_SOURCE = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/analysis/replay_all/v3/ds_SD.jsonl')
+HKJC_RESULTS = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/raw/results')
 AU_SOURCE = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev')
+
+
+def hkjc_barriers(day, race_number, results_root=HKJC_RESULTS):
+    import gzip
+    import io
+    import pandas as pd
+    path = Path(results_root) / f'{day}_{race_number}.html.gz'
+    if not path.is_file():
+        return {}
+    with gzip.open(path, 'rt', encoding='utf-8') as fh:
+        tables = pd.read_html(io.StringIO(fh.read()))
+    matches = [t for t in tables if {'馬號', '名次', '檔位'} <= set(t.columns)]
+    if len(matches) != 1:
+        return {}
+    result = {}
+    for _, row in matches[0].iterrows():
+        try:
+            number, pos, barrier = int(row['馬號']), int(row['名次']), int(row['檔位'])
+        except (ValueError, TypeError):
+            continue
+        if number in result or barrier < 1:
+            raise ValueError('invalid or duplicate HKJC barrier')
+        result[number] = (pos, barrier)
+    return result
+
+
+def au_formguide_fields(source, race):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'au_racing/au_wong_choi_auto/scripts'))
+    from au_racing_engine.data_prep import _parse_formguide_entries
+    folder = Path(source) / 'pack/corpus/au_dev_racing' / race['meeting']
+    path = folder / (race['date'][5:] + ' Race ' + str(race['race']) + ' Formguide.md')
+    if not path.is_file():
+        return {}
+    text = path.read_text(encoding='utf-8')
+    heads = list(re.finditer(r'^\[(\d+)\]\s+(.+?) \((\d+)\)\s*$', text, re.M))
+    result = {}
+    for i, head in enumerate(heads):
+        section = text[head.start(): heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        entries = [e for e in _parse_formguide_entries(section, head.group(2).strip())
+                   if e.get('date') and e['date'] < race['date'] and not e['is_trial']]
+        runs = sorted(entries, key=lambda entry: entry['date'], reverse=True)
+        if runs:
+            result[int(head.group(1))] = runs
+    return result
 
 
 def hkjc_records(path, days):
@@ -32,10 +81,18 @@ def hkjc_records(path, days):
         race = json.loads(line)
         if not isinstance(race.get('horses'), list):
             raise ValueError('missing horses')
+        barriers = hkjc_barriers(day, race['race'])
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'hkjc_racing/hkjc_wong_choi_auto/scripts'))
+        from hkjc_racing_engine.rail_draw_context import _draw_group
+        for horse in race['horses']:
+            match = barriers.get(horse['n'])
+            if match and match[0] == horse.get('pos'):
+                horse['barrier'] = match[1]
+                horse['_draw_group'] = _draw_group(match[1])
         yield {'date': day, 'meeting': race['meeting'], 'race': race['race'],
                'venue': race['venue'], 'distance': race['distance'], 'awt': race['awt'],
                'picks': race['picks'], 'rows': [
-                   {'n': h['n'], 'pos': h.get('pos'), 'raw': h.get('raw'), 'features': h.get('f', {})}
+                   {'n': h['n'], 'pos': h.get('pos'), 'raw': h.get('raw'), 'features': h.get('f', {}), 'barrier': h.get('barrier'), '_draw_group': h.get('_draw_group')}
                    for h in race['horses']]}
 
 
@@ -50,15 +107,32 @@ def au_records(source, days):
     for race in races:
         if race.get('date') not in days:
             raise ValueError('AU replay contains date outside frozen dev split')
+        runs = au_formguide_fields(source, race)
+        from au_racing_engine.stability import trip_change_from_runs, distance_m
+        for row in race['rows']:
+            previous = runs.get(row['n'], [])
+            if previous and distance_m(row.get('distance')):
+                _, row['trip_change_from_runs'], _ = trip_change_from_runs(previous, distance_m(row['distance']))
         yield {'date': race['date'], 'meeting': race['meeting'], 'race': race['race'],
                'rows': [{k: row.get(k) for k in ('n', 'pos', 'ability', 'features',
-                         'prep_stage', 'days_since_last', 'barrier', 'distance', 'going', 'style')}
+                         'prep_stage', 'days_since_last', 'barrier', 'distance', 'going', 'style', 'trip_change_from_runs')}
                         for row in race['rows']]}
 
 
 def build(root, domain, source):
-    split = learning_split.read_split(root, domain)
-    days = set(split['keys'])
+    if domain == 'au':
+        source = Path(source)
+        manifest = json.loads((source / 'pack/manifest.json').read_text())
+        dates = json.loads((source / 'pack/dev_dates.json').read_text())
+        days = set(dev_inventory.au_dates(dates, as_of=dev_inventory.AU_REPLAY_END))
+        if set(dates) != days or manifest.get('dev_end') != dev_inventory.AU_REPLAY_END.isoformat():
+            raise ValueError('AU replay index outside approved dev boundary')
+        split = {'manifest_sha256': None}
+    else:
+        split = learning_split.read_split(root, domain)
+        days = set(split['keys'])
+        if any(not '2020-09-01' <= day <= '2024-07-31' for day in days):
+            raise ValueError('HKJC split outside approved dev boundary')
     if not days:
         raise ValueError('empty dev split')
     records = list(hkjc_records(source, days) if domain == 'hkjc' else au_records(source, days))

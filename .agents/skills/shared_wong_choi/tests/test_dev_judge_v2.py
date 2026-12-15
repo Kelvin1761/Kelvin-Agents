@@ -86,3 +86,178 @@ def test_au_replay_is_not_opened_when_frozen_dates_differ(tmp_path):
     (folder / 'dev_dates.json').write_text(json.dumps(['2026-11-23']))
     with pytest.raises(ValueError, match='replay not opened'):
         list(packs.au_records(tmp_path, {'2026-11-19'}))
+
+
+def test_structured_selection_priority_and_catalogue():
+    def draft(domain, identity, priority):
+        return {'id': identity, 'domain': domain, 'state': 'pending_review',
+                'field': 'speed_score' if domain == 'hkjc' else 'days_since_last_run',
+                'condition': {'distance': 1200} if domain == 'hkjc' else {'stage': 'first_up'},
+                'comparator': {'op': 'gt', 'value': '同場賽前中位數'},
+                'direction': 'model_under', 'mechanism': 'test', 'pit_safe': True,
+                'priority_score': priority}
+    rows = [draft(d, d + str(i), i) for d in ('au', 'hkjc') for i in range(4)]
+    rows.append(dict(draft('au', 'unsafe', 100), pit_safe=False))
+    assert [x['id'] for x in dev_judge.select_structured(rows)] == [
+        'au3', 'au2', 'au1', 'hkjc3', 'hkjc2', 'hkjc1']
+    with pytest.raises(ValueError, match='duplicate'):
+        dev_judge.select_structured(rows + rows[:1])
+
+
+def test_au_replay_cutoff():
+    from datetime import date
+    import dev_inventory
+    days = ['2026-11-19', '2026-11-20', '2026-11-23', '2026-11-24']
+    selected = dev_inventory.au_dates(days, as_of=date(2026, 12, 1))
+    assert selected == days[:3]
+    inv = dev_inventory.build('au', [{'id': d} for d in selected], selected,
+                              as_of=date(2026, 12, 1), source_sha256='a' * 64,
+                              au_date_index=days)
+    assert len(inv['entries']) == 3
+    with pytest.raises(ValueError, match='replay date index'):
+        dev_inventory.build('au', [{'id': d} for d in days], days,
+                            as_of=date(2026, 12, 1), source_sha256='a' * 64,
+                            au_date_index=days)
+
+
+def test_fixed_tilt_median_and_condition():
+    import math
+    import dev_paired
+    race = {'date': '2024-01-01', 'meeting': 'm', 'race': 1, 'rows': [
+        {'x': 1, 'group': 'a', 'win_probability': .2, 'pos': 2},
+        {'x': 2, 'group': 'a', 'win_probability': .3, 'pos': 1},
+        {'x': 3, 'group': 'a', 'win_probability': .5, 'pos': 3}]}
+    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    pair = dev_paired.pairs_for_race(race, proposal)
+    assert pair['baseline_loss'] == pytest.approx(-math.log(.3))
+    assert pair['candidate_loss'] == pytest.approx(-math.log(.3 / 1.05))
+    proposal['condition'] = {'group': 'b'}
+    assert dev_paired.pairs_for_race(race, proposal) is None
+
+
+def test_evaluator_rejects_holdout_before_race_processing():
+    import dev_paired
+    import lord
+    with pytest.raises(ValueError, match='outside dev'):
+        dev_paired.evaluate([{'date': '2024-08-01'}], {}, allowed_dates={'2024-07-31'},
+                            power_at_dev=.1, state=lord.initial_state())
+
+
+def test_evaluator_underpowered_does_not_spend():
+    import dev_paired
+    import lord
+    state = lord.initial_state()
+    pairs, result, new, decision = dev_paired.evaluate([], {}, allowed_dates={'2024-01-01'},
+                                                        power_at_dev=.49, state=state)
+    assert pairs == [] and result is None and new == state
+    assert decision['status'] == 'underpowered'
+
+
+def test_required_coverage_reports_missing_inputs_without_inference():
+    import dev_paired
+    races = [{'venue': '沙田', 'rows': [
+        {'n': 1, 'prep_stage': 'second_up', 'days_since_last': 20,
+         'features': {'jockey_score': 60}},
+        {'n': 2, 'prep_stage': 'second_up', 'days_since_last': None,
+         'features': {'jockey_score': 70}}]}]
+    result = dev_paired.required_field_coverage(races, {
+        'field': 'days_since_last_run',
+        'condition': {'stage': 'second_up', '_draw_group': 'inner'}})
+    assert result == {'rows': 2, 'present': {'days_since_last_run': 1, 'stage': 2, '_draw_group': 0},
+                      'missing_entirely': ['_draw_group']}
+
+
+def test_formguide_last_run_strictly_earlier_and_trial_excluded(tmp_path):
+    import replay_dev_pack as pack
+    folder = tmp_path / 'pack/corpus/au_dev_racing/2026-08-05 Belmont Race 1-8'
+    folder.mkdir(parents=True)
+    (folder / '08-05 Race 1 Formguide.md').write_text('''[1] Horse (2)
+Track R1 2026-08-05 999m cond:Good $1000
+Track **(TRIAL)** R1 2026-08-04 800m cond:Good $0
+Track R1 2026-08-01 1200m cond:Good $1000
+Track R1 2026-07-01 1400m cond:Good $1000
+''')
+    result = pack.au_formguide_fields(tmp_path, {'meeting': folder.name, 'date': '2026-08-05', 'race': 1})
+    assert [x['distance'] for x in result[1]] == [1200, 1400]
+
+
+def test_walk_forward_uses_only_previous_dates(monkeypatch):
+    import numpy as np
+    import market_ruler
+    calls = []
+    monkeypatch.setattr(market_ruler, 'WARMUP_DAYS', 2)
+    monkeypatch.setattr(market_ruler, 'REFIT_EVERY', 1)
+    def fit(fn, initial, training, use_model):
+        calls.append(len(training))
+        return np.array([0., 1.])
+    monkeypatch.setattr(market_ruler, '_fit', fit)
+    records = [{'date': f'2024-01-0{day}', 'meeting': 'm', 'race': 1,
+                'rows': [{'ability': 0, 'pos': 1}, {'ability': 1, 'pos': 2}]}
+               for day in range(1, 5)]
+    fitted = dev_judge.walk_forward_probabilities(records, allowed_dates={r['date'] for r in records})
+    assert calls == [2, 3]
+    assert len(fitted) == 2 and fitted[0]['rows'][1]['win_probability'] > .5
+
+
+def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
+    import numpy as np
+    import lord
+    rng = np.random.default_rng(17)
+    def races(n, factor):
+        result = []
+        for i in range(n):
+            winner = int(rng.choice(2, p=[1 / (1 + factor), factor / (1 + factor)]))
+            result.append({'date': f'day-{i // 10:04}', 'meeting': 'm', 'race': i,
+                           'rows': [{'x': 0, 'group': 'a', 'pos': 1 if winner == 0 else 2, 'win_probability': .5},
+                                    {'x': 1, 'group': 'a', 'pos': 1 if winner == 1 else 2, 'win_probability': .5}]})
+        return result
+    monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    records = races(12000, 1.1)
+    outcome, _ = dev_judge.judge(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
+                                  simulations=30, bootstrap_iterations=300)
+    assert outcome['delta'] < 0 and outcome['power'] > .5
+    small = races(20, 1.)
+    state = lord.initial_state()
+    outcome, after = dev_judge.judge(small, proposal, allowed_dates={'synthetic'}, state=state,
+                                     simulations=30, bootstrap_iterations=300)
+    assert outcome['power'] < .5 and after == state and outcome['lord']['status'] == 'underpowered'
+
+
+def test_null_p_values_approximately_uniform(monkeypatch):
+    import numpy as np
+    import lord
+    rng = np.random.default_rng(123)
+    monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    proposal = {'field': 'x', 'condition': {'group': 'a'}, 'direction': 'model_under'}
+    ps = []
+    for trial in range(80):
+        records = []
+        for i in range(300):
+            winner = int(rng.integers(2))
+            records.append({'date': f'day-{i // 5:03}', 'meeting': 'm', 'race': i,
+                            'rows': [{'x': x, 'group': 'a', 'pos': 1 if x == winner else 2,
+                                      'win_probability': .5} for x in range(2)]})
+        result, _ = dev_judge.judge(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
+                                    seed=trial, simulations=1, bootstrap_iterations=300)
+        ps.append(result['p'])
+    assert .35 < np.mean(ps) < .65
+    assert sum(p <= .05 for p in ps) <= 10
+
+
+def test_hkjc_results_extracts_real_barrier(tmp_path):
+    import gzip
+    import replay_dev_pack as packs
+    path = tmp_path / '2024-01-01_1.html.gz'
+    with gzip.open(path, 'wt') as fh:
+        fh.write('<table><tr><th>名次</th><th>馬號</th><th>檔位</th></tr>'
+                 '<tr><td>1</td><td>9</td><td>2</td></tr></table>')
+    assert packs.hkjc_barriers('2024-01-01', 1, tmp_path) == {9: (1, 2)}
+
+
+def test_hkjc_pack_rejects_outside_dev_before_opening_replay(tmp_path, monkeypatch):
+    import replay_dev_pack as packs
+    monkeypatch.setattr(packs.learning_split, 'read_split',
+                        lambda *args: {'keys': ['2024-08-01'], 'manifest_sha256': 'a' * 64})
+    with pytest.raises(ValueError, match='boundary'):
+        packs.build(tmp_path, 'hkjc', tmp_path / 'not-opened')

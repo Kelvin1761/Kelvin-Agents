@@ -45,11 +45,15 @@ def paired_bootstrap(pairs, *, seed, iterations=10000):
     observed = sum(a for a, _ in aggregates) / sum(n for _, n in aggregates)
     rng = random.Random(seed)
     extreme = 0
+    estimates = []
     for _ in range(iterations):
         samples = rng.choices(aggregates, k=len(aggregates))
         estimate = sum(a for a, _ in samples) / sum(n for _, n in samples)
         extreme += estimate - observed <= observed
-    return {'effect_candidate_minus_baseline': observed,
+        estimates.append(estimate)
+    estimates.sort()
+    return {'ci_95': [estimates[int(.025 * (iterations - 1))], estimates[int(.975 * (iterations - 1))]],
+            'effect_candidate_minus_baseline': observed,
             'p_one_sided': (extreme + 1) / (iterations + 1),
             'pairs': len(seen), 'days': len(days), 'seed': seed, 'iterations': iterations}
 

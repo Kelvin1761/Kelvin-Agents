@@ -3,6 +3,9 @@
     "au": {
       "conditions": [
         {
+          "aliases": [
+            "prep_stage"
+          ],
           "availability": "需逐個賽前快照核實",
           "available_now": null,
           "coverage": null,
