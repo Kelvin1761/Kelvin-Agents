@@ -58,7 +58,7 @@ def test_fingerprint_and_resource(monkeypatch, tmp_path):
     monkeypatch.setattr(judge, 'score_preflight', _powerful_preflight(judge.score_preflight))
     data=races(20); state=lord.initial_state()
     result, unchanged=judge.judge_score(data,P,allowed_dates=set(),state=state,max_iterations=9998, preregistration=registration(tmp_path))
-    assert result['lord']['status']=='alpha_below_resolution' and unchanged==state
+    assert result['lord']['status']=='compute_budget' and result['p'] is None and unchanged==state
     _, state=judge.judge_score(data,P,allowed_dates=set(),state=state, preregistration=registration(tmp_path))
     with pytest.raises(ValueError,match='mismatch'):
         judge.judge_score(data,dict(P,rule='other'),allowed_dates=set(),state=state, preregistration=registration(tmp_path))
@@ -108,3 +108,44 @@ def test_fixed_rule_requires_matching_sealed_registration(tmp_path, monkeypatch)
         judge.judge([], P, allowed_dates=set(), state=state)
     with pytest.raises(ValueError, match='hypothesis mismatch'):
         judge.judge([], dict(P, field='other'), allowed_dates=set(), state=state, preregistration=fixed)
+
+
+def test_score_alpha_boundary_and_batch(monkeypatch, tmp_path):
+    monkeypatch.setattr(judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    monkeypatch.setattr(judge, 'score_preflight', _powerful_preflight(judge.score_preflight))
+    monkeypatch.setattr(lord, 'next_alpha', lambda state: .0002)
+    seen = []
+    monkeypatch.setattr(judge, 'wild_score_pvalue', lambda scores, iterations, seed: seen.append(iterations) or 1.0)
+    monkeypatch.setattr(lord, 'advance', lambda state, **kwargs: (state, {'status': 'dev_rejected'}))
+    result, _ = judge.judge_score(races(20), P, allowed_dates=set(), state=lord.initial_state(), preregistration=registration(tmp_path))
+    assert seen == [50000] and result['p'] == 1
+    assert judge.wild_score_pvalue.__name__ == '<lambda>'
+
+
+def test_score_hard_compute_ceiling(monkeypatch, tmp_path):
+    monkeypatch.setattr(judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    monkeypatch.setattr(judge, 'score_preflight', _powerful_preflight(judge.score_preflight))
+    monkeypatch.setattr(lord, 'next_alpha', lambda state: .000004)
+    monkeypatch.setattr(judge, 'wild_score_pvalue', lambda *args: pytest.fail('must not bootstrap'))
+    state = lord.initial_state()
+    result, after = judge.judge_score(races(20), P, allowed_dates=set(), state=state,
+                                      max_iterations=9000000, preregistration=registration(tmp_path))
+    assert result['lord']['status'] == 'compute_budget' and result['p'] is None and after == state
+
+
+def test_monte_carlo_uses_score_resolution(monkeypatch):
+    import importlib
+    previous = sys.modules.get('learning_split')
+    mc = importlib.import_module('score_v1_monte_carlo')
+    if previous is not None:
+        sys.modules['learning_split'] = previous
+    else:
+        sys.modules.pop('learning_split', None)
+    monkeypatch.setattr(judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    monkeypatch.setattr(judge, 'score_preflight', lambda *args: ([], {'information': 1}))
+    seen = []
+    monkeypatch.setattr(judge, 'wild_score_pvalue', lambda scores, iterations, seed: seen.append(iterations) or 1)
+    mc.run({'domain': 'au', 'records': []}, repetitions=1, gammas=(0,), alpha=.0002)
+    assert seen == [50000]
+    with pytest.raises(ValueError, match='compute_budget'):
+        mc.run({'records': []}, repetitions=1, gammas=(0,), alpha=.000004)

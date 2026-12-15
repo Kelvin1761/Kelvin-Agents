@@ -89,3 +89,87 @@ def test_load_fitted_rejects_incomplete_dates(tmp_path):
     (tmp_path / 'au.p2g.dev.json').write_text(json.dumps({'domain': 'au', 'records': [{'date': '2024-01-01'}]}))
     with pytest.raises(ValueError, match='dates mismatch'):
         p.load_fitted(tmp_path, dates, tmp_path)
+
+
+def test_round_robin_scans_skips_without_spending():
+    rows = [{**row(i, d), 'priority_score': priority} for i, d, priority in
+            [('a', 'au', 2), ('b', 'au', 1), ('c', 'hkjc', 3), ('d', 'nba', 1)]]
+    state = p.lord.initial_state()
+    visited = []
+    def skip(candidate, current):
+        visited.append(candidate['id'])
+        return {'lord': {'status': 'underpowered', 'reason': 'power'}, 'p': None}, current
+    result, after = p.judge_first_eligible(rows, state, skip)
+    assert visited == ['a', 'c', 'd', 'b']
+    assert result['status'] == 'blocked_no_eligible' and after == state
+    assert p.lord.next_alpha(after) == p.lord.next_alpha(state)
+
+
+def test_batch_scores_stay_frozen_after_judgment(monkeypatch):
+    monkeypatch.setattr(p, 'preflight', lambda proposal, fitted, **kw: {
+        'power_at_dev': (.9 if proposal['id'] == 'a' else .8) if kw['state']['tested'] == 0 else (.1 if proposal['id'] == 'a' else .9),
+        'status': 'estimated', 'missing_fields': []})
+    rows = [row('a'), row('b')]
+    first, _ = p.prioritise(rows, {'au': []})
+    state, _ = p.lord.advance(p.lord.initial_state(), proposal=row('x', 'tennis'), p_value=1, power_at_dev=.8)
+    second, _ = p.prioritise(first, {'au': []}, state=state)
+    assert [(r['id'], r['priority_score']) for r in first] == [(r['id'], r['priority_score']) for r in second]
+
+
+def test_rotation_follows_actual_last_judgment_after_skip():
+    rows = [{**row(i, d), 'priority_score': 1} for i, d in [('a', 'au'), ('b', 'hkjc'), ('c', 'nba')]]
+    visited = []
+    def evaluate(candidate, state):
+        visited.append(candidate['domain'])
+        if candidate['domain'] == 'au':
+            return {'lord': {'status': 'underpowered'}}, state
+        after, decision = p.lord.advance(state, proposal=candidate, p_value=1, power_at_dev=.8)
+        return {'lord': decision}, after
+    _, state = p.judge_first_eligible(rows, p.lord.initial_state(), evaluate)
+    assert visited == ['au', 'hkjc'] and state['last_domain'] == 'hkjc'
+    visited.clear()
+    p.judge_first_eligible(rows, state, evaluate)
+    assert visited == ['nba']
+
+
+def test_bad_version_rejected_even_without_pack():
+    import pytest
+    state = p.lord.initial_state(); state['gamma_version'] = 'unknown'
+    with pytest.raises(ValueError, match='unknown gamma version'):
+        p.prioritise([row(1)], {}, state=state)
+
+
+def test_legacy_tested_ledger_requires_last_domain():
+    import pytest
+    state, _ = p.lord.advance(p.lord.initial_state(), proposal=row(1), p_value=1, power_at_dev=.8)
+    del state['last_domain']
+    with pytest.raises(ValueError, match='last judged domain'):
+        p.judge_first_eligible([], state, lambda *args: None)
+
+
+def test_cli_without_ledger_marks_dry_run(tmp_path, monkeypatch):
+    import json
+    queue = tmp_path / 'queue.jsonl'; queue.write_text(json.dumps(row(1)) + '\n')
+    out = tmp_path / 'out'
+    monkeypatch.setattr(p, 'load_fitted', lambda *args: {})
+    monkeypatch.setattr(sys, 'argv', ['prioritiser', '--queue', str(queue), '--pack-dir', str(tmp_path), '--au-dev-dates', str(tmp_path), '--control-root', str(tmp_path), '--out', str(out)])
+    p.main()
+    assert json.loads((out / 'report.json').read_text())['dry_run'] is True
+    assert json.loads((out / 'source_scorecard.json').read_text())['dry_run'] is True
+
+
+def test_legacy_ledger_without_last_domain_starts_rotation_at_first_domain():
+    import pytest
+    import lord
+    import learning_prioritiser as P
+    legacy = {'method': 'LORD++', 'alpha': lord.ALPHA, 'initial_wealth': lord.INITIAL_WEALTH,
+              'tested': 1, 'rejection_times': [], 'spent': 0.0125, 'wealth': 0.0125,
+              'rejected': 0, 'fingerprints': ['a' * 64]}
+    lord._validate(legacy)
+    assert P.rotation_start(legacy) == 0
+    new = lord.initial_state()
+    new.update(tested=1, rejection_times=[], rejected=0, fingerprints=['a' * 64])
+    new['spent'] = lord.INITIAL_WEALTH * lord.gamma(1, lord.GAMMA_VERSION)
+    new['wealth'] = lord.INITIAL_WEALTH - new['spent']
+    with pytest.raises(ValueError):
+        P.rotation_start(new)  # 新版帳一定記 last_domain，冇就係壞帳

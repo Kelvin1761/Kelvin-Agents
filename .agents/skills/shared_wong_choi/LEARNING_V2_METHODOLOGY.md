@@ -24,3 +24,13 @@ baseline 為 softmax(b·z)，HKJC raw、AU ability 各場標準化；b 以 marke
 ## 最低樣本
 
 子組 distinct 賽日少於 20 日或子組馬次少於 100，判 `underpowered`（原因 `min_sample`）；不模擬功效、不扣 alpha、不推進 LORD 時間。兩項均達門檻才進行功效模擬。
+
+## 正式 dev 初篩（2026-12-15）
+
+四個 domain 共用一條全局 LORD++ 帳，報表可分 domain；不得分帳或按季重開。新帳使用 `piecewise_v1`：γ₁–₅＝0.17、γ₆–₁₉＝0.01、γₜ＝0.01/[(t−19)(t−18)]（t≥20），α＝0.05、W₀＝0.025。設定摘要封存於帳內；舊帳缺省 `harmonic_pair_v0`，繼續沿舊序列，未知版本拒讀。
+
+起帳前凍結方法、資料版本及排序；由第一個正式合資格、結果未曾被看過的測試起 t＝1。P2／P2.5 試判全部 exploratory，不進正式帳；已看過結果的假設不能重新包裝成新證據。
+
+`racing_dev_score_v1` 使用賽前子組與 walk-forward 預測機率計資訊量，按當前 α 估算 power，最低樣本及 power ≥0.5 才進行按賽日 sign-flip 的單側 score 測試；bootstrap 為 512 一批，最多 2,000,000 次。計算預算不足記 `compute_budget`，power 或樣本不足記 `underpowered`；跳過時不計或回傳觀察 p、不推進時間及財富。
+
+順序固定為 au→hkjc→nba→tennis 輪轉，domain 內按 priority 降序及 ID 升序。掃完整隊列，首個合資格者才判；全部不合資格記 `blocked_no_eligible`，等新資料或其他 domain 候選，不可重開帳。共用資料、模型擬合、相依 p 值及篩選規則未證明 LORD++ 所需條件，因此 5% 只是近似 dev 初篩，並非嚴格 FDR 保證；其後仍須獨立 holdout 單次確認及 forward，入模由 Kelvin 決定。

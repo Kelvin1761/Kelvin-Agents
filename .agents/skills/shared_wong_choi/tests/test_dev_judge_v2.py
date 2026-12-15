@@ -221,7 +221,7 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
     records = races(12000, 1.1)
     outcome, _ = dev_judge._judge_fixed(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
                                   simulations=30, bootstrap_iterations=300)
-    assert outcome['delta'] < 0 and outcome['power'] > .5
+    assert outcome['delta'] < 0 and outcome['power'] >= .5
     small = races(20, 1.)
     state = lord.initial_state()
     outcome, after = dev_judge._judge_fixed(small, proposal, allowed_dates={'synthetic'}, state=state,
@@ -229,7 +229,7 @@ def test_judge_simulation_power_and_no_alpha_spending(monkeypatch):
     assert outcome['power'] is None and after == state and outcome['lord'] == {'status': 'underpowered', 'reason': 'min_sample'}
 
 
-def test_null_p_values_approximately_uniform(monkeypatch):
+def test_underpowered_null_never_exposes_p(monkeypatch):
     import learning_specificity
     monkeypatch.setattr(learning_specificity, "catalogue", lambda domain: {"fields": [{"name": "x", "pit_safe": True}], "conditions": [{"name": "group", "pit_safe": True}]})
     import numpy as np
@@ -247,9 +247,11 @@ def test_null_p_values_approximately_uniform(monkeypatch):
                                       'win_probability': .5} for x in range(2)]})
         result, _ = dev_judge._judge_fixed(records, proposal, allowed_dates={'synthetic'}, state=lord.initial_state(),
                                     seed=trial, simulations=1, bootstrap_iterations=300)
-        ps.append(result['p'])
-    assert .35 < np.mean(ps) < .65
-    assert sum(p <= .05 for p in ps) <= 10
+        if result['p'] is not None:
+            ps.append(result['p'])
+        else:
+            assert result['lord']['status'] == 'underpowered'
+    assert not ps
 
 
 def test_hkjc_results_extracts_real_barrier(tmp_path):
@@ -361,7 +363,7 @@ def test_paired_resolution_after_36_failures():
     races = [{'date': (date(2024, 1, 1) + timedelta(days=i % 20)).isoformat(), 'meeting': 'm', 'race': i, 'rows': [
         {'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1000, 'pos': 2, 'win_probability': .5}]} for i in range(100)]
     pairs, result, after, decision = dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state)
-    assert len(pairs) == 100 and result is None and after == state and decision['status'] == 'alpha_below_resolution'
+    assert pairs == [] and result is None and after == state and decision['status'] == 'compute_budget'
 
 
 def test_fingerprint_numeric_equivalence_property():

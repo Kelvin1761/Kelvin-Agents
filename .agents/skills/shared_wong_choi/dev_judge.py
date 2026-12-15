@@ -238,7 +238,7 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     return _judge_fixed(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed, simulations=simulations, bootstrap_iterations=bootstrap_iterations)
 
 
-def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000):
+def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000, preflight_only=False):
     """Exploratory fixed tilt; caller is responsible for preregistration."""
     import numpy as np
     import dev_paired
@@ -271,22 +271,27 @@ def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simu
     if bootstrap_iterations is None:
         return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
                 'power': None, 'delta': None, 'ci': None, 'p': None,
-                'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
+                'lord': {'status': 'compute_budget', 'reason': 'bootstrap_resolution', 'alpha': alpha}}, state
     day_idx = {day: i for i, day in enumerate(days)}
     day_ids = np.array([day_idx[race['date']] for race, _, _ in candidates])
     rng = np.random.default_rng(seed)
     indices = rng.integers(0, len(days), size=(bootstrap_iterations, len(days)))
     losses = [np.log(np.array([row['win_probability'] for row in race['rows']]) / q)
               for race, _, q in candidates]
-    observed = np.array([v[next(i for i, row in enumerate(race['rows']) if row.get('pos') == 1)]
-                         for (race, _, _), v in zip(candidates, losses)])
-    boot, p = colab_job.bootstrap_samples(day_ids, observed, indices)
     power_hits = 0
     for _ in range(simulations):
         values = np.array([v[rng.choice(len(q), p=q)] for (_, _, q), v in zip(candidates, losses)])
         _, simulated_p = colab_job.bootstrap_samples(day_ids, values, indices)
         power_hits += int(simulated_p <= alpha)
     power = power_hits / simulations
+    if power < lord.MIN_POWER or preflight_only:
+        return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
+                'power': power, 'delta': None, 'ci': None, 'p': None,
+                'lord': {'status': 'underpowered', 'reason': 'power'} if power < lord.MIN_POWER else {'status': 'eligible'},
+                'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state
+    observed = np.array([v[next(i for i, row in enumerate(race['rows']) if row.get('pos') == 1)]
+                         for (race, _, _), v in zip(candidates, losses)])
+    boot, p = colab_job.bootstrap_samples(day_ids, observed, indices)
     state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
     return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],
@@ -388,7 +393,16 @@ def _verify_preregistration(proposal, registration, rule):
         raise ValueError('preregistered hypothesis mismatch')
 
 
-def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_iterations=50000, preregistration=None):
+def score_iterations(alpha, max_iterations=2000000):
+    """Required score bootstrap count, bounded by the hard compute limit."""
+    import math
+    if type(max_iterations) is not int or max_iterations < 1:
+        raise ValueError('invalid resource limit')
+    required = max(9999, math.ceil(10 / alpha))
+    return required if required <= min(max_iterations, 2000000) else None
+
+
+def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_iterations=2000000, preregistration=None):
     """Preregistered score rule; never changes the input LORD state."""
     import math
     from collections import defaultdict
@@ -403,7 +417,7 @@ def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_i
         candidates, result = score_preflight(fitted, proposal, alpha)
     except ValueError as exc:
         if str(exc) == 'unsupported_comparator':
-            return {'rule': SCORE_RULE, 'lord': {'status': 'unsupported_comparator'}}, state
+            return {'rule': SCORE_RULE, 'p': None, 'lord': {'status': 'unsupported_comparator'}}, state
         raise
     result.update(rule=SCORE_RULE, p=None)
     if not result.pop('min_sample'):
@@ -412,11 +426,9 @@ def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_i
     if result['power'] < lord.MIN_POWER:
         result['lord'] = {'status': 'underpowered', 'reason': 'power'}
         return result, state
-    if type(max_iterations) is not int or max_iterations < 1:
-        raise ValueError('invalid resource limit')
-    iterations = max(9999, math.ceil(10 / alpha))
-    if iterations > max_iterations:
-        result['lord'] = {'status': 'alpha_below_resolution', 'alpha': alpha}
+    iterations = score_iterations(alpha, max_iterations)
+    if iterations is None:
+        result['lord'] = {'status': 'compute_budget', 'reason': 'bootstrap_resolution', 'alpha': alpha}
         return result, state
     daily = defaultdict(float)
     sign = 1 if proposal['direction'] == 'model_under' else -1

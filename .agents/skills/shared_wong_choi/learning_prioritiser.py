@@ -28,7 +28,9 @@ def observed_values(names, fitted):
     return values
 
 
-def preflight(proposal, fitted, *, rule=None):
+def preflight(proposal, fitted, *, rule=None, state=None):
+    state = lord.initial_state() if state is None else state
+    alpha = lord.next_alpha(state)
     names = [proposal['field'], *proposal['condition']]
     observed = observed_values(names, fitted)
     missing = [name for name in names if not observed[name]]
@@ -51,7 +53,7 @@ def preflight(proposal, fitted, *, rule=None):
         usable.append(race)
     if rule == dev_judge.SCORE_RULE:
         try:
-            _, result = dev_judge.score_preflight(fitted, proposal, lord.next_alpha(lord.initial_state()))
+            _, result = dev_judge.score_preflight(fitted, proposal, alpha)
         except ValueError:
             return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
         minimum = result['min_sample']
@@ -60,11 +62,11 @@ def preflight(proposal, fitted, *, rule=None):
                 'n_races': result['n_races'], 'n_days': result['n_days'],
                 'n_subgroup_runners': result['n_subgroup_runners'], 'information': result['information'],
                 'excluded': result['excluded'], 'rule': rule,
-                'alpha_assumption': lord.next_alpha(lord.initial_state())}
+                'alpha_assumption': alpha}
     original = dev_judge.walk_forward_probabilities
     try:
         dev_judge.walk_forward_probabilities = lambda records, **kwargs: usable
-        result, _ = dev_judge._judge_fixed(usable, proposal, allowed_dates={r['date'] for r in usable}, state=lord.initial_state())
+        result, _ = dev_judge._judge_fixed(usable, proposal, allowed_dates={r['date'] for r in usable}, state=state, preflight_only=True)
     finally:
         dev_judge.walk_forward_probabilities = original
     power = result['power']
@@ -75,10 +77,12 @@ def preflight(proposal, fitted, *, rule=None):
             'n_days': result.get('n_days'),
             'n_subgroup_runners': result['n_subgroup_runners'], 'usable_races': len(usable),
             'excluded_races_missing_fields': len(fitted)-len(usable),
-            'alpha_assumption': lord.next_alpha(lord.initial_state()), 'simulations': 200 if power is not None else 0, 'seed': 20261215}
+            'alpha_assumption': alpha, 'simulations': 200 if power is not None else 0, 'seed': 20261215}
 
 
-def prioritise(rows, fitted_by_domain, *, rule=None):
+def prioritise(rows, fitted_by_domain, *, rule=None, state=None):
+    state = lord.initial_state() if state is None else state
+    lord._validate(state)
     ids = [r['id'] for r in rows]
     if len(ids) != len(set(ids)):
         raise ValueError('duplicate queue ID')
@@ -88,34 +92,81 @@ def prioritise(rows, fitted_by_domain, *, rule=None):
         domain = row['domain']
         if domain not in DOMAINS:
             raise ValueError('unknown domain')
+        # 只凍結排序（priority_score／diversity_excess）；預檢每次重算，資料補齊就唔再報 needs_data（Astra r2）
+        frozen = all(k in row for k in ('priority_score', 'diversity_excess'))
         if domain not in fitted_by_domain or fitted_by_domain[domain] is None:
             pre = {'status': 'needs_data', 'reason': 'no_dev_pack', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
         else:
-            pre = preflight(row, fitted_by_domain[domain], rule=rule)
+            pre = preflight(row, fitted_by_domain[domain], rule=rule, state=state)
         row['power_preflight'] = pre
         row['power_at_dev'] = pre['power_at_dev']
-        row['priority_score'] = pre['power_at_dev'] if isinstance(pre['power_at_dev'], (int, float)) else 0.0
+        if not frozen:
+            row['priority_score'] = pre['power_at_dev'] if isinstance(pre['power_at_dev'], (int, float)) else 0.0
         output.append(row)
     distribution = {}
     for domain in DOMAINS:
         group = [r for r in output if r['domain'] == domain]
         counts = Counter(tuple(sorted(r['condition'])) for r in group)
         cap = math.floor(len(group) * .3)
-        ranked = sorted(group, key=lambda r: (-r['priority_score'], r['id']))
+        ranked = sorted(group, key=lambda r: (-(r['priority_score'] + (1.0 if r.get('diversity_excess') else 0.0)), r['id']))
         seen = Counter()
         for r in ranked:
             key = tuple(sorted(r['condition']))
             seen[key] += 1
-            r['diversity_excess'] = seen[key] > cap
-            if r['diversity_excess']:
-                r['priority_score'] -= 1.0
+            if 'diversity_excess' not in r:
+                r['diversity_excess'] = seen[key] > cap
+                if r['diversity_excess']:
+                    r['priority_score'] -= 1.0
         distribution[domain] = {'total': len(group), 'cap_count': cap,
             'condition_keys': [{'keys': list(k), 'count': n, 'fraction': n / len(group)} for k, n in sorted(counts.items())],
             'penalised': sum(r['diversity_excess'] for r in group),
             'after_condition_keys': [{'keys': list(k), 'count': n, 'fraction': n / len(group)} for k, n in sorted(counts.items())],
             'note': 'Reordering cannot change the composition of the retained queue.'}
-    output.sort(key=lambda r: (r['domain'], -r['priority_score'], r['id']))
+    output = round_robin(output, start=rotation_start(state))
     return output, distribution
+
+
+def rotation_start(state):
+    lord._validate(state)
+    if not state['tested']:
+        return 0
+    domain = state.get('last_domain')
+    if domain is None and state.get('gamma_version', 'harmonic_pair_v0') == 'harmonic_pair_v0':
+        # 舊版帳（P2／P2.5 試判，全部 exploratory）冇記上次判決 domain：由固定次序第一個開始（Opus 2026-12-16）
+        return 0
+    if domain not in DOMAINS:
+        raise ValueError('last judged domain missing or invalid in LORD ledger')
+    return (DOMAINS.index(domain) + 1) % len(DOMAINS)
+
+
+def round_robin(rows, *, start=0):
+    groups = {d: sorted((r for r in rows if r['domain'] == d),
+                        key=lambda r: (-r['priority_score'], r['id'])) for d in DOMAINS}
+    if sum(map(len, groups.values())) != len(rows):
+        raise ValueError('unknown domain')
+    order = DOMAINS[start:] + DOMAINS[:start]
+    return [groups[d][i] for i in range(max(map(len, groups.values()), default=0))
+            for d in order if i < len(groups[d])]
+
+
+def judge_first_eligible(rows, state, evaluate):
+    """Evaluate in fixed rotation; caller persists result and state under one lock."""
+    import copy
+    lord.next_alpha(state)
+    for row in round_robin(rows, start=rotation_start(state)):
+        before = copy.deepcopy(state)
+        result, after = evaluate(row, copy.deepcopy(state))
+        status = result['lord']['status']
+        if status in ('dev_supported', 'dev_rejected'):
+            if after['tested'] != before['tested'] + 1:
+                raise ValueError('invalid judge advancement')
+            if after.get('last_domain') != row['domain']:
+                raise ValueError('judge did not record judged domain')
+            lord.next_alpha(after)
+            return {'status': status, 'id': row['id'], 'result': result}, after
+        if after != before:
+            raise ValueError('ineligible candidate changed ledger')
+    return {'status': 'blocked_no_eligible'}, state
 
 
 def scorecard(rows):
@@ -161,16 +212,19 @@ def main():
     p = argparse.ArgumentParser(); p.add_argument('--queue', type=Path, required=True); p.add_argument('--pack-dir', type=Path, required=True)
     p.add_argument('--au-dev-dates', type=Path, required=True); p.add_argument('--control-root', type=Path, required=True); p.add_argument('--out', type=Path, required=True)
     p.add_argument('--rule', choices=(dev_judge.SCORE_RULE,))
+    p.add_argument('--ledger', type=Path, help='existing global LORD ledger; omit for initial-alpha dry run')
     a = p.parse_args()
     rows = [json.loads(x) for x in a.queue.read_text().splitlines() if x.strip()]
     fitted = load_fitted(a.pack_dir, a.au_dev_dates, a.control_root)
-    out, diversity = prioritise(rows, fitted, rule=a.rule)
+    state = json.loads(a.ledger.read_text()) if a.ledger else lord.initial_state()
+    out, diversity = prioritise(rows, fitted, rule=a.rule, state=state)
     card = scorecard(out)
+    card['dry_run'] = a.ledger is None
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / 'hypothesis_queue.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False) + '\n' for r in out))
     (a.out / 'source_scorecard.json').write_text(json.dumps(card, ensure_ascii=False, indent=2) + '\n')
     power = Counter(str(r['power_at_dev']) for r in out)
-    (a.out / 'report.json').write_text(json.dumps({'power_distribution': dict(power), 'power_by_condition_count': {str(n): dict(Counter(str(r['power_at_dev']) for r in out if len(r['condition']) == n)) for n in (0, 1, 2)}, 'diversity_before_after': diversity, 'missing_fields': card['domains']}, ensure_ascii=False, indent=2) + '\n')
+    (a.out / 'report.json').write_text(json.dumps({'dry_run': a.ledger is None, 'power_distribution': dict(power), 'power_by_condition_count': {str(n): dict(Counter(str(r['power_at_dev']) for r in out if len(r['condition']) == n)) for n in (0, 1, 2)}, 'diversity_before_after': diversity, 'missing_fields': card['domains']}, ensure_ascii=False, indent=2) + '\n')
 
 
 if __name__ == '__main__': main()

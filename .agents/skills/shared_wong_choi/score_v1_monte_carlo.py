@@ -14,16 +14,24 @@ sys.path.insert(0, '/content/repo/.agents/skills/shared_wong_choi')
 # The simulation never invokes split/pack I/O; avoid importing machine-specific paths.
 sys.modules['learning_split'] = types.ModuleType('learning_split')
 import dev_judge
+import lord
 
 
 GAMMAS=(0., -.05, .05, -.10, .10, -.20, .20)
 
 
-def run(pack, repetitions=200, gammas=GAMMAS, workers=1):
+def run(pack, repetitions=200, gammas=GAMMAS, workers=1, alpha=None):
+    if alpha is None:
+        alpha = lord.next_alpha(lord.initial_state())
+    if not 0 < alpha < 1:
+        raise ValueError('invalid alpha')
+    iterations = dev_judge.score_iterations(alpha)
+    if iterations is None:
+        raise ValueError('compute_budget: bootstrap_resolution')
     if workers>1:
         from multiprocessing import Pool
         with Pool(workers) as pool:
-            parts=pool.starmap(run,[(pack,repetitions,(g,),1) for g in gammas])
+            parts=pool.starmap(run,[(pack,repetitions,(g,),1,alpha) for g in gammas])
         return [row for part in parts for row in part]
     source=pack['records']
     allowed={r['date'] for r in source}
@@ -31,7 +39,6 @@ def run(pack, repetitions=200, gammas=GAMMAS, workers=1):
     # Tilt on 'raw', an i.i.d. N(0,1) column independent of the ability the
     # baseline is fitted on; tilting on ability>median is absorbed by the refit slope.
     proposal={'domain':pack['domain'], 'field':'raw', 'condition':{}, 'comparator':{'op':'gt','value':'同場賽前中位數'}, 'direction':'model_under'}
-    alpha=.0125
     output=[]
     for gamma in gammas:
         rng=np.random.default_rng([20261215, int(round(gamma*1000))+1000])
@@ -60,7 +67,7 @@ def run(pack, repetitions=200, gammas=GAMMAS, workers=1):
             for race,mask,m in candidates:
                 w=next(i for i,row in enumerate(race['rows']) if row['pos']==1)
                 scores[race['date']]+=int(mask[w])-m
-            p=dev_judge.wild_score_pvalue([scores[d] for d in sorted(scores)],9999,20261215+rep)
+            p=dev_judge.wild_score_pvalue([scores[d] for d in sorted(scores)],iterations,20261215+rep)
             hits+=p<=alpha; infos.append(pre['information'])
         information=float(np.mean(infos)); rate=hits/repetitions
         theoretical=NormalDist().cdf(gamma*math.sqrt(information)-NormalDist().inv_cdf(1-alpha))
@@ -72,5 +79,7 @@ def run(pack, repetitions=200, gammas=GAMMAS, workers=1):
 if __name__=='__main__':
     path=Path(os.environ.get('DEV_PACK','/content/dev.json'))
     gammas=tuple(float(g) for g in os.environ['GAMMAS'].split(',')) if os.environ.get('GAMMAS') else GAMMAS
-    result=run(json.loads(path.read_text()),int(os.environ.get('REPETITIONS','200')),gammas,int(os.environ.get('WORKERS',os.cpu_count() or 1)))
+    ledger = os.environ.get('LORD_LEDGER')
+    alpha = float(os.environ['ALPHA']) if os.environ.get('ALPHA') else lord.next_alpha(json.loads(Path(ledger).read_text()) if ledger else lord.initial_state())
+    result=run(json.loads(path.read_text()),int(os.environ.get('REPETITIONS','200')),gammas,int(os.environ.get('WORKERS',os.cpu_count() or 1)),alpha)
     Path(os.environ.get('OUTPUT','/content/score-v1-mc.json')).write_text(json.dumps({'exploratory':True,'day_shock_sd':.12,'drift_ar':.8,'drift_innovation_sd':.04,'tilt_field':'raw (iid N(0,1), independent of fitted ability)','results':result},indent=2)+'\n')
