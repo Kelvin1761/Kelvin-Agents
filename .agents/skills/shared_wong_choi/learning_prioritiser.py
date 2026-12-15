@@ -28,7 +28,7 @@ def observed_values(names, fitted):
     return values
 
 
-def preflight(proposal, fitted):
+def preflight(proposal, fitted, *, rule=None):
     names = [proposal['field'], *proposal['condition']]
     observed = observed_values(names, fitted)
     missing = [name for name in names if not observed[name]]
@@ -49,6 +49,18 @@ def preflight(proposal, fitted):
         except ValueError:
             continue
         usable.append(race)
+    if rule == dev_judge.SCORE_RULE:
+        try:
+            _, result = dev_judge.score_preflight(usable, proposal, lord.next_alpha(lord.initial_state()))
+        except ValueError:
+            return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
+        minimum = result['min_sample']
+        return {'status': 'estimated' if minimum else 'underpowered', 'missing_fields': [],
+                'power_at_dev': result['power'] if minimum else 'underpowered',
+                'n_races': result['n_races'], 'n_days': result['n_days'],
+                'n_subgroup_runners': result['n_subgroup_runners'], 'information': result['information'],
+                'excluded': result['excluded'], 'rule': rule,
+                'alpha_assumption': lord.next_alpha(lord.initial_state())}
     original = dev_judge.walk_forward_probabilities
     try:
         dev_judge.walk_forward_probabilities = lambda records, **kwargs: usable
@@ -66,7 +78,7 @@ def preflight(proposal, fitted):
             'alpha_assumption': lord.next_alpha(lord.initial_state()), 'simulations': 200 if power is not None else 0, 'seed': 20261215}
 
 
-def prioritise(rows, fitted_by_domain):
+def prioritise(rows, fitted_by_domain, *, rule=None):
     ids = [r['id'] for r in rows]
     if len(ids) != len(set(ids)):
         raise ValueError('duplicate queue ID')
@@ -79,7 +91,7 @@ def prioritise(rows, fitted_by_domain):
         if domain not in fitted_by_domain or fitted_by_domain[domain] is None:
             pre = {'status': 'needs_data', 'reason': 'no_dev_pack', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
         else:
-            pre = preflight(row, fitted_by_domain[domain])
+            pre = preflight(row, fitted_by_domain[domain], rule=rule)
         row['power_preflight'] = pre
         row['power_at_dev'] = pre['power_at_dev']
         row['priority_score'] = pre['power_at_dev'] if isinstance(pre['power_at_dev'], (int, float)) else 0.0
@@ -148,10 +160,11 @@ def load_fitted(pack_dir, au_dev_dates, control_root):
 def main():
     p = argparse.ArgumentParser(); p.add_argument('--queue', type=Path, required=True); p.add_argument('--pack-dir', type=Path, required=True)
     p.add_argument('--au-dev-dates', type=Path, required=True); p.add_argument('--control-root', type=Path, required=True); p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--rule', choices=(dev_judge.SCORE_RULE,))
     a = p.parse_args()
     rows = [json.loads(x) for x in a.queue.read_text().splitlines() if x.strip()]
     fitted = load_fitted(a.pack_dir, a.au_dev_dates, a.control_root)
-    out, diversity = prioritise(rows, fitted)
+    out, diversity = prioritise(rows, fitted, rule=a.rule)
     card = scorecard(out)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / 'hypothesis_queue.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False, allow_nan=False) + '\n' for r in out))
