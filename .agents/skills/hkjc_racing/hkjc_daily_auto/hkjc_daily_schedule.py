@@ -19,6 +19,7 @@ for launchd/cron:
 from __future__ import annotations
 
 import argparse
+import copy
 from contextlib import contextmanager
 import fcntl
 from glob import escape as glob_escape
@@ -2367,6 +2368,9 @@ def win_tracking_section() -> str:
 
 
 def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
+    # Persist intent before any work, so a killed weekly can be recovered.
+    state.setdefault("weekly_forward_pending", stamp())
+    save_state(state_path, state)
     code, output = run_cmd([sys.executable, str(WEIGHT_REVIEW), "--json"])
     if code != 0:
         notify(f"⚠️ HKJC weekly review 失敗｜exit={code}\n{output[-1000:]}")
@@ -2413,13 +2417,79 @@ def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
         message += f"\n{pr_url}"
     message += field_health_section()
     message += results_db_reconcile_section()
-    message += first_section_forward_section(state)
-    message += official_injury_forward_section(state)
-    message += forward_tracker_section(state, state_path)
     message += win_tracking_section()
     notify(message)
-    state["last_weekly_review"] = stamp()
+    state["weekly_review_ready"] = True
     save_state(state_path, state)
+    return EXIT_OK
+
+
+def run_weekly_forward(state_path: Path) -> int:
+    """Replay under a separate lock; merge decisions under the scheduler lock."""
+    forward_lock = state_path.with_suffix(".weekly-forward.lock")
+    with forward_lock.open("a", encoding="utf-8") as lock:
+        if _acquire_lock(lock, 0) is None:
+            log("HKJC weekly-forward already running")
+            return EXIT_OK
+        state = load_state(state_path)
+        before = copy.deepcopy(state)
+        first_text = first_section_forward_section(state)
+        injury_text = official_injury_forward_section(state)
+        try:
+            forward_tracker.judge_ready(
+                state, root=HK_RACING, run_cmd=run_cmd, harness=EVAL_HARNESS,
+                python=sys.executable, out_dir=HK_RACING / "Forward_Checks", stamp=stamp)
+        except Exception as exc:  # noqa: BLE001
+            log(f"forward tracker section failed: {exc}")
+            raise
+
+        lock_path = state_path.with_suffix(".lock")
+        with lock_path.open("a", encoding="utf-8") as scheduler_lock:
+            if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
+                raise RuntimeError("weekly-forward 無法取得排程鎖保存判決")
+            _write_holder(lock_path, "weekly-forward")
+            try:
+                current = load_state(state_path)
+                for key in ("first_section_forward_final", "official_injury_forward_final"):
+                    if key in state and key not in before:
+                        current.setdefault(key, state[key])
+                tracker_key = forward_tracker.STATE_KEY
+                old_tracker = before.get(tracker_key, {})
+                new_tracker = state.get(tracker_key, {})
+                current_tracker = current.setdefault(tracker_key, {})
+                for field in ("judged", "paired"):
+                    old = old_tracker.get(field, {})
+                    new = new_tracker.get(field, {})
+                    target = current_tracker.setdefault(field, {})
+                    for key in old.keys() | new.keys():
+                        if old.get(key) != new.get(key) and target.get(key) == old.get(key):
+                            if key in new:
+                                target[key] = new[key]
+                            else:
+                                target.pop(key, None)
+                # Only the merged state is authoritative, including a decision
+                # frozen by postrace while this replay was running.
+                for key in ("first_section_forward_final", "official_injury_forward_final"):
+                    frozen = current.get(key)
+                    if isinstance(frozen, dict) and frozen.get("line") and frozen != state.get(key):
+                        if key == "first_section_forward_final":
+                            first_text = "\n\n" + frozen["line"]
+                        else:
+                            injury_text = "\n\n" + frozen["line"]
+                if (current.get("weekly_forward_pending")
+                        and current.get("weekly_forward_pending") == before.get("weekly_forward_pending")
+                        and current.get("weekly_review_ready")):
+                    current.pop("weekly_forward_pending", None)
+                    current.pop("weekly_review_ready", None)
+                    current["last_weekly_review"] = stamp()
+                save_state(state_path, current)
+                forward_tracker_remind(current, state_path)
+                text = first_text + injury_text
+                text += forward_tracker.section(current, root=HK_RACING,
+                                                ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME)
+            finally:
+                _clear_holder(lock_path)
+        notify("📊 HKJC 每週模型 review｜forward" + text)
     return EXIT_OK
 
 
@@ -2691,6 +2761,8 @@ def main(argv: list[str] | None = None) -> int:
                 code = run_intraday(state, args.state_file, meeting=meeting)
             elif args.mode == "recovery":
                 code = run_recovery(state, args.state_file)
+                if code == EXIT_OK and state.get("weekly_forward_pending") and not state.get("weekly_review_ready"):
+                    code = run_weekly(state, args.state_file, args.candidate_gate)
             elif args.mode == "postrace":
                 code = run_postrace(state, args.state_file)
             elif args.mode == "startup":
@@ -2708,7 +2780,16 @@ def main(argv: list[str] | None = None) -> int:
             # flock 本身會喺 process 死嗰陣自動放，所以呢度唔使處理殘留鎖；
             # 要清嘅係 holder 記錄，唔然下一個等緊嘅人會讀到過咗期嘅資料。
             _clear_holder(lock_path)
-        return emit_control_outcome(args, code)
+    if ((args.mode == "weekly" and code == EXIT_OK)
+            or (args.mode == "recovery" and code == EXIT_OK and state.get("weekly_forward_pending"))):
+        try:
+            code = run_weekly_forward(args.state_file)
+        except Exception as exc:  # noqa: BLE001
+            log(f"HKJC weekly-forward failed: {type(exc).__name__}: {exc}")
+            notify(f"❌ HKJC weekly-forward automation failed：{type(exc).__name__}: {exc}")
+            set_control_outcome("failed", reason=f"{type(exc).__name__}: {exc}")
+            code = EXIT_FAILED
+    return emit_control_outcome(args, code)
 
 
 if __name__ == "__main__":
