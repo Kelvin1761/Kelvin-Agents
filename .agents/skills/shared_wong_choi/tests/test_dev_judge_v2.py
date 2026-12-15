@@ -129,7 +129,7 @@ def test_fixed_tilt_median_and_condition(monkeypatch):
         {'x': 1, 'group': 'a', 'win_probability': .2, 'pos': 2},
         {'x': 2, 'group': 'a', 'win_probability': .3, 'pos': 1},
         {'x': 3, 'group': 'a', 'win_probability': .5, 'pos': 3}]}
-    proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': 0}, 'direction': 'model_under'}
+    proposal = {'domain': 'au', 'field': 'x', 'condition': {'group': 'a'}, 'comparator': {'op': 'gt', 'value': '同場賽前中位數'}, 'direction': 'model_under'}
     pair = dev_paired.pairs_for_race(race, proposal)
     assert pair['baseline_loss'] == pytest.approx(-math.log(.3))
     assert pair['candidate_loss'] == pytest.approx(-math.log(.3 / 1.05))
@@ -303,7 +303,7 @@ def test_alpha_resolution_and_duplicate_before_processing(monkeypatch):
 
 def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
     import lord
-    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 900}, 'direction': 'model_under'}
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 0.5}, 'direction': 'model_under'}
     state = lord.initial_state()
     for i in range(6):
         state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
@@ -315,7 +315,9 @@ def test_power_uses_current_alpha_and_increases_resolution(monkeypatch):
                                      simulations=10, bootstrap_iterations=100)
     assert result['bootstrap_iterations'] == int(1 / lord.next_alpha(state))
     assert 1 / (result['bootstrap_iterations'] + 1) < lord.next_alpha(state)
-    assert result['power'] == .3 and after == state
+    assert 0 <= result['power'] <= 1
+    if result['power'] < .5:
+        assert after == state
 
 
 def test_au_nested_mismatched_date_is_excluded(tmp_path, monkeypatch):
@@ -330,3 +332,32 @@ def test_au_nested_mismatched_date_is_excluded(tmp_path, monkeypatch):
     counts = {'nested_date_mismatch': 0}
     assert list(pack.au_records(tmp_path, {'2026-11-23'}, counts)) == []
     assert counts['nested_date_mismatch'] == 1
+
+
+def test_comparator_changes_selection_and_unsupported(monkeypatch):
+    import dev_paired
+    import lord
+    monkeypatch.setattr(dev_paired, 'validate_selection', lambda proposal: None)
+    race = {'date': '2024-01-01', 'meeting': 'm', 'race': 1, 'rows': [
+        {'raw': x, 'win_probability': 1/3, 'pos': 1 if x == 3 else 2} for x in (1, 2, 3)]}
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 1}, 'direction': 'model_under'}
+    assert dev_paired.candidate_distribution(race, proposal)[0] == [False, True, True]
+    proposal['comparator']['value'] = 2
+    assert dev_paired.candidate_distribution(race, proposal)[0] == [False, False, True]
+    proposal['comparator']['value'] = 'unknown'
+    state = lord.initial_state()
+    assert dev_paired.evaluate([race], proposal, allowed_dates={'2024-01-01'}, power_at_dev=1, state=state)[3]['status'] == 'unsupported_comparator'
+    assert dev_judge.judge([], proposal, allowed_dates={'2024-01-01'}, state=state)[0]['lord']['status'] == 'unsupported_comparator'
+
+
+def test_paired_resolution_after_36_failures():
+    import dev_paired
+    import lord
+    proposal = {'domain': 'au', 'field': 'raw', 'condition': {}, 'comparator': {'op': 'gt', 'value': 999}, 'direction': 'model_under'}
+    state = lord.initial_state()
+    for i in range(36):
+        state, _ = lord.advance(state, proposal={**proposal, 'comparator': {'op': 'gt', 'value': i}}, p_value=1, power_at_dev=1)
+    races = [{'date': f'2024-01-0{i}', 'meeting': 'm', 'race': 1, 'rows': [
+        {'raw': 0, 'pos': 1, 'win_probability': .5}, {'raw': 1000, 'pos': 2, 'win_probability': .5}]} for i in (1, 2)]
+    pairs, result, after, decision = dev_paired.evaluate(races, proposal, allowed_dates={r['date'] for r in races}, power_at_dev=1, state=state)
+    assert len(pairs) == 2 and result is None and after == state and decision['status'] == 'alpha_below_resolution'

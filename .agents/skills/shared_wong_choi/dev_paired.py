@@ -5,6 +5,7 @@ Power must be determined independently before observing the paired outcomes.
 """
 import math
 import statistics
+import operator
 from datetime import date
 
 import colab_job
@@ -33,16 +34,29 @@ def validate_selection(proposal):
         raise ValueError('selection field not in pre-race whitelist')
 
 
+def validate_comparator(proposal):
+    comparator = proposal.get('comparator')
+    ops = {'eq': operator.eq, 'gt': operator.gt, 'lt': operator.lt, 'ge': operator.ge, 'le': operator.le}
+    if not isinstance(comparator, dict) or set(comparator) != {'op', 'value'} or comparator.get('op') not in ops:
+        raise ValueError('unsupported_comparator')
+    threshold = comparator['value']
+    if threshold != '同場賽前中位數' and (type(threshold) not in (int, float) or not math.isfinite(threshold)):
+        raise ValueError('unsupported_comparator')
+    return comparator, ops, threshold
+
+
 def candidate_distribution(race, proposal):
     import numpy as np
     validate_selection(proposal)
+    comparator, ops, threshold = validate_comparator(proposal)
     rows = race['rows']
     vals = [_value(race, row, proposal['field']) for row in rows]
     valid = [v for v in vals if type(v) in (int, float) and math.isfinite(v)]
     if not valid:
         return None
-    median = statistics.median(valid)
-    selected = [type(v) in (int, float) and math.isfinite(v) and v > median and
+    if threshold == '同場賽前中位數':
+        threshold = statistics.median(valid)
+    selected = [type(v) in (int, float) and math.isfinite(v) and ops[comparator['op']](v, threshold) and
                 all(_value(race, row, k) == expected for k, expected in proposal['condition'].items())
                 for row, v in zip(rows, vals)]
     if not any(selected):
@@ -84,8 +98,29 @@ def evaluate(records, proposal, *, allowed_dates, power_at_dev, state, seed=2026
             valid = False
         if not valid or day not in allowed:
             raise ValueError('date outside dev whitelist')
+    if proposal:
+        try:
+            validate_comparator(proposal)
+        except ValueError:
+            return [], None, state, {'status': 'unsupported_comparator'}
     pairs = [pair for race in records if (pair := pairs_for_race(race, proposal)) is not None]
-    result = colab_job.paired_bootstrap(pairs, seed=seed, iterations=iterations) if len({p['date'] for p in pairs}) >= 2 else None
+    alpha = lord.next_alpha(state)
+    iterations = colab_job.resolution_iterations(alpha, iterations)
+    if iterations is None:
+        return pairs, None, state, {'status': 'alpha_below_resolution', 'alpha': alpha}
+    result = None
+    if len({p['date'] for p in pairs}) >= 2:
+        import numpy as np
+        days = sorted({p['date'] for p in pairs})
+        day_map = {day: i for i, day in enumerate(days)}
+        day_ids = np.array([day_map[p['date']] for p in pairs])
+        values = np.array([p['candidate_loss'] - p['baseline_loss'] for p in pairs])
+        rng = np.random.default_rng(seed)
+        indices = rng.integers(0, len(days), size=(iterations, len(days)))
+        boot, p = colab_job.bootstrap_samples(day_ids, values, indices)
+        result = {'p_one_sided': p, 'effect_candidate_minus_baseline': float(values.mean()),
+                  'ci_95': [float(x) for x in np.quantile(boot, [.025, .975])],
+                  'pairs': len(pairs), 'days': len(days), 'seed': seed, 'iterations': iterations}
     state, decision = lord.advance(state, power_at_dev=power_at_dev,
                                    p_value=result['p_one_sided'] if result else None, proposal=proposal if result else None)
     return pairs, result, state, decision

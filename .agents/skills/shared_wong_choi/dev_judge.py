@@ -232,16 +232,21 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     """Research-only fixed tilt, block bootstrap, simulation power and LORD accounting."""
     import numpy as np
     import dev_paired
+    import colab_job
     import lord
     if simulations < 1 or bootstrap_iterations < 100:
         raise ValueError('insufficient simulation or bootstrap iterations')
     dev_paired.validate_selection(proposal)
+    try:
+        dev_paired.validate_comparator(proposal)
+    except ValueError:
+        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'unsupported_comparator'}}, state
     identity = lord.fingerprint(proposal)
     if identity in state['fingerprints']:
         raise ValueError('duplicate hypothesis fingerprint')
     alpha = lord.next_alpha(state)
-    bootstrap_iterations = max(bootstrap_iterations, int(1 / alpha))
-    if bootstrap_iterations > 50000:
+    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
+    if bootstrap_iterations is None:
         return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
     candidates = []
@@ -255,24 +260,19 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
                 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'insufficient_data'}}, state
     day_idx = {day: i for i, day in enumerate(days)}
     day_ids = np.array([day_idx[race['date']] for race, _, _ in candidates])
-    counts = np.bincount(day_ids, minlength=len(days))
     rng = np.random.default_rng(seed)
     indices = rng.integers(0, len(days), size=(bootstrap_iterations, len(days)))
-    denominator = counts[indices].sum(axis=1)
     losses = [np.log(np.array([row['win_probability'] for row in race['rows']]) / q)
               for race, _, q in candidates]
     observed = np.array([v[next(i for i, row in enumerate(race['rows']) if row.get('pos') == 1)]
                          for (race, _, _), v in zip(candidates, losses)])
-    def bootstrap(values):
-        sums = np.bincount(day_ids, weights=values, minlength=len(days))
-        return sums[indices].sum(axis=1) / denominator
-    boot = bootstrap(observed)
+    boot, p = colab_job.bootstrap_samples(day_ids, observed, indices)
     power_hits = 0
     for _ in range(simulations):
         values = np.array([v[rng.choice(len(q), p=q)] for (_, _, q), v in zip(candidates, losses)])
-        power_hits += int((1 + int((bootstrap(values) >= 0).sum())) / (bootstrap_iterations + 1) <= alpha)
+        _, simulated_p = colab_job.bootstrap_samples(day_ids, values, indices)
+        power_hits += int(simulated_p <= alpha)
     power = power_hits / simulations
-    p = (1 + int((boot >= 0).sum())) / (bootstrap_iterations + 1)
     state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
     return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],

@@ -15,6 +15,22 @@ from datetime import date
 from pathlib import Path
 
 
+def resolution_iterations(alpha, iterations):
+    """Return the required simulation count, or None when capped."""
+    required = max(iterations, int(1 / alpha))
+    return required if required <= 50000 else None
+
+
+def bootstrap_samples(day_ids, values, indices):
+    """Resample day clusters and return the finite-corrected one-sided p."""
+    import numpy as np
+    count = indices.shape[1]
+    counts = np.bincount(day_ids, minlength=count)
+    sums = np.bincount(day_ids, weights=values, minlength=count)
+    samples = sums[indices].sum(axis=1) / counts[indices].sum(axis=1)
+    return samples, (1 + int((samples >= 0).sum())) / (len(samples) + 1)
+
+
 def paired_bootstrap(pairs, *, seed, iterations=10000):
     """Candidate-minus-baseline loss: negative values favour the candidate.
 
