@@ -45,3 +45,45 @@ def test_compare_produces_verdict_and_excludes_dead_meetings(tmp_path, capsys):
 def test_meeting_pattern_ignores_analyst_copies():
     assert harness.MEETING_RE.match("2026-10-07_HappyValley")
     assert not harness.MEETING_RE.match("2026-04-01_ShaTin (Kelvin)")
+
+
+def test_replay_formline_cutoff_and_restoration(tmp_path, monkeypatch):
+    import hkjc_auto_orchestrator as orch
+
+    facts = tmp_path / 'facts.md'
+    legacy = '''### 馬號 1 — 測試
+🔗 **賽績線:**
+| # | 日期 | 賽事 | 我嘅名次 | 對手 | 後續比賽Class | 對手後續成績 | 強度評估 |
+|---|---|---|---|---|---|---|---|
+| 1 | 2026/11/01 | 田 R1 | 4 | [1] 甲 (頭馬) | 第四班 | 出 1 次: 1 勝 | ✅ 強組 |
+'''
+    facts.write_text(legacy, encoding='utf-8')
+    monkeypatch.setattr(orch, '_facts_path_for_logic', lambda *_: facts)
+    monkeypatch.setattr(orch, 'TRUST_LEGACY_FORMLINE_FACTS', False)
+
+    def load(day):
+        return orch._load_formline_opponent_summaries(
+            tmp_path / 'logic', {'race_date': day, 'race_class': '第四班'}, {'1': {}})
+
+    assert not load('2026-11-29')
+    with harness._replay_formline_policy(orch, '2026-11-29'):
+        assert load('2026-11-29')
+    assert not load('2026-11-29')
+    with harness._replay_formline_policy(orch, '2026-12-11'):
+        assert not load('2026-12-11')
+        facts.write_text(legacy.replace('🔗 **賽績線:**', '🔗 **賽績線:**\n  **後續賽績截點（不含）:** 2026-12-11'), encoding='utf-8')
+        assert load('2026-12-11')
+        assert not load('2026-12-12')
+    assert orch.TRUST_LEGACY_FORMLINE_FACTS is False
+
+
+def test_dead_fields_respect_engine_policy(monkeypatch):
+    from hkjc_racing_engine import scoring
+
+    rows = [{'_leaf_values': {'track_going_score': [60, 60],
+                              'trackwork_trend_score': [60, 60],
+                              'speed_score': [60, 60]}}]
+    monkeypatch.setattr(scoring, 'TRACKWORK_SCORING', 'off')
+    assert harness._meeting_dead_fields(rows) == ['speed_score']
+    monkeypatch.setattr(scoring, 'TRACKWORK_SCORING', 'on')
+    assert harness._meeting_dead_fields(rows) == ['speed_score', 'trackwork_trend_score']

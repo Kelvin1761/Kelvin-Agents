@@ -49,6 +49,7 @@ for path in (SCRIPTS, AUTO_SCRIPTS, REPO, SHARED):
         sys.path.insert(0, str(path))
 
 MEETING_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(ShaTin|HappyValley)$")
+FORMLINE_CUTOFF_PROOF_SINCE = "2026-12-11"
 # top2_any_hit（頭二選最少一隻上名）：Kelvin 2026-11-12 加；見 docs/model-evaluation-contract.md v3「ranking metric」。
 RANKING_METRICS = ("top3_capture_at5", "ndcg_at5", "competitive_recall_at5", "mean_top3_model_rank", "top2_any_hit")
 
@@ -115,7 +116,20 @@ def _meeting_dead_fields(rows: list[dict]) -> list[str]:
         for key, values in row.get("_leaf_values", {}).items():
             if len(values) > 1:
                 spreads[key].append(statistics.pstdev(values))
-    return sorted(key for key, values in spreads.items() if values and max(values) == 0.0)
+    from hkjc_racing_engine.leaf_policy import policy_neutral_leaves
+
+    return sorted(key for key, values in spreads.items()
+                  if values and max(values) == 0.0 and key not in policy_neutral_leaves())
+
+
+@contextlib.contextmanager
+def _replay_formline_policy(orch, day: str):
+    previous = orch.TRUST_LEGACY_FORMLINE_FACTS
+    orch.TRUST_LEGACY_FORMLINE_FACTS = day < FORMLINE_CUTOFF_PROOF_SINCE
+    try:
+        yield
+    finally:
+        orch.TRUST_LEGACY_FORMLINE_FACTS = previous
 
 
 def run(args) -> int:
@@ -151,7 +165,7 @@ def run(args) -> int:
             if race_no not in actual:
                 continue
             try:
-                with contextlib.redirect_stdout(io.StringIO()):
+                with _replay_formline_policy(orch, day), contextlib.redirect_stdout(io.StringIO()):
                     logic = orchestrator.score_race(race_file)
             except Exception as exc:  # recorded per race; both arms drop the same race
                 meeting_rows.append({"meeting": md.name, "race": race_no,
@@ -215,12 +229,16 @@ def run(args) -> int:
                     row["foreign_scored"] = logic.get("foreign_scored")
             meeting_rows.append(row)
         dead = _meeting_dead_fields([r for r in meeting_rows if "error" not in r])
+        from hkjc_racing_engine.leaf_policy import policy_neutral_leaves
+        observed = {key for row in meeting_rows for key in row.get("_leaf_values", {})}
+        policy_neutral = sorted(observed & policy_neutral_leaves())
         for row in meeting_rows:
             row.pop("_leaf_values", None)
             row["meeting_dead_fields"] = dead
+            row["policy_neutral"] = policy_neutral
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             written += 1
-        print(f"{md.name}: {len(meeting_rows)} races  dead={dead or '-'}", file=sys.stderr)
+        print(f"{md.name}: {len(meeting_rows)} races  dead={dead or '-'} policy_neutral={policy_neutral}", file=sys.stderr)
     out.close()
     print(f"wrote {written} rows → {args.out}", file=sys.stderr)
     return 0
