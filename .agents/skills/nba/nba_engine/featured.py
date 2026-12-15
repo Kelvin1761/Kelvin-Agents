@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 
 from .legs import CATEGORY, LABEL, MARKET
+from .slips.probability import milestone, side_probability
 
 RULE = "nba-featured-ou-v1"
 MIN_EDGE = 0.05
@@ -37,13 +38,13 @@ def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
                 if (not (math.isfinite(ou) and math.isfinite(over) and math.isfinite(under))
                         or ou.is_integer() or over < 1.01 or under < 1.01):
                     continue
-                leg = by_leg.get((player, stat, float(math.ceil(ou))))
+                leg = by_leg.get((player, stat, milestone(ou)))
                 p = getattr(leg, prob, None) if leg is not None else None
                 if p is None or leg.availability != "ok":
                     continue
                 fair_over = (1 / over) / (1 / over + 1 / under)
                 for side, price, p_model, fair in (("over", over, p, fair_over),
-                                                   ("under", under, 1 - p, 1 - fair_over)):
+                                                   ("under", under, side_probability(p, "under"), 1 - fair_over)):
                     out.append({
                         "rule": RULE, "player": player, "team": leg.team, "market": MARKET[stat],
                         "stat": LABEL[stat], "ou_line": ou, "side": side, "price": price,

@@ -19,6 +19,8 @@ Hit rates and edges are in percent, as the rule was written. Edge = C - 1/price.
 from __future__ import annotations
 
 import math
+
+from .slips.joint import all_hit
 import itertools
 from collections import Counter
 
@@ -166,7 +168,7 @@ def c_selection_and_pool(legs: list[Leg], phase: str | None = None):
                     continue
                 price = product(combo)
                 if lo <= price <= hi * TOLERANCE:
-                    rank = (math.prod(l.p_final for l in combo), -n, price)
+                    rank = (all_hit(l.p_final for l in combo), -n, price)
                     if best is None or rank > best[0]:
                         best = (rank, combo)
         if best:

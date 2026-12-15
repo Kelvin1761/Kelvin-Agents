@@ -11,9 +11,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from nba_engine.banker import STRICT, FALLBACK, allowed, pool
-from nba_engine.books import MIN_SGM_PRICE, ODDS_KEY, bettable, reprice
+from nba_engine.slips.pricing import (MIN_SGM_PRICE, bettable, reprice, ladbrokes_lookup,
+                                      ladbrokes_leg, sportsbet_quote, ladbrokes_quote, validate_quote)
+from nba_engine.slips.joint import outcomes
 from nba_engine.legs import MARKET, build_legs
-from nba_identity import cross_book_key
 from nba_sgm_quote import quote_combo
 from nba_daily_auto import nba_ladbrokes, nba_market_ledger
 
@@ -25,8 +26,7 @@ RECORDS = nba_market_ledger.read_root() / 'bet_return_sgm_records.jsonl'
 def probabilities(ps, odds):
     if not ps or any(not isinstance(p, (int, float)) or isinstance(p, bool) or not math.isfinite(p) or not 0 <= p <= 1 for p in ps):
         raise ValueError('invalid probability')
-    win = math.prod(ps)
-    one = sum((1 - p) * math.prod(ps[:i] + ps[i + 1:]) for i, p in enumerate(ps))
+    win, one, _ = outcomes(ps)
     return {'p_win': win, 'p_one_miss': one, 'ev_bonus': win * odds - 1 + .7 * one,
             'ev_cash': win * odds - 1 + one}
 
@@ -101,14 +101,9 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb
             lb = json.loads((ladbrokes_folder / f'Ladbrokes_Odds_{tag}.json').read_text())
             if nba_ladbrokes.match_event(odds, [lb]) is None:
                 raise ValueError('Ladbrokes event mismatch')
-            lookup = {}
-            for stat, players in lb.get('milestones', {}).items():
-                for player, lines in players.items():
-                    for line, value in lines.items():
-                        key = (cross_book_key(player), stat, int(line))
-                        lookup[key] = None if key in lookup else value
+            lookup = ladbrokes_lookup(lb)
             def lb_value(l):
-                return lookup.get((cross_book_key(l.player), ODDS_KEY[l.stat], int(l.line)))
+                return ladbrokes_leg(lookup, l)
             lb_legs = reprice(legs, lambda l: (lb_value(l) or {}).get('price'))
         except (OSError, ValueError, TypeError, KeyError):
             lb, lb_legs = None, []
@@ -124,24 +119,16 @@ def select_day(target_date, snapshot, ladbrokes_folder, *, event_starts=None, sb
                                    if platform == 'Ladbrokes' else (lambda l: l.price))
                 try:
                     if platform == 'Sportsbet':
-                        quote = sb_quote(odds, payload).quote
-                        price = quote.get('decimal_odds')
-                        if quote.get('status') != 'ok':
-                            raise ValueError('quote failed')
+                        price = sportsbet_quote(sb_quote, odds, payload)
                     else:
                         if not lb or not lb.get('ladbrokes_event_id'):
                             raise ValueError('event unmatched')
                         selections = [{'market_id': lb_value(l)['market_id'], 'entrant_id': lb_value(l)['entrant_id']} for l in combo]
-                        price = lb_quote(lb['ladbrokes_event_id'], [selections])[0]
-                    received = datetime.now(timezone.utc)
-                    captured = received.isoformat()
-                    if received >= start:
-                        raise ValueError('quote received after official tipoff')
-                    if isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price < MIN_SGM_PRICE:
+                        price = ladbrokes_quote(lb_quote, lb, selections)
+                    captured, below_minimum = validate_quote(price, start, datetime.now)
+                    if below_minimum:
                         details[n][tag] = 'quote_below_2'
                         raise ValueError('quote below minimum')
-                    if not bettable(price) or not math.isfinite(price):
-                        raise ValueError('quote unavailable')
                     ps = [x['p_final'] for x in payload]
                     metrics = probabilities(ps, price)
                     candidates[n].append({'rule': RULE, 'target_date': target_date, 'game_tag': tag,

@@ -13,7 +13,8 @@ import math
 import os
 
 from . import featured, model
-from .books import MIN_SGM_PRICE
+from .slips.pricing import MIN_SGM_PRICE
+from .slips.joint import all_hit
 from .legs import MARKET, Leg
 
 SCHEMA = "nba-market-eval-legs/v1"
@@ -33,7 +34,7 @@ def _round(x, digits=4):
 
 
 def joint(combo) -> float:
-    return math.prod(leg.p_final for leg in combo)
+    return all_hit(leg.p_final for leg in combo)
 
 
 def leg_row(i: int, leg: Leg) -> str:

@@ -310,7 +310,10 @@ def test_proposals_and_quota_export(tmp_path):
 def test_problem_board_separates_design_before_limiting(tmp_path):
     import json
     from backend.services.learning_board_export import export_learning_board
-    day = '2026-12-09'
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    # 問題板只收悉尼最近 7 日；寫死日期會隨時間失效（2026-12-16 鎖住 release）
+    day = datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
     r = tmp_path / 'reviews' / 'au'
     r.mkdir(parents=True)
     (r / (day + '.json')).write_text(json.dumps({'date': day, 'meetings': []}))

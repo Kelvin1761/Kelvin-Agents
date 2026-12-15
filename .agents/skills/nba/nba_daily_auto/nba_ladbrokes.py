@@ -241,24 +241,7 @@ def parse_event_card(card):
     return {'milestones': milestones, 'two_way': two_way}
 
 
-def _instant(value):
-    parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    if parsed.tzinfo is None:
-        raise ValueError('event time has no timezone')
-    return parsed
-
-
-def match_event(odds, events):
-    """Reject ambiguous matches instead of guessing."""
-    try:
-        start = _instant(odds['event_start_time'])
-        matches = [event for event in events
-                   if event['away_team'] == _team_abbr(odds['away_team'])
-                   and event['home_team'] == _team_abbr(odds['home_team'])
-                   and abs((_instant(event['advertised_start']) - start).total_seconds()) <= 10800]
-        return matches[0] if len(matches) == 1 else None
-    except (ValueError, KeyError, TypeError):
-        return None
+from nba_engine.slips.pricing import _instant, match_event
 
 
 def _write_once(path, data):
@@ -333,7 +316,7 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
     from nba_identity import cross_book_key
     from nba_engine.legs import MARKET, build_legs
     from nba_engine.banker import select_c
-    from nba_engine.books import ODDS_KEY, bettable, reprice   # 同 Sportsbet 穩膽同一套（Kelvin 2026-12-03）
+    from nba_engine.slips.pricing import ODDS_KEY, bettable, reprice, ladbrokes_lookup   # 同 Sportsbet 穩膽同一套（Kelvin 2026-12-03）
 
     folder, snapshot = Path(folder), Path(snapshot)
     manifest = json.loads((snapshot / 'manifest.json').read_text())
@@ -359,15 +342,7 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
             if expected != actual:
                 results['skipped'][tag] = 'snapshot_leg_mismatch'
                 continue
-            lookup = {}
-            for stat, players in lb.get('milestones', {}).items():
-                for player, lines in players.items():
-                    for line, value in lines.items():
-                        key = (cross_book_key(player), stat, int(line))
-                        if key in lookup:
-                            lookup[key] = None  # ambiguous names are not joined
-                        else:
-                            lookup[key] = value
+            lookup = ladbrokes_lookup(lb)
             def key(player, stat, line):
                 return cross_book_key(player), ODDS_KEY[stat], int(line)
             matching = {key(l.player, l.stat, l.line): lookup.get(key(l.player, l.stat, l.line)) for l in legs}
