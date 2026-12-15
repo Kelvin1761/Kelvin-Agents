@@ -19,6 +19,7 @@ import learning_specificity
 from learning_chain import canonical, atomic_replace
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+MIN_SAMPLE = {'days': 20, 'subgroup_runners': 100}
 
 
 def racing_pack(root, domain):
@@ -228,11 +229,20 @@ def walk_forward_probabilities(records, *, allowed_dates):
     return output
 
 
-def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000):
-    """Research-only fixed tilt, block bootstrap, simulation power and LORD accounting."""
+def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000, rule=None, preregistration=None):
+    if rule == SCORE_RULE:
+        return judge_score(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed, preregistration=preregistration)
+    if rule is not None:
+        raise ValueError('unknown rule')
+    _verify_preregistration(proposal, preregistration, 'racing_fixed_tilt_v1')
+    return _judge_fixed(records, proposal, allowed_dates=allowed_dates, state=state, seed=seed, simulations=simulations, bootstrap_iterations=bootstrap_iterations)
+
+
+def _judge_fixed(records, proposal, *, allowed_dates, state, seed=20261215, simulations=200, bootstrap_iterations=2000):
+    """Exploratory fixed tilt; caller is responsible for preregistration."""
     import numpy as np
     import dev_paired
-    import colab_job
+    colab_job = dev_paired.colab_job
     import lord
     if simulations < 1 or bootstrap_iterations < 100:
         raise ValueError('insufficient simulation or bootstrap iterations')
@@ -244,10 +254,6 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
     identity = lord.fingerprint(proposal)
     if identity in state['fingerprints']:
         raise ValueError('duplicate hypothesis fingerprint')
-    alpha = lord.next_alpha(state)
-    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
-    if bootstrap_iterations is None:
-        return {'n_races': None, 'n_subgroup_runners': None, 'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
     candidates = []
     for race in fitted:
@@ -255,9 +261,17 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
         if candidate is not None:
             candidates.append((race, *candidate))
     days = sorted({race['date'] for race, _, _ in candidates})
-    if len(days) < 2:
-        return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
-                'power': None, 'delta': None, 'ci': None, 'p': None, 'lord': {'status': 'insufficient_data'}}, state
+    subgroup_runners = sum(sum(mask) for _, mask, _ in candidates)
+    if len(days) < MIN_SAMPLE['days'] or subgroup_runners < MIN_SAMPLE['subgroup_runners']:
+        return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
+                'power': None, 'delta': None, 'ci': None, 'p': None,
+                'lord': {'status': 'underpowered', 'reason': 'min_sample'}}, state
+    alpha = lord.next_alpha(state)
+    bootstrap_iterations = colab_job.resolution_iterations(alpha, bootstrap_iterations)
+    if bootstrap_iterations is None:
+        return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
+                'power': None, 'delta': None, 'ci': None, 'p': None,
+                'lord': {'status': 'alpha_below_resolution', 'alpha': alpha}}, state
     day_idx = {day: i for i, day in enumerate(days)}
     day_ids = np.array([day_idx[race['date']] for race, _, _ in candidates])
     rng = np.random.default_rng(seed)
@@ -274,6 +288,147 @@ def judge(records, proposal, *, allowed_dates, state, seed=20261215, simulations
         power_hits += int(simulated_p <= alpha)
     power = power_hits / simulations
     state, decision = lord.advance(state, power_at_dev=power, p_value=p, proposal=proposal)
-    return {'n_races': len(candidates), 'n_subgroup_runners': sum(sum(mask) for _, mask, _ in candidates),
+    return {'n_races': len(candidates), 'n_days': len(days), 'n_subgroup_runners': subgroup_runners,
             'power': power, 'delta': float(observed.mean()), 'ci': [float(x) for x in np.quantile(boot, [.025, .975])],
             'p': p, 'lord': decision, 'simulations': simulations, 'bootstrap_iterations': bootstrap_iterations}, state
+
+
+SCORE_RULE = 'racing_dev_score_v1'
+
+
+def score_design(fitted, proposal):
+    """Construct the frozen binary subgroup; missing inputs exclude the race."""
+    import math
+    import statistics
+    import dev_paired
+    dev_paired.validate_selection(proposal)
+    if proposal.get('comparator') != {'op': 'gt', 'value': '同場賽前中位數'}:
+        raise ValueError('unsupported_comparator')
+    if proposal.get('direction') not in ('model_under', 'model_over'):
+        raise ValueError('invalid direction')
+    candidates, missing, invariant = [], 0, 0
+    for race in fitted:
+        try:
+            values = [dev_paired._value(race, row, proposal['field']) for row in race['rows']]
+            conditions = [[dev_paired._value(race, row, k) for k in proposal['condition']] for row in race['rows']]
+            if any(type(v) not in (int, float) or not math.isfinite(v) for v in values) or any(v is None for row in conditions for v in row):
+                raise ValueError('missing input')
+        except (ValueError, KeyError, TypeError):
+            missing += 1
+            continue
+        median = statistics.median(values)
+        mask = [v > median and all(actual == expected for actual, expected in zip(c, proposal['condition'].values())) for v, c in zip(values, conditions)]
+        if not any(mask) or all(mask):
+            invariant += 1
+            continue
+        probs = [row['win_probability'] for row in race['rows']]
+        if any(type(p) not in (int, float) or not math.isfinite(p) or p < 0 for p in probs) or not math.isclose(sum(probs), 1, abs_tol=1e-6):
+            raise ValueError('invalid frozen win probabilities')
+        mass = sum(p for p, selected in zip(probs, mask) if selected)
+        if mass <= 0 or mass >= 1:
+            invariant += 1
+            continue
+        candidates.append((race, mask, mass))
+    return candidates, {'missing_fields': missing, 'invariant_subgroup': invariant}
+
+
+def score_preflight(fitted, proposal, alpha):
+    import math
+    from statistics import NormalDist
+    candidates, excluded = score_design(fitted, proposal)
+    days = len({r['date'] for r, _, _ in candidates})
+    runners = sum(sum(mask) for _, mask, _ in candidates)
+    info = sum(m * (1 - m) for _, _, m in candidates)
+    power = NormalDist().cdf(.10 * math.sqrt(info) - NormalDist().inv_cdf(1 - alpha))
+    return candidates, {'n_races': len(candidates), 'n_days': days, 'n_subgroup_runners': runners,
+                        'information': info, 'power': power, 'excluded': excluded,
+                        'min_sample': days >= MIN_SAMPLE['days'] and runners >= MIN_SAMPLE['subgroup_runners']}
+
+
+def wild_score_pvalue(day_scores, iterations, seed=20261215, batch_size=512):
+    import numpy as np
+    scores = np.asarray(day_scores, dtype=float)
+    if scores.ndim != 1 or not len(scores) or not np.all(np.isfinite(scores)):
+        raise ValueError('invalid daily scores')
+    if type(iterations) is not int or iterations < 1 or type(batch_size) is not int or batch_size < 1:
+        raise ValueError('invalid bootstrap settings')
+    if not np.any(scores):
+        return 1.0
+    rng = np.random.default_rng(seed)
+    observed = scores.sum()
+    hits = 0
+    for start in range(0, iterations, batch_size):
+        count = min(batch_size, iterations - start)
+        signs = rng.integers(0, 2, size=(count, len(scores)), dtype=np.int8) * 2 - 1
+        hits += int(np.count_nonzero(signs @ scores >= observed - 1e-12))
+    return (1 + hits) / (iterations + 1)
+
+
+def _verify_preregistration(proposal, registration, rule):
+    import lord
+    if not isinstance(registration, tuple) or len(registration) != 2:
+        raise ValueError('sealed preregistration required: (ledger path, id)')
+    path, identity = registration
+    rows = [json.loads(line) for line in Path(path).read_text(encoding='utf-8').splitlines() if line.strip()]
+    matches = [row for row in rows if row.get('id') == identity]
+    if len(matches) != 1 or matches[0].get('source', {}).get('kind') != 'v2-preregistration':
+        raise ValueError('sealed preregistration required')
+    registration = matches[0]
+    frozen_rule = registration.get('frozen_rule', lord.DEFAULT_RULE)
+    if frozen_rule != rule:
+        raise ValueError('preregistered rule mismatch')
+    frozen = registration.get('frozen_proposal')
+    digest = registration.get('frozen_fingerprint')
+    if not isinstance(frozen, dict) or not digest or lord.fingerprint(frozen) != digest:
+        raise ValueError('sealed preregistration fingerprint missing or invalid')
+    current = {k: proposal[k] for k in ('domain', 'field', 'condition', 'comparator', 'direction')}
+    if rule == SCORE_RULE:
+        current['rule'] = rule
+    if proposal.get('rule', rule) != rule or lord.fingerprint(current) != digest:
+        raise ValueError('preregistered hypothesis mismatch')
+
+
+def judge_score(records, proposal, *, allowed_dates, state, seed=20261215, max_iterations=50000, preregistration=None):
+    """Preregistered score rule; never changes the input LORD state."""
+    import math
+    from collections import defaultdict
+    import lord
+    _verify_preregistration(proposal, preregistration, SCORE_RULE)
+    proposal = {**proposal, 'rule': SCORE_RULE}
+    if lord.fingerprint(proposal) in state['fingerprints']:
+        raise ValueError('duplicate hypothesis fingerprint')
+    alpha = lord.next_alpha(state)
+    fitted = walk_forward_probabilities(records, allowed_dates=allowed_dates)
+    try:
+        candidates, result = score_preflight(fitted, proposal, alpha)
+    except ValueError as exc:
+        if str(exc) == 'unsupported_comparator':
+            return {'rule': SCORE_RULE, 'lord': {'status': 'unsupported_comparator'}}, state
+        raise
+    result.update(rule=SCORE_RULE, p=None)
+    if not result.pop('min_sample'):
+        result['lord'] = {'status': 'underpowered', 'reason': 'min_sample'}
+        return result, state
+    if result['power'] < lord.MIN_POWER:
+        result['lord'] = {'status': 'underpowered', 'reason': 'power'}
+        return result, state
+    if type(max_iterations) is not int or max_iterations < 1:
+        raise ValueError('invalid resource limit')
+    iterations = max(9999, math.ceil(10 / alpha))
+    if iterations > max_iterations:
+        result['lord'] = {'status': 'alpha_below_resolution', 'alpha': alpha}
+        return result, state
+    daily = defaultdict(float)
+    sign = 1 if proposal['direction'] == 'model_under' else -1
+    for race, mask, mass in candidates:
+        winners = [i for i, row in enumerate(race['rows']) if row.get('pos') == 1]
+        if len(winners) != 1:
+            raise ValueError('race must have exactly one winner')
+        daily[race['date']] += sign * (int(mask[winners[0]]) - mass)
+    scores = [daily[d] for d in sorted(daily)]
+    denom = math.sqrt(sum(x*x for x in scores))
+    result['statistic'] = sum(scores) / denom if denom else 0.0
+    result['p'] = wild_score_pvalue(scores, iterations, seed)
+    result['bootstrap_iterations'] = iterations
+    new_state, result['lord'] = lord.advance(state, power_at_dev=result['power'], p_value=result['p'], proposal=proposal)
+    return result, new_state

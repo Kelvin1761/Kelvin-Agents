@@ -62,7 +62,9 @@ def test_requested_examples_and_unverified_inputs():
 def test_bad_proposals_are_rejected():
     good = proposal('nba', 'minutes', {'b2b': True}, 20)
     assert S.validate(good, 'nba') is None
-    for change in ({'field': 'made_up'}, {'condition': {}}, {'direction': '待驗證'},
+    # 0 個條件（全體馬匹）係 P2.5 粒度階梯嘅合法粒度（Opus 2026-12-15），唔再當壞假設
+    assert S.validate(dict(good, condition={}), 'nba') is None
+    for change in ({'field': 'made_up'}, {'condition': None}, {'direction': '待驗證'},
                    {'pit_safe': False}, {'condition': {'b2b': '高'}}, {'comparator': {}}):
         assert S.validate(dict(good, **change), 'nba')
 

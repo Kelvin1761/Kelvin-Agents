@@ -83,6 +83,18 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
     reason = specificity.validate(proposal, domain)
     if reason:
         raise ValueError(reason)
+    import lord
+    rule = (proposal.get('rule') or lord.DEFAULT_RULE)
+    if rule not in ('racing_fixed_tilt_v1', 'racing_dev_score_v1'):
+        raise ValueError('unknown preregistration rule')
+    if rule == 'racing_dev_score_v1' and domain not in ('au', 'hkjc'):
+        raise ValueError('score rule requires racing domain')
+    frozen = {k: proposal[k] for k in ('domain', 'field', 'condition', 'comparator', 'direction')}
+    if frozen['domain'] != domain:
+        raise ValueError('domain mismatch')
+    if rule != 'racing_fixed_tilt_v1':
+        frozen['rule'] = rule
+    fingerprint = lord.fingerprint(frozen)
     identity = review_ai.mechanism_key(domain, proposal['cohort'], proposal['direction'])
     ledger = Path(root) / 'learning' / 'hypothesis_queue.jsonl'
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -91,12 +103,14 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
             if (row.get('domain') == domain and row.get('state') in ('watching', 'covered', 'pending_review')
+                    and row.get('frozen_rule', lord.DEFAULT_RULE) == rule
                     and not row.get('merged_into') and review_ai.mechanism_key(domain, row.get('cohort') or [], row.get('direction')) == identity):
                 return row, False
-        key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat()]).encode()).hexdigest()[:20]
+        key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat(), rule]).encode()).hexdigest()[:20]
         row = {'id': 'H-v2-' + key, 'domain': domain, 'born': birth.isoformat(),
                'source_day': as_of.date().isoformat(), 'source': {'kind': 'v2-preregistration'}, 'state': 'pending_review',
                'fields': proposal['cohort'], 'power_at_dev': 'unknown',
+               'frozen_rule': rule, 'frozen_fingerprint': fingerprint, 'frozen_proposal': frozen,
                **{k: proposal[k] for k in REQUIRED}, 'as_of': as_of.astimezone(timezone.utc).isoformat(),
                'sources': [{'kind': s['kind'], 'as_of': s['as_of'], 'sha256': s['sha256'],
                             'url': s.get('url')} for s in sources],
@@ -166,7 +180,55 @@ def writer_proposal(raw, domain):
     return clean
 
 
-def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, external_candidates=(), limit=50):
+def covered_templates(domain, fitted, observed, limit):
+    """Generate balanced catalogue-key combinations using observed dev values."""
+    from itertools import combinations, product
+    cat = specificity.catalogue(domain)
+    fields = [x['name'] for x in cat['fields'] if x.get('pit_safe') is True and observed.get(x['name'])]
+    keys = [x['name'] for x in cat['conditions'] if x.get('pit_safe') is True and observed.get(x['name'])]
+    groups = {}
+    for size in (0, 1, 2):
+        for keyset in combinations(keys, size):
+            # Actual co-occurring values, rather than invented Cartesian combinations.
+            scenarios = {()} if not keyset else set()
+            import dev_paired
+            for race in fitted:
+                for row in race['rows']:
+                    try:
+                        vals = tuple(dev_paired._value(race, row, k) for k in keyset)
+                    except ValueError:
+                        continue
+                    if all(isinstance(v, (str, int, float, bool)) and v is not None and v != '' for v in vals):
+                        scenarios.add(vals)
+            scenarios = sorted(scenarios, key=lambda x: tuple(str(v) for v in x))
+            group = []
+            for vals, field, direction in product(scenarios, fields, ('model_under', 'model_over')):
+                if field in keyset:
+                    continue
+                condition = dict(zip(keyset, vals))
+                reference = {'au': '同場賽前中位數', 'hkjc': '同場賽前中位數',
+                             'nba': '球員賽前歷史基準', 'tennis': '對手同欄位'}[domain]
+                draft = {'domain': domain, 'field': field, 'condition': condition,
+                         'comparator': {'op': 'gt', 'value': reference},
+                         'direction': direction, 'mechanism': f'{field} 的影響可能因條件而異',
+                         'pit_safe': True, 'source': {'kind': 'template'}}
+                if specificity.validate(draft, domain) is None:
+                    group.append(draft)
+                if len(group) >= limit:
+                    break
+            if group:
+                groups[keyset] = group
+    result = []
+    for index in range(limit):
+        for group in groups.values():
+            if index < len(group):
+                result.append(group[index])
+                if len(result) >= limit * 4:
+                    return result
+    return result
+
+
+def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, external_candidates=(), limit=50, fitted=None):
     """Create review-only drafts from the existing ledger and gap report.
 
     External documents are referenced by hash only: their text is never a prompt.
@@ -223,7 +285,27 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
     candidates.extend(external_candidates)
     gaps = gap['data'].get('domains', {}).get(domain, {}).get('gaps', []) if gap else []
     misses = specificity.load_dev_misses(root, domain, as_of=as_of)
-    candidates.extend(specificity.generate(domain, gaps=gaps, misses=misses, limit=limit))
+    import learning_prioritiser
+    cat = specificity.catalogue(domain)
+    names = {x['name'] for x in cat['fields'] + cat['conditions'] if x.get('pit_safe') is True}
+    observed = learning_prioritiser.observed_values(names, fitted or [])
+    if fitted is None:
+        from itertools import combinations
+        fallback = specificity.generate(domain, gaps=gaps, misses=misses, limit=max(100, limit * 4), early_limit=True)
+        if domain == 'au':
+            # Extra concrete PIT catalogue conditions remain unverified until a pack exists.
+            fallback += [dict(draft, condition={**draft['condition'], 'distance': distance})
+                         for draft in fallback for distance in (1200, 1600)]
+        for draft in fallback:
+            for size in (0, 1, 2):
+                for keys in combinations(draft['condition'], size):
+                    candidate = dict(draft, condition={k: draft['condition'][k] for k in keys},
+                                     source={'kind': 'template'}, data_status='needs_data',
+                                     data_reason='no_dev_pack')
+                    candidate.pop('hypothesis', None)
+                    candidates.append(candidate)
+    else:
+        candidates.extend(covered_templates(domain, fitted, observed, limit))
     writer_result = None
     if use_writer:
         safe_review = {'domain': domain, 'catalogue': specificity.catalogue(domain),
@@ -235,6 +317,7 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
         if writer_result:
             try:
                 writer_result = writer_proposal(writer_result, domain)
+                writer_result['source'] = {'kind': 'llm'}
                 candidates.append(writer_result)
             except ValueError as exc:
                 writer_result = {'_error': str(exc)}
@@ -247,6 +330,15 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             rejected.append({'hypothesis': candidate.get('hypothesis'), 'reason': reason})
             continue
         candidate = dict(candidate)
+        if fitted is None:
+            candidate.update(data_status='needs_data', data_reason='no_dev_pack')
+        missing = [name for name in [candidate['field'], *candidate['condition']] if not observed.get(name)]
+        if missing and fitted is not None:
+            rejected.append({'hypothesis': candidate.get('hypothesis'), 'reason': 'dev pack 欠覆蓋: ' + ', '.join(missing)})
+            continue
+        if not isinstance(candidate.get('source'), dict) or not candidate['source'].get('kind'):
+            rejected.append({'hypothesis': candidate.get('hypothesis'), 'reason': '欠來源標籤'})
+            continue
         candidate['ruler'] = ruler(domain)
         cat = specificity.catalogue(domain)
         names = {candidate['field'], *candidate['condition']}
@@ -263,7 +355,17 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
         candidate.setdefault('metric', '依 domain 判決尺')
         candidate.setdefault('decision_rule', '草稿；須核實賽前快照、比較基準和功效，經審核後預登記')
         valid.append(candidate)
-    candidates = sorted(valid, key=lambda x: -x['priority_score'])[:limit]
+    # Round-robin across condition-key sets, preserving priority within each set.
+    from collections import defaultdict, deque
+    groups = defaultdict(deque)
+    for candidate in sorted(valid, key=lambda x: (-x['priority_score'], x['source']['kind'] == 'template')):
+        groups[tuple(sorted(candidate['condition']))].append(candidate)
+    candidates = []
+    while groups and len(candidates) < limit * 4:
+        for key in list(groups):
+            candidates.append(groups[key].popleft())
+            if not groups[key]:
+                del groups[key]
     learning.mkdir(parents=True, exist_ok=True)
     queue = learning / 'hypothesis_queue.jsonl'
     created = []
@@ -295,6 +397,15 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
                    'knowledge_references': references}
             rows.append(new)
             created.append(new)
+            if len(created) >= limit:
+                break
+        # Do not publish a misleadingly concentrated or insufficiently diverse batch.
+        from collections import Counter
+        counts = Counter(tuple(sorted(r['condition'])) for r in created)
+        if created and (len(counts) < 6 or max(counts.values()) / len(created) > .30):
+            del rows[-len(created):]
+            rejected.append({'hypothesis': None, 'reason': 'dev 覆蓋不足以達到六組及 30% 上限'})
+            created = []
         if created:
             fd, name = tempfile.mkstemp(dir=learning, prefix='.hypothesis_queue.')
             try:
@@ -311,13 +422,13 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
     return {'created': created, 'rejected': rejected, 'skipped_sources': ingest_result.get('errors', []), 'writer': writer_result}
 
 
-def run(root, domain, *, knowledge_root=None, as_of=None, use_writer=False, limit=50):
+def run(root, domain, *, knowledge_root=None, as_of=None, use_writer=False, limit=50, fitted=None):
     """Collect configured sources and stage suggestions for one domain."""
     import knowledge_ingest
     as_of = as_of or datetime.now(timezone.utc)
     options = {'root': knowledge_root, 'now': as_of}
     result = knowledge_ingest.collect(domain, **options)
-    return build_queue(root, domain, result, as_of=as_of, use_writer=use_writer, limit=limit)
+    return build_queue(root, domain, result, as_of=as_of, use_writer=use_writer, limit=limit, fitted=fitted)
 
 
 def ruler(domain):
@@ -408,7 +519,12 @@ def main():
     cmd.add_argument('--out-root', type=Path, default=control_state_root() / 'learning')
     cmd.add_argument('--no-llm', action='store_true')
     cmd.add_argument('--limit', type=int, default=50)
+    cmd.add_argument('--pack-dir', type=Path, required=True)
+    cmd.add_argument('--au-dev-dates', type=Path, required=True)
+    cmd.add_argument('--control-root', type=Path, required=True)
     args = parser.parse_args()
+    import learning_prioritiser
+    fitted = learning_prioritiser.load_fitted(args.pack_dir, args.au_dev_dates, args.control_root)
     root = args.out_root
     root.mkdir(parents=True, exist_ok=True)
     knowledge = root / 'knowledge'
@@ -427,12 +543,14 @@ def main():
         candidates, failed = external_candidates(domain, items, knowledge, use_llm=not args.no_llm)
         errors.extend(failed)
         if root.name == 'learning':
-            result = build_queue(root.parent, domain, {'items': items}, as_of=now, external_candidates=candidates, limit=args.limit)
+            result = build_queue(root.parent, domain, {'items': items}, as_of=now, use_writer=not args.no_llm, external_candidates=candidates, limit=args.limit, fitted=fitted.get(domain))
         else:
             with tempfile.TemporaryDirectory(prefix='hypothesis-root-', dir=root.parent) as folder:
                 (Path(folder) / 'learning').symlink_to(root.resolve(), target_is_directory=True)
-                result = build_queue(Path(folder), domain, {'items': items}, as_of=now, external_candidates=candidates, limit=args.limit)
+                result = build_queue(Path(folder), domain, {'items': items}, as_of=now, use_writer=not args.no_llm, external_candidates=candidates, limit=args.limit, fitted=fitted.get(domain))
         counts[domain] = len(result['created'])
+        if isinstance(result.get('writer'), dict) and result['writer'].get('_error'):
+            errors.append({'domain': domain, 'source': 'llm', 'error': result['writer']['_error']})
         errors.extend({'domain': domain, 'error': x['reason'], 'hypothesis': x.get('hypothesis')}
                       for x in result['rejected'])
     if errors:

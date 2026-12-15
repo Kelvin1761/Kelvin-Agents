@@ -29,7 +29,7 @@ def validate(proposal, domain):
     if fields[field]['pit_safe'] is not True:
         return '欄位賽前可用性未核實'
     conditions = proposal.get('condition')
-    if not isinstance(conditions, dict) or not conditions:
+    if not isinstance(conditions, dict):
         return '欠具體條件'
     for name, value in conditions.items():
         if name not in known or known[name]['pit_safe'] is not True:
@@ -149,7 +149,7 @@ def power_at_dev(result):
             'coverage': result.get('coverage'), 'window': 'dev'}
 
 
-def generate(domain, *, gaps=(), misses=(), limit=50):
+def generate(domain, *, gaps=(), misses=(), limit=50, early_limit=False):
     """Rank concrete, review-only crosses; counts and effect sizes are unknown.
 
     Comparisons against the event median are draft definitions, never measured
@@ -234,5 +234,7 @@ def generate(domain, *, gaps=(), misses=(), limit=50):
         draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能{'低估' if direction == 'model_under' else '高估'}"
         if validate(draft, domain) is None:
             drafts.append(draft)
+            if early_limit and len(drafts) >= limit:
+                break
     drafts.sort(key=lambda draft: -miss_counts[draft['field']])
     return drafts[:limit]
