@@ -6098,6 +6098,7 @@ function renderBetCard(c, m, raceNum) {
     h += `</div></div>`;
   }
 
+  h += renderBenterRates(getHorseRecord(m, raceNum, c.horse_number));
   h += renderBetfairNote(c, m, raceNum);
   h += '</div>';
   return h;
@@ -6780,7 +6781,7 @@ function renderHkjcRanking(raceKey) {
       + `<div class="hkm-silk">${typeof renderSilk === 'function' ? renderSilk(h, 'sm') : ''}</div>`
       + `<div style="min-width:0"><div class="hkm-name" role="button" tabindex="0" title="撳睇 ${esc(h.horse_name)} 詳細分析" onclick="hkjcJumpToHorse('${esc(h.horse_number)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();hkjcJumpToHorse('${esc(h.horse_number)}')}">`
       + `<span class="hkm-no">${esc(h.horse_number)}</span>${esc(h.horse_name)}${typeof ratingBadge === 'function' ? ratingBadge(h.final_grade || '') : ''}</div>`
-      + `<div class="hkm-meta">${meta}</div></div>`
+      + `<div class="hkm-meta">${meta}</div>${renderBenterRates(h)}</div>`
       + `<div class="hkm-num">${score}${odds}</div></div>`
       + `<div class="hkm-tags">${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
       + `</article>`;
@@ -6877,7 +6878,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
         } else if (header === '馬號') {
           html += `<td${optionalCell(header)}><span class="battlefield-ranking__horse-number">${esc(value)}</span></td>`;
         } else if (header === '馬名') {
-          html += `<td${optionalCell(header)}><div class="battlefield-ranking__runner">${renderSilk(horse || {}, 'sm')}<div><strong class="battlefield-ranking__horse-name">${esc(value)}</strong>${horse?.horse_name_en ? `<span>${esc(horse.horse_name_en)}</span>` : ''}</div></div></td>`;
+          html += `<td${optionalCell(header)}><div class="battlefield-ranking__runner">${renderSilk(horse || {}, 'sm')}<div><strong class="battlefield-ranking__horse-name">${esc(value)}</strong>${horse?.horse_name_en ? `<span>${esc(horse.horse_name_en)}</span>` : ''}${renderBenterRates(horse)}</div></div></td>`;
         } else if (header === '綜合戰力分') {
           const numericScore = Math.max(0, Math.min(100, Number(value) || 0));
           html += `<td${optionalCell(header)}><div class="battlefield-ranking__score"><strong>${esc(value)}</strong><span aria-hidden="true"><i style="width:${numericScore}%"></i></span></div></td>`;
@@ -7886,11 +7887,20 @@ function renderMarketReference(horse) {
   return `<span class="mkt__ref" title="${src} · 去水（勝 power／位 odds-ratio／前三四 discounted Harville）· 市場推算，非模型，唔入評分">📊 市場參考（去水，非模型）${bits.join(' · ')}</span>`;
 }
 
-function renderBenterShadow(horse) {
-  const b = horse.benter_stage2;
-  if (!b || !['combined', 'market', 'model'].every(k => Number.isFinite(b[k]) && b[k] >= 0 && b[k] <= 1)) return '';
-  const pct = v => (v * 100).toFixed(1) + '%';
-  return `<span class="verdict__chip verdict__chip--info" title="獨立第二階段，唔改排名；截點開跑前 10 分鐘 Betfair，市場勝率以 power 去水">Benter 合併 ${pct(b.combined)}（市場 ${pct(b.market)}・模型 ${pct(b.model)}）· Shadow・未入分</span>`;
+function renderBenterRates(row) {
+  if (!row) return '';
+  const win = row.hkjc_benter_stage2 || row.benter_stage2;
+  // TODO: HKJC place arm is not yet available in the sealed data.
+  const place = row.benter_place_stage2;
+  if (!win && !place) return '';
+  const pct = v => Number.isFinite(v) && v >= 0 && v <= 1 ? `${Math.round(v * 100)}%` : '—';
+  const line = (label, b) => `${label} 模型${pct(b?.model)}｜市場${pct(b?.market)}｜合併${pct(b?.combined)}`;
+  const detail = (label, b, fallback) => {
+    if (!b) return `${label}：未有封印資料`;
+    return `${label}：${b.arm || fallback}${b.k != null ? `，K=${b.k}` : ''}${b.quote_ts ? `，報價時間 ${b.quote_ts}` : ''}${b.calibration === 'warmup' ? '，暖身期（合併使用市場）' : ''}`;
+  };
+  const tip = `${detail('勝', win, row.hkjc_benter_stage2 ? 'HKJC 獨贏，開跑前至少 10 分鐘' : 'bf_t10，開跑前至少 10 分鐘')}；${detail('位', place, '入位')}。只顯示已結算日；Shadow、未驗證、未入分。`;
+  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400"><div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分</div></div>`;
 }
 
 // ═══════════════════════════════════════════════
@@ -8011,7 +8021,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   quick += renderRunStyleOutlook(horse.run_style_outlook);
   if (quick) html += `<div class="horse-card__quick">${quick}</div>`;
   html += renderMarketLine(horse, marketRanks);
-  html += renderBenterShadow(horse);
+  html += renderBenterRates(horse);
   html += renderDimensionStrip(horse, cardId);
   const timeEvidence = horse.full_time_speed;
   if (timeEvidence) {
