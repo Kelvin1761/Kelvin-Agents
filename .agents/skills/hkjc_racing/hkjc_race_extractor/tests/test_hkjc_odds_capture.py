@@ -192,3 +192,102 @@ def test_parse_does_not_mutate_the_payload():
     before = copy.deepcopy(payload)
     oc.parse_pools(payload)
     assert payload == before
+
+
+def test_exotic_capture_appends_and_preserves_win_bytes(tmp_path):
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    urls = []
+    def getter(url):
+        variables = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["variables"][0])
+        urls.append(variables)
+        return json.dumps(exotic if variables["oddsTypes"] == ["QIN", "QPL"] else _payload()).encode()
+    args = dict(race_date="2026-10-14", venue="HappyValley", venue_code="HV",
+                label="prerace", captured_at=AT)
+    baseline = tmp_path / "baseline"
+    oc._capture_win_meeting(baseline, getter=_getter(_payload()), **args)
+    actual = tmp_path / "actual"
+    oc.capture_meeting(actual, getter=getter, **args)
+    assert (baseline / oc.ODDS_HISTORY).read_bytes() == (actual / oc.ODDS_HISTORY).read_bytes()
+    oc.capture_meeting(actual, getter=getter, **args)
+    doc = json.loads((actual / oc.EXOTIC_HISTORY).read_text())
+    assert len(doc["snapshots"]) == 2
+    pools = doc["snapshots"][0]["races"]["1"]
+    assert pools["QIN"]["odds"] == {"02,05": 12.5}
+    assert pools["QPL"]["odds"] == {"02,05": 3.2}
+    assert pools["QIN"]["status"] == "START_SELL"
+    assert pools["QIN"]["lastUpdateTime"] == "2026-12-16T10:00:00+08:00"
+    assert urls[1]["raceNo"] == 0
+
+
+def test_exotic_failure_does_not_affect_win_and_vice_versa(tmp_path):
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    def getter(url):
+        types = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["variables"][0])["oddsTypes"]
+        if types == ["QIN", "QPL"]:
+            raise TimeoutError("exotic")
+        return json.dumps(_payload()).encode()
+    args = dict(race_date="2026-10-14", venue="HappyValley", venue_code="HV", label="test", captured_at=AT)
+    assert oc.capture_meeting(tmp_path, getter=getter, **args)["status"] == "ok"
+    assert (tmp_path / oc.ODDS_HISTORY).exists()
+    def reverse(url):
+        types = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["variables"][0])["oddsTypes"]
+        if types == ["WIN", "PLA"]:
+            raise TimeoutError("win")
+        return json.dumps(exotic).encode()
+    with pytest.raises(oc.OddsCaptureError):
+        oc.capture_meeting(tmp_path, getter=reverse, **args)
+    assert (tmp_path / oc.EXOTIC_HISTORY).exists()
+
+
+@pytest.mark.parametrize("comb", ["02,05", "2,5", "05,02"])
+def test_exotic_combination_normalized(comb):
+    payload = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    pool = payload["data"]["raceMeetings"][0]["pmPools"][0]
+    pool["oddsNodes"] = [{"combString": comb, "oddsValue": "12.5"}]
+    assert oc.parse_exotic_pools(payload)["1"]["QIN"]["odds"] == {"02,05": 12.5}
+
+
+@pytest.mark.parametrize("comb", ["02,02", "00,03", "x,03"])
+def test_exotic_invalid_combination_rejected(comb):
+    payload = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    pool = payload["data"]["raceMeetings"][0]["pmPools"][0]
+    pool["oddsNodes"] = [{"combString": comb, "oddsValue": "12.5"}]
+    assert oc.parse_exotic_pools(payload)["1"]["QIN"]["odds"] == {}
+
+
+def test_exotic_concurrent_appends(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    barrier = Barrier(2)
+
+    def capture(label):
+        def getter(url):
+            barrier.wait(timeout=5)
+            return json.dumps(exotic).encode()
+        oc.capture_exotic_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                  venue_code="HV", label=label, getter=getter)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(capture, ["first", "second"]))
+    doc = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_text())
+    assert {snapshot["label"] for snapshot in doc["snapshots"]} == {"first", "second"}
+
+
+def test_exotic_timeout_after_win_write(tmp_path, monkeypatch):
+    calls = []
+
+    def http_get(url, timeout=20.0):
+        types = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["variables"][0])["oddsTypes"]
+        calls.append((types, timeout))
+        if types == ["QIN", "QPL"]:
+            assert (tmp_path / oc.ODDS_HISTORY).exists()
+            raise TimeoutError("exotic")
+        return json.dumps(_payload()).encode()
+
+    monkeypatch.setattr(oc, "_http_get", http_get)
+    result = oc.capture_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                venue_code="HV", label="test")
+    assert result["status"] == "ok"
+    assert calls == [(["WIN", "PLA"], 20.0), (["QIN", "QPL"], 10.0)]
