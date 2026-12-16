@@ -88,6 +88,40 @@ def test_same_second_prediction_does_not_shift_the_witnessed_id(conn, tmp_path):
     assert sealed["rows"][0]["quote_id"] == 77 and sealed["rows"][0]["sportsbet_event_id"] == "sb-1"
 
 
+def test_seal_hash_covers_pricing_evidence_and_prediction_snapshot(conn, tmp_path):
+    import hashlib
+
+    prediction_id = predict(conn)
+    snapshot = {"player_a": {"current_rank": {"value": 12}},
+                "data_quality": {"score": 90, "warnings": ["missing surface"]}}
+    conn.execute("UPDATE predictions SET pricing_json=? WHERE id=?",
+                 (json.dumps({"feature_snapshot": snapshot}), prediction_id))
+    conn.commit()
+    observe(conn, "2026-12-10T07:30:00Z")
+    evidence = {"version": 1, "priced_at": NOW, "quote": {"id": 77},
+                "profiles": {"serve_return": {"1": {"matches": 25, "serve": {"hold_rate": 0.7}}}}}
+    path = seal(conn, [row(pricing_evidence_json=json.dumps(evidence))], {1: prediction_id}, tmp_path)
+    raw = (path / "prop_seal.json").read_bytes()
+    payload = json.loads(raw)
+    assert payload["schema_version"] == 2
+    assert payload["pricing_inputs_complete"] is False
+    assert payload["rows"][0]["pricing_evidence"] == {**evidence, "pricing_quotes": None, "two_sided_unverified": True}
+    assert payload["rows"][0]["match_prediction"]["feature_snapshot"] == snapshot
+    manifest = json.loads((path / "manifest.json").read_bytes())
+    assert any(f["name"] == "prop_seal.json" and f["sha256"] == hashlib.sha256(raw).hexdigest()
+               for f in manifest["files"])
+
+
+def test_prediction_persists_the_actual_feature_snapshot(conn):
+    from tennis_wc.store.predictions import store_prediction
+
+    snapshot = {"player_a": {"current_rank": {"value": 12}},
+                "data_quality": {"score": 90, "warnings": ["missing surface"]}}
+    prediction_id = store_prediction(1, "fs1", {"selection_player_id": 1}, feature_snapshot=snapshot)
+    stored = conn.execute("SELECT pricing_json FROM predictions WHERE id=?", (prediction_id,)).fetchone()
+    assert json.loads(stored[0])["feature_snapshot"] == snapshot
+
+
 def test_b_side_subject_direction_and_line_sign(conn, tmp_path):
     observe(conn, "2026-12-10T07:30:00Z")
     rows = [row(market_key="player_total_games_2_9.5", prop_scope="player_games", subject_player_id=2,
@@ -310,3 +344,59 @@ def test_observation_that_moves_start_earlier_before_publish_is_not_eligible(con
     seal_priced_rows(conn, DATE, [row()], {}, NOW, "m", root=tmp_path,
                      sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc), published_clock=clock)
     assert first_sealed_rows(tmp_path, DATE, DATE) == []  # start moved to 09:00:01, before publish 09:00:02
+
+
+def test_replay_captured_inputs_without_database(conn, tmp_path):
+    from unittest.mock import patch
+    from tennis_wc.model.serve import ServeReturnProfile
+    from tennis_wc.pricing import props
+    from tennis_wc.select.seal_replay import replay_seal
+
+    meta = {'id': 1, 'player_a_id': 1, 'player_b_id': 2, 'a_name': 'Ann', 'b_name': 'Bea',
+            'start_time_utc': START, 'match_date': DATE, 'tournament_name': 'WTA',
+            'tournament_level': 'TOUR', 'surface': 'Hard'}
+    quotes = [dict(match_id=1, market_key='set_1_winner', market_name='Set 1 Winner',
+                   selection_name=name, line=None, odds=odds, id=number, bookmaker='sportsbet',
+                   source_provider='sportsbet', raw_response_id=10, fetched_at=NOW, created_at=NOW)
+              for name, odds, number in [('Ann', 1.9, 77), ('Bea', 2.1, 78)]]
+    match = props._Match.__new__(props._Match)
+    match.conn, match.meta, match.start, match.label = None, meta, START, 'Ann vs Bea'
+    match._profiles = {pid: ServeReturnProfile(pid, DATE, 0, {}, {}, None, 'Hard') for pid in (1, 2)}
+    from dataclasses import asdict
+    match.evidence = {'version': 1, 'priced_at': NOW, 'fixture': {'market_event_id': 'sb-1'},
+                      'profiles': {'serve_return': {str(k): asdict(v) for k, v in match._profiles.items()}},
+                      '_quotes': quotes}
+    with patch.object(props, '_feature_quality', return_value=1.0), patch.object(props, 'combined_hold', return_value=None):
+        priced = props._price_match(None, match, quotes, DATE, 0.6, lambda family: 0.7)
+    assert priced
+    observe(conn, '2026-12-10T07:30:00Z')
+    seal(conn, priced, {}, tmp_path)
+    result = replay_seal('r1', root=tmp_path)
+    assert all(r['status'] == 'ok' and abs(r['difference']) <= 1e-9 for r in result['rows'])
+    changed = [{**p, 'model_prob': p['model_prob'] + 0.01} for p in priced]
+    seal(conn, changed, {}, tmp_path, run_id='different')
+    assert all(r['status'] == 'mismatch' for r in replay_seal('different', root=tmp_path)['rows'])
+    import shutil
+    shutil.rmtree(tmp_path / DATE / 'Prop_Seal_Receipt' / 'different')
+    assert all(r['status'] == 'unverified' for r in replay_seal('different', root=tmp_path)['rows'])
+    evidence = json.loads(priced[0]['pricing_evidence_json'])
+    assert [q['id'] for q in evidence['pricing_quotes']] == [77, 78]
+    assert evidence['fallback']['used'] is True
+
+
+def test_seal_omits_unverified_two_sided_slate(conn, tmp_path):
+    from tennis_wc.select.prop_seal import seal_priced_rows
+    quote = {'id': 77, 'source_provider': 'sportsbet', 'raw_response_id': 10, 'fetched_at': NOW}
+    for number, other in enumerate((
+        {**quote, 'id': 78, 'raw_response_id': 11},
+        {**quote, 'id': 78, 'fetched_at': '2026-12-10T08:59:59Z'},
+        {**quote, 'id': 78, 'raw_response_id': None},
+    )):
+        evidence = {'version': 1, 'priced_at': NOW, 'quote': quote, 'pricing_quotes': [quote, other]}
+        path = seal_priced_rows(conn, DATE, [row(pricing_evidence_json=json.dumps(evidence))], {},
+                                NOW, f'unverified-{number}', root=tmp_path,
+                                sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+        frozen = json.loads((path / 'prop_seal.json').read_text())['rows'][0]['pricing_evidence']
+        assert frozen['pricing_quotes'] is None
+        assert frozen['two_sided_unverified'] is True
+        assert frozen['quote'] == quote
