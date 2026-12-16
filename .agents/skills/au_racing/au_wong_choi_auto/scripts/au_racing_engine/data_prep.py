@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import math
 import os
 import re
@@ -1631,6 +1632,12 @@ def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str,
     text = formguide_path.read_text(encoding="utf-8")
     date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(facts_path).name)
     meeting_date = date_match.group(1) if date_match else ""
+    if not meeting_date:
+        logging.warning(
+            "Formguide %s (meeting folder %s): point-in-time filtering was not performed; "
+            "history later than the current race may be included",
+            formguide_path.name, _meeting_dir(facts_path).name,
+        )
     sections = list(re.finditer(r"^\[(\d+)\]\s+(.+?) \((\d+)\)\s*$", text, re.M))
     output: dict[str, dict] = {}
     for idx, match in enumerate(sections):
