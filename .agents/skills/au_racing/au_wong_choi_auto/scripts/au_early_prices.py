@@ -43,7 +43,7 @@ def before_cutoff(timestamp: datetime, race_date: str) -> bool:
     return timestamp < datetime.combine(datetime.fromisoformat(race_date).date(), CUTOFF, SYD)
 
 
-def early_prices(path: Path, race_date: str) -> dict[str, dict[str, float]]:
+def early_prices(path: Path, race_date: str, *, market: str = "Sportsbet-FixedWin") -> dict[str, dict[str, float]]:
     """→ {場次號: {馬號: 獨贏價}}，用賽日 10:30（悉尼）前最後一張快照。"""
     try:
         snaps = json.loads(path.read_text(encoding="utf-8")).get("snapshots") or []
@@ -66,7 +66,7 @@ def early_prices(path: Path, race_date: str) -> dict[str, dict[str, float]]:
         prices = {}
         for n, quotes in (runners or {}).items():
             try:
-                v = float((quotes or {}).get("Sportsbet-FixedWin"))
+                v = float((quotes or {}).get(market))
             except (TypeError, ValueError):
                 continue
             if v > 1:
