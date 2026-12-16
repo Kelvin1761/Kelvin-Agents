@@ -6779,7 +6779,7 @@ function renderHkjcRanking(raceKey) {
       + `<span class="hkm-no">${esc(h.horse_number)}</span>${esc(h.horse_name)}${typeof ratingBadge === 'function' ? ratingBadge(h.final_grade || '') : ''}</div>`
       + `<div class="hkm-meta">${meta}</div></div>`
       + `<div class="hkm-num">${score}${odds}</div></div>`
-      + `<div class="hkm-tags">${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
+      + `<div class="hkm-tags">${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
       + `</article>`;
   });
   html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ROI 頭兩選。</div></div>`;
@@ -7439,6 +7439,12 @@ function isJockeyTag(t) {
   return !!jockeyClass(t);
 }
 
+function renderL200c(horse) {
+  if (!Number.isFinite(horse.l200c_d) || !Number.isFinite(horse.l200c_delta)) return '';
+  const tip = `d=${horse.l200c_d.toFixed(2)}秒；未入分，forward 監察中`;
+  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">上仗末段 200 米（未入分・shadow）</span>`;
+}
+
 function renderGuestJockey(g, summary = null) {
   if (!g || !g.low_record) return '';
   const label = {strong: '客串・港績好', weak: '客串・港績弱', unknown: '客串・港績少'}[g.class];
@@ -8001,6 +8007,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   }
   html += renderTrackworkTimeline(horse);
   if (horse.analysis_summary?.tags) html += renderGuestJockey(horse.guest_jockey, horse.analysis_summary);
+  html += renderL200c(horse);
   html += renderVerdictChips(horse);
   // 數據判讀 used to live here. It restated what the ranking matrix now shows
   // -- 主要支柱 / 最弱環節 / 數據信心 are the strip's top bar, bottom bar and
