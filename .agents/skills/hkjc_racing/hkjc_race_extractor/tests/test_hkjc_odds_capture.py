@@ -129,7 +129,7 @@ def test_snapshots_append_with_timestamp_and_label(tmp_path):
 def test_only_one_file_is_written_and_it_is_not_a_scoring_input(tmp_path):
     _capture(tmp_path, _payload())
     written = {p.name for p in tmp_path.iterdir()}
-    assert written == {oc.ODDS_HISTORY}
+    assert written == {oc.ODDS_HISTORY, ".hkjc-odds-history.lock"}
     assert not oc.ODDS_HISTORY.endswith("Facts.md")
     assert "Logic" not in oc.ODDS_HISTORY
 
@@ -192,6 +192,36 @@ def test_parse_does_not_mutate_the_payload():
     before = copy.deepcopy(payload)
     oc.parse_pools(payload)
     assert payload == before
+
+
+def test_live_closed_target_does_not_append(tmp_path):
+    payload = _payload()
+    _capture(tmp_path, payload, label='live_t10_R1')
+    path = tmp_path / oc.ODDS_HISTORY
+    before = path.read_bytes()
+    for pool in payload['data']['raceMeetings'][0]['pmPools']:
+        if pool['leg']['races'] == [1]:
+            pool['sellStatus'] = 'STOP_SELL'
+    with pytest.raises(oc.OddsCaptureError, match='R1'):
+        _capture(tmp_path, payload, label='live_t10_R1')
+    assert path.read_bytes() == before
+
+
+def test_live_missing_place_does_not_write(tmp_path):
+    payload = _payload()
+    pools = payload['data']['raceMeetings'][0]['pmPools']
+    pools[:] = [p for p in pools if not (p['leg']['races'] == [1] and p['oddsType'] == 'PLA')]
+    with pytest.raises(oc.OddsCaptureError, match='R1'):
+        _capture(tmp_path, payload, label='live_t10_R1')
+    assert not (tmp_path / oc.ODDS_HISTORY).exists()
+
+
+def test_live_same_label_is_deduplicated_under_write_lock(tmp_path):
+    _capture(tmp_path, _payload(), label='live_t10_R1')
+    path = tmp_path / oc.ODDS_HISTORY
+    before = path.read_bytes()
+    _capture(tmp_path, _payload(), label='live_t10_R1')
+    assert path.read_bytes() == before
 
 
 def test_exotic_capture_appends_and_preserves_win_bytes(tmp_path):
@@ -291,3 +321,42 @@ def test_exotic_timeout_after_win_write(tmp_path, monkeypatch):
                                 venue_code="HV", label="test")
     assert result["status"] == "ok"
     assert calls == [(["WIN", "PLA"], 20.0), (["QIN", "QPL"], 10.0)]
+
+
+@pytest.mark.parametrize("label", ["live_t10_R1", "live_t30_R1"])
+def test_live_capture_writes_win_and_exotic(tmp_path, label):
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+
+    def getter(url):
+        types = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["variables"][0])["oddsTypes"]
+        return json.dumps(exotic if types == ["QIN", "QPL"] else _payload()).encode()
+
+    result = oc.capture_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                venue_code="HV", label=label, getter=getter, captured_at=AT)
+    assert result["status"] == "ok"
+    win = json.loads((tmp_path / oc.ODDS_HISTORY).read_text())["snapshots"][-1]
+    combinations = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_text())["snapshots"][-1]
+    assert win["label"] == combinations["label"] == label
+    assert win["races"]["1"]["runners"]["1"]["win"] == 4.9
+    assert combinations["races"]["1"]["QIN"]["odds"]["02,05"] == 12.5
+    assert combinations["races"]["1"]["QPL"]["odds"]["02,05"] == 3.2
+
+
+def test_live_exotic_snapshot_not_duplicated_on_retry(tmp_path):
+    import json as _json
+    from unittest import mock
+    cap = oc
+    payload = {"data": {"raceMeetings": [{"pmPools": [{"oddsType": "QIN", "leg": {"races": [1]},
+              "sellStatus": "START_SELL", "oddsNodes": [{"combString": "1,2", "oddsValue": "8.5"}]}]}]}}
+    with mock.patch.object(cap, "fetch_pools", return_value=payload):
+        for _ in range(2):
+            cap.capture_exotic_meeting(tmp_path, race_date="2026-12-16", venue="HappyValley",
+                                       venue_code="HV", label="live_t10_R1")
+        cap.capture_exotic_meeting(tmp_path, race_date="2026-12-16", venue="HappyValley",
+                                   venue_code="HV", label="manual")
+        cap.capture_exotic_meeting(tmp_path, race_date="2026-12-16", venue="HappyValley",
+                                   venue_code="HV", label="manual")
+    doc = _json.loads((tmp_path / cap.EXOTIC_HISTORY).read_text(encoding="utf-8"))
+    labels = [s["label"] for s in doc["snapshots"]]
+    assert labels.count("live_t10_R1") == 1
+    assert labels.count("manual") == 2
