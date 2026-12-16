@@ -1,0 +1,60 @@
+"""Read-only reproduction of a v2 prop seal using captured pricing inputs."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from tennis_wc.model.serve import ServeReturnProfile
+from tennis_wc.pricing import props
+from tennis_wc.select.learning_seal import default_output_root
+
+
+def replay_seal(seal_id: str, root=None) -> dict:
+    if not seal_id or Path(seal_id).name != seal_id or seal_id in ('.', '..'):
+        raise ValueError('invalid seal id')
+    paths = list(default_output_root(root).glob(f'*/Prop_Seal/{seal_id}/*/prop_seal.json'))
+    if len(paths) != 1:
+        raise ValueError(f'expected one seal, found {len(paths)}')
+    path = paths[0]
+    raw = path.read_bytes()
+    manifest = json.loads((path.parent / 'manifest.json').read_text())
+    if not any(f['name'] == path.name and f['sha256'] == hashlib.sha256(raw).hexdigest()
+               for f in manifest['files']):
+        raise ValueError('seal hash mismatch')
+    seal = json.loads(raw)
+    if seal.get('schema_version') != 2:
+        raise ValueError('seal lacks v2 replay inputs')
+    results = []
+    for row in seal['rows']:
+        evidence = row.get('pricing_evidence') or {}
+        inputs = evidence.get('replay_inputs')
+        quotes = evidence.get('pricing_quotes')
+        if not inputs or quotes is None or row.get('model_prob') is None:
+            results.append({'market_key': row['market_key'], 'status': 'missing_inputs'})
+            continue
+        try:
+            m = props._Match.__new__(props._Match)
+            m.conn = None
+            m.meta = inputs['meta']
+            m.start = m.meta['start_time_utc'] or None
+            m.label = f"{m.meta['a_name']} vs {m.meta['b_name']}"
+            m.evidence = {**evidence, '_quotes': quotes}
+            m._profiles = {int(pid): ServeReturnProfile(**profile) for pid, profile in
+                           evidence['profiles']['serve_return'].items()}
+            with patch.object(props, '_feature_quality', return_value=1.0 if inputs['quality_ok'] else 0.0), \
+                 patch.object(props, 'combined_hold', return_value=inputs['hold_sum']):
+                priced = props._price_match(None, m, quotes, seal['match_date'], inputs['p_a'],
+                                            lambda family: inputs['weights'].get(family, 0.0))
+            matches = [p for p in priced if all(p.get(k) == row.get(k) for k in
+                       ('market_key', 'side', 'selection', 'line'))]
+            if len(matches) != 1:
+                raise ValueError(f'found {len(matches)} matching priced rows')
+            actual = matches[0]['model_prob']
+            results.append({'market_key': row['market_key'], 'side': row['side'], 'status': 'ok',
+                            'sealed_model_prob': row['model_prob'], 'replayed_model_prob': actual,
+                            'difference': actual - row['model_prob']})
+        except (KeyError, TypeError, ValueError) as exc:
+            results.append({'market_key': row.get('market_key'), 'status': 'error', 'error': str(exc)})
+    return {'seal_id': seal_id, 'rows': results}

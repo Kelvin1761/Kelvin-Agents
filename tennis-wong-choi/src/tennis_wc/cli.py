@@ -79,6 +79,11 @@ def main(argv: list[str] | None = None) -> None:
         with get_connection() as conn:
             print(clv.format_summary(clv.summary(conn, args.since)))
 
+    def seal_replay(args):
+        from tennis_wc.select.seal_replay import replay_seal
+        _print(replay_seal(args.id))
+
+    add("seal-replay", seal_replay, (("--id",), {"required": True}))
     day = (("--date",), {"required": True})
     add("init-db", init_db)
     add("config-check", config_check)
