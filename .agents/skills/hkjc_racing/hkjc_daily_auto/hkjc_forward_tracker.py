@@ -58,6 +58,7 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-17", action="賽日 bootstrap 2,000 次，95% 下界 > 1e-9；上線由 Kelvin 決定"),
     ForwardTest("benter_stage2", "Benter 第二階段 HKJC shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-16", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
     ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,
                 since="2026-12-17", action="勝出馬 Δlog-loss 95% 下界大於零建議撤回；由 Kelvin 決定"),
@@ -526,8 +527,8 @@ def _foreign_standard_evaluate(root: Path, since: str):
 
 def _finished_pos(pos) -> bool:
     """同 rescore_backtest 一樣口徑：「3」「3 平頭馬」算完成；「0」／退出代碼唔算（Sol r2）。"""
-    m = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(pos or "").strip())
-    return bool(m and int(m.group(1)) >= 1)
+    from hkjc_result_position import result_position
+    return result_position(pos) is not None
 
 
 def _group_race_count(root: Path, since: str) -> int:
@@ -776,7 +777,7 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if count >= test.minimum and gate_status and gate_status not in {"collecting", "pending", "not_ready"}:
             return {"count": count, "minimum": test.minimum, "status": "decided",
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
-    elif test.kind == "benter_stage2":
+    elif test.kind in {"benter_stage2", "benter_place"}:
         item = (tracker.get("benter_progress") or {}).get(test.key, {})
         if item.get("error"):
             return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
@@ -891,6 +892,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     for test in FORWARD_TESTS:
         if test.kind == "benter_stage2":
             _judge_benter(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
+        if test.kind == "benter_place":
+            _judge_benter_place(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat(), notify, persist)
         if test.kind == "foreign_hk_standard":
             _judge_foreign(test, tracker.setdefault("judged", {}), root,
                            lambda: datetime.now(timezone.utc).isoformat())
@@ -908,14 +911,14 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts"} and (first_decided or marker == "ready")
+        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
         if paired_notification:
             if paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts"}:
+        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -949,7 +952,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             print(f"forward 通知失敗：{test.key}: {type(exc).__name__}: {exc}")
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2"} else "場",
+        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2", "benter_place"} else "場",
                                    status={"unknown": "error"}.get(i["status"], i["status"]),
                                    note=i["note"] or (t.action if i["status"] == "ready" else ""),
                                    verdict=i.get("verdict"))
@@ -1024,6 +1027,54 @@ def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     if not (folder / ".complete").is_file():
         folder = out_dir / test.experiment
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
+
+
+def _judge_benter_place(test, tracker, root, stamp, notify, persist):
+    judged = tracker.setdefault("judged", {})
+    progress = tracker.setdefault("benter_progress", {})
+    alerts = tracker.setdefault("benter_place_alerts", {})
+    revoked = tracker.setdefault("benter_place_revoked", {})
+    try:
+        from hkjc_benter_place_forward import evaluate
+        result = evaluate(root, test.since, test.minimum)
+        previous = judged.get(test.key)
+        if previous:
+            evidence = result.get("evidence", {})
+            saved = previous.get("evidence", {})
+            if (result.get("error") or result.get("rejected_evidence") or len(saved) < test.minimum or
+                    any(evidence.get(day) != hashes for day, hashes in saved.items())):
+                revoked[test.key] = previous
+                judged.pop(test.key, None)
+                result["error"] = result.get("error") or "evidence_missing"
+                result.pop("verdict", None)
+        if test.key in revoked:
+            result["error"] = result.get("error") or "evidence_missing"
+            result.pop("verdict", None)
+        progress[test.key] = result
+        error = result.get("error")
+        if error and alerts.get(test.key) != error:
+            alerts[test.key] = error
+            if persist:
+                persist()
+            notify(f"⚠️ {test.label} 證據異常：{error}；判決已撤回，請檢查。")
+        elif not error:
+            alerts.pop(test.key, None)
+        if not previous and not error and "verdict" in result:
+            selected = result['days']
+            result['evidence'] = {d: result['evidence'][d] for d in selected}
+            line = (f"{test.label}：{result['count']} 賽日，Δlog-loss {result['mean']:+.6f}，"
+                    f"95% 下界 {result['lower_95']:+.6f} → {result['verdict']}")
+            judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+    except Exception as exc:
+        previous = judged.pop(test.key, None)
+        if previous:
+            revoked[test.key] = previous
+        progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
+        if alerts.get(test.key) != "evaluation_error":
+            alerts[test.key] = "evaluation_error"
+            if persist:
+                persist()
+            notify(f"⚠️ {test.label} 評估失敗；判決已撤回，請檢查。")
 
 
 def _judge_benter(test, tracker, root, stamp):

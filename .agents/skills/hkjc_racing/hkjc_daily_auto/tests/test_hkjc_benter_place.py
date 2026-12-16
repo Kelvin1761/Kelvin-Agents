@@ -1,0 +1,89 @@
+import sys
+import json
+from datetime import date, timedelta
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'shared_wong_choi'))
+import hkjc_benter_place as place
+
+
+def test_market_and_warmup():
+    runners = [str(i) for i in range(1, 8)]
+    pool = {'runners': {n: {'place': 3.0} for n in runners}}
+    pi = place.market_probs(pool, runners)
+    assert sum(pi.values()) == pytest.approx(3)
+    assert place.combine({n: 0.3 for n in runners}, pi, 0, 1, 3) == pi
+    assert sum(place.combine({n: 0.3 for n in runners}, pi, .5, .8, 3).values()) == pytest.approx(3)
+    pool['runners']['1']['place'] = 999
+    with pytest.raises(ValueError):
+        place.market_probs(pool, runners)
+
+
+def test_latest_snapshot_requires_both_pools():
+    start = datetime.fromisoformat('2026-12-17T14:00:00+08:00')
+    pool = {'pre_race': True, 'win_status': 'START_SELL', 'place_status': 'CLOSED'}
+    history = {'snapshots': [{'captured_at': '2026-12-17T13:50:00+08:00', 'races': {'1': pool}}]}
+    assert place.select_quote(history, 1, start) is None
+    pool['place_status'] = 'START_SELL'
+    assert place.select_quote(history, 1, start) is not None
+
+
+def test_full_field_and_places():
+    runners = {str(i): f'Horse {i}' for i in range(1, 5)}
+    rows = [{'number': n, 'name': name, 'status': 'finished', 'placing': int(n)} for n, name in runners.items()]
+    assert place.match_result(runners, rows, 2) == ['1', '2']
+    rows[3]['name'] = 'Another horse'
+    with pytest.raises(ValueError):
+        place.match_result(runners, rows, 2)
+
+
+def test_official_dead_heat_crosses_top_three(tmp_path):
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    names = {str(i): f'Horse {i}' for i in range(1, 8)}
+    positions = ['1', '2', '3 平頭馬', '3 平頭馬', '5', '6', '7']
+    rows = [{'horse_no': n, 'horse_name': name, 'pos': pos}
+            for (n, name), pos in zip(names.items(), positions)]
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
+    seal = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1, 'k': 3,
+            'arm': 'hkjc_pla_t10', 'runners': [{'no': n, 'name': name} for n, name in names.items()]}
+    result = {'arm': 'hkjc_pla_t10', 'placed': [{'no': n, 'name': names[n]} for n in ('1', '2', '3', '4')]}
+    assert place.verify_settlement(tmp_path, seal, result) == {'1', '2', '3', '4'}
+    result['placed'].pop()
+    with pytest.raises(ValueError, match='official placed set mismatch'):
+        place.verify_settlement(tmp_path, seal, result)
+
+
+def test_sixty_forged_days_excluded_from_fit_and_forward(tmp_path, monkeypatch):
+    import hkjc_benter_place_forward as forward
+    names = {str(i): f'Horse {i}' for i in range(1, 5)}
+    records = []
+    for offset in range(60):
+        day = (date(2026, 1, 1) + timedelta(days=offset)).isoformat()
+        meeting = tmp_path / f'{day}_HV'
+        meeting.mkdir()
+        official = [{'horse_no': n, 'horse_name': name, 'pos': n} for n, name in names.items()]
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': official}}))
+        seal = {'kind': 'place_seal', 'arm': 'wrong', 'date': day, 'venue': 'HV', 'race': 1,
+                'protocol': place.PROTOCOL, 'code_version': place.CODE_VERSION, 'model_version': 'v1', 'k': 2,
+                'runners': [{'no': n, 'name': name, 'f': .5, 'pi': .5} for n, name in names.items()]}
+        result = {'kind': 'place_result', 'arm': 'wrong', 'date': day, 'venue': 'HV', 'race': 1,
+                  'placed': [{'no': n, 'name': names[n]} for n in ('3', '4')]}
+        records.extend([seal, result])
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in records))
+    assert 'verdict' not in forward.evaluate(tmp_path, since='2026-01-01')
+    seen = []
+    monkeypatch.setattr(place, 'coefficients', lambda history, days, target: seen.extend(history))
+    place.fit_records(records, '2026-04-01', 'v1', tmp_path)
+    assert not seen
+    for record in records:
+        record['arm'] = 'hkjc_pla_t10'
+    place.fit_records(records, '2026-04-01', 'v1', tmp_path)
+    assert not seen
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in records))
+    outcome = forward.evaluate(tmp_path, since='2026-01-01')
+    assert outcome['count'] == 0 and outcome['error'] == 'settle_error' and 'verdict' not in outcome

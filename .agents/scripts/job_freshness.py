@@ -645,7 +645,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
-def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
+def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
     path = root / "HKJC_Benter_Stage2.jsonl"
     meetings = []
@@ -720,6 +720,37 @@ def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
     if error_dates:
         return "warn", "HKJC Benter shadow 舊結算異常：" + ", ".join(str(d) for d in sorted(error_dates))
     return "ok", "HKJC Benter shadow 已覆蓋已完成賽日"
+
+
+def _hkjc_benter_place_health(root: Path, today: date) -> tuple[str, str]:
+    path = root / "HKJC_Benter_Stage2.jsonl"
+    if not path.exists():
+        return "ok", "入位未有封印"
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        seals = [r for r in rows if r.get("kind") == "place_seal"]
+        for seal in seals:
+            day = date.fromisoformat(seal["date"])
+            if day > today or not any((root / f"{day.isoformat()}_{seal['venue']}").glob("*全日賽果.json")):
+                continue
+            events = [r for r in rows if r.get("date") == seal["date"] and r.get("venue") == seal["venue"] and str(r.get("race")) == str(seal.get("race"))]
+            if any(r.get("kind") == "place_settle_error" for r in events):
+                return "bad", f"HKJC Benter 入位結算異常：{day} 第 {seal['race']} 場"
+            settled = [r for r in events if r.get("kind") in ("place_result", "place_void")]
+            if len(settled) != 1:
+                return "bad", f"HKJC Benter 入位未結算或重複：{day} 第 {seal['race']} 場"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "bad", "HKJC Benter 入位輸出損壞"
+    return "ok", "HKJC Benter 入位結算正常"
+
+
+def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
+    win_status, win_message = _hkjc_benter_win_health(root, today)
+    place_status, place_message = _hkjc_benter_place_health(root, today)
+    rank = {"ok": 0, "warn": 1, "bad": 2}
+    if place_status == "ok":
+        return win_status, win_message
+    return max((win_status, place_status), key=rank.get), win_message + "；" + place_message
 
 
 def classify(label: str, exit_code: int | None, now: float | None = None,

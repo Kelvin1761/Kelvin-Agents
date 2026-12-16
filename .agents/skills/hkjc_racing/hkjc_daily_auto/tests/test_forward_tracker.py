@@ -1122,3 +1122,28 @@ def test_benter_judges_and_notifies_once(tmp_path, monkeypatch):
         tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda x: messages.append(x) or True)
     assert len(messages) == 1 and 'PASS' in messages[0]
     assert state[tracker.STATE_KEY]['judged'][t.key]['verdict'] == 'PASS'
+
+
+def test_benter_place_revokes_missing_evidence_and_alerts(tmp_path, monkeypatch):
+    import hkjc_benter_place_forward as forward
+    t = _test('benter_place')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (t,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    class Board:
+        def row(self, *args, **kwargs): return kwargs
+        def publish(self, *args): pass
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    evidence = {f'day{i}': [str(i)] for i in range(60)}
+    value = {'count': 60, 'evidence': evidence, 'days': list(evidence), 'rejected_evidence': [],
+             'mean': .1, 'lower_95': .01, 'verdict': 'PASS'}
+    monkeypatch.setattr(forward, 'evaluate', lambda *a: dict(value))
+    state, messages = {}, []
+    def run():
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda text: messages.append(text) or True)
+    run()
+    assert state[tracker.STATE_KEY]['judged'][t.key]['verdict'] == 'PASS'
+    value['evidence'] = dict(list(evidence.items())[1:])
+    run()
+    run()
+    assert t.key not in state[tracker.STATE_KEY]['judged']
+    assert len(messages) == 2 and 'evidence_missing' in messages[-1]

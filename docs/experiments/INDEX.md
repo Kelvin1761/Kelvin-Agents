@@ -742,3 +742,5 @@
 - [EXP-20261216-19](EXP-20261216-19-au-benter-place-shadow.md) — AU Benter 入位雙截點 shadow；各臂 60 個合資格賽日判一次。
 
 - [EXP-20261216-17 HKJC Benter Stage 2 shadow 協議](EXP-20261216-17-hkjc-benter-stage2-shadow-protocol.md)
+
+- [EXP-20261217-01：HKJC Benter 入位 shadow](EXP-20261217-01-hkjc-benter-place-shadow.md)

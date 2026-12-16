@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from hkjc_result_position import result_position
 
 HK = ZoneInfo("Asia/Hong_Kong")
 SCRATCH_CODES = frozenset({'WV', 'WV-A', 'WX', 'WX-A', 'SCR'})
@@ -192,6 +195,41 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     return winners[0]
 
 
+def verify_win_settlement(root, seal, result):
+    """Re-read the official meeting and reject ambiguous or inconsistent wins."""
+    day, venue = seal['date'], seal['venue']
+    if (date.fromisoformat(day).isoformat() != day or not isinstance(venue, str)
+            or not venue or '/' in venue or '\\' in venue or '..' in venue):
+        raise ValueError('settle_error: invalid meeting identity')
+    files = sorted((Path(root) / f'{day}_{venue}').glob('*全日賽果.json'))
+    if len(files) != 1:
+        raise ValueError('settle_error: missing or ambiguous official results')
+    race = json.loads(files[0].read_text(encoding='utf-8')).get(str(seal['race']))
+    if not race:
+        raise ValueError('settle_error: missing official race')
+    normalized = []
+    for row in race.get('results', []):
+        pos = str(row.get('pos', '')).strip()
+        placing = result_position(pos)
+        normalized.append({'number': str(row.get('horse_no', '')).strip(),
+                           'name': row.get('horse_name'),
+                           'status': 'finished' if placing is not None else result_status(pos),
+                           'placing': placing})
+    if sum(row['placing'] == 1 for row in normalized) > 1:
+        raise ValueError('settle_error: dead_heat_winner')
+    runners = seal['runners']
+    names = {str(x['no']): x['name'] for x in runners}
+    if len(names) != len(runners):
+        raise ValueError('settle_error: duplicate sealed runners')
+    winner = match_result(names, normalized)
+    if winner is None:
+        raise ValueError('settle_error: official scratch')
+    if (str(result['winner_no']) != winner or
+            normalize_horse_name(result['winner_name']) != normalize_horse_name(names[winner])):
+        raise ValueError('official_mismatch: recorded winner differs from official result')
+    return winner
+
+
 def append_once(path: Path, record: dict) -> bool:
     """Append a keyed immutable record once; conflicting retries fail closed."""
     import fcntl
@@ -257,7 +295,7 @@ def _append_event(path: Path, record: dict) -> bool:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def fit_alpha_beta(records: list[dict], target_day: str, model_version: str) -> dict:
+def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, root: Path) -> dict:
     date.fromisoformat(target_day)
     conflicts = {(r['date'], r['venue'], str(r['race'])) for r in records
                  if r.get('kind') in ('void', 'settle_error')}
@@ -271,10 +309,12 @@ def fit_alpha_beta(records: list[dict], target_day: str, model_version: str) -> 
         result = results.get((row['date'], row['venue'], str(row['race'])))
         if not result:
             continue
-        runners = row['runners']
-        winner = str(result['winner_no'])
-        names = {str(x['no']): x['name'] for x in runners}
-        if normalize_horse_name(names.get(winner, '')) != normalize_horse_name(result['winner_name']):
+        try:
+            winner = verify_win_settlement(root, row, result)
+            runners = row['runners']
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            logging.getLogger(__name__).warning('WIN fit rejected %s %s R%s: %s',
+                                               row.get('date'), row.get('venue'), row.get('race'), exc)
             continue
         train.append({'day': row['date'], 'winner': winner,
                       'f': {str(x['no']): x['f'] for x in runners},
@@ -345,7 +385,7 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
             model_version = model.model_id('hkjc')
             prior, _ = model.collect('hkjc', model.default_root('hkjc') if data_root is None else Path(data_root), until=day, fail_offline=True)
             prior = [r for r in prior if r['date'] < day]
-            coef = fit_alpha_beta(records, day, model_version)
+            coef = fit_alpha_beta(records, day, model_version, output.parent)
         except (OSError, ValueError, KeyError, TypeError, SnapshotArchiveOffline) as exc:
             report['skipped'].append({'reason': 'inputs_unavailable', 'detail': str(exc)})
             todo = []
@@ -394,8 +434,8 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                         pos = str(x.get('pos', '')).strip()
                         normalized.append({'number': str(x.get('horse_no', '')).strip(),
                                            'name': x.get('horse_name'),
-                                           'status': result_status(pos),
-                                           'placing': int(pos) if pos.isdigit() else None})
+                                           'status': 'finished' if result_position(pos) is not None else result_status(pos),
+                                           'placing': result_position(pos)})
                     winner_no = match_result(names, normalized)
                     if winner_no is None:
                         _append_event(output, {'kind': 'void', **event, 'reason': 'scratched_after_seal'})
@@ -411,6 +451,8 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                 report['settled'] += int(_append_event(output, {'kind': 'result', **event, 'winner_no': winner_no, 'winner_name': winner_name}))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             report['skipped'].append({'reason': 'invalid_results', 'detail': str(exc)})
+    import hkjc_benter_place
+    hkjc_benter_place.run_for_meeting(meeting, day, venue, output, races, model, data_root)
     return report
 
 

@@ -42,6 +42,7 @@ def evaluate(root, since='2026-12-16', minimum=60):
             if len(seals) != 1 or len(results) != 1 or not venue or '/' in venue or '..' in venue:
                 raise ValueError('duplicate or missing evidence')
             seal, result = seals[0], results[0]
+            winner = stage.verify_win_settlement(root, seal, result)
             if len(versions) != 1 or not seal.get('model_version'):
                 raise ValueError('mixed or missing model version')
             meeting = Path(root) / f'{day}_{venue}'
@@ -91,7 +92,7 @@ def evaluate(root, since='2026-12-16', minimum=60):
                 raise ValueError('fundamental probability mismatch')
             if any(abs(pi[n] - probs['pi'][n]) > 1e-9 for n in names):
                 raise ValueError('market probability mismatch')
-            coef = stage.fit_alpha_beta(rows, day, seal['model_version'])
+            coef = stage.fit_alpha_beta(rows, day, seal['model_version'], root)
             alpha, beta = float(seal['alpha']), float(seal['beta'])
             if (not math.isfinite(alpha) or not math.isfinite(beta) or
                     abs(alpha - coef['alpha']) > 1e-6 or abs(beta - coef['beta']) > 1e-6):
@@ -99,9 +100,6 @@ def evaluate(root, since='2026-12-16', minimum=60):
             expected = stage.combine(f, pi, coef['alpha'], coef['beta'])
             if any(abs(expected[n] - probs['p'][n]) > 1e-9 for n in names):
                 raise ValueError('model probability mismatch')
-            winner = str(result['winner_no'])
-            if stage.normalize_horse_name(names.get(winner, '')) != stage.normalize_horse_name(result['winner_name']):
-                raise ValueError('winner identity mismatch')
             days[day].append(math.log(expected[winner]) - math.log(pi[winner]))
         except (SnapshotArchiveOffline, OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
             rejected.append({'date': key[0], 'venue': key[1], 'race': key[2], 'reason': str(exc)})
