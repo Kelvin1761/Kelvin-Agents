@@ -3044,7 +3044,7 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     
     today_rec = dist_apt['today_record']
     today_total = sum(today_rec)
-    best_display = f"{dist_apt['best_dist']}m"
+    best_display = f"{dist_apt['best_dist']}m" if dist_apt['best_dist'] else "資料不足"
     
     low_sample_tag = ' [⚠️ 樣本不足 — LLM 可覆判]' if engine['confidence'] == '低' and '樣本' in ' '.join(engine['evidence']) else ''
     lines.append(f"🔧 **引擎 (速度分佈):**")

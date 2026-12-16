@@ -980,7 +980,7 @@ def _matrix_fact_lines(key: str, horse: dict) -> list[str]:
         )
         # 對手逐場明細已由 _formline_table_lines 提供，呢度只補強度標籤同上仗結果。
         return _compact_fact_lines(
-            ("賽績線強度", data.get("formline_strength"), 160),
+            ("賽績線評估（只供參考）", data.get("formline_strength"), 160),
             ("上仗結果", last_result, 140),
         )
     if key == "class_advantage":
