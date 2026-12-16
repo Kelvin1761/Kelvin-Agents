@@ -104,3 +104,29 @@ def test_sealed_identity_and_normalized_duplicate_names(tmp_path):
     assert 'benter_stage2' not in horse and 'benter_place_stage2' not in horse
     render([win])
     assert 'benter_stage2' in horse
+
+
+def test_preview_uses_number_and_name_and_falls_back_to_valid_sb(tmp_path):
+    horse = {'horse_name': 'Horse A', 'horse_number': 1}
+    data = {'meetings': [{'date': '2026-12-01', 'venue': 'Randwick', 'region': 'au'}],
+            'races': {'2026-12-01|Randwick': {'races_by_analyst': {'K': [{'race_number': 1, 'horses': [horse]}]}}}}
+    base = {'meeting': '2026-12-01 Randwick Race 1-8', 'race': 1}
+    sb = {**base, 'arm': 'sb_place_early', 'runners': [{'no': 1, 'name': 'Horse A', 'pi': .4}]}
+    bf = {**base, 'arm': 'bf_place_t10', 'runners': [{'no': 1, 'name': 'Horse A', 'pi': None}]}
+    win = {**base, 'arm': 'bf_t10', 'runners': [{'no': 1, 'name': 'Horse A', 'pi': .2, 'f': .3, 'p': .25}]}
+    path = tmp_path / 'AU_Benter_Preview.json'
+    path.write_text(json.dumps({'races': [bf, sb, win]}))
+    attach_benter(data, tmp_path)
+    assert horse['benter_place_preview']['arm'] == 'sb_place_early'
+    assert horse['benter_win_preview']['combined'] == .25
+    bf['runners'][0]['pi'] = .6
+    path.write_text(json.dumps({'races': [bf, sb, win]}))
+    attach_benter(data, tmp_path)
+    assert horse['benter_place_preview']['market'] == .6
+    horse['horse_number'] = 2
+    attach_benter(data, tmp_path)
+    assert 'benter_place_preview' not in horse and 'benter_win_preview' not in horse
+    horse['horse_number'] = 1
+    (tmp_path / 'AU_Benter_Stage2_Results.jsonl').write_text(json.dumps({**base, 'day': '2026-12-01', 'winner': 'Horse A'}) + '\n')
+    attach_benter(data, tmp_path)
+    assert 'benter_place_preview' not in horse and 'benter_win_preview' not in horse

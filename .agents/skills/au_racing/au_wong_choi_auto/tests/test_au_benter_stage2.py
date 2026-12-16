@@ -172,7 +172,7 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     monkeypatch.setattr(b.model_probability, 'current_model_races', lambda races, *args: races)
     monkeypatch.setattr(b.model_probability, 'model_id', lambda *args: 'current')
     monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: '2026-12-01T00:00:00+11:00')
-    monkeypatch.setattr(b, 'betfair_files', lambda *a: {'status': 'no_quote'})
+    monkeypatch.setattr(b, 'betfair_files', lambda *a, **kw: {'status': 'no_quote'})
     output = tmp_path / 'out'
     assert b.run_day('2026-12-16', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
     path = output / 'AU_Benter_Stage2.jsonl'
