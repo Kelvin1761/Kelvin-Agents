@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -352,6 +353,29 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
+def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
+    sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
+    if sealed.get("missing") or "1" not in sealed.get("races", {}):
+        return 0.0
+    start = datetime.fromisoformat(sealed["races"]["1"])
+    return max(0.0, min(900.0, (start - now).total_seconds() - 1800))
+
+
+def _run_shadow(cmd, timeout, env_overlay):
+    env = os.environ.copy()
+    env.update(env_overlay)
+    process = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True,
+                               encoding="utf-8", errors="replace")
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return 124, "shadow_timeout"
+    return process.returncode, output
+
+
 def notify(message: str, *, audience: str = "primary") -> bool:
     try:
         result = send_message(message, audience=audience)
@@ -410,6 +434,7 @@ SNAPSHOT_PATTERNS = (
     "Race_*_Auto_Analysis.md",
     "Race_*_Auto_Scoring.csv",
     "HKJC_Auto_Scoring.csv",
+    "HKJC_Scratched_Starts_Shadow.json",
     "Data_Health.json",
     "Data_Health.md",
 )
@@ -473,11 +498,11 @@ def _sealed_race_start_times(meeting_dir: Path, captured_at: datetime, card_byte
     return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
-def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None) -> Path:
+def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None, include_scratched_shadow: bool = True) -> Path:
     """Retry a bounded number of times if a source refresh interrupts capture."""
     for attempt in range(3):
         try:
-            return _create_prediction_snapshot_once(meeting_dir, at=at)
+            return _create_prediction_snapshot_once(meeting_dir, at=at, include_scratched_shadow=include_scratched_shadow)
         except (OSError, ValueError, RuntimeError):
             if attempt == 2:
                 raise
@@ -544,7 +569,7 @@ def write_l200c_shadow(meeting_dir: Path, snapshot: Path, *, table_path: Path | 
     return target
 
 
-def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None = None) -> Path:
+def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None = None, include_scratched_shadow: bool = True) -> Path:
     """Create an immutable pre-race snapshot; identical reruns reuse the last one."""
     if snapshot_offload_marker(meeting_dir, "Prediction_Snapshots").is_file():
         # A new local folder would hide the offloaded one from every reader.
@@ -557,6 +582,7 @@ def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None =
         for pattern in SNAPSHOT_PATTERNS
         for path in meeting_dir.glob(pattern)
         if path.is_file() and is_materialized_file(path)
+        and (include_scratched_shadow or path.name != "HKJC_Scratched_Starts_Shadow.json")
     })
     if not files:
         raise RuntimeError(f"no pre-race artifacts to snapshot in {meeting_dir}")
@@ -1371,6 +1397,7 @@ def _run_prerace_impl(
     # `field_change` 只會由 `run_lineup` 傳入：見 batch_extract 個閘度嘅說明。
     # 佢以前只鬆 starter PDF 一格；2026-11-03 起 PDF 已經唔入閘，兩個模式嘅
     # 閘一樣（排位表同賽績照樣要 fresh），呢個值只係照記低。
+    frozen_stats = tempfile.TemporaryDirectory(prefix="hkjc-prerace-stats-")
     with timed_prerace_step("pipeline"):
         code, output = run_cmd(
             [
@@ -1383,10 +1410,12 @@ def _run_prerace_impl(
             ],
             # Live card by construction: the engine refuses to fall back to
             # replay-mode (neutral J/T) scoring if its date check ever disagrees.
-            env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1"},
+            env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1",
+                         "WC_HKJC_FREEZE_STATS_TO": frozen_stats.name},
         )
     collect_pipeline_timings(output)
     if code != 0:
+        frozen_stats.cleanup()
         key, record, streak, temporary = _record_prerace_failure(
             state, state_path, meeting, meeting_dir, code, output)
         # First failure is actionable; later retries stay quiet except for
@@ -1415,9 +1444,34 @@ def _run_prerace_impl(
             return EXIT_TEMPORARY
         set_control_outcome("failed", reason="prerace_pipeline_failed", meeting=key)
         return EXIT_FAILED
+    shadow_ok = False
+    try:
+        (meeting_dir / "HKJC_Scratched_Starts_Shadow.json").unlink(missing_ok=True)
+        with timed_prerace_step("scratched_shadow"):
+            timeout = _shadow_deadline(meeting_dir, datetime.now(timezone.utc))
+            if timeout <= 0:
+                shadow_code, shadow_output = 124, "shadow_timeout"
+            elif not (Path(frozen_stats.name) / ".complete").is_file():
+                shadow_code, shadow_output = 1, "shadow_stats_unavailable"
+            else:
+                shadow_code, shadow_output = _run_shadow(
+                    [sys.executable, str(HERE / "hkjc_scratched_shadow.py"), str(meeting_dir),
+                     str(HK_RACING / "HKJC_Prob_Calibration.json")], timeout,
+                    {"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1",
+                     "WC_HKJC_STATS_ROOT": frozen_stats.name})
+            if shadow_code:
+                log(f"⚠️ scratched starts shadow 失敗：{shadow_output[-500:]}")
+            else:
+                shadow_ok = True
+                if "control_mismatch" in shadow_output:
+                    log(shadow_output[-500:])
+    except Exception as exc:  # observation must never block the production run
+        log(f"⚠️ scratched starts shadow 失敗：{type(exc).__name__}: {exc}")
+    finally:
+        frozen_stats.cleanup()
     try:
         with timed_prerace_step("snapshot"):
-            snapshot = create_prediction_snapshot(meeting_dir)
+            snapshot = create_prediction_snapshot(meeting_dir, include_scratched_shadow=shadow_ok)
     except Exception as exc:  # noqa: BLE001
         notify(f"❌ HKJC scoring 完成但 prediction snapshot 失敗：{exc}")
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)

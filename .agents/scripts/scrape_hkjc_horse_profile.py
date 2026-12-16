@@ -48,6 +48,7 @@ for i, arg in enumerate(sys.argv):
             file_dir = os.path.dirname(os.path.abspath(arg))
             if file_dir: CACHE_DIR = os.path.join(file_dir, '.hkjc_cache')
 
+CACHE_DIR = os.environ.get('WC_HKJC_PROFILE_CACHE_DIR', CACHE_DIR)
 os.makedirs(CACHE_DIR, exist_ok=True)
 PROFILE_CACHE_FILE = os.path.join(CACHE_DIR, 'profile_cache.json')
 

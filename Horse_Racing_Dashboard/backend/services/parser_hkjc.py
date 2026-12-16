@@ -1212,6 +1212,35 @@ def _parse_race_header(text: str) -> dict:
     return info
 
 
+def _attach_scratched_starts(horses, meeting: Path, race_number: int) -> None:
+    """Show only identity-matched count changes recorded in the shadow file."""
+    try:
+        payload = json.loads((meeting / 'HKJC_Scratched_Starts_Shadow.json').read_text(encoding='utf-8'))
+        if payload.get('meeting') != meeting.name:
+            return
+        if any(str(item['race']) == str(race_number) for item in payload.get('control_mismatch', [])):
+            return
+        rows = payload['races'].get(str(race_number), [])
+        by_number = {int(row['horse_no']): row for row in rows}
+        for horse in horses:
+            row = by_number.get(horse.horse_number)
+            if not row or row.get('horse_name') != horse.horse_name:
+                continue
+            new, old = row.get('new_starts'), row.get('legacy_starts')
+            if type(new) is not int or type(old) is not int or new == old:
+                continue
+            summary = dict(horse.analysis_summary or {})
+            tags = {k: list(v) if isinstance(v, list) else v for k, v in (summary.get('tags') or {}).items()}
+            notes = [t for t in tags.get('note', []) if t.get('key') != 'scratched_starts_fix']
+            notes.append({'key': 'scratched_starts_fix', 'label': '試上線・forward 監察中（出賽數唔再計退出）',
+                          'why': f'新出賽數 {new}；舊出賽數 {old}。', 'scored': True, 'tone': 'note'})
+            tags['note'] = notes
+            summary['tags'] = tags
+            horse.analysis_summary = summary
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return
+
+
 def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     """Parse a complete HKJC Analysis.txt file into structured data.
 
@@ -1350,6 +1379,8 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
             horse.model_pick_status = row.get("model_pick_status") or None
             if row.get("grade"):
                 horse.final_grade = row.get("grade")
+
+    _attach_scratched_starts(horses, path.parent, race_number)
 
     # Parse Top picks — try CSV block first, then verdict section, then full text fallback
     top_picks = _parse_auto_top_picks_from_table(text) if is_auto else _parse_csv_block(text, race_number)

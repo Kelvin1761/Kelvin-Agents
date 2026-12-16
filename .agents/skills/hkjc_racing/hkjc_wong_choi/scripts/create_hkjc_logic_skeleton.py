@@ -29,6 +29,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from wongchoi_paths import hkjc_draw_stats_cache_path, is_materialized_file
 
+_ENGINE_SCRIPTS = ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
+if str(_ENGINE_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_ENGINE_SCRIPTS))
+from hkjc_racing_engine.career import classify_career
+from hkjc_racing_engine.starts import is_valid_start
+
+
 
 @lru_cache(maxsize=64)
 def _read_json_cached(path_text, modified_ns, size):
@@ -163,14 +170,16 @@ def parse_summary(block):
     # Fallback 2: Count race table rows for starts, "| 1 |" finishes for wins
     if 'starts' not in result:
         # Count data rows in race tables (lines starting with "| N |" where N is a digit)
-        table_rows = re.findall(r'^\|\s*\d+\s*\|', block, re.MULTILINE)
-        if table_rows:
+        rows = [line.split('|') for line in block.splitlines()
+                if re.match(r'^\|\s*\d+\s*\|', line)]
+        table_rows = [cols for cols in rows if (os.environ.get('WC_HKJC_LEGACY_SCRATCH_COUNT') == '1' or (len(cols) >= 10 and is_valid_start(cols[9])))]
+        if rows:
             result['starts'] = len(table_rows)
             # Count wins: finish position column (9th column, index 8 after split)
             wins = 0
-            for line in block.split('\n'):
-                if line.strip().startswith('|') and '|' in line:
-                    cols = [c.strip() for c in line.split('|')]
+            for row in table_rows:
+                if row:
+                    cols = [c.strip() for c in row]
                     # cols: ['', rownum, date, venue, dist, class, barrier, jockey, weight, finish, ...]
                     if len(cols) >= 10:
                         try:
@@ -1546,28 +1555,45 @@ def build_skeleton(
     # V9.1 FIX: Only tag DEBUT if horse has 0 actual starts.
     # '新馬' can appear as race class name (e.g. 第五班新馬), NOT horse status.
     overseas_rows = parse_overseas_races_table(horse_block) if horse_block else []
-    is_import = bool(overseas_rows) or '自購馬' in horse_block or '海外賽馬' in horse_block
-    # inject 寫出嚟嘅格式係「生涯標記: `TAG` (香港出賽 N 場)」；舊 regex 港賽N 永遠 match 唔到
-    hk_starts_m = re.search(r'香港出賽\s*(\d+)\s*場', horse_block) or re.search(r'港賽\s*(\d+)', horse_block)
-    hk_starts = int(hk_starts_m.group(1)) if hk_starts_m else starts
-    hk_starts_source = 'facts_hk_starts' if hk_starts_m and '`HISTORY_UNVERIFIED`' not in horse_block else 'fallback_total_starts'
-    text_hints_debut = '新馬' in horse_block or '首出' in horse_block or '(無往績記錄)' in horse_block
-    # Hard guard: a horse with actual starts > 0 is NEVER a debut
-    is_debut = text_hints_debut and hk_starts == 0 and starts == 0
-    # Facts could not verify a replacement runner's history: missing history
-    # is unknown, not a debut.
-    history_unverified = '`HISTORY_UNVERIFIED`' in horse_block
-    if history_unverified:
-        is_debut = False
-        career_tag = 'HISTORY_UNVERIFIED'
-    elif is_debut and is_import:
-        career_tag = 'IMPORTED_DEBUT'
-    elif is_debut:
-        career_tag = 'DEBUT'
-    elif hk_starts <= 5:
-        career_tag = 'EARLY_CAREER'
+    if os.environ.get('WC_HKJC_LEGACY_SCRATCH_COUNT') == '1':
+        is_import = bool(overseas_rows) or '自購馬' in horse_block or '海外賽馬' in horse_block
+        hk_starts_m = re.search(r'香港出賽\s*(\d+)\s*場', horse_block) or re.search(r'港賽\s*(\d+)', horse_block)
+        hk_starts = int(hk_starts_m.group(1)) if hk_starts_m else starts
+        hk_starts_source = 'facts_hk_starts' if hk_starts_m and '`HISTORY_UNVERIFIED`' not in horse_block else 'fallback_total_starts'
+        text_hints_debut = '新馬' in horse_block or '首出' in horse_block or '(無往績記錄)' in horse_block
+        is_debut = text_hints_debut and hk_starts == 0 and starts == 0
+        history_unverified = '`HISTORY_UNVERIFIED`' in horse_block
+        if history_unverified:
+            is_debut = False
+            career_tag = 'HISTORY_UNVERIFIED'
+        elif is_debut and is_import:
+            career_tag = 'IMPORTED_DEBUT'
+        elif is_debut:
+            career_tag = 'DEBUT'
+        elif hk_starts <= 5:
+            career_tag = 'EARLY_CAREER'
+        else:
+            career_tag = 'ESTABLISHED'
     else:
-        career_tag = 'ESTABLISHED'
+        is_import = (bool(overseas_rows) or '自購馬' in horse_block or '海外賽馬' in horse_block
+                     or bool(re.search(r'生涯標記:\*\*\s*`IMPORTED_DEBUT`', horse_block)))
+        # inject 寫出嚟嘅格式係「生涯標記: `TAG` (香港出賽 N 場)」；舊 regex 港賽N 永遠 match 唔到
+        hk_starts_m = re.search(r'香港出賽\s*(\d+)\s*場', horse_block) or re.search(r'港賽\s*(\d+)', horse_block)
+        hk_starts = int(hk_starts_m.group(1)) if hk_starts_m else starts
+        if hk_starts_m:
+            starts = hk_starts
+        hk_starts_source = 'facts_hk_starts' if hk_starts_m and '`HISTORY_UNVERIFIED`' not in horse_block else 'fallback_total_starts'
+        text_hints_debut = '新馬' in horse_block or '首出' in horse_block or '(無往績記錄)' in horse_block
+        # Hard guard: a horse with actual starts > 0 is NEVER a debut
+        facts_debut = bool(re.search(r'生涯標記:\*\*\s*`(?:DEBUT|IMPORTED_DEBUT)`', horse_block))
+        is_debut = hk_starts == 0 and (facts_debut or (text_hints_debut and starts == 0))
+        # Facts could not verify a replacement runner's history: missing history
+        # is unknown, not a debut.
+        history_unverified = '`HISTORY_UNVERIFIED`' in horse_block
+        if history_unverified:
+            is_debut = False
+        career_tag = classify_career(hk_starts, debut=is_debut, imported=is_import,
+                                     unverified=history_unverified)
     career_stage_label = '初出馬' if is_debut else (f'香港第{hk_starts + 1}場' if hk_starts <= 5 else '')
     if history_unverified:
         career_stage_label = '歷史未核實'

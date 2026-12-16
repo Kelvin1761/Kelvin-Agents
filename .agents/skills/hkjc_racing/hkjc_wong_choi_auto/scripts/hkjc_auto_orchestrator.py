@@ -230,7 +230,8 @@ def _enrich_profile_history(horses, *, as_of_date=None):
         if prof.get("age"):
             data["age"] = prof["age"]
         # WV/WX 前綴及 W、退出為退出；其他未完成賽事仍屬實際出賽。
-        ents = [e for e in ents if past_runs.is_actual_start(e)]
+        ents = [e for e in ents if ("placing_raw" not in e and "placing" not in e)
+                or past_runs.is_actual_start(e)]
         if not ents:
             continue
         # 香港往績（新 → 舊；EXP-20261117-06）：轉場組件、初落班／升班、騎師揀馬標籤共用；海外賽唔計

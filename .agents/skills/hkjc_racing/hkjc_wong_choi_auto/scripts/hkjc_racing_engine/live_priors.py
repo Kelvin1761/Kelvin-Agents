@@ -12,7 +12,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[6]
 import sys as _sys; _sys.path.insert(0, str(ROOT))
 from wongchoi_paths import HK_RACING, is_materialized_file
-STATS_ROOT = HK_RACING / "HKJC_Race_Results_Database" / "comprehensive_stats"
+STATS_ROOT = Path(os.environ.get("WC_HKJC_STATS_ROOT") or HK_RACING / "HKJC_Race_Results_Database" / "comprehensive_stats")
 TRAINER_RECENCY_PATH = STATS_ROOT / "experimental" / "trainer_recency_90d_stats.csv"
 
 

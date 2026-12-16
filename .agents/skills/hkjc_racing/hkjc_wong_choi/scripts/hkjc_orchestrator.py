@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -127,6 +128,8 @@ def _generate_facts(target_dir: Path, skip_facts: bool, workers: int = 1) -> Non
         "--inject-workers",
         str(workers),
     ]
+    if os.environ.get("WC_HKJC_SHADOW") == "1":
+        cmd += ["--skip-draw", "--skip-stats"]
     _run(cmd, "Generate Facts.md")
 
 
@@ -361,6 +364,25 @@ def _default_race_workers() -> int:
         return 3
 
 
+def _freeze_stats(source: Path, destination: Path) -> None:
+    if not source.is_dir():
+        raise RuntimeError("missing HKJC statistics")
+    copied = 0
+    for path in source.rglob("*.csv"):
+        relative = path.relative_to(source)
+        if relative.parts[0] == "Full":
+            continue
+        if path.is_symlink():
+            raise RuntimeError("symlinked HKJC statistics")
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        copied += 1
+    if not copied:
+        raise RuntimeError("no HKJC statistics to freeze")
+    (destination / ".complete").touch()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="HKJC Wong Choi Full Python Orchestrator")
     parser.add_argument("target", help="HKJC racecard URL or meeting folder")
@@ -387,6 +409,18 @@ def main() -> None:
         if not args.skip_facts:
             with _timed_step("facts"):
                 _generate_facts(target_dir, args.skip_facts, race_workers)
+        # Freeze only when explicitly requested by the scheduler. Failure leaves
+        # production on its normal source and disables the observational rerun.
+        freeze = os.environ.get("WC_HKJC_FREEZE_STATS_TO")
+        if freeze:
+            try:
+                from wongchoi_paths import HK_RACING
+                source = HK_RACING / "HKJC_Race_Results_Database" / "comprehensive_stats"
+                destination = Path(freeze)
+                _freeze_stats(source, destination)
+                os.environ["WC_HKJC_STATS_ROOT"] = str(destination)
+            except (OSError, RuntimeError) as exc:
+                print(f"⚠️ HKJC shadow statistics unavailable: {exc}", flush=True)
         if not args.skip_logic:
             with _timed_step("logic"):
                 _generate_logic(target_dir, args.skip_logic, race_workers)

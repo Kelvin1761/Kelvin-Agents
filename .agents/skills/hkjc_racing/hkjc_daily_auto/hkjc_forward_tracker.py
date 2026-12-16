@@ -59,6 +59,8 @@ class ForwardTest:
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("benter_stage2", "Benter 第二階段 HKJC shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-16", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
+    ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,
+                since="2026-12-17", action="勝出馬 Δlog-loss 95% 下界大於零建議撤回；由 Kelvin 決定"),
     ForwardTest("fix1213_s", "12-13 同程修正撤回監察", "EXP-20261216-11", "fix1213", 40,
                 since="2026-12-17", extra={"fix": "samedist"}, action="CI 上界 < 0 撤回同拆標籤；否則保留，交 Kelvin 決定"),
     ForwardTest("fix1213_f", "12-13 外隊港績修正撤回監察", "EXP-20261216-11", "fix1213", 60,
@@ -780,12 +782,15 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
             return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
         count = item.get("count", 0)
         note = f"已核實賽日前證據；拒絕 {len(item.get('rejected_evidence', []))} 場"
-    elif test.kind in {"l200c", "fix1213"}:
-        item = (tracker.get("fix1213_progress" if test.kind == "fix1213" else "l200c_progress") or {}).get(test.key, {})
+    elif test.kind in {"l200c", "fix1213", "scratched_starts"}:
+        field = {"fix1213": "fix1213_progress", "l200c": "l200c_progress", "scratched_starts": "scratched_starts_progress"}[test.kind]
+        item = (tracker.get(field) or {}).get(test.key, {})
         if item.get("error"):
             return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
         count = item.get("count", 0)
         note = "已核實賽前快照及賽果配對" if test.kind == "fix1213" else "已核實賽前快照、shadow 及賽果配對"
+        if test.kind == "scratched_starts" and item.get("excluded"):
+            note += f"；排除 {len(item['excluded'])} 賽日（詳見 tracker excluded）"
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
         if test.extra.get("count_filter") == "group":
@@ -889,6 +894,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if test.kind == "foreign_hk_standard":
             _judge_foreign(test, tracker.setdefault("judged", {}), root,
                            lambda: datetime.now(timezone.utc).isoformat())
+        elif test.kind == "scratched_starts":
+            _judge_scratched_starts(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
     sent = tracker.setdefault("notified", {})
     messages = []
     rows = []
@@ -901,14 +908,14 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2"} and (first_decided or marker == "ready")
+        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
         if paired_notification:
             if paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2"}:
+        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -1034,6 +1041,31 @@ def _judge_benter(test, tracker, root, stamp):
             judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
     except Exception as exc:
         progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
+
+
+def _judge_scratched_starts(test, tracker, root, stamp):
+    judged = tracker.setdefault("judged", {})
+    if test.key in judged:
+        return
+    progress = tracker.setdefault("scratched_starts_progress", {})
+    try:
+        from hkjc_scratched_starts_forward import collect, evaluate
+        scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_racing_engine import live_priors
+        today = live_priors.hk_today().isoformat()
+        excluded = {}
+        result = evaluate(collect(root, test.since, today, excluded=excluded), today)
+        progress[test.key] = {"count": result["count"], "excluded": excluded}
+        if "verdict" not in result:
+            return
+        decision = "建議撤回（等 Kelvin 決定）" if result["verdict"] == "withdraw" else "保留試上線"
+        line = (f"{test.label}：{result['count']} 賽日、{result['races']} 場，"
+                f"Δlog-loss {result['mean']:+.6f}，95% CI {result['ci']} → {decision}")
+        judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+    except Exception as exc:
+        progress[test.key] = {"error": f"評估失敗，未凍結：{type(exc).__name__}: {exc}"}
 
 
 def _judge_fix1213(test, tracker, root, stamp):

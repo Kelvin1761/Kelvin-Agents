@@ -42,6 +42,7 @@ ul, ol { padding-left:1.5rem; }
 <li>維度分按下面嘅權重加權相加 → 矩陣基礎分</li>
 <li>加上下面逐項列明嘅 ranking adjustment → 綜合戰力分</li>
 <li>場內由高到低排名，就係最終推介次序</li></ol>
+<p><strong>出賽數修正（候選，未部署）：</strong> 出賽數沿用歷史回放定義：非空、唔以 W 開頭、亦唔係 VOID 才計入；SCR／TNP 仍計入。30 賽日前向撤回監察尚未接通，未量度實際評分影響。</p>
 <p><strong>12-13 修正（試上線・forward 監察中）：</strong> 同程資料明確未跑過或未知時不當作已跑過；外隊馬優先採用已核實香港出賽場數，避免海外總場數覆蓋零場港績。受影響馬顯示標籤。</p>
 <p>由 2026-12-17 起分開監察入三甲實際結果減校準機率：同程 40 個賽日；外隊 60 匹次或 2027-07-31 先到判。95% 信賴區間上界低於零就建議撤回及拆標籤；否則保留。未證實改善，是否撤回由 Kelvin 決定。</p>
 <p><strong>外隊馬香港標準（試上線・forward 監察中）：</strong> 零香港往績的合資格 VIS／PP 以海外往績套用香港近績、穩定及同程公式；段速中性，賽績線用級別。未驗證歷史者不走此路徑。</p>
@@ -223,7 +224,7 @@ ul, ol { padding-left:1.5rem; }
 <td>44.4%</td>
 </tr>
 </tbody></table>
-<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>9.96 分</strong>；<strong>0.1%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
+<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>9.95 分</strong>；<strong>0.1%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
 <h3>檔位與走位（不含步速）　<code>race_shape</code>　— 權重 19.2%</h3>
 <table><thead><tr>
 <th>基礎分</th>
@@ -278,7 +279,7 @@ ul, ol { padding-left:1.5rem; }
 <td>100.0%</td>
 </tr>
 </tbody></table>
-<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>11.61 分</strong>；<strong>10.5%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
+<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>11.62 分</strong>；<strong>10.5%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
 <h3>評分與經驗　<code>class_advantage</code>　— 權重 0.0%（唔入排名）</h3>
 <table><thead><tr>
 <th>基礎分</th>
@@ -493,8 +494,8 @@ ul, ol { padding-left:1.5rem; }
 </tr>
 </tbody></table>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-16 20:27 AEDT</code></li>
-<li>Git commit：<code>f38b3ee4</code></li>
+<ul><li>生成時間：<code>2026-12-16 22:10 AEDT</code></li>
+<li>Git commit：<code>18a12a19</code></li>
 <li>Scoring contract：<code>HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1</code></li>
 <li><code>scoring.py</code> 指紋：<code>cc0f29a1e3e5</code></li>
 <li><code>matrix_mapper.py</code> 指紋：<code>a675ec199a4c</code></li>

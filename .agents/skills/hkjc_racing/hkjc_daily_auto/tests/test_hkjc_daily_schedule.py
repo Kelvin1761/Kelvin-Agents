@@ -868,7 +868,7 @@ def test_post_pipeline_failure_registers_recovery(tmp_path, monkeypatch, step):
     monkeypatch.setattr(schedule, 'notify', lambda *a, **k: None)
     def fail(*a, **k):
         raise ValueError('test failure')
-    monkeypatch.setattr(schedule, 'create_prediction_snapshot', fail if step == 'snapshot' else lambda *a: tmp_path)
+    monkeypatch.setattr(schedule, 'create_prediction_snapshot', fail if step == 'snapshot' else lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', fail if step == 'evidence' else lambda **k: {})
     monkeypatch.setattr(schedule, 'check_data_contract', lambda *a: ['dead'] if step == 'gate' else [])
     monkeypatch.setattr(schedule, 'publish_dashboard_meetings', lambda *a: (1, 'failed'))

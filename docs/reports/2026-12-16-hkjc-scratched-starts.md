@@ -1,0 +1,368 @@
+# HKJC 退出紀錄影響：初步核對
+
+最近八個已完成賽日，讀各場現存 Facts／Logic；並非完整賽前快照重評。逐匹只列 Facts 明示 withdrawn 的紀錄、Facts 與 Logic 生涯標記不一致、或最佳 0m。缺失原始狀態／快照不計為零；同一匹可多次列出。分數及排名未重評，未量度，不能以 golden 代替。Facts 與 Logic 為場次現存檔案，時間未必完全一致；標記不一致包含其他原因，不等同今次修正影響。退出數是有警告的馬次，非獨立馬匹；香港出賽推算假設警告已包含每條退出，屬初步上界，需原始資料及時間點核對。
+
+候選會改動 Logic 生涯標記／出賽數，可影響級數、初出模型與排名；未計每匹變化。HKJC golden 120 匹一致只測已凍結 feature 組合，不能證明上游改動不改分。須用完整賽前資料重建候選 Logic 並逐場重評，Astra 覆核後由總指揮決定 gate／forward。
+
+## 2026-11-18（Facts 9 場）：退出 21、標記不一致 24、0m 3
+- R9 #1 星運少爵: 香港出賽 39 → 最多 38（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #3 多利勝駒: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #4 嘉應勇將: 香港出賽 11 → 最多 10（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #6 江江彩彩: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #7 活力禾道: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #9 馬大愛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #12 耀寶: 香港出賽 19 → 最多 18（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #1 晨曦儷人: 香港出賽 25 → 最多 24（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #2 志滿同行: 香港出賽 24 → 最多 23（退出 TNP；未核其他未知紀錄）；分數／排名：未重評
+- R8 #6 電光高昇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #8 保羅萬友: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R8 #9 勝本善: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #10 無敵好瑪: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #5 魅影諜飛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #8 機不可失: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #9 心中之星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #10 牛精新星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #12 紅悅舍: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #3 辣得金: 香港出賽 35 → 最多 34（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R2 #4 智勝攻略: 香港出賽 49 → 最多 48（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #7 精算奕然: 香港出賽 10 → 最多 9（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #9 果然僥倖: 香港出賽 29 → 最多 28（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #3 龍城精將: 香港出賽 15 → 最多 14（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #5 大文豪: 香港出賽 10 → 最多 9（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R4 #6 金鋼狼: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #7 時尚歡笑: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #4 永福: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #5 靖哥哥: 香港出賽 12 → 最多 11（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #6 星光大道: 香港出賽 7 → 最多 6（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #7 辣得爽利: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #8 勇騎飛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #9 擅搏: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #11 大才: 香港出賽 46 → 最多 45（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R7 #4 三軍勇將: 香港出賽 32 → 最多 31（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #6 獅子精神: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R7 #8 風將: 香港出賽 13 → 最多 12（退出 WX；未核其他未知紀錄）；分數／排名：未重評
+- R7 #11 龍城上將: 香港出賽 4 → 最多 3（退出 WV-A；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #2 佐治傳奇: 香港出賽 12 → 最多 11（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #3 通情達理: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #5 友駿同心: 香港出賽 8 → 最多 7（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R6 #6 萬眾開心: 香港出賽 42 → 最多 41（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #9 乾坤圈: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #11 勝利君子: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #12 廚神: 香港出賽 29 → 最多 28（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+
+## 2026-11-22（Facts 11 場）：退出 18、標記不一致 42、0m 12
+- R2 #3 常嚐發財: 香港出賽 17 → 最多 16（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #4 長勝金剛: 香港出賽 18 → 最多 17（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #13 經典多寶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #2 上海勇士: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #3 包裝醒目: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #5 星月峰雲: 香港出賽 2 → 最多 1（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #8 盈俊天下: 香港出賽 4 → 最多 3（退出 WV-A；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #9 豐才: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #10 遨遊首領: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #11 銳行星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #12 天風雲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #13 錶之翠河: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #5 美麗同享: 香港出賽 60 → 最多 59（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #5 浪漫戰神: 香港出賽 19 → 最多 18（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #10 銀亮奔騰: 香港出賽 22 → 最多 21（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #5 領創優勢: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #6 綠至醒: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #8 小丰匠: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #9 超乎想像: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #10 同利高: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #11 街霸: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R5 #12 事理: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #13 川河煌駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #4 紫荊飛躍: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #5 君子: 香港出賽 11 → 最多 10（退出 WX-A；未核其他未知紀錄）；分數／排名：未重評
+- R4 #6 精益大將: 香港出賽 2 → 最多 1（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #7 騰雲絕影: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #8 錶之光速: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #9 帝豪先鋒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #10 幸福特約: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #13 領航多財: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #14 開心五月: 香港出賽 32 → 最多 31（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R1 #6 三強: 香港出賽 24 → 最多 23（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R1 #10 嘉嘉友福: 香港出賽 14 → 最多 13（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R10 #2 川河靈駒: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #4 風耀奪標: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #5 飛馳九洲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #6 金金小子: 香港出賽 11 → 最多 10（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R10 #7 美麗力量: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #8 絲王之王: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #9 一馬當先: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #10 空中霸王: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #11 皮具英雄: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #12 健康波: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #13 威威傳奇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #14 狀元聲價: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #1 極上紗瓏: 香港出賽 7 → 最多 6（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R11 #3 天道鐵驥: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #6 觀眾之力: 香港出賽 12 → 最多 11（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R11 #12 炎龍: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #13 開心鑽寶: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #14 騰昇瀧駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #1 勇謀神駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #2 勇霸神駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #8 共享富裕: 香港出賽 22 → 最多 21（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #11 火焰閃爍: 香港出賽 24 → 最多 23（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R7 #2 精算暴雪: 香港出賽 31 → 最多 30（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+
+## 2026-11-25（Facts 9 場）：退出 10、標記不一致 15、0m 1
+- R9 #3 加州本事: 香港出賽 21 → 最多 20（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R9 #5 天王星: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #6 輝灑自如: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #7 何方來聲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #10 天馬行雲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #1 東來欣賞: 香港出賽 33 → 最多 31（退出 WV,WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #5 魅力奔騰: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #8 金錢遊戲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #9 傲聖: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #10 叻叻豬: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #11 天時威威: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #1 捷駿: 香港出賽 7 → 最多 6（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #6 同樣世界: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #12 富裕君子: 香港出賽 30 → 最多 29（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #1 勁駿騰飛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #11 紫電王: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #12 駿馬之光: 香港出賽 14 → 最多 13（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #1 領駿精彩: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R1 #5 獎星: 香港出賽 58 → 最多 56（退出 WX,WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #2 輕功猛男: 香港出賽 28 → 最多 27（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R7 #6 鼓浪好友: 香港出賽 22 → 最多 21（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #7 御登: 香港出賽 6 → 最多 5（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #10 盈智多寶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #10 赤風驪: 香港出賽 13 → 最多 12（退出 WXNR；未核其他未知紀錄）；分數／排名：未重評
+- R6 #11 皇者威楓: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+
+## 2026-11-29（Facts 11 場）：退出 17、標記不一致 43、0m 9
+- R1 #4 星光快驅: 香港出賽 15 → 最多 14（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #2 三寶進財: 香港出賽 5 → 最多 4（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #3 潮州高球: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #5 開心滿滿: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #6 澄心知遇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #7 數據派: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #8 安康盛勢: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #11 鬥志: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #12 騰達勇士: 香港出賽 8 → 最多 7（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #13 機緣燦爛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #7 加州動員: 香港出賽 37 → 最多 35（退出 WV,WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R7 #8 加利斯: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #11 顏色之星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #7 電子好好: 香港出賽 13 → 最多 12（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #10 好力: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #11 巨靈神: 香港出賽 11 → 最多 10（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R2 #12 神箭: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #2 戀愛最火: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #4 彪形勇將: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #6 哥得寶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #7 合夥智能: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #1 熾烈神駒: 香港出賽 30 → 最多 29（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #2 偵探之神: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #3 醒目高球: 香港出賽 9 → 最多 8（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #5 雪毽神駒: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R8 #8 正本善心: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R8 #9 德心知遇: 香港出賽 48 → 最多 47（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #10 比特風雲: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #1 美麗飛馳: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #2 展雄駿: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #4 黃金蟬聯: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #5 昭易搵: 香港出賽 21 → 最多 20（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #7 嵐鑽: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #10 長勝猛將: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #11 錶之無敵: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #12 火焰閃爍: 香港出賽 25 → 最多 24（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R9 #13 勁無限: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #1 超和平: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #2 重新出發: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #3 賀長勝: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #4 競駿戰神: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #6 辣得準: 香港出賽 14 → 最多 13（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R11 #7 逍遙人生: 香港出賽 15 → 最多 14（退出 TNP；未核其他未知紀錄）；分數／排名：未重評
+- R11 #8 從化之星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #9 花花至承: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #10 心曠神兒: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #12 祥勝鷹駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #2 安璽: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #3 精英波: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #9 踏雪飛馳: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #10 名駿極兔: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #11 勝本善: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #12 風耀奪標: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #5 輝煌精英: 香港出賽 20 → 最多 19（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #6 友愛心得: 香港出賽 27 → 最多 26（退出 WXNR；未核其他未知紀錄）；分數／排名：未重評
+- R5 #8 馬力: 香港出賽 19 → 最多 18（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R4 #1 建測羣英: 香港出賽 51 → 最多 50（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #3 本領多好: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #11 飛馬精英: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+
+## 2026-12-02（Facts 9 場）：退出 15、標記不一致 22、0m 4
+- R1 #3 萬眾開心: 香港出賽 43 → 最多 42（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #2 竹蜻蜓: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #5 假面勇士: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #6 滬上金尊: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R7 #7 動力王: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R7 #8 活力禾道: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #11 馬大愛: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #12 勝萬金: 香港出賽 39 → 最多 38（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #2 開心瑰寶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #5 維港激流: 香港出賽 31 → 最多 29（退出 WV-A,WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #8 大千赤風: 香港出賽 4 → 最多 3（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #12 朗日雪峰: 香港出賽 38 → 最多 37（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #2 贏完又贏: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #3 鼓浪好友: 香港出賽 23 → 最多 22（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #6 極速寶寶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #9 睿麗人生: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #1 無極勇將: 香港出賽 30 → 最多 29（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #3 齊歡最樂: 香港出賽 28 → 最多 27（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #4 獎星: 香港出賽 59 → 最多 57（退出 WX,WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #1 好實力: 香港出賽 16 → 最多 15（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #2 中國心: 香港出賽 17 → 最多 15（退出 WV,WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #3 英駿飛駒: 香港出賽 37 → 最多 36（退出 WX；未核其他未知紀錄）；分數／排名：未重評
+- R9 #8 金錢遊戲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #11 縱橫天地: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #1 神鵰: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #6 武明: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #8 天賦之才: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R8 #9 香港心: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R8 #10 輝煌猛將: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #12 新力: 香港出賽 34 → 最多 33（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #2 喜豐年: 香港出賽 8 → 最多 7（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #5 電訊日進: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #6 順勢而行: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #8 鸚姿威鵡: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #10 共同享樂: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #11 大才: 香港出賽 47 → 最多 46（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+
+## 2026-12-06（Facts 11 場）：退出 13、標記不一致 42、0m 8
+- R8 #2 鵲橋飛昇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #7 皇龍天將: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #11 心中之星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #6 友愛心得: 香港出賽 28 → 最多 27（退出 WXNR；未核其他未知紀錄）；分數／排名：未重評
+- R9 #11 觀眾之力: 香港出賽 13 → 最多 12（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #1 八玲瓏: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #2 晨曦鳳凰: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #4 奮鬥車王: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #6 王者無雙: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #7 極歡欣: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #8 烈進駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #9 乾坤圈: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #10 傳承精神: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #1 美麗大獎: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #5 旺旺當道: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #6 奪寶奇兵: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #11 綠茵明珠: 香港出賽 6 → 最多 5（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #13 辣得爽利: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #14 唯美主義: 香港出賽 47 → 最多 46（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #1 穿甲戰鷹: 香港出賽 36 → 最多 35（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R4 #3 高度評價: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #5 威武凱旋: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #6 星系之錶: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #8 浩然: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #12 疾風財子: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R1 #10 猛將兄: 香港出賽 23 → 最多 21（退出 WV-A,WXNR；未核其他未知紀錄）；分數／排名：未重評
+- R11 #1 數一數二: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #2 領創優勢: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #6 日光明照: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R11 #10 美麗力量: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #11 健康波: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #12 絲王之王: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #13 手到快來: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R11 #14 川河煌駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #2 專業大師: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #4 三軍勇將: 香港出賽 33 → 最多 32（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R10 #6 開心福駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R10 #7 開心宇宙: 香港出賽 27 → 最多 26（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R10 #8 正義波: 香港出賽 7 → 最多 6（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R10 #10 晉登: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #1 展高昇: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #5 手機錶勁: 香港出賽 9 → 最多 8（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #6 火尖槍: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #8 睿明途嘉: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #10 青驄踏浪: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #11 綫路遠征: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #12 威力心得: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R7 #1 綠色鐵蹄: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #2 量子力奇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #5 狀元聲價: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #8 宇宙威龍: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #9 喜駿昇星: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #10 風繼續吹: 香港出賽 57 → 最多 56（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R7 #12 加州星馳: 香港出賽 24 → 最多 23（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #14 家傳之寶: 香港出賽 14 → 最多 12（退出 WV,WV-A；未核其他未知紀錄）；分數／排名：未重評
+
+## 2026-12-09（Facts 9 場）：退出 16、標記不一致 13、0m 0
+- R3 #8 隨意門: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #5 八仟財陞: 香港出賽 22 → 最多 21（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #6 你是我的: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #9 龍文正道: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #12 銀騎士: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #5 天道鐵驥: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #6 非惟僥倖: 香港出賽 33 → 最多 31（退出 WV,WX；未核其他未知紀錄）；分數／排名：未重評
+- R9 #7 加州動員: 香港出賽 38 → 最多 36（退出 WV,WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R9 #8 海上大軍: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #10 勇霸神駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #11 將義: 香港出賽 32 → 最多 31（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R9 #12 川河靈駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #1 隨想曲: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #5 財將: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #6 星運少爵: 香港出賽 40 → 最多 39（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #9 耀寶: 香港出賽 20 → 最多 19（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #12 新力: 香港出賽 35 → 最多 34（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #1 星球勇士: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #6 長勝金剛: 香港出賽 19 → 最多 18（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R5 #4 赤風驪: 香港出賽 14 → 最多 13（退出 WXNR；未核其他未知紀錄）；分數／排名：未重評
+- R1 #6 智勝攻略: 香港出賽 50 → 最多 49（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R1 #9 雙子美麗: 香港出賽 11 → 最多 10（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R1 #11 果然僥倖: 香港出賽 30 → 最多 29（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R1 #12 美神來: 香港出賽 32 → 最多 31（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R7 #4 風將: 香港出賽 14 → 最多 13（退出 WX；未核其他未知紀錄）；分數／排名：未重評
+- R7 #6 泰力: 香港出賽 10 → 最多 9（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #6 王者天下: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #8 星光大道: 香港出賽 8 → 最多 7（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R6 #11 昇龍戰駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+
+## 2026-12-13（Facts 10 場）：退出 16、標記不一致 29、0m 5
+- R1 #2 小吉: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R1 #6 舉步熱搜: 香港出賽 1 → 最多 0（退出 WV-A；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R1 #9 馬寶寶: 香港出賽 10 → 最多 9（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R1 #12 錶之梵星: 香港出賽 5 → 最多 4（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #4 君子愛才: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R6 #6 超乎想像: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #7 泰坦: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R6 #12 小丰匠: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R7 #11 美麗同享: 香港出賽 61 → 最多 60（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #1 博愛先鋒: 香港出賽 39 → 最多 38（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #4 領駿精彩: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #6 戀愛最火: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #8 赤雲武士: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #9 高才: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #10 日出東方: 香港出賽 12 → 最多 11（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R2 #12 金鼓大班: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R2 #13 開心五月: 香港出賽 33 → 最多 32（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #4 昭易搵: 香港出賽 22 → 最多 21（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #5 駿夢飛凡: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #6 旌採: 香港出賽 11 → 最多 10（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R3 #7 威利澳爸: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #11 黃金蟬聯: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #12 喜悅歡欣: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #13 驥跑得: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R3 #14 紫荊拼搏: 香港出賽 19 → 最多 18（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R8 #7 神之禮: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #8 港邊小區: 香港出賽 4 → 最多 3（退出 WV；未核其他未知紀錄）；生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R8 #10 銀亮奔騰: 香港出賽 23 → 最多 22（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #4 伯樂之星: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #6 嘉應耀昇: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #7 快樂明駒: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #10 神衝萬里: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #11 禾道豐: 香港出賽 7 → 最多 6（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R9 #12 運來煌星: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R9 #13 無敵好瑪: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R9 #14 包裝醒目: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R5 #3 精算暴雪: 香港出賽 32 → 最多 31（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R4 #1 遠飛標槍: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
+- R4 #8 浪漫戰神: 香港出賽 20 → 最多 19（退出 WV；未核其他未知紀錄）；分數／排名：未重評
+- R10 #7 勇獅王: 生涯標記 Facts DEBUT / Logic EARLY_CAREER；最佳距離 0m → 資料不足；分數／排名：未重評
+- R10 #8 極上紗瓏: 香港出賽 8 → 最多 7（退出 WV-A；未核其他未知紀錄）；分數／排名：未重評
+- R10 #14 實力股: 生涯標記 Facts ESTABLISHED / Logic EARLY_CAREER；分數／排名：未重評
