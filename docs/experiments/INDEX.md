@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261216-16](EXP-20261216-16-hkjc-exotic-paper-roi-protocol.md) | 2026-12-16 | HKJC | 組合彩池無價選注紙上 ROI | [結果](EXP-20261216-16-hkjc-exotic-paper-roi-results.md)：研究用途，未證明可落注 EV |
 | [EXP-20261216-15](EXP-20261216-15-hkjc-exotic-joint-prob-protocol.md) | 2026-12-16 | HKJC | 組合聯合機率三臂 | **PASS（研究層，Opus 12-16）**：discounted Harville＋IPF 組合機率全期贏普通 Harville（Q log-loss −0.011、單T −0.028、三重彩 −0.032，CI 全 <0）—— 做組合彩池 shadow 嘅機率基礎；未證明投注價值；派彩 parser＋Q／QP 官方賠率探測 |
 | [EXP-20261216-12](EXP-20261216-12-hkjc-harville-exponent-protocol.md) | 2026-12-16 | HKJC | Harville 頭三條件指數修正 | **REJECT（Opus 12-16）**：候選比現行校準差 —— 逐匹頭三 log-loss +0.000357 [+0.000035,+0.000690]、ECE 0.0078→0.0104；比普通 Harville 好（−0.0020）但現行校準已經更好。Benter 借鏡 B2；引擎冇改 |
 | [EXP-20261216-10](EXP-20261216-10-hkjc-l200c-shadow-forward.md) | 2026-12-16 | HKJC | 上仗末段 200 米 C 臂 shadow forward | **已實作**：2026-12-16 起，1,000 場；前日 walk-forward 校準 |
