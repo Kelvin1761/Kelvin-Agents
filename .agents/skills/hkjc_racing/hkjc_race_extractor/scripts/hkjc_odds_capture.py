@@ -27,8 +27,10 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
 import json
+import math
 import os
 import re
 import sys
@@ -41,6 +43,7 @@ from typing import Callable
 
 GRAPHQL_GET_URL = "https://info.cld.hkjc.com/graphql/base-get/"
 ODDS_HISTORY = "HKJC_Odds_History.json"
+EXOTIC_HISTORY = "HKJC_Exotic_Odds_History.json"
 SOURCE = "bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)"
 SELLING = "START_SELL"
 
@@ -248,7 +251,7 @@ def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code:
     return path
 
 
-def capture_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
+def _capture_win_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
                     label: str, getter: Callable[[str], bytes] | None = None,
                     captured_at: datetime | None = None) -> dict:
     """抓一次、寫一次。→ `{"status": "ok"|"not_open", ...}`；失敗拋 `OddsCaptureError`。
@@ -272,6 +275,89 @@ def capture_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code
         "path": str(path),
     }
 
+
+
+def parse_exotic_pools(payload: dict) -> dict[str, dict]:
+    """保留原始組合及兩個池更新時間；無效價格不寫入。"""
+    races: dict[str, dict] = {}
+    for meeting in ((payload.get("data") or {}).get("raceMeetings") or []):
+        for pool in (meeting or {}).get("pmPools") or []:
+            kind = pool.get("oddsType")
+            legs = (pool.get("leg") or {}).get("races") or []
+            if kind not in ("QIN", "QPL") or len(legs) != 1:
+                continue
+            try:
+                race_no = str(int(legs[0]))
+            except (ValueError, TypeError):
+                continue
+            prices = {}
+            for node in pool.get("oddsNodes") or []:
+                comb = str(node.get("combString") or "").strip()
+                if not re.fullmatch(r"\d+,\d+", comb):
+                    continue
+                horses = sorted(map(int, comb.split(",")))
+                if horses[0] < 1 or horses[0] == horses[1]:
+                    continue
+                comb = ",".join(f"{horse:02d}" for horse in horses)
+                price = _price(node.get("oddsValue"))
+                if price is not None and math.isfinite(price):
+                    prices[comb] = price
+            races.setdefault(race_no, {})[kind] = {
+                "status": pool.get("sellStatus") or pool.get("status"),
+                "lastUpdateTime": pool.get("lastUpdateTime"),
+                "oddsLastUpdateTime": pool.get("oddsLastUpdateTime"),
+                "odds": prices,
+            }
+    return dict(sorted(races.items(), key=lambda item: int(item[0])))
+
+
+def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
+                           venue_code: str, label: str,
+                           getter: Callable[[str], bytes] | None = None,
+                           captured_at: datetime | None = None) -> None:
+    variables = {"date": race_date, "venueCode": venue_code.upper(),
+                 "raceNo": 0, "oddsTypes": ["QIN", "QPL"]}
+    url = GRAPHQL_GET_URL + "?" + urllib.parse.urlencode({
+        "query": strip_ignored(PM_POOL_QUERY),
+        "variables": json.dumps(variables, separators=(",", ":")),
+    })
+    payload = fetch_pools(race_date, venue_code,
+                          getter=lambda _url: getter(url) if getter else _http_get(url, timeout=10.0))
+    races = parse_exotic_pools(payload)
+    if not races:
+        return
+    path = meeting_dir / EXOTIC_HISTORY
+    meeting_dir.mkdir(parents=True, exist_ok=True)
+    with (meeting_dir / (EXOTIC_HISTORY + ".lock")).open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict) or not isinstance(doc.get("snapshots"), list):
+                raise ValueError("bad shape")
+        except FileNotFoundError:
+            doc = {"schema_version": 1, "platform": "hkjc", "date": race_date,
+                   "venue": venue, "venue_code": venue_code,
+                   "source": "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)",
+                   "scoring_input": False, "snapshots": []}
+        # 壞檔不覆蓋，留待人手處理。
+        at = captured_at or datetime.now().astimezone()
+        doc["snapshots"].append({"captured_at": at.isoformat(timespec="seconds"),
+                                 "label": label, "races": races})
+        _atomic_write(path, doc)
+
+
+def capture_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
+                    label: str, getter: Callable[[str], bytes] | None = None,
+                    captured_at: datetime | None = None) -> dict:
+    kwargs = dict(race_date=race_date, venue=venue, venue_code=venue_code,
+                  label=label, getter=getter, captured_at=captured_at)
+    try:
+        return _capture_win_meeting(meeting_dir, **kwargs)
+    finally:
+        try:
+            capture_exotic_meeting(meeting_dir, **kwargs)
+        except Exception as exc:  # 組合價失敗不改變 WIN／PLA 結果
+            print(f"⚠️ 組合賠率抓取失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
