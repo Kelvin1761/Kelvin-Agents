@@ -1,4 +1,7 @@
 from __future__ import annotations
+
+import math
+import html
 import base64
 import json
 
@@ -97,6 +100,9 @@ def overlay_metadata(horses: dict) -> dict:
                          for key, field, label, dim in OVERLAYS],
             "trip_change": ({"dimension": MATRIX_LABELS.get("stability"), **trip} if isinstance(trip, dict) else None),
         }
+        if auto.get("lpos_status") == "ok":
+            out[str(number)]["overlays"].append({"key": "lpos", "label": "末段扣位 Lpos",
+                                               "dimension": "總分", "value": auto.get("lpos_adj", 0)})
     return {"schema": "au/overlays-v1", "horses": out}
 
 
@@ -281,6 +287,26 @@ def _pace_figure_coverage(horses: dict) -> dict:
     }
 
 
+def _display_tags(auto: dict) -> dict:
+    """Merge the live Lpos signal into the existing AU tag metadata."""
+    original = auto.get("tags")
+    if auto.get("lpos_avg4") is None or not auto.get("lpos_adj"):
+        return original if isinstance(original, dict) else {}
+    tags = {k: list(v) for k, v in original.items() if isinstance(v, list)} if isinstance(original, dict) else {}
+    try:
+        adj = float(auto.get("lpos_adj") or 0)
+        avg = float(auto["lpos_avg4"])
+        if adj and math.isfinite(adj) and math.isfinite(avg):
+            tags.setdefault("good" if adj > 0 else "bad", []).insert(0, {
+                "label": f"末段扣位 Lpos {avg:.2f}（{adj:+.4f} 分）",
+                "why": "試上線・forward 監察中（EXP-20261216-08，2,500 場判，約 2027-01 尾）",
+                "scored": True, "impact": adj,
+            })
+    except (KeyError, TypeError, ValueError):
+        pass
+    return tags
+
+
 def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> str:
     verdict = ensure_verdict(logic_data)
     race = logic_data.get("race_analysis", {})
@@ -301,10 +327,12 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
     encoded_overlays = base64.b64encode(json.dumps(overlay_metadata(horses), sort_keys=True,
         separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()).decode("ascii")
     tag_metadata = {"schema": "au/tags-v1", "horses": {
-        str(n): {"name": h.get("horse_name"), "tags": (h.get("python_auto") or {}).get("tags")}
+        str(n): {"name": h.get("horse_name"), "tags": _display_tags(h.get("python_auto") or {})}
         for n, h in horses.items()
         if isinstance((h.get("python_auto") or {}).get("tags"), dict)
-        and "_error" not in (h.get("python_auto") or {}).get("tags")}}
+        and "_error" not in (h.get("python_auto") or {}).get("tags")
+        or ((h.get("python_auto") or {}).get("lpos_avg4") is not None
+            and (h.get("python_auto") or {}).get("lpos_adj"))}}
     encoded_tags = base64.b64encode(json.dumps(tag_metadata, sort_keys=True,
         separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()).decode("ascii")
     lines = [
@@ -355,6 +383,10 @@ def render_race_csv(logic_data: dict) -> str:
         "watchlist_reasons",
         *FEATURE_KEYS,
     ]
+    lpos_fields = ("score_pre_lpos", "lpos_avg4", "lpos_adj")
+    if any((h.get("python_auto") or {}).get("lpos_status") in ("ok", "no_history")
+           for h in logic_data.get("horses", {}).values()):
+        fields.extend(lpos_fields)
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     race_number = logic_data.get("race_analysis", {}).get("race_number", "")
@@ -385,6 +417,8 @@ def render_race_csv(logic_data: dict) -> str:
             "watchlist_reasons": ";".join(auto.get("watchlist_reasons", []) or []),
         }
         row.update(auto.get("feature_scores", {}))
+        if "score_pre_lpos" in fields:
+            row.update({key: auto.get(key, "") for key in lpos_fields})
         writer.writerow(row)
     return output.getvalue()
 
@@ -397,7 +431,10 @@ def render_meeting_csv(results: list[dict]) -> str:
     if not rows:
         return ""
     output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=list(rows[0].keys()))
+    fields = list(rows[0].keys())
+    for row in rows[1:]:
+        fields.extend(key for key in row if key not in fields)
+    writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     writer.writerows(rows)
     return output.getvalue()
@@ -1894,7 +1931,7 @@ def _data_readout_lines(auto: dict) -> list[str]:
     『數據』錨點，唔需要喺呢度重覆一次。"""
     summary = _seven_d_summary_lines(auto)
     digest = _seven_d_matrix_digest_lines(auto)
-    if not summary and not digest:
+    if not summary and not digest and not (auto.get("lpos_avg4") is not None and auto.get("lpos_adj")):
         return []
     lines = list(summary) if summary else ["#### 📊 數據判讀", ""]
     lines.extend(_tag_lines(auto))
@@ -1905,10 +1942,14 @@ def _data_readout_lines(auto: dict) -> list[str]:
 
 def _tag_lines(auto: dict) -> list[str]:
     """標籤（`tags.py`，純顯示）：✅ 加分位／⚠️ 扣分位／📌 留意；冇入分嘅寫明（未入分）。"""
-    tags = auto.get("tags") or {}
+    tags = _display_tags(auto)
     if not isinstance(tags, dict) or "_error" in tags:
         return []
-    text = lambda t: t["label"] + ("" if t.get("scored") else "（未入分）")  # noqa: E731
+    def text(t):
+        label = t["label"] + ("" if t.get("scored") else "（未入分）")
+        if label.startswith("末段扣位 Lpos"):
+            return f'<span title="{html.escape(t["why"], quote=True)}">{html.escape(label)}</span>'
+        return label
     out = []
     for icon, tone, name in (("✅", "good", "加分位"), ("⚠️", "bad", "扣分位"), ("📌", "note", "留意")):
         if tags.get(tone):

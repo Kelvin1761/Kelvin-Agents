@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 import au_lpos_forward as fwd  # noqa: E402
+import au_lpos_common as common  # noqa: E402
 import au_mobile_sectionals as ams  # noqa: E402
 
 
@@ -158,6 +159,22 @@ def test_lpos_spec_is_frozen():
     assert fwd.EXPERIMENT_ID == "EXP-20261116-20" and fwd.WEIGHT == 0.10 and fwd.TARGET_RACES == 2500
     assert fwd.START_DATE == "2026-11-17" and fwd.LAST_N == 4
     assert (fwd.LPOS_A, fwd.LPOS_B) == (-1.1008497873571432, -0.10976351609298357)
+
+
+def test_prerace_snapshot_requires_identity_and_strict_pre_score_capture():
+    score = datetime.fromisoformat("2026-12-16T10:00:00+11:00")
+    jump = datetime.fromisoformat("2026-12-16T13:00:00+11:00")
+    record = {"event_id": 11, "day": "2026-12-16", "fetched_at": "2026-12-16T04:30:00+11:00", "runners": []}
+    check = lambda rec, **kw: common.valid_prerace_snapshot(  # noqa: E731
+        rec, event_id=11, race_day="2026-12-16", scored_at=kw.get("score", score), jump_at=kw.get("jump", jump))
+    assert check(record)
+    assert not check({**record, "fetched_at": score.isoformat()})
+    assert not check({**record, "fetched_at": "2026-12-16T04:30:00"})
+    assert not check({**record, "event_id": 12})
+    assert not check({**record, "day": "2026-12-15"})
+    assert not check({**record, "fetched_at": "2026-12-16T14:00:00+11:00"})
+    assert not check(record, score=datetime.fromisoformat("2026-12-16T14:00:00+11:00"))
+    assert not check(record, score=score.replace(tzinfo=None))
 
 
 def test_run_lpos_formula_and_avg4_uses_only_prior_runs():
@@ -350,3 +367,45 @@ def test_backfill_skips_malformed_missing_entries(tmp_path):
     st = ams.fetch(days_back=1, max_pages=5, today=date(2026, 11, 20), root=tmp_path, days=["2026-11-19"],
                    coverage_only=True, sleep=lambda _: None, now=EARLY, session=s, log=logs.append)
     assert st["state"] == "ok" and not s.urls and any("coverage" in x for x in logs)
+
+
+def test_prerace_cache_cap_no_overwrite_and_strict_cutoff(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    monkeypatch.setattr(ams, "PRERACE_MAX_PAGES", 1)
+    today = date(2026, 11, 20)
+    folder = tmp_path / "AU_Mobile_Sectionals/_prerace/2026-11-20"
+    folder.mkdir(parents=True)
+    original = gzip.compress(b'{"fetched_at":"2026-11-20T04:00:00+11:00"}')
+    (folder / "11.json.gz").write_bytes(original)
+    payload = json.loads(json.dumps(ALLR))
+    events = payload["dates"][0]["sections"][0]["meetings"][0]["events"]
+    events.extend([{"id": 13, "raceNumber": 3}, {"id": 14, "raceNumber": 4, "isTrial": True}])
+    s = _Session([_Resp(200, payload={"dates": []}), _Resp(200, payload=payload), _Resp(200, GOOD)])
+    sleeps = []
+    st = ams.fetch(days_back=1, max_pages=1, today=today, session=s, sleep=sleeps.append,
+                   now=EARLY, root=tmp_path, log=lambda *_: None)
+    assert st["state"] == "ok" and st["fetched"] == 0
+    assert (folder / "11.json.gz").read_bytes() == original
+    assert (folder / "12.json.gz").exists() and not (folder / "13.json.gz").exists()
+    assert not (tmp_path / "AU_Mobile_Sectionals/2026-11-20").exists()
+    assert sleeps == [25.0, 25.0]
+    cutoff = datetime(2026, 11, 20, 4, 30, tzinfo=ZoneInfo("Australia/Sydney"))
+    assert len(ams.load_prerace(today.isoformat(), cutoff, tmp_path)) == 1
+    assert len(ams.load_prerace(today.isoformat(), cutoff.replace(minute=31), tmp_path)) == 2
+
+
+def test_prerace_failure_and_disabled_preserve_forward_status(tmp_path, monkeypatch):
+    import time
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000)
+    payload = {"dates": []}
+    args = dict(days_back=1, max_pages=10, today=date(2026, 11, 20), sleep=lambda _: None, now=EARLY)
+    logs = []
+    enabled = _Session([_Resp(200, payload=payload), _Resp(403)])
+    st = ams.fetch(root=tmp_path / "on", session=enabled, log=logs.append, **args)
+    assert st["state"] == "ok" and any("HTTP 403" in x for x in logs)
+    monkeypatch.setattr(ams, "PRERACE_FETCH", False)
+    disabled = _Session([_Resp(200, payload=payload)])
+    other = ams.fetch(root=tmp_path / "off", session=disabled, log=lambda *_: None, **args)
+    assert json.dumps(st).encode() == json.dumps(other).encode()
+    assert len(disabled.urls) == 1
+    assert (tmp_path / "on/AU_Mobile_Sectionals/_coverage/2026-11-19.json").read_bytes() == (tmp_path / "off/AU_Mobile_Sectionals/_coverage/2026-11-19.json").read_bytes()

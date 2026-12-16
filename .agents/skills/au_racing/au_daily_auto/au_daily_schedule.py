@@ -3614,7 +3614,7 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
            "--skip-cloudflare-deploy", "--race-workers", "1"]
     if going:
         cmd += ["--going", going]
-    rc, out = run_cmd(cmd, timeout=10800)
+    rc, out = run_cmd(cmd, timeout=10800, env={"WC_AU_REFRESH_GUARD": "1"})
     if rc != 0:
         runlog.warn(f"{folder.name}: 重建分析 rc={rc}："
                     f"{error_excerpt(out, rc)}")
@@ -3975,6 +3975,77 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
     return confirmed
 
 
+def meeting_safe_to_rescore(folder: Path) -> bool:
+    """Whole-meeting rebuilds must not rewrite a race after its jump."""
+    from datetime import datetime, timezone
+    try:
+        timetable = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
+        paths = list(folder.glob("Race_*_Logic.json"))
+        if not paths:
+            return False
+        for path in paths:
+            match = re.fullmatch(r"Race_(\d+)_Logic\.json", path.name)
+            if not match:
+                return False
+            start = timetable["races"][match.group(1)]
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
+                return False
+            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
+                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
+            if jump.tzinfo is None or jump.utcoffset() is None or jump <= datetime.now(timezone.utc):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return False
+
+
+def has_new_lpos_snapshot(folder: Path) -> bool:
+    """Only rescore an unstarted race when its matching page is newer than its Logic."""
+    from datetime import datetime, timezone
+    import au_mobile_sectionals as mobile
+    from au_lpos_common import venue_key
+
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) (.+) Race 1-\d+", folder.name)
+    if not match:
+        return False
+    day, venue = match.groups()
+    now = datetime.now(timezone.utc)
+    try:
+        timetable = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
+        if venue_key(timetable.get("venue", "")) != venue_key(venue):
+            return False
+        # The orchestrator rewrites the whole meeting.  Do not overwrite races
+        # that have already started while refreshing a later race.
+        for race_path in folder.glob("Race_*_Logic.json"):
+            race_match = re.fullmatch(r"Race_(\d+)_Logic\.json", race_path.name)
+            if not race_match:
+                continue
+            start = timetable["races"][race_match.group(1)]
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
+                return False
+            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
+                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
+            if jump.tzinfo is None or jump <= now:
+                return False
+        for page in mobile.load_prerace(day, before=now, root=AU_RACING):
+            race = str(page.get("race") or "")
+            if not race.isdigit() or venue_key(page.get("venue", "")) != venue_key(venue):
+                continue
+            start = timetable["races"][race]
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
+                continue
+            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
+                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
+            logic = folder / f"Race_{race}_Logic.json"
+            captured = datetime.fromisoformat(page["fetched_at"])
+            if (jump.tzinfo is not None and now < jump and logic.exists()
+                    and captured.timestamp() > logic.stat().st_mtime):
+                return True
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return False
+    return False
+
+
 def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     stored = stored_race_state(folder)
     if not stored:
@@ -4027,10 +4098,18 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
             {"meeting": folder.name, "race": "meeting",
              "change": [sorted(stored_going), going]})
 
-    if not changes and not going_moved:
+    lpos_changed = has_new_lpos_snapshot(folder)
+    safe_to_rescore = meeting_safe_to_rescore(folder)
+    if not changes and not going_moved and not lpos_changed:
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed)
+        return False
+
+    # 只限「淨係因為新 Lpos 快照」嘅重評先受開跑保護（Opus 2026-12-16 收窄）：
+    # 退出馬／場地變動照 main 原有行為重建，唔可以因為 Lpos 試上線而停咗後備馬更新。
+    if lpos_changed and not changes and not going_moved and not safe_to_rescore:
+        runlog.meeting(folder.name, "refresh_skipped", reason="Lpos 重評：場次已開跑或開跑時間未能確認")
         return False
 
     # ⚠️ 兩條唔同嘅路，睇變動係邊一層：
@@ -4056,11 +4135,11 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         cmd = [sys.executable, AU_AUTO_ORCH, str(folder)]
         if going:
             cmd += ["--going", going]
-        rc, out = run_cmd(cmd, timeout=7200)
+        rc, out = run_cmd(cmd, timeout=7200, env={"WC_AU_REFRESH_GUARD": "1"})
         if rc != 0:
             raise TemporaryFailure(
                 f"重新評分失敗（rc={rc}）：{error_excerpt(out, rc)}")
-        reason = "going change only"
+        reason = "new Lpos snapshot" if lpos_changed and not going_moved else "going change only"
 
     # 重建之後再影一次 —— 追加，唔覆寫，所以分析時嗰個價永遠留住。
     record_odds_snapshot(folder, "morning-rebuild")
@@ -4197,10 +4276,16 @@ def race_content_fingerprint(entry: object) -> list:
                          sum(bool(h.get("market_place_odds")) for h in horses)]
             bf_priced = sum(bool(h.get("betfair_win_odds") or h.get("betfair_place_odds"))
                             for h in horses)
+            lpos_tags = sorted((str(h.get("horse_number")), t.get("label"), t.get("why"))
+                               for h in horses
+                               for group in ((h.get("analysis_summary") or {}).get("tags") or {}).values()
+                               if isinstance(group, list)
+                               for t in group if isinstance(t, dict)
+                               and str(t.get("label") or "").startswith("末段扣位 Lpos"))
             out.append([analyst, str(race.get("race_number")),
                         str(race.get("going") or ""),
                         str(race.get("confidence") or ""),
-                        race.get("horses_count"), picks, sb_priced, bf_priced])
+                        race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags])
     return out
 
 
