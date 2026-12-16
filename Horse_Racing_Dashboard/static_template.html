@@ -246,6 +246,9 @@
     .verdict--note .verdict__label { color: var(--color-text-muted, #64748B); }
     .verdict--note .verdict__chip { background: transparent; border-color: var(--color-border, #CBD5E1); color: var(--color-text-secondary); }
     .verdict__chip--info { border-style: dashed; opacity: .9; }
+    .verdict--guest .verdict__items { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+    .verdict--guest .verdict__chip { white-space:nowrap; }
+    .verdict__guest-stat { font-size:.92em; color: var(--color-text-muted, #64748B); white-space:nowrap; }
 
     /* Market line — the model's rank next to the market's, and the gap between
        them. Both numbers already exist per horse; only the comparison is new. */
@@ -7456,7 +7459,11 @@ function renderGuestJockey(g, summary = null) {
   const signals = candidates.filter(isJockeyTag)
     .map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${Number(t.impact) > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考'].filter(Boolean).join(' · '));
   const tip = [`過往香港 ${g.past_rides} 次、前三率 ${rate}；365 日 ${g.rides_365} 次。未入分（探索性，EXP 待登記）`, ...signals].join('；');
-  return `<div class="verdict verdict--note"><span class="verdict__chip verdict__chip--info" title="${esc(tip)}">${esc(label)}</span></div>`;
+  // 冇 label 欄嘅話，chip 會跌入 78px 嘅第一欄被逼直排（Kelvin 12-16 截圖），所以要同其他行一樣有「騎師」欄。
+  const stat = `香港 ${g.past_rides ?? '—'} 次・前三 ${rate}`;
+  return `<div class="verdict verdict--note verdict--guest"><span class="verdict__label">🏇 騎師</span><span class="verdict__items">`
+    + `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">${esc(label)}</span>`
+    + `<span class="verdict__guest-stat" title="${esc(tip)}">${esc(stat)}（未入分）</span></span></div>`;
 }
 
 function renderVerdictChips(horse) {
