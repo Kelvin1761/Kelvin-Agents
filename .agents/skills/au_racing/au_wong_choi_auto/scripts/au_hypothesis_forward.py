@@ -516,7 +516,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
             except (OSError, ValueError, KeyError, TypeError):
                 witnessed = False
         logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir,
-                                  reader=getattr(core, "read_verified", None) if isinstance(core, StrictJudgeCore) else None,
+                                  reader=getattr(core, "read_verified", None),
                                   witnessed=witnessed)
         field = []
         for p in sorted(preds.get(race_num, []), key=lambda q: q["horse_no"]):

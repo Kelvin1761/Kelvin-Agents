@@ -47,6 +47,7 @@ def test_nomination_threshold_and_market():
 
 
 def test_screen_idempotent_force_and_late_seal(tmp_path):
+    q.seal('au', '2026Q3', tmp_path, datetime(2026, 10, 8, tzinfo=timezone.utc))
     now = datetime(2026, 10, 8, tzinfo=timezone.utc)
     calls = []
     def rows(domain, since, until):
@@ -63,6 +64,7 @@ def test_screen_idempotent_force_and_late_seal(tmp_path):
     assert calls == [('au', '2026-06-30', '2026-09-30')]
     assert q.screen('au', '2026Q3', tmp_path, rows, now) == 'skipped'
     assert path.read_bytes() == original and len(calls) == 1
+    q.seal('au', '2026Q3', tmp_path, now)
     assert q.screen('au', '2026Q3', tmp_path, rows, now, force=True) == 'written'
     assert path.read_bytes() == original
     exploratory = list((path.parent / 'exploratory').glob('au.explore-*.json'))
@@ -88,6 +90,7 @@ def test_market_same_sample_and_cluster(monkeypatch):
 
 
 def test_screen_records_sorted_ids_and_missing_rows(tmp_path):
+    q.seal('au', '2026Q3', tmp_path, datetime(2026, 10, 8, tzinfo=timezone.utc))
     now = datetime(2026, 10, 8, tzinfo=timezone.utc)
     rows = [{'date': '2026-07-01', 'y': 1, 'p': .4, 'cohorts': set(), **extra}
             for extra in ({'event_id': 'z'}, {}, {'event_id': 'a'})]
@@ -101,6 +104,7 @@ def test_screen_records_sorted_ids_and_missing_rows(tmp_path):
 
 
 def test_due_selects_previous_quarter_and_skips(monkeypatch, tmp_path):
+    q.seal('au', '2026Q3', tmp_path, datetime(2026, 10, 8, tzinfo=timezone.utc))
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -200,13 +204,14 @@ def test_formal_date_gate_force_isolates_ids_and_invalid_family(tmp_path, monkey
         with pytest.raises(SystemExit):
             q.main(['run', '--quarter', '2026Q3'])
     assert not (tmp_path / 'learning/screens/2026Q3/manifest.json').exists()
+    q.seal('au', '2026Q3', tmp_path, early)
     q.screen('au', '2026Q3', tmp_path, rows, early, force=True)
     folder = tmp_path / 'learning/screens/2026Q3'
     assert not list(folder.glob('*.json'))
     report = next((folder / 'exploratory').glob('au.explore-*.json'))
     assert (report.parent / json.loads(report.read_text())['sample']['ids_file']).exists()
     family = tmp_path / 'learning/families/au-L4-2026Q3.json'
-    family.parent.mkdir(parents=True)
+    family.parent.mkdir(parents=True, exist_ok=True)
     family.write_text('{broken')
     with pytest.raises(ValueError, match='invalid sealed family'):
         q.screen('au', '2026Q3', tmp_path, rows, datetime(2026, 10, 8, tzinfo=timezone.utc))
@@ -214,6 +219,7 @@ def test_formal_date_gate_force_isolates_ids_and_invalid_family(tmp_path, monkey
 
 
 def test_invalid_dates_removed_before_ids_and_grouping(tmp_path):
+    q.seal('au', '2026Q3', tmp_path, datetime(2026, 10, 8, tzinfo=timezone.utc))
     rows = [dict(date=d, p=.4, y=1, event_id=str(i), cohorts=[]) for i, d in enumerate(
         ['2026-07-01', None, '2026-02-30', '2026-06-30', '2026-10-01', '2026-7-01'])]
     q.screen('au', '2026Q3', tmp_path, lambda *a: rows, datetime(2026, 10, 8, tzinfo=timezone.utc))
@@ -406,6 +412,8 @@ def test_old_quarter_hash_ignores_new_atoms(tmp_path):
     from learning_sealed_extract import AU_NEW_ATOMS
     now = datetime(2027, 1, 10, tzinfo=timezone.utc)
     base = {'date': '2026-12-08', 'y': 1, 'p': .4, 'event_id': 'x', 'cohorts': {'days:other'}}
+    for root in ('a', 'b'):
+        q.seal('au', '2026Q4', tmp_path / root, datetime(2026, 9, 1, tzinfo=timezone.utc))
     q.screen('au', '2026Q4', tmp_path / 'a', lambda *args: [base], now)
     q.screen('au', '2026Q4', tmp_path / 'b', lambda *args: [dict(base, cohorts=base['cohorts'] | set(AU_NEW_ATOMS))], now)
     def read(root):
@@ -445,6 +453,7 @@ def test_batch_witness_rows_do_not_reread(monkeypatch):
 
 
 def test_batch_fixes_observations_and_offline_aborts_screen(tmp_path, monkeypatch):
+    q.seal('au', '2026Q4', tmp_path, datetime(2026, 9, 1, tzinfo=timezone.utc))
     import learning_snapshot_observer as observer
     calls = []
     def observations(**kwargs):
@@ -458,10 +467,11 @@ def test_batch_fixes_observations_and_offline_aborts_screen(tmp_path, monkeypatc
     def offline(*args): raise observer.WitnessOffline('retry')
     with pytest.raises(observer.WitnessOffline):
         q.screen('au', '2026Q4', tmp_path, offline, datetime(2027, 1, 10, tzinfo=timezone.utc))
-    assert not list(tmp_path.rglob('*.json'))
+    assert not list((tmp_path / 'learning/screens').rglob('*.json'))
 
 
 def test_offline_during_batch_aborts_without_screen_output(tmp_path, monkeypatch):
+    q.seal('au', '2026Q4', tmp_path, datetime(2026, 9, 1, tzinfo=timezone.utc))
     import learning_snapshot_observer as observer
     calls = []
     def observations(**kwargs):
@@ -476,7 +486,7 @@ def test_offline_during_batch_aborts_without_screen_output(tmp_path, monkeypatch
         return []
     with pytest.raises(observer.WitnessOffline):
         q.screen('au', '2026Q4', tmp_path, rows, datetime(2027, 1, 10, tzinfo=timezone.utc))
-    assert not list(tmp_path.rglob('*.json'))
+    assert not list((tmp_path / 'learning/screens').rglob('*.json'))
 
 
 def test_batch_rejects_conflict_that_appears_before_close(monkeypatch):
@@ -574,3 +584,33 @@ def test_one_domain_not_due_does_not_block_others(monkeypatch, tmp_path):
     monkeypatch.setattr(q, 'screen', lambda d, *a, **k: ran.append(d) or 'skipped')
     q.main(['run', '--quarter', '2026Q3'])
     assert 'hkjc' not in ran and 'au' in ran
+
+
+@pytest.mark.parametrize('force', [False, True])
+def test_exploration_missing_family_does_not_construct_members(tmp_path, monkeypatch, force):
+    def forbidden(*args):
+        pytest.fail('missing historical family must not be reconstructed')
+    monkeypatch.setattr(q, 'make_family', forbidden)
+    result = q.screen('au', '2026Q3', tmp_path, lambda *args: pytest.fail('must skip rows'),
+                      datetime(2026, 10, 8, tzinfo=timezone.utc), force=force)
+    assert result == 'missing_family'
+    assert not list(tmp_path.rglob('*.json'))
+
+
+def test_au_judge_requests_verified_atoms(monkeypatch):
+    calls = []
+    monkeypatch.setattr(q.judge, 'racing_rows', lambda *a, **kw: calls.append(kw) or [])
+    q.judge.rows_for('au', '2026-01-01', '2026-01-02', needed={'trip:大幅縮程'})
+    assert calls == [{'sealed_au_atoms': frozenset({'trip:大幅縮程'})}]
+
+
+@pytest.mark.parametrize('force', [False, True])
+def test_cli_reports_missing_family(tmp_path, monkeypatch, capsys, force):
+    monkeypatch.setattr(q.judge, 'control_root', lambda: tmp_path)
+    args = ['run', '--quarter', '2026Q3', '--domain', 'au']
+    if force: args.append('--force')
+    assert q.main(args) == 0
+    assert "'status': 'missing_family'" in capsys.readouterr().out
+    if not force:
+        manifest = json.loads((tmp_path / 'learning/screens/2026Q3/manifest.json').read_text())
+        assert manifest['domains']['au']['status'] == 'missing_family'
