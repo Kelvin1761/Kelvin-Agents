@@ -649,6 +649,7 @@ def _dimension_calc_line(key: str, auto: dict) -> str:
 
 
 def _matrix_lines(horse: dict, auto: dict) -> list[str]:
+    from .visitor import unobserved_trackwork
     matrix = auto.get("matrix", {})
     # 標題同 band 用**顯示尺**（七個維度同一把尺，見 scoring.to_dimension_display）。
     # 原始尺留喺「評分總覽」表 —— 嗰度係真正嘅加權算式，兩者刻意分開。
@@ -672,7 +673,8 @@ def _matrix_lines(horse: dict, auto: dict) -> list[str]:
         else:
             header = f"##### {label}：`N/A`"
         lines.append(header)
-        if key == "trackwork" and _trackwork_is_dead(components):
+        missing_visitor_work = key == "trackwork" and unobserved_trackwork(horse)
+        if key == "trackwork" and (_trackwork_is_dead(components) or missing_visitor_work):
             # 晨操退出排名（EXP-20261029-02）：維度分係常數，唔再扮有分（EXP-20261112-24）。
             lines[-1] = f"##### {label}（只作參考，未入分）"
         else:
@@ -683,7 +685,7 @@ def _matrix_lines(horse: dict, auto: dict) -> list[str]:
         calc = auto.get("leaf_calc") or {}
         # 逐個 sub分點解：用 leaf scorer 自己嘅 note 解釋『點解係呢個分』，再列計法。
         for comp in components:
-            if key == "trackwork" and _trackwork_is_dead(components):
+            if key == "trackwork" and (_trackwork_is_dead(components) or missing_visitor_work):
                 break
             clbl = comp.get("label", "分項")
             csc = float(comp.get("score", 60))
@@ -700,11 +702,11 @@ def _matrix_lines(horse: dict, auto: dict) -> list[str]:
             lines.extend(_speed_detail_lines(auto))
         if key == "race_shape":
             lines.extend(_race_shape_detail_lines(auto))
-        lines.append(f"  - **判讀:** {_sanitize_text(text)}")
+        lines.append("  - **判讀:** 未觀測（外隊馬）；本地晨操紀錄缺失，到港日期未有來源。" if missing_visitor_work else f"  - **判讀:** {_sanitize_text(text)}")
         if key == "trackwork":
             # 9D（2026-10-10）：晨操由狀態與穩定性搬出嚟做獨立維度。
             data = horse.get("_data", {}) if isinstance(horse.get("_data"), dict) else {}
-            tw_lines = _trackwork_lines(auto, data)
+            tw_lines = ["- 未觀測（外隊馬）；不能推斷操練中斷。"] if missing_visitor_work else _trackwork_lines(auto, data)
             if tw_lines:
                 lines.append("  - **晨操分析:**")
                 lines.extend(f"    {item}" for item in tw_lines)
@@ -828,6 +830,10 @@ def _trainer_signal_adjustment_lines(auto: dict) -> list[str]:
     return lines
 
 
+def _formline_strength_ratio(value):
+    return re.search(r"(?:強組比例|對手強度分／有效對手數)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*/\s*(\d+)", str(value or ""))
+
+
 def _formline_table_lines(horse: dict) -> list[str]:
     """賽績線全表：每場過往賽事 — 強度組別、本駒名次、對手、對手之後戰績（franking）。"""
     data = horse.get("_data", {}) if isinstance(horse.get("_data"), dict) else {}
@@ -893,7 +899,7 @@ def _formline_table_lines(horse: dict) -> list[str]:
                    ("有基本背書" if validated == 1 else "暫未有對手後續勝出背書"))
         lines.insert(0, f"賽績線兌現度: {validated}/{n} 行對手（每場最多 3 行）其後再勝 → {verdict}")
         # 對手陣容強度（強組比例）——事實描述，補回逐場強組別嘅總覽（display-only）
-        ratio_m = re.search(r"(?:強組比例|對手強度分／有效對手數)[:：]\s*(\d+(?:\.\d+)?)\s*/\s*(\d+)", str(data.get("formline_strength") or ""))
+        ratio_m = _formline_strength_ratio(data.get("formline_strength"))
         if ratio_m:
             lines.insert(1, f"對手陣容強度: 對手強度分 {ratio_m.group(1)}／有效對手數 {ratio_m.group(2)}（超強 2 分、強 1 分、中 0.5 分）")
     return lines
@@ -981,8 +987,12 @@ def _matrix_fact_lines(key: str, horse: dict) -> list[str]:
             sep=" | ",
         )
         # 對手逐場明細已由 _formline_table_lines 提供，呢度只補強度標籤同上仗結果。
+        strength = str(data.get("formline_strength") or "").strip()
+        ratio = _formline_strength_ratio(strength)
         return _compact_fact_lines(
-            ("賽績線評估（只供參考）", data.get("formline_strength"), 160),
+            ("賽績線評估（只供參考）", strength, 160),
+            ("對手後續表現及樣本", f"強度分 {ratio.group(1)}；有效對手 {ratio.group(2)} 匹" if ratio else "未有可辨識資料", 160),
+            ("截點證明", "已核實與賽事日期一致" if data.get("formline_cutoff_verified") is True else "現有資料未提供可核實證明", 160),
             ("上仗結果", last_result, 140),
         )
     if key == "class_advantage":

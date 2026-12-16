@@ -107,6 +107,9 @@ def test_facts_summary_recalculates_latest_opponent(tmp_path, monkeypatch):
     assert len(result['formline_table']) == 2
     assert result['formline_table'][0]['date'] == '10/01/2023'
     assert '1/2' in result['formline_strength']
+    assert result['formline_cutoff_verified'] is True
+    from hkjc_racing_engine.renderer import _matrix_fact_lines
+    assert '已核實' in '\n'.join(_matrix_fact_lines('form_line', {'_data': result}))
     assert result['formline_higher_win_count'] == 0
     assert result['formline_same_win_count'] == 1
 
@@ -137,6 +140,10 @@ def test_identity_cutoff_and_legacy_facts(tmp_path, monkeypatch):
     assert result['formline_same_win_count'] == 2
     facts.write_text(header.replace('  **後續賽績截點（不含）:** 2023-01-20\n', '') + rows, encoding='utf-8')
     assert not orch._load_formline_opponent_summaries(tmp_path / 'logic', context, {'1': {}})
+    legacy = orch._load_formline_opponent_summaries(tmp_path / 'logic', context, {'1': {}}, trust_legacy=True)['1']
+    assert legacy['formline_cutoff_verified'] is False
+    from hkjc_racing_engine.renderer import _matrix_fact_lines
+    assert '未提供可核實證明' in '\n'.join(_matrix_fact_lines('form_line', {'_data': legacy}))
 
 
 def test_production_ignores_legacy_trust_env(monkeypatch):

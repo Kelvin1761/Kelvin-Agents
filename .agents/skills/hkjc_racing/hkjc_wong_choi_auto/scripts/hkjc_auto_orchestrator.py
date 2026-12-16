@@ -931,6 +931,7 @@ def _load_formline_opponent_summaries(logic_path, race_context, horses, *, trust
         # "強組比例" as strong, even when the displayed rating is 中弱.
         ratio_label = "強組比例" if "強組比例" in section else "對手強度分／有效對手數"
         summary.update({"formline_table": rows, "formline_strength": f"{rating} ({ratio_label}: {stats})"})
+        summary["formline_cutoff_verified"] = bool(proof and proof.group(1) == cutoff)
         summary.setdefault("formline_opponent_highlight", "")
         summary.setdefault("formline_opponent_summary", "")
         for bucket in ("higher", "same", "lower"):
