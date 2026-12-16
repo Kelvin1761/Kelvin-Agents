@@ -3614,7 +3614,7 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
            "--skip-cloudflare-deploy", "--race-workers", "1"]
     if going:
         cmd += ["--going", going]
-    rc, out = run_cmd(cmd, timeout=10800)
+    rc, out = run_cmd(cmd, timeout=10800, env={"WC_AU_REFRESH_GUARD": "1"})
     if rc != 0:
         runlog.warn(f"{folder.name}: 重建分析 rc={rc}："
                     f"{error_excerpt(out, rc)}")
@@ -3988,7 +3988,7 @@ def meeting_safe_to_rescore(folder: Path) -> bool:
             if not match:
                 return False
             start = timetable["races"][match.group(1)]
-            if isinstance(start, bool):
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
                 return False
             jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
                     else datetime.fromisoformat(start.replace("Z", "+00:00")))
@@ -4021,7 +4021,7 @@ def has_new_lpos_snapshot(folder: Path) -> bool:
             if not race_match:
                 continue
             start = timetable["races"][race_match.group(1)]
-            if isinstance(start, bool):
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
                 return False
             jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
                     else datetime.fromisoformat(start.replace("Z", "+00:00")))
@@ -4032,7 +4032,7 @@ def has_new_lpos_snapshot(folder: Path) -> bool:
             if not race.isdigit() or venue_key(page.get("venue", "")) != venue_key(venue):
                 continue
             start = timetable["races"][race]
-            if isinstance(start, bool):
+            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
                 continue
             jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
                     else datetime.fromisoformat(start.replace("Z", "+00:00")))
@@ -4133,7 +4133,7 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         cmd = [sys.executable, AU_AUTO_ORCH, str(folder)]
         if going:
             cmd += ["--going", going]
-        rc, out = run_cmd(cmd, timeout=7200)
+        rc, out = run_cmd(cmd, timeout=7200, env={"WC_AU_REFRESH_GUARD": "1"})
         if rc != 0:
             raise TemporaryFailure(
                 f"重新評分失敗（rc={rc}）：{error_excerpt(out, rc)}")

@@ -80,7 +80,7 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
         if venue_key(timetable.get("venue", "")) != venue_key(venue) or int(race) in timetable.get("abandoned", []):
             return
         start = timetable["races"][race]
-        if isinstance(start, bool):
+        if not isinstance(start, (str, int, float)) or isinstance(start, bool):
             return
         jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
                 else datetime.fromisoformat(start.replace("Z", "+00:00")))
@@ -291,6 +291,8 @@ def process_logic_file(
         logic_data=logic_data,
     )
     # Write JSON first to avoid inconsistent state (json write before md/csv)
+    from au_refresh_guard import check_refresh_write
+    check_refresh_write(logic_path)
     _write_json_atomic(logic_path, logic_data)
     md_path, csv_path = write_race_outputs(logic_path, logic_data)
     report_errors = validate_report_text(md_path.read_text(encoding="utf-8"))

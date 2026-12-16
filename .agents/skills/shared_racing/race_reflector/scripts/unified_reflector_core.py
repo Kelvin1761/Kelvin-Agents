@@ -510,7 +510,12 @@ def load_structured_results(platform: str, results_file: Path) -> dict[int, dict
                 normalized = []
                 scratched_horse_numbers = []
                 for row in rows:
-                    placing = int(row.get("finish_position") or 99)
+                    raw_placing = row.get("finish_position")
+                    marker = str(raw_placing or "").strip().upper()
+                    try:
+                        placing = int(raw_placing or 99)
+                    except (TypeError, ValueError):
+                        placing = 99
                     horse_no = int(row.get("competitor_number") or 0)
                     if row.get("is_scratched"):
                         if horse_no > 0:
@@ -521,6 +526,7 @@ def load_structured_results(platform: str, results_file: Path) -> dict[int, dict
                     normalized.append(
                         {
                             "placing": placing,
+                            "finish_marker": marker if marker in ("DNF", "LR") else "",
                             "horse_no": horse_no,
                             "horse_name": str(row.get("horse_name") or "").strip(),
                             "margin": row.get("margin"),

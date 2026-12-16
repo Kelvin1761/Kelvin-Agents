@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 import au_auto_orchestrator as auto
 import au_lpos_common as common
 import au_mobile_sectionals as mobile
-from au_racing_engine.renderer import render_race_csv, render_meeting_csv, overlay_metadata, render_race_markdown
+from au_racing_engine.renderer import render_race_csv, render_meeting_csv, overlay_metadata, render_race_markdown, _data_readout_lines, _display_tags
 
 
 def fixture(tmp_path, monkeypatch):
@@ -53,6 +53,8 @@ def test_live_formula_and_csv(tmp_path, monkeypatch):
 def test_disabled_and_missing_or_late_snapshots(tmp_path, monkeypatch):
     path, data, cache, page = fixture(tmp_path, monkeypatch)
     cutoff = datetime(2026, 12, 16, 1, tzinfo=timezone.utc)
+    data['horses']['1']['python_auto']['tags'] = {'good': [{'label': 'Existing', 'scored': True}], 'bad': [], 'note': []}
+    data['horses']['2']['python_auto']['tags'] = {}
     original = copy.deepcopy(data)
     old_csv = render_race_csv(copy.deepcopy(original))
     old_md = render_race_markdown(copy.deepcopy(original))
@@ -99,3 +101,11 @@ def test_wrong_page_runners_never_change_scores(tmp_path, monkeypatch):
         horse = data['horses'][str(i)]['python_auto']
         assert horse['ability_score'] == score
         assert horse['lpos_status'] == 'identity_mismatch' and horse['lpos_adj'] == 0
+
+
+def test_legacy_tags_without_matrix_are_unchanged():
+    tags = {'good': [{'label': 'Existing', 'scored': True}], 'bad': [], 'note': [], 'extra': 'kept'}
+    for auto_data in ({'tags': tags}, {'tags': tags, 'lpos_status': 'no_prerace_page',
+                                     'lpos_avg4': None, 'lpos_adj': 0}):
+        assert _data_readout_lines(auto_data) == []
+        assert _display_tags(auto_data) == tags

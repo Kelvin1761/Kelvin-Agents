@@ -484,6 +484,8 @@ def main():
     facts_path = Path(args.facts).resolve()
     logic = build_logic_from_facts(facts_path)
     output = Path(args.output).resolve() if args.output else facts_path.with_name(f"Race_{logic['race_analysis']['race_number']}_Logic.json")
+    from au_refresh_guard import check_refresh_write
+    check_refresh_write(output)
     write_json_atomic(output, logic)
     print(f"✅ Logic built: {output}")
 

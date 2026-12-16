@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -53,7 +54,8 @@ def collect(root, start=START_DATE):
                     continue
                 auto = horse.get('python_auto') or {}
                 if auto.get('ability_score') is None:
-                    continue
+                    rows = []
+                    break
                 # An older or partial snapshot must not be silently counted as zero coverage.
                 if auto.get('lpos_status') not in ('ok', 'no_history', 'identity_mismatch', 'no_prerace_page'):
                     raise ValueError(f'{path}: missing Lpos status')
@@ -99,26 +101,29 @@ def join_results(races):
         scratched = {str(n) for n in result.get('scratched_horse_numbers') or []}
         entries = result.get('results') or []
         actual = {}
+        reason = None
         try:
             for entry in entries:
                 no = str(entry.get('horse_no') or '')
                 pos = int(entry.get('placing') or 0)
+                marker = str(entry.get('finish_marker') or entry.get('status') or '').upper()
                 name = _norm(entry.get('horse_name'))
-                if not no or no in actual or not name or not 0 < pos < 90:
-                    raise ValueError('invalid result')
-                actual[no] = (name, pos)
+                if not no or no in actual or not name or (not 0 < pos < 90 and marker not in ('DNF', 'LR')):
+                    raise ValueError('incomplete')
+                actual[no] = (name, pos if 0 < pos < 90 else 99)
             runners = [x for x in race['rows'] if str(x['n']) not in scratched]
-            if (len(runners) < 3 or len(runners) != len(actual)
-                    or len({str(x['n']) for x in runners}) != len(runners)
-                    or any(str(x['n']) not in actual or _norm(x.get('name')) != actual[str(x['n'])][0] for x in runners)
-                    or sum(pos <= 3 for _, pos in actual.values()) < 3
-                    or not any(pos == 1 for _, pos in actual.values())):
-                raise ValueError('incomplete or mismatched result')
+            if len(runners) != len(actual) or len({str(x['n']) for x in runners}) != len(runners):
+                raise ValueError('incomplete')
+            if any(str(x['n']) not in actual or _norm(x.get('name')) != actual[str(x['n'])][0] for x in runners):
+                reason = 'identity_mismatch'
+            positions = [pos for _, pos in actual.values() if pos < 90]
+            if set(positions) != set(range(1, max(positions, default=0) + 1)) or len(positions) < 3:
+                raise ValueError('incomplete')
             rows = [dict(x, pos=actual[str(x['n'])][1]) for x in runners]
         except (ValueError, TypeError, KeyError):
-            rows = []
-        if cancelled or not rows:
-            joined.append(dict(race, excluded_reason='cancelled' if cancelled else 'incomplete_or_identity_mismatch'))
+            rows, reason = [], 'incomplete_results'
+        if cancelled or reason or not rows:
+            joined.append(dict(race, excluded_reason='cancelled' if cancelled else reason or 'incomplete_results'))
         else:
             joined.append(dict(race, rows=rows))
     return joined
@@ -141,49 +146,50 @@ def run(root, output, *, today=None, verdict_file=None):
     # Hold the lock across evaluation so concurrent runs cannot judge twice.
     with open(str(verdict_file) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        races = collect(Path(root))
         today = today or datetime.now(__import__('zoneinfo').ZoneInfo('Australia/Sydney')).date()
-        first = (today - timedelta(days=6)).isoformat()
-        recent = [r for r in races if first <= r['date'] <= today.isoformat()]
         frozen = json.loads(verdict_file.read_text(encoding='utf-8')) if verdict_file.exists() else None
-        status = {'experiment': EXPERIMENT_ID, 'start_date': START_DATE, 'target_races': TARGET_RACES,
-                  'races_collected': len(races), 'coverage': coverage(races), 'coverage_7d': coverage(recent),
-                  'coverage_7d_end': today.isoformat(), 'outcomes_visible': bool(frozen),
-                  'state': 'evaluated' if frozen else 'collecting', 'generated_at': datetime.now(timezone.utc).isoformat()}
-        if not frozen and len(races) >= TARGET_RACES:
+        if frozen:
+            status = dict(frozen['status'])
+            status.update(state='evaluated', outcomes_visible=True, evaluation=frozen['evaluation'])
+        else:
             cohort_file = verdict_file.with_suffix('.cohort.json')
+            races = json.loads(cohort_file.read_text(encoding='utf-8')) if cohort_file.exists() else collect(Path(root))
+            first = (today - timedelta(days=6)).isoformat()
+            recent = [r for r in races if first <= r['date'] <= today.isoformat()]
+            checked = races if cohort_file.exists() else join_results(races)
+            included = [r for r in checked if not r.get('excluded_reason')]
+            excluded = [r for r in checked if r.get('excluded_reason')]
+            status = {'experiment': EXPERIMENT_ID, 'start_date': START_DATE, 'target_races': TARGET_RACES,
+                      'races_collected': len(included), 'races_snapshotted': len(races),
+                      'excluded': [{'meeting': r['meeting'], 'race': r['race'],
+                                    'excluded_reason': r['excluded_reason']} for r in excluded],
+                      'coverage': coverage(races), 'coverage_7d': coverage(recent),
+                      'coverage_7d_end': today.isoformat(), 'outcomes_visible': False,
+                      'state': 'collecting', 'generated_at': datetime.now(timezone.utc).isoformat()}
             if cohort_file.exists():
-                cohort = json.loads(cohort_file.read_text(encoding='utf-8'))
+                cohort_bytes = cohort_file.read_bytes()
+                cohort = json.loads(cohort_bytes)
                 if len(cohort) != TARGET_RACES:
                     raise ValueError('frozen cohort size mismatch')
-                for race in cohort:
-                    race['meeting_path'] = Path(race['meeting_path'])
-            else:
-                checked = join_results(races)
-                excluded = [r for r in checked if r.get('excluded_reason')]
-                status['excluded'] = [{'meeting': r['meeting'], 'race': r['race'],
-                                       'excluded_reason': r['excluded_reason']} for r in excluded]
-                cohort = [r for r in checked if not r.get('excluded_reason')][:TARGET_RACES]
-                if len(cohort) < TARGET_RACES:
-                    status['state'] = 'awaiting_results'
-                    output.parent.mkdir(parents=True, exist_ok=True)
-                    output.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding='utf-8')
-                    return status
-                serial = [dict(r, meeting_path=str(r['meeting_path'])) for r in cohort]
+            elif len(included) >= TARGET_RACES:
+                cohort = [dict(r, meeting_path=str(r['meeting_path'])) for r in included[:TARGET_RACES]]
+                cohort_bytes = json.dumps(cohort, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
                 fd, temp = tempfile.mkstemp(dir=verdict_file.parent, prefix='.lpos-cohort-')
                 try:
-                    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                        json.dump(serial, fh, ensure_ascii=False)
+                    with os.fdopen(fd, 'wb') as fh:
+                        fh.write(cohort_bytes)
                         fh.flush()
                         os.fsync(fh.fileno())
                     os.link(temp, cohort_file)
                 finally:
                     os.unlink(temp)
-            joined = join_results(cohort) if cohort_file.exists() and 'checked' not in locals() else cohort
-            if joined is None or any(r.get('excluded_reason') for r in joined):
-                status['state'] = 'awaiting_results'
             else:
-                frozen = {'experiment': EXPERIMENT_ID, 'evaluation': evaluate(joined)}
+                cohort = None
+            if cohort is not None:
+                status['races_collected'] = TARGET_RACES
+                frozen = {'experiment': EXPERIMENT_ID, 'cohort_sha256': hashlib.sha256(cohort_bytes).hexdigest(),
+                          'included': [{'meeting': r['meeting'], 'race': r['race']} for r in cohort],
+                          'status': status, 'evaluation': evaluate(cohort)}
                 fd, temp = tempfile.mkstemp(dir=verdict_file.parent, prefix='.lpos-verdict-')
                 try:
                     with os.fdopen(fd, 'w', encoding='utf-8') as fh:
@@ -193,9 +199,7 @@ def run(root, output, *, today=None, verdict_file=None):
                     os.link(temp, verdict_file)
                 finally:
                     os.unlink(temp)
-                status.update(state='evaluated', outcomes_visible=True)
-        if frozen:
-            status['evaluation'] = frozen['evaluation']
+                status.update(state='evaluated', outcomes_visible=True, evaluation=frozen['evaluation'])
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding='utf-8')
     return status

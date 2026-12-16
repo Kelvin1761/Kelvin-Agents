@@ -50,3 +50,22 @@ def test_whole_meeting_rescore_rejects_started_or_unknown_race(tmp_path):
     times.write_text(json.dumps({'races': {'1': (now + timedelta(hours=1)).isoformat(),
                                              '2': (now + timedelta(hours=2)).isoformat()}}))
     assert schedule.meeting_safe_to_rescore(tmp_path)
+
+
+def test_null_start_and_write_guard(tmp_path, monkeypatch):
+    import pytest
+    from au_refresh_guard import check_refresh_write
+    path = tmp_path / 'Race_1_Logic.json'
+    path.write_text('old')
+    times = tmp_path / 'Race_Start_Times.json'
+    times.write_text(json.dumps({'races': {'1': None}}))
+    assert not schedule.meeting_safe_to_rescore(tmp_path)
+    monkeypatch.setenv('WC_AU_REFRESH_GUARD', '1')
+    with pytest.raises(RuntimeError):
+        check_refresh_write(path)
+    times.write_text(json.dumps({'races': {'1': (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}}))
+    check_refresh_write(path)
+    times.write_text(json.dumps({'races': {'1': (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}}))
+    with pytest.raises(RuntimeError):
+        check_refresh_write(path)
+    assert path.read_text() == 'old'

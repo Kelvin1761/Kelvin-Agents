@@ -289,7 +289,9 @@ def _pace_figure_coverage(horses: dict) -> dict:
 
 def _display_tags(auto: dict) -> dict:
     """Merge the live Lpos signal into the existing AU tag metadata."""
-    original = auto.get("tags") or {}
+    original = auto.get("tags")
+    if auto.get("lpos_avg4") is None or not auto.get("lpos_adj"):
+        return original if isinstance(original, dict) else {}
     tags = {k: list(v) for k, v in original.items() if isinstance(v, list)} if isinstance(original, dict) else {}
     try:
         adj = float(auto.get("lpos_adj") or 0)
@@ -327,7 +329,10 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
     tag_metadata = {"schema": "au/tags-v1", "horses": {
         str(n): {"name": h.get("horse_name"), "tags": _display_tags(h.get("python_auto") or {})}
         for n, h in horses.items()
-        if _display_tags(h.get("python_auto") or {})}}
+        if isinstance((h.get("python_auto") or {}).get("tags"), dict)
+        and "_error" not in (h.get("python_auto") or {}).get("tags")
+        or ((h.get("python_auto") or {}).get("lpos_avg4") is not None
+            and (h.get("python_auto") or {}).get("lpos_adj"))}}
     encoded_tags = base64.b64encode(json.dumps(tag_metadata, sort_keys=True,
         separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()).decode("ascii")
     lines = [
@@ -1926,7 +1931,7 @@ def _data_readout_lines(auto: dict) -> list[str]:
     『數據』錨點，唔需要喺呢度重覆一次。"""
     summary = _seven_d_summary_lines(auto)
     digest = _seven_d_matrix_digest_lines(auto)
-    if not summary and not digest and not _display_tags(auto):
+    if not summary and not digest and not (auto.get("lpos_avg4") is not None and auto.get("lpos_adj")):
         return []
     lines = list(summary) if summary else ["#### 📊 數據判讀", ""]
     lines.extend(_tag_lines(auto))
@@ -1938,6 +1943,8 @@ def _data_readout_lines(auto: dict) -> list[str]:
 def _tag_lines(auto: dict) -> list[str]:
     """標籤（`tags.py`，純顯示）：✅ 加分位／⚠️ 扣分位／📌 留意；冇入分嘅寫明（未入分）。"""
     tags = _display_tags(auto)
+    if not isinstance(tags, dict) or "_error" in tags:
+        return []
     def text(t):
         label = t["label"] + ("" if t.get("scored") else "（未入分）")
         if label.startswith("末段扣位 Lpos"):
