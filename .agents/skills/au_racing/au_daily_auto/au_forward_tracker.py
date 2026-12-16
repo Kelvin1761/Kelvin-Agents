@@ -81,6 +81,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "scheduler 夠數會自動判一次（v3 fixed_rule：live vs live＋0.10×Lpos）並凍結；睇 au-lpos-forward-status.json，"
                 "win=true 先由你決定係咪上線（要另一個改動）",
                 status_file="au-lpos-forward-status.json"),
+    ForwardTest("lpos_live_forward", "Lpos 試上線撤回監察", "EXP-20261216-08",
+                "lpos_live", 2500, "場", "v3 fixed_rule 判一次並凍結；撤回與否由 Kelvin 決定",
+                status_file="au-lpos-live-forward-status.json"),
     ForwardTest("sb_over_betfair", "頭兩選 Sportsbet 位賠明顯高過 Betfair（≥1.10 倍）紙上位注（盲測，只計數量）",
                 "EXP-20261121-31", "status_file", 1000, "注",
                 "scheduler 夠數會自動判一次（高價組 ROI CI 下限 >0 同高過其餘）並凍結；睇 au-sb-betfair-forward-status.json，"
@@ -213,6 +216,16 @@ def _default_run(cmd: list[str]) -> tuple[int, str]:
 def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run) -> dict:
     """→ {count, minimum, ready, done, error}。讀唔到就 error，唔當 ready。"""
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
+    if test.kind == "lpos_live":
+        script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_lpos_live_forward.py"
+        try:
+            rc, output = run([sys.executable, str(script), "--output", str(work_dir / test.status_file)])
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            out["error"] = f"lpos live {type(exc).__name__}"
+            return out
+        if rc:
+            out["error"] = f"lpos live rc={rc}: {output[-300:]}"
+            return out
     if test.kind == "fit_calibration":
         script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_fit_calibration_forward.py"
         try:
@@ -224,7 +237,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if rc:
             out["error"] = f"fit calibration rc={rc}: {output[-300:]}"
             return out
-    if test.kind in ("status_file", "fit_calibration"):
+    if test.kind in ("status_file", "fit_calibration", "lpos_live"):
         path = work_dir / test.status_file
         try:
             status = json.loads(path.read_text(encoding="utf-8"))

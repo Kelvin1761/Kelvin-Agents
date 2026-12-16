@@ -579,6 +579,27 @@ def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[st
     return out
 
 
+def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]:
+    """七個悉尼日子嘅賽前凍結母體；無數據唔當零覆蓋。"""
+    try:
+        from wongchoi_paths import AU_RACING
+        scripts = HERE.parent / "au_wong_choi_auto" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import au_lpos_live_forward as live
+        end = date.fromisoformat(day)
+        start = (end - timedelta(days=6)).isoformat()
+        races = [r for r in live.collect(Path(root or AU_RACING), start=max(start, live.START_DATE)) if r['date'] <= day]
+        stats = live.coverage(races)
+        if stats['lpos_share'] is None:
+            return ['ℹ️ Lpos 7 日覆蓋：賽前凍結數據不足']
+        if stats['lpos_share'] < 0.5:
+            return [f"⚠️ Lpos 7 日覆蓋 {stats['lpos_share']:.1%}（{stats['horses_with_lpos']}/{stats['horses']} 匹）低於 50%"]
+        return []
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return [f'⚠️ Lpos 7 日覆蓋讀取失敗：{type(exc).__name__}']
+
+
 def quality_issues(day: str) -> tuple[list[str], list[str]]:
     """`(阻塞, best-effort)`。
 
@@ -603,6 +624,7 @@ def quality_issues(day: str) -> tuple[list[str], list[str]]:
     advisories.extend(snapshot_headroom_advisories())
     advisories.extend(mobile_sectionals_advisories(day))
     advisories.extend(mobile_coverage_advisories(day))
+    advisories.extend(lpos_coverage_advisories(day))
     return blocking, advisories
 
 

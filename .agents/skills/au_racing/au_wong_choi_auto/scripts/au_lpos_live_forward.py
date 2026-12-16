@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""EXP-20261216-08: monitor frozen pre-race Logic; outcomes are sealed until 2,500 races."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import math
+import os
+import sys
+import tempfile
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SKILLS = HERE.parents[2]
+REPO = SKILLS.parents[1]
+for p in (HERE, SKILLS / 'shared_racing', SKILLS / 'shared_racing' / 'scripts',
+          SKILLS / 'shared_racing' / 'race_reflector' / 'scripts', REPO):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+EXPERIMENT_ID = 'EXP-20261216-08'
+START_DATE = '2026-12-16'
+TARGET_RACES = 2500
+
+
+def collect(root, start=START_DATE):
+    """Read only pre-race snapshots, never results or mutable meeting Logic."""
+    from corpus_paths import meeting_dirs
+    from live_record_exclusions import is_excluded
+    from unified_reflector_core import select_prerace_snapshot
+
+    races = []
+    for meeting in meeting_dirs(root):
+        day = meeting.name[:10]
+        if day < start or is_excluded('au', meeting.name):
+            continue
+        snapshot, created, cutoff = select_prerace_snapshot(meeting, 'au', required_glob='Race_*_Logic.json')
+        if not snapshot or not created or not cutoff or created >= cutoff:
+            continue
+        files = sorted(snapshot.glob('Race_*_Logic.json'))
+        docs = [(path, json.loads(path.read_text(encoding='utf-8'))) for path in files]
+        # Snapshots before the live implementation are outside the forward period.
+        if not any('lpos_status' in (h.get('python_auto') or {})
+                   for _, doc in docs for h in (doc.get('horses') or {}).values() if isinstance(h, dict)):
+            continue
+        for path, logic in docs:
+            number = int(path.name.split('_')[1])
+            rows = []
+            for key, horse in (logic.get('horses') or {}).items():
+                if not isinstance(horse, dict) or horse.get('scratched'):
+                    continue
+                auto = horse.get('python_auto') or {}
+                if auto.get('ability_score') is None:
+                    continue
+                # An older or partial snapshot must not be silently counted as zero coverage.
+                if auto.get('lpos_status') not in ('ok', 'no_history', 'identity_mismatch', 'no_prerace_page'):
+                    raise ValueError(f'{path}: missing Lpos status')
+                base, cand = float(auto['score_pre_lpos']), float(auto['ability_score'])
+                if not math.isfinite(base) or not math.isfinite(cand):
+                    raise ValueError(f'{path}: nonfinite score')
+                n = int(horse.get('horse_number') or key)
+                rows.append({'n': n, 'base': base, 'cand': cand, 'status': auto['lpos_status']})
+            if rows:
+                rows.sort(key=lambda row: row['n'])
+                races.append({'date': day, 'meeting': meeting.name, 'meeting_path': meeting,
+                              'race': number, 'rows': rows})
+    return sorted(races, key=lambda r: (r['date'], r['meeting'], r['race']))
+
+
+def coverage(races):
+    horses = sum(len(r['rows']) for r in races)
+    ok = sum(x['status'] == 'ok' for r in races for x in r['rows'])
+    def order(r, key):
+        return [x['n'] for x in sorted(r['rows'], key=lambda x: (-x[key], x['n']))]
+    return {'horses': horses, 'horses_with_lpos': ok, 'lpos_share': ok / horses if horses else None,
+            'races_order_changed': sum(order(r, 'base') != order(r, 'cand') for r in races)}
+
+
+def join_results(races):
+    """Only invoked after the full frozen cohort exists; incomplete results block judgment."""
+    from unified_reflector_core import find_existing_results_file, load_structured_results
+    cache, joined = {}, []
+    for race in races:
+        meeting = race['meeting_path']
+        if meeting not in cache:
+            path = find_existing_results_file('au', meeting)
+            cache[meeting] = load_structured_results('au', Path(path)) if path else {}
+        result = cache[meeting].get(race['race']) or {}
+        scratched = set(result.get('scratched_horse_numbers') or [])
+        actual = {str(x['horse_no']): int(x['placing']) for x in result.get('results') or []
+                  if x.get('horse_no') and str(x['horse_no']) not in {str(n) for n in scratched}
+                  and 0 < int(x.get('placing') or 0) < 90}
+        rows = [dict(x, pos=actual[str(x['n'])]) for x in race['rows'] if str(x['n']) in actual]
+        if len(rows) != len(actual) or len(rows) < 3 or sum(x['pos'] <= 3 for x in rows) < 3 or not any(x['pos'] == 1 for x in rows):
+            return None
+        joined.append(dict(race, rows=rows))
+    return joined
+
+
+def verdict_path():
+    from wongchoi_paths import DATA_ROOT
+    return Path(DATA_ROOT) / 'WongChoiControl' / 'forward_verdicts' / f'{EXPERIMENT_ID}.json'
+
+
+def evaluate(races):
+    from au_lpos_forward import evaluate as evaluate_existing
+    return evaluate_existing(races)
+
+
+def run(root, output, *, today=None, verdict_file=None):
+    output = Path(output)
+    verdict_file = Path(verdict_file or verdict_path())
+    verdict_file.parent.mkdir(parents=True, exist_ok=True)
+    # Hold the lock across evaluation so concurrent runs cannot judge twice.
+    with open(str(verdict_file) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        races = collect(Path(root))
+        today = today or datetime.now(__import__('zoneinfo').ZoneInfo('Australia/Sydney')).date()
+        first = (today - timedelta(days=6)).isoformat()
+        recent = [r for r in races if first <= r['date'] <= today.isoformat()]
+        frozen = json.loads(verdict_file.read_text(encoding='utf-8')) if verdict_file.exists() else None
+        status = {'experiment': EXPERIMENT_ID, 'start_date': START_DATE, 'target_races': TARGET_RACES,
+                  'races_collected': len(races), 'coverage': coverage(races), 'coverage_7d': coverage(recent),
+                  'coverage_7d_end': today.isoformat(), 'outcomes_visible': bool(frozen),
+                  'state': 'evaluated' if frozen else 'collecting', 'generated_at': datetime.now(timezone.utc).isoformat()}
+        if not frozen and len(races) >= TARGET_RACES:
+            cohort_file = verdict_file.with_suffix('.cohort.json')
+            if cohort_file.exists():
+                cohort = json.loads(cohort_file.read_text(encoding='utf-8'))
+                if len(cohort) != TARGET_RACES:
+                    raise ValueError('frozen cohort size mismatch')
+                for race in cohort:
+                    race['meeting_path'] = Path(race['meeting_path'])
+            else:
+                cohort = races[:TARGET_RACES]
+                serial = [dict(r, meeting_path=str(r['meeting_path'])) for r in cohort]
+                fd, temp = tempfile.mkstemp(dir=verdict_file.parent, prefix='.lpos-cohort-')
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                        json.dump(serial, fh, ensure_ascii=False)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.link(temp, cohort_file)
+                finally:
+                    os.unlink(temp)
+            joined = join_results(cohort)
+            if joined is None:
+                status['state'] = 'awaiting_results'
+            else:
+                frozen = {'experiment': EXPERIMENT_ID, 'evaluation': evaluate(joined)}
+                fd, temp = tempfile.mkstemp(dir=verdict_file.parent, prefix='.lpos-verdict-')
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+                        json.dump(frozen, fh, ensure_ascii=False, indent=1)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.link(temp, verdict_file)
+                finally:
+                    os.unlink(temp)
+                status.update(state='evaluated', outcomes_visible=True)
+        if frozen:
+            status['evaluation'] = frozen['evaluation']
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding='utf-8')
+    return status
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--data-root')
+    parser.add_argument('--output', required=True)
+    args = parser.parse_args(argv)
+    from au_archive_calibrator import ARCHIVE_ROOT
+    run(args.data_root or ARCHIVE_ROOT, args.output)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -49,6 +49,13 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
     """Apply only a uniquely identified, pre-jump snapshot; otherwise leave bytes alone."""
     if not LPOS_LIVE:
         return
+    horses = [h for h in logic_data.get("horses", {}).values()
+              if isinstance(h, dict) and not h.get("scratched") and isinstance(h.get("python_auto"), dict)
+              and h["python_auto"].get("ability_score") is not None]
+    for horse in horses:
+        auto = horse["python_auto"]
+        auto.update(score_pre_lpos=auto["ability_score"], lpos_avg4=None, lpos_adj=0,
+                    lpos_status="no_prerace_page")
     import au_mobile_sectionals as mobile
     from au_lpos_common import (_norm, venue_key, formguide_runs, lpos_avg4,
                                 candidate_scores, valid_prerace_snapshot)
@@ -88,8 +95,6 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
         name = _norm(runner.get("name"))
         if name:
             by_name.setdefault(name, []).append(runner)
-    horses = [h for h in logic_data.get("horses", {}).values()
-              if isinstance(h, dict) and not h.get("scratched") and isinstance(h.get("python_auto"), dict)]
     names = [_norm(h.get("horse_name")) for h in horses]
     if not horses:
         return
@@ -98,11 +103,15 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
              if n and names.count(n) == 1 and len(by_name.get(n, [])) == 1
              and str(by_name[n][0].get("number")) == str(h.get("horse_number")) else None
              for n, h in zip(names, horses)]
-    for horse, base, feat, candidate in zip(horses, bases, feats, candidate_scores(bases, feats)):
+    for horse, name, base, feat, candidate in zip(horses, names, bases, feats, candidate_scores(bases, feats)):
         auto = horse["python_auto"]
         final = round(candidate, 4)
         grade = compute_grade(final)
         auto.update(score_pre_lpos=base, lpos_avg4=feat, lpos_adj=round(final - base, 4),
+                    lpos_status=("identity_mismatch" if not name or names.count(name) != 1
+                                 or len(by_name.get(name, [])) != 1
+                                 or str(by_name[name][0].get("number")) != str(horse.get("horse_number"))
+                                 else "ok" if feat is not None else "no_history"),
                     ability_score=final, final_rank_score=final, rank_score=final, grade=grade)
         transparency = auto.get("grade_transparency") or {}
         if isinstance(transparency.get("summary"), str):

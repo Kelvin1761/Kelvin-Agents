@@ -48,7 +48,7 @@ def test_live_formula_and_csv(tmp_path, monkeypatch):
     assert 'score_pre_lpos' in render_meeting_csv([{'race_analysis': {}, 'horses': {}}, data])
 
 
-def test_disabled_missing_and_late_snapshots_are_unchanged(tmp_path, monkeypatch):
+def test_disabled_and_missing_or_late_snapshots(tmp_path, monkeypatch):
     path, data, cache, page = fixture(tmp_path, monkeypatch)
     cutoff = datetime(2026, 12, 16, 1, tzinfo=timezone.utc)
     original = copy.deepcopy(data)
@@ -61,8 +61,10 @@ def test_disabled_missing_and_late_snapshots_are_unchanged(tmp_path, monkeypatch
     page['fetched_at'] = cutoff.isoformat()
     (cache / '10.json.gz').write_bytes(gzip.compress(json.dumps(page).encode()))
     auto._apply_lpos(data, path, cutoff)
-    assert json.dumps(data) == json.dumps(original)
+    for h in data['horses'].values():
+        a = h['python_auto']
+        assert a['lpos_status'] == 'no_prerace_page'
+        assert a['score_pre_lpos'] == a['ability_score'] and a['lpos_adj'] == 0
     (cache / '10.json.gz').unlink()
     auto._apply_lpos(data, path, cutoff)
-    assert json.dumps(data) == json.dumps(original)
-    assert render_race_csv(copy.deepcopy(data)) == old_csv
+    assert all(h['python_auto']['lpos_status'] == 'no_prerace_page' for h in data['horses'].values())
