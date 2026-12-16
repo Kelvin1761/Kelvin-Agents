@@ -445,6 +445,8 @@ def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path |
     if leg.get("implied_p") is not None:
         pre_leg["implied_p_raw_vigged"] = leg.get("implied_p")     # 未去水，唔准直接同 model_p 比
     pre_leg["devig_p"] = _nba_devig_p(leg)
+    # Review legs are reconstructed from settled records, not a verified pre-game seal.
+    pre_leg["decision_context"] = {k: "未封存" for k in ("對手", "傷兵", "樣本明細")}
     if why:
         pre_leg["why"] = {k: v for k, v in why.items() if k not in NBA_PRE_WHY_DROP}
     label = leg.get("selection") or f"{leg.get('player')} {leg.get('market')} {leg.get('line')}"
@@ -556,12 +558,26 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
                 pass  # Old databases may not have the snapshot table.
             finally:
                 con.close()
+    # A featured pick freezes the exact quote used for pricing. Verify its
+    # identity, price and both observation times against that frozen decision.
+    if frozen is not None and isinstance(quote, dict) and decided and start:
+        identity = (("market_key", "feed_market_key"), ("market_name", "feed_market_name"),
+                    ("selection_name", "feed_selection_name"), ("line", "feed_line"))
+        observed, created = timestamp(quote.get("fetched_at")), timestamp(quote.get("created_at"))
+        if (all(source.get(prop) is not None for _, prop in identity if prop != "feed_line")
+                and all(quote.get(q) == source.get(prop) for q, prop in identity)
+                and quote.get("match_id") == row["match_id"]
+                and quote.get("odds") == row["first_odds"]
+                and observed and created and observed <= priced and created <= priced
+                and observed <= decided and created <= decided and observed < start and created < start):
+            candidates = [(observed, created, quote.get("id"), quote["odds"])]
     if candidates:
         pre["odds"] = min(candidates)[3]
     else:
         pre.pop("market_prob_fair", None)
         pre["odds_status"] = "賠率時點未核實"
     pre["data_quality_score"] = evidence.get("data_quality_score")
+    pre["quality_details"] = "缺項及扣分明細未封存"
     pre["features"] = [{k: x.get(k) for k in ("player_id", "data_quality_score", "created_at")}
                        for x in (evidence.get("features") or []) if isinstance(x, dict)]
     # Existing seals are immutable, hash-checked and contain the decision-time fixture snapshot.
