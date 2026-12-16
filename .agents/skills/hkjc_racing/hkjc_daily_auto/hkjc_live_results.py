@@ -185,6 +185,41 @@ def _write(path: Path, payload: dict) -> None:
     os.replace(temp, path)
 
 
+def _launch_odds(meeting_dir: Path, day: str, venue: str, *, label: str = "", missing_race: int | None = None) -> None:
+    """Start a detached worker; never wait for network, locks or notifications."""
+    script = PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_race_extractor/scripts/hkjc_odds_capture.py"
+    cmd = [sys.executable, str(script), "--date", day, "--venue-code",
+           "ST" if venue == "ShaTin" else "HV", "--meeting-dir", str(meeting_dir),
+           "--live-state", str(live_dir() / f"{day}-{venue}.odds-state.json")]
+    cmd += ["--missing-race", str(missing_race)] if missing_race is not None else ["--label", label]
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as output:
+            subprocess.Popen(cmd, start_new_session=True, stdout=output, stderr=output)
+    except OSError as exc:
+        log(f"HKJC odds worker 啟動失敗：{exc}")
+
+
+def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datetime) -> None:
+    """Queue due captures; the worker owns locking, state and alerts."""
+    if now.tzinfo is None:
+        raise ValueError("live odds requires an aware time")
+    now = now.astimezone(HK)
+    day = meeting_dir.name[:10]
+    if day != now.date().isoformat() or os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") == "0":
+        return
+    venue = next(v for v in VENUE_ZH if v in meeting_dir.name)
+    for card in meeting_dir.glob("* Race * 排位表.md"):
+        number = re.search(r"Race (\d+) 排位表", card.name)
+        if number and int(number.group(1)) not in starts:
+            _launch_odds(meeting_dir, day, venue, missing_race=int(number.group(1)))
+    for race, start in starts.items():
+        remaining = (start - now).total_seconds()
+        for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60)):
+            if lower <= remaining <= upper:
+                _launch_odds(meeting_dir, day, venue, label=f"live_{name}_R{race}")
+
+
 def tick(now: datetime, *, fetch=None, deploy=None, provisional=None) -> dict:
     """One pass over every live meeting; returns what happened (for logs and tests)."""
     if fetch is None:
@@ -194,6 +229,7 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None) -> dict:
     for meeting_dir in meeting_dirs(now):
         day, venue = meeting_dir.name[:10], next(v for v in VENUE_ZH if v in meeting_dir.name)
         starts = race_starts(meeting_dir)
+        capture_live_odds(meeting_dir, starts, now)
         if not starts:
             continue
         results_path, state_path = live_dir() / f"{day}.json", live_dir() / f"{day}.state.json"

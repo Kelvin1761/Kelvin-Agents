@@ -161,7 +161,7 @@ def _price(value) -> float | None:
         price = float(str(value).strip())
     except (TypeError, ValueError):
         return None
-    return price if price > 0 else None
+    return price if math.isfinite(price) and price > 0 else None
 
 
 def parse_pools(payload: dict) -> dict[str, dict]:
@@ -212,7 +212,7 @@ def _atomic_write(path: Path, payload: dict) -> None:
             os.unlink(temp)
 
 
-def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
+def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
                    races: dict[str, dict], label: str,
                    captured_at: datetime | None = None) -> Path:
     """追加一個快照入 `HKJC_Odds_History.json`。舊快照永遠唔會被改寫。"""
@@ -240,6 +240,10 @@ def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code:
             "scoring_input": False,
             "snapshots": [],
         }
+    target = re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label)
+    if target and any(s.get("label") == label and target.group(1) in (s.get("races") or {})
+                      for s in doc["snapshots"] if isinstance(s, dict)):
+        return path
     at = captured_at or datetime.now().astimezone()
     doc["snapshots"].append({
         "captured_at": at.isoformat(timespec="seconds"),
@@ -251,6 +255,18 @@ def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code:
     return path
 
 
+def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
+                   races: dict[str, dict], label: str,
+                   captured_at: datetime | None = None) -> Path:
+    """Serialize history read/append/write across lineup and live processes."""
+    meeting_dir.mkdir(parents=True, exist_ok=True)
+    with (meeting_dir / ".hkjc-odds-history.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _write_snapshot_unlocked(meeting_dir, race_date=race_date, venue=venue,
+                                        venue_code=venue_code, races=races, label=label,
+                                        captured_at=captured_at)
+
+
 def _capture_win_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,
                     label: str, getter: Callable[[str], bytes] | None = None,
                     captured_at: datetime | None = None) -> dict:
@@ -260,6 +276,13 @@ def _capture_win_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue
     （賽後）。兩者都唔寫檔、唔當失敗 —— 收市價賽果頁已經有，唔使重複影。
     """
     races = parse_pools(fetch_pools(race_date, venue_code, getter=getter))
+    target = re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label)
+    if target:
+        race = races.get(target.group(1), {})
+        runners = race.get("runners", {}).values()
+        if (not race.get("pre_race") or not any(r.get("win") for r in runners)
+                or not any(r.get("place") for r in race.get("runners", {}).values())):
+            raise OddsCaptureError(f"R{target.group(1)} WIN/PLA unavailable")
     if not races:
         return {"status": "not_open", "races": 0, "runners": 0, "pre_race_races": 0}
     if not any(r["pre_race"] for r in races.values()):
@@ -272,8 +295,49 @@ def _capture_win_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue
         "races": len(races),
         "runners": sum(len(r["runners"]) for r in races.values()),
         "pre_race_races": sum(1 for r in races.values() if r["pre_race"]),
+        "selling_race_numbers": [n for n, r in races.items() if r["pre_race"]],
         "path": str(path),
     }
+
+
+def live_worker(args) -> int:
+    """One meeting lock protects worker state and prevents overlapping network calls."""
+    daily = Path(__file__).resolve().parents[2] / "hkjc_daily_auto"
+    sys.path.insert(0, str(daily))
+    from hkjc_daily_schedule import capture_prerace_odds, notify, log
+    args.live_state.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = args.live_state.with_suffix(".lock")
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        try:
+            state = json.loads(args.live_state.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            state = {}
+        venue = "ShaTin" if args.venue_code.upper() == "ST" else "HappyValley"
+        if args.missing_race is not None:
+            missing = state.setdefault("missing_start_times", {})
+            key = str(args.missing_race)
+            if key not in missing:
+                message = f"HKJC {args.date} {venue} R{key} 排位表缺開跑時間，未能安排臨場抓價，請補抓排位表。"
+                log(f"WARNING: {message}")
+                missing[key] = datetime.now().astimezone().isoformat()
+                _atomic_write(args.live_state, state)
+                notify(f"⚠️ {message}")
+            return 0
+        done = state.setdefault("live_odds_done", {})
+        if args.label in done:
+            return 0
+        meeting = {"date": args.date, "venue": venue, "course": args.venue_code.upper()}
+        result = capture_prerace_odds(state, args.live_state, meeting, args.meeting_dir,
+                                      args.label, capture=capture_meeting)
+        if result.get("status") == "ok":
+            done[args.label] = datetime.now().astimezone().isoformat()
+            _atomic_write(args.live_state, state)
+            return 0
+        return 1
 
 
 
@@ -340,6 +404,9 @@ def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
                    "source": "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)",
                    "scoring_input": False, "snapshots": []}
         # 壞檔不覆蓋，留待人手處理。
+        if re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label) and any(
+                isinstance(s, dict) and s.get("label") == label for s in doc["snapshots"]):
+            return  # 臨場標籤已寫過：WIN 重試唔再重複追加組合價（Astra r3）
         at = captured_at or datetime.now().astimezone()
         doc["snapshots"].append({"captured_at": at.isoformat(timespec="seconds"),
                                  "label": label, "races": races})
@@ -365,7 +432,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--venue-code", required=True, choices=("ST", "HV", "st", "hv"))
     parser.add_argument("--meeting-dir", type=Path, required=True)
     parser.add_argument("--label", default="manual")
+    parser.add_argument("--live-state", type=Path)
+    parser.add_argument("--missing-race", type=int)
     args = parser.parse_args(argv)
+    if args.live_state is not None:
+        return live_worker(args)
     code = args.venue_code.upper()
     try:
         result = capture_meeting(
