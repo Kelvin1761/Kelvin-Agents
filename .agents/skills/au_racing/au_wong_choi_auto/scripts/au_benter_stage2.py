@@ -17,6 +17,10 @@ import devig
 import model_probability
 
 
+
+# 入位 arm 代碼版本：改計算邏輯就要升（tracker 混版本唔判，Astra r3）
+PLACE_CODE_VERSION = 'place-code-v1'
+
 def normalise_name(name: str) -> str:
     """Matching only; reject duplicate normalized names rather than guessing."""
     name = re.sub(r'\s*\([A-Za-z]{2,3}\)\s*$', '', name.strip())
@@ -211,6 +215,96 @@ def combine(f: dict[str, float] | None, market: dict[str, float], alpha: float, 
     return {n: x / total for n, x in zip(nums, weights)}
 
 
+def place_market_probs(prices: dict[str, float], k: int) -> dict[str, float]:
+    if isinstance(k, bool) or k not in (2, 3) or len(prices) <= k:
+        raise ValueError('invalid number of places')
+    result = devig.odds_ratio(list(prices.values()), target_sum=k, allow_underround=True)
+    return dict(zip(prices, result.probabilities))
+
+
+def place_combine(f: dict[str, float], market: dict[str, float], alpha: float, beta: float, k: int):
+    """Binary logits with a race intercept forcing the expected number of places to K."""
+    if (set(f) != set(market) or isinstance(k, bool) or k not in (2, 3)
+            or len(f) <= k or not all(math.isfinite(x) for x in (alpha, beta))):
+        raise ValueError('invalid field, places or coefficients')
+    if any(not math.isfinite(float(v)) or not 0 < float(v) < 1 for d in (f, market) for v in d.values()):
+        raise ValueError('invalid probabilities')
+    if abs(sum(market.values()) - k) > 1e-6:
+        raise ValueError('market does not sum to places')
+    if alpha == 0 and beta == 1:
+        return dict(market)
+    names = list(market)
+    z = [alpha * math.log(f[n] / (1 - f[n])) + beta * math.log(market[n] / (1 - market[n])) for n in names]
+    def sigmoid(x):
+        return 1 / (1 + math.exp(-max(-700, min(700, x))))
+    lo, hi = -max(z) - 100, -min(z) + 100
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if sum(sigmoid(x + mid) for x in z) < k:
+            lo = mid
+        else:
+            hi = mid
+    return {n: sigmoid(x + (lo + hi) / 2) for n, x in zip(names, z)}
+
+
+def betfair_place_quote(win: dict, places: list[dict], snapshots: list[dict], names: list[str]) -> dict:
+    """Pair an unambiguous WIN event and start with its PLACE catalogue."""
+    try:
+        if win.get('type') != 'WIN' or not win.get('event_id'):
+            return {'status': 'no_match'}
+        found = [p for p in places if p.get('type') == 'PLACE'
+                 and p.get('event_id') == win['event_id'] and _time(p['start']) == _time(win['start'])]
+        if len(found) != 1:
+            return {'status': 'no_match'}
+        place = found[0]
+        # The WIN quote matcher performs identical field, cutoff and price checks.
+        quote = betfair_quote({**place, 'type': 'WIN'}, snapshots, names)
+        if quote['status'] == 'ok':
+            selected = [s for s in snapshots if s.get('market') == place['market'] and s.get('ts') == quote['ts']]
+            if len(selected) != 1:
+                return {'status': 'no_match'}
+            k = selected[0].get('winners')
+            if isinstance(k, bool) or k not in (2, 3):
+                return {'status': 'no_match'}
+            quote['pi'] = place_market_probs(quote['prices'], k)
+            quote['k'] = k
+        return quote
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {'status': 'no_match'}
+
+
+def place_coefficients(history: list[dict], prior_days: list[str], target_day: str):
+    """Fit race-mean binary log-loss, retaining the WIN arm's seven-day cadence."""
+    days = sorted(set(prior_days))
+    target = date.fromisoformat(target_day)
+    if any(date.fromisoformat(d) >= target for d in days):
+        raise ValueError('calendar must be strictly prior')
+    warmup = {'alpha': 0.0, 'beta': 1.0, 'version': 'warmup', 'fit_until': None}
+    if len(days) < 20:
+        return warmup
+    count = 20 + ((len(days) - 20) // 7) * 7
+    fit_until = days[count - 1]
+    train = [r for r in history if r['day'] in days[:count]]
+    if not train:
+        return {**warmup, 'version': 'insufficient_fit', 'fit_until': fit_until}
+    from scipy.optimize import minimize
+    def loss(x):
+        total = 0.0
+        for row in train:
+            p = place_combine(row['f'], row['pi'], float(x[0]), float(x[1]), row['k'])
+            placed = row['placed']
+            if len(set(placed)) < row['k'] or not set(placed).issubset(p):
+                raise ValueError('ambiguous placement')
+            total -= sum(math.log(max(1e-15, v if n in placed else 1 - v))
+                         for n, v in p.items()) / len(p)
+        return total / len(train)
+    result = minimize(loss, [0.0, 1.0], method='BFGS')
+    if not result.success or not all(math.isfinite(float(v)) for v in result.x):
+        raise ValueError('MLE did not converge')
+    return {'alpha': float(result.x[0]), 'beta': float(result.x[1]),
+            'version': f'mle-{fit_until}', 'fit_until': fit_until}
+
+
 def coefficients(history: list[dict], prior_days: list[str], target_day: str):
     """Refit every seven race days, using only outcomes before the refit day.
 
@@ -289,6 +383,153 @@ def retry_days(root: Path, day: date) -> list[date]:
                            if latest.get((day - timedelta(days=i)).isoformat()) == 'offline'])
 
 
+def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str]) -> dict:
+    """Read and hash the exact recorder prefixes used to pair WIN and PLACE."""
+    folder = Path(log_root) / race_day
+    try:
+        cat_raw = (folder / 'catalogue.jsonl').read_bytes()
+        snap_raw = (folder / 'snapshots.jsonl').read_bytes()
+        cats = [json.loads(line) for line in cat_raw.splitlines() if line.strip()]
+        snaps = [json.loads(line) for line in snap_raw.splitlines() if line.strip()]
+        wins = [c for c in cats if c.get('type') == 'WIN'
+                and normalise_name(c.get('venue', '')) == normalise_name(venue)
+                and re.match(r'^R' + str(int(race)) + r'\b', c.get('name', ''), re.I)
+                and _time(c['start']).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() == race_day]
+        if len(wins) != 1:
+            return {'status': 'no_match'}
+        result = betfair_place_quote(wins[0], cats, snaps, names)
+        result.update(catalogue_path=str(folder / 'catalogue.jsonl'),
+                      snapshots_path=str(folder / 'snapshots.jsonl'),
+                      catalogue_sha256=hashlib.sha256(cat_raw).hexdigest(),
+                      snapshots_sha256=hashlib.sha256(snap_raw).hexdigest(),
+                      catalogue_bytes=len(cat_raw), snapshots_bytes=len(snap_raw))
+        return result
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return {'status': 'no_match'}
+
+
+def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
+                       early_path, early_time, log_root, old_predictions, old_results, predictions):
+    import au_early_prices
+    from au_racing_engine.market_reference import places_paid
+    names = [x['horse_name'] for x in rows]
+    by_name = {x['horse_name']: x for x in rows}
+    venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
+    bf = betfair_place_files(log_root, day_s, venue, race, names)
+    arms = []
+    if bf['status'] == 'ok' and created.timestamp() * 1000 <= bf['ts']:
+        arms.append(('bf_place_t10', bf['pi'], bf['k'], bf))
+    k = places_paid(len(rows))
+    if early_path and early_time and created <= early_time and k:
+        prices = au_early_prices.early_prices(early_path, day_s, market='Sportsbet-FixedPlace').get(str(race), {})
+        if set(prices) == {str(x['horse_no']) for x in rows}:
+            try:
+                sp = {x['horse_name']: prices[str(x['horse_no'])] for x in rows}
+                arms.append(('sb_place_early', place_market_probs(sp, k), k,
+                             {'prices': sp, 'captured_at': early_time.isoformat(),
+                              'odds_path': str(early_path), 'odds_sha256': hashlib.sha256(early_path.read_bytes()).hexdigest()}))
+            except (ValueError, TypeError, OverflowError):
+                pass
+    written = 0
+    for arm, pi, k, source in arms:
+        calibration = (model_probability.top2_params_before(prior, day_s, 'au', warmup=20)
+                       if k == 2 else model_probability.params_before(prior, day_s, 'au', warmup=20))
+        if calibration.get('status') != 'ok':
+            continue
+        if not calibration.get('fit_until') or calibration['fit_until'] >= day_s:
+            raise ValueError('place calibration is not strictly prior')
+        abilities = {n: float(by_name[n]['ability_score']) for n in pi}
+        values = list(abilities.values())
+        if not all(math.isfinite(v) for v in values):
+            continue
+        probs = (model_probability.top2_probs(values, calibration) if k == 2
+                 else model_probability.top3_probs(values, calibration, 'au'))
+        f = dict(zip(abilities, map(float, probs)))
+        settled = {(r['meeting'], str(r['race']), r.get('arm')): r for r in old_results
+                   if r.get('day', '') < day_s and r.get('status') == 'matched'}
+        train = []
+        for old in old_predictions:
+            result = settled.get((old.get('meeting'), str(old.get('race')), arm))
+            if old.get('arm') == arm and old.get('day', '') < day_s and result:
+                train.append({'day': old['day'], 'f': old['f'], 'pi': old['pi'],
+                              'k': old['k'], 'placed': result['placed']})
+        coef = place_coefficients(train, sorted({r['day'] for r in train}), day_s)
+        if coef['version'] == 'warmup' and not coef['fit_until']:
+            # Warmup has no coefficient fit; record the calibration's prior cutoff.
+            coef['fit_until'] = calibration['fit_until']
+        p = place_combine(f, pi, coef['alpha'], coef['beta'], k)
+        n = next(iter(p))
+        delta = (math.log(p[n] / (1 - p[n])) - coef['alpha'] * math.log(f[n] / (1 - f[n]))
+                 - coef['beta'] * math.log(pi[n] / (1 - pi[n])))
+        record = {'day': day_s, 'meeting': meeting.name, 'race': race, 'arm': arm, 'k': k,
+                  'protocol': 'benter-place-v1', 'code_version': PLACE_CODE_VERSION,
+                  'f': f, 'pi': pi, 'p': p, 'abilities': abilities, 'params': calibration,
+                  'field': {str(x['horse_no']): x['horse_name'] for x in rows},
+                  'coefficients': {**coef, 'delta': delta}, 'snapshot': str(snap),
+                  'snapshot_created_at': created.isoformat(), 'snapshot_sha256': hashes, 'source': source}
+        written += append_once(predictions, record)
+    return written
+
+
+def _settle_places(day_s, meeting, races, results, predictions, results_path):
+    for prediction in _read_rows(predictions):
+        if prediction.get('day') != day_s or prediction.get('meeting') != meeting.name or prediction.get('arm') not in ('bf_place_t10', 'sb_place_early'):
+            continue
+        race = prediction['race']
+        try:
+            coef = prediction['coefficients']
+            expected = place_combine(prediction['f'], prediction['pi'], float(coef['alpha']),
+                                     float(coef['beta']), prediction['k'])
+            sealed_p = prediction['p']
+            if (set(sealed_p) != set(expected) or any(
+                    not math.isfinite(float(sealed_p[n])) or abs(float(sealed_p[n]) - expected[n]) > 1e-9
+                    for n in expected)):
+                raise ValueError('sealed probability mismatch')
+        except (KeyError, TypeError, ValueError, OverflowError):
+            append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                      'arm': prediction['arm'], 'k': prediction.get('k'),
+                                      'status': 'settle_error'})
+            continue
+        result = results.get(race, results.get(str(race), {}))
+        rows = result.get('results', [])
+        field = prediction.get('field') or {}
+        sealed = set(prediction['pi'])
+        scratches = {str(n) for n in result.get('scratched_horse_numbers', [])}
+        scratched_names = {normalise_name(str(n)) for n in result.get('scratched_horse_names', [])}
+        void = any(str(n) in scratches or normalise_name(name) in scratched_names
+                   for n, name in field.items() if name in sealed)
+        matches = {str(n): [row for row in rows if str(row.get('horse_no')) == str(n)]
+                   for n, name in field.items() if name in sealed}
+        valid_field = (len(field) == len(sealed) and set(field.values()) == sealed
+                       and all(len(matches[str(n)]) == 1
+                               and normalise_name(str(matches[str(n)][0].get('horse_name') or '')) == normalise_name(name)
+                               for n, name in field.items()))
+        if void or not valid_field:
+            append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                      'arm': prediction['arm'], 'k': prediction['k'],
+                                      'status': 'void' if void else 'settle_error'})
+            continue
+        placed = []
+        valid = True
+        for row in rows:
+            pos = row.get('placing')
+            if not isinstance(pos, int) or isinstance(pos, bool) or pos < 1 or pos > prediction['k']:
+                continue
+            name = field.get(str(row.get('horse_no')))
+            if not name or name not in prediction['pi'] or normalise_name(str(row.get('horse_name') or '')) != normalise_name(name) or name in placed:
+                valid = False
+                break
+            placed.append(name)
+        if valid and len(placed) >= prediction['k']:
+            append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                      'arm': prediction['arm'], 'k': prediction['k'],
+                                      'status': 'matched', 'placed': placed})
+        else:
+            append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                      'arm': prediction['arm'], 'k': prediction['k'],
+                                      'status': 'settle_error'})
+
+
 def run_day(day: date | str, *, data_root: Path | None = None,
             output_root: Path | None = None, log_root: Path | None = None) -> dict:
     """Reconstruct only observable pre-cutoff inputs; never use results for the field."""
@@ -323,7 +564,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
     results_path = out / 'AU_Benter_Stage2_Results.jsonl'
     old_predictions = _read_rows(predictions)
     old_results = _read_rows(results_path)
-    settled = {(r['meeting'], str(r['race'])): r for r in old_results if r.get('day', '') < day_s and r.get('status') == 'matched'}
+    settled = {(r['meeting'], str(r['race'])): r for r in old_results if r.get('day', '') < day_s and r.get('status') == 'matched' and not r.get('arm')}
     odds_index = au_early_prices.odds_index(root)
     written = 0
     for meeting, snap, created, races in snapshots:
@@ -385,6 +626,8 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                           'snapshot': str(snap), 'snapshot_created_at': created.isoformat(),
                           'snapshot_sha256': hashes, 'source': source}
                 written += append_once(predictions, record)
+            written += _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
+                                          early_path, early_time, log_root, old_predictions, old_results, predictions)
         # Settlement is deliberately read only after all predictions in this meeting.
         result_file = core.find_existing_results_file('au', meeting)
         if result_file:
@@ -402,5 +645,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                 else:
                     append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
                                 'status': 'unmatched'})
+            _settle_places(day_s, meeting, races, core.load_structured_results('au', result_file),
+                           predictions, results_path)
     _status(out, day_s, 'ok')
     return {'day': day_s, 'status': 'ok', 'written': written}

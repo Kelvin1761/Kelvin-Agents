@@ -130,6 +130,32 @@ def top3_probs(abilities, params: dict, platform: str) -> np.ndarray:
     return 1 / (1 + np.exp(-np.clip(z, -30, 30)))
 
 
+def top2_params_before(races: list[dict], target_date: str, platform: str, warmup: int = WARMUP_DAYS) -> dict:
+    """Fit the same logistic architecture as top3, with top-two labels and logit(2/N)."""
+    train = [r for r in eligible(races, platform) if r['date'] < target_date
+             and len(r['rows']) > 2 and sum(x['pos'] <= 2 for x in r['rows']) == 2]
+    days = sorted({r['date'] for r in train})
+    base = {'fit_until': days[-1] if days else None, 'n_races': len(train), 'n_days': len(days)}
+    if len(days) < warmup:
+        return {**base, 'status': 'insufficient'}
+    xs, ys = [], []
+    for race in train:
+        abilities = np.array([x['ability'] for x in race['rows']], float)
+        xs.append(np.column_stack([abilities - abilities.mean(),
+                                   np.full(len(abilities), np.log(2 / (len(abilities) - 2)))]))
+        ys.append(np.array([int(x['pos'] <= 2) for x in race['rows']]))
+    a, alpha, gamma = L._fit(np.concatenate(xs), np.concatenate(ys))
+    return {**base, 'status': 'ok', 'a': float(a), 'alpha': float(alpha), 'gamma': float(gamma)}
+
+
+def top2_probs(abilities, params: dict) -> np.ndarray:
+    r = np.asarray(abilities, float)
+    if len(r) <= 2:
+        raise ValueError('top2 requires more than two runners')
+    z = params['a'] + params['alpha'] * (r - r.mean()) + params['gamma'] * np.log(2 / (len(r) - 2))
+    return 1 / (1 + np.exp(-np.clip(z, -30, 30)))
+
+
 def win_probs(abilities, beta: float) -> np.ndarray:
     r = np.asarray(abilities, float)
     z = beta * (r - r.mean())

@@ -737,3 +737,5 @@
 - [EXP-20261216-13](EXP-20261216-13-hkjc-benter-clogit-weights-protocol.md) — HKJC Benter offset 維度及 leaf 權重：**REJECT（Opus 12-16）**，v5.2 Δll −0.00014 [−0.00028,+0.00001]、市場尺 FAIL；擬合權重≈現行 → 權重唔係瓶頸；17 leaf 臂因共線延後。
 - [EXP-20261216-13](EXP-20261216-13-hkjc-benter-clogit-weights-protocol.md) — HKJC Benter offset 維度及 leaf 權重：dev 預先登記，待研究。
 - [EXP-20261216-14](EXP-20261216-14-au-benter-stage2-shadow-protocol.md) — AU Benter 雙截點 shadow 協議；60 個合資格賽日先判。
+
+- [EXP-20261216-19](EXP-20261216-19-au-benter-place-shadow.md) — AU Benter 入位雙截點 shadow；各臂 60 個合資格賽日判一次。

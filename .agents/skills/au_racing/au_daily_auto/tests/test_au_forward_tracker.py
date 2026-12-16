@@ -115,7 +115,7 @@ def test_benter_settled_days_and_one_notification(tmp_path, monkeypatch):
     def write(name, rows):
         (tmp_path / name).write_text(''.join(json.dumps(r) + '\n' for r in rows))
     write('AU_Benter_Stage2.jsonl', pred)
-    write('AU_Benter_Stage2_Results.jsonl', res[:59])
+    write('AU_Benter_Stage2_Results.jsonl', res[:59] + [{**res[0], 'arm': 'sb_place_early'}])
     item = next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_stage2')
     pushed = []
     push = lambda text: (pushed.append(text), True)[1]
