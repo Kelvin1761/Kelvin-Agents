@@ -1152,6 +1152,7 @@ def evaluate(
         devig_close = two_way[-1] if two_way else (close if close and close.get("complement_price") else None)
         legs.append({
             "key": key, "market": key[3], "picked": bool(model.get("picked")), "y": y,
+            "snapshot_created_at": model.get("snapshot_created_at"),
             "outcome": settlement.get("outcome") if settlement else None,
             "minutes": settlement.get("minutes") if settlement else None,
             "probability_model_id": probability_model_id(model),

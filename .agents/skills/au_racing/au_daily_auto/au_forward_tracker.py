@@ -11,6 +11,7 @@ send me a telegram message」。HKJC 同類機制：`hkjc_forward_tracker.py`。
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,9 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("wet_cohort", "濕地好手模型殘差 forward", "EXP-20261216-03",
+                "wet_cohort", 4107, "匹", "已凍結判決；查看狀態，不自動改模型",
+                status_file="au-wet-cohort-forward-status.json"),
     ForwardTest("fit_calibration", "人馬合拍純校準 forward", "EXP-20261208-02",
                 "fit_calibration", 2100, "匹", "已凍結判決，查看狀態及結果；不自動改模型",
                 status_file="au-fit-calibration-forward-status.json", ready_from_status=True),
@@ -216,6 +220,10 @@ def _default_run(cmd: list[str]) -> tuple[int, str]:
 def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run) -> dict:
     """→ {count, minimum, ready, done, error}。讀唔到就 error，唔當 ready。"""
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
+    if test.kind == "wet_cohort":
+        import au_cohort_residual_forward as wet
+        root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
+        wet.update(root / "reviews" / "au", work_dir / test.status_file)
     if test.kind == "lpos_live":
         script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_lpos_live_forward.py"
         try:
@@ -237,7 +245,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if rc:
             out["error"] = f"fit calibration rc={rc}: {output[-300:]}"
             return out
-    if test.kind in ("status_file", "fit_calibration", "lpos_live"):
+    if test.kind in ("status_file", "fit_calibration", "lpos_live", "wet_cohort"):
         path = work_dir / test.status_file
         try:
             status = json.loads(path.read_text(encoding="utf-8"))

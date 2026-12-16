@@ -37,6 +37,10 @@ class ForwardTest:
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    # Kelvin 12-16 破例批准；只監察假設，唔改模型。
+    ForwardTest("hyp_midband", "40–60% 模型機率殘差（紙上、未入分）", "EXP-20261216-04",
+                "docs/experiments/patches/nba_hyp_midband_forward/evaluate.py", "H_MIDBAND",
+                "紙上假設驗證，由 Kelvin 決定下一步", cohort=("40–60%",), direction="model_under"),
     ForwardTest("3pm_bb", "三分 beta-binomial shadow", "EXP-20261212-02", "docs/experiments/patches/nba_3pm_bb/evaluate.py", "3PM_BB", "建議上線或交 Kelvin 決定時，另開 2,000 腿撤回 forward；CI 下界 > 0 即撤回"),
     ForwardTest("hyp_gap", "模型低過市場隱含 ≥5pp 嘅腿（紙上、未入分）", "EXP-20261208-01", "docs/experiments/patches/nba_hyp_gap_forward/evaluate.py", "H_GAP", "紙上假設驗證；由 Kelvin 決定下一步", cohort=("gap:模型低過模型時隱含 ≥5pp",), direction="model_under"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
@@ -490,7 +494,7 @@ def _verdict(result: dict) -> str:
         return str(result.get("verdict", "未有判決"))
     if result.get("status") == "not_ready":
         return "未夠數"
-    if result.get("test") in ("AST", "FG3", "H_GAP"):
+    if result.get("test") in ("AST", "FG3", "H_GAP", "H_MIDBAND"):
         return {"supported": "SUPPORTED", "rejected": "REJECT", "undecided": "UNDECIDED"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("MP", "SC"):
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
@@ -553,7 +557,7 @@ def _numbers(test: ForwardTest, result: dict) -> str:
                 f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
     if test.test == "3PM_BB":
         return f"{result.get('n_legs')} 腿、{result.get('days')} 日；log-loss 差 {result['primary_delta']:+.4f} [{ci[0]:+.4f}, {ci[1]:+.4f}]"
-    if test.test == "H_GAP":
+    if test.test in ("H_GAP", "H_MIDBAND"):
         return f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
@@ -771,7 +775,7 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
         return fb.row(test.key, test.label, test.experiment, count=item.get("persist_player_games"),
                       minimum=cp.get("persist_player_games"), unit="場次", status=status,
                       note=f"{item.get('days', 0)}／{cp.get('days', 0)} 日；係數 {item.get('coefficient_version', '未知')}", verdict=verdict)
-    if test.test in ("AST", "FG3", "H_GAP"):
+    if test.test in ("AST", "FG3", "H_GAP", "H_MIDBAND"):
         return fb.row(test.key, test.label, test.experiment, count=item.get("days"), minimum=cp.get("days"),
                       unit="日", status=status,
                       note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
@@ -825,7 +829,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("MP", "SC"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("M", "S2", "RC", "AST", "FG3", "H_GAP"):
+        elif test.test in ("M", "S2", "RC", "AST", "FG3", "H_GAP", "H_MIDBAND"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"{item.get('flagged_legs')}/{item['checkpoint']['flagged_legs']} 腿"
                          + (" ✅" if item.get("ready") else ""))
