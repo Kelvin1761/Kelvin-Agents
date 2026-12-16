@@ -26,9 +26,9 @@ def places(field_size: int) -> int:
     return 2 if field_size <= 6 else 3
 
 
-def select_quote(history: dict, race: int, start):
+def select_quote(history: dict, race: int, start, *, cutoff=None):
     # Select the same latest eligible snapshot as WIN, then demand both pools sell.
-    quote = win.select_quote(history, race, start)
+    quote = win.select_quote(history, race, start, cutoff=cutoff)
     if quote is None or quote['pool'].get('place_status') != 'START_SELL':
         return None
     return quote
@@ -183,6 +183,40 @@ def fit_records(records, target_day, model_version, root):
     return coefficients(history, [x['day'] for x in history], target_day)
 
 
+def compute_stage2(arm, meeting, race, cutoff):
+    """Compute PLA from supplied evidence; never write or discover files."""
+    if arm != 'hkjc_pla_t10':
+        raise ValueError('invalid arm')
+    scored = race['scored']
+    model_version = meeting['model_version']
+    if any(x['model_id'] != model_version or not x['name'] for x in scored.values()):
+        raise ValueError('invalid model field or version')
+    names = {str(n): x['name'] for n, x in scored.items()}
+    k = places(len(names))
+    if len(set(names.values())) != len(names):
+        raise ValueError('duplicate names')
+    try:
+        f = model_probabilities(meeting['model'], meeting['prior'], meeting['day'], model_version,
+                                {str(n): x['ability'] for n, x in scored.items()})
+    except ValueError as exc:
+        if not meeting.get('allow_uncalibrated') or str(exc) != 'insufficient strictly prior same-model training':
+            raise
+        f = None
+    quote = select_quote(meeting['history'], int(race['number']), race['post'], cutoff=cutoff)
+    if quote is None or race['created'] > win.timestamp(quote['captured_at']):
+        raise ValueError('no quote after snapshot and before cutoff')
+    pi = market_probs(quote['pool'], list(names))
+    coef = meeting['coef']
+    p = (combine(f, pi, coef['alpha'], coef['beta'], k) if f is not None else
+         dict(pi) if coef['alpha'] == 0 and coef['beta'] == 1 else None)
+    delta = None
+    if f is not None:
+        n = next(iter(names))
+        logit = lambda x: math.log(x / (1 - x))
+        delta = logit(p[n]) - coef['alpha'] * logit(f[n]) - coef['beta'] * logit(pi[n])
+    return {'names': names, 'f': f, 'pi': pi, 'p': p, 'quote': quote, 'k': k, 'delta': delta}
+
+
 def run_for_meeting(meeting, day, venue, output, races, model, data_root):
     """Seal and settle independently; WIN events and report are untouched."""
     from wongchoi_paths import SnapshotArchiveOffline
@@ -203,21 +237,12 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root):
     for number, (created, post, logic, manifest_path) in todo:
         try:
             scored = model._hkjc_logic_rows(logic.parent, int(number))
-            if any(x['model_id'] != model_version or not x['name'] for x in scored.values()):
-                raise ValueError('invalid model field or version')
-            names = {str(n): x['name'] for n, x in scored.items()}
-            k = places(len(names))
-            if len(set(names.values())) != len(names):
-                raise ValueError('duplicate names')
-            f = model_probabilities(model, prior, day, model_version, {str(n): x['ability'] for n, x in scored.items()})
-            quote = select_quote(history, int(number), post)
-            if quote is None or created > win.timestamp(quote['captured_at']):
-                raise ValueError('no quote after snapshot and before cutoff')
-            pi = market_probs(quote['pool'], list(names))
-            p = combine(f, pi, coef['alpha'], coef['beta'], k)
-            n = next(iter(names))
-            logit = lambda x: math.log(x / (1 - x))
-            delta = logit(p[n]) - coef['alpha'] * logit(f[n]) - coef['beta'] * logit(pi[n])
+            from datetime import timedelta
+            computed = compute_stage2('hkjc_pla_t10',
+                {'model': model, 'model_version': model_version, 'prior': prior, 'day': day,
+                 'history': history, 'coef': coef},
+                {'scored': scored, 'number': number, 'post': post, 'created': created}, post - timedelta(minutes=10))
+            names, f, pi, p, quote, k, delta = (computed[x] for x in ('names', 'f', 'pi', 'p', 'quote', 'k', 'delta'))
             row = {'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'protocol': PROTOCOL,
                    'code_version': CODE_VERSION, 'date': day, 'venue': venue, 'race': int(number),
                    'model_version': model_version, 'k': k, **coef, 'delta': delta,

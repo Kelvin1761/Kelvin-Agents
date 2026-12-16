@@ -247,11 +247,15 @@ def meeting_list(platform: str, root: Path) -> list[Path]:
     return sorted(p for p in Path(root).iterdir() if p.is_dir() and HKJC_MEETING.match(p.name))
 
 
-def _hkjc_logic_rows(analysis_dir: Path, race_num: int) -> dict[int, dict]:
-    path = analysis_dir / f"Race_{race_num}_Logic.json"
-    if not path.is_file():
-        return {}
-    horses = (json.loads(path.read_text(encoding="utf-8")).get("horses") or {})
+def _hkjc_logic_rows(analysis_dir: Path, race_num: int, *, verified_bytes: bytes | None = None) -> dict[int, dict]:
+    if verified_bytes is None:
+        path = analysis_dir / f"Race_{race_num}_Logic.json"
+        if not path.is_file():
+            return {}
+        text = path.read_text(encoding="utf-8")  # 舊 caller 行為不變（Astra 12-17）
+    else:
+        text = verified_bytes.decode("utf-8")  # 同樣只收 UTF-8（BOM 會令 json 失敗，同 read_text 一致）
+    horses = (json.loads(text).get("horses") or {})
     out = {}
     for key, horse in horses.items():
         auto = (horse or {}).get("python_auto") or {}

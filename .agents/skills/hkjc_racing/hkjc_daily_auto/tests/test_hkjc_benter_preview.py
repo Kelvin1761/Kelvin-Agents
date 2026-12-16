@@ -1,0 +1,161 @@
+import ast
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+import hkjc_benter_stage2 as win
+import hkjc_benter_place as place
+
+
+def test_cutoff_and_both_pools_and_placeholder():
+    post = datetime.fromisoformat('2026-12-16T14:00:00+08:00')
+    def snap(minutes, place_status='START_SELL', price=2):
+        return {'captured_at': (post - timedelta(minutes=minutes)).isoformat(), 'races': {'1': {
+            'pre_race': True, 'win_status': 'START_SELL', 'place_status': place_status,
+            'runners': {str(n): {'win': 4, 'place': price} for n in range(1, 5)}}}}
+    history = {'snapshots': [snap(30), snap(20, 'CLOSED'), snap(10)]}
+    assert win.select_quote(history, 1, post, cutoff=post - timedelta(minutes=25))['captured_at'] == history['snapshots'][0]['captured_at']
+    assert place.select_quote(history, 1, post, cutoff=post - timedelta(minutes=15)) is None
+    assert place.select_quote(history, 1, post)['captured_at'] == history['snapshots'][2]['captured_at']
+    with pytest.raises(ValueError):
+        place.market_probs(snap(10, price=999)['races']['1'], ['1', '2', '3', '4'])
+    with pytest.raises(ValueError):
+        place.market_probs(snap(10)['races']['1'], ['1', '2', '3'])
+
+
+def test_preview_not_consumed_by_forward_or_fit():
+    directory = Path(win.__file__).parent
+    for path in directory.glob('hkjc_benter*.py'):
+        if path.name == 'hkjc_benter_preview.py':
+            continue
+        tree = ast.parse(path.read_text())
+        assert not any(isinstance(node, ast.Constant) and isinstance(node.value, str)
+                       and 'HKJC_Benter_Preview' in node.value for node in ast.walk(tree)), path
+
+
+@pytest.mark.parametrize('scenario', ['normal', 'scratch', 'placeholder', 'place_closed'])
+def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
+    import hashlib
+    import json
+    import subprocess
+    import types
+    from test_hkjc_benter_stage2 import _integration_meeting
+
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    names = {'1': '甲', '2': '乙', '3': '丙', '4': '丁'}
+    snap = meeting / 'Prediction_Snapshots/one'
+    logic = snap / 'Race_1_Logic.json'
+    logic.write_text(json.dumps({'horses': {n: {'horse_name': name, 'python_auto': {
+        'ability_score_raw': int(n), 'scoring_contract_id': 'v1'}} for n, name in names.items()}}, ensure_ascii=False))
+    manifest_path = snap / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((snap / entry['name']).read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    path = meeting / 'HKJC_Odds_History.json'
+    history = json.loads(path.read_text())
+    pool = history['snapshots'][0]['races']['1']
+    pool['place_status'] = 'CLOSED' if scenario == 'place_closed' else 'START_SELL'
+    pool['runners'] = {n: {'win': 4, 'place': 999 if scenario == 'placeholder' and n == '4' else 2} for n in names}
+    path.write_text(json.dumps(history))
+    result = meeting / '全日賽果.json'
+    result.write_text(json.dumps({'1': {'results': [{'horse_no': n, 'horse_name': name,
+        'pos': 'SCR' if scenario == 'scratch' and n == '4' else n} for n, name in names.items()]}}))
+    monkeypatch.setattr(win, 'model_probabilities', lambda *a: {n: .25 for n in names})
+    monkeypatch.setattr(place, 'model_probabilities', lambda *a: {n: .5 for n in names})
+    def baseline(module):
+        repo = Path(win.__file__).resolve().parents[4]
+        relative = Path(module.__file__).resolve().relative_to(repo)
+        source = subprocess.check_output(['git', 'show', f'ed5671b3:{relative}'], cwd=repo)
+        result = types.ModuleType('baseline_' + module.__name__)
+        result.__file__ = module.__file__
+        exec(compile(source, str(relative), 'exec'), result.__dict__)
+        return result
+    old_win = baseline(win)
+    monkeypatch.setitem(sys.modules, 'hkjc_benter_stage2', old_win)
+    old_place = baseline(place)
+    monkeypatch.setattr(old_win, 'model_probabilities', lambda *a: {n: .25 for n in names})
+    monkeypatch.setattr(old_place, 'model_probabilities', lambda *a: {n: .5 for n in names})
+    monkeypatch.setitem(sys.modules, 'hkjc_benter_place', old_place)
+    old_win.run_for_meeting(meeting, data_root=tmp_path)
+    ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    expected = ledger.read_bytes()
+    ledger.unlink()
+    monkeypatch.setitem(sys.modules, 'hkjc_benter_stage2', win)
+    monkeypatch.setitem(sys.modules, 'hkjc_benter_place', place)
+    win.run_for_meeting(meeting, data_root=tmp_path)
+    assert ledger.read_bytes() == expected
+
+
+def test_preview_uses_only_quotes_available_now_and_does_not_write(tmp_path, monkeypatch):
+    import json
+    import hkjc_benter_preview as preview
+    from test_hkjc_benter_stage2 import _integration_meeting
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    path = meeting / 'HKJC_Odds_History.json'
+    history = json.loads(path.read_text())
+    earlier = json.loads(json.dumps(history['snapshots'][0]))
+    earlier['captured_at'] = '2026-12-16T10:40:00+08:00'
+    history['snapshots'].insert(0, earlier)
+    path.write_text(json.dumps(history))
+    now = datetime.fromisoformat('2026-12-16T10:45:00+08:00')
+    before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    payload = preview.build_preview(meeting, now, data_root=tmp_path)
+    assert len(payload['races']) == 1
+    assert payload['races'][0]['quote_at'] == earlier['captured_at']
+    assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()} == before
+    # Model calibration can be absent; warmup combined remains the market.
+    def insufficient(*args):
+        raise ValueError('insufficient same-model training days')
+    monkeypatch.setattr(win, 'model_probabilities', insufficient)
+    row = preview.build_preview(meeting, now, data_root=tmp_path)['races'][0]
+    assert row['runners'][0]['f'] is None
+    assert row['runners'][0]['p'] == row['runners'][0]['pi']
+
+
+def test_worker_throttle_and_timeout_warn(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import hkjc_benter_preview as preview
+    calls = []
+    def timeout(*args, **kwargs):
+        calls.append(kwargs['timeout'])
+        raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+    monkeypatch.setattr(subprocess, 'run', timeout)
+    assert preview.throttled_worker(tmp_path) == 'failed'
+    assert preview.throttled_worker(tmp_path) == 'throttled'
+    assert calls == [20]
+    assert 'warning' in capsys.readouterr().err
+
+
+def test_preview_parses_verified_bytes_after_file_changes(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import hkjc_benter_preview as preview
+    import model_probability as model
+    from test_hkjc_benter_stage2 import _integration_meeting
+
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    logic = meeting / 'Prediction_Snapshots/one/Race_1_Logic.json'
+    original = logic.read_bytes()
+    real_sha256 = hashlib.sha256
+    def replace_after_read(raw=b''):
+        digest = real_sha256(raw)
+        if raw == original:
+            logic.write_text(json.dumps({'horses': {'1': {'horse_name': 'changed',
+                'python_auto': {'ability_score_raw': 999, 'scoring_contract_id': 'v1'}}}}))
+        return digest
+    monkeypatch.setattr(preview.hashlib, 'sha256', replace_after_read)
+    seen = []
+    parse = model._hkjc_logic_rows
+    def capture(*args, **kwargs):
+        rows = parse(*args, **kwargs)
+        seen.append(rows)
+        return rows
+    monkeypatch.setattr(model, '_hkjc_logic_rows', capture)
+    result = preview.build_preview(meeting, datetime.fromisoformat('2026-12-16T10:55:00+08:00'), data_root=tmp_path)
+    assert logic.read_bytes() != original
+    assert seen[0][1]['name'] == '甲' and seen[0][1]['ability'] == 1
+    assert result['races'][0]['runners'][0]['name'] == '甲'

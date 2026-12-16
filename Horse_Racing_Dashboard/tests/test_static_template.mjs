@@ -3592,6 +3592,7 @@ test('Benter rates show both lines and handle missing values', () => {
   assert.match(output, /K=3/);
   assert.match(output, /Shadow・未驗證・未入分/);
   assert.match(render({hkjc_benter_stage2: win}), /位 模型—｜市場—｜合併—/);
+  assert.match(render({hkjc_benter_stage2: win, hkjc_benter_place_stage2: place}), /位 模型38%｜市場41%｜合併40%/);
   assert.match(render({benter_stage2: {...win, market: null}}), /市場—/);
   assert.equal(render({}), '');
   const preview = render({benter_win_preview: win, benter_place_preview: place});

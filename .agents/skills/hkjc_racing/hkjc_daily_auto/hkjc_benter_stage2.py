@@ -56,7 +56,7 @@ def normalize_horse_name(name: str) -> str:
     return re.sub(r'\s+', '', re.sub(r'\([A-Za-z]\d{3}\)', '', name)).casefold()
 
 
-def select_quote(history: dict, race: int, start: datetime) -> dict | None:
+def select_quote(history: dict, race: int, start: datetime, *, cutoff: datetime | None = None) -> dict | None:
     """Last unambiguous official WIN snapshot at or before T-10.
 
     The caller must establish the identity and provenance of the start time
@@ -64,13 +64,16 @@ def select_quote(history: dict, race: int, start: datetime) -> dict | None:
     """
     if start.utcoffset() is None:
         raise ValueError('start requires a timezone')
+    if cutoff is not None and cutoff.utcoffset() is None:
+        raise ValueError('cutoff requires a timezone')
+    limit = min(start - timedelta(minutes=10), cutoff) if cutoff is not None else start - timedelta(minutes=10)
     candidates = []
     for snapshot in history.get('snapshots', []):
         try:
             at = timestamp(snapshot['captured_at'])
             pool = snapshot['races'][str(race)]
             if (at.astimezone(HK).date() == start.astimezone(HK).date() and
-                    start - timedelta(hours=6) < at <= start - timedelta(minutes=10) and
+                    start - timedelta(hours=6) < at <= limit and
                     pool.get('pre_race') is True and pool.get('win_status') == 'START_SELL'):
                 candidates.append((at, snapshot, pool))
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -337,6 +340,34 @@ def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, roo
     return {'alpha': float(result.x[0]), 'beta': float(result.x[1]), 'calibration': 'mle'}
 
 
+def compute_stage2(arm, meeting, race, cutoff):
+    """Compute WIN from supplied evidence; never write or discover files."""
+    if arm != 'hkjc_win_t10':
+        raise ValueError('invalid arm')
+    scored = race['scored']
+    model_version = meeting['model_version']
+    if len(scored) < 2 or any(x['model_id'] != model_version or not x['name'] for x in scored.values()):
+        raise ValueError('invalid model field or version')
+    names = {str(n): x['name'] for n, x in scored.items()}
+    if len(set(names.values())) != len(names):
+        raise ValueError('duplicate names')
+    try:
+        f = model_probabilities(meeting['model'], meeting['prior'], meeting['day'], model_version,
+                                {str(n): x['ability'] for n, x in scored.items()})
+    except ValueError as exc:
+        if not meeting.get('allow_uncalibrated') or str(exc) != 'insufficient same-model training days':
+            raise
+        f = None
+    quote = select_quote(meeting['history'], int(race['number']), race['post'], cutoff=cutoff)
+    if quote is None or race['created'] > timestamp(quote['captured_at']):
+        raise ValueError('no quote after snapshot and before cutoff')
+    pi = market_probs(quote['pool'], list(names))
+    coef = meeting['coef']
+    p = (combine(f, pi, coef['alpha'], coef['beta']) if f is not None else
+         dict(pi) if coef['alpha'] == 0 and coef['beta'] == 1 else None)
+    return {'names': names, 'f': f, 'pi': pi, 'p': p, 'quote': quote}
+
+
 def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict:
     """Seal verified pre-race evidence, then settle against official results."""
     import sys
@@ -399,17 +430,11 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
     for number, (created, post, logic, manifest_path) in todo:
         try:
             scored = model._hkjc_logic_rows(logic.parent, int(number))
-            if len(scored) < 2 or any(x['model_id'] != model_version or not x['name'] for x in scored.values()):
-                raise ValueError('invalid model field or version')
-            names = {str(n): x['name'] for n, x in scored.items()}
-            if len(set(names.values())) != len(names):
-                raise ValueError('duplicate names')
-            f = model_probabilities(model, prior, day, model_version, {str(n): x['ability'] for n, x in scored.items()})
-            quote = select_quote(history, int(number), post)
-            if quote is None or created > timestamp(quote['captured_at']):
-                raise ValueError('no quote after snapshot and before cutoff')
-            pi = market_probs(quote['pool'], list(names))
-            p = combine(f, pi, coef['alpha'], coef['beta'])
+            computed = compute_stage2('hkjc_win_t10',
+                {'model': model, 'model_version': model_version, 'prior': prior, 'day': day,
+                 'history': history, 'coef': coef},
+                {'scored': scored, 'number': number, 'post': post, 'created': created}, post - timedelta(minutes=10))
+            names, f, pi, p, quote = (computed[k] for k in ('names', 'f', 'pi', 'p', 'quote'))
             row = {'kind': 'seal', 'date': day, 'venue': venue, 'race': int(number), 'model_version': model_version,
                    'snapshot_path': str(logic.parent.resolve()), 'snapshot_sha256': hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
                    'snapshot_ts': created.isoformat(), 'post_time': post.isoformat(),

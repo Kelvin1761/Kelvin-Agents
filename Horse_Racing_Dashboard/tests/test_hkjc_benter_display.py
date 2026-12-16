@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
@@ -78,3 +79,66 @@ def test_settled_only_and_identity_and_stale_values(tmp_path):
     path.write_text('{broken')
     attach_hkjc_benter(data, tmp_path)
     assert 'hkjc_benter_stage2' not in horse
+
+
+def test_preview_identity_and_sealed_place(tmp_path, monkeypatch):
+    import services.hkjc_benter_display as display
+    monkeypatch.setattr(display, 'hk_today', lambda: date(2026, 12, 16))
+    monkeypatch.setattr(display.time, 'time', lambda: 1000)
+    day = '2026-12-16'
+    horse = {'horse_number': 1, 'horse_name': '好馬'}
+    other = {'horse_number': 2, 'horse_name': '錯名'}
+    data = {'meetings': [{'date': day, 'venue': 'ShaTin', 'region': 'hkjc'}],
+            'races': {f'{day}|ShaTin': {'races_by_analyst': {'a': [{'race_number': 1, 'start_time': 2000, 'horses': [horse, other]}]}}}}
+    folder = tmp_path / f'{day}_ShaTin'
+    folder.mkdir()
+    runners = [{'no': '1', 'name': '好馬', 'f': .5, 'pi': .3, 'p': .4},
+               {'no': '2', 'name': '另一匹', 'f': .5, 'pi': .7, 'p': .6}]
+    preview = {'day': day, 'races': [{'meeting': folder.name, 'race': 1, 'arm': arm, 'runners': runners}
+                                    for arm in ('hkjc_win_t10', 'hkjc_pla_t10')]}
+    (folder / 'HKJC_Benter_Preview.json').write_text(json.dumps(preview, ensure_ascii=False))
+    attach_hkjc_benter(data, tmp_path)
+    assert horse['benter_win_preview']['market'] == .3
+    assert horse['benter_place_preview']['combined'] == .4
+    assert 'benter_win_preview' not in other
+    key = {'date': day, 'venue': 'ShaTin', 'race': 1}
+    rows = [{**key, 'kind': 'seal', 'alpha': 0., 'beta': 1., 'calibration': 'warmup', 'quote_ts': 'time', 'runners': runners},
+            {**key, 'kind': 'result', 'winner_no': '1', 'winner_name': '好馬'},
+            {**key, 'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'k': 2, 'runners': runners},
+            {**key, 'kind': 'place_result', 'arm': 'hkjc_pla_t10', 'placed': [{'no': '1', 'name': '好馬'}, {'no': '2', 'name': '另一匹'}]}]
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+    attach_hkjc_benter(data, tmp_path)
+    assert 'benter_win_preview' not in horse
+    assert horse['hkjc_benter_place_stage2']['market'] == .3
+    assert 'hkjc_benter_place_stage2' not in other
+
+
+def test_preview_only_today_before_start_and_preserves_au(tmp_path, monkeypatch):
+    import services.hkjc_benter_display as display
+    monkeypatch.setattr(display, 'hk_today', lambda: date(2026, 12, 16))
+    monkeypatch.setattr(display.time, 'time', lambda: 1000)
+    day = '2026-12-16'
+    au = {'benter_win_preview': {'market': .2}, 'benter_place_preview': {'market': .4}}
+    horse = {'horse_number': 1, 'horse_name': '好馬'}
+    race = {'race_number': 1, 'start_time': 1001, 'horses': [horse]}
+    data = {'meetings': [{'date': day, 'venue': 'ShaTin', 'region': 'hkjc'},
+                         {'date': day, 'venue': 'Sydney', 'region': 'au'}],
+            'races': {f'{day}|ShaTin': {'races_by_analyst': {'a': [race]}},
+                      f'{day}|Sydney': {'races_by_analyst': {'a': [{'horses': [au]}]}}}}
+    folder = tmp_path / f'{day}_ShaTin'
+    folder.mkdir()
+    (folder / 'HKJC_Benter_Preview.json').write_text(json.dumps({'day': day, 'races': [
+        {'meeting': folder.name, 'race': 1, 'arm': 'hkjc_win_t10',
+         'runners': [{'no': 1, 'name': '好馬', 'f': .5, 'pi': .3, 'p': .4}]}]}))
+    attach_hkjc_benter(data, tmp_path)
+    assert horse['benter_win_preview']['market'] == .3
+    assert au == {'benter_win_preview': {'market': .2}, 'benter_place_preview': {'market': .4}}
+    for start in (1000, 999, None, float('nan')):
+        race['start_time'] = start
+        attach_hkjc_benter(data, tmp_path)
+        assert 'benter_win_preview' not in horse
+    race['start_time'] = 1001
+    monkeypatch.setattr(display, 'hk_today', lambda: date(2026, 12, 17))
+    attach_hkjc_benter(data, tmp_path)
+    assert 'benter_win_preview' not in horse
+    assert au == {'benter_win_preview': {'market': .2}, 'benter_place_preview': {'market': .4}}

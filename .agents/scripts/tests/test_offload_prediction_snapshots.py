@@ -251,6 +251,7 @@ ALLOWED = {
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_exotic_shadow.py": "name passed to the resolver (exotic shadow seal)",
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_stage2.py": "name passed to the resolver (Benter stage-2 seal)",
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_forward.py": "name passed to the resolver (Benter forward settle)",
+    ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_preview.py": "name passed to the resolver (Benter prerace preview)",
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_place_forward.py": "name passed to the resolver (Benter place forward)",
     # Not offloaded: the mover only walks AU Archive/ and HKJC meetings. Wire these first if that changes.
     ".agents/skills/nba/nba_daily_auto/nba_daily_schedule.py": "NBA",

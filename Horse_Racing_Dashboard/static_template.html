@@ -7905,8 +7905,7 @@ function renderBenterRates(row) {
   if (!row) return '';
   const preview = !!(row.benter_win_preview || row.benter_place_preview);
   const win = row.hkjc_benter_stage2 || row.benter_stage2 || row.benter_win_preview;
-  // TODO: HKJC place arm is not yet available in the sealed data.
-  const place = row.benter_place_stage2 || row.benter_place_preview;
+  const place = row.hkjc_benter_place_stage2 || row.benter_place_stage2 || row.benter_place_preview;
   if (!win && !place) return '';
   const pct = v => Number.isFinite(v) && v >= 0 && v <= 1 ? `${Math.round(v * 100)}%` : '—';
   const line = (label, b) => `${label} 模型${pct(b?.model)}｜市場${pct(b?.market)}｜合併${pct(b?.combined)}`;

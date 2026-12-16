@@ -419,7 +419,16 @@ def capture_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code
     kwargs = dict(race_date=race_date, venue=venue, venue_code=venue_code,
                   label=label, getter=getter, captured_at=captured_at)
     try:
-        return _capture_win_meeting(meeting_dir, **kwargs)
+        result = _capture_win_meeting(meeting_dir, **kwargs)
+        if result.get('status') == 'ok' and getter is None:
+            import subprocess
+            preview = Path(__file__).resolve().parents[2] / 'hkjc_daily_auto/hkjc_benter_preview.py'
+            try:
+                subprocess.Popen([sys.executable, str(preview), '--worker', str(meeting_dir.parent)],
+                                 start_new_session=True, stdout=subprocess.DEVNULL)
+            except OSError as exc:
+                print(f'⚠️ Benter preview 啟動失敗：{exc}', file=sys.stderr)
+        return result
     finally:
         try:
             capture_exotic_meeting(meeting_dir, **kwargs)
