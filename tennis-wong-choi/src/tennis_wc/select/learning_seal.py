@@ -14,6 +14,28 @@ from pathlib import Path
 from tennis_wc.select.featured import _utc
 
 
+def pricing_evidence(value):
+    """Preserve captured pricing inputs, marking quotes without shared provenance unverified."""
+    try:
+        evidence = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        evidence = None
+    evidence = dict(evidence) if isinstance(evidence, dict) else {}
+    quote = evidence.get('quote') or {}
+    quotes = evidence.get('pricing_quotes')
+    response_id, fetched_at = quote.get('raw_response_id'), quote.get('fetched_at')
+    verified = (isinstance(quotes, list) and len(quotes) >= 2 and quote in quotes
+                and response_id is not None and bool(fetched_at)
+                and str(quote.get('source_provider') or '').lower() == 'sportsbet'
+                and all(isinstance(q, dict) and q.get('raw_response_id') == response_id
+                        and q.get('fetched_at') == fetched_at
+                        and str(q.get('source_provider') or '').lower() == 'sportsbet' for q in quotes))
+    if not verified:
+        evidence['pricing_quotes'] = None
+        evidence['two_sided_unverified'] = True
+    return evidence
+
+
 def _player_names(conn, match_id, a_id, b_id):
     """(A name, B name) from matches/players, only if the row still has the frozen player ids.
 
@@ -134,7 +156,7 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None, *, sealed_at=N
             try:
                 frozen = json.loads(r[6])
                 prop = frozen['prop']
-                pricing = json.loads(prop.get('pricing_evidence_json') or '{}')
+                pricing = pricing_evidence(prop.get('pricing_evidence_json'))
                 fixture = pricing.get('fixture') or {}
                 match = frozen.get('match') or {}
                 quote = pricing.get('quote') or {}
@@ -165,12 +187,20 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None, *, sealed_at=N
                                            and _utc(x[1]) <= priced), None)
                 except sqlite3.Error:
                     prediction = None
+                match_prediction = None
+                if prediction:
+                    try:
+                        result = conn.execute('SELECT pricing_json FROM predictions WHERE id=?', (prediction[0],)).fetchone()
+                        match_prediction = json.loads(result[0]) if result and result[0] else None
+                    except (sqlite3.Error, ValueError, TypeError):
+                        pass
                 names = _player_names(conn, r[0], match.get('player_a_id'), match.get('player_b_id'))
                 probability = prop.get('model_prob_raw')
                 if (type(probability) not in (int, float) or not math.isfinite(probability)
                         or not 0 < probability < 1 or probability != r[7]):
                     probability = None
                 projection = {
+                    'pricing_evidence': pricing, 'match_prediction': match_prediction,
                     'model_prob_raw': probability, 'model_version': prop.get('model_version'),
                     'is_point_in_time': prop.get('is_point_in_time'),
                     'market_key': prop.get('market_key'), 'line': prop.get('line'),

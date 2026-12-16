@@ -318,3 +318,19 @@ def test_missing_receipt_does_not_lose_reschedule_tracking(conn, tmp_path):
     path = seal_run(conn, '2026-12-09', 'later', 'run2', later, root=tmp_path,
                     sealed_at=later, published_clock=lambda: later)
     assert json.loads((path / 'learning_seal.json').read_text())['events'][0]['start_utc'] == '2026-12-09T12:30:00Z'
+
+
+def test_featured_seal_preserves_pricing_evidence_and_marks_unverified(conn, tmp_path):
+    conn.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+    evidence = {'profiles': {'serve_return': {'1': {'matches': 5}}},
+                'features': [{'created_at': '2026-12-09T11:00:00Z', 'value': 0.5}],
+                'fallback': {'used': True, 'reason': 'thin history'},
+                'quote': {'id': 1}, 'pricing_quotes': [{'id': 1}, {'id': 2}]}
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?',
+                 (json.dumps({'prop': {'decimal_odds': 2.0, 'pricing_evidence_json': json.dumps(evidence)}}),))
+    pick = next(p for p in read_seal(conn, tmp_path)['picks'] if p['arm'] == 'live')
+    frozen = pick['pricing_evidence']
+    assert frozen['profiles'] == evidence['profiles']
+    assert frozen['features'] == evidence['features']
+    assert frozen['fallback'] == evidence['fallback']
+    assert frozen['pricing_quotes'] is None and frozen['two_sided_unverified'] is True
