@@ -284,7 +284,7 @@ def test_record_writes_run_markers_even_with_zero_picks(monkeypatch):
 def test_gate_inputs_is_read_only():
     conn = _db()
     conn.execute("PRAGMA query_only = ON")
-    assert featured_shadow.gate_inputs(conn) == {"paired_days": [], "live": [], "shadow": []}
+    assert featured_shadow.gate_inputs(conn) == {"paired_days": [], "live": [], "shadow": [], "excluded_days": []}
 
 
 def test_nested_profile_garbage_with_valid_wrapper_only_rejects_candidate():

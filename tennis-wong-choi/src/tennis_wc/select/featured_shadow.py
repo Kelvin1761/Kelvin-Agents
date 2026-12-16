@@ -195,12 +195,15 @@ def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]
     else:
         ensure_schema(conn)
     rows = []
+    excluded = _mixed_rule_days(conn)
     for r in conn.execute(
         "SELECT s.*, p.result_status FROM featured_shadow_picks s "
         "LEFT JOIN prop_tracker p ON p.id = s.prop_id WHERE s.arm = ? "
         "ORDER BY s.match_date, s.rank", (arm,),
     ).fetchall():
         row = dict(r)
+        if row["match_date"] in excluded:
+            continue
         row["unit_profit"] = featured.unit_profit(row.get("result_status"), float(row["odds"]))
         rows.append(row)
     return rows
@@ -220,7 +223,7 @@ def _run_key(row: dict) -> tuple:
 
 def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -> dict:
     """Original live rule: live before max20, paired pre_max20 afterwards."""
-    dates = sorted({r["match_date"] for r in shadow_rows})
+    dates = sorted({r["match_date"] for r in shadow_rows} - _mixed_rule_days(conn))
     if not dates:
         return featured.performance([])
     date_set = set(dates)
@@ -235,6 +238,25 @@ def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -
 
 def _has_table(conn, name: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def _mixed_rule_days(conn) -> set[str]:
+    """Any day with multiple recorded live RULE versions is excluded from every shadow comparison."""
+    versions: dict[str, set[str]] = {}
+    if _has_table(conn, "featured_run_log") and _has_table(conn, "featured_rule_runs"):
+        for day, rule in conn.execute("SELECT r.match_date, v.rule FROM featured_run_log r "
+                                      "JOIN featured_rule_runs v ON r.run_id=v.run_id"):
+            if rule:
+                versions.setdefault(day, set()).add(rule)
+    if _has_table(conn, "featured_picks") and "rule" in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
+        for day, rule in conn.execute("SELECT DISTINCT match_date, rule FROM featured_picks WHERE rule IS NOT NULL"):
+            versions.setdefault(day, set()).add(rule)
+    return {day for day, rules in versions.items() if len(rules) > 1}
+
+
+def _excluded_days(conn, since=None) -> list[dict]:
+    return [{"day": day, "reason": "mixed_rule_day"} for day in sorted(_mixed_rule_days(conn))
+            if since is None or day >= since]
 
 
 def _runs(conn, sql: str, params=()) -> dict[str, set[tuple[str, str]]]:
@@ -276,8 +298,9 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
                 (since,)):
             picks.setdefault(day, set()).add((label, run_id))
     out = []
+    mixed = _mixed_rule_days(conn)
     for day, runs in live.items():
-        if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
+        if day in mixed or day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
             continue
         switched_today = {(label, run_id) for d, label, run_id in switched if d == day}
         if arm != "pre_max20" and switched_today:
@@ -322,7 +345,7 @@ def gate_inputs(conn, arm="no_data_gate", since=None) -> dict:
             live += [r for r in picks_with_results(conn, "no_odds_cap", read_only=True)
                      if r["match_date"] in keep and r["match_date"] >= featured.ODDS_CAP_SINCE]
         shadow = [r for r in picks_with_results(conn, arm, read_only=True) if r["match_date"] in keep]
-        return {"paired_days": days, "live": live, "shadow": shadow}
+        return {"paired_days": days, "live": live, "shadow": shadow, "excluded_days": _excluded_days(conn, since)}
     finally:
         if own_transaction:
             conn.rollback()
@@ -337,7 +360,8 @@ def old_rule_series(conn) -> list[dict]:
         凍結嘅 live 注；之後嘅 23:00／09:00 補揀、同 label 重跑（門檻已上線）、同嗰日嘅 no_data_gate 紙上注一律唔入；
       * 切換日起（非過渡日）嘅 no_data_gate 紙上注。
     """
-    live = featured.picks_with_results(conn)
+    mixed = _mixed_rule_days(conn)
+    live = [r for r in featured.picks_with_results(conn) if r["match_date"] not in mixed]
     pre, _ = featured.split_by_gate(live)
     transition = []
     for day, (label, frozen_at) in sorted(featured.TRANSITION_OLD_RULE_PASS.items()):
@@ -359,7 +383,8 @@ def gated_live_series(conn) -> list[dict]:
 def gate_comparison(conn) -> dict:
     """EXP-20261130-01 判決資料：同一份已核實配對資料出進度同判決（見 featured.gate_comparison）。"""
     inp = gate_inputs(conn)
-    return featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
+    return {**featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"]),
+            "excluded_days": inp.get("excluded_days", [])}
 
 LIVE_MAX20_INTERIM = 600
 LIVE_MAX20_FINAL = 2500
@@ -392,6 +417,7 @@ def live_max20_comparison(conn) -> dict:
     live, shadow = settled(inp["live"]), settled(inp["shadow"])
     lp, sp = featured.performance(live), featured.performance(shadow)
     out = {"paired_days": len(inp["paired_days"]), "days": len(days), "live": lp, "shadow": sp,
+           "excluded_days": _excluded_days(conn),
            "roi_diff": None, "ci_low": None, "ci_high": None, "ece_live": None, "ece_shadow": None,
            "verdict": None, "confirmed_worse": None}
     def ece(rows):

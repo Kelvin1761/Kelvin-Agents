@@ -155,8 +155,7 @@ def _shadow_arms(c, log_dir=None):
 
     arms = []
     for arm in featured_shadow.ARMS.values():
-        shadow = rows("SELECT s.match_date, s.odds, p.result_status FROM featured_shadow_picks s "
-                      "LEFT JOIN prop_tracker p ON p.id = s.prop_id WHERE s.arm = ?", (arm.name,))
+        shadow = featured_shadow.picks_with_results(c, arm.name, read_only=True)
         dates = sorted({r["match_date"] for r in shadow})
         real = rows("SELECT f.match_date, f.odds, p.result_status FROM featured_picks f "
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(

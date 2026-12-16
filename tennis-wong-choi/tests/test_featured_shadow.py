@@ -464,3 +464,26 @@ def test_gate_pairs_prior_rule_on_nominal_switch_day(conn, arm):
     conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", ("old", F.PRE_MAX20_RULE))
     conn.execute("INSERT INTO featured_shadow_runs VALUES (?,?,?,?,?)", (arm, day, "21:00", "old", day))
     assert S.paired_days(conn, arm, day) == [day]
+
+
+@pytest.mark.parametrize("first,second", [(F.PRE_MAX20_RULE, F.MAX20_RULE),
+                                          (F.MAX20_RULE, F.PRE_MAX20_RULE)])
+def test_mixed_rule_day_excluded_from_every_shadow_denominator(conn, monkeypatch, first, second):
+    day = "2026-12-17"
+    pool = [cand(1, 1, .1)]
+    conn.execute("INSERT INTO prop_tracker VALUES (1, 'WON', NULL)")
+    for label, rule in (("21:00", first), ("23:00", second)):
+        monkeypatch.setattr(F, "RULE", rule)
+        F.record(conn, day, label, NOW, run_id=label, pool=pool)
+        S.record(conn, day, label, NOW, run_id=label, candidates=pool, complete_pool=pool)
+    excluded = [{"day": day, "reason": "mixed_rule_day"}]
+    for arm in S.ARMS:
+        assert day not in S.paired_days(conn, arm, day)
+        assert S.picks_with_results(conn, arm) == []
+        inp = S.gate_inputs(conn, arm, day)
+        assert inp["excluded_days"] == excluded
+        assert inp["live"] == inp["shadow"] == inp["paired_days"] == []
+        assert S.real_arm_same_dates(conn, [{"match_date": day}], arm)["settled"] == 0
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["excluded_days"] == excluded
+    assert cmp["paired_days"] == cmp["live"]["settled"] == cmp["shadow"]["settled"] == 0
