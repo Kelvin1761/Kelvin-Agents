@@ -13,6 +13,9 @@ the shortest prices and was the worst ordering measured (-16.4%).
 A pick is frozen at the price and moment it is first sent. Later passes (23:00
 and the 09:00 backup) may only ADD picks for matches not yet featured and not
 yet started, within the same ten-a-day cap.
+
+Evidence capture landed on 2026-12-04 (some 2026-12-03 picks already
+have it); earlier picks can have NULL frozen_evidence_json. Never backfill it: later data cannot recreate first-send evidence.
 """
 from __future__ import annotations
 

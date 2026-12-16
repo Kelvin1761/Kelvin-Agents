@@ -22,16 +22,19 @@ CONFIRMED_COMPETITIONS = {
     "WTA Rome": SportsbetCompetitionMeta("WTA", "WTA 1000 Rome", "WTA_1000", "clay", "outdoor", True),
 }
 
-ROUND_PATTERNS = (
-    (re.compile(r"\b(?:round of|r)\s*128\b", re.IGNORECASE), "R128"),
-    (re.compile(r"\b(?:round of|r)\s*64\b", re.IGNORECASE), "R64"),
-    (re.compile(r"\b(?:round of|r)\s*32\b", re.IGNORECASE), "R32"),
-    (re.compile(r"\b(?:round of|r)\s*16\b", re.IGNORECASE), "R16"),
-    (re.compile(r"\bquarter(?:-| )?finals?\b|\bqf\b", re.IGNORECASE), "QF"),
-    (re.compile(r"\bsemi(?:-| )?finals?\b|\bsf\b", re.IGNORECASE), "SF"),
-    (re.compile(r"\bfinals?\b", re.IGNORECASE), "F"),
-    (re.compile(r"\bqual(?:ifying|ifier|ifiers)?\b", re.IGNORECASE), "QUALIFYING"),
-)
+# Ordered: qualifying labels must win over the generic final/round patterns.
+ROUND_PATTERNS = tuple((re.compile(pattern, re.IGNORECASE), label) for pattern, label in (
+    (r"(?:qualifying (?:round 1|1st round)|q1|qr1)", "Q1"),
+    (r"(?:qualifying (?:round 2|2nd round)|q2|qr2)", "Q2"),
+    (r"(?:qualifying (?:round 3|3rd round)|q3|qr3)", "Q3"),
+    (r"(?:qualifying finals?|qual(?:ifying|ifier|ifiers)?|qualifying semi[ -]?final)", "QUALIFYING"),
+    *[(rf"(?:round of\s*{n}|r\s*{n})", f"R{n}") for n in (128, 64, 32, 16)],
+    (r"(?:quarter[ -]?finals?|qf)", "QF"),
+    (r"(?:semi[ -]?finals?|sf)", "SF"),
+    (r"(?:finals?|f)", "F"),
+    *[(rf"round {n}", f"ROUND {n}") for n in range(1, 5)],
+    (r"group stage", "GROUP STAGE"),
+))
 
 
 def sportsbet_competition_meta(competition: str | None, match_date: str | None = None) -> SportsbetCompetitionMeta:
@@ -83,7 +86,9 @@ def sportsbet_round_label(*values: str | None) -> str:
         text = str(value or "").strip()
         if not text:
             continue
+        # A separator identifies a match-round suffix, unlike tournament titles.
+        suffix = re.split(r"\s+-\s+", text)[-1].strip()
         for pattern, label in ROUND_PATTERNS:
-            if pattern.search(text):
+            if pattern.fullmatch(suffix):
                 return label
-    return "UNKNOWN"
+    return ""
