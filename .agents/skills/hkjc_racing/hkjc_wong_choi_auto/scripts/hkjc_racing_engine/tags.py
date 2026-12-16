@@ -787,7 +787,7 @@ def _driver_label(key: str, good: bool, horse: dict, auto: dict) -> str:
     return ""
 
 
-from .visitor import is_foreign
+from .visitor import is_foreign, unobserved_trackwork
 
 
 def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
@@ -1066,6 +1066,9 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
         except (KeyError, TypeError, ValueError):
             pass
     special += extra or []
+    if unobserved_trackwork(horse):
+        special.append(_tag("foreign_trackwork_unobserved", "晨操未觀測（外隊馬）", "note",
+                            why="本地晨操紀錄缺失，不能推斷操練中斷；到港日期未有來源。晨操未入排名。"))
     special += _segment_figure_tag(horse, meta) + _head_to_head_tags(horse, horses or {}, meta)
     if "+" in str(priority or ""):
         special.append(_tag("trainer_ace", "練馬師王牌", "note",

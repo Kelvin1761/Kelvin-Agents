@@ -8,6 +8,16 @@ sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/sc
 from hkjc_racing_engine.renderer import _jockey_combo_snapshot
 
 
+def test_formline_ratio_consistent_across_displays():
+    from hkjc_racing_engine.renderer import _formline_table_lines, _matrix_fact_lines
+    for label in ('強組比例', '對手強度分／有效對手數'):
+        for colon in (':', '：', ''):
+            data = {'formline_strength': f'{label}{colon} 1.5/2', 'formline_table': [{'date': '01/01/2023', 'opponents': '甲'}]}
+            horse = {'_data': data}
+            assert '對手強度分 1.5／有效對手數 2' in '\n'.join(_formline_table_lines(horse))
+            assert '強度分 1.5；有效對手 2 匹' in '\n'.join(_matrix_fact_lines('form_line', horse))
+
+
 def test_scratched_jockey_not_counted_in_recent_distribution():
     block = '''近6場騎師歷史:
 | # | 日期 | 騎師 | 名次 | 備注 |

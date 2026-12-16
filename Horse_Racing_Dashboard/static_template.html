@@ -8348,7 +8348,7 @@ function renderKvGrid(nodes, dimensionTitle) {
   }
   const grid = simple.length
     ? `<dl class="dim-kv">${simple.map(r => `<div class="dim-kv__row">${
-        r.k ? `<dt>${esc(r.k)}</dt>` : ''}<dd>${esc(r.v)}</dd></div>`).join('')}</dl>`
+        r.k ? `<dt${r.k === '賽績線評估（只供參考）' ? ' title="未有清晰對手強度資料時基分為中性 60；其後再勝及封頂規則仍可能影響最終分。此處只顯示參考資料。"' : ''}>${esc(r.k)}</dt>` : ''}<dd>${esc(r.v)}</dd></div>`).join('')}</dl>`
     : '';
   return grid + groups;
 }
