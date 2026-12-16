@@ -494,7 +494,7 @@ def _verdict(result: dict) -> str:
         return str(result.get("verdict", "未有判決"))
     if result.get("status") == "not_ready":
         return "未夠數"
-    if result.get("test") in ("AST", "FG3", "H_GAP"):
+    if result.get("test") in ("AST", "FG3", "H_GAP", "H_MIDBAND"):
         return {"supported": "SUPPORTED", "rejected": "REJECT", "undecided": "UNDECIDED"}.get(result.get("verdict"), "未有判決")
     if result.get("test") in ("MP", "SC"):
         return {"improved": "盈利改善", "worse": "建議退返 B2" if result.get("test") == "SC" else "建議退返舊 MS", "no_difference": "盈利冇分別"}.get(result.get("verdict"), "未有判決")
@@ -557,7 +557,7 @@ def _numbers(test: ForwardTest, result: dict) -> str:
                 f"受影響子集 {ll(sub.get('delta'))} [{ll(sci[0])}, {ll(sci[1])}]")
     if test.test == "3PM_BB":
         return f"{result.get('n_legs')} 腿、{result.get('days')} 日；log-loss 差 {result['primary_delta']:+.4f} [{ci[0]:+.4f}, {ci[1]:+.4f}]"
-    if test.test == "H_GAP":
+    if test.test in ("H_GAP", "H_MIDBAND"):
         return f"{result.get('n_legs')} 腿、{result.get('days')} 日；殘差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
     if test.test in ("AST", "FG3"):
         sides = result.get("sides", {})
@@ -775,7 +775,7 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
         return fb.row(test.key, test.label, test.experiment, count=item.get("persist_player_games"),
                       minimum=cp.get("persist_player_games"), unit="場次", status=status,
                       note=f"{item.get('days', 0)}／{cp.get('days', 0)} 日；係數 {item.get('coefficient_version', '未知')}", verdict=verdict)
-    if test.test in ("AST", "FG3", "H_GAP"):
+    if test.test in ("AST", "FG3", "H_GAP", "H_MIDBAND"):
         return fb.row(test.key, test.label, test.experiment, count=item.get("days"), minimum=cp.get("days"),
                       unit="日", status=status,
                       note=f"{item.get('flagged_legs', 0)}／{cp.get('flagged_legs', 3000)} 腿",
@@ -829,7 +829,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("MP", "SC"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("M", "S2", "RC", "AST", "FG3", "H_GAP"):
+        elif test.test in ("M", "S2", "RC", "AST", "FG3", "H_GAP", "H_MIDBAND"):
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、"
                          f"{item.get('flagged_legs')}/{item['checkpoint']['flagged_legs']} 腿"
                          + (" ✅" if item.get("ready") else ""))

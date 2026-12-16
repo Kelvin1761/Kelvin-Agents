@@ -11,7 +11,7 @@ import au_forward_tracker as tracker
 
 def review(root, day, n, hits, expected):
     root.mkdir(parents=True, exist_ok=True)
-    (root / f"{day}.json").write_text(json.dumps({"cohorts": [{"cohort": forward.COHORT,
+    (root / f"{day}.json").write_text(json.dumps({"reconciliation": {"ok": True}, "cohorts": [{"cohort": forward.COHORT,
         "today_n": n, "today_hits": hits, "today_model_expected": expected}]}))
 
 
@@ -54,3 +54,23 @@ def test_tracker_notifies_once_and_publishes(monkeypatch, tmp_path):
     assert report[test.key]["done"] and len(messages) == 1
     board = json.loads((tmp_path / "forward_tests" / "au.json").read_text())
     assert "wet_cohort" in json.dumps(board)
+
+
+def test_bad_reconciliation_and_status_are_excluded(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward, "TARGET_HORSES", 4)
+    for i in range(17, 22):
+        review(tmp_path, f"2026-12-{i}", 4, 0, 3)
+    for day, changes in [(17, {"reconciliation": {"ok": False}}),
+                         (18, {"status": "failed"}),
+                         (19, {"reconciliation": {"ok": True, "status": "partial"}}),
+                         (20, {"reconciliation": None})]:
+        path = tmp_path / f"2026-12-{day}.json"
+        doc = json.loads(path.read_text())
+        doc.update(changes)
+        path.write_text(json.dumps(doc))
+    result = forward.update(tmp_path, tmp_path / "status" / "result.json")
+    assert result["races_collected"] == 4
+    assert result["evaluation"]["cutoff"] == "2026-12-21"
+    excluded = result["excluded_days"]
+    assert [x["day"] for x in excluded] == [f"2026-12-{i}" for i in range(17, 21)]
+    assert all(x["reasons"] for x in excluded)

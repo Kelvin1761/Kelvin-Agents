@@ -13,7 +13,7 @@ COHORT = "tag:濕地好手"
 STATUS_FILE = "au-wet-cohort-forward-status.json"
 
 
-def read_days(review_dir):
+def read_days(review_dir, *, excluded_days=None):
     days = []
     for path in sorted(Path(review_dir).glob("*.json")):
         try:
@@ -23,6 +23,18 @@ def read_days(review_dir):
         if day < START:
             continue
         doc = json.loads(path.read_text(encoding="utf-8"))
+        reconciliation = doc.get("reconciliation")
+        reasons = []
+        if not isinstance(reconciliation, dict) or reconciliation.get("ok") is not True:
+            reasons.append("reconciliation.ok is not true")
+        if isinstance(reconciliation, dict) and "status" in reconciliation and reconciliation["status"] != "ok":
+            reasons.append(f"reconciliation.status={reconciliation['status']!r}")
+        if "status" in doc and doc["status"] != "ok":
+            reasons.append(f"status={doc['status']!r}")
+        if reasons:
+            if excluded_days is not None:
+                excluded_days.append({"day": day, "reasons": reasons})
+            continue
         cohorts = doc["cohorts"]
         if not isinstance(cohorts, list):
             raise ValueError(f"{path}: cohorts is not a list")
@@ -71,10 +83,11 @@ def update(review_dir, status_path):
         existing = json.loads(status_path.read_text(encoding="utf-8"))
         if existing.get("evaluation") is not None:
             return existing
-    days = read_days(review_dir)
+    excluded_days = []
+    days = read_days(review_dir, excluded_days=excluded_days)
     result = evaluate(days)
     status = {"races_collected": result["horses"] if result else sum(d[2] for d in days),
-              "target_races": TARGET_HORSES, "evaluation": result}
+              "target_races": TARGET_HORSES, "evaluation": result, "excluded_days": excluded_days}
     status_path.parent.mkdir(parents=True, exist_ok=True)
     temp = status_path.with_suffix(".tmp")
     temp.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
