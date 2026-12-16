@@ -967,3 +967,35 @@ def test_prerace_and_recovery_use_hk_date_after_sydney_midnight(tmp_path, monkey
         assert schedule.run_recovery(state, tmp_path / 'state.json') == schedule.EXIT_OK
         run.assert_called_once()
     assert schedule._CONTROL_OUTCOME['reason'] == 'meeting_pools_closed'
+
+
+def test_l200c_shadow_freezes_snapshot_without_modifying_it(tmp_path, monkeypatch):
+    import hkjc_shadow_monitor
+
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    snapshot = meeting / 'Prediction_Snapshots' / 'one'
+    snapshot.mkdir(parents=True)
+    horses = {
+        str(n): {'horse_code': f'A00{n}', '_data': {'hk_history': [{'date': '2026-12-10'}]}}
+        for n in (1, 2)
+    }
+    raw = json.dumps({'horses': horses}).encode()
+    (snapshot / 'Race_1_Logic.json').write_bytes(raw)
+    manifest = {'immutable_prediction_snapshot': True, 'files': [
+        {'name': 'Race_1_Logic.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}
+    (snapshot / 'manifest.json').write_text(json.dumps(manifest))
+    table = tmp_path / 'table.json'
+    table.write_text(json.dumps({'horses': {'A001': [{'date': '2026-12-10', 'c': .5}]}}))
+    before = datetime(2026, 12, 16, 4, tzinfo=timezone.utc)
+    monkeypatch.setattr(hkjc_shadow_monitor, '_first_post_time', lambda _: datetime(2026, 12, 16, 5, tzinfo=timezone.utc))
+    target = schedule.write_l200c_shadow(meeting, snapshot, table_path=table, at=before)
+    original = target.read_bytes()
+    values = json.loads(original)['races']['1']
+    assert values['1']['has_value'] and values['1']['source_date'] == '2026-12-10'
+    assert not values['2']['has_value'] and values['2']['l200c_delta'] == 0
+    table.write_text(json.dumps({'horses': {}}))
+    schedule.write_l200c_shadow(meeting, snapshot, table_path=table, at=before)
+    assert target.read_bytes() == original
+    assert (snapshot / 'Race_1_Logic.json').read_bytes() == raw
+    with pytest.raises(ValueError):
+        schedule.write_l200c_shadow(meeting, snapshot, table_path=table, at=datetime(2026, 12, 16, 6, tzinfo=timezone.utc))

@@ -333,3 +333,18 @@ def test_main_records_the_holder_in_the_control_outcome(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+def test_l200c_fit_runs_outside_scheduler_lock(tmp_path, monkeypatch):
+    import fcntl
+    path = tmp_path / 'state.json'
+    monkeypatch.setattr(sched, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(sched.forward_tracker, 'FORWARD_TESTS', tuple(t for t in sched.forward_tracker.FORWARD_TESTS if t.kind == 'l200c'))
+    monkeypatch.setattr(sched, 'forward_tracker_remind', lambda *a: None)
+    def fit(test, state, root, stamp):
+        with path.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state.setdefault('l200c_progress', {})[test.key] = {'count': 1}
+    monkeypatch.setattr(sched.forward_tracker, '_judge_l200c', fit)
+    sched.run_l200c_forward(path)
+    assert sched.load_state(path)['forward_tracker']['l200c_progress']['l200c_shadow']['count'] == 1

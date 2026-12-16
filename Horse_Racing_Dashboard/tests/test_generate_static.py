@@ -547,3 +547,36 @@ class MultiMeetingMergeTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as error:
                 generate_static.main()
             self.assertEqual(error.exception.code, 2)
+
+
+def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    monkeypatch.syspath_prepend(str(DASHBOARD_DIR.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    import hkjc_shadow_monitor
+
+    snapshot = tmp_path / 'Prediction_Snapshots' / 'one'
+    snapshot.mkdir(parents=True)
+    (snapshot / 'manifest.json').write_text('{}')
+    target = tmp_path / 'L200C_Shadow' / 'one' / 'L200C_Shadow.json'
+    target.parent.mkdir(parents=True)
+    payload = {'snapshot': 'one', 'manifest_sha256': hashlib.sha256(b'{}').hexdigest(),
+               'races': {'1': {'1': {'has_value': True, 'l200c_delta': 0.25,
+                                     'last200': {'sub200': [12.4, 12.1], 'd': 0.7}},
+                               '2': {'has_value': False, 'l200c_delta': 0}}}}
+    target.write_text(json.dumps(payload))
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    monkeypatch.setattr(generate_static, '_read_race_start_times', lambda _: ({}, set()))
+    monkeypatch.setattr(generate_static, '_read_race_watch', lambda _: {})
+    horses = [{'horse_number': 1}, {'horse_number': 2}]
+    races = {'races_by_analyst': {'Kelvin': [{'race_number': 1, 'horses': horses}]}}
+    generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
+    assert horses[0]['l200c_delta'] == 0.25
+    assert abs(horses[0]['l200c_d'] - 0.7) < 1e-9
+    assert horses[1]['l200c_delta'] == 0
+    assert 'l200c_d' not in horses[1]
+    payload['manifest_sha256'] = 'bad'
+    target.write_text(json.dumps(payload))
+    horses[0].clear()
+    horses[0]['horse_number'] = 1
+    generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
+    assert 'l200c_delta' not in horses[0]

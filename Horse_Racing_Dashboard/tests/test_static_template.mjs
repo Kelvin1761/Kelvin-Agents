@@ -99,7 +99,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3571,4 +3571,11 @@ test("foreign trial tag displays monitoring and its explanation", () => {
   assert.match(html, /試上線・forward 監察中/);
   assert.match(html, /香港標準計法（海外近3仗）/);
   assert.match(html, /段速中性、賽績線用級別/);
+});
+
+test('L200C shadow chip requires a measured value', () => {
+  const { renderL200c } = loadTemplateFunctions();
+  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /d=0.30秒；未入分，forward 監察中/);
+  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /上仗末段 200 米（未入分・shadow）/);
+  assert.equal(renderL200c({l200c_delta: 0}), '');
 });

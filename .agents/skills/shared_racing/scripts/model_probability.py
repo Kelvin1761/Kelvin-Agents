@@ -261,6 +261,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     if snapshot is None:
         return [], "no_prerace_snapshot"
     analysis_dir = snapshot
+    manifest = Path(snapshot) / "manifest.json"
+    snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
     results = core.load_structured_results(platform, Path(results_file))
     preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
     date_s = meeting_dir.name[:10]
@@ -282,6 +284,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
                       "published_at": created.isoformat() if created else None,
+                      "snapshot_path": str(Path(snapshot).resolve()),
+                      "snapshot_manifest_sha256": snapshot_sha256,
                       "model_ids": {x["model_id"] for x in rows}})
     return races, ("snapshot" if snapshot else "meeting_dir")
 

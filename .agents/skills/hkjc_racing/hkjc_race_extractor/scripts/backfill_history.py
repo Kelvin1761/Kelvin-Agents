@@ -280,6 +280,8 @@ def _txt(el) -> str:
 
 def parse_sectional(html: str) -> dict | None:
     from bs4 import BeautifulSoup
+    sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    from hkjc_racing_engine.last200 import SECTION_COUNTS
     s = BeautifulSoup(html, "html.parser")
     table = s.find("table", class_="race_table")
     if table is None:
@@ -303,9 +305,13 @@ def parse_sectional(html: str) -> dict | None:
             continue
         hid = re.search(r"horseid=(HK_\d{4}_[A-Z]\d{3})", a["href"], re.I)
         sections = []
-        for td in tds[3:-1]:
+        # HKJC renders six columns even for shorter races; unused columns trail
+        # the real positions. Preserve blanks within the actual distance.
+        count = SECTION_COUNTS.get(int(dist.group(1))) if dist else None
+        for td in tds[3:3 + count] if count else tds[3:-1]:
             ps = td.find_all("p")
             if not ps:
+                sections.append({})
                 continue
             pos = ps[0].find("span")
             mar = ps[0].find("i")
@@ -313,6 +319,7 @@ def parse_sectional(html: str) -> dict | None:
             sub = [float(x) for sp in leaves for x in re.findall(r"\d+\.\d+", _txt(sp))]
             tm = re.match(r"\s*(\d+\.\d+)", ps[1].get_text(" ") if len(ps) > 1 else "")
             if not tm:
+                sections.append({})
                 continue
             sections.append({"pos": int(_txt(pos)) if _txt(pos).isdigit() else None, "margin": _txt(mar) or None,
                              "time": float(tm.group(1)), "sub200": sub})

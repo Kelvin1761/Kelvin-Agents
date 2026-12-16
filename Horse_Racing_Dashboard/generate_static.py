@@ -7,6 +7,8 @@ import base64
 import gzip
 import sys, os, json, io, re
 import copy
+import hashlib
+import math
 import warnings
 from pathlib import Path
 from datetime import datetime
@@ -514,6 +516,37 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
     """`start_time` (epoch) on each race, both regions; state / tier for AU."""
     if str(meeting_data.get("region") or "").lower() in {"au", "australia"}:
         meeting_data.update(au_venue_profile(meeting_data.get("venue")))
+    if str(meeting_data.get("region") or "").lower() == "hkjc":
+        # Bind the display to the same verified pre-race snapshot as the monitor.
+        scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_shadow_monitor import _prerace_snapshot
+        for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
+            try:
+                snapshot, _ = _prerace_snapshot(Path(folder))
+                shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
+                if shadow.get("snapshot") != snapshot.name:
+                    continue
+                if shadow.get("manifest_sha256") != hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest():
+                    continue
+                for race in (races_data.get("races_by_analyst") or {}).get(analyst, []):
+                    values = (shadow.get("races") or {}).get(str(race.get("race_number"))) or {}
+                    for horse in race.get("horses") or []:
+                        value = values.get(str(horse.get("horse_number"))) or {}
+                        record = value.get("last200") or {}
+                        if "l200c_delta" not in value:
+                            continue
+                        delta = float(value["l200c_delta"])
+                        if not math.isfinite(delta):
+                            continue
+                        horse["l200c_delta"] = delta
+                        if value.get("has_value") and record.get("d") is not None:
+                            d = float(record["d"])
+                            if math.isfinite(d):
+                                horse["l200c_d"] = d
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+                continue
     starts, abandoned = _read_race_start_times(meeting)
     watch = _read_race_watch(meeting)
     for races in (races_data.get("races_by_analyst") or {}).values():
