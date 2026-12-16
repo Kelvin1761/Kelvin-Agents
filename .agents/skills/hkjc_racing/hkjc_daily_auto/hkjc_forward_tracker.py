@@ -876,8 +876,6 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if test.kind == "foreign_hk_standard":
             _judge_foreign(test, tracker.setdefault("judged", {}), root,
                            lambda: datetime.now(timezone.utc).isoformat())
-        elif test.kind == "l200c":
-            _judge_l200c(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
     sent = tracker.setdefault("notified", {})
     messages = []
     rows = []
@@ -1020,6 +1018,9 @@ def _judge_l200c(test, tracker, root, stamp):
             progress[test.key] = {"count": len(rows)}
             return
         result = evaluate(rows)
+        if result["verdict"] == "資料不足":
+            progress[test.key] = {"count": len(rows), "error": "資料不足：評估結果非有限數值"}
+            return
         line = (f"{test.label} {result['count']} 場：Δlog-loss {result['delta_log_loss']:+.6f} "
                 f"95% CI {result['log_loss_ci']}；ΔAUC {result['delta_auc']:+.6f} "
                 f"95% CI {result['auc_ci']} → {result['verdict']}")

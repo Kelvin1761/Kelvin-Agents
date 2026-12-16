@@ -25,7 +25,7 @@ def valid_sub200(section: dict) -> tuple[float, float] | None:
         return None
 
 
-def race_features(horses: list[dict]) -> dict[str, dict]:
+def race_features(horses: list[dict], distance: int | None = None) -> dict[str, dict]:
     """Return a record for every identified runner, including missing observations."""
     observations = {}
     for horse in horses:
@@ -33,11 +33,14 @@ def race_features(horses: list[dict]) -> dict[str, dict]:
         if not code:
             continue
         sections = horse.get("sections") or []
-        split = valid_sub200(sections[-1]) if sections else None
+        # Historical parsers omitted empty cells: require the expected section count.
+        expected = (distance + 399) // 400 if isinstance(distance, int) and distance >= 400 else None
+        split = valid_sub200(sections[-1]) if sections and (distance is None or (expected is not None and len(sections) == expected)) else None
         observations[code] = split
     diffs = [a - b for split in observations.values() if split for a, b in [split]]
     centre = median(diffs) if len(diffs) >= 6 else None
     return {code: {"sub200": list(split) if split else None,
+                   "d": split[0] - split[1] if split and centre is not None else None,
                    "c": max(-1.0, min(1.0, split[0] - split[1] - centre))
                    if split and centre is not None else None}
             for code, split in observations.items()}

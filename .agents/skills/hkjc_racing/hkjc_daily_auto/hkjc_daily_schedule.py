@@ -2489,6 +2489,36 @@ def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
     return EXIT_OK
 
 
+def run_l200c_forward(state_path: Path) -> None:
+    """Fit outside the scheduler lock; merge only an unchanged decision."""
+    with state_path.with_suffix(".l200c-forward.lock").open("a", encoding="utf-8") as lock:
+        if _acquire_lock(lock, 0) is None:
+            return
+        before = load_state(state_path).get(forward_tracker.STATE_KEY, {})
+        calculated = copy.deepcopy(before)
+        for test in forward_tracker.FORWARD_TESTS:
+            if test.kind == "l200c":
+                forward_tracker._judge_l200c(test, calculated, HK_RACING, stamp)
+        lock_path = state_path.with_suffix(".lock")
+        with lock_path.open("a", encoding="utf-8") as scheduler_lock:
+            if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
+                raise RuntimeError("L200C 無法取得排程鎖保存判決")
+            current = load_state(state_path)
+            target = current.setdefault(forward_tracker.STATE_KEY, {})
+            for field in ("judged", "l200c_progress"):
+                old, new = before.get(field, {}), calculated.get(field, {})
+                dest = target.setdefault(field, {})
+                for test in forward_tracker.FORWARD_TESTS:
+                    key = test.key
+                    if test.kind == "l200c" and new.get(key) != old.get(key) and dest.get(key) == old.get(key):
+                        if key in new:
+                            dest[key] = new[key]
+                        else:
+                            dest.pop(key, None)
+            save_state(state_path, current)
+            forward_tracker_remind(current, state_path)
+
+
 def run_weekly_forward(state_path: Path) -> int:
     """Replay under a separate lock; merge decisions under the scheduler lock."""
     forward_lock = state_path.with_suffix(".weekly-forward.lock")
@@ -2845,6 +2875,11 @@ def main(argv: list[str] | None = None) -> int:
             # flock 本身會喺 process 死嗰陣自動放，所以呢度唔使處理殘留鎖；
             # 要清嘅係 holder 記錄，唔然下一個等緊嘅人會讀到過咗期嘅資料。
             _clear_holder(lock_path)
+    if args.mode in {"postrace", "recovery", "weekly"} and code == EXIT_OK:
+        try:
+            run_l200c_forward(args.state_file)
+        except Exception as exc:
+            log(f"L200C forward failed (non-blocking): {type(exc).__name__}: {exc}")
     if ((args.mode == "weekly" and code == EXIT_OK)
             or (args.mode == "recovery" and code == EXIT_OK and state.get("weekly_forward_pending"))):
         try:

@@ -40,3 +40,14 @@ def test_as_of_and_latest_missing():
 def test_missing_neutral_and_cap():
     result = deltas({'a': 1, 'b': -1, 'missing': None})
     assert result == {'a': 2, 'b': -2, 'missing': 0}
+
+
+def test_missing_final_section_neutral():
+    valid = {'time': 24, 'sub200': [12, 12]}
+    horses = [{'code': str(i), 'sections': [valid, valid, valid]} for i in range(6)]
+    horses[0]['sections'] = [valid, valid]
+    result = race_features(horses, 1200)
+    assert result['0']['sub200'] is None
+    assert result['0']['c'] is None
+    horses[0]['sections'] = [valid, valid, {}]
+    assert race_features(horses, 1200)['0']['sub200'] is None

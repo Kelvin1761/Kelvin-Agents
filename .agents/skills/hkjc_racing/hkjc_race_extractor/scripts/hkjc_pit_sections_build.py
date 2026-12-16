@@ -400,7 +400,7 @@ def write_last200(parsed: Path = PARSED) -> Path:
     with gzip.open(parsed, "rt", encoding="utf-8") as source:
         for line in source:
             race = json.loads(line)
-            for code, feature in race_features(race.get("horses") or []).items():
+            for code, feature in race_features(race.get("horses") or [], race.get("distance") or 0).items():
                 horses.setdefault(code, []).append({"date": race["date"], "race_no": race.get("race_no"), **feature})
     for records in horses.values():
         records.sort(key=lambda record: (record["date"], record.get("race_no") or 0))
@@ -442,7 +442,10 @@ def update() -> int:
             return 1
     table = build(load_rows())
     p = write(table)
-    write_last200()
+    try:
+        write_last200()
+    except Exception as exc:
+        notify(f"⚠️ HKJC 末段 200 米資料更新失敗：{type(exc).__name__}: {exc}")
     write_debut(debut_events())
     mh = market_history_table()
     write_market_history(mh)

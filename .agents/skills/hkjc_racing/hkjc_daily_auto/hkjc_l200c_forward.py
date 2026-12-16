@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import logging
 import sys
 from collections import defaultdict
 from datetime import datetime
@@ -40,15 +41,19 @@ def paired(root, since):
         if name not in cache:
             try:
                 snap, _ = _prerace_snapshot(meeting)
+                if str(snap.resolve()) != race.get('snapshot_path'):
+                    raise ValueError('raw snapshot differs from shadow snapshot')
                 shadow = json.loads((meeting / 'L200C_Shadow' / snap.name / 'L200C_Shadow.json').read_text())
                 captured = datetime.fromisoformat(shadow['captured_at'])
                 post = _first_post_time(meeting)
                 manifest_hash = hashlib.sha256((snap / 'manifest.json').read_bytes()).hexdigest()
-                if (shadow['snapshot'] != snap.name or shadow['manifest_sha256'] != manifest_hash
+                if (race.get('snapshot_manifest_sha256') != manifest_hash
+                        or shadow['snapshot'] != snap.name or shadow['manifest_sha256'] != manifest_hash
                         or captured.tzinfo is None or post is None or post.tzinfo is None or captured >= post):
                     raise ValueError('invalid shadow provenance')
                 cache[name] = shadow['races']
-            except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                logging.warning("L200C skipping %s: %s", name, exc)
                 cache[name] = {}
         features = cache[name].get(str(race['race']), {})
         try:
@@ -86,6 +91,8 @@ def evaluate(rows, seed=7, draws=10000):
     auc = float(totals[2]/totals[3])
     loss_ci = np.quantile(sample[:, 0]/sample[:, 1], [0.025, 0.975]).tolist()
     auc_ci = np.quantile(sample[:, 2]/sample[:, 3], [0.025, 0.975]).tolist()
+    finite = all(math.isfinite(x) for x in [loss, auc, *loss_ci, *auc_ci])
     return {'count': len(rows), 'days': len(days), 'delta_log_loss': loss,
             'log_loss_ci': loss_ci, 'delta_auc': auc, 'auc_ci': auc_ci,
-            'verdict': '唔上線' if loss >= 0 or auc_ci[0] <= -0.0015 else '可考慮上線（等 Kelvin 決定）'}
+            'verdict': ('資料不足' if not finite else
+                        '唔上線' if loss >= 0 or auc_ci[0] <= -0.0015 else '可考慮上線（等 Kelvin 決定）')}

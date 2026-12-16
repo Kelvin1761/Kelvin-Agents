@@ -535,15 +535,14 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
                     for horse in race.get("horses") or []:
                         value = values.get(str(horse.get("horse_number"))) or {}
                         record = value.get("last200") or {}
-                        split = record.get("sub200") or []
                         if "l200c_delta" not in value:
                             continue
                         delta = float(value["l200c_delta"])
                         if not math.isfinite(delta):
                             continue
                         horse["l200c_delta"] = delta
-                        if value.get("has_value") and len(split) == 2:
-                            d = float(split[0]) - float(split[1])
+                        if value.get("has_value") and record.get("d") is not None:
+                            d = float(record["d"])
                             if math.isfinite(d):
                                 horse["l200c_d"] = d
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):

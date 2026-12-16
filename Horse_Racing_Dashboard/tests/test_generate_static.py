@@ -561,7 +561,7 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
     target.parent.mkdir(parents=True)
     payload = {'snapshot': 'one', 'manifest_sha256': hashlib.sha256(b'{}').hexdigest(),
                'races': {'1': {'1': {'has_value': True, 'l200c_delta': 0.25,
-                                     'last200': {'sub200': [12.4, 12.1]}},
+                                     'last200': {'sub200': [12.4, 12.1], 'd': 0.7}},
                                '2': {'has_value': False, 'l200c_delta': 0}}}}
     target.write_text(json.dumps(payload))
     monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
@@ -571,7 +571,7 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
     races = {'races_by_analyst': {'Kelvin': [{'race_number': 1, 'horses': horses}]}}
     generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
     assert horses[0]['l200c_delta'] == 0.25
-    assert abs(horses[0]['l200c_d'] - 0.3) < 1e-9
+    assert abs(horses[0]['l200c_d'] - 0.7) < 1e-9
     assert horses[1]['l200c_delta'] == 0
     assert 'l200c_d' not in horses[1]
     payload['manifest_sha256'] = 'bad'
