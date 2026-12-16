@@ -2166,6 +2166,27 @@ def step_calibration_shadow(runlog: RunLog) -> bool:
     runlog.step("calibration-shadow", "ok", detail=(out or "").strip().splitlines()[-1:])
 
 
+def step_benter_stage2(runlog: RunLog, review_day: date) -> None:
+    """Optional shadow reconstruction; failure cannot fail the daily run."""
+    try:
+        scripts = AU_SKILL / 'au_wong_choi_auto' / 'scripts'
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        import au_benter_stage2 as stage2
+        for day in stage2.retry_days(AU_RACING, review_day):
+            try:
+                result = stage2.run_day(day)
+                if result['status'] == 'offline':
+                    runlog.warn(f"Benter shadow {day}: 資料離線，稍後重試")
+                runlog.step('benter-stage2', result['status'], detail=result)
+            except Exception as exc:  # noqa: BLE001
+                runlog.warn(f'Benter shadow {day} 失敗：{type(exc).__name__}: {exc}')
+                runlog.step('benter-stage2', 'warn', detail={'day': str(day), 'error': str(exc)})
+    except Exception as exc:  # noqa: BLE001
+        runlog.warn(f'Benter shadow 失敗（唔影響每日 run）：{type(exc).__name__}: {exc}')
+        runlog.step('benter-stage2', 'warn', detail=str(exc))
+
+
 def step_post_review(runlog: RunLog, review_day: date) -> bool:
     """自動覆盤（自學循環 L1，Kelvin 2026-11-26）：`post_review.py` 出 `<WongChoiControl>/reviews/au/<日>.json/.md`
     （對市場、失手分類、逐場低估／高估、跨日核實、核數），並發 content 摘要。只描述、唔改模型。
@@ -5349,9 +5370,10 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
         step_h1_forward(runlog)
         step_hyp_forward(runlog)
         step_sb_betfair_forward(runlog)
-        step_forward_tracker(runlog)
         step_calibration_shadow(runlog)
         step_post_review(runlog, review_day)
+        step_benter_stage2(runlog, review_day)
+        step_forward_tracker(runlog)
     publisher = None
     progressive = (not args.skip_deploy and not args.skip_analysis
                    and os.environ.get("WC_AU_PROGRESSIVE_PUBLISH", "1") != "0")

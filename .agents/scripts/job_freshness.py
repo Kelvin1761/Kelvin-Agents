@@ -28,15 +28,17 @@ import subprocess
 import sys
 from functools import lru_cache
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from hypothesis_judge import control_root
 from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
+from wongchoi_paths import AU_RACING
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
@@ -75,6 +77,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "au-wong-choi.morning": ([_slot_glob("au", "morning", FIXED_MODE_SLOTS[(Domain.AU, "morning")])], 28),
     "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
     "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
+    "au-wong-choi.benter-stage2": ([f"{AU_RACING}/AU_Benter_Stage2_Status.jsonl"], 72),
     "au-wong-choi.healthcheck": ([f"{AUD}/logs/healthcheck.out"], 18),
     "au-wong-choi.mobile-sectionals": ([f"{AUD}/work/au-mobile-sectionals-fetch.json"], 28),
     "au-wong-choi.betfair-snapshot": ([f"{AUD}/logs/betfair-snapshot.out"], 0.5),
@@ -648,6 +651,28 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
         if exit_code in (None, 0):
             return "ok", label
         return "warn", f"{label} 上次退出碼 {exit_code}（{c['reason']}，冇輸出可以核對）"
+    if label == "au-wong-choi.benter-stage2":
+        today = datetime.fromtimestamp(now if now is not None else time.time(), ZoneInfo("Australia/Sydney")).date()
+        status_path = Path(AU_RACING) / "AU_Benter_Stage2_Status.jsonl"
+        try:
+            lines = [json.loads(line) for line in status_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            if not lines:
+                raise FileNotFoundError
+            latest = lines[-1]
+            if latest.get("status") == "offline":
+                by_day = {date.fromisoformat(row["day"]): row["status"] for row in lines}
+                day = date.fromisoformat(latest["day"])
+                start = day
+                while by_day.get(start - timedelta(days=1)) == "offline":
+                    start -= timedelta(days=1)
+                if (today - start).days > 3:
+                    return "warn", f"{label} 持續離線超過 3 日（由 {start} 起）"
+        except FileNotFoundError:
+            if today >= date(2026, 12, 17) + timedelta(days=14):
+                return "warn", f"{label} 登記 14 日後仍無首次輸出"
+            return "ok", f"{label}（首次輸出寬限期）"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return "warn", f"{label} 狀態檔無法讀取"
     if c.get("slot_error"):
         return "bad", f"{label}：{c['slot_error']}"
     age = "從未寫過" if c["age_hours"] is None else f"{c['age_hours']:.1f} 鐘前"
