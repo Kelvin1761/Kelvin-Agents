@@ -144,6 +144,16 @@ class HighQualityFeatureTests(unittest.TestCase):
         self.assertEqual(logic["career_tag"], "HISTORY_UNVERIFIED")
         self.assertEqual(logic["career_stage_label"], "歷史未核實")
 
+    def test_hk_starts_provenance_distinguishes_facts_from_fallback(self) -> None:
+        for block, source in (
+            ("- **生涯標記:** `IMPORTED_DEBUT` (香港出賽 0 場)", "facts_hk_starts"),
+            ("海外賽績", "fallback_total_starts"),
+            ("`HISTORY_UNVERIFIED` 香港出賽 0 場", "fallback_total_starts"),
+        ):
+            logic = skeleton.build_skeleton({"name": "b"}, race_num=1, horse_block=block)
+            self.assertEqual(logic["hk_starts_source"], source)
+            self.assertEqual(logic["_data"]["hk_starts_source"], source)
+
 
 if __name__ == "__main__":
     unittest.main()

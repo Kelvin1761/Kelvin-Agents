@@ -47,14 +47,18 @@ def hk_starts(horse):
     if not isinstance(horse, dict):
         return 0
     data = horse.get('_data') or {}
-    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') == '1':
+    unverified = 'HISTORY_UNVERIFIED' in (str(horse.get('career_tag') or ''), str(data.get('career_tag') or ''))
+    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') == '1' and not unverified:
         # Explicit HK counts take precedence over total_starts, which may include overseas rows.
         # A local race record contradicting zero wins over an unverified zero.
         form = str(horse.get('last_6_finishes') or data.get('last_6_finishes') or '').strip()
         detail = str(data.get('recent_6_detail') or horse.get('recent_6_detail') or '')
         local_n = len([x for x in re.findall(r'\d+', form) if int(x) > 0])
         local_n = max(local_n, len(re.findall(r'第\d+仗\(', detail)))
-        for val in (horse.get('hk_starts'), data.get('hk_starts')):
+        for source in (horse, data):
+            if source.get('hk_starts_source') != 'facts_hk_starts':
+                continue
+            val = source.get('hk_starts')
             if val is not None and str(val).strip() != '':
                 try:
                     n = int(str(val))
@@ -84,10 +88,6 @@ def hk_starts(horse):
 
 
 def is_zero_hk_pp(horse):
-    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') == '1' and isinstance(horse, dict):
-        data = horse.get('_data') or {}
-        if 'HISTORY_UNVERIFIED' in (str(horse.get('career_tag') or ''), str(data.get('career_tag') or '')):
-            return False
     return isinstance(horse, dict) and _import_category(horse) == 'PP' and hk_starts(horse) == 0
 
 
