@@ -58,6 +58,8 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("l200c_shadow", "上仗末段 200 米 C 臂（shadow）", "EXP-20261216-10", "l200c", 1000,
+                since="2026-12-16", action="配對 Δlog-loss 同場內 AUC；結果由 Kelvin 決定"),
     # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
     ForwardTest("foreign_scored", "外隊馬海外往績逐維度入分 vs 中性做法", "foreign_scored", "foreign_starts", 40,
                 since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型"),
@@ -767,6 +769,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if count >= test.minimum and gate_status and gate_status not in {"collecting", "pending", "not_ready"}:
             return {"count": count, "minimum": test.minimum, "status": "decided",
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
+    elif test.kind == "l200c":
+        item = (tracker.get("l200c_progress") or {}).get(test.key, {})
+        if item.get("error"):
+            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
+        count = item.get("count", 0)
+        note = "已核實賽前快照、shadow 及賽果配對"
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
         if test.extra.get("count_filter") == "group":
@@ -868,6 +876,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if test.kind == "foreign_hk_standard":
             _judge_foreign(test, tracker.setdefault("judged", {}), root,
                            lambda: datetime.now(timezone.utc).isoformat())
+        elif test.kind == "l200c":
+            _judge_l200c(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
     sent = tracker.setdefault("notified", {})
     messages = []
     rows = []
@@ -880,14 +890,14 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = (test.kind == "harness_ab" and (first_decided or marker == "ready")) or (test.kind == "foreign_hk_standard" and (first_decided or marker == "ready"))
+        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
         if paired_notification:
             if paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard"}:
+        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -996,6 +1006,27 @@ def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     if not (folder / ".complete").is_file():
         folder = out_dir / test.experiment
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
+
+
+def _judge_l200c(test, tracker, root, stamp):
+    judged = tracker.setdefault("judged", {})
+    if test.key in judged:
+        return
+    progress = tracker.setdefault("l200c_progress", {})
+    try:
+        from hkjc_l200c_forward import paired, evaluate
+        rows = paired(root, test.since)
+        if len(rows) < test.minimum:
+            progress[test.key] = {"count": len(rows)}
+            return
+        result = evaluate(rows)
+        line = (f"{test.label} {result['count']} 場：Δlog-loss {result['delta_log_loss']:+.6f} "
+                f"95% CI {result['log_loss_ci']}；ΔAUC {result['delta_auc']:+.6f} "
+                f"95% CI {result['auc_ci']} → {result['verdict']}")
+        judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+        progress[test.key] = {"count": len(rows)}
+    except Exception as exc:
+        progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
 
 
 def _judge_foreign(test, judged, root, stamp):
