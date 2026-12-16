@@ -618,11 +618,16 @@ def test_record_freezes_pricing_evidence_before_reprice(monkeypatch):
     monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
     conn = _db()
     _seed(conn, '2026-12-02', complete=True)
+    pricing = json.loads(conn.execute('SELECT pricing_evidence_json FROM prop_tracker').fetchone()[0])
+    pricing['fixture'] = {'round': 'Q1'}
+    conn.execute('UPDATE prop_tracker SET pricing_evidence_json=?', (json.dumps(pricing),))
     featured.record(conn, '2026-12-02', '21:00', _now('2026-12-02'))
     conn.execute('UPDATE prop_tracker SET model_prob_raw=0.7541, pricing_evidence_json=NULL')
     frozen = json.loads(conn.execute('SELECT frozen_evidence_json FROM featured_picks').fetchone()[0])
     assert frozen['prop']['model_prob_raw'] == 0.6
-    assert frozen['prop']['pricing_evidence_json'] is not None
+    assert json.loads(frozen['prop']['pricing_evidence_json'])['fixture']['round'] == 'Q1'
+    assert featured.record(conn, '2026-12-02', '23:00', _now('2026-12-02')) == []
+    assert json.loads(conn.execute('SELECT frozen_evidence_json FROM featured_picks').fetchone()[0]) == frozen
 
 
 def test_replay_status_is_pre_change_state_of_first_later_transition(monkeypatch):
