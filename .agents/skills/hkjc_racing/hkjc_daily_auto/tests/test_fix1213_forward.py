@@ -37,11 +37,31 @@ def test_offline_never_freezes(monkeypatch, tmp_path):
     assert 'offline' in state['fix1213_progress'][test.key]['error']
 
 
-def test_sparse_waits_then_recovers_after_deadline():
+def test_sparse_deadline_does_not_recover_with_later_data():
     days = {f'2027-07-{day:02d}': {} for day in range(1, 31)}
     days['2027-07-01'] = {'foreign': [-0.5]}
     assert 'verdict' not in fix.evaluate(days, 'foreign', '2027-07-31')
     days['2027-08-01'] = {'foreign': [-0.5]}
     result = fix.evaluate(days, 'foreign', '2027-08-01')
+    assert 'verdict' not in result
+    assert result['cutoff_day'] == '2027-07-31'
+    assert result['horses'] == 1
+
+
+@pytest.mark.parametrize('kind', ['samedist', 'foreign'])
+def test_delayed_judgment_excludes_later_positive_data(kind):
+    days = sample(40, -0.5)
+    if kind == 'foreign':
+        days[list(days)[0]]['foreign'] = [-0.5] * 59
+    days['2027-07-01'] = {kind: [1.0] * 1000}
+    result = fix.evaluate(days, kind, '2027-07-02')
     assert result['verdict'] == 'withdraw'
-    assert result['trigger'] == '2027-07-31'
+    assert result['cutoff_day'] == ('2027-01-25' if kind == 'samedist' else '2026-12-18')
+
+
+def test_delayed_deadline_excludes_later_positive_data():
+    days = sample(2, -0.5)
+    days['2027-08-01'] = {'foreign': [1.0] * 1000}
+    result = fix.evaluate(days, 'foreign', '2027-08-02')
+    assert result['verdict'] == 'withdraw'
+    assert result['cutoff_day'] == '2027-07-31'

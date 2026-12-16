@@ -50,21 +50,21 @@ def collect(root, today):
 def evaluate(days, kind, today):
     selected, values, trigger = [], [], None
     for day in sorted(days):
-        if day > today:
+        if day > today or (kind == 'foreign' and day > DEADLINE):
             break
         selected.append(day)
         values.extend(days[day].get(kind, []))
         if trigger is None and ((kind == 'samedist' and len(selected) >= 40)
                                 or (kind == 'foreign' and len(values) >= 60)):
             trigger = day
-        if trigger is None and kind == 'foreign' and day >= DEADLINE:
-            trigger = DEADLINE
-        if trigger and sum(bool(days[d].get(kind, [])) for d in selected) >= 2:
+        if trigger:
             break
     if kind == 'foreign' and not trigger and today >= DEADLINE:
         trigger = DEADLINE
     count = len(selected) if kind == 'samedist' else len(values)
     result = {'count': count, 'days': len(selected), 'horses': len(values)}
+    if trigger:
+        result['cutoff_day'] = trigger
     grouped = [days[d].get(kind, []) for d in selected]
     if not trigger or sum(bool(v) for v in grouped) < 2:
         return result
