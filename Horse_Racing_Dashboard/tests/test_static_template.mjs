@@ -3579,3 +3579,12 @@ test('L200C shadow chip requires a measured value', () => {
   assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /上仗末段 200 米（未入分・shadow）/);
   assert.equal(renderL200c({l200c_delta: 0}), '');
 });
+
+test('Benter shadow chip shows only complete valid values', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const match = html.match(/function renderBenterShadow\(horse\) \{[\s\S]*?\n\}/);
+  const render = vm.runInNewContext(`(${match[0]})`);
+  assert.equal(render({}), '');
+  assert.equal(render({benter_stage2: {combined: 0.4, market: null, model: 0.5}}), '');
+  assert.match(render({benter_stage2: {combined: 0.4, market: 0.3, model: 0.5}}), /Benter 合併 40.0%（市場 30.0%・模型 50.0%）· Shadow・未入分/);
+});

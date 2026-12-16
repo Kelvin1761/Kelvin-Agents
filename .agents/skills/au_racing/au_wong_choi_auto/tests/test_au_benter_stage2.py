@@ -1,0 +1,216 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import hashlib
+import json
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import pytest
+
+import au_benter_stage2 as b
+
+
+def test_cutoff_and_no_quote():
+    start = datetime(2026, 12, 16, 3, tzinfo=timezone.utc)
+    def snap(t, price):
+        return {'captured_at': t.isoformat(), 'races': {'1': {'1': {'Sportsbet-FixedWin': price}}}}
+    before = snap(start - timedelta(minutes=11), 3)
+    after = snap(start - timedelta(minutes=9), 9)
+    selected = b.select_quote([after, before], '1', start, start - timedelta(minutes=10))
+    assert selected['runners']['1']['Sportsbet-FixedWin'] == 3
+    assert len(selected['sha256']) == 64
+    assert b.select_quote([after], '1', start, start - timedelta(minutes=10)) is None
+    with pytest.raises(ValueError):
+        b.select_quote([before], '1', start, start - timedelta(minutes=11))
+    with pytest.raises(ValueError):
+        b.select_quote([before, before], '1', start, start - timedelta(minutes=10))
+
+
+def test_market_and_calibration_guards():
+    market = b.market_probs({'1': {'Sportsbet-FixedWin': 2}, '2': {'Sportsbet-FixedWin': 2}}, ['1', '2'])
+    assert market['1'] == pytest.approx(.5)
+    assert b.fundamental_probs({'1': 1, '2': 2}, {'status': 'insufficient'}, '2026-12-16') is None
+    assert b.combine(None, market, 0, 1) is None
+    with pytest.raises(ValueError):
+        b.fundamental_probs({'1': 1, '2': 2}, {'status': 'ok', 'fit_until': '2026-12-16', 'beta_win': 1}, '2026-12-16')
+    f = b.fundamental_probs({'1': 1, '2': 2}, {'status': 'ok', 'fit_until': '2026-12-15', 'beta_win': 1}, '2026-12-16')
+    assert b.combine(f, market, 0, 1) == pytest.approx(market)
+    with pytest.raises(ValueError):
+        b.market_probs({'1': {'Sportsbet-FixedWin': 2}}, ['1', '2'])
+
+
+def test_warmup_future_days_rejected():
+    assert b.coefficients([], ['2026-12-01'], '2026-12-16')['version'] == 'warmup'
+    with pytest.raises(ValueError):
+        b.coefficients([], ['2026-12-16'], '2026-12-16')
+
+
+def test_append_only(tmp_path):
+    path = tmp_path / 'stage2.jsonl'
+    assert b.append_once(path, {'meeting': 'a', 'race': 1, 'p': .2})
+    previous = path.read_bytes()
+    assert not b.append_once(path, {'meeting': 'a', 'race': 1, 'p': .8})
+    assert path.read_bytes() == previous
+    assert b.append_once(path, {'meeting': 'a', 'race': 2, 'p': .8})
+    assert path.read_bytes().startswith(previous)
+
+
+def test_refit_cadence_excludes_newer_results(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    import scipy.optimize
+
+    observed = []
+    def fake_minimize(loss, initial, method):
+        observed.append(loss(initial))
+        return SimpleNamespace(success=True, x=initial)
+    monkeypatch.setattr(scipy.optimize, 'minimize', fake_minimize)
+    days = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(27)]
+    race = {'f': {'1': .7, '2': .3}, 'pi': {'1': .6, '2': .4}, 'winner': '1'}
+    old = {**race, 'day': days[0]}
+    newer = {**race, 'day': days[20], 'winner': '2'}
+    first = b.coefficients([old, newer], days[:20], '2026-02-01')
+    repeated = b.coefficients([old, newer], days[:21], '2026-02-01')
+    assert first == repeated
+    assert observed[0] == observed[1]
+    later = b.coefficients([old, newer], days, '2026-02-01')
+    assert later['fit_until'] == days[26]
+    assert observed[2] > observed[1]
+
+
+def test_betfair_cutoff_names_scratches_and_price_fallback():
+    start = datetime(2026, 12, 16, 3, tzinfo=timezone.utc)
+    cat = {'type': 'WIN', 'market': '1', 'start': start.isoformat(), 'runners': [
+        {'id': 1, 'name': "O'Brien (AUS)"}, {'id': 2, 'name': 'Two'},
+        {'id': 3, 'name': 'Scratched'}]}
+    def snap(minutes, runners):
+        return {'market': '1', 'start': start.isoformat(),
+                'ts': (start - timedelta(minutes=minutes)).timestamp() * 1000,
+                'status': 'OPEN', 'inplay': False, 'delayed': True, 'runners': runners}
+    runners = [{'id': 1, 'status': 'ACTIVE', 'back': 2, 'lay': 3, 'ltp': 10},
+               {'id': 2, 'status': 'ACTIVE', 'back': 3, 'lay': 6, 'ltp': 4},
+               {'id': 3, 'status': 'REMOVED'}]
+    q = b.betfair_quote(cat, [snap(11, runners), snap(9, [])],
+                        ['OBrien', 'Two', 'Scratched'])
+    assert q['status'] == 'ok'
+    assert q['prices'] == {'OBrien': 2.5, 'Two': 4}
+    assert sum(q['pi'].values()) == pytest.approx(1)
+    assert q['delayed'] is True
+    assert b.betfair_quote(cat, [snap(9, runners)], ['OBrien', 'Two'])['status'] == 'no_quote'
+    assert b.betfair_quote(cat, [snap(11, runners)], ['Missing', 'Two'])['status'] == 'no_match'
+    runners[1]['ltp'] = None
+    assert b.betfair_quote(cat, [snap(11, runners)], ['OBrien', 'Two'])['status'] == 'no_quote'
+    assert b.betfair_quote(cat, [snap(11, runners), snap(11, runners)], ['OBrien', 'Two'])['status'] == 'no_quote'
+
+
+def test_betfair_recorder_files(tmp_path):
+    assert b.betfair_files(tmp_path / 'offline', '2026-12-16', 'Venue', 1, ['A', 'B'])['status'] == 'offline'
+    folder = tmp_path / '2026-12-16'
+    folder.mkdir()
+    cat = {'type': 'WIN', 'market': '1', 'venue': 'Venue', 'name': 'R1 1200m',
+           'start': '2026-12-16T03:00:00Z',
+           'runners': [{'id': 1, 'name': 'A'}, {'id': 2, 'name': 'B'}]}
+    snap = {'market': '1', 'start': cat['start'], 'ts': 1797389400000,
+            'status': 'OPEN', 'inplay': False, 'delayed': False,
+            'runners': [{'id': 1, 'status': 'ACTIVE', 'back': 2, 'lay': 2},
+                        {'id': 2, 'status': 'ACTIVE', 'back': 2, 'lay': 2}]}
+    (folder / 'catalogue.jsonl').write_text(json.dumps(cat) + '\n')
+    raw = (json.dumps(snap) + '\n').encode()
+    (folder / 'snapshots.jsonl').write_bytes(raw)
+    result = b.betfair_files(tmp_path, '2026-12-16', 'Venue', 1, ['A', 'B'])
+    assert result['status'] == 'ok'
+    assert result['snapshots_sha256'] == hashlib.sha256(raw).hexdigest()
+    with (folder / 'catalogue.jsonl').open('a') as fh:
+        fh.write(json.dumps(cat) + '\n')
+    assert b.betfair_files(tmp_path, '2026-12-16', 'Venue', 1, ['A', 'B'])['status'] == 'no_match'
+
+
+def test_append_key_includes_arm(tmp_path):
+    path = tmp_path / 'rows'
+    assert b.append_once(path, {'meeting': 'm', 'race': 1, 'arm': 'bf_t10'})
+    assert b.append_once(path, {'meeting': 'm', 'race': 1, 'arm': 'sb_early'})
+    assert not b.append_once(path, {'meeting': 'm', 'race': 1, 'arm': 'bf_t10'})
+
+
+def test_offline_and_retry(tmp_path):
+    from datetime import date
+    root = tmp_path / 'output'
+    for day in ('2026-12-08', '2026-12-09', '2026-12-15'):
+        assert b.run_day(day, data_root=tmp_path, output_root=root,
+                         log_root=tmp_path / 'unmounted')['status'] == 'offline'
+    assert [d.isoformat() for d in b.retry_days(root, date(2026, 12, 16))] == [
+        '2026-12-09', '2026-12-15', '2026-12-16']
+    b._status(root, '2026-12-15', 'ok')
+    assert '2026-12-15' not in [d.isoformat() for d in b.retry_days(root, date(2026, 12, 16))]
+
+
+def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from datetime import timezone
+    import au_early_prices
+    meeting = tmp_path / '2026-12-16 Venue Race 1-1'
+    snap = meeting / 'snapshot'
+    snap.mkdir(parents=True)
+    (snap / 'manifest.json').write_text('{}')
+    (snap / 'Race_1_Auto_Scoring.csv').write_text('sealed')
+    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': {'1': {'Sportsbet-FixedWin': 2}, '2': {'Sportsbet-FixedWin': 2}}}}]}))
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    rows = [{'horse_no': 1, 'horse_name': 'A', 'ability_score': 3}, {'horse_no': 2, 'horse_name': 'B', 'ability_score': 1}]
+    sp = {'value': 5}
+    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snap, datetime(2026, 12, 15, 22, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc)),
+        load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: meeting / 'result',
+        load_structured_results=lambda *a: {1: {'results': [{'placing': 1, 'horse_no': 1, 'horse_name': 'A', 'odds': sp['value']}]}})
+    monkeypatch.setattr(b.model_probability, '_core', lambda: core)
+    monkeypatch.setattr(b.model_probability, 'meeting_list', lambda *a: [meeting])
+    monkeypatch.setattr(b.model_probability, 'collect', lambda *a, **kw: ([{'date': '2026-12-15'}, {'date': '2026-12-16'}], {}))
+    def params(races, target, platform, warmup):
+        assert [r['date'] for r in races] == ['2026-12-15']
+        return {'status': 'ok', 'fit_until': '2026-12-15', 'beta_win': 0.2}
+    monkeypatch.setattr(b.model_probability, 'params_before', params)
+    monkeypatch.setattr(b.model_probability, 'current_model_races', lambda races, *args: races)
+    monkeypatch.setattr(b.model_probability, 'model_id', lambda *args: 'current')
+    monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: '2026-12-01T00:00:00+11:00')
+    monkeypatch.setattr(b, 'betfair_files', lambda *a: {'status': 'no_quote'})
+    output = tmp_path / 'out'
+    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
+    path = output / 'AU_Benter_Stage2.jsonl'
+    before = path.read_bytes()
+    sp['value'] = 999
+    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 0
+    assert path.read_bytes() == before
+    assert '999' not in path.read_text()
+    assert json.loads(before)['p'] == pytest.approx(json.loads(before)['pi'])
+    assert json.loads((output / 'AU_Benter_Stage2_Results.jsonl').read_text())['winner'] == 'A'
+    core.load_structured_results = lambda *a: {1: {'results': [{'placing': 1, 'horse_no': 1, 'horse_name': 'B'}]}}
+    mismatch = tmp_path / 'mismatch'
+    b.run_day('2026-12-16', data_root=tmp_path, output_root=mismatch, log_root=logs)
+    assert json.loads((mismatch / 'AU_Benter_Stage2_Results.jsonl').read_text())['status'] == 'unmatched'
+    other = tmp_path / 'other'
+    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=other, log_root=logs)['written'] == 1
+    assert json.loads((other / path.name).read_text())['p'] == json.loads(before)['p']
+    core.select_prerace_snapshot = lambda *a: (snap, datetime(2026, 12, 16, 1, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc))
+    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=tmp_path / 'late', log_root=logs)['written'] == 0
+
+
+def test_unknown_runner_status_rejects_whole_field():
+    cat = {'type': 'WIN', 'market': '1', 'start': '2026-12-16T03:00:00Z',
+           'runners': [{'id': 1, 'name': 'A'}, {'id': 2, 'name': 'B'}]}
+    snap = {'market': '1', 'start': cat['start'], 'ts': 1797389400000,
+            'status': 'OPEN', 'inplay': False, 'runners': [
+                {'id': 1, 'status': 'ACTIVE'}, {'id': 2, 'status': 'MYSTERY'}]}
+    assert b.betfair_quote(cat, [snap], ['A', 'B'])['status'] == 'unknown_status'
+
+
+def test_same_model_warmup_filters_old_epoch(monkeypatch):
+    from datetime import date
+    epoch = '2026-01-10T00:00:00+00:00'
+    rows = [{'date': (date(2026, 1, 1) + timedelta(days=i)).isoformat(),
+             'published_at': (datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(days=i)).isoformat()}
+            for i in range(28)]
+    current = b.model_probability.current_model_races(rows, 'au', 'x', epoch)
+    assert len(current) == 18
+    assert b.model_probability.current_model_races(rows, 'au', 'x', None) == []
+    monkeypatch.setattr(b.model_probability, 'eligible', lambda races, platform: races)
+    assert b.model_probability.params_before(current, '2026-02-01', 'au', warmup=20)['status'] == 'insufficient'

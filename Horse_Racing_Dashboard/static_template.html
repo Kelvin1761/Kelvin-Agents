@@ -7886,6 +7886,13 @@ function renderMarketReference(horse) {
   return `<span class="mkt__ref" title="${src} · 去水（勝 power／位 odds-ratio／前三四 discounted Harville）· 市場推算，非模型，唔入評分">📊 市場參考（去水，非模型）${bits.join(' · ')}</span>`;
 }
 
+function renderBenterShadow(horse) {
+  const b = horse.benter_stage2;
+  if (!b || !['combined', 'market', 'model'].every(k => Number.isFinite(b[k]) && b[k] >= 0 && b[k] <= 1)) return '';
+  const pct = v => (v * 100).toFixed(1) + '%';
+  return `<span class="verdict__chip verdict__chip--info" title="獨立第二階段，唔改排名；截點開跑前 10 分鐘 Betfair，市場勝率以 power 去水">Benter 合併 ${pct(b.combined)}（市場 ${pct(b.market)}・模型 ${pct(b.model)}）· Shadow・未入分</span>`;
+}
+
 // ═══════════════════════════════════════════════
 // 完整分析 — lazy loaded per meeting
 //
@@ -8004,6 +8011,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   quick += renderRunStyleOutlook(horse.run_style_outlook);
   if (quick) html += `<div class="horse-card__quick">${quick}</div>`;
   html += renderMarketLine(horse, marketRanks);
+  html += renderBenterShadow(horse);
   html += renderDimensionStrip(horse, cardId);
   const timeEvidence = horse.full_time_speed;
   if (timeEvidence) {

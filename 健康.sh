@@ -245,6 +245,16 @@ for f in "$HOME"/Library/LaunchAgents/com.antigravity.*.plist; do
   fi
 done
 
+# Benter is a step inside the AU evening job, not a launchd label.
+benter_fresh=$($PY .agents/scripts/job_freshness.py --classify au-wong-choi.benter-stage2 0)
+benter_level=${benter_fresh%%$'\t'*}
+benter_message=${benter_fresh#*$'\t'}
+case "$benter_level" in
+  ok) ok "$benter_message" ;;
+  bad) note_bad "$benter_message" ;;
+  *) warn "$benter_message" ;;
+esac
+
 # ── 每個 Wong Choi 嘅資料時效 ─────────────────────────────────────────────
 hdr "資料時效"
 "$PY" - <<'PYEOF'

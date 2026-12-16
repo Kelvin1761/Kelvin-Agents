@@ -37,6 +37,10 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("benter_stage2", "Benter 第二階段 Betfair shadow", "EXP-20261216-14",
+                "benter_stage2", 60, "賽日", "主指標同截點市場 log-loss 差，賽日 bootstrap 2,000 次 95% 下界 > 0；查看凍結結果，上線由 Kelvin 決定"),
+    ForwardTest("benter_stage2_sb_early", "Benter 第二階段 Sportsbet early shadow", "EXP-20261216-14",
+                "benter_stage2_sb_early", 60, "賽日", "同早段市場比較，查看獨立凍結結果；上線由 Kelvin 決定"),
     ForwardTest("wet_cohort", "濕地好手模型殘差 forward", "EXP-20261216-03",
                 "wet_cohort", 4107, "匹", "已凍結判決；查看狀態，不自動改模型",
                 status_file="au-wet-cohort-forward-status.json"),
@@ -220,6 +224,8 @@ def _default_run(cmd: list[str]) -> tuple[int, str]:
 def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run) -> dict:
     """→ {count, minimum, ready, done, error}。讀唔到就 error，唔當 ready。"""
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
+    if test.kind in ("benter_stage2", "benter_stage2_sb_early"):
+        return _benter_progress(work_dir, test.minimum, "sb_early" if test.kind.endswith("sb_early") else "bf_t10")
     if test.kind == "wet_cohort":
         import au_cohort_residual_forward as wet
         root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
@@ -297,6 +303,160 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     return out
 
 
+def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
+    """Count complete settled bf_t10 days; freeze the first 60-day verdict."""
+    import hashlib
+    import os
+    import math
+    import random
+    import statistics
+    from datetime import date, datetime, timedelta
+    scripts = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    import au_early_prices
+    shared = REPO / ".agents/skills/shared_racing/scripts"
+    if str(shared) not in sys.path:
+        sys.path.insert(0, str(shared))
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from wongchoi_paths import AU_RACING, SnapshotArchiveOffline, prediction_snapshot_dir
+    def rows(path):
+        if not path.exists():
+            return []
+        with path.open(encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    predictions = rows(AU_RACING / "AU_Benter_Stage2.jsonl")
+    results = rows(AU_RACING / "AU_Benter_Stage2_Results.jsonl")
+    settled = {}
+    for r in results:
+        key = (r.get("day"), r.get("meeting"), str(r.get("race")))
+        if key in settled:
+            settled[key] = None
+        else:
+            settled[key] = r
+    days = {}
+    seen = set()
+    rejected_evidence = 0
+    unverifiable_days = set()
+    def verify(path, expected, size=None):
+        path = Path(path)
+        if len(path.parts) > 2 and path.parts[1] == "Volumes" and not os.path.ismount(Path(*path.parts[:3])):
+            raise SnapshotArchiveOffline(str(path))
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 0):
+            raise ValueError("invalid prefix length")
+        with path.open("rb") as f:
+            data = f.read() if size is None else f.read(size)
+        if (size is not None and len(data) != size) or hashlib.sha256(data).hexdigest() != expected.lower():
+            raise ValueError("evidence hash mismatch")
+    for r in predictions:
+        key = (r.get("day"), r.get("meeting"), str(r.get("race")))
+        result = settled.get(key)
+        if r.get("arm") != arm or not result or result.get("status") != "matched" or key in seen:
+            continue
+        source = r.get("source") or {}
+        try:
+            if not isinstance(source, dict):
+                raise ValueError("invalid source")
+            hashes = r.get("snapshot_sha256")
+            if not isinstance(hashes, dict) or not hashes or any(
+                not isinstance(v, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", v)
+                for v in hashes.values()
+            ):
+                raise ValueError("missing prediction hashes")
+            snap = Path(r["snapshot"])
+            if not snap.is_dir():
+                meeting = next((p for p in (AU_RACING / key[1], AU_RACING / "Archive" / key[1]) if p.is_dir()), None)
+                if meeting is not None:
+                    snap = prediction_snapshot_dir(meeting) / snap.name
+            for name, digest in hashes.items():
+                if Path(name).name != name:
+                    raise ValueError("invalid snapshot filename")
+                verify(snap / name, digest)
+            def timestamp(value):
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if parsed.utcoffset() is None:
+                    raise ValueError("timezone missing")
+                return parsed
+            created = timestamp(r["snapshot_created_at"])
+            day = date.fromisoformat(key[0])
+            sha = source.get("snapshots_sha256" if arm == "bf_t10" else "odds_sha256")
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
+                raise ValueError("missing source hash")
+            if arm == "bf_t10":
+                verify(source["snapshots_path"], sha, source["snapshots_bytes"])
+                verify(source["catalogue_path"], source["catalogue_sha256"], source["catalogue_bytes"])
+                ts = source["ts"]
+                if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                    raise ValueError("invalid quote timestamp")
+                quote = datetime.fromtimestamp(ts / 1000, au_early_prices.SYD)
+                start = timestamp(source["start"])
+                if start.astimezone(au_early_prices.SYD).date() != day or not start - timedelta(hours=6) < quote <= start - timedelta(minutes=10):
+                    raise ValueError("quote outside cutoff")
+            else:
+                verify(source["odds_path"], sha)
+                quote = timestamp(source["captured_at"]).astimezone(au_early_prices.SYD)
+                if not au_early_prices.before_cutoff(quote, key[0]):
+                    raise ValueError("quote outside cutoff")
+            if quote.astimezone(au_early_prices.SYD).date() != day or created > quote:
+                raise ValueError("invalid evidence chronology")
+        except SnapshotArchiveOffline:
+            unverifiable_days.add(key[0])
+            continue
+        except (KeyError, TypeError, ValueError, OverflowError, OSError, AttributeError):
+            rejected_evidence += 1
+            continue
+        f, pi, p, coef = (r.get(k) for k in ("f", "pi", "p", "coefficients"))
+        if not all(isinstance(x, dict) and x for x in (f, pi, p, coef)) or set(f) != set(pi) or set(p) != set(pi):
+            continue
+        try:
+            from datetime import date
+            date.fromisoformat(key[0])
+            if any(not math.isfinite(float(coef[k])) for k in ("alpha", "beta")):
+                continue
+            if any(not math.isfinite(float(v)) or not 0 < float(v) <= 1 for obj in (f, pi, p) for v in obj.values()):
+                continue
+            if any(abs(sum(map(float, obj.values())) - 1) > 1e-6 for obj in (f, pi, p)):
+                continue
+            winner = result["winner"]
+            delta = math.log(float(p[winner])) - math.log(float(pi[winner]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        seen.add(key)
+        days.setdefault(key[0], []).append(delta)
+    for day in unverifiable_days:
+        days.pop(day, None)
+    count = len(days)
+    path = work_dir / f"au-benter-stage2-{arm}-verdict.json"
+    evaluation = None
+    if path.exists():
+        evaluation = json.loads(path.read_text(encoding="utf-8"))
+        if rejected_evidence or unverifiable_days:
+            evaluation = None
+    elif count >= minimum and not rejected_evidence and not unverifiable_days:
+        chosen = sorted(days)[:minimum]
+        groups = [days[d] for d in chosen]
+        rng = random.Random(20261216)
+        samples = []
+        for _ in range(2000):
+            sample = [groups[rng.randrange(len(groups))] for _ in groups]
+            samples.append(sum(map(sum, sample)) / sum(map(len, sample)))
+        samples.sort()
+        lower = samples[49]
+        evaluation = {"verdict": "PASS" if lower > 0 else "FAIL", "lower_95": lower,
+                      "mean": statistics.mean(x for group in groups for x in group),
+                      "days": chosen, "bootstrap": 2000, "seed": 20261216}
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as f_out:
+                json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
+        except FileExistsError:
+            evaluation = json.loads(path.read_text(encoding="utf-8"))
+    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days,
+            "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": ""}
+
+
 def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _default_run,
           tests: tuple[ForwardTest, ...] | None = None) -> dict:
     """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。
@@ -338,7 +498,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  minimum=report[t.key]["minimum"], unit=t.unit,
                                  status=("error" if report[t.key]["error"] else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
-                                 note=report[t.key]["error"] or (t.action if report[t.key]["ready"] else ""))
+                                 note=report[t.key]["error"] or (f"拒絕來源證據 {report[t.key]['rejected_evidence']} 行" if report[t.key].get("rejected_evidence") else (t.action if report[t.key]["ready"] else "")))
                           for t in tests]
                          + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
                                     unit="場", status="error", note=registry_problem)] if registry_problem else []))
@@ -357,7 +517,8 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment.split(' / ')[0]} ⚠️{item['error']}")
         else:
             parts.append(f"{test.experiment.split(' / ')[0]} {item.get('count')}/{item.get('minimum')}"
-                         + (" ✅" if item.get("ready") else ""))
+                         + (" ✅" if item.get("ready") else "")
+                         + (f"（拒絕來源證據 {item['rejected_evidence']} 行）" if item.get("rejected_evidence") else ""))
     return "；".join(parts)
 
 
