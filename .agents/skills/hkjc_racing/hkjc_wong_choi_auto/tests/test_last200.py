@@ -26,9 +26,9 @@ def test_shadow_uses_last_hk_start_and_never_backfills_older_split():
 def test_validation_and_minimum_field():
     assert valid_sub200({'time': 24, 'sub200': [12, 12.02]}) == (12, 12.02)
     assert valid_sub200({'time': 24, 'sub200': [12, 12.03]}) is None
-    horses = [{'code': str(i), 'sections': [{'time': 24, 'sub200': [12, 12]}]} for i in range(6)]
-    assert all(v['c'] is None for v in race_features(horses[:5]).values())
-    assert all(v['c'] == 0 for v in race_features(horses).values())
+    horses = [{'code': str(i), 'sections': [{}, {}, {'time': 24, 'sub200': [12, 12]}]} for i in range(6)]
+    assert all(v['c'] is None for v in race_features(horses[:5], 1200).values())
+    assert all(v['c'] == 0 for v in race_features(horses, 1200).values())
 
 
 def test_as_of_and_latest_missing():
@@ -48,13 +48,13 @@ def test_missing_final_section_neutral():
     horses = [{'code': str(i), 'sections': [valid, valid, valid]} for i in range(6)]
     horses[0]['sections'] = [valid, valid]
     result = race_features(horses, 1200)
-    assert result['0']['sub200'] == [12, 12]
-    assert result['0']['c'] == 0
+    assert result['0']['sub200'] is None
+    assert result['0']['c'] is None
     horses[0]['sections'] = [valid, valid, {}]
     assert race_features(horses, 1200)['0']['sub200'] is None
 
 
-@pytest.mark.parametrize(('distance', 'count'), [(1000, 3), (1200, 3), (1400, 4), (1650, 4), (1800, 5), (2000, 5), (2200, 6)])
+@pytest.mark.parametrize(('distance', 'count'), [(1000, 3), (1200, 3), (1400, 4), (1600, 4), (1650, 4), (1800, 5), (2000, 5), (2200, 6), (2400, 6)])
 def test_distance_section_counts_match_frozen_research(distance, count):
     horses = []
     for i in range(8):
@@ -65,3 +65,18 @@ def test_distance_section_counts_match_frozen_research(distance, count):
                       and abs(sum(h['sections'][-1]['sub200']) - h['sections'][-1]['time']) <= 0.02]
     actual = race_features(horses, distance)
     assert sum(item['sub200'] is not None for item in actual.values()) == len(research_valid) == 6
+
+
+@pytest.mark.parametrize(('distance', 'expected'), [(1000, 3), (1200, 3), (1400, 4), (1600, 4), (1650, 4), (1800, 5), (2000, 5), (2200, 6), (2400, 6), (1300, None), (None, None)])
+def test_invalid_shape_always_neutral(distance, expected):
+    valid = {'time': 24, 'sub200': [12.5, 11.5]}
+    peers = [{'code': str(i), 'sections': [{}] * ((expected or 3) - 1) + [valid]} for i in range(6)]
+    for count in range(9):
+        for blank_last in (False, True):
+            sections = [valid] * count
+            if blank_last and sections:
+                sections[-1] = {}
+            if expected is None or count != expected or blank_last:
+                target = {'code': 'target', 'sections': sections}
+                result = race_features(peers + [target], distance)['target']
+                assert result['c'] is None and result['sub200'] is None

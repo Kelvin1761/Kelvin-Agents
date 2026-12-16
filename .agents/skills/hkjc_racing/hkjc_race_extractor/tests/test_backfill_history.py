@@ -36,6 +36,16 @@ def test_sectional_2025_200m_splits_not_duplicated():
     assert abs(sum(w["sections"][3]["sub200"]) - w["sections"][3]["time"]) < 0.02
 
 
+def test_blank_final_section_keeps_its_position():
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(_read("sectional_2019-11-03_R1.html.gz"), "html.parser")
+    row = next(tr for tr in soup.select("table.race_table tr") if tr.find("a", href=b.re.compile("horseid=", b.re.I)))
+    row.find_all("td")[5].clear()
+    horse = b.parse_sectional(str(soup))["horses"][0]
+    assert len(horse["sections"]) == 3
+    assert horse["sections"][-1] == {}
+
+
 def test_horse_profile_runs_and_static_fields_only():
     d = b.parse_horse(_read("horse_HK_2016_A277.html.gz"))
     assert d["profile"]["父系"] == "Savabeel" and d["profile"]["出生地"] == "紐西蘭"

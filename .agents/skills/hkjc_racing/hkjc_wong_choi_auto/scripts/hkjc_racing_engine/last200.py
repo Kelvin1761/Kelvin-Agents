@@ -6,6 +6,8 @@ from decimal import Decimal, InvalidOperation
 from statistics import median
 
 K = 2.184
+SECTION_COUNTS = {1000: 3, 1200: 3, 1400: 4, 1600: 4, 1650: 4,
+                  1800: 5, 2000: 5, 2200: 6, 2400: 6}
 
 
 def valid_sub200(section: dict) -> tuple[float, float] | None:
@@ -33,7 +35,8 @@ def race_features(horses: list[dict], distance: int | None = None) -> dict[str, 
         if not code:
             continue
         sections = horse.get("sections") or []
-        split = valid_sub200(sections[-1]) if sections else None
+        expected = SECTION_COUNTS.get(distance)
+        split = valid_sub200(sections[-1]) if expected and len(sections) == expected and isinstance(sections[-1], dict) else None
         observations[code] = split
     diffs = [a - b for split in observations.values() if split for a, b in [split]]
     centre = median(diffs) if len(diffs) >= 6 else None
