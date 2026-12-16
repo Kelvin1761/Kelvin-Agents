@@ -3598,3 +3598,17 @@ test('Benter rates show both lines and handle missing values', () => {
   assert.match(preview, /勝 模型12%｜市場15%｜合併14%/);
   assert.match(preview, /Shadow・未驗證・未入分・賽前預覽/);
 });
+
+
+
+test('exotic shadow shows missing prices and settlement', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const match = html.match(/function renderExoticShadow\(shadow\) \{[\s\S]*?\n\}/);
+  assert.ok(match);
+  const render = new Function('esc', `${match[0]}; return renderExoticShadow`)(s => String(s));
+  const result = render({Q: [{combination: [1, 2], model_probability: .2, odds: null, hit: true, dividend: 30}]});
+  assert.match(result, /組合彩池｜Shadow・紙上・未入分/);
+  assert.match(result, /未有賠率/);
+  assert.match(result, /中 \$30\.00/);
+  assert.equal(render(null), '');
+});

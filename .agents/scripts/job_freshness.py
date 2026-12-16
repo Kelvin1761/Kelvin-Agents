@@ -753,7 +753,89 @@ def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
     return max((win_status, place_status), key=rank.get), win_message + "；" + place_message
 
 
-def classify(label: str, exit_code: int | None, now: float | None = None,
+
+
+# This is an output of prerace, not a separate launchd job. JSON is the
+# actual r4 seal format, stored per meeting and updated in place on settlement.
+EXOTIC_SHADOW_OUTPUT = "HKJC_Exotic_Shadow.json"
+DEPENDENT_OUTPUTS = {"hkjc-wong-choi.prerace": [str(HK_RACING / "*" / EXOTIC_SHADOW_OUTPUT)]}
+EXOTIC_ROLLOUT = date(2026, 12, 16)
+
+
+def exotic_shadow_health(now: float, root: Path = None) -> tuple[str, str]:
+    root = Path(root if root is not None else HK_RACING)
+    today = datetime.fromtimestamp(now, ZoneInfo("Asia/Hong_Kong")).date()
+    if not root.is_dir():
+        return "warn", "HKJC exotic shadow：資料根無法讀取"
+    meetings = []
+    for folder in root.iterdir():
+        if not folder.is_dir() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}_(?:ShaTin|HappyValley)", folder.name):
+            continue
+        try:
+            day = date.fromisoformat(folder.name[:10])
+        except ValueError:
+            continue
+        if EXOTIC_ROLLOUT <= day < today:
+            meetings.append(folder)
+    # A scheduled run can prove a meeting was due even if its directory is missing.
+    scheduled = set()
+    for pattern in REGISTRY["hkjc-wong-choi.prerace"][0]:
+        for path in glob.glob(pattern):
+            run = _read_json(path)
+            if not isinstance(run, dict):
+                continue
+            def collect(value):
+                if isinstance(value, dict):
+                    for key, item in value.items():
+                        if key == "meeting" and isinstance(item, str):
+                            match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[|_](ShaTin|HappyValley)", item)
+                            if match:
+                                scheduled.add((match.group(1), match.group(2)))
+                        collect(item)
+                elif isinstance(value, list):
+                    for item in value:
+                        collect(item)
+            collect(run)
+    existing_meetings = {(p.name[:10], p.name[11:]) for p in meetings}
+    for raw_day, venue in scheduled:
+        try:
+            run_day = date.fromisoformat(raw_day)
+        except ValueError:
+            continue
+        if EXOTIC_ROLLOUT <= run_day < today and (raw_day, venue) not in existing_meetings:
+            return "bad", f"HKJC exotic shadow：{raw_day}_{venue} 有排程但缺少場次目錄"
+    if not meetings:
+        return "ok", "HKJC exotic shadow：暫無已完成賽日"
+    latest = max(meetings, key=lambda p: p.name)
+    for meeting in meetings:
+        data = _read_json(str(meeting / EXOTIC_SHADOW_OUTPUT))
+        if isinstance(data, dict) and isinstance(data.get('settlement'), dict) and data['settlement'].get('status') == 'settle_error':
+            return 'bad', f'HKJC exotic shadow：{meeting.name} 結算錯誤'
+    def valid(folder):
+        data = _read_json(str(folder / EXOTIC_SHADOW_OUTPUT))
+        if not isinstance(data, dict) or data.get("meeting") != folder.name:
+            return False
+        try:
+            scripts = Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"
+            if str(scripts) not in sys.path:
+                sys.path.insert(0, str(scripts))
+            from hkjc_exotic_shadow import refresh_prices
+            refresh_prices(data, [], datetime.fromtimestamp(now, ZoneInfo("UTC")), folder.name[:10])
+            races = data["races"]
+            return bool(races) and all(all(race["pools"][pool]["rows"]
+                                           for pool in ("Q", "QP", "TRIO"))
+                                       for race in races.values())
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+    invalid = [meeting for meeting in meetings if not valid(meeting)]
+    if not invalid:
+        return "ok", f"HKJC exotic shadow：{latest.name} 已封印"
+    if today < EXOTIC_ROLLOUT + timedelta(days=14) and len(invalid) == len(meetings):
+        return "warn", "HKJC exotic shadow：首次輸出寬限期內，未有封印"
+    return "bad", f"HKJC exotic shadow：{invalid[-1].name} 未有有效封印"
+
+
+def _classify_base(label: str, exit_code: int | None, now: float | None = None,
              plist_dir: Path | None = None) -> tuple[str, str]:
     """→ (等級 ok|warn|bad, 訊息)。健康.sh 用。"""
     if label == "hkjc-wong-choi.benter-stage2":
@@ -813,6 +895,15 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     if c.get("current_run_evidence") and (c.get("state") or "").lower() in COMPLETED_HEALTHY_STATES:
         return "ok", f"{label}（退出碼 {exit_code}，但最新 run {c['state']}、{age}，已自癒）"
     return "warn", f"{label} 上次退出碼 {exit_code}（輸出 {age}，但冇 run 狀態可以證明已自癒）"
+
+
+def classify(label: str, exit_code: int | None, now: float | None = None,
+             plist_dir: Path | None = None) -> tuple[str, str]:
+    base = _classify_base(label, exit_code, now, plist_dir)
+    if label != "hkjc-wong-choi.prerace":
+        return base
+    exotic = exotic_shadow_health(time.time() if now is None else now)
+    return max((base, exotic), key=lambda result: {"ok": 0, "warn": 1, "bad": 2}[result[0]])
 
 
 def main(argv=None) -> int:

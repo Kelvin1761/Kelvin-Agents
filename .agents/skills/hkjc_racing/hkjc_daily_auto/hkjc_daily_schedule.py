@@ -733,6 +733,31 @@ def capture_prerace_odds(
     return {**result, "error": error} if error else result
 
 
+def capture_exotic_shadow_odds(meeting_dir: Path, meeting: dict) -> None:
+    if os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") == "0":
+        return
+    try:
+        from hkjc_exotic_shadow import capture_exotic_prices
+        capture_exotic_prices(meeting_dir, meeting["date"], meeting.get("course") or
+                              ("ST" if meeting["venue"] == "ShaTin" else "HV"))
+    except Exception as exc:  # noqa: BLE001
+        log(f"⚠️ HKJC exotic odds capture {meeting_dir.name}: {type(exc).__name__}: {exc}")
+
+
+def step_exotic_shadow(meeting_dir: Path, phase: str) -> None:
+    """Best-effort observational seal or settlement; never block the run."""
+    try:
+        from hkjc_exotic_shadow import run_for_meeting
+        result = run_for_meeting(meeting_dir)
+        status = result.get("status")
+        if status not in ("sealed", "settled"):
+            log(f"⚠️ HKJC exotic shadow {phase} {meeting_dir.name}: {status}")
+        else:
+            log(f"HKJC exotic shadow {phase} {meeting_dir.name}: {status}")
+    except Exception as exc:  # shadow must not affect the daily run
+        log(f"⚠️ HKJC exotic shadow {phase} {meeting_dir.name}: {type(exc).__name__}: {exc}")
+
+
 def health_status(meeting_dir: Path) -> str:
     path = meeting_dir / "Data_Health.json"
     if not is_materialized_file(path):
@@ -1238,6 +1263,9 @@ def run_lineup(
     # 唔使等 Logic：賠率同我哋有冇分析過無關。
     if meeting_dir.is_dir():
         odds_capture = capture_prerace_odds(state, state_path, meeting, meeting_dir, "lineup")
+        if (meeting_dir / "HKJC_Exotic_Shadow.json").is_file():
+            capture_exotic_shadow_odds(meeting_dir, meeting)
+            step_exotic_shadow(meeting_dir, "odds_capture")
         if not force and meeting_date == today and (odds_capture or {}).get("status") == "closed":
             set_control_outcome("dormant", reason="meeting_pools_closed", meeting=meeting["date"])
             return EXIT_OK
@@ -1387,6 +1415,9 @@ def _run_prerace_impl(
     # 而佢自己失敗亦唔會影響下面任何嘢（見 `capture_prerace_odds`）。
     with timed_prerace_step("odds_capture"):
         odds_capture = capture_prerace_odds(state, state_path, meeting, meeting_dir, "prerace")
+    if (meeting_dir / "HKJC_Exotic_Shadow.json").is_file():
+        capture_exotic_shadow_odds(meeting_dir, meeting)
+        step_exotic_shadow(meeting_dir, "odds_capture")
     if not force and meeting_date == today and (odds_capture or {}).get("status") == "closed":
         log(f"HKJC pre-race dormant: all betting pools closed for {meeting['date']}")
         record = state.setdefault("meetings", {}).setdefault(f"{meeting['date']}|{meeting['venue']}", {})
@@ -1477,6 +1508,7 @@ def _run_prerace_impl(
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
+    step_exotic_shadow(meeting_dir, "prerace")
     try:
         write_l200c_shadow(meeting_dir, snapshot)
     except Exception as exc:  # shadow is observational and must not block scoring
@@ -2085,6 +2117,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
         log(f"results-db {meeting_dir.name}: {results['stored']}")
         state["meetings"][key]["last_mirror"] = mirror
         save_state(state_path, state)
+        step_exotic_shadow(meeting_dir, "postrace")
         completed.append(meeting_dir)
 
     # A dashboard deployment failure must not suppress the independent review.

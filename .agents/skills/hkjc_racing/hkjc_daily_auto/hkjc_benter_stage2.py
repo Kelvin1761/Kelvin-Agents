@@ -195,16 +195,23 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     return winners[0]
 
 
-def verify_win_settlement(root, seal, result):
-    """Re-read the official meeting and reject ambiguous or inconsistent wins."""
-    day, venue = seal['date'], seal['venue']
-    if (date.fromisoformat(day).isoformat() != day or not isinstance(venue, str)
-            or not venue or '/' in venue or '\\' in venue or '..' in venue):
+def official_result_file(root, day, venue):
+    """Select exactly one official result file for a valid meeting identity."""
+    if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
+            or not isinstance(venue, str) or not venue or '/' in venue
+            or '\\' in venue or '..' in venue):
         raise ValueError('settle_error: invalid meeting identity')
     files = sorted((Path(root) / f'{day}_{venue}').glob('*全日賽果.json'))
     if len(files) != 1:
         raise ValueError('settle_error: missing or ambiguous official results')
-    race = json.loads(files[0].read_text(encoding='utf-8')).get(str(seal['race']))
+    return files[0]
+
+
+def verify_win_settlement(root, seal, result):
+    """Re-read the official meeting and reject ambiguous or inconsistent wins."""
+    day, venue = seal['date'], seal['venue']
+    result_file = official_result_file(root, day, venue)
+    race = json.loads(result_file.read_text(encoding='utf-8')).get(str(seal['race']))
     if not race:
         raise ValueError('settle_error: missing official race')
     normalized = []

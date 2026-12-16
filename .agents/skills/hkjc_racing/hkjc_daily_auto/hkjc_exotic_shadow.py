@@ -1,0 +1,568 @@
+"""Pure HKJC exotic probability calculations; no scoring or betting side effects.
+
+Caller must supply the same calibrated probabilities as the dashboard and a
+lambda fit trained solely on races strictly before the Hong Kong meeting date.
+"""
+from __future__ import annotations
+
+import itertools
+import math
+import sys
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+
+_SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))
+from hkjc_exotic_probability import ipf, joint, project_top3  # noqa: E402
+from hkjc_scratch_status import classify
+from hkjc_result_position import result_position  # noqa: E402
+from hkjc_benter_stage2 import normalize_horse_name, official_result_file
+
+
+def probabilities(horse_numbers, win, top3, fit, meeting_date):
+    """Return unordered Q, QP and trio distributions from a pre-day fit.
+
+    fit_until is the latest Hong Kong racing date included in the fit. Reject
+    missing provenance rather than silently use a default or a same-day fit.
+    """
+    day = date.fromisoformat(meeting_date)
+    if date.fromisoformat(fit['fit_until']) >= day:
+        raise ValueError('lambda fit must be strictly before meeting date')
+    numbers = list(horse_numbers)
+    f = np.asarray(win, dtype=float)
+    top = np.asarray(top3, dtype=float)
+    n = len(numbers)
+    if (n < 4 or len(set(numbers)) != n or f.shape != (n,) or top.shape != (n,)
+            or not np.all(np.isfinite(f)) or not np.all(np.isfinite(top))
+            or np.any(f <= 0) or np.any(top < 0) or np.any(top > 1)
+            or not math.isclose(float(f.sum()), 1., abs_tol=1e-9)):
+        raise ValueError('invalid field or calibrated probabilities')
+    g2, g3 = float(fit['lambda2']), float(fit['lambda3'])
+    if not all(math.isfinite(g) and 0 <= g <= 2 for g in (g2, g3)):
+        raise ValueError('invalid lambda fit')
+    target = project_top3(top, f)
+    order, base = joint(f, g2, g3)
+    p = ipf(order, base, f, target)
+    pairs = itertools.combinations(range(n), 2)
+    q, qp = {}, {}
+    for a, b in pairs:
+        key = tuple(sorted((numbers[a], numbers[b])))
+        q[key] = float(p[((order[:, 0] == a) & (order[:, 1] == b)) |
+                         ((order[:, 0] == b) & (order[:, 1] == a))].sum())
+        qp[key] = float(p[np.any(order == a, axis=1) & np.any(order == b, axis=1)].sum())
+    trio = {}
+    for a, b, c in itertools.combinations(range(n), 3):
+        key = tuple(sorted((numbers[a], numbers[b], numbers[c])))
+        trio[key] = float(p[np.all(np.isin(order, (a, b, c)), axis=1)].sum())
+    return {'Q': q, 'QP': qp, 'TRIO': trio}
+
+
+def priced_top_five(distribution, odds, pool):
+    """Rank by model probability; expose market fields only for a complete book.
+
+    odds maps horse-number tuples to decimal odds including stake. No late
+    snapshot selection is performed here: the caller must enforce the cutoff.
+    """
+    if pool not in ('Q', 'QP'):
+        raise ValueError('unsupported pool')
+    book = {}
+    for key, value in odds.items():
+        try:
+            number = float(value)
+            if math.isfinite(number) and number > 1:
+                book[tuple(sorted(key))] = number
+        except (TypeError, ValueError):
+            continue
+    # An incomplete book cannot support a reliable pool-wide normalization.
+    complete = set(book) == set(distribution)
+    inverse_total = sum(1 / v for v in book.values()) if complete else 0
+    multiplier = 1 if pool == 'Q' else 3
+    rows = []
+    for key, probability in sorted(distribution.items(), key=lambda item: (-item[1], item[0]))[:5]:
+        price = book.get(key)
+        rows.append({'combination': key, 'model_probability': probability,
+                     'market_probability': (multiplier / price / inverse_total
+                                            if complete and price else None),
+                     'odds': price,
+                     'ev': probability * price - 1 if price else None})
+    return rows
+
+
+def fit_before(races, meeting_date, params):
+    """Fit research lambdas on prior races of the current scoring version only.
+
+    Each race has date, model_id, x, n and order in the research format. A
+    version mismatch is an error, not an invitation to silently mix models.
+    """
+    import model_probability as mp
+    from hkjc_exotic_probability import fit_lambdas
+
+    day = date.fromisoformat(meeting_date)
+    model_id = mp.model_id('hkjc')
+    if params.get('status') != 'ok' or params.get('model_id') != model_id:
+        raise ValueError('invalid calibration status or model version')
+    if date.fromisoformat(params['fit_until']) >= day:
+        raise ValueError('calibration fit must be strictly before meeting date')
+    train = []
+    for race in races:
+        race_day = date.fromisoformat(race['date'])
+        if race_day >= day:
+            continue
+        if race.get('model_id') != model_id:
+            raise ValueError('training model version mismatch')
+        train.append(race)
+    if len({r['date'] for r in train}) < mp.WARMUP_DAYS:
+        raise ValueError('insufficient prior training days')
+    beta = float(params['beta_win'])
+    if not math.isfinite(beta) or beta <= 0:
+        raise ValueError('invalid calibration beta')
+    g2, g3 = fit_lambdas(train, beta)
+    return {'fit_until': max(r['date'] for r in train), 'model_id': model_id,
+            'calibration_fit_until': params['fit_until'], 'n_races': len(train),
+            'lambda2': g2, 'lambda3': g3}
+
+
+def select_snapshot(snapshots, meeting_date, start_at, pool_of):
+    """Select a selling pool snapshot in the HK race-day, six-hour window.
+
+    pool_of(snapshot) is the caller's schema adapter and returns a mapping with
+    status and odds; no guessed external file layout is accepted here. Return
+    the whole snapshot with its canonical SHA-256 so it can be stored and
+    independently verified, not merely a hash of a mutable history file.
+    """
+    import hashlib
+    import json
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    hk = ZoneInfo('Asia/Hong_Kong')
+    day = date.fromisoformat(meeting_date)
+    if start_at.tzinfo is None or start_at.utcoffset() is None:
+        raise ValueError('start time must include timezone')
+    start = start_at.astimezone(hk)
+    if start.date() != day:
+        raise ValueError('start time is not on meeting date')
+    candidates = []
+    for snapshot in snapshots:
+        try:
+            at = datetime.fromisoformat(snapshot['captured_at'].replace('Z', '+00:00'))
+            if at.tzinfo is None or at.utcoffset() is None:
+                continue
+            at = at.astimezone(hk)
+            try:
+                pool = pool_of(snapshot)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (at.date() != day or not start - timedelta(hours=6) < at
+                    or at > start - timedelta(minutes=10)):
+                continue
+            raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
+                             separators=(',', ':'), allow_nan=False).encode('utf-8')
+            candidates.append((at, raw, pool))
+        except (ValueError, TypeError, KeyError):
+            continue
+    if not candidates:
+        return None
+    at, raw, pool = max(candidates, key=lambda item: (item[0], item[1]))
+    if (not isinstance(pool, dict) or pool.get('status') != 'START_SELL'
+            or not isinstance(pool.get('odds'), dict) or not pool['odds']):
+        return None
+    return {'captured_at': at.isoformat(), 'sha256': hashlib.sha256(raw).hexdigest(),
+            'snapshot': json.loads(raw)}
+
+
+def verify_snapshot(sealed):
+    """Recompute the digest of the stored snapshot before using a seal."""
+    import hashlib
+    import hmac
+    import json
+
+    try:
+        raw = json.dumps(sealed['snapshot'], ensure_ascii=False, sort_keys=True,
+                         separators=(',', ':'), allow_nan=False).encode('utf-8')
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        source_time = datetime.fromisoformat(sealed['snapshot']['captured_at'].replace('Z', '+00:00'))
+        if source_time.tzinfo is None or source_time.utcoffset() is None:
+            return False
+        return (source_time.astimezone(ZoneInfo('Asia/Hong_Kong')).isoformat() == sealed['captured_at']
+                and hmac.compare_digest(hashlib.sha256(raw).hexdigest(), sealed['sha256']))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _captured_before(snapshot, cutoff):
+    from datetime import datetime
+    try:
+        at = datetime.fromisoformat(snapshot['captured_at'].replace('Z', '+00:00'))
+        return at.utcoffset() is not None and at <= cutoff
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _dividends(meeting, day, result_file):
+    """Read per-HK$10 dividends from structured race data or race-specific HTML."""
+    import json
+    import re
+
+    extractor = Path(__file__).resolve().parents[1] / 'hkjc_race_extractor' / 'scripts'
+    if str(extractor) not in sys.path:
+        sys.path.insert(0, str(extractor))
+    from hkjc_exotic_dividends import parse_html
+
+    collected = {}
+    def add(race, pools):
+        if not isinstance(pools, dict):
+            return
+        for pool, source in (('Q', 'QIN'), ('QP', 'QPL')):
+            entries = pools.get(source, pools.get(pool, []))
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                try:
+                    pair = tuple(sorted(int(x.strip()) for x in entry['combination'].split(',')))
+                    value = entry['dividend_hkd_per_10']
+                    if len(pair) != 2 or len(set(pair)) != 2 or isinstance(value, bool):
+                        continue
+                    value = float(value)
+                    if math.isfinite(value) and value > 0:
+                        collected[(int(race), pool, pair)] = value
+                except (KeyError, TypeError, ValueError):
+                    continue
+
+    raw = json.loads(result_file.read_text(encoding='utf-8'))
+    if isinstance(raw, dict):
+        for race, record in raw.items():
+            if str(race).isdigit() and isinstance(record, dict):
+                add(race, record.get('dividends', {}))
+    # Only explicitly race-numbered filenames are safe to associate with a race.
+    for path in sorted(meeting.glob('*.html')):
+        match = re.fullmatch(r'(?:' + re.escape(day) + r'_|Race[_ -]?)(\d+)(?:_results?)?\.html', path.name, re.I)
+        if match:
+            try:
+                add(match.group(1), parse_html(path.read_text(encoding='utf-8')))
+            except (OSError, UnicodeError, ValueError):
+                continue
+    return collected
+
+
+def _digest(value):
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                   separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def refresh_prices(doc, snapshots, now, day):
+    """Verify the immutable forecast and price seals, then rebuild the display."""
+    from datetime import datetime, timedelta
+    prediction = doc['prediction']
+    if _digest(prediction) != doc['prediction_sha256']:
+        raise ValueError('prediction digest mismatch')
+    price_seals = doc.setdefault('price_seals', {})
+    races = {}
+    for number, forecast in prediction['races'].items():
+        start = datetime.fromisoformat(forecast['start_at'])
+        seals = price_seals.setdefault(number, {})
+        pools = {}
+        for label, kind in [('Q', 'QIN'), ('QP', 'QPL')]:
+            def pool_of(s):
+                return s['races'][number][kind]
+            seal = seals.get(label)
+            if seal is not None and (not verify_snapshot(seal) or
+                    select_snapshot([seal['snapshot']], day, start, pool_of) != seal):
+                raise ValueError('price digest mismatch')
+            if seal is None and now >= start - timedelta(minutes=10):
+                available = [s for s in snapshots if _captured_before(s, now)]
+                seal = select_snapshot(available, day, start, pool_of)
+                if seal:
+                    seals[label] = seal
+            prices = {}
+            if seal:
+                for k, v in pool_of(seal['snapshot'])['odds'].items():
+                    try:
+                        pair = tuple(sorted(map(int, k.split(','))))
+                        if len(pair) == 2 and len(set(pair)) == 2:
+                            prices[pair] = v
+                    except (ValueError, AttributeError):
+                        continue
+            dist = {tuple(item['combination']): item['model_probability']
+                    for item in forecast['pools'][label]}
+            pools[label] = {'snapshot': seal, 'rows': priced_top_five(dist, prices, label)}
+        pools['TRIO'] = {'rows': forecast['pools']['TRIO'][:5]}
+        races[number] = {'start_at': forecast['start_at'], 'horse_numbers': forecast['horse_numbers'],
+                         'horse_names': forecast.get('horse_names'), 'pools': pools}
+    doc['races'] = races
+
+
+def capture_exotic_prices(meeting, race_date, venue_code, getter=None):
+    """Append a separate QIN/QPL observation using the official pool query."""
+    import fcntl
+    import json
+    import re
+    import urllib.parse
+    from datetime import datetime, timezone
+    extractor = Path(__file__).resolve().parents[1] / 'hkjc_race_extractor' / 'scripts'
+    if str(extractor) not in sys.path:
+        sys.path.insert(0, str(extractor))
+    import hkjc_odds_capture as source
+    url = source.build_url(race_date, venue_code)
+    parts = urllib.parse.urlsplit(url)
+    args = dict(urllib.parse.parse_qsl(parts.query))
+    variables = json.loads(args['variables'])
+    variables['oddsTypes'] = ['QIN', 'QPL']
+    args['variables'] = json.dumps(variables, separators=(',', ':'))
+    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(args), ''))
+    raw = (getter or source._http_get)(url)
+    captured_at = datetime.now(timezone.utc).isoformat()
+    import gzip
+    if raw[:2] == b'\x1f\x8b':
+        raw = gzip.decompress(raw)
+    payload = json.loads(raw)
+    if payload.get('errors'):
+        raise ValueError('exotic pool query failed')
+    races = {}
+    for meeting_data in (payload.get('data') or {}).get('raceMeetings') or []:
+        for pool in meeting_data.get('pmPools') or []:
+            kind = pool.get('oddsType')
+            legs = (pool.get('leg') or {}).get('races') or []
+            if kind not in ('QIN', 'QPL') or len(legs) != 1:
+                continue
+            odds = {}
+            for node in pool.get('oddsNodes') or []:
+                parts = re.split(r'[,/\-]', str(node.get('combString') or ''))
+                if len(parts) != 2 or not all(x.strip().isdigit() for x in parts):
+                    continue
+                pair = sorted(int(x) for x in parts)
+                try:
+                    price = float(node['oddsValue'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if pair[0] != pair[1] and math.isfinite(price) and price > 1:
+                    odds[','.join(map(str, pair))] = price
+            races.setdefault(str(int(legs[0])), {})[kind] = {
+                'status': pool.get('sellStatus') or pool.get('status'), 'odds': odds}
+    if not races:
+        raise ValueError('no exotic pools in response')
+    path = Path(meeting) / 'HKJC_Exotic_Odds_History.json'
+    with (Path(meeting) / '.hkjc_exotic_odds.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        doc = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'date': race_date, 'snapshots': []}
+        if doc.get('date') != race_date or not isinstance(doc.get('snapshots'), list):
+            raise ValueError('invalid exotic odds history')
+        doc['snapshots'].append({'captured_at': captured_at, 'races': races})
+        source._atomic_write(path, doc)
+    return path
+
+
+def run_for_meeting(meeting_dir):
+    """Seal a forward-only meeting forecast, then attach results when available.
+
+    Never create a forecast after the first race; a missing or unverifiable
+    snapshot, training history or timetable is reported instead of inferred.
+    """
+    import fcntl
+    import hashlib
+    import json
+    import os
+    import tempfile
+    from datetime import datetime, timezone
+    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+    import model_probability as mp
+
+    meeting = Path(meeting_dir)
+    day = date.fromisoformat(meeting.name[:10]).isoformat()
+    output = meeting / 'HKJC_Exotic_Shadow.json'
+    def write(doc):
+        fd, tmp = tempfile.mkstemp(dir=meeting, prefix='.exotic-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(doc, f, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+                f.write('\n')
+            os.replace(tmp, output)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    with (meeting / '.hkjc_exotic_shadow.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if output.exists():
+            doc = json.loads(output.read_text(encoding='utf-8'))
+        else:
+            try:
+                root = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
+                candidates = []
+                for manifest_path in root.glob('*/manifest.json'):
+                    try:
+                        raw = manifest_path.read_bytes()
+                        manifest = json.loads(raw)
+                        created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
+                        if created.utcoffset() is None or not manifest.get('immutable_prediction_snapshot'):
+                            continue
+                        entries = {x['name']: x['sha256'] for x in manifest['files']}
+                        def checked(name):
+                            data = (manifest_path.parent / name).read_bytes()
+                            if hashlib.sha256(data).hexdigest() != entries[name]:
+                                raise ValueError('snapshot digest mismatch')
+                            return data
+                        times = json.loads(checked('Race_Start_Times.sealed.json'))
+                        starts = {k: datetime.fromisoformat(v.replace('Z', '+00:00')) for k, v in times['races'].items()}
+                        if not starts or any(t.utcoffset() is None for t in starts.values()):
+                            continue
+                        if datetime.fromisoformat(times['decision_at'].replace('Z', '+00:00')) != created:
+                            continue
+                        if created >= min(starts.values()):
+                            continue
+                        candidates.append((created, manifest_path, raw, entries, starts))
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                if not candidates:
+                    return {'status': 'no_verified_snapshot'}
+                created, manifest_path, raw, entries, starts = max(candidates, key=lambda x: x[0])
+                if datetime.now(timezone.utc) >= min(starts.values()):
+                    return {'status': 'too_late_to_seal'}
+                history, _ = mp.collect('hkjc', meeting.parent, until=day, fail_offline=True)
+                mid = mp.model_id('hkjc')
+                history = mp.current_model_races(history, 'hkjc', mid, None)
+                history = mp.eligible(history, 'hkjc')
+                params = mp.params_before(history, day, 'hkjc')
+                params['model_id'] = mid
+                training = []
+                for race in history:
+                    rows = race['rows']
+                    positions = [r['pos'] for r in rows]
+                    if any(positions.count(p) != 1 for p in (1, 2, 3)):
+                        continue
+                    training.append({'date': race['date'], 'model_id': mid,
+                                     'x': np.array([r['ability'] for r in rows]),
+                                     'n': len(rows), 'order': [positions.index(p) for p in (1, 2, 3)]})
+                fit = fit_before(training, day, params)
+                races = {}
+                for number, start in sorted(starts.items(), key=lambda x: int(x[0])):
+                    name = f'Race_{int(number)}_Logic.json'
+                    path = manifest_path.parent / name
+                    try:
+                        logic = path.read_bytes()
+                        if hashlib.sha256(logic).hexdigest() != entries[name]:
+                            continue
+                        horses = json.loads(logic)['horses']
+                        names = {str(int(k)): v['horse_name'] for k, v in horses.items()}
+                        if any(not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
+                            continue
+                        records = sorted((int(k), v['python_auto']) for k, v in horses.items())
+                        if any(v.get('scoring_contract_id') != mid for _, v in records):
+                            continue
+                        numbers = [n for n, _ in records]
+                        ability = [float(v['ability_score_raw']) for _, v in records]
+                        dist = probabilities(numbers, mp.win_probs(ability, params['beta_win']),
+                                             mp.top3_probs(ability, params, 'hkjc'), fit, day)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        continue
+                    pools = {label: [{'combination': list(k), 'model_probability': v}
+                                     for k, v in sorted(dist[label].items(), key=lambda x: (-x[1], x[0]))]
+                             for label in ('Q', 'QP', 'TRIO')}
+                    races[number] = {'start_at': start.isoformat(), 'horse_numbers': numbers, 'horse_names': names, 'pools': pools}
+                if len(races) != len(starts):
+                    return {'status': 'no_valid_races'}
+                doc = {'schema_version': 1, 'meeting': meeting.name, 'sealed_at': datetime.now(timezone.utc).isoformat(),
+                       'prediction_snapshot': str(manifest_path.parent),
+                       'prediction_manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                       'params': params, 'fit': fit,
+                       'prediction': {'races': races}, 'price_seals': {}}
+                doc['prediction_sha256'] = _digest(doc['prediction'])
+            except SnapshotArchiveOffline:
+                return {'status': 'snapshot_offline'}
+        try:
+            odds_path = meeting / 'HKJC_Exotic_Odds_History.json'
+            odds_doc = json.loads(odds_path.read_text(encoding='utf-8')) if odds_path.exists() else {}
+            snapshots = odds_doc.get('snapshots', []) if odds_doc.get('date') == day else []
+            refresh_prices(doc, snapshots, datetime.now(timezone.utc), day)
+        except (KeyError, TypeError, ValueError, OSError):
+            return {'status': 'seal_error', 'path': str(output)}
+        write(doc)
+        if not any(meeting.glob('*全日賽果.json')):
+            return {'status': 'sealed' if 'settlement' not in doc else 'settled', 'path': str(output)}
+        try:
+            if meeting.name != f'{day}_{meeting.name[11:]}':
+                raise ValueError('invalid meeting identity')
+            result_file = official_result_file(meeting.parent, day, meeting.name[11:])
+            results = json.loads(result_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            doc['settlement'] = {'status': 'settle_error', 'rows': []}
+            write(doc)
+            return {'status': 'settle_error', 'path': str(output)}
+        dividends = _dividends(meeting, day, result_file)
+        settled = []
+        for number, race in doc['races'].items():
+            field = race['horse_numbers']
+            rows, scratches, numbers = [], [], []
+            try:
+                names = race['horse_names']
+                if set(names) != {str(n) for n in field} or any(
+                        not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
+                    raise ValueError('invalid sealed runner identities')
+                for raw in results[str(number)]['results']:
+                    placing = result_position(raw.get('pos'))
+                    status = 'ran' if placing is not None else ('scratched' if classify(raw.get('pos')) == 'scratched' else 'unknown')
+                    horse_no = int(raw['horse_no'])
+                    if (str(horse_no) not in names or not isinstance(raw.get('horse_name'), str)
+                            or not normalize_horse_name(raw['horse_name'])
+                            or normalize_horse_name(raw['horse_name']) != normalize_horse_name(names[str(horse_no)])):
+                        raise ValueError('runner identity mismatch')
+                    numbers.append(horse_no)
+                    if status == 'unknown':
+                        raise ValueError('unknown result status')
+                    if status == 'scratched':
+                        scratches.append(horse_no)
+                    else:
+                        rows.append({'horse_no': horse_no, 'placing': placing})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                numbers = []
+            scratched = set(scratches)
+            if (len(field) != len(set(field)) or len(numbers) != len(set(numbers))
+                    or set(numbers) != set(field)):
+                doc['settlement'] = {'status': 'settle_error', 'rows': []}
+                write(doc)
+                return {'status': 'settle_error', 'path': str(output)}
+            top = [r for r in rows if 1 <= r['placing'] <= 3]
+            if len(top) != 3 or {r['placing'] for r in top} != {1, 2, 3}:
+                continue
+            top.sort(key=lambda r: r['placing'])
+            winners = {'Q': set(r['horse_no'] for r in top[:2]), 'QP': set(r['horse_no'] for r in top),
+                       'TRIO': set(r['horse_no'] for r in top)}
+            for pool, data in race['pools'].items():
+                for row in data['rows']:
+                    combo = sorted(row['combination'])
+                    if len(combo) != len(set(combo)) or not set(combo).issubset(set(field)):
+                        doc['settlement'] = {'status': 'settle_error', 'rows': []}
+                        write(doc)
+                        return {'status': 'settle_error', 'path': str(output)}
+                    void = bool(set(combo) & scratched)
+                    hit = None if void else set(combo).issubset(winners[pool])
+                    settled.append({'kind': 'result', 'date': day, 'venue': meeting.name[11:],
+                                    'race': int(number), 'pool': pool, 'combo': combo,
+                                    'hit': hit, 'dividend': dividends.get((int(number), pool, tuple(combo))) if hit else None,
+                                    'status': 'void' if void else 'settled'})
+        if settled:
+            doc['settlement'] = {'source': result_file.name, 'dividend_unit_hkd': 10, 'rows': settled}
+            write(doc)
+        elif 'settlement' in doc:
+            del doc['settlement']
+            write(doc)
+        return {'status': 'settled' if settled else 'sealed', 'path': str(output)}
+
+
+def main(argv=None):
+    import argparse
+    import json
+    parser = argparse.ArgumentParser(description='HKJC exotic forward shadow')
+    parser.add_argument('meeting_dir', type=Path)
+    args = parser.parse_args(argv)
+    print(json.dumps(run_for_meeting(args.meeting_dir), ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

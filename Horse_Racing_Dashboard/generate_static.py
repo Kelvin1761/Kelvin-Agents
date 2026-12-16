@@ -520,6 +520,8 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
     if str(meeting_data.get("region") or "").lower() in {"au", "australia"}:
         meeting_data.update(au_venue_profile(meeting_data.get("venue")))
     if str(meeting_data.get("region") or "").lower() == "hkjc":
+        from services.hkjc_exotic_display import attach_exotic
+        attach_exotic(meeting, races_data)
         # Bind the display to the same verified pre-race snapshot as the monitor.
         scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
         if str(scripts) not in sys.path:

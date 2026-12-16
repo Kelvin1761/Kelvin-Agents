@@ -1,0 +1,400 @@
+import importlib.util
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[5]
+sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto'))
+import hkjc_exotic_shadow as shadow
+from hkjc_scratch_status import classify
+
+
+def test_scratch_status_normalization_properties():
+    # 只 strip()+upper()；唔刪標點（Opus 2026-12-16：實際只見 WV／WV-A）
+    for code in ('WV', 'WV-A', 'WX', 'WX-A', 'SCR'):
+        for pad in ('', ' ', '\t'):
+            assert classify(pad + code.lower() + pad) == 'scratched'
+    for code in ('1', '12'):
+        assert classify(' ' + code + ' ') == 'ran'
+    for value in (None, '', '---', 'W???', 'WVX', 'PU', '3DH', '退出',
+                  'W.V.', 'S...C.R...', 'WVA', 'W V', 'W-V'):
+        assert classify(value) == 'unknown'
+
+
+@pytest.mark.parametrize('status', ['', '---', 'W???', 'PU', 'WVX', '0'])
+def test_unknown_result_status_stops_settlement(tmp_path, status):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 4], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in (1, 2, 3)]
+    rows.append({'horse_no': '4', 'horse_name': 'Horse 4', 'pos': status})
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    assert json.loads(path.read_text())['settlement'] == {'status': 'settle_error', 'rows': []}
+
+
+def test_harness_golden_and_combination_mass():
+    spec = importlib.util.spec_from_file_location('exotic_harness', ROOT / 'docs/experiments/patches/hkjc_exotic_prob/run.py')
+    harness = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(harness)
+    f = np.array([.35, .25, .2, .12, .08])
+    top = [.77, .68, .62, .49, .44]
+    target = harness.project_top3(top, f)
+    order, base = harness.joint(f, .81, .75)
+    joint = harness.ipf(order, base, f, target)
+    # Frozen from the original, pre-extraction research implementation.
+    expected = [0.04625887761575969, 0.035990597756314094,
+                0.03413068508117405, 0.04213050685676988,
+                0.029277401240430528, 0.027764411374829146,
+                0.028021263974438805, 0.025028198662110174,
+                0.018466283894326904, 0.024315748736798298]
+    np.testing.assert_allclose(joint[:10], expected, rtol=0, atol=1e-12)
+    dist = shadow.probabilities([1, 2, 3, 4, 5], f, top,
+        {'fit_until': '2026-12-15', 'lambda2': .81, 'lambda3': .75}, '2026-12-16')
+    assert sum(dist['Q'].values()) == pytest.approx(1, abs=1e-12)
+    assert sum(dist['QP'].values()) == pytest.approx(3, abs=1e-12)
+    assert sum(dist['TRIO'].values()) == pytest.approx(1, abs=1e-12)
+    for (a, b), actual in dist['QP'].items():
+        mask = np.any(order == a - 1, axis=1) & np.any(order == b - 1, axis=1)
+        assert actual == pytest.approx(joint[mask].sum(), abs=1e-12)
+
+
+def test_rejects_same_day_fit():
+    with pytest.raises(ValueError, match='strictly before'):
+        shadow.probabilities([1, 2, 3, 4], [.25] * 4, [.75] * 4,
+            {'fit_until': '2026-12-16', 'lambda2': .8, 'lambda3': .7}, '2026-12-16')
+
+
+def test_prices_are_odds_blind_and_never_normalize_incomplete_books():
+    distribution = {(1, 2): .5, (1, 3): .3, (2, 3): .2}
+    odds = {(1, 2): 4, (1, 3): 3, (2, 3): 20}
+    for pool, total in [('Q', 1), ('QP', 3)]:
+        rows = shadow.priced_top_five(distribution, odds, pool)
+        assert [r['combination'] for r in rows] == list(distribution)
+        assert sum(r['market_probability'] for r in rows) == pytest.approx(total)
+        assert rows[0]['ev'] == pytest.approx(1)
+    rows = shadow.priced_top_five(distribution, {(1, 2): 4}, 'Q')
+    assert all(r['market_probability'] is None for r in rows)
+    assert rows[1]['odds'] is None
+
+
+def test_snapshot_cutoff_and_digest():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    start = datetime(2026, 12, 16, 15, 0, tzinfo=ZoneInfo('Asia/Hong_Kong'))
+    def snap(at, status='START_SELL'):
+        return {'captured_at': at, 'pool': {'status': status, 'odds': {'01,02': 4}}}
+    snapshots = [snap('2026-12-16T09:00:00+08:00'),  # exactly six hours: rejected
+                 snap('2026-12-16T14:50:00+08:00'),
+                 snap('2026-12-16T14:51:00+08:00'),
+                 snap('2026-12-16T14:49:59+08:00', 'UNKNOWN'),
+                 snap('2026-12-15T14:50:00+08:00'),
+                 snap('2026-12-16T14:50:00')]
+    sealed = shadow.select_snapshot(snapshots, '2026-12-16', start, lambda s: s['pool'])
+    assert sealed['captured_at'] == '2026-12-16T14:50:00+08:00'
+    assert shadow.verify_snapshot(sealed)
+    sealed['snapshot']['pool']['odds']['01,02'] = 5
+    assert not shadow.verify_snapshot(sealed)
+    assert shadow.select_snapshot([snap('2026-12-16T14:40:00+08:00', 'UNKNOWN')],
+                                  '2026-12-16', start, lambda s: s['pool']) is None
+
+
+def test_fit_rejects_wrong_calibration_and_mixed_model(monkeypatch):
+    import model_probability as mp
+    monkeypatch.setattr(mp, 'model_id', lambda platform: 'current')
+    monkeypatch.setattr(mp, 'WARMUP_DAYS', 1)
+    params = {'status': 'ok', 'model_id': 'current', 'fit_until': '2026-12-15', 'beta_win': .1}
+    with pytest.raises(ValueError, match='version mismatch'):
+        shadow.fit_before([{'date': '2026-12-15', 'model_id': 'old'}], '2026-12-16', params)
+    with pytest.raises(ValueError, match='status or model version'):
+        shadow.fit_before([], '2026-12-16', {**params, 'status': 'unknown'})
+    with pytest.raises(ValueError, match='strictly before'):
+        shadow.fit_before([], '2026-12-16', {**params, 'fit_until': '2026-12-16'})
+
+
+def test_newer_unknown_snapshot_does_not_fall_back_to_stale_selling():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    start = datetime(2026, 12, 16, 15, 0, tzinfo=ZoneInfo('Asia/Hong_Kong'))
+    snapshots = [{'captured_at': '2026-12-16T14:40:00+08:00', 'pool': {'status': 'START_SELL', 'odds': {'01,02': 4}}},
+                 {'captured_at': '2026-12-16T14:45:00+08:00', 'pool': {'status': 'UNKNOWN', 'odds': {'01,02': 4}}}]
+    assert shadow.select_snapshot(snapshots, '2026-12-16', start, lambda s: s['pool']) is None
+
+
+def test_fit_uses_only_earlier_dates(monkeypatch):
+    import model_probability as mp
+    import hkjc_exotic_probability as formulas
+    monkeypatch.setattr(mp, 'model_id', lambda platform: 'current')
+    monkeypatch.setattr(mp, 'WARMUP_DAYS', 1)
+    seen = []
+    monkeypatch.setattr(formulas, 'fit_lambdas', lambda rows, beta: (seen.extend(rows) or (.8, .7)))
+    params = {'status': 'ok', 'model_id': 'current', 'fit_until': '2026-12-15', 'beta_win': .1}
+    races = [{'date': '2026-12-15', 'model_id': 'current'},
+             {'date': '2026-12-16', 'model_id': 'current'}]
+    fit = shadow.fit_before(races, '2026-12-16', params)
+    assert seen == races[:1]
+    assert fit['fit_until'] == '2026-12-15'
+
+
+def make_seal(path, pools, field=(1, 2, 3, 4)):
+    import json
+    prediction = {'races': {'1': {'start_at': '2026-12-16T15:00:00+08:00',
+                                  'horse_numbers': list(field), 'horse_names': {str(i): f'Horse {i}' for i in field}, 'pools': pools}}}
+    path.write_text(json.dumps({'meeting': path.parent.name, 'schema_version': 1,
+        'prediction': prediction, 'prediction_sha256': shadow._digest(prediction), 'price_seals': {}}))
+
+
+def test_existing_seal_waits_for_results_and_settles_idempotently(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    rows = lambda combination: [{'combination': combination, 'model_probability': .1}]
+    make_seal(path, {'Q': rows([1, 2]), 'QP': rows([1, 3]), 'TRIO': rows([1, 2, 3])})
+    assert shadow.run_for_meeting(meeting)['status'] == 'sealed'
+    assert 'settlement' not in json.loads(path.read_text())
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        {'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 5)]}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    first = path.read_bytes()
+    records = json.loads(first)['settlement']['rows']
+    assert [(r['pool'], r['hit'], r['dividend']) for r in records] == [
+        ('Q', True, None), ('QP', True, None), ('TRIO', True, None)]
+    shadow.run_for_meeting(meeting)
+    assert path.read_bytes() == first
+
+
+def test_structured_dividend_and_late_arrival(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}],
+                     'QP': [{'combination': [1, 3], 'model_probability': .1}], 'TRIO': []})
+    result_path = meeting / '全日賽果.json'
+    race = {'results': [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 5)]}
+    result_path.write_text(json.dumps({'1': race}))
+    shadow.run_for_meeting(meeting)
+    assert all(r['dividend'] is None for r in json.loads(path.read_text())['settlement']['rows'])
+    race['dividends'] = {'QIN': [{'combination': '2,1', 'dividend_hkd_per_10': 55}],
+                         'QPL': [{'combination': '1,3', 'dividend_hkd_per_10': 22.5}]}
+    result_path.write_text(json.dumps({'1': race}))
+    shadow.run_for_meeting(meeting)
+    assert [r['dividend'] for r in json.loads(path.read_text())['settlement']['rows']] == [55, 22.5]
+    first = path.read_bytes()
+    shadow.run_for_meeting(meeting)
+    assert path.read_bytes() == first
+
+
+@pytest.mark.parametrize('with_dividends', [False, True])
+def test_meeting_seal_and_settle_real_dividend_fixture(tmp_path, monkeypatch, with_dividends):
+    import hashlib
+    import json
+    import model_probability as mp
+
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    root = meeting / 'Prediction_Snapshots' / 'snapshot'
+    root.mkdir(parents=True)
+    files = {
+        'Race_Start_Times.sealed.json': {'decision_at': '2099-09-01T04:00:00+00:00',
+                                         'races': {'1': '2099-09-01T15:00:00+08:00'}},
+        'Race_1_Logic.json': {'horses': {str(i): {'horse_name': f'Horse {i}', 'python_auto': {'scoring_contract_id': 'current',
+                              'ability_score_raw': 8 - i}} for i in (1, 2, 3, 4, 7)}},
+    }
+    entries = []
+    for name, content in files.items():
+        raw = json.dumps(content).encode()
+        (root / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (root / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00',
+        'immutable_prediction_snapshot': True, 'files': entries}))
+    monkeypatch.setattr(mp, 'collect', lambda *a, **k: ([], None))
+    monkeypatch.setattr(mp, 'model_id', lambda *a: 'current')
+    monkeypatch.setattr(mp, 'current_model_races', lambda rows, *a: rows)
+    monkeypatch.setattr(mp, 'eligible', lambda rows, *a: rows)
+    monkeypatch.setattr(mp, 'params_before', lambda *a: {'beta_win': .1})
+    monkeypatch.setattr(mp, 'win_probs', lambda *a: [.1, .1, .3, .3, .2])
+    monkeypatch.setattr(mp, 'top3_probs', lambda *a: [.4, .4, .8, .8, .6])
+    monkeypatch.setattr(shadow, 'fit_before', lambda *a: {'fit_until': '2099-08-31',
+                                                           'lambda2': 1, 'lambda3': 1})
+    assert shadow.run_for_meeting(meeting)['status'] == 'sealed'
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    sealed = json.loads(path.read_text())
+    assert 'settlement' not in sealed
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        {'horse_no': str(horse), 'horse_name': f'Horse {horse}', 'pos': str(pos)} for pos, horse in enumerate([3, 4, 7, 1, 2], 1)]}}))
+    if with_dividends:
+        fixture = ROOT / '.agents/skills/hkjc_racing/hkjc_race_extractor/tests/fixtures/dividends_2019-09-01_1.html'
+        (meeting / '2099-09-01_1.html').write_text(fixture.read_text())
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    first = path.read_bytes()
+    doc = json.loads(first)
+    assert doc['races'] == sealed['races']
+    results = doc['settlement']['rows']
+    assert all(set(r) == {'kind', 'date', 'venue', 'race', 'pool', 'combo', 'hit', 'dividend', 'status'} for r in results)
+    q = next(r for r in results if r['pool'] == 'Q' and r['combo'] == [3, 4])
+    qp = next(r for r in results if r['pool'] == 'QP' and r['combo'] == [3, 4])
+    assert q['hit'] and qp['hit']
+    assert q['dividend'] == (52.5 if with_dividends else None)
+    assert qp['dividend'] == (23 if with_dividends else None)
+    assert all(r['dividend'] is None for r in results if not r['hit'])
+    shadow.run_for_meeting(meeting)
+    assert path.read_bytes() == first
+
+
+def test_cutoff_price_is_frozen_and_tampering_is_rejected():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo('Asia/Hong_Kong')
+    prediction = {'races': {'1': {'start_at': '2026-12-16T15:00:00+08:00',
+        'horse_numbers': [1, 2, 3, 4], 'pools': {'Q': [{'combination': [1, 2], 'model_probability': .2}],
+        'QP': [{'combination': [1, 2], 'model_probability': .3}], 'TRIO': []}}}}
+    doc = {'prediction': prediction, 'prediction_sha256': shadow._digest(prediction)}
+    def snap(minute, price):
+        pool = {'status': 'START_SELL', 'odds': {'1,2': price}}
+        return {'captured_at': f'2026-12-16T14:{minute}:00+08:00', 'races': {'1': {'QIN': pool, 'QPL': pool}}}
+    shadow.refresh_prices(doc, [snap('40', 4)], datetime(2026, 12, 16, 14, 45, tzinfo=tz), '2026-12-16')
+    assert doc['races']['1']['pools']['Q']['rows'][0]['odds'] is None
+    shadow.refresh_prices(doc, [snap('40', 4), snap('50', 7), snap('51', 9)], datetime(2026, 12, 16, 14, 52, tzinfo=tz), '2026-12-16')
+    assert doc['races']['1']['pools']['Q']['rows'][0]['ev'] == pytest.approx(.4)
+    shadow.refresh_prices(doc, [snap('50', 99)], datetime(2026, 12, 16, 14, 55, tzinfo=tz), '2026-12-16')
+    assert doc['races']['1']['pools']['Q']['rows'][0]['odds'] == 7
+    doc['price_seals']['1']['Q']['snapshot']['races']['1']['QIN']['odds']['1,2'] = 99
+    with pytest.raises(ValueError, match='digest'):
+        shadow.refresh_prices(doc, [], datetime(2026, 12, 16, 14, 55, tzinfo=tz), '2026-12-16')
+
+
+def test_void_and_invalid_result_numbers(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 4], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    result = meeting / '全日賽果.json'
+    def save(rows):
+        result.write_text(json.dumps({'1': {'results': rows}}))
+    save([{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in (1, 2, 3)] + [{'horse_no': '4', 'horse_name': 'Horse 4', 'pos': 'WV'}])
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    row = json.loads(path.read_text())['settlement']['rows'][0]
+    assert row['status'] == 'void' and row['hit'] is None
+    save([{'horse_no': '1', 'horse_name': 'Horse 1', 'pos': '1'}, {'horse_no': '1', 'horse_name': 'Horse 1', 'pos': '2'}, {'horse_no': '3', 'horse_name': 'Horse 3', 'pos': '3'}])
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    save([{'horse_no': '9', 'horse_name': 'Horse 9', 'pos': '1'}, {'horse_no': '2', 'horse_name': 'Horse 2', 'pos': '2'}, {'horse_no': '3', 'horse_name': 'Horse 3', 'pos': '3'}])
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+
+
+def test_exotic_collector_appends_pool_snapshots_without_touching_win_place(tmp_path):
+    import json
+    import urllib.parse
+    payload = {'data': {'raceMeetings': [{'pmPools': [
+        {'oddsType': kind, 'leg': {'races': [1]}, 'sellStatus': 'START_SELL',
+         'oddsNodes': [{'combString': '01,02', 'oddsValue': price}]}
+        for kind, price in [('QIN', '8.5'), ('QPL', '3.2')]]}]}}
+    def getter(url):
+        args = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        assert json.loads(args['variables'][0])['oddsTypes'] == ['QIN', 'QPL']
+        return json.dumps(payload).encode()
+    for _ in range(2):
+        shadow.capture_exotic_prices(tmp_path, '2026-12-16', 'ST', getter=getter)
+    doc = json.loads((tmp_path / 'HKJC_Exotic_Odds_History.json').read_text())
+    assert len(doc['snapshots']) == 2
+    assert doc['snapshots'][0]['races']['1']['QIN']['odds'] == {'1,2': 8.5}
+    assert not (tmp_path / 'HKJC_Odds_History.json').exists()
+
+
+def test_dead_heat_does_not_settle_ambiguous_pools(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': pos} for i, pos in enumerate(('1 平頭馬', '1 平頭馬', '3', '4'), 1)]
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}))
+    shadow.run_for_meeting(meeting)
+    assert 'settlement' not in json.loads(path.read_text())
+
+
+def test_identity_and_ambiguous_results_fail_closed(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    result = meeting / '全日賽果.json'
+    rows = [{'horse_no': str(i), 'horse_name': f' Horse {i} (A123) ', 'pos': str(i)} for i in range(1, 5)]
+    def save():
+        result.write_text(json.dumps({'1': {'results': rows}}))
+    save()
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    rows[0]['horse_name'] = 'wrong'
+    save()
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    assert json.loads(path.read_text())['settlement']['rows'] == []
+    rows[0]['horse_name'] = 'Horse 1'
+    save()
+    (meeting / 'second_全日賽果.json').write_text(result.read_text())
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    assert json.loads(path.read_text())['settlement']['rows'] == []
+
+
+def test_resettlement_dead_heat_removes_old_result_idempotently(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    result = meeting / '全日賽果.json'
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 5)]
+    result.write_text(json.dumps({'1': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    rows[1]['pos'] = '1 平頭馬'
+    result.write_text(json.dumps({'1': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'sealed'
+    assert 'settlement' not in json.loads(path.read_text())
+    first = path.read_bytes()
+    assert shadow.run_for_meeting(meeting)['status'] == 'sealed'
+    assert path.read_bytes() == first
+
+
+def test_dead_heat_removes_only_affected_race_on_rerun(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    doc = json.loads(path.read_text())
+    doc['prediction']['races']['2'] = doc['prediction']['races']['1'].copy()
+    doc['prediction_sha256'] = shadow._digest(doc['prediction'])
+    path.write_text(json.dumps(doc))
+    result = meeting / '全日賽果.json'
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 5)]
+    result.write_text(json.dumps({'1': {'results': rows}, '2': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    dead_heat = [dict(row) for row in rows]
+    dead_heat[1]['pos'] = '1 平頭馬'
+    result.write_text(json.dumps({'1': {'results': dead_heat}, '2': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    assert {r['race'] for r in json.loads(path.read_text())['settlement']['rows']} == {2}
+    first = path.read_bytes()
+    shadow.run_for_meeting(meeting)
+    assert path.read_bytes() == first
+
+
+def test_legacy_seal_without_names_cannot_settle(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    doc = json.loads(path.read_text())
+    del doc['prediction']['races']['1']['horse_names']
+    doc['prediction_sha256'] = shadow._digest(doc['prediction'])
+    path.write_text(json.dumps(doc))
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 5)]
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}))
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    assert json.loads(path.read_text())['settlement']['rows'] == []

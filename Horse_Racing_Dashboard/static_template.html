@@ -5895,6 +5895,19 @@ function renderAuFullTimeStatus(analysis) {
     return `<div class="card" style="margin-bottom:16px;padding:12px 16px"><div style="font-size:.8rem;font-weight:700;margin-bottom:4px">⏱️ AU 全程情境速度</div><div style="font-size:.78rem;color:var(--color-text-soft);line-height:1.6">${esc(timeMessage)}</div></div>`;
 }
 
+function renderExoticShadow(shadow) {
+  if (!shadow || typeof shadow !== 'object') return '';
+  const pct = v => typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
+  const num = v => typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—';
+  const sections = [['Q', '連贏'], ['QP', '位置Q']].map(([key, label]) => {
+    const rows = Array.isArray(shadow[key]) ? shadow[key].slice(0, 5) : [];
+    if (!rows.length) return '';
+    return `<h4>${label}</h4><div style="overflow-x:auto"><table><thead><tr><th>馬號</th><th>模型%</th><th>市場%</th><th>賠率</th><th>EV</th><th>結果</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc((r.combination || []).join('－'))}</td><td>${pct(r.model_probability)}</td><td>${pct(r.market_probability)}</td><td>${r.odds == null ? '未有賠率' : num(r.odds)}</td><td>${pct(r.ev)}</td><td>${r.status === 'void' ? '作廢' : r.hit === true ? '中' + (r.dividend == null ? '（派彩未有）' : ' $' + num(r.dividend)) : r.hit === false ? '唔中' : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+  }).join('');
+  if (!sections) return '';
+  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary title="discounted Harville＋IPF 組合機率（EXP-20261216-15）；未證明有投注價值，只係紙上記錄">組合彩池｜Shadow・紙上・未入分</summary>${sections}</details>`;
+}
+
 function renderRaceDetail() {
   const m = selectedMeeting;
   const raceNum = currentRace;
@@ -5969,6 +5982,7 @@ function renderRaceDetail() {
     console.error('BettingPanel error:', e);
   }
 
+  if (m.region === 'hkjc') html += renderExoticShadow(analysis.exotic_shadow);
   if (m.region === 'au') html += renderAuFullTimeStatus(analysis);
 
   // 🗺️ 戰場全景 — simple inline card before consensus

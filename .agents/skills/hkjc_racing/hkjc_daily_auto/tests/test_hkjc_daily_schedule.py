@@ -1029,3 +1029,17 @@ def test_benter_retry_independent_of_postrace_and_per_meeting_failure(tmp_path, 
     meetings = schedule.benter_retry_meetings(date(2026, 12, 16))
     schedule.step_benter_stage2(meetings)
     assert calls == ['2026-12-03_HappyValley', '2026-12-15_HappyValley', '2026-12-16_HappyValley']
+
+
+def test_exotic_shadow_step_never_breaks_run(tmp_path, monkeypatch):
+    import hkjc_exotic_shadow
+    messages = []
+    monkeypatch.setattr(schedule, 'log', messages.append)
+    def fail(_):
+        raise RuntimeError('offline')
+    monkeypatch.setattr(hkjc_exotic_shadow, 'run_for_meeting', fail)
+    schedule.step_exotic_shadow(tmp_path, 'prerace')
+    assert any('offline' in text and '⚠️' in text for text in messages)
+    monkeypatch.setattr(hkjc_exotic_shadow, 'run_for_meeting', lambda _: {'status': 'no_verified_snapshot'})
+    schedule.step_exotic_shadow(tmp_path, 'postrace')
+    assert any('no_verified_snapshot' in text and '⚠️' in text for text in messages)

@@ -735,3 +735,49 @@ def test_hkjc_benter_old_missing_and_conflicting_events(tmp_path):
     rows[2]['reason'] = 'scratched_after_seal'
     (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 20))[0] == 'bad'
+
+
+def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path):
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo('Asia/Hong_Kong')
+    now = lambda day: datetime(2026, 12, day, 12, tzinfo=tz).timestamp()
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    assert jf.exotic_shadow_health(now(16), tmp_path)[0] == 'ok'
+    assert jf.exotic_shadow_health(now(17), tmp_path)[0] == 'warn'
+    assert jf.exotic_shadow_health(now(30), tmp_path)[0] == 'bad'
+    (meeting / jf.EXOTIC_SHADOW_OUTPUT).write_text(json.dumps({'meeting': meeting.name, 'races': {'1': {}}}))
+    assert jf.exotic_shadow_health(now(17), tmp_path)[0] == 'warn'
+    from hkjc_exotic_shadow import _digest
+    pools = {p: [{'combination': [1, 2], 'model_probability': .2}] for p in ('Q', 'QP', 'TRIO')}
+    prediction = {'races': {'1': {'start_at': '2026-12-16T15:00:00+08:00', 'horse_numbers': [1, 2], 'pools': pools}}}
+    (meeting / jf.EXOTIC_SHADOW_OUTPUT).write_text(json.dumps({'meeting': meeting.name, 'prediction': prediction,
+        'prediction_sha256': _digest(prediction), 'price_seals': {}}))
+    assert jf.exotic_shadow_health(now(17), tmp_path)[0] == 'ok'
+    doc = json.loads((meeting / jf.EXOTIC_SHADOW_OUTPUT).read_text())
+    doc['settlement'] = {'status': 'settle_error', 'rows': []}
+    (meeting / jf.EXOTIC_SHADOW_OUTPUT).write_text(json.dumps(doc))
+    assert jf.exotic_shadow_health(now(17), tmp_path)[0] == 'bad'
+    del doc['settlement']
+    (meeting / jf.EXOTIC_SHADOW_OUTPUT).write_text(json.dumps(doc))
+    second = tmp_path / '2026-12-18_HappyValley'
+    second.mkdir()
+    assert jf.exotic_shadow_health(now(19), tmp_path)[0] == 'bad'
+
+
+def test_exotic_missing_meeting_with_scheduled_run_is_bad(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    run = tmp_path / 'attempt.json'
+    run.write_text(json.dumps({'state': 'succeeded', 'operations': [{'detail': {'meeting': '2026-12-16|ShaTin'}}]}))
+    monkeypatch.setitem(jf.REGISTRY, 'hkjc-wong-choi.prerace', ([str(run)], 13))
+    now = datetime(2026, 12, 17, 12, tzinfo=ZoneInfo('Asia/Hong_Kong')).timestamp()
+    assert jf.exotic_shadow_health(now, tmp_path)[0] == 'bad'
+    (tmp_path / '2026-12-16_HappyValley').mkdir()
+    assert jf.exotic_shadow_health(now, tmp_path)[0] == 'bad'
+
+
+def test_exotic_warning_cannot_mask_failed_run(monkeypatch):
+    monkeypatch.setattr(jf, 'check', lambda *args: {'registered': True, 'age_hours': 1, 'fresh': True,
+        'state': 'failed', 'benign': False, 'sleep_data_available': None})
+    monkeypatch.setattr(jf, 'exotic_shadow_health', lambda *args: ('warn', 'missing'))
+    assert jf.classify('hkjc-wong-choi.prerace', 0)[0] == 'bad'
