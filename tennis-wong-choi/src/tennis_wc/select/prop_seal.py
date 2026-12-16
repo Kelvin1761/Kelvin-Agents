@@ -17,7 +17,7 @@ from pathlib import Path
 from tennis_wc.pricing.families import family_for_market
 from tennis_wc.pricing.props import PRICED_FAMILIES
 from tennis_wc.select.featured import _utc
-from tennis_wc.select.learning_seal import default_output_root, earliest_known_start, resolve_event_start
+from tennis_wc.select.learning_seal import default_output_root, earliest_known_start, resolve_event_start, pricing_evidence
 
 # Spread families grade player A's margin for BOTH rows; the bet is on A when side == 'over', on B otherwise.
 _SPREAD_FAMILIES = frozenset({'player_game_handicap', 'player_first_set_game_handicap', 'player_set_handicap'})
@@ -66,24 +66,10 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
     names: dict[int, tuple] = {}
     sealed_rows, event_ids = [], []
     for row in kept:
-        evidence = _load(row.get("pricing_evidence_json"))
+        evidence = pricing_evidence(row.get("pricing_evidence_json"))
         quote = evidence.get("quote") or {}
         if quote.get("id") is None:
             continue
-        # A pricing slate can combine snapshots from separate fetches. Never
-        # present that slate as a verified two-sided Sportsbet response.
-        quotes = evidence.get("pricing_quotes")
-        if quotes is not None:
-            response_id, fetched_at = quote.get("raw_response_id"), quote.get("fetched_at")
-            verified = (bool(quotes) and quote in quotes and response_id is not None and bool(fetched_at)
-                        and str(quote.get("source_provider") or "").lower() == "sportsbet"
-                        and all(q.get("raw_response_id") == response_id
-                                and q.get("fetched_at") == fetched_at
-                                and str(q.get("source_provider") or "").lower() == "sportsbet"
-                                for q in quotes))
-            if not verified:
-                evidence["pricing_quotes"] = None
-                evidence["two_sided_unverified"] = True
         match_id = int(row["match_id"])
         if match_id not in names:
             meta = conn.execute(
@@ -186,7 +172,8 @@ def _published_at(directory: Path, seal: dict) -> tuple[datetime, dict] | None:
                        for f in listed):
                 continue
             data = json.loads(raw)
-            if data.get("seal_dir") == directory.name and data.get("seal_manifest_sha256") == manifest_sha:
+            if (data.get("run_id") == seal.get("run_id") and data.get("match_date") == seal.get("match_date")
+                    and data.get("seal_dir") == directory.name and data.get("seal_manifest_sha256") == manifest_sha):
                 moment = _utc(data.get("published_at"))
                 starts = data.get("earliest_start_by_event")
                 if moment is not None and isinstance(starts, dict):

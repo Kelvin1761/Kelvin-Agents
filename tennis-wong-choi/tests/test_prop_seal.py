@@ -105,7 +105,7 @@ def test_seal_hash_covers_pricing_evidence_and_prediction_snapshot(conn, tmp_pat
     payload = json.loads(raw)
     assert payload["schema_version"] == 2
     assert payload["pricing_inputs_complete"] is False
-    assert payload["rows"][0]["pricing_evidence"] == evidence
+    assert payload["rows"][0]["pricing_evidence"] == {**evidence, "pricing_quotes": None, "two_sided_unverified": True}
     assert payload["rows"][0]["match_prediction"]["feature_snapshot"] == snapshot
     manifest = json.loads((path / "manifest.json").read_bytes())
     assert any(f["name"] == "prop_seal.json" and f["sha256"] == hashlib.sha256(raw).hexdigest()
@@ -373,6 +373,12 @@ def test_replay_captured_inputs_without_database(conn, tmp_path):
     seal(conn, priced, {}, tmp_path)
     result = replay_seal('r1', root=tmp_path)
     assert all(r['status'] == 'ok' and abs(r['difference']) <= 1e-9 for r in result['rows'])
+    changed = [{**p, 'model_prob': p['model_prob'] + 0.01} for p in priced]
+    seal(conn, changed, {}, tmp_path, run_id='different')
+    assert all(r['status'] == 'mismatch' for r in replay_seal('different', root=tmp_path)['rows'])
+    import shutil
+    shutil.rmtree(tmp_path / DATE / 'Prop_Seal_Receipt' / 'different')
+    assert all(r['status'] == 'unverified' for r in replay_seal('different', root=tmp_path)['rows'])
     evidence = json.loads(priced[0]['pricing_evidence_json'])
     assert [q['id'] for q in evidence['pricing_quotes']] == [77, 78]
     assert evidence['fallback']['used'] is True
