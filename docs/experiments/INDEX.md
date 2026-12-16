@@ -8,7 +8,7 @@
 | [EXP-20261216-06](EXP-20261216-06-au-formline-reentry-power.md) | 2026-12-16 | AU | 賽績線重新入分 | **未開（功效不足）**：理想訊號 PASS 0.2；sb_horse_index 唔係 as-of，備份 CSV 可做 |
 | [EXP-20261216-05](EXP-20261216-05-au-combo-zero-place.md) | 2026-12-16 | AU | 合作過零上名配搭 | **未開（功效不足）**：理想訊號 PASS 0.4（gap 2.5pp）；姓名漏配 0.04% 唔係成因 |
 | [EXP-20261216-04](EXP-20261216-04-nba-midband-forward-deferred.md) | 2026-12-16 | NBA | 中間機率帶殘差 | **紙上 forward**：Kelvin 12-16 破例批准；30 日及 2,334 腿 |
-| [EXP-20261216-03](EXP-20261216-03-au-wet-track-forward-deferred.md) | 2026-12-16 | AU | 濕地好手殘差 | **待實作**：Kelvin 12-16 破例批准；現有 arm 尚不支援組別殘差判決 |
+| [EXP-20261216-03](EXP-20261216-03-au-wet-track-forward.md) | 2026-12-16 | AU | 濕地好手殘差 | forward：每日覆盤組別殘差；4,107 匹首次達標凍結判決 |
 | [EXP-20261214-05](EXP-20261214-05-nba-featured-buffer-balanced.md) | 2026-12-14 | NBA | 精選帶方向緩衝及平衡揀注 | **協議草稿，未啟動**：探索結果未證實；shadow 持久化、評估器及 tracker 未接好 |
 | [EXP-20261210-01](EXP-20261210-01-au-formline-trial-dedupe.md) | 2026-12-10 | AU | 對手後續排除試閘、重複及異常名次 | **未完成評估**：基線已有修正；補合成案例，dev 重播及市場尺未量度 |
 | [EXP-20261201-10](EXP-20261201-10-tennis-betfair-clv.md) | 2026-11-30 | Tennis | 停 EXP-20261116-23（Sportsbet 對 Betfair 紙上測試）；Betfair 價改做精選嘅 CLV／模型對比診斷 | **停測試**（71 場只 1 注，冇樣本）；新診斷只量度、唔准擇參 |
