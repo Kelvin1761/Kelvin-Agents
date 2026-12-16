@@ -2499,18 +2499,20 @@ def run_l200c_forward(state_path: Path) -> None:
         for test in forward_tracker.FORWARD_TESTS:
             if test.kind == "l200c":
                 forward_tracker._judge_l200c(test, calculated, HK_RACING, stamp)
+            elif test.kind == "fix1213":
+                forward_tracker._judge_fix1213(test, calculated, HK_RACING, stamp)
         lock_path = state_path.with_suffix(".lock")
         with lock_path.open("a", encoding="utf-8") as scheduler_lock:
             if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
                 raise RuntimeError("L200C 無法取得排程鎖保存判決")
             current = load_state(state_path)
             target = current.setdefault(forward_tracker.STATE_KEY, {})
-            for field in ("judged", "l200c_progress"):
+            for field in ("judged", "l200c_progress", "fix1213_progress"):
                 old, new = before.get(field, {}), calculated.get(field, {})
                 dest = target.setdefault(field, {})
                 for test in forward_tracker.FORWARD_TESTS:
                     key = test.key
-                    if test.kind == "l200c" and new.get(key) != old.get(key) and dest.get(key) == old.get(key):
+                    if test.kind in {"l200c", "fix1213"} and new.get(key) != old.get(key) and dest.get(key) == old.get(key):
                         if key in new:
                             dest[key] = new[key]
                         else:
