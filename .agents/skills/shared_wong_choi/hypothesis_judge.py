@@ -83,7 +83,7 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     root = M.default_root(platform)
     core = PR._core()
     nxt = (Date.fromisoformat(until) + timedelta(days=1)).isoformat()
-    kwargs = {"fail_offline": True} if platform == "hkjc" and sealed_hkjc_atoms else {}
+    kwargs = {"fail_offline": True} if platform == "au" or (platform == "hkjc" and sealed_hkjc_atoms) else {}
     races, _ = M.collect(platform, root, until=nxt, **kwargs)
     races = [r for r in races if r.get("published_at")]
     wf = M.walk_forward(races, platform)
@@ -97,16 +97,22 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
                 # 新組別唔喺覆盤度計（離線會被吞）；下面按 family 範圍直接由快照驗，離線即拋。
                 token = PR._SKIP_NEW_ATOMS.set(True)
                 try:
-                    got, _ = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
+                    got, recon = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
                 finally:
                     PR._SKIP_NEW_ATOMS.reset(token)
+                if (recon or {}).get("reason") == "offline":
+                    from wongchoi_paths import SnapshotArchiveOffline
+                    raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
             elif platform == "hkjc" and sealed_hkjc_atoms is not False:
                 got, recon = PR.meeting_detail(platform, m, core, snapshot_out=snapshots)
                 if recon.get("reason") == "offline" and sealed_hkjc_atoms:
                     from wongchoi_paths import SnapshotArchiveOffline
                     raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
             else:
-                got, _ = PR.meeting_detail(platform, m, core)
+                got, recon = PR.meeting_detail(platform, m, core)
+                if platform == "au" and (recon or {}).get("reason") == "offline":
+                    from wongchoi_paths import SnapshotArchiveOffline
+                    raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
             detail.update({(m.name, race, n): v for (race, n), v in got.items()})
     rows = []
     for r in want:

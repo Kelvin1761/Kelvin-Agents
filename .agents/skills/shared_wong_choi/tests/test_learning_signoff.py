@@ -198,3 +198,17 @@ def test_cli_registration_rejects_pending_hypothesis(tmp_path):
     with pytest.raises(ValueError, match='pending review'):
         registry.register(arm, 'H-1', package, root=tmp_path, proposal=path, now=NOW)
     assert not (tmp_path / 'learning/arms').exists()
+
+
+def test_resealed_family_mismatching_screen_never_generates_brief(tmp_path):
+    setup(tmp_path)
+    path = tmp_path / 'learning/proposals/2026Q3/au/arm-1.json'
+    family = tmp_path / 'learning/families/au-L4-2026Q3.json'
+    doc = json.loads(family.read_text())
+    doc['sealed_at'] = '2026-05-01T00:00:00+00:00'
+    doc['sha256'] = signoff.dsl.family_digest(doc)
+    family.write_text(json.dumps(doc))
+    called = []
+    result = signoff.review_proposal(path, root=tmp_path, now=NOW, runner=lambda *a: called.append(a))
+    assert result['status'] == 'pending' and 'screen family mismatch' in result['reason']
+    assert not called
