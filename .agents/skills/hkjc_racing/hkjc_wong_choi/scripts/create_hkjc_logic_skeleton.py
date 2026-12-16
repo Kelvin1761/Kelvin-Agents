@@ -33,6 +33,7 @@ _ENGINE_SCRIPTS = ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts
 if str(_ENGINE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_ENGINE_SCRIPTS))
 from hkjc_racing_engine.career import classify_career
+from hkjc_racing_engine.starts import is_valid_start
 
 
 
@@ -169,14 +170,16 @@ def parse_summary(block):
     # Fallback 2: Count race table rows for starts, "| 1 |" finishes for wins
     if 'starts' not in result:
         # Count data rows in race tables (lines starting with "| N |" where N is a digit)
-        table_rows = re.findall(r'^\|\s*\d+\s*\|', block, re.MULTILINE)
-        if table_rows:
+        rows = [line.split('|') for line in block.splitlines()
+                if re.match(r'^\|\s*\d+\s*\|', line)]
+        table_rows = [cols for cols in rows if len(cols) >= 10 and is_valid_start(cols[9])]
+        if rows:
             result['starts'] = len(table_rows)
             # Count wins: finish position column (9th column, index 8 after split)
             wins = 0
-            for line in block.split('\n'):
-                if line.strip().startswith('|') and '|' in line:
-                    cols = [c.strip() for c in line.split('|')]
+            for row in table_rows:
+                if row:
+                    cols = [c.strip() for c in row]
                     # cols: ['', rownum, date, venue, dist, class, barrier, jockey, weight, finish, ...]
                     if len(cols) >= 10:
                         try:
@@ -1557,6 +1560,8 @@ def build_skeleton(
     # inject 寫出嚟嘅格式係「生涯標記: `TAG` (香港出賽 N 場)」；舊 regex 港賽N 永遠 match 唔到
     hk_starts_m = re.search(r'香港出賽\s*(\d+)\s*場', horse_block) or re.search(r'港賽\s*(\d+)', horse_block)
     hk_starts = int(hk_starts_m.group(1)) if hk_starts_m else starts
+    if hk_starts_m:
+        starts = hk_starts
     hk_starts_source = 'facts_hk_starts' if hk_starts_m and '`HISTORY_UNVERIFIED`' not in horse_block else 'fallback_total_starts'
     text_hints_debut = '新馬' in horse_block or '首出' in horse_block or '(無往績記錄)' in horse_block
     # Hard guard: a horse with actual starts > 0 is NEVER a debut

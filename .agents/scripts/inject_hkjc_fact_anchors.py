@@ -33,6 +33,7 @@ import re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
 from hkjc_racing_engine.career import classify_finish_status, classify_career
+from hkjc_racing_engine.starts import is_valid_start
 from hkjc_racing_engine.margins import to_lengths
 from hkjc_racing_engine.jockey_history import clean_jockey_name
 import json
@@ -1260,6 +1261,7 @@ def parse_hkjc_formguide(filepath: str, as_of_date: Optional[str] = None) -> dic
             r_jockey = details_m.group(4).strip() if details_m else ''
             r_finish = int(details_m.group(5)) if details_m else 0
             r_field = int(details_m.group(6)) if details_m else 0
+            raw_m = re.search(r'名次:\s*([^\s/|]+)', race_block)
             
             # Extract energy
             energy_m = re.search(r'能量:\s*(\d+)', race_block)
@@ -1300,6 +1302,7 @@ def parse_hkjc_formguide(filepath: str, as_of_date: Optional[str] = None) -> dic
                 'weight': r_weight,
                 'jockey': r_jockey,
                 'finish': r_finish,
+                'finish_status_raw': raw_m.group(1) if raw_m else '',
                 'field_size': r_field,
                 'energy': energy,
                 'splits': splits,
@@ -1768,7 +1771,8 @@ def _merge_profile_history_for_stats(races: list, profile_entries: Optional[list
         dt = row.get('date_dt')
         entry = profile_by_date.get(dt.date().isoformat()) if dt else None
         if entry:
-            row.setdefault('finish_status_raw', entry.get('placing_raw', ''))
+            if entry.get('placing_raw'):
+                row['finish_status_raw'] = entry['placing_raw']
             row.setdefault('margin_numeric', entry.get('margin_numeric'))
             row.setdefault('venue_track', entry.get('venue_track'))
 
@@ -1849,12 +1853,10 @@ def compute_stats(races: list, today_venue: str = '', today_dist: int = 0,
         for r in races
         if r not in pre_race or int(r.get('finish') or 0) <= 0
     ]
-    # A DNF/pulled-up run is still a start: it ends a layoff even though it
-    # has no finishing position. Withdrawals and unknown statuses do not.
-    starts = [r for r in pre_race
-              if classify_finish_status(r.get('finish'), r.get('finish_status_raw', ''))
-              in ('finished', 'started_no_finish')]
-    races = [r for r in pre_race if int(r.get('finish') or 0) > 0]
+    # Start counting follows replay's raw-code predicate, independently of
+    # the stricter status labels used in the displayed exclusions.
+    starts = [r for r in pre_race if is_valid_start(r.get('finish_status_raw') or r.get('finish'))]
+    races = [r for r in starts if int(r.get('finish') or 0) > 0]
     if not races and not starts:
         return stats
     stats['recent_6'] = [r['finish'] for r in races[:6]]
@@ -2561,14 +2563,13 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     # Only horses with zero formal race records use debut templates.
     # Any horse that has run uses the standard template.
     cutoff = _require_race_date(race_date)
-    statuses = [classify_finish_status(r.get('finish'), r.get('finish_status_raw', ''))
-                for r in full_history if r.get('date_dt') and r['date_dt'] < cutoff]
-    total_races = sum(status in ('finished', 'started_no_finish') for status in statuses)
+    history = [r for r in full_history if r.get('date_dt') and r['date_dt'] < cutoff]
+    total_races = sum(is_valid_start(r.get('finish_status_raw') or r.get('finish')) for r in history)
     has_overseas = bool(profile_data and profile_data.get('origin', '') not in ('', 'HK', '本地'))
     # Missing raw placings cannot establish that a horse has never started.
     _hk_ctag = classify_career(
         total_races, debut=total_races == 0, imported=has_overseas,
-        unverified=total_races == 0 and 'unknown' in statuses,
+        unverified=total_races == 0 and any(not (r.get('finish_status_raw') or r.get('finish')) for r in history),
     )
     lines.append(f"- **生涯標記:** `{_hk_ctag}` (香港出賽 {total_races} 場)")
     lines.append(f"- **統計:** 季內 {season_str} | 同程 {dist_str} | 同場同程 {vd_str}")

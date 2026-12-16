@@ -4,6 +4,7 @@ STARTED_NO_FINISH_CODES = frozenset({'PU', 'UR', 'FE', 'DNF', 'DISQ', 'DQ', 'BD'
 
 
 def classify_finish_status(finish, status_raw=''):
+    """Display status only; start counts use starts.is_valid_start instead."""
     code = str(status_raw or '').strip().upper()
     if code in WITHDRAWN_CODES:
         return 'withdrawn'

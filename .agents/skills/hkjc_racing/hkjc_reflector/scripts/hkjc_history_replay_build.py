@@ -31,6 +31,8 @@ _HERE = Path(__file__).resolve()
 REPO = _HERE.parents[5]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / ".agents/scripts"))
+sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+from hkjc_racing_engine.starts import is_valid_start
 
 BASE = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history")
 PARSED = BASE / "parsed"
@@ -166,8 +168,7 @@ def _started(row: dict) -> bool:
 
 def _ran(run: dict) -> bool:
     """往績要真係出咗賽：退出（WV／WX…）同無效賽（VOID）唔計 —— 同 HKJC formguide 一樣（2026-10-01 R1 核對）。"""
-    pos = str(run.get("pos") or "").strip().upper()
-    return bool(pos) and not pos.startswith("W") and pos != "VOID"
+    return is_valid_start(run.get("pos"))
 
 
 def race_inputs(idx: dict, date: str, race_no: int) -> dict | None:

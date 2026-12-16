@@ -17,6 +17,7 @@ import re
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
+from .starts import is_valid_start
 
 # .agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/past_runs.py → .agents/
 _AGENTS = Path(__file__).resolve().parents[5]
@@ -188,9 +189,5 @@ def _sectional_ft(runs: list[dict], race_date: date, today_class: str | None, ru
 
 
 def is_actual_start(entry: dict) -> bool:
-    """Exclude HKJC withdrawals (WV/WX and suffix variants, W, 退出).
-
-    Non-finishers such as PU and UR did start and must remain.
-    """
-    raw = str(entry.get("placing_raw") or entry.get("placing") or "").strip().upper()
-    return not (raw.startswith(("WV", "WX")) or raw in {"W", "退出"})
+    """Count using replay semantics; withdrawal display uses its own whitelist."""
+    return is_valid_start(entry.get("placing_raw") or entry.get("placing"))
