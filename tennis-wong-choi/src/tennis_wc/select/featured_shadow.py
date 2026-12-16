@@ -25,13 +25,13 @@ Pre-registered 2026-11-25 (EXP-20261125-10) before any pick was written:
          mostly model noise, and edge >= 0.20 buckets ran ROI ~ -20%. Expected
          to cut losses, not to create an edge.
 
-A shadow arm is never sent, never shown on the dashboard and never accepts a
+A shadow arm is never sent as a content pick and never accepts a
 live bet; its picks are written to ``featured_shadow_picks`` at the same
 moment the real 精選 runs (21:00 / 23:00 / 09:00), with the same freeze and
 top-up rules, so both arms see the same candidates at the same prices.
 
-Verdict: the same pre-registered rule as the real arm (featured.forward_verdict,
-250 then 600 settled). Secondary, descriptive only: the real arm's ROI over the
+Legacy arms use featured.forward_verdict (250 then 600 settled); pre_max20
+uses its separate paired-day protocol (600 interim, 2500 final). Secondary, descriptive only: the real arm's ROI over the
 same match dates. Changing the arm after looking = a new arm with a new name.
 """
 from __future__ import annotations
@@ -56,6 +56,7 @@ class ShadowArm:
 
 
 ARM_LABELS = {
+    "pre_max20": "舊現役規則（撤回對照）",
     "cap3": "唔揀賠率 3.0 或以上",
     "no_odds_cap": "冇賠率上限（保留數據完整度門檻）",
     "no_game_hcp": "唔揀全場讓局",
@@ -65,6 +66,7 @@ ARM_LABELS = {
 
 
 ARMS: dict[str, ShadowArm] = {
+    "pre_max20": ShadowArm("pre_max20", float("inf"), "EXP-20261216-09", label=ARM_LABELS["pre_max20"], since="2026-12-16"),
     "no_odds_cap": ShadowArm("no_odds_cap", float("inf"), "EXP-20261212-03", label=ARM_LABELS["no_odds_cap"], since=featured.ODDS_CAP_SINCE),
     "cap3": ShadowArm("cap3", 3.0, "EXP-20261116-14", label=ARM_LABELS["cap3"]),
     "no_game_hcp": ShadowArm("no_game_hcp", float("inf"), "EXP-20261120-51",
@@ -136,7 +138,8 @@ def arm_candidates(arm: ShadowArm, candidates: list[featured.Candidate]) -> list
 
 
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
-           *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None) -> dict[str, list[dict]]:
+           *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None,
+           complete_pool: list[featured.Candidate] | None = None) -> dict[str, list[dict]]:
     """Freeze new shadow picks for every arm; return the newly added rows per arm.
 
     ``run_id`` 要同同一輪 featured.record 一樣（publish_featured 傳同一個），先可以逐輪配對。
@@ -157,8 +160,11 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         ).fetchall()
         taken = {int(r["match_id"]) for r in existing}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-        arm_pool = (featured.candidates(conn, match_date, now, require_complete=True)
-                    if arm.name == "no_odds_cap" and candidates is None else pool)
+        arm_pool = ((complete_pool if complete_pool is not None else featured.candidates(conn, match_date, now, require_complete=True))
+                    if arm.name == "no_odds_cap" and (complete_pool is not None or candidates is None) else pool)
+        if arm.name == "pre_max20":
+            base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
+            arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
         picks = featured.choose(arm_candidates(arm, arm_pool), taken, featured.MAX_PER_DAY - len(existing))
         rows = []
         for offset, c in enumerate(picks):
@@ -189,29 +195,68 @@ def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]
     else:
         ensure_schema(conn)
     rows = []
+    excluded = _mixed_rule_days(conn)
     for r in conn.execute(
         "SELECT s.*, p.result_status FROM featured_shadow_picks s "
         "LEFT JOIN prop_tracker p ON p.id = s.prop_id WHERE s.arm = ? "
         "ORDER BY s.match_date, s.rank", (arm,),
     ).fetchall():
         row = dict(r)
+        if row["match_date"] in excluded:
+            continue
         row["unit_profit"] = featured.unit_profit(row.get("result_status"), float(row["odds"]))
         rows.append(row)
     return rows
 
 
-def real_arm_same_dates(conn, shadow_rows: list[dict]) -> dict:
-    """Descriptive comparison: the real 精選 over the match dates the shadow arm covers."""
-    dates = sorted({r["match_date"] for r in shadow_rows})
+def _max20_runs(conn) -> set[tuple[str, str, str]]:
+    if not (_has_table(conn, "featured_run_log") and _has_table(conn, "featured_rule_runs")):
+        return set()
+    return {tuple(r) for r in conn.execute(
+        "SELECT r.match_date, r.run_label, r.run_id FROM featured_run_log r "
+        "JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE v.rule=?", (featured.MAX20_RULE,))}
+
+
+def _run_key(row: dict) -> tuple:
+    return (row["match_date"], row.get("run_label"), row.get("run_id"))
+
+
+def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -> dict:
+    """Original live rule: live before max20, paired pre_max20 afterwards."""
+    dates = sorted({r["match_date"] for r in shadow_rows} - _mixed_rule_days(conn))
     if not dates:
         return featured.performance([])
-    real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1])
-            if r["match_date"] in set(dates)]
+    date_set = set(dates)
+    switched = _max20_runs(conn)
+    real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1], read_only=True)
+            if r["match_date"] in date_set and _run_key(r) not in switched]
+    paired = set(paired_days(conn, arm, dates[0])) if arm else set()
+    real += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
+             if r["match_date"] in date_set & paired and _run_key(r) in switched]
     return featured.performance(real)
 
 
 def _has_table(conn, name: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def _mixed_rule_days(conn) -> set[str]:
+    """Any day with multiple recorded live RULE versions is excluded from every shadow comparison."""
+    versions: dict[str, set[str]] = {}
+    if _has_table(conn, "featured_run_log") and _has_table(conn, "featured_rule_runs"):
+        for day, rule in conn.execute("SELECT r.match_date, v.rule FROM featured_run_log r "
+                                      "JOIN featured_rule_runs v ON r.run_id=v.run_id"):
+            if rule:
+                versions.setdefault(day, set()).add(rule)
+    if _has_table(conn, "featured_picks") and "rule" in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
+        for day, rule in conn.execute("SELECT DISTINCT match_date, rule FROM featured_picks WHERE rule IS NOT NULL"):
+            versions.setdefault(day, set()).add(rule)
+    return {day for day, rules in versions.items() if len(rules) > 1}
+
+
+def _excluded_days(conn, since=None) -> list[dict]:
+    return [{"day": day, "reason": "mixed_rule_day"} for day in sorted(_mixed_rule_days(conn))
+            if since is None or day >= since]
 
 
 def _runs(conn, sql: str, params=()) -> dict[str, set[tuple[str, str]]]:
@@ -237,6 +282,9 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
                  (since,))
     shadow = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
                          "WHERE arm = ? AND match_date >= ?", (arm, since))
+    baseline = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
+                           "WHERE arm = 'pre_max20' AND match_date >= ?", (since,)) if arm != "pre_max20" else {}
+    switched = _max20_runs(conn)
     # Legacy picks have no provable run identity; reject the entire day.
     picks = {}
     for table, where in (("featured_picks", "1=1"),
@@ -250,9 +298,17 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
                 (since,)):
             picks.setdefault(day, set()).add((label, run_id))
     out = []
+    mixed = _mixed_rule_days(conn)
     for day, runs in live.items():
-        if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
+        if day in mixed or day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
             continue
+        switched_today = {(label, run_id) for d, label, run_id in switched if d == day}
+        if arm != "pre_max20" and switched_today:
+            if not switched_today <= baseline.get(day, set()):
+                continue
+            baseline_picks = conn.execute("SELECT run_label, run_id FROM featured_shadow_picks WHERE arm='pre_max20' AND match_date=?", (day,)).fetchall()
+            if not {(r[0], r[1]) for r in baseline_picks} <= runs:
+                continue
         if not picks.get(day, set()) <= runs:
             continue
         out.append(day)
@@ -277,13 +333,19 @@ def gate_inputs(conn, arm="no_data_gate", since=None) -> dict:
         else:
             days = paired_days(conn, arm, since)
         keep = set(days)
+        switched = _max20_runs(conn)
         live = [r for r in featured.picks_with_results(conn, since=since, read_only=True)
-                if r["match_date"] in keep and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
+                if r["match_date"] in keep and (arm == "pre_max20" or _run_key(r) not in switched)
+                and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
+        if arm != "pre_max20":
+            live += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
+                     if r["match_date"] in keep and _run_key(r) in switched
+                     and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
         if arm == "no_data_gate":
             live += [r for r in picks_with_results(conn, "no_odds_cap", read_only=True)
                      if r["match_date"] in keep and r["match_date"] >= featured.ODDS_CAP_SINCE]
         shadow = [r for r in picks_with_results(conn, arm, read_only=True) if r["match_date"] in keep]
-        return {"paired_days": days, "live": live, "shadow": shadow}
+        return {"paired_days": days, "live": live, "shadow": shadow, "excluded_days": _excluded_days(conn, since)}
     finally:
         if own_transaction:
             conn.rollback()
@@ -298,7 +360,8 @@ def old_rule_series(conn) -> list[dict]:
         凍結嘅 live 注；之後嘅 23:00／09:00 補揀、同 label 重跑（門檻已上線）、同嗰日嘅 no_data_gate 紙上注一律唔入；
       * 切換日起（非過渡日）嘅 no_data_gate 紙上注。
     """
-    live = featured.picks_with_results(conn)
+    mixed = _mixed_rule_days(conn)
+    live = [r for r in featured.picks_with_results(conn) if r["match_date"] not in mixed]
     pre, _ = featured.split_by_gate(live)
     transition = []
     for day, (label, frozen_at) in sorted(featured.TRANSITION_OLD_RULE_PASS.items()):
@@ -320,4 +383,72 @@ def gated_live_series(conn) -> list[dict]:
 def gate_comparison(conn) -> dict:
     """EXP-20261130-01 判決資料：同一份已核實配對資料出進度同判決（見 featured.gate_comparison）。"""
     inp = gate_inputs(conn)
-    return featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
+    return {**featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"]),
+            "excluded_days": inp.get("excluded_days", [])}
+
+LIVE_MAX20_INTERIM = 600
+LIVE_MAX20_FINAL = 2500
+
+
+def live_max20_comparison(conn) -> dict:
+    """Paired complete days, with day-cluster bootstrap of live minus shadow ROI."""
+    import random
+
+    runs = _max20_runs(conn)
+    inp = gate_inputs(conn, "pre_max20", min((r[0] for r in runs), default="9999-12-31"))
+    # Reject mixed release/rollback days and legacy runs without rule identity.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}
+    if "rule" not in cols or not _has_table(conn, "featured_rule_runs"):
+        inp = {"paired_days": [], "live": [], "shadow": []}
+    else:
+        valid = {day for day in inp["paired_days"] if not conn.execute(
+            "SELECT 1 FROM featured_run_log r LEFT JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE r.match_date=? AND (v.rule IS NULL OR v.rule != ?) LIMIT 1",
+            (day, featured.MAX20_RULE)).fetchone() and not conn.execute(
+            "SELECT 1 FROM featured_picks WHERE match_date=? AND rule != ? LIMIT 1",
+            (day, featured.MAX20_RULE)).fetchone()}
+        inp = {"paired_days": sorted(valid), **{side: [r for r in inp[side] if r["match_date"] in valid]
+                                                  for side in ("live", "shadow")}}
+    live_profit, live_pending = featured._day_profit(inp["live"])
+    shadow_profit, shadow_pending = featured._day_profit(inp["shadow"])
+    days = sorted(set(inp["paired_days"]) - live_pending - shadow_pending)
+    def settled(rows):
+        return [r for r in rows if r["match_date"] in days and r["unit_profit"] is not None
+                and r.get("result_status") in ("WON", "LOST")]
+    live, shadow = settled(inp["live"]), settled(inp["shadow"])
+    lp, sp = featured.performance(live), featured.performance(shadow)
+    out = {"paired_days": len(inp["paired_days"]), "days": len(days), "live": lp, "shadow": sp,
+           "excluded_days": _excluded_days(conn),
+           "roi_diff": None, "ci_low": None, "ci_high": None, "ece_live": None, "ece_shadow": None,
+           "verdict": None, "confirmed_worse": None}
+    def ece(rows):
+        valid = [r for r in rows if r.get("model_prob") is not None and 0 <= r["model_prob"] <= 1]
+        if not valid:
+            return None
+        bins = [[] for _ in range(10)]
+        for r in valid:
+            bins[min(int(r["model_prob"] * 10), 9)].append(r)
+        return sum(abs(sum(r["model_prob"] for r in b) - sum(r["result_status"] == "WON" for r in b))
+                   for b in bins) / len(valid)
+    out["ece_live"], out["ece_shadow"] = ece(live), ece(shadow)
+    if not lp["settled"] or not sp["settled"]:
+        return out
+    out["roi_diff"] = lp["roi"] - sp["roi"]
+    ln = {d: sum(r["match_date"] == d for r in live) for d in days}
+    sn = {d: sum(r["match_date"] == d for r in shadow) for d in days}
+    if len(days) >= 10:
+        rng = random.Random(featured.BOOTSTRAP_SEED)
+        draws = []
+        for _ in range(featured.BOOTSTRAP_DRAWS):
+            sample = rng.choices(days, k=len(days))
+            a, b = sum(ln[d] for d in sample), sum(sn[d] for d in sample)
+            if a and b:
+                draws.append(sum(live_profit.get(d, 0) for d in sample) / a - sum(shadow_profit.get(d, 0) for d in sample) / b)
+        draws.sort()
+        if draws:
+            out["ci_low"] = draws[int(.025 * len(draws))]
+            out["ci_high"] = draws[int(.975 * len(draws)) - 1]
+    if lp["settled"] >= LIVE_MAX20_INTERIM:
+        out["verdict"] = "建議撤回" if out["roi_diff"] < 0 else "保留"
+    if lp["settled"] >= LIVE_MAX20_FINAL and out["ci_high"] is not None:
+        out["confirmed_worse"] = out["ci_high"] < 0
+    return out
