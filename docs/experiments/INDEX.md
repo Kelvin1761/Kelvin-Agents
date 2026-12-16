@@ -732,3 +732,4 @@
 - [EXP-20261216-01](EXP-20261216-01-au-days-since-score-v1-exploratory.md) — AU 上次出賽相隔日數 score_v1 試判 p=0.0035（探索性、同一 dev 揀出）；機制同 forward EXP-20261201-07／H3 重疊 → 唔開新 arm，只記旁證
 - [EXP-20261216-02](EXP-20261216-02-hkjc-rail-draw-v2.md) — HKJC 欄位×檔位×跑法×當季偏差×場地 dev 探索：6 個 arm 冇一個改善；逐檔 vs 三級變差（+0.00086）→ 檔位分唔係太粗
 - [EXP-20261216-11](EXP-20261216-11-hkjc-samedist-foreign-starts.md) — HKJC 同程及外隊港績修正：兩臂 dev 預先登記，待回放。
+- [EXP-20261216-13](EXP-20261216-13-hkjc-benter-clogit-weights-protocol.md) — HKJC Benter offset 維度及 leaf 權重：dev 預先登記，待研究。
