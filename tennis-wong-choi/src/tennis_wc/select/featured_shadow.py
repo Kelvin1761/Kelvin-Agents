@@ -30,7 +30,7 @@ live bet; its picks are written to ``featured_shadow_picks`` at the same
 moment the real 精選 runs (21:00 / 23:00 / 09:00), with the same freeze and
 top-up rules, so both arms see the same candidates at the same prices.
 
-Legacy arms use featured.forward_verdict (250 then 600 settled); live_max20
+Legacy arms use featured.forward_verdict (250 then 600 settled); pre_max20
 uses its separate paired-day protocol (600 interim, 2500 final). Secondary, descriptive only: the real arm's ROI over the
 same match dates. Changing the arm after looking = a new arm with a new name.
 """
@@ -56,7 +56,7 @@ class ShadowArm:
 
 
 ARM_LABELS = {
-    "live_max20": "紙上 shadow・未入精選：現役候選池分歧 ≤20pp",
+    "pre_max20": "舊現役規則（撤回對照）",
     "cap3": "唔揀賠率 3.0 或以上",
     "no_odds_cap": "冇賠率上限（保留數據完整度門檻）",
     "no_game_hcp": "唔揀全場讓局",
@@ -66,7 +66,7 @@ ARM_LABELS = {
 
 
 ARMS: dict[str, ShadowArm] = {
-    "live_max20": ShadowArm("live_max20", float("inf"), "EXP-20261216-09", label=ARM_LABELS["live_max20"], max_disagreement=0.20, since="2026-12-16"),
+    "pre_max20": ShadowArm("pre_max20", float("inf"), "EXP-20261216-09", label=ARM_LABELS["pre_max20"], since="2026-12-16"),
     "no_odds_cap": ShadowArm("no_odds_cap", float("inf"), "EXP-20261212-03", label=ARM_LABELS["no_odds_cap"], since=featured.ODDS_CAP_SINCE),
     "cap3": ShadowArm("cap3", 3.0, "EXP-20261116-14", label=ARM_LABELS["cap3"]),
     "no_game_hcp": ShadowArm("no_game_hcp", float("inf"), "EXP-20261120-51",
@@ -138,7 +138,8 @@ def arm_candidates(arm: ShadowArm, candidates: list[featured.Candidate]) -> list
 
 
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
-           *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None) -> dict[str, list[dict]]:
+           *, candidates: list[featured.Candidate] | None = None, run_id: str | None = None,
+           complete_pool: list[featured.Candidate] | None = None) -> dict[str, list[dict]]:
     """Freeze new shadow picks for every arm; return the newly added rows per arm.
 
     ``run_id`` 要同同一輪 featured.record 一樣（publish_featured 傳同一個），先可以逐輪配對。
@@ -159,10 +160,11 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         ).fetchall()
         taken = {int(r["match_id"]) for r in existing}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-        arm_pool = (featured.candidates(conn, match_date, now, require_complete=True)
-                    if arm.name == "no_odds_cap" and candidates is None else pool)
-        if arm.name == "live_max20":
-            arm_pool = featured.live_candidates(conn, match_date, now) if candidates is None else [c for c in pool if c.odds < featured.ODDS_CAP]
+        arm_pool = ((complete_pool if complete_pool is not None else featured.candidates(conn, match_date, now, require_complete=True))
+                    if arm.name == "no_odds_cap" and (complete_pool is not None or candidates is None) else pool)
+        if arm.name == "pre_max20":
+            base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
+            arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
         picks = featured.choose(arm_candidates(arm, arm_pool), taken, featured.MAX_PER_DAY - len(existing))
         rows = []
         for offset, c in enumerate(picks):
@@ -332,10 +334,22 @@ LIVE_MAX20_FINAL = 2500
 
 
 def live_max20_comparison(conn) -> dict:
-    """Paired complete days, with day-cluster bootstrap of shadow minus live ROI."""
+    """Paired complete days, with day-cluster bootstrap of live minus shadow ROI."""
     import random
 
-    inp = gate_inputs(conn, "live_max20", LIVE_MAX20_SINCE)
+    inp = gate_inputs(conn, "pre_max20", LIVE_MAX20_SINCE)
+    # Reject mixed release/rollback days and legacy runs without rule identity.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}
+    if "rule" not in cols or not _has_table(conn, "featured_rule_runs"):
+        inp = {"paired_days": [], "live": [], "shadow": []}
+    else:
+        valid = {day for day in inp["paired_days"] if not conn.execute(
+            "SELECT 1 FROM featured_run_log r LEFT JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE r.match_date=? AND (v.rule IS NULL OR v.rule != ?) LIMIT 1",
+            (day, featured.MAX20_RULE)).fetchone() and not conn.execute(
+            "SELECT 1 FROM featured_picks WHERE match_date=? AND rule != ? LIMIT 1",
+            (day, featured.MAX20_RULE)).fetchone()}
+        inp = {"paired_days": sorted(valid), **{side: [r for r in inp[side] if r["match_date"] in valid]
+                                                  for side in ("live", "shadow")}}
     live_profit, live_pending = featured._day_profit(inp["live"])
     shadow_profit, shadow_pending = featured._day_profit(inp["shadow"])
     days = sorted(set(inp["paired_days"]) - live_pending - shadow_pending)
@@ -359,7 +373,7 @@ def live_max20_comparison(conn) -> dict:
     out["ece_live"], out["ece_shadow"] = ece(live), ece(shadow)
     if not lp["settled"] or not sp["settled"]:
         return out
-    out["roi_diff"] = sp["roi"] - lp["roi"]
+    out["roi_diff"] = lp["roi"] - sp["roi"]
     ln = {d: sum(r["match_date"] == d for r in live) for d in days}
     sn = {d: sum(r["match_date"] == d for r in shadow) for d in days}
     if len(days) >= 10:
@@ -369,11 +383,11 @@ def live_max20_comparison(conn) -> dict:
             sample = rng.choices(days, k=len(days))
             a, b = sum(ln[d] for d in sample), sum(sn[d] for d in sample)
             if a and b:
-                draws.append(sum(shadow_profit.get(d, 0) for d in sample) / b - sum(live_profit.get(d, 0) for d in sample) / a)
+                draws.append(sum(live_profit.get(d, 0) for d in sample) / a - sum(shadow_profit.get(d, 0) for d in sample) / b)
         draws.sort()
         if draws:
             out["ci_low"] = draws[int(.025 * len(draws))]
             out["ci_high"] = draws[int(.975 * len(draws)) - 1]
-    if sp["settled"] >= LIVE_MAX20_FINAL and out["ci_low"] is not None:
-        out["verdict"] = "有改善，待 Kelvin 決定" if out["ci_low"] > 0 else "未有足夠改善證據"
+    if lp["settled"] >= LIVE_MAX20_INTERIM:
+        out["verdict"] = "建議撤回" if out["roi_diff"] < 0 else "保留"
     return out

@@ -165,14 +165,16 @@ def _shadow_arms(c, log_dir=None):
         verdict = featured.forward_verdict(perf)
         target = featured.FORWARD_FIRST_VERDICT
         progress = None
-        if arm.name == "live_max20":
+        if arm.name == "pre_max20":
             cmp = featured_shadow.live_max20_comparison(c)
             from tennis_wc.publish.telegram import load_forward_state
-            verdict = load_forward_state(log_dir).get(f"live_max20:{featured_shadow.LIVE_MAX20_FINAL}", {}).get("verdict")
-            target = featured_shadow.LIVE_MAX20_FINAL
+            state = load_forward_state(log_dir)
+            verdict = (state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_FINAL}") or state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}") or {}).get("verdict")
+            target = (featured_shadow.LIVE_MAX20_FINAL if f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}" in state
+                      else featured_shadow.LIVE_MAX20_INTERIM)
             perf, real = cmp["shadow"], None
             dates = featured_shadow.paired_days(c, arm.name, featured_shadow.LIVE_MAX20_SINCE)
-            progress = {"settled": perf["settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
+            progress = {"settled": cmp["live"]["settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
         if arm.name == "no_data_gate":
             # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數
             inp = featured_shadow.gate_inputs(c)
@@ -204,7 +206,7 @@ def _shadow_arms(c, log_dir=None):
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
             "verdict": verdict,
-            "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "live_max20" else featured.performance(real)),
+            "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else featured.performance(real)),
             "progress": progress,
         })
     return arms
@@ -390,6 +392,11 @@ def export_tennis_tracking(db_path, log_dir=None):
                 result["shadow_arms"] = _shadow_arms(c, log_dir)
             except sqlite3.Error:
                 result["shadow_arms"] = []
+            try:
+                from tennis_wc.select import featured
+                result["max20_trial"] = featured.RULE == featured.MAX20_RULE
+            except ImportError:
+                result["max20_trial"] = False
             result.update(
                 status="valid" if any(v is not None for v in sources.values()) else "unavailable",
                 records=records,
