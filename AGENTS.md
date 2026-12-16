@@ -442,8 +442,13 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
 - **賠率／市場價唔准做隱藏 proxy。** 除非個 methodology 明文寫住佢係模型一部分。
   **HKJC 明文例外（Kelvin 2026-11-15，EXP-20261115-07）**：「上仗賠率」—— 之前賽事（日期嚴格早過今仗）嘅 HKJC 最終獨贏賠率
   —— 係模型一部分（`hkjc_racing_engine/market_history.py`，表 `HKJC_Sections/market_history.json` 每個賽日後重建）。
-  **今仗賠率永遠唔准入模型**；外隊馬當中性。
-  回測取賠率一定要最早快照（tennis：`MIN(id)`，後面嘅係走地價）。
+  **今仗賠率唔准入第一階段模型**（評分、排名、Gold／Good）；外隊馬當中性。
+  **Benter 兩階段例外（Kelvin 2026-12-16 批，EXP-20261216-14）**：HKJC／AU 可以有一個**獨立第二階段模組**
+  `p = softmax(α·log 模型勝率 + β·log 去水市場勝率)`，只出合併勝率、價值同紙上注；**唔准回流評分引擎或改排名**。
+  HKJC 第二階段只准用官方賽前價（`hkjc_odds_capture.py`），AU 用 Sportsbet／Betfair 賽前快照；賽果 SP、BSP、HKJC 最終獨贏
+  只做評估基準或結算，唔准倒灌揀注。dashboard 標「Shadow・未入分」，上真錢要過市場尺 A（Δll 下界 >0）同 Kelvin 拍板。
+  回測取賠率一定要最早快照（tennis：`MIN(id)`，後面嘅係走地價）；**賽馬第二階段例外**：可以用預先登記嘅決策截點快照
+  （例如開跑前 10 分鐘最後一張），截點要喺睇結果之前寫低，唔准事後揀價。
 - **唔准只針對最近一日／一個場次去調。** 單日結果冇功效。
 - **優先睇 out-of-sample。** dev + 時間 fold 揀，holdout 只做最後確認。
 - **保住可重現性。** 記低命令、dataset 路徑、commit hash。改評分 code 之前
