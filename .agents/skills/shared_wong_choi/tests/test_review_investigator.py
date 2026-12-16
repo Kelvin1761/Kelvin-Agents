@@ -704,3 +704,35 @@ def test_nba_raw_implied_comparison_rejected_for_all_types(tmp_path, ftype, comp
                'evidence': [{'file': 'PRE_leg.json', 'line': n, 'quote': lines[n-1].strip()}]}
     kept, dropped = RI.verify([finding], pre, 'pre')
     assert not kept and '去水' in dropped[0]['reason']
+
+
+def test_nba_unsealed_decision_context_is_explicit(tmp_path):
+    packet = RI.build_nba_packet({'event': 'A @ B'}, {'player': 'A', 'opponent': 'LEAK', 'injury': 'LEAK'}, tmp_path)
+    pre = json.loads((packet / 'pre' / 'PRE_leg.json').read_text())
+    assert pre['decision_context'] == {'對手': '未封存', '傷兵': '未封存', '樣本明細': '未封存'}
+    assert 'LEAK' not in json.dumps(pre)
+
+
+def test_tennis_frozen_quote_requires_identity_and_predecision_times(tmp_path, monkeypatch):
+    import sqlite3
+    db = tmp_path / 'tennis.db'; _tennis_db(db)
+    monkeypatch.setenv('TENNIS_ANALYSIS_OUTPUT_ROOT', str(tmp_path / 'seals'))
+    con = sqlite3.connect(db)
+    frozen = json.loads(con.execute('SELECT frozen_evidence_json FROM featured_picks WHERE id=1').fetchone()[0])
+    prop = frozen['prop']
+    prop.update(feed_market_key='winner', feed_market_name='Winner', feed_selection_name='A', feed_line=None)
+    evidence = json.loads(prop['pricing_evidence_json'])
+    evidence['quote'].update(match_id=9, fetched_at='2026-12-09T09:59:00Z', created_at='2026-12-09T10:00:00Z')
+    prop['pricing_evidence_json'] = json.dumps(evidence)
+    con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1', (json.dumps(frozen),))
+    con.execute('DELETE FROM market_odds_snapshots'); con.commit()
+    case = {'event': 'A v B', 'pick': '勝負：A'}
+    def packet():
+        return json.loads((RI.build_tennis_packet(case, '2026-12-09', tmp_path / 'pkt', db) / 'pre' / 'PRE_pick.json').read_text())
+    assert packet()['odds'] == 2.0
+    assert packet()['quality_details'] == '缺項及扣分明細未封存'
+    evidence['quote']['created_at'] = '2026-12-09T11:00:00Z'
+    prop['pricing_evidence_json'] = json.dumps(evidence)
+    con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1', (json.dumps(frozen),)); con.commit()
+    assert packet()['odds_status'] == '賠率時點未核實'
+    con.close()
