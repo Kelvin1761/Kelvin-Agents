@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -289,7 +290,16 @@ def main() -> int:
     args = ap.parse_args()
     try:
         if args.cmd == "snapshot":
-            print(f"snapshot rows {cmd_snapshot()}")
+            count = cmd_snapshot()
+            print(f"snapshot rows {count}")
+            if count:
+                try:
+                    preview = HERE.parent / 'au_wong_choi_auto' / 'scripts' / 'au_benter_preview.py'
+                    subprocess.Popen([sys.executable, str(preview), '--worker'],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
+                except Exception as exc:  # Preview must never interrupt price logging.
+                    print(f"Benter preview warning: {type(exc).__name__}: {exc}", file=sys.stderr)
         elif args.cmd == "settle":
             today = datetime.now(SYDNEY).date()
             days = [str(today - timedelta(days=k)) for k in range(SETTLE_LOOKBACK_DAYS, -1, -1)]

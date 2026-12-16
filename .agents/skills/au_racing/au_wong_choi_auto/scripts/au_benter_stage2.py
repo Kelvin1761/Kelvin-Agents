@@ -27,7 +27,7 @@ def normalise_name(name: str) -> str:
     return ''.join(c for c in name.casefold() if c.isalnum())
 
 
-def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str]) -> dict:
+def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None) -> dict:
     """Read a recorder day's immutable prefix once, including its SHA-256.
 
     No file is created when the archive is unavailable. The caller owns retry
@@ -63,7 +63,7 @@ def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: l
                 row = json.loads(line)
                 if row.get('market') == catalogue['market']:
                     matching.append(row)
-        result = betfair_quote(catalogue, matching, names)
+        result = betfair_quote(catalogue, matching, names, now=now)
         result['catalogue_path'] = str(folder / 'catalogue.jsonl')
         result['snapshots_path'] = str(folder / 'snapshots.jsonl')
         result['catalogue_sha256'] = cat_hash.hexdigest()
@@ -77,7 +77,7 @@ def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: l
         return {'status': 'no_match'}
 
 
-def betfair_quote(catalogue: dict, snapshots: list[dict], names: list[str]) -> dict:
+def betfair_quote(catalogue: dict, snapshots: list[dict], names: list[str], now=None) -> dict:
     """Reconstruct the registered WIN T-10 quote for a pre-race field.
 
     Caller must identify the market unambiguously and seal source file hashes.
@@ -87,7 +87,7 @@ def betfair_quote(catalogue: dict, snapshots: list[dict], names: list[str]) -> d
         return {'status': 'no_match'}
     try:
         start = _time(catalogue['start'])
-        cutoff = (start - timedelta(minutes=10)).timestamp() * 1000
+        cutoff = min(start - timedelta(minutes=10), now).timestamp() * 1000 if now is not None else (start - timedelta(minutes=10)).timestamp() * 1000
         eligible = [s for s in snapshots if s.get('market') == catalogue['market']
                     and _time(s['start']) == start and isinstance(s['ts'], (int, float))
                     and s['ts'] <= cutoff and s.get('status') == 'OPEN'
@@ -247,7 +247,7 @@ def place_combine(f: dict[str, float], market: dict[str, float], alpha: float, b
     return {n: sigmoid(x + (lo + hi) / 2) for n, x in zip(names, z)}
 
 
-def betfair_place_quote(win: dict, places: list[dict], snapshots: list[dict], names: list[str]) -> dict:
+def betfair_place_quote(win: dict, places: list[dict], snapshots: list[dict], names: list[str], now=None) -> dict:
     """Pair an unambiguous WIN event and start with its PLACE catalogue."""
     try:
         if win.get('type') != 'WIN' or not win.get('event_id'):
@@ -258,7 +258,7 @@ def betfair_place_quote(win: dict, places: list[dict], snapshots: list[dict], na
             return {'status': 'no_match'}
         place = found[0]
         # The WIN quote matcher performs identical field, cutoff and price checks.
-        quote = betfair_quote({**place, 'type': 'WIN'}, snapshots, names)
+        quote = betfair_quote({**place, 'type': 'WIN'}, snapshots, names, now=now)
         if quote['status'] == 'ok':
             selected = [s for s in snapshots if s.get('market') == place['market'] and s.get('ts') == quote['ts']]
             if len(selected) != 1:
@@ -383,7 +383,7 @@ def retry_days(root: Path, day: date) -> list[date]:
                            if latest.get((day - timedelta(days=i)).isoformat()) == 'offline'])
 
 
-def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str]) -> dict:
+def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None) -> dict:
     """Read and hash the exact recorder prefixes used to pair WIN and PLACE."""
     folder = Path(log_root) / race_day
     try:
@@ -397,7 +397,7 @@ def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, na
                 and _time(c['start']).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() == race_day]
         if len(wins) != 1:
             return {'status': 'no_match'}
-        result = betfair_place_quote(wins[0], cats, snaps, names)
+        result = betfair_place_quote(wins[0], cats, snaps, names, now=now)
         result.update(catalogue_path=str(folder / 'catalogue.jsonl'),
                       snapshots_path=str(folder / 'snapshots.jsonl'),
                       catalogue_sha256=hashlib.sha256(cat_raw).hexdigest(),
@@ -408,40 +408,53 @@ def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, na
         return {'status': 'no_match'}
 
 
-def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
-                       early_path, early_time, log_root, old_predictions, old_results, predictions):
+def compute_stage2(arm, meeting, race, cutoff):
+    """Select and calculate the same observable market for preview and sealing."""
     import au_early_prices
     from au_racing_engine.market_reference import places_paid
+    day_s = meeting['day']
+    rows = race['rows']
     names = [x['horse_name'] for x in rows]
+    created = race['created']
+    if arm in ('bf_t10', 'bf_place_t10'):
+        reader = betfair_files if arm == 'bf_t10' else betfair_place_files
+        source = reader(meeting['log_root'], day_s, race['venue'], race['number'], names, now=cutoff)
+        if source.get('status') != 'ok' or created.timestamp() * 1000 > source.get('ts', 0):
+            return {'source': source, 'pi': None, 'p': None}
+        pi, k = source['pi'], source.get('k')
+    else:
+        path, early_time = race.get('early_path'), race.get('early_time')
+        k = places_paid(len(rows)) if arm == 'sb_place_early' else None
+        if not path or not early_time or created > early_time or (cutoff and early_time > cutoff) or (arm == 'sb_place_early' and not k):
+            return {'source': {}, 'pi': None, 'p': None}
+        market = 'Sportsbet-FixedPlace' if k else 'Sportsbet-FixedWin'
+        preview_odds = race.get('preview_odds')
+        prices = (preview_odds['prices'].get(str(race['number']), {}) if preview_odds is not None
+                  else au_early_prices.early_prices(path, day_s, market=market).get(str(race['number']), {}))
+        if set(prices) != {str(x['horse_no']) for x in rows}:
+            return {'source': {}, 'pi': None, 'p': None}
+        try:
+            sp = {x['horse_name']: prices[str(x['horse_no'])] for x in rows}
+            pi = place_market_probs(sp, k) if k else dict(zip(sp, devig.power(list(sp.values())).probabilities))
+            source = {'prices': sp, 'captured_at': early_time.isoformat(), 'odds_path': str(path),
+                      'odds_sha256': (preview_odds['sha256'] if preview_odds is not None
+                                      else hashlib.sha256(path.read_bytes()).hexdigest())}
+        except (ValueError, TypeError, OverflowError, OSError):
+            return {'source': {}, 'pi': None, 'p': None}
+    prior = meeting['prior']
+    old_predictions, old_results = meeting['predictions'], meeting['results']
     by_name = {x['horse_name']: x for x in rows}
-    venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
-    bf = betfair_place_files(log_root, day_s, venue, race, names)
-    arms = []
-    if bf['status'] == 'ok' and created.timestamp() * 1000 <= bf['ts']:
-        arms.append(('bf_place_t10', bf['pi'], bf['k'], bf))
-    k = places_paid(len(rows))
-    if early_path and early_time and created <= early_time and k:
-        prices = au_early_prices.early_prices(early_path, day_s, market='Sportsbet-FixedPlace').get(str(race), {})
-        if set(prices) == {str(x['horse_no']) for x in rows}:
-            try:
-                sp = {x['horse_name']: prices[str(x['horse_no'])] for x in rows}
-                arms.append(('sb_place_early', place_market_probs(sp, k), k,
-                             {'prices': sp, 'captured_at': early_time.isoformat(),
-                              'odds_path': str(early_path), 'odds_sha256': hashlib.sha256(early_path.read_bytes()).hexdigest()}))
-            except (ValueError, TypeError, OverflowError):
-                pass
-    written = 0
-    for arm, pi, k, source in arms:
+    abilities = {n: float(by_name[n]['ability_score']) for n in pi}
+    if arm in ('bf_place_t10', 'sb_place_early'):
         calibration = (model_probability.top2_params_before(prior, day_s, 'au', warmup=20)
                        if k == 2 else model_probability.params_before(prior, day_s, 'au', warmup=20))
         if calibration.get('status') != 'ok':
-            continue
+            return {'source': source, 'pi': pi, 'k': k, 'p': None}
         if not calibration.get('fit_until') or calibration['fit_until'] >= day_s:
             raise ValueError('place calibration is not strictly prior')
-        abilities = {n: float(by_name[n]['ability_score']) for n in pi}
         values = list(abilities.values())
         if not all(math.isfinite(v) for v in values):
-            continue
+            return {'source': source, 'pi': pi, 'k': k, 'p': None}
         probs = (model_probability.top2_probs(values, calibration) if k == 2
                  else model_probability.top3_probs(values, calibration, 'au'))
         f = dict(zip(abilities, map(float, probs)))
@@ -455,17 +468,49 @@ def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                               'k': old['k'], 'placed': result['placed']})
         coef = place_coefficients(train, sorted({r['day'] for r in train}), day_s)
         if coef['version'] == 'warmup' and not coef['fit_until']:
-            # Warmup has no coefficient fit; record the calibration's prior cutoff.
             coef['fit_until'] = calibration['fit_until']
         p = place_combine(f, pi, coef['alpha'], coef['beta'], k)
         n = next(iter(p))
         delta = (math.log(p[n] / (1 - p[n])) - coef['alpha'] * math.log(f[n] / (1 - f[n]))
                  - coef['beta'] * math.log(pi[n] / (1 - pi[n])))
+        return {'source': source, 'pi': pi, 'k': k, 'f': f, 'p': p, 'abilities': abilities, 'params': calibration,
+                'coefficients': {**coef, 'delta': delta}}
+    params = meeting['params']
+    f = fundamental_probs(abilities, params, day_s)
+    if f is None:
+        return {'source': source, 'pi': pi, 'k': k, 'p': None}
+    settled = {(r['meeting'], str(r['race'])): r for r in old_results
+               if r.get('day', '') < day_s and r.get('status') == 'matched' and not r.get('arm')}
+    train = []
+    for old in old_predictions:
+        result = settled.get((old.get('meeting'), str(old.get('race'))))
+        if old.get('arm') == arm and old.get('day', '') < day_s and result and result.get('winner') in old.get('pi', {}):
+            train.append({'day': old['day'], 'f': old['f'], 'pi': old['pi'], 'winner': result['winner']})
+    coef = coefficients(train, sorted({r['day'] for r in train}), day_s)
+    return {'source': source, 'pi': pi, 'k': k, 'f': f, 'p': combine(f, pi, coef['alpha'], coef['beta']),
+            'abilities': abilities, 'params': params, 'coefficients': coef}
+
+
+def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
+                       early_path, early_time, log_root, old_predictions, old_results, predictions):
+    venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
+    written = 0
+    for arm in ('bf_place_t10', 'sb_place_early'):
+        computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'predictions': old_predictions,
+                                        'results': old_results, 'log_root': log_root},
+                                  {'rows': rows, 'number': race, 'venue': venue, 'created': created,
+                                   'early_path': early_path, 'early_time': early_time}, None)
+        if not computed or not computed.get('p'):
+            continue
+        pi, k, source = (computed[x] for x in ('pi', 'k', 'source'))
+        if computed is None:
+            continue
+        f, p, abilities, calibration, coef = (computed[x] for x in ('f', 'p', 'abilities', 'params', 'coefficients'))
         record = {'day': day_s, 'meeting': meeting.name, 'race': race, 'arm': arm, 'k': k,
                   'protocol': 'benter-place-v1', 'code_version': PLACE_CODE_VERSION,
                   'f': f, 'pi': pi, 'p': p, 'abilities': abilities, 'params': calibration,
                   'field': {str(x['horse_no']): x['horse_name'] for x in rows},
-                  'coefficients': {**coef, 'delta': delta}, 'snapshot': str(snap),
+                  'coefficients': coef, 'snapshot': str(snap),
                   'snapshot_created_at': created.isoformat(), 'snapshot_sha256': hashes, 'source': source}
         written += append_once(predictions, record)
     return written
@@ -590,38 +635,24 @@ def run_day(day: date | str, *, data_root: Path | None = None,
             names = [x['horse_name'] for x in rows]
             if len(set(names)) != len(names) or len({x['horse_no'] for x in rows}) != len(rows):
                 continue
-            by_name = {x['horse_name']: x for x in rows}
             venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
-            bf = betfair_files(log_root, day_s, venue, race, names)
-            if bf['status'] == 'offline':
-                _status(out, day_s, 'offline')
-                return {'day': day_s, 'status': 'offline', 'written': written}
-            arms = []
-            if bf['status'] == 'ok' and created.timestamp() * 1000 <= bf['ts']:
-                arms.append(('bf_t10', bf['pi'], bf))
-            prices = early.get(str(race), {})
-            if early_time and created <= early_time and set(prices) == {str(x['horse_no']) for x in rows}:
-                try:
-                    sp = {x['horse_name']: prices[str(x['horse_no'])] for x in rows}
-                    probs = devig.power(list(sp.values())).probabilities
-                    arms.append(('sb_early', dict(zip(sp, probs)), {'prices': sp, 'captured_at': early_time.isoformat(),
-                                 'odds_path': str(early_path), 'odds_sha256': hashlib.sha256(early_path.read_bytes()).hexdigest()}))
-                except (ValueError, TypeError, OverflowError):
-                    pass
-            for arm, pi, source in arms:
-                abilities = {n: float(by_name[n]['ability_score']) for n in pi}
-                f = fundamental_probs(abilities, params, day_s)
-                if f is None:
+            for arm in ('bf_t10', 'sb_early'):
+                computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'params': params,
+                                                'predictions': old_predictions, 'results': old_results,
+                                                'log_root': log_root},
+                                          {'rows': rows, 'number': race, 'venue': venue, 'created': created,
+                                           'early_path': early_path, 'early_time': early_time}, None)
+                if computed and computed['source'].get('status') == 'offline':
+                    _status(out, day_s, 'offline')
+                    return {'day': day_s, 'status': 'offline', 'written': written}
+                if not computed or not computed.get('p'):
                     continue
-                train = []
-                for old in old_predictions:
-                    result = settled.get((old.get('meeting'), str(old.get('race'))))
-                    if old.get('arm') == arm and old.get('day', '') < day_s and result and result.get('winner') in old.get('pi', {}):
-                        train.append({'day': old['day'], 'f': old['f'], 'pi': old['pi'], 'winner': result['winner']})
-                days = sorted({r['day'] for r in train})
-                coef = coefficients(train, days, day_s)
+                pi, source = computed['pi'], computed['source']
+                if computed is None:
+                    continue
+                f, abilities, coef = (computed[x] for x in ('f', 'abilities', 'coefficients'))
                 record = {'day': day_s, 'meeting': meeting.name, 'race': race, 'arm': arm,
-                          'f': f, 'pi': pi, 'p': combine(f, pi, coef['alpha'], coef['beta']),
+                          'f': f, 'pi': pi, 'p': computed['p'],
                           'abilities': abilities, 'params': params, 'coefficients': coef,
                           'snapshot': str(snap), 'snapshot_created_at': created.isoformat(),
                           'snapshot_sha256': hashes, 'source': source}
