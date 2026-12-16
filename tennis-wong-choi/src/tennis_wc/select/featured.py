@@ -83,10 +83,13 @@ def ensure_schema(conn) -> None:
         conn.execute("ALTER TABLE featured_picks ADD COLUMN run_id TEXT")
     if "frozen_evidence_json" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
         conn.execute("ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT")
+    if "rule" not in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}:
+        conn.execute("ALTER TABLE featured_picks ADD COLUMN rule TEXT NOT NULL DEFAULT 'legacy-unversioned'")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(featured_run_log)").fetchall()]
     if cols and "run_id" not in cols:
         conn.execute("DROP TABLE featured_run_log")  # 未上線嘅第一版 run log（冇 run_id），重建
     conn.execute(RUN_LOG_SCHEMA)
+    conn.execute("CREATE TABLE IF NOT EXISTS featured_rule_runs (run_id TEXT PRIMARY KEY, rule TEXT NOT NULL)")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_featured_picks_date ON featured_picks(match_date)"
     )
@@ -157,6 +160,10 @@ DATA_GATE_SINCE = "2026-12-01"
 ODDS_CAP_SINCE = "2026-12-14"
 ODDS_CAP = 3.0
 ODDS_CAP_VERDICT = 300
+PRE_MAX20_RULE = "featured-cap3-v1"
+MAX20_RULE = "featured-cap3-max20-v1"
+RULE = MAX20_RULE  # rollback: restore PRE_MAX20_RULE in a reviewed release
+MAX_DISAGREEMENT = 0.20
 # 過渡日：2026-12-01 嘅 live 精選喺 11-30 21:37（悉尼）已凍結，當時 no_data_gate arm 未上線（第一輪 shadow 要到 23:41），
 # 所以嗰日冇配對對照。已凍結選注保留；嗰日剔出門檻比較，亦唔入舊規則序列（除非可核實係舊規則原輪次凍結）。
 TRANSITION_DAYS = frozenset({"2026-12-01"})
@@ -338,8 +345,31 @@ def default_run_id(run_label: str, now: datetime) -> str:
     return uuid.uuid4().hex
 
 
+def live_candidates(conn, match_date: str, now: datetime) -> list[Candidate]:
+    """The exact pool used by the current featured selection."""
+    pool = candidates(conn, match_date, now)
+    if match_date >= ODDS_CAP_SINCE:
+        pool = [c for c in pool if c.odds < ODDS_CAP]
+    return pool
+
+
+def complete_candidates(pool: list[Candidate]) -> list[Candidate]:
+    """Apply the live completeness gate to the already frozen candidate evidence."""
+    result = []
+    for candidate in pool:
+        try:
+            evidence = json.loads(candidate.frozen_evidence_json or "{}")
+            prop, match = evidence["prop"], evidence["match"]
+            if data_complete(prop.get("pricing_evidence_json"),
+                             (match.get("player_a_id"), match.get("player_b_id"))):
+                result.append(candidate)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    return result
+
+
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
-           run_id: str | None = None) -> list[dict]:
+           run_id: str | None = None, *, pool: list[Candidate] | None = None) -> list[dict]:
     """Freeze any new picks for the date; return only the newly added ones.
 
     ``run_id`` identifies this pass; the shadow arms get the same one (publish_featured) so live and shadow
@@ -353,9 +383,9 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     ).fetchall()
     taken = {int(r["match_id"]) for r in existing}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-    pool = candidates(conn, match_date, now)
-    if match_date >= ODDS_CAP_SINCE:
-        pool = [c for c in pool if c.odds < ODDS_CAP]
+    pool = live_candidates(conn, match_date, now) if pool is None else pool
+    if RULE == MAX20_RULE:
+        pool = [c for c in pool if c.edge <= MAX_DISAGREEMENT]
     picks = choose(pool, taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
@@ -366,7 +396,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "feed_market_name": c.feed_market_name, "feed_selection_name": c.feed_selection_name,
             "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge,
             "ev": c.ev, "model_prob": c.model_prob, "featured_at": _iso(now),
-            "frozen_evidence_json": c.frozen_evidence_json,
+            "frozen_evidence_json": c.frozen_evidence_json, "rule": RULE,
         }
         conn.execute(
             f"INSERT OR IGNORE INTO featured_picks ({', '.join(row)}) "
@@ -376,6 +406,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
         added.append(row)
     conn.execute("INSERT OR IGNORE INTO featured_run_log (match_date, run_label, run_id, ran_at) VALUES (?,?,?,?)",
                  (match_date, run_label, run_id, _iso(now)))
+    conn.execute("INSERT OR IGNORE INTO featured_rule_runs (run_id, rule) VALUES (?,?)", (run_id, RULE))
     conn.commit()
     return added
 
@@ -624,6 +655,8 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         head = [f"🎾 Tennis Wong Choi｜補充精選｜{match_date}",
                 f"新增 {len(picks)} 注（之前未開盤）"]
     verdict = display_verdict(perf, state)
+    if RULE == MAX20_RULE:
+        head.append("試上線：唔揀同市場差距 >20pp（forward 監察中）")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

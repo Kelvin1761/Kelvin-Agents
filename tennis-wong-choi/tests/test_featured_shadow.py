@@ -72,7 +72,7 @@ def test_milestone_sends_once_per_arm(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
     assert T.shadow_forward_milestones(tmp_path)["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
     assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
-    assert len(sent) == len(S.ARMS) - 2 and all(audience == "primary" for _, audience in sent)
+    assert len(sent) == len(S.ARMS) - 3 and all(audience == "primary" for _, audience in sent)
     assert any("cap3" in msg for msg, _ in sent)
     assert "cap3:250" in json.loads((tmp_path / T.FORWARD_STATE).read_text())
 
@@ -180,6 +180,7 @@ def test_forward_board_shows_stopped_frozen_result(tmp_path, monkeypatch, conn):
 
 
 def test_live_odds_cap_date_switch(conn, monkeypatch):
+    monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
     monkeypatch.setattr(F, "candidates", lambda *a, **kw: [cand(1, 1, 0.4, 3.0), cand(2, 2, 0.3, 2.99)])
     assert len(F.record(conn, "2026-12-13", "21:00", NOW)) == 2
     assert [r["prop_id"] for r in F.record(conn, "2026-12-14", "21:00", NOW)] == [2]
@@ -254,3 +255,235 @@ def test_cap_send_failure_is_logged_and_not_retried(tmp_path, monkeypatch, conn,
     T.shadow_forward_milestones(tmp_path)
     assert len(sent) == 1
     assert 'no_odds_cap' in caplog.text
+
+
+def test_live_pool_preserves_original_selection(monkeypatch, conn):
+    pool = [cand(1, 1, .4, 3.0), cand(2, 1, .2), cand(3, 2, .1)]
+    monkeypatch.setattr(F, "candidates", lambda *args, **kw: pool)
+    day = "2026-12-17"
+    expected = F.choose([c for c in pool if c.odds < F.ODDS_CAP], set(), F.MAX_PER_DAY)
+    rows = F.record(conn, day, "21:00", NOW, run_id="same")
+    assert [r["prop_id"] for r in rows] == [c.prop_id for c in expected]
+
+
+def test_pre_max20_uses_live_pool(monkeypatch, conn):
+    pool = [cand(1, 1, .2001), cand(2, 1, .1), cand(3, 2, .2), cand(4, 3, .1, 3.0)]
+    monkeypatch.setattr(F, "candidates", lambda *args, **kw: pool)
+    rows = S.record(conn, "2026-12-17", "21:00", NOW)["pre_max20"]
+    assert {r["prop_id"] for r in rows} == {1, 3}
+
+
+def test_live_max20_milestones_once(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    cmp = {"live": {"settled": 600}, "roi_diff": .02, "ci_low": -.01, "ci_high": .05,
+           "ece_shadow": .1, "ece_live": .2, "verdict": "保留"}
+    monkeypatch.setattr(S, "live_max20_comparison", lambda c: cmp)
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda msg, audience: sent.append((msg, audience)) or True)
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == "保留"
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] is None
+    cmp["live"]["settled"] = 2500
+    cmp["verdict"] = "建議撤回"
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == cmp["verdict"]
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] is None
+    assert len([m for m, a in sent if "pre_max20" in m and a == "primary"]) == 2
+
+
+def test_live_max20_paired_comparison_excludes_pending_day(monkeypatch, conn):
+    def row(day, status, profit, prob):
+        return {"match_date": day, "result_status": status, "unit_profit": profit, "model_prob": prob}
+    inp = {"paired_days": ["2026-12-16", "2026-12-17", "2026-12-18"],
+           "live": [row("2026-12-16", "LOST", -1, .6), row("2026-12-17", "PENDING", None, .5)],
+           "shadow": [row("2026-12-16", "WON", 1, .6), row("2026-12-17", "WON", 1, .5),
+                      row("2026-12-18", "LOST", -1, .4)]}
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: inp)
+    F.ensure_schema(conn)
+    for day in inp["paired_days"]:
+        conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", day, day))
+        conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", (day, F.MAX20_RULE))
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["days"] == 2 and cmp["shadow"]["settled"] == 2 and cmp["live"]["settled"] == 1
+    assert cmp["roi_diff"] == pytest.approx(-1)
+    assert cmp["ece_shadow"] == pytest.approx(.4)
+    assert cmp["verdict"] is None
+
+
+@pytest.mark.parametrize("arm", ["cap3", "no_game_hcp", "max_disagree20"])
+def test_legacy_comparison_keeps_old_live_baseline_after_switch(monkeypatch, conn, arm):
+    old = {"match_date": "2026-12-15", "result_status": "WON", "unit_profit": 1.0}
+    new = {"match_date": "2026-12-17", "result_status": "LOST", "unit_profit": -1.0}
+    wrong = {"match_date": "2026-12-17", "result_status": "WON", "unit_profit": 9.0}
+    new.update(run_label="21:00", run_id="new")
+    wrong.update(run_label="21:00", run_id="new")
+    monkeypatch.setattr(S, "_max20_runs", lambda c: {("2026-12-17", "21:00", "new")})
+    monkeypatch.setattr(F, "picks_with_results", lambda *a, **kw: [old, wrong])
+    monkeypatch.setattr(S, "picks_with_results", lambda *a, **kw: [new])
+    monkeypatch.setattr(S, "paired_days", lambda *a: ["2026-12-17"])
+    perf = S.real_arm_same_dates(conn, [old, new], arm)
+    assert perf["settled"] == 2 and perf["pnl"] == 0
+
+
+@pytest.mark.parametrize("live_profit,expected,confirmed", [(-1.0, "建議撤回", True), (1.0, "保留", False)])
+def test_live_max20_final_point_verdict_and_ci(monkeypatch, conn, live_profit, expected, confirmed):
+    days = [f"2026-12-{d:02}" for d in range(17, 27)]
+    def row(day, profit):
+        return {"match_date": day, "result_status": "WON" if profit > 0 else "LOST",
+                "unit_profit": profit, "model_prob": .5}
+    inp = {"paired_days": days, "live": [row(d, live_profit) for d in days for _ in range(250)],
+           "shadow": [row(d, .0) for d in days]}
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: inp)
+    F.ensure_schema(conn)
+    for day in days:
+        conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", day, day))
+        conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", (day, F.MAX20_RULE))
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["verdict"] == expected
+    assert cmp["confirmed_worse"] is confirmed
+
+
+def test_new_rule_and_rollback_use_same_frozen_pool(conn, monkeypatch):
+    pool = [cand(1, 1, .2001, 2.0), cand(2, 1, .20, 1.9), cand(3, 2, .1, 2.1)]
+    live = F.record(conn, "2026-12-17", "21:00", NOW, run_id="x", pool=pool)
+    shadow = S.record(conn, "2026-12-17", "21:00", NOW, run_id="x", candidates=pool, complete_pool=pool)
+    assert [(r["prop_id"], r["odds"], r["rule"]) for r in live] == [(2, 1.9, F.MAX20_RULE), (3, 2.1, F.MAX20_RULE)]
+    assert [(r["prop_id"], r["odds"]) for r in shadow["pre_max20"]] == [(1, 2.0), (3, 2.1)]
+    monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
+    restored = F.record(conn, "2026-12-18", "21:00", NOW, run_id="y", pool=[cand(4, 4, .21)])
+    assert restored[0]["rule"] == F.PRE_MAX20_RULE and restored[0]["prop_id"] == 4
+
+
+def test_verdict_frozen_before_notification_and_retry(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    cmp = {"live": {"settled": 600}, "roi_diff": -.01, "ci_low": -.1, "ci_high": .1, "verdict": "建議撤回"}
+    calls = []
+    def compare(_):
+        calls.append(1)
+        return cmp
+    monkeypatch.setattr(S, "live_max20_comparison", compare)
+    attempts = []
+    def notify(message, audience):
+        if "pre_max20" not in message:
+            return False
+        frozen = json.loads((tmp_path / T.FORWARD_STATE).read_text())["pre_max20:600"]
+        assert frozen["verdict"] == "建議撤回" and frozen["notification_pending"]
+        attempts.append(message)
+        return len(attempts) > 1
+    monkeypatch.setattr(T, "notify", notify)
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == "建議撤回"
+    cmp["verdict"] = "保留"
+    assert T.shadow_forward_milestones(tmp_path)["pre_max20"] == "建議撤回"
+    assert len(calls) == 2 and attempts[0] == attempts[1]
+
+
+def test_paired_comparison_rejects_mixed_rule_day(conn, monkeypatch):
+    F.ensure_schema(conn)
+    for day, rule in (("2026-12-16", F.PRE_MAX20_RULE), ("2026-12-17", F.MAX20_RULE)):
+        conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", day, day))
+        conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", (day, rule))
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: {"paired_days": ["2026-12-16", "2026-12-17"], "live": [], "shadow": []})
+    assert S.live_max20_comparison(conn)["paired_days"] == 1
+
+
+def test_publish_reuses_one_candidate_snapshot(monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    from tennis_wc.select import learning_seal
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(learning_seal, "seal_run", lambda *a: None)
+    monkeypatch.setattr(S, "old_rule_series", lambda *a: [])
+    monkeypatch.setattr(S, "gated_live_series", lambda *a: [])
+    frozen = [cand(1, 1, .1, 2.0)]
+    queries = []
+    def candidates(*a, **kw):
+        queries.append(1)
+        return frozen if len(queries) == 1 else [cand(1, 1, .1, 1.9)]
+    monkeypatch.setattr(F, "candidates", candidates)
+    monkeypatch.setattr(F, "complete_candidates", lambda p: p)
+    T.publish_featured("2026-12-17", "21:00", main=False, send=False)
+    assert len(queries) == 1
+    assert conn.execute("SELECT odds FROM featured_picks").fetchone()[0] == 2.0
+    assert conn.execute("SELECT odds FROM featured_shadow_picks WHERE arm='pre_max20'").fetchone()[0] == 2.0
+
+
+def test_2500_freezes_while_600_notification_fails(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    cmp = {"live": {"settled": 600}, "roi_diff": -.1, "ci_low": -.2, "ci_high": -.01, "verdict": "建議撤回"}
+    monkeypatch.setattr(S, "live_max20_comparison", lambda c: cmp)
+    monkeypatch.setattr(T, "notify", lambda message, audience: False)
+    T.shadow_forward_milestones(tmp_path)
+    cmp["live"]["settled"] = 2500
+    T.shadow_forward_milestones(tmp_path)
+    state = json.loads((tmp_path / T.FORWARD_STATE).read_text())
+    assert state["pre_max20:600"]["settled"] == 600
+    assert state["pre_max20:2500"]["settled"] == 2500
+    assert state["pre_max20:600"]["notification_pending"]
+    assert state["pre_max20:2500"]["notification_pending"]
+
+
+def test_cap3_baseline_keeps_live_pick_before_actual_switch(monkeypatch, conn):
+    day = "2026-12-16"
+    old = {"match_date": day, "run_label": "21:00", "run_id": "old", "result_status": "WON", "unit_profit": 1.0}
+    F.ensure_schema(conn)
+    conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", "old", day))
+    conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", ("old", F.PRE_MAX20_RULE))
+    monkeypatch.setattr(F, "picks_with_results", lambda *a, **kw: [old])
+    monkeypatch.setattr(S, "picks_with_results", lambda *a, **kw: [])
+    assert S.real_arm_same_dates(conn, [old], "cap3")["settled"] == 1
+
+
+@pytest.mark.parametrize("arm", ["no_data_gate", "no_odds_cap"])
+def test_gate_pairs_prior_rule_on_nominal_switch_day(conn, arm):
+    day = "2026-12-16"
+    F.ensure_schema(conn)
+    S.ensure_schema(conn)
+    conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", "old", day))
+    conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", ("old", F.PRE_MAX20_RULE))
+    conn.execute("INSERT INTO featured_shadow_runs VALUES (?,?,?,?,?)", (arm, day, "21:00", "old", day))
+    assert S.paired_days(conn, arm, day) == [day]
+
+
+@pytest.mark.parametrize("first,second", [(F.PRE_MAX20_RULE, F.MAX20_RULE),
+                                          (F.MAX20_RULE, F.PRE_MAX20_RULE)])
+def test_mixed_rule_day_excluded_from_every_shadow_denominator(conn, monkeypatch, first, second):
+    day = "2026-12-17"
+    pool = [cand(1, 1, .1)]
+    conn.execute("INSERT INTO prop_tracker VALUES (1, 'WON', NULL)")
+    for label, rule in (("21:00", first), ("23:00", second)):
+        monkeypatch.setattr(F, "RULE", rule)
+        F.record(conn, day, label, NOW, run_id=label, pool=pool)
+        S.record(conn, day, label, NOW, run_id=label, candidates=pool, complete_pool=pool)
+    excluded = [{"day": day, "reason": "mixed_rule_day"}]
+    for arm in S.ARMS:
+        assert day not in S.paired_days(conn, arm, day)
+        assert S.picks_with_results(conn, arm) == []
+        inp = S.gate_inputs(conn, arm, day)
+        assert inp["excluded_days"] == excluded
+        assert inp["live"] == inp["shadow"] == inp["paired_days"] == []
+        assert S.real_arm_same_dates(conn, [{"match_date": day}], arm)["settled"] == 0
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["excluded_days"] == excluded
+    assert cmp["paired_days"] == cmp["live"]["settled"] == cmp["shadow"]["settled"] == 0

@@ -52,6 +52,7 @@ def conn():
 
 
 def test_record_freezes_and_respects_daily_cap(conn, monkeypatch):
+    monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
     now = datetime(2026, 11, 6, 10, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(F, "candidates", lambda c, d, n: [cand(i, i, i / 100) for i in range(1, 8)])
     first = F.record(conn, "2026-11-07", "21:00", now)

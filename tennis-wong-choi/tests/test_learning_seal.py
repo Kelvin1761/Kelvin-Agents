@@ -81,6 +81,7 @@ def test_seal_failure_does_not_change_publish(monkeypatch, caplog):
     monkeypatch.setattr(db, 'get_connection', lambda: connection)
     added = [{'prop_id': 1}]
     monkeypatch.setattr(featured, 'record', lambda *a, **k: added)
+    monkeypatch.setattr(featured, 'candidates', lambda *a, **k: [])
     monkeypatch.setattr(featured_shadow, 'record', lambda *a, **k: {})
     monkeypatch.setattr(learning_seal, 'seal_run', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('broken')))
     monkeypatch.setattr(featured, 'picks_with_results', lambda *a, **k: [])

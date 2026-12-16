@@ -155,16 +155,26 @@ def _shadow_arms(c, log_dir=None):
 
     arms = []
     for arm in featured_shadow.ARMS.values():
-        shadow = rows("SELECT s.match_date, s.odds, p.result_status FROM featured_shadow_picks s "
-                      "LEFT JOIN prop_tracker p ON p.id = s.prop_id WHERE s.arm = ?", (arm.name,))
+        shadow = featured_shadow.picks_with_results(c, arm.name, read_only=True)
         dates = sorted({r["match_date"] for r in shadow})
         real = rows("SELECT f.match_date, f.odds, p.result_status FROM featured_picks f "
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
         perf = featured.performance(shadow)
+        old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name) if arm.name in {"cap3", "no_game_hcp", "max_disagree20"} else None
         verdict = featured.forward_verdict(perf)
         target = featured.FORWARD_FIRST_VERDICT
         progress = None
+        if arm.name == "pre_max20":
+            cmp = featured_shadow.live_max20_comparison(c)
+            from tennis_wc.publish.telegram import load_forward_state
+            state = load_forward_state(log_dir)
+            verdict = (state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_FINAL}") or state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}") or {}).get("verdict")
+            target = (featured_shadow.LIVE_MAX20_FINAL if f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}" in state
+                      else featured_shadow.LIVE_MAX20_INTERIM)
+            perf, real = cmp["shadow"], None
+            dates = featured_shadow.paired_days(c, arm.name, min((r[0] for r in featured_shadow._max20_runs(c)), default="9999-12-31"))
+            progress = {"settled": cmp["live"]["settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
         if arm.name == "no_data_gate":
             # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數
             inp = featured_shadow.gate_inputs(c)
@@ -196,7 +206,7 @@ def _shadow_arms(c, log_dir=None):
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
             "verdict": verdict,
-            "shadow": summary(perf), "real_same_dates": summary(featured.performance(real)),
+            "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else old_baseline if old_baseline is not None else featured.performance(real)),
             "progress": progress,
         })
     return arms
@@ -382,6 +392,11 @@ def export_tennis_tracking(db_path, log_dir=None):
                 result["shadow_arms"] = _shadow_arms(c, log_dir)
             except sqlite3.Error:
                 result["shadow_arms"] = []
+            try:
+                from tennis_wc.select import featured
+                result["max20_trial"] = featured.RULE == featured.MAX20_RULE
+            except ImportError:
+                result["max20_trial"] = False
             result.update(
                 status="valid" if any(v is not None for v in sources.values()) else "unavailable",
                 records=records,
