@@ -206,13 +206,17 @@ def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]
     return rows
 
 
-def real_arm_same_dates(conn, shadow_rows: list[dict]) -> dict:
-    """Descriptive comparison: the real 精選 over the match dates the shadow arm covers."""
+def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -> dict:
+    """Original live rule: live before max20, paired pre_max20 afterwards."""
     dates = sorted({r["match_date"] for r in shadow_rows})
     if not dates:
         return featured.performance([])
-    real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1])
-            if r["match_date"] in set(dates)]
+    date_set = set(dates)
+    real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1], read_only=True)
+            if r["match_date"] in date_set and r["match_date"] < LIVE_MAX20_SINCE]
+    paired = set(paired_days(conn, arm, LIVE_MAX20_SINCE)) if arm else set()
+    real += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
+             if r["match_date"] in date_set & paired]
     return featured.performance(real)
 
 
@@ -243,6 +247,8 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
                  (since,))
     shadow = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
                          "WHERE arm = ? AND match_date >= ?", (arm, since))
+    baseline = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
+                           "WHERE arm = 'pre_max20' AND match_date >= ?", (since,)) if arm != "pre_max20" else {}
     # Legacy picks have no provable run identity; reject the entire day.
     picks = {}
     for table, where in (("featured_picks", "1=1"),
@@ -259,6 +265,12 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
     for day, runs in live.items():
         if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
             continue
+        if arm != "pre_max20" and day >= LIVE_MAX20_SINCE:
+            if runs != baseline.get(day, set()):
+                continue
+            baseline_picks = conn.execute("SELECT run_label, run_id FROM featured_shadow_picks WHERE arm='pre_max20' AND match_date=?", (day,)).fetchall()
+            if not {(r[0], r[1]) for r in baseline_picks} <= runs:
+                continue
         if not picks.get(day, set()) <= runs:
             continue
         out.append(day)
@@ -284,7 +296,12 @@ def gate_inputs(conn, arm="no_data_gate", since=None) -> dict:
             days = paired_days(conn, arm, since)
         keep = set(days)
         live = [r for r in featured.picks_with_results(conn, since=since, read_only=True)
-                if r["match_date"] in keep and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
+                if r["match_date"] in keep and (arm == "pre_max20" or r["match_date"] < LIVE_MAX20_SINCE)
+                and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
+        if arm != "pre_max20":
+            live += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
+                     if r["match_date"] in keep and r["match_date"] >= LIVE_MAX20_SINCE
+                     and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
         if arm == "no_data_gate":
             live += [r for r in picks_with_results(conn, "no_odds_cap", read_only=True)
                      if r["match_date"] in keep and r["match_date"] >= featured.ODDS_CAP_SINCE]
@@ -360,7 +377,7 @@ def live_max20_comparison(conn) -> dict:
     lp, sp = featured.performance(live), featured.performance(shadow)
     out = {"paired_days": len(inp["paired_days"]), "days": len(days), "live": lp, "shadow": sp,
            "roi_diff": None, "ci_low": None, "ci_high": None, "ece_live": None, "ece_shadow": None,
-           "verdict": None}
+           "verdict": None, "confirmed_worse": None}
     def ece(rows):
         valid = [r for r in rows if r.get("model_prob") is not None and 0 <= r["model_prob"] <= 1]
         if not valid:
@@ -390,4 +407,6 @@ def live_max20_comparison(conn) -> dict:
             out["ci_high"] = draws[int(.975 * len(draws)) - 1]
     if lp["settled"] >= LIVE_MAX20_INTERIM:
         out["verdict"] = "建議撤回" if out["roi_diff"] < 0 else "保留"
+    if lp["settled"] >= LIVE_MAX20_FINAL and out["ci_high"] is not None:
+        out["confirmed_worse"] = out["ci_high"] < 0
     return out

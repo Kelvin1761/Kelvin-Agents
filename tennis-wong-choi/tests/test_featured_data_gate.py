@@ -241,6 +241,7 @@ def test_600_live_60_days_zero_shadow_records_is_not_judged():
 def test_600_live_with_shadow_run_markers_but_zero_picks_is_judged_as_zero_days(monkeypatch):
     """對照：shadow 有 run log、零注 = 真零注；同一批 live 600 注先可以判（GATE_HELPS）。"""
     monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
+    monkeypatch.setattr(featured_shadow, "LIVE_MAX20_SINCE", "2100-01-01")
     conn = _db()
     _schemas(conn)
     days = [f"2026-12-{d:02d}" for d in range(2, 31)] + [f"2027-01-{d:02d}" for d in range(1, 32)]
@@ -510,6 +511,7 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     from tennis_wc.store import db
 
     monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
+    monkeypatch.setattr(featured_shadow, "LIVE_MAX20_SINCE", "2100-01-01")
     path = tmp_path / "board.sqlite"
     source = _db()
     _schemas(source)

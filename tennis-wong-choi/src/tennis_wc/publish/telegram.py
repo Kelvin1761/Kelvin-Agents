@@ -254,9 +254,11 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                         out[arm.name] = None
                         continue
                     verdict = cmp["verdict"]
+                    confirmation = ("；確認變差" if cmp.get("confirmed_worse") else
+                                    "；未確認變差" if cmp.get("confirmed_worse") is False else "")
                     message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
                                f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
-                               f"EXP-20261216-09，等 Kelvin 決定。")
+                               f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
                     frozen = {"verdict": verdict, "settled": n, "comparison": cmp,
                               "message": message, "notification_pending": True}
                     state[f"pre_max20:{milestone}"] = frozen
@@ -305,7 +307,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 out[arm.name] = None
                 continue
             verdict = featured.forward_verdict(perf)
-            real = featured_shadow.real_arm_same_dates(conn, rows)
+            real = featured_shadow.real_arm_same_dates(conn, rows, arm.name)
 
             def fmt(p):
                 roi = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
@@ -314,7 +316,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
 
             message = (f"🎾 Tennis 精選 shadow arm「{arm.name}」夠數（{milestone} 注）\n"
                        f"shadow：{fmt(perf)}\n"
-                       f"同期正式精選：{fmt(real)}\n"
+                       f"同期舊現役規則：{fmt(real)}\n"
                        f"預先登記判決：{verdict}\n"
                        f"{arm.experiment}。紙上測試，系統唔會自動改精選規則，由 Kelvin 決定。")
             if notify(message, audience="primary"):

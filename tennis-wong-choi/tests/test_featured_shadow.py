@@ -314,6 +314,36 @@ def test_live_max20_paired_comparison_excludes_pending_day(monkeypatch, conn):
     assert cmp["verdict"] is None
 
 
+@pytest.mark.parametrize("arm", ["cap3", "no_game_hcp", "max_disagree20"])
+def test_legacy_comparison_keeps_old_live_baseline_after_switch(monkeypatch, conn, arm):
+    old = {"match_date": "2026-12-15", "result_status": "WON", "unit_profit": 1.0}
+    new = {"match_date": "2026-12-17", "result_status": "LOST", "unit_profit": -1.0}
+    wrong = {"match_date": "2026-12-17", "result_status": "WON", "unit_profit": 9.0}
+    monkeypatch.setattr(F, "picks_with_results", lambda *a, **kw: [old, wrong])
+    monkeypatch.setattr(S, "picks_with_results", lambda *a, **kw: [new])
+    monkeypatch.setattr(S, "paired_days", lambda *a: ["2026-12-17"])
+    perf = S.real_arm_same_dates(conn, [old, new], arm)
+    assert perf["settled"] == 2 and perf["pnl"] == 0
+
+
+@pytest.mark.parametrize("live_profit,expected,confirmed", [(-1.0, "建議撤回", True), (1.0, "保留", False)])
+def test_live_max20_final_point_verdict_and_ci(monkeypatch, conn, live_profit, expected, confirmed):
+    days = [f"2026-12-{d:02}" for d in range(17, 27)]
+    def row(day, profit):
+        return {"match_date": day, "result_status": "WON" if profit > 0 else "LOST",
+                "unit_profit": profit, "model_prob": .5}
+    inp = {"paired_days": days, "live": [row(d, live_profit) for d in days for _ in range(250)],
+           "shadow": [row(d, .0) for d in days]}
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: inp)
+    F.ensure_schema(conn)
+    for day in days:
+        conn.execute("INSERT INTO featured_run_log VALUES (?,?,?,?)", (day, "21:00", day, day))
+        conn.execute("INSERT INTO featured_rule_runs VALUES (?,?)", (day, F.MAX20_RULE))
+    cmp = S.live_max20_comparison(conn)
+    assert cmp["verdict"] == expected
+    assert cmp["confirmed_worse"] is confirmed
+
+
 def test_new_rule_and_rollback_use_same_frozen_pool(conn, monkeypatch):
     pool = [cand(1, 1, .2001, 2.0), cand(2, 1, .20, 1.9), cand(3, 2, .1, 2.1)]
     live = F.record(conn, "2026-12-17", "21:00", NOW, run_id="x", pool=pool)

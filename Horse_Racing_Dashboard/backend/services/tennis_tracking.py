@@ -162,6 +162,7 @@ def _shadow_arms(c, log_dir=None):
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
         perf = featured.performance(shadow)
+        old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name) if arm.name in {"cap3", "no_game_hcp", "max_disagree20"} else None
         verdict = featured.forward_verdict(perf)
         target = featured.FORWARD_FIRST_VERDICT
         progress = None
@@ -206,7 +207,7 @@ def _shadow_arms(c, log_dir=None):
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
             "verdict": verdict,
-            "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else featured.performance(real)),
+            "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else old_baseline if old_baseline is not None else featured.performance(real)),
             "progress": progress,
         })
     return arms
