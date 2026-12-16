@@ -376,3 +376,21 @@ def test_replay_captured_inputs_without_database(conn, tmp_path):
     evidence = json.loads(priced[0]['pricing_evidence_json'])
     assert [q['id'] for q in evidence['pricing_quotes']] == [77, 78]
     assert evidence['fallback']['used'] is True
+
+
+def test_seal_omits_unverified_two_sided_slate(conn, tmp_path):
+    from tennis_wc.select.prop_seal import seal_priced_rows
+    quote = {'id': 77, 'source_provider': 'sportsbet', 'raw_response_id': 10, 'fetched_at': NOW}
+    for number, other in enumerate((
+        {**quote, 'id': 78, 'raw_response_id': 11},
+        {**quote, 'id': 78, 'fetched_at': '2026-12-10T08:59:59Z'},
+        {**quote, 'id': 78, 'raw_response_id': None},
+    )):
+        evidence = {'version': 1, 'priced_at': NOW, 'quote': quote, 'pricing_quotes': [quote, other]}
+        path = seal_priced_rows(conn, DATE, [row(pricing_evidence_json=json.dumps(evidence))], {},
+                                NOW, f'unverified-{number}', root=tmp_path,
+                                sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+        frozen = json.loads((path / 'prop_seal.json').read_text())['rows'][0]['pricing_evidence']
+        assert frozen['pricing_quotes'] is None
+        assert frozen['two_sided_unverified'] is True
+        assert frozen['quote'] == quote

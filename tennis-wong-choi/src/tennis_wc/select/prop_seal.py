@@ -70,6 +70,20 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
         quote = evidence.get("quote") or {}
         if quote.get("id") is None:
             continue
+        # A pricing slate can combine snapshots from separate fetches. Never
+        # present that slate as a verified two-sided Sportsbet response.
+        quotes = evidence.get("pricing_quotes")
+        if quotes is not None:
+            response_id, fetched_at = quote.get("raw_response_id"), quote.get("fetched_at")
+            verified = (bool(quotes) and quote in quotes and response_id is not None and bool(fetched_at)
+                        and str(quote.get("source_provider") or "").lower() == "sportsbet"
+                        and all(q.get("raw_response_id") == response_id
+                                and q.get("fetched_at") == fetched_at
+                                and str(q.get("source_provider") or "").lower() == "sportsbet"
+                                for q in quotes))
+            if not verified:
+                evidence["pricing_quotes"] = None
+                evidence["two_sided_unverified"] = True
         match_id = int(row["match_id"])
         if match_id not in names:
             meta = conn.execute(
