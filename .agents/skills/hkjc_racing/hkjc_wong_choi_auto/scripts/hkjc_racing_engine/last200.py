@@ -33,9 +33,7 @@ def race_features(horses: list[dict], distance: int | None = None) -> dict[str, 
         if not code:
             continue
         sections = horse.get("sections") or []
-        # Historical parsers omitted empty cells: require the expected section count.
-        expected = (distance + 399) // 400 if isinstance(distance, int) and distance >= 400 else None
-        split = valid_sub200(sections[-1]) if sections and (distance is None or (expected is not None and len(sections) == expected)) else None
+        split = valid_sub200(sections[-1]) if sections else None
         observations[code] = split
     diffs = [a - b for split in observations.values() if split for a, b in [split]]
     centre = median(diffs) if len(diffs) >= 6 else None

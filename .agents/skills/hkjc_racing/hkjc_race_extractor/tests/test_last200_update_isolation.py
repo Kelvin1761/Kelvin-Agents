@@ -28,3 +28,24 @@ def test_shadow_write_failure_does_not_block_formal_tables(tmp_path, monkeypatch
     assert build.update() == 0
     assert 'write_incident_text' in calls and 'write_market_history' in calls
     assert any('disk failure' in item for item in warnings)
+
+
+def test_manual_build_shadow_failure_does_not_block_formal_tables(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(sys, 'argv', ['build', 'build'])
+    monkeypatch.setattr(build, 'load_rows', lambda: [])
+    monkeypatch.setattr(build, 'build', lambda _: {'seasons': [], 'variant': {}, 'last_date': 'today'})
+    def fail():
+        raise OSError('disk failure')
+    monkeypatch.setattr(build, 'write_last200', fail)
+    monkeypatch.setattr(build, 'market_history_table', lambda: {'last_date': 'today', 'horses': {}})
+    monkeypatch.setattr(build, 'run_style_table', lambda: {'last_date': 'today', 'horses': {}})
+    monkeypatch.setattr(build, 'battlefield_table', lambda: {'last_date': 'today', 'since': 'before', 'cells': {}})
+    for name in ('incident_history_table', 'incident_text_table'):
+        monkeypatch.setattr(build, name, lambda: {'last_date': 'today', 'horses': {}})
+    monkeypatch.setattr(build, 'debut_events', lambda: [])
+    for name in ('write', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut'):
+        monkeypatch.setattr(build, name, lambda _, name=name: calls.append(name))
+    assert build.main() == 0
+    assert calls == ['write', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut']
+    assert 'disk failure' in capsys.readouterr().err

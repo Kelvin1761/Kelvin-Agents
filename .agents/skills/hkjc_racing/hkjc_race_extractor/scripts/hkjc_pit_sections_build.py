@@ -471,7 +471,10 @@ def main() -> int:
         return update()
     table = build(load_rows())
     print(f"標準季 {table['seasons']}；當日快慢 {len(table['variant'])}；到 {table['last_date']} → {write(table)}")
-    print(f"末段 200 米資料 → {write_last200()}")
+    try:
+        print(f"末段 200 米資料 → {write_last200()}")
+    except Exception as exc:
+        print(f"末段 200 米資料更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
     mh = market_history_table()
     print(f"上仗賠率表 {len(mh['horses'])} 匹、到 {mh['last_date']} → {write_market_history(mh)}")
     rs = run_style_table()

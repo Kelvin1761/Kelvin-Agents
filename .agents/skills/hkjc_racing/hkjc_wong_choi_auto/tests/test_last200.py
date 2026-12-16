@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from hkjc_racing_engine.last200 import deltas, latest_feature, race_features, shadow_features, valid_sub200
@@ -47,7 +48,20 @@ def test_missing_final_section_neutral():
     horses = [{'code': str(i), 'sections': [valid, valid, valid]} for i in range(6)]
     horses[0]['sections'] = [valid, valid]
     result = race_features(horses, 1200)
-    assert result['0']['sub200'] is None
-    assert result['0']['c'] is None
+    assert result['0']['sub200'] == [12, 12]
+    assert result['0']['c'] == 0
     horses[0]['sections'] = [valid, valid, {}]
     assert race_features(horses, 1200)['0']['sub200'] is None
+
+
+@pytest.mark.parametrize(('distance', 'count'), [(1000, 3), (1200, 3), (1400, 4), (1650, 4), (1800, 5), (2000, 5), (2200, 6)])
+def test_distance_section_counts_match_frozen_research(distance, count):
+    horses = []
+    for i in range(8):
+        last = {'time': 24.0, 'sub200': [12.0, 12.0] if i < 6 else [12.0, 12.1]}
+        horses.append({'code': str(i), 'sections': [{} for _ in range(count - 1)] + [last]})
+    # Frozen l200_screen.py: inspect the last section only, with a 0.02 tolerance.
+    research_valid = [h for h in horses if len(h['sections'][-1].get('sub200') or []) == 2
+                      and abs(sum(h['sections'][-1]['sub200']) - h['sections'][-1]['time']) <= 0.02]
+    actual = race_features(horses, distance)
+    assert sum(item['sub200'] is not None for item in actual.values()) == len(research_valid) == 6
