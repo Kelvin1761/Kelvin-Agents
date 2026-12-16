@@ -33,6 +33,7 @@ import tempfile
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 COLS = ("1000m", "800m", "600m", "400m", "200m", "Fnsh")
 API = "https://www.sportsbet.com.au/apigw/sportsbook-racing/Sportsbook/Racing/AllRacing/{day}"
@@ -43,6 +44,9 @@ MIN_BYTES = 20000
 WINDOW = (3, 9)                   # 只喺 [03:00, 09:00) 開工；中途過咗 09:00 即停
 BACKFILL_FROM, BACKFILL_TO = "2026-08-05", "2026-11-05"   # EXP-20261120-87（11-06 起 EXP-19／22 用過，唔回填）
 BACKFILL_MAX_PAGES = 500
+PRERACE_FETCH = True
+PRERACE_MAX_PAGES = 130
+SYDNEY = ZoneInfo("Australia/Sydney")
 MARKER = 'data-component="mobile-sectional-times"'
 
 
@@ -134,6 +138,23 @@ def load_day(day: str, root: Path | None = None) -> list[dict]:
         except Exception as exc:  # damaged gzip/JSON must not stop capture
             print(f"⚠️ 手機分段頁讀取失敗 {path}: {exc}", file=sys.stderr)
             continue
+    return out
+
+
+def load_prerace(day: str, before: datetime, root: Path | None = None) -> list[dict]:
+    """讀取嚴格早於截止時間嘅賽前快照；無時區或損壞資料不可信。"""
+    if before.tzinfo is None or before.utcoffset() is None:
+        raise ValueError("before 必須有時區")
+    out = []
+    folder = store_dir(root) / "_prerace" / day
+    for path in sorted(folder.glob("*.json.gz")):
+        try:
+            record = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+            captured = datetime.fromisoformat(record["fetched_at"])
+            if captured.tzinfo is not None and captured.utcoffset() is not None and captured < before:
+                out.append(record)
+        except (OSError, ValueError, TypeError, KeyError, EOFError) as exc:
+            print(f"⚠️ 賽前分段頁讀取失敗 {path}: {exc}", file=sys.stderr)
     return out
 
 
@@ -267,6 +288,70 @@ def in_window(now: datetime) -> bool:
     return WINDOW[0] <= now.hour < WINDOW[1]
 
 
+def _fetch_prerace(*, day, base, session, polite, now, force_window, log):
+    """獨立限額；所有錯誤由呼叫者降級為 log。"""
+    def request(url):
+        if not force_window and not in_window(now()):
+            return None
+        polite()
+        if not force_window and not in_window(now()):
+            return None
+        response = session.get(url, timeout=30)
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        return response
+
+    response = request(API.format(day=day))
+    if response is None:
+        return
+    payload = response.json()
+    # 與結果清單共用試閘判斷，但當日不按賽果狀態篩選。
+    events = []
+    for block in payload.get("dates") or []:
+        for section in block.get("sections") or []:
+            if section.get("raceType") != "horse":
+                continue
+            for meeting in section.get("meetings") or []:
+                if meeting.get("regionName") != "Australia":
+                    continue
+                for ev in meeting.get("events") or []:
+                    trial_text = " ".join(str(item.get(key) or "") for item in (meeting, ev)
+                                          for key in ("name", "eventName", "meetingName", "type", "raceType"))
+                    if (meeting.get("isTrial") or ev.get("isTrial")
+                            or re.search(r"\btrials?\b", trial_text, re.I)):
+                        continue
+                    if ev.get("id") and ev.get("raceNumber"):
+                        events.append({"event_id": int(ev["id"]), "venue": meeting.get("name") or "",
+                                       "race": int(ev["raceNumber"])})
+    folder = base / "_prerace" / day
+    fetched = 0
+    for ev in events:
+        target = folder / f"{ev['event_id']}.json.gz"
+        if target.exists():
+            continue
+        if fetched >= PRERACE_MAX_PAGES:
+            break
+        page = request(PAGE.format(event_id=ev["event_id"]))
+        if page is None:
+            break
+        body = page.content or b""
+        text = body.decode("utf-8", errors="replace")
+        if len(body) < MIN_BYTES or MARKER not in text:
+            raise ValueError(f"{ev['event_id']}: invalid page, {len(body)} bytes")
+        stamp = now()
+        stamp = stamp.replace(tzinfo=SYDNEY) if stamp.tzinfo is None else stamp.astimezone(SYDNEY)
+        record = {**ev, "day": day, "fetched_at": stamp.isoformat(timespec="seconds"), "runners": parse(text)}
+        data = gzip.compress(json.dumps(record, ensure_ascii=False).encode("utf-8"))
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            with target.open("xb") as handle:
+                handle.write(data)
+        except FileExistsError:
+            continue
+        fetched += 1
+        log(f"賽前 {day} {ev['venue']} R{ev['race']}")
+
+
 def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sleep, now=datetime.now,
           root: Path | None = None, force_window: bool = False, log=print, days: list[str] | None = None,
           only_analysed: bool = False, coverage_only: bool = False) -> dict:
@@ -292,9 +377,19 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
             sleep(DELAY_SECONDS)
         requests_made += 1
 
+    regular_fetch = days is None and not only_analysed and not coverage_only
     if days is None:
         days = [(today - timedelta(days=back)).isoformat() for back in range(1, days_back + 1)]
         days = [d for d in days if d >= FORWARD_START]
+
+    def finish():
+        if PRERACE_FETCH and regular_fetch and days:
+            try:
+                _fetch_prerace(day=today.isoformat(), base=base, session=session, polite=polite,
+                               now=now, force_window=force_window, log=log)
+            except Exception as exc:
+                log(f"⚠️ 賽前手機分段抓取失敗: {type(exc).__name__}: {exc}")
+        return status
     for day in days:
         folder = base / day
         wanted = analysed_races(day, root) if only_analysed else None
@@ -356,7 +451,7 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
             if status["fetched"] >= max_pages:
                 status.update(state="page_cap", stop_reason=f"每次最多 {max_pages} 版")
                 status["days"][day] = got
-                return status
+                return finish()
             if not force_window and not in_window(now()):
                 status.update(state="window_closed", stop_reason=f"{WINDOW[1]:02d}:00 時間窗已過")
                 status["days"][day] = got
@@ -386,7 +481,7 @@ def fetch(*, days_back: int, max_pages: int, today: date, session, sleep=time.sl
         status["days"][day] = got
         if not only_analysed:
             save_coverage(day, expected, unknown, False)
-    return status
+    return finish()
 
 
 def main(argv=None) -> int:

@@ -13,6 +13,7 @@ import json
 import re
 import statistics
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -39,6 +40,76 @@ from au_racing_engine.validation import validate_engine_scripts, validate_logic_
 from au_racing_engine.full_time_speed import prepare_field
 from au_racing_engine import winning_time_speed as _wts
 from au_racing_engine import sb_full_time as _s2
+
+
+LPOS_LIVE = True
+
+
+def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None:
+    """Apply only a uniquely identified, pre-jump snapshot; otherwise leave bytes alone."""
+    if not LPOS_LIVE:
+        return
+    import au_mobile_sectionals as mobile
+    from au_lpos_common import (_norm, venue_key, formguide_runs, lpos_avg4,
+                                candidate_scores, valid_prerace_snapshot)
+    from au_racing_engine.scoring import compute_grade
+
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) (.+) Race 1-\d+", logic_path.parent.name)
+    race = str((logic_data.get("race_analysis") or {}).get("race_number") or "")
+    if not match or not race.isdigit():
+        return
+    day, venue = match.groups()
+    try:
+        timetable = json.loads((logic_path.parent / "Race_Start_Times.json").read_text(encoding="utf-8"))
+        if venue_key(timetable.get("venue", "")) != venue_key(venue) or int(race) in timetable.get("abandoned", []):
+            return
+        start = timetable["races"][race]
+        if isinstance(start, bool):
+            return
+        jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
+                else datetime.fromisoformat(start.replace("Z", "+00:00")))
+        if jump.tzinfo is None or jump.utcoffset() is None:
+            return
+        pages = [p for p in mobile.load_prerace(day, before=scored_at)
+                 if p.get("day") == day and venue_key(p.get("venue", "")) == venue_key(venue)
+                 and str(p.get("race")) == race and type(p.get("event_id")) is int
+                 and valid_prerace_snapshot(p, event_id=p["event_id"], race_day=day,
+                                            scored_at=scored_at, jump_at=jump)]
+        guides = list(logic_path.parent.glob(f"* Race {race} Formguide.md"))
+        if len(pages) != 1 or len(guides) != 1:
+            return
+        fg = formguide_runs(guides[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return
+    by_name = {}
+    for runner in pages[0]["runners"]:
+        if not isinstance(runner, dict):
+            continue
+        name = _norm(runner.get("name"))
+        if name:
+            by_name.setdefault(name, []).append(runner)
+    horses = [h for h in logic_data.get("horses", {}).values()
+              if isinstance(h, dict) and not h.get("scratched") and isinstance(h.get("python_auto"), dict)]
+    names = [_norm(h.get("horse_name")) for h in horses]
+    if not horses:
+        return
+    bases = [float(h["python_auto"]["ability_score"]) for h in horses]
+    feats = [lpos_avg4(by_name[n][0].get("runs") or [], fg.get(n, {}), day)
+             if n and names.count(n) == 1 and len(by_name.get(n, [])) == 1
+             and str(by_name[n][0].get("number")) == str(h.get("horse_number")) else None
+             for n, h in zip(names, horses)]
+    for horse, base, feat, candidate in zip(horses, bases, feats, candidate_scores(bases, feats)):
+        auto = horse["python_auto"]
+        final = round(candidate, 4)
+        grade = compute_grade(final)
+        auto.update(score_pre_lpos=base, lpos_avg4=feat, lpos_adj=round(final - base, 4),
+                    ability_score=final, final_rank_score=final, rank_score=final, grade=grade)
+        transparency = auto.get("grade_transparency") or {}
+        if isinstance(transparency.get("summary"), str):
+            transparency["summary"] = re.sub(
+                r"綜合戰力分 = [-\d.]+ 分 → Grade = \[.*?\]\*\*",
+                f"Lpos 調整 {auto['lpos_adj']:+.4f}；綜合戰力分 = {final:.2f} 分 → Grade = [{grade}]**",
+                transparency["summary"], count=1)
 
 
 def _condition_family(condition: str) -> str:
@@ -118,6 +189,7 @@ def score_logic_data(
     the caller; this API does not turn historical files into PIT evidence.
     Caller-provided data is updated in place, matching process_logic_file.
     """
+    scored_at = datetime.now(timezone.utc)
     logic_data = (
         _load_logic_file(logic_path)
         if logic_data is None
@@ -180,6 +252,7 @@ def score_logic_data(
             facts_section = data.get("facts_section", "")
         engine = RacingEngine(horse, race_context, facts_section=facts_section, facts_path=facts_path)
         horse["python_auto"] = engine.analyze_horse()
+    _apply_lpos(logic_data, logic_path, scored_at)
     # SIP-030: legacy post-hoc place rerank layer removed; engine ability_score is computed upstream.
     ensure_verdict(logic_data)
     errors = validate_logic_data(logic_data)
