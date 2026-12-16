@@ -925,6 +925,7 @@ def test_hkjc_forward_blind_requires_explicit_offset_and_no_dev(tmp_path, monkey
     quarter = '2027Q1'
     member = json.loads(json.dumps(dsl.mechanism_key('hkjc', ['days:隔 36–89 日'], 'model_over')))
     family = {'family_id': f'hkjc-L4-{quarter}', 'members': [member]}
+    family['sha256'] = dsl.family_digest(family)
     monkeypatch.setattr(dsl, 'read_family', lambda *a, **kw: family)
     monkeypatch.setattr(proposer.learning_split, 'read_dev', lambda *a, **kw: pytest.fail('dev data read'))
     folder = tmp_path / 'learning' / 'screens' / quarter

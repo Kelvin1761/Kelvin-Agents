@@ -253,7 +253,7 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
             family_path = root / 'learning' / 'families' / f'{domain}-L4-{quarter}.json'
             if family_path.exists():
                 raise ValueError(f'invalid sealed family: {family_path}')
-            family = make_family(domain, quarter, now)
+            return 'missing_family'
         if path.exists() and not force:
             return 'skipped'
         presealed = (not family.get('sealed_late', False) and
@@ -377,7 +377,11 @@ def main(argv=None):
             else:
                 state = screen(domain, quarter, root, now=now, force=args.force)
                 path = root / 'learning' / 'screens' / quarter / f'{domain}.json'
-                if not args.force:
+                if state == 'missing_family':
+                    statuses[domain] = {'status': 'missing_family'}
+                elif args.force:
+                    statuses[domain] = {'status': 'exploratory', 'result': state}
+                else:
                     result = json.loads(path.read_text(encoding='utf-8'))
                     status = 'insufficient' if all(r.get('reason') == 'insufficient samples or days' for r in result['results']) else 'ok'
                     statuses[domain] = {'status': status, 'result': state}

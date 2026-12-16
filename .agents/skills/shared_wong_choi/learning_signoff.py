@@ -76,6 +76,13 @@ def attachments(proposal_path, root):
                 or set(frozen) != {'status', 'sha256', 'delta_logit'} or frozen['status'] != 'sealed'
                 or dsl.load_dsl_json(data['power'].decode()) != {'status': 'dev_unavailable', 'mode': 'forward_blind'}):
             raise ValueError('invalid HKJC blind proposal')
+    family_doc = dsl.load_dsl_json(data['family'].decode())
+    if (not isinstance(family_doc, dict) or family_doc.get('sha256') != dsl.family_digest(family_doc)
+            or dsl.read_family(family, domain, allow_exploratory=True, root=root) != family_doc):
+        raise ValueError('family seal mismatch')
+    screened = dsl.load_dsl_json(data['screen'].decode())
+    if not isinstance(screened, dict) or screened.get('family') != family_doc:
+        raise ValueError('screen family mismatch')
     hashes = {k: digest(v) for k, v in data.items()}
     if (hashes['power'] != power.get('result_sha256') or (expected_status != 'dev_unavailable' and hashes['dev'] != power.get('dev_corpus', {}).get('sha256'))
             or hashes['screen'] != p.get('screen_sha256') or hashes['rules'] != p['metadata']['source_atomic_sha256']

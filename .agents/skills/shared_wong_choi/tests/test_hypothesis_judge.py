@@ -235,3 +235,20 @@ def test_default_judge_uses_hong_kong_date_for_hkjc(tmp_path, monkeypatch):
     seen = []
     J.run(rows_fn=lambda domain, since, until: seen.append(until) or [], ledger=ledger)
     assert seen == ['2026-12-09']
+
+
+def test_au_offline_collection_leaves_judgment_unlocked(tmp_path, monkeypatch):
+    import model_probability as M
+    from wongchoi_paths import SnapshotArchiveOffline
+    monkeypatch.setattr(M, 'default_root', lambda _: None)
+    def collect(*args, **kwargs):
+        assert kwargs['fail_offline'] is True
+        raise SnapshotArchiveOffline('offline')
+    monkeypatch.setattr(M, 'collect', collect)
+    ledger = tmp_path / 'hypotheses.jsonl'
+    ledger.write_text(json.dumps({'id': 'H', 'domain': 'au', 'state': 'watching',
+                                  'born': '2026-01-01', 'cohort': [], 'direction': 'model_over'}) + '\n')
+    result = J.run(today='2026-12-01', ledger=ledger)
+    row = json.loads(ledger.read_text())
+    assert not result['judged'] and row['state'] == 'watching'
+    assert 'offline' in row['last_error'].lower() and 'judged_at' not in row
