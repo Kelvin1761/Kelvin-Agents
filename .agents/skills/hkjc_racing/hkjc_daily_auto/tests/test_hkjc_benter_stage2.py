@@ -1,11 +1,13 @@
 import importlib.util
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 path = Path(__file__).resolve().parents[1] / 'hkjc_benter_stage2.py'
+sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location('hkjc_benter_stage2', path)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -201,16 +203,21 @@ def test_meeting_end_to_end(tmp_path, monkeypatch, result_name, kind):
     assert sum(r['p'] for r in rows[0]['runners']) == pytest.approx(1)
 
 
-def test_fit_uses_only_settled_prior_same_version():
+def test_fit_uses_only_settled_prior_same_version(tmp_path):
     rows = []
     for i in range(20):
         day = f'2026-11-{i + 1:02d}'
+        meeting = tmp_path / f'{day}_HV'
+        meeting.mkdir()
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+            {'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
+            {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}}))
         rows.extend([{'kind': 'seal', 'date': day, 'venue': 'HV', 'race': 1, 'model_version': 'old',
                       'runners': [{'no': '1', 'name': '甲', 'f': .5, 'pi': .5}, {'no': '2', 'name': '乙', 'f': .5, 'pi': .5}]},
                      {'kind': 'result', 'date': day, 'venue': 'HV', 'race': 1, 'winner_no': '1', 'winner_name': '甲'}])
-    assert m.fit_alpha_beta(rows, '2026-12-16', 'new')['calibration'] == 'warmup'
-    assert m.fit_alpha_beta(rows, '2026-12-16', 'old')['calibration'] == 'mle'
-    assert m.fit_alpha_beta(rows, '2026-11-20', 'old')['calibration'] == 'warmup'
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'new', tmp_path)['calibration'] == 'warmup'
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path)['calibration'] == 'mle'
+    assert m.fit_alpha_beta(rows, '2026-11-20', 'old', tmp_path)['calibration'] == 'warmup'
 
 
 def test_forward_rechecks_files_and_quote_cutoff(tmp_path, monkeypatch):
@@ -365,6 +372,7 @@ def test_forward_rejects_sixty_days_forged_coefficients(tmp_path, monkeypatch):
     seal, result = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
     original_files = {p.name: p.read_text() for p in (meeting / 'Prediction_Snapshots/one').iterdir()}
     original_history = (meeting / 'HKJC_Odds_History.json').read_text()
+    original_result = (meeting / '全日賽果.json').read_text()
     rows = []
     for i in range(60):
         day = (date(2026, 12, 16) + timedelta(days=i)).isoformat()
@@ -429,6 +437,7 @@ def test_forward_sixty_days_uses_recomputed_probabilities(tmp_path, monkeypatch)
     seal, result = m._read_records(ledger)
     original_files = {p.name: p.read_text() for p in (meeting / 'Prediction_Snapshots/one').iterdir()}
     original_history = (meeting / 'HKJC_Odds_History.json').read_text()
+    original_result = (meeting / '全日賽果.json').read_text()
     rows = []
     for i in range(60):
         day = (date(2026, 12, 16) + timedelta(days=i)).isoformat()
@@ -444,6 +453,7 @@ def test_forward_sixty_days_uses_recomputed_probabilities(tmp_path, monkeypatch)
         (snap / 'manifest.json').write_bytes(raw_manifest)
         history = json.loads(original_history.replace('2026-12-16', day))
         (directory / 'HKJC_Odds_History.json').write_text(json.dumps(history))
+        (directory / '全日賽果.json').write_text(original_result)
         rows.extend([dict(seal, date=day, snapshot_path=str(snap),
                           snapshot_sha256=hashlib.sha256(raw_manifest).hexdigest(),
                           snapshot_ts=seal['snapshot_ts'].replace('2026-12-16', day),
@@ -475,3 +485,30 @@ def test_warmup_identical_prices_is_a_tie_not_pass():
     f = {str(i): 0.1 for i in range(1, 11)}
     assert stage.combine(f, pi, 0.0, 1.0) == pi
     assert fwd.PASS_MARGIN > 0
+
+
+@pytest.mark.parametrize('change, reason', [('mismatch', 'official_mismatch'), ('dead_heat', 'settle_error')])
+def test_win_official_recheck_excludes_forward_and_fit(tmp_path, monkeypatch, caplog, change, reason):
+    import sys
+    sys.path.insert(0, str(path.parent))
+    sys.path.insert(0, str(path.parents[4] / '.agents/skills/shared_wong_choi'))
+    import hkjc_benter_forward as forward
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    evidence = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    rows = m._read_records(evidence)
+    if change == 'mismatch':
+        result = next(r for r in rows if r['kind'] == 'result')
+        result.update(winner_no='2', winner_name='乙')
+        evidence.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows))
+    else:
+        official = meeting / '全日賽果.json'
+        payload = json.loads(official.read_text())
+        payload['1']['results'][0]['pos'] = '1 平頭馬'
+        payload['1']['results'][1]['pos'] = '1 平頭馬'
+        official.write_text(json.dumps(payload, ensure_ascii=False))
+    result = forward.evaluate(tmp_path, minimum=1)
+    assert result['count'] == 0 and 'verdict' not in result
+    assert reason in result['rejected_evidence'][0]['reason']
+    assert m.fit_alpha_beta(rows, '2026-12-17', 'v1', tmp_path)['calibration'] == 'warmup'
+    assert reason in caplog.text
