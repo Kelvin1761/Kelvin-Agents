@@ -90,4 +90,9 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 
 - 寫入角色**必須喺獨立 git worktree** 跑（`--cd <worktree>`），主 checkout 禁止寫入；唯讀角色亦避免喺 repo 以外留寫入權。
 - 收貨後必評分：`python3 .agents/scripts/codex_delegate.py grade accepted|rework|redo --note "<一句>"`（同秒並行撞 ts 時用 `--thread <thread_id>` 或 `--title "<完整 title>"` 揀 run；`--run`／`--thread`／`--title` 只准揀一個）。
+- **A6 balance 檢討（Opus 2026-12-16，14 日收貨率：Terra 75%（136 要改）、Sol／Astra 100%、Neon 91%）**：
+  - **brief 要預先拍板分岔位**：Terra 要改嘅大部分唔係寫錯，而係停喺「要總指揮判斷」（資料來源、能唔能改排程 Python、校準參數邊度攞、dev 截止日適唔適用）。寫 brief 時先答晒呢啲；brief 尾加一句「遇到未講明嘅分岔：揀最保守、唔改分數嘅做法做落去，報告列明你揀咗咩」。
+  - **一單只做一件可驗收嘅事**：多步接駁（抽取＋shadow＋tracker＋dashboard）Terra 通常只做頭一兩步；拆成每單一步，或者 brief 寫明「今次只做 X」。
+  - **Gemini 寫入角色（sprint／b_write／chore）headless 跑唔到 shell、讀唔到 `--cd` 以外**：只派純改檔、唔使讀 `~/WongChoiData`、唔使自己跑測試嘅工作；測試由總指揮跑。要跑測試或者讀資料根嘅一律派 Terra（12-16 兩次失敗：read_file 被拒、command 被拒）。
+  - 新 worktree 分支名撞舊本地分支會令 `worktree add` 失敗而派工跑去錯路徑 —— 派之前確認 worktree 真係建立咗。
 - 詳見 `AGENTS.md` 嘅「Claude 主導、Codex 分擔」規則。
