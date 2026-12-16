@@ -203,7 +203,7 @@ def predict_matches(match_date: str, stages: Stages) -> dict:
         if _started(start):
             skipped.append({"match_id": match_id, "reason": "match_started_during_pricing"})
             continue
-        store_prediction(match_id, snapshot["feature_set_version"], pricing)
+        store_prediction(match_id, snapshot["feature_set_version"], pricing, feature_snapshot=snapshot)
         stored += 1
     valid = sum(1 for s in snapshots if s["data_quality"]["is_valid"])
     return {"matches_analysed": len(snapshots), "valid_feature_snapshots": valid,

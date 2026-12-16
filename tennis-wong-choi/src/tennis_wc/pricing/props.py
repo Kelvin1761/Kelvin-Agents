@@ -362,11 +362,36 @@ def _price_match(conn, m: _Match, match_rows, match_date, p_a, weight) -> list[d
     meta = m.meta
     a_id, b_id = meta["player_a_id"], meta["player_b_id"]
     out: list[dict] = []
+    original_weight = weight
+    weights_used = {}
+
+    def weight(family):
+        value = original_weight(family)
+        weights_used[family] = value
+        return value
 
     def emit(rows: list[dict]) -> None:
         for row in rows:
+            family = family_for_market(row.get("market_key") or "")
+            fallback = None
+            if family in {"player_total_games", "player_game_handicap", "first_set_winner"}:
+                fitted = family != "first_set_winner"
+                subject = row.get("subject_player_id") if family == "player_total_games" else a_id
+                if m.holds(subject, fitted=fitted) is None:
+                    missing = []
+                    for pid, profile in m._profiles.items():
+                        if not profile.is_usable:
+                            missing.append({"player_id": pid, "matches": profile.matches,
+                                            "hold_rate": profile.serve.get("hold_rate"),
+                                            "reason": "unusable_serve_profile"})
+                    fallback = {"used": True, "unusable_profiles": missing,
+                                "reason": "hold_estimate_unusable"}
+                else:
+                    fallback = {"used": False, "unusable_profiles": []}
             row["pricing_evidence_json"] = freeze_context(
-                {**m.evidence, "context_captured_at": m.evidence["priced_at"], "priced_at": m.evidence["priced_at"]},
+                {**m.evidence, "fallback": fallback, "replay_inputs": {"meta": meta, "p_a": p_a,
+                 "hold_sum": hold_sum, "weights": dict(weights_used), "quality_ok": quality_ok},
+                 "context_captured_at": m.evidence["priced_at"], "priced_at": m.evidence["priced_at"]},
                 row["feed_market_key"], row["feed_market_name"], row["feed_selection_name"], row["feed_line"])
             out.append(row)
 

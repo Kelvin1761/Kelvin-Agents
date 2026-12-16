@@ -11,7 +11,7 @@ from tennis_wc.store.db import get_connection
 from tennis_wc.model.features.common import utc_now
 
 
-def store_prediction(match_id: int, feature_set_version: str, pricing: dict) -> int:
+def store_prediction(match_id: int, feature_set_version: str, pricing: dict, *, feature_snapshot: dict | None = None) -> int:
     with get_connection() as conn:
         fixture = conn.execute("SELECT * FROM matches WHERE id=?", (match_id,)).fetchone()
         if fixture is None:
@@ -36,5 +36,6 @@ def store_prediction(match_id: int, feature_set_version: str, pricing: dict) -> 
             pricing.get("market_implied_probability"), pricing.get("no_vig_market_probability"),
             pricing.get("edge"), pricing.get("minimum_acceptable_odds"),
             pricing.get("segment_risk_label") or "",
-            json.dumps({"pricing": pricing, "fixture_at_prediction": evidence}, sort_keys=True), utc_now()))
+            json.dumps({"pricing": pricing, "fixture_at_prediction": evidence,
+                        "feature_snapshot": feature_snapshot}, sort_keys=True), utc_now()))
         return int(cursor.lastrowid)

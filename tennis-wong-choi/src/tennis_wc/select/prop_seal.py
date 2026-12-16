@@ -17,12 +17,12 @@ from pathlib import Path
 from tennis_wc.pricing.families import family_for_market
 from tennis_wc.pricing.props import PRICED_FAMILIES
 from tennis_wc.select.featured import _utc
-from tennis_wc.select.learning_seal import default_output_root, earliest_known_start, resolve_event_start
+from tennis_wc.select.learning_seal import default_output_root, earliest_known_start, resolve_event_start, pricing_evidence
 
 # Spread families grade player A's margin for BOTH rows; the bet is on A when side == 'over', on B otherwise.
 _SPREAD_FAMILIES = frozenset({'player_game_handicap', 'player_first_set_game_handicap', 'player_set_handicap'})
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SEAL_NAME = "prop_seal.json"
 RECEIPT_NAME = "prop_seal_receipt.json"
 KEY_FIELDS = ("event_id", "market_key", "prop_scope", "subject_player_id", "line", "side")
@@ -66,7 +66,7 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
     names: dict[int, tuple] = {}
     sealed_rows, event_ids = [], []
     for row in kept:
-        evidence = _load(row.get("pricing_evidence_json"))
+        evidence = pricing_evidence(row.get("pricing_evidence_json"))
         quote = evidence.get("quote") or {}
         if quote.get("id") is None:
             continue
@@ -89,7 +89,7 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             position = subject_position
         prediction_id = prediction_ids.get(match_id)
         prediction = conn.execute(
-            "SELECT feature_set_version, created_at FROM predictions WHERE id=?",
+            "SELECT feature_set_version, created_at, pricing_json FROM predictions WHERE id=?",
             (prediction_id,)).fetchone() if prediction_id is not None else None
         sealed_rows.append({
             "event_id": match_id,
@@ -103,11 +103,15 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             "line": row.get("line"), "side": row.get("side"), "selection": row.get("selection"),
             "decimal_odds": row.get("decimal_odds"), "quote_id": quote.get("id"),
             "feed_market_key": row.get("feed_market_key"), "feed_line": row.get("feed_line"),
-            "model_prob_raw": row.get("model_prob_raw"), "model_version": row.get("model_version"),
+            "model_prob": row.get("model_prob"), "model_prob_raw": row.get("model_prob_raw"), "model_version": row.get("model_version"),
             "is_value": row.get("is_value"), "priced_at": evidence.get("priced_at"),
             "match_prediction_id": prediction_id,
             "match_prediction_at": prediction[1] if prediction else None,
             "match_feature_set_version": prediction[0] if prediction else None,
+            # Preserve the inputs actually captured at pricing and prediction time;
+            # never reconstruct them from today's mutable history tables.
+            "pricing_evidence": evidence,
+            "match_prediction": _load(prediction[2]) if prediction else None,
         })
     if not sealed_rows:
         return None
@@ -119,7 +123,8 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
         event["players"] = (names[event_id][2], names[event_id][3])
         events.append(event)
     payload = {"schema_version": SCHEMA_VERSION, "run_id": run_id, "match_date": match_date,
-               "priced_at": _iso(priced), "sealed_at": _iso(moment), "events": events, "rows": sealed_rows}
+               "priced_at": _iso(priced), "sealed_at": _iso(moment), "events": events, "rows": sealed_rows,
+               "pricing_inputs_complete": False}
     output_root = default_output_root(root)
     destination = (output_root / match_date / "Prop_Seal" / run_id).resolve()
     skills = Path(__file__).resolve().parents[4] / ".agents" / "skills"
@@ -167,7 +172,8 @@ def _published_at(directory: Path, seal: dict) -> tuple[datetime, dict] | None:
                        for f in listed):
                 continue
             data = json.loads(raw)
-            if data.get("seal_dir") == directory.name and data.get("seal_manifest_sha256") == manifest_sha:
+            if (data.get("run_id") == seal.get("run_id") and data.get("match_date") == seal.get("match_date")
+                    and data.get("seal_dir") == directory.name and data.get("seal_manifest_sha256") == manifest_sha):
                 moment = _utc(data.get("published_at"))
                 starts = data.get("earliest_start_by_event")
                 if moment is not None and isinstance(starts, dict):
