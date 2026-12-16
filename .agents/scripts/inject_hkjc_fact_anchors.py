@@ -32,6 +32,7 @@ Usage:
 import re
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+from hkjc_racing_engine.career import classify_finish_status, classify_career
 from hkjc_racing_engine.margins import to_lengths
 from hkjc_racing_engine.jockey_history import clean_jockey_name
 import json
@@ -1715,31 +1716,6 @@ def format_surface_performance_shadow(payload: dict) -> str:
     )
 
 
-# HKJC profile placing codes that mean the horse never jumped versus ones
-# where it started but has no finishing position.
-_WITHDRAWN_CODES = {'WV', 'WV-A', 'WX', 'WX-A', 'WXNR', 'TNP', 'VOID'}
-_STARTED_NO_FINISH_CODES = {'PU', 'UR', 'FE', 'DNF', 'DISQ', 'DQ', 'BD', 'SU', 'LR'}
-
-
-def classify_finish_status(finish, status_raw: str = '') -> str:
-    """finished | started_no_finish | withdrawn | unknown.
-
-    Old profile caches never stored the raw placing, so a 0 there stays
-    ``unknown``: neither a finish nor a start, and reported as an exclusion.
-    """
-    try:
-        if int(finish or 0) > 0:
-            return 'finished'
-    except (TypeError, ValueError):
-        pass
-    code = str(status_raw or '').strip().upper()
-    if code in _WITHDRAWN_CODES:
-        return 'withdrawn'
-    if code in _STARTED_NO_FINISH_CODES:
-        return 'started_no_finish'
-    return 'unknown'
-
-
 def _require_race_date(race_date: str) -> datetime:
     if not race_date:
         raise ValueError('race_date (YYYY-MM-DD) is required; history cutoffs depend on it')
@@ -1792,6 +1768,7 @@ def _merge_profile_history_for_stats(races: list, profile_entries: Optional[list
         dt = row.get('date_dt')
         entry = profile_by_date.get(dt.date().isoformat()) if dt else None
         if entry:
+            row.setdefault('finish_status_raw', entry.get('placing_raw', ''))
             row.setdefault('margin_numeric', entry.get('margin_numeric'))
             row.setdefault('venue_track', entry.get('venue_track'))
 
@@ -2583,17 +2560,16 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     # Career tag classification (V2.2)
     # Only horses with zero formal race records use debut templates.
     # Any horse that has run uses the standard template.
-    total_races = len(full_history)
-    # Check for imported horse (has profile entries but no/few formguide races)
-    has_overseas = False
-    if profile_data and profile_data.get('origin', '') not in ('', 'HK', '本地'):
-        has_overseas = True
-    if total_races == 0 and not has_overseas:
-        _hk_ctag = 'DEBUT'
-    elif total_races == 0 and has_overseas:
-        _hk_ctag = 'IMPORTED_DEBUT'
-    else:
-        _hk_ctag = 'ESTABLISHED'
+    cutoff = _require_race_date(race_date)
+    statuses = [classify_finish_status(r.get('finish'), r.get('finish_status_raw', ''))
+                for r in full_history if r.get('date_dt') and r['date_dt'] < cutoff]
+    total_races = sum(status in ('finished', 'started_no_finish') for status in statuses)
+    has_overseas = bool(profile_data and profile_data.get('origin', '') not in ('', 'HK', '本地'))
+    # Missing raw placings cannot establish that a horse has never started.
+    _hk_ctag = classify_career(
+        total_races, debut=total_races == 0, imported=has_overseas,
+        unverified=total_races == 0 and 'unknown' in statuses,
+    )
     lines.append(f"- **生涯標記:** `{_hk_ctag}` (香港出賽 {total_races} 場)")
     lines.append(f"- **統計:** 季內 {season_str} | 同程 {dist_str} | 同場同程 {vd_str}")
     lines.append(
@@ -3044,7 +3020,8 @@ def generate_horse_block(horse: dict, today_venue: str = '',
     
     today_rec = dist_apt['today_record']
     today_total = sum(today_rec)
-    best_display = f"{dist_apt['best_dist']}m" if dist_apt['best_dist'] else "資料不足"
+    best_dist = dist_apt['best_dist']
+    best_display = f"{best_dist}m" if str(best_dist or '').strip().isdigit() and int(best_dist) > 0 else "資料不足"
     
     low_sample_tag = ' [⚠️ 樣本不足 — LLM 可覆判]' if engine['confidence'] == '低' and '樣本' in ' '.join(engine['evidence']) else ''
     lines.append(f"🔧 **引擎 (速度分佈):**")

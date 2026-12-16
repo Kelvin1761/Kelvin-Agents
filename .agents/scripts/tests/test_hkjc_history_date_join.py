@@ -23,3 +23,24 @@ test_status_classification = cases.test_status_classification
 test_dnf_ends_a_layoff_but_withdrawal_and_unknown_do_not = cases.test_dnf_ends_a_layoff_but_withdrawal_and_unknown_do_not
 test_missing_race_date_refuses_instead_of_leaking_later_runs = cases.test_missing_race_date_refuses_instead_of_leaking_later_runs
 test_unverified_replacement_is_flagged_not_rendered_as_debut = cases.test_unverified_replacement_is_flagged_not_rendered_as_debut
+
+
+def test_withdrawn_only_is_not_a_start_or_best_zero():
+    horse = {'num': 2, 'name': 'test', 'jockey': 'j', 'weight': 130,
+             'barrier': 6, 'races': []}
+    profile = {'entries': [{'date': '20/05/26', 'placing': 0,
+                             'placing_raw': 'WV-A', 'distance': 1650}]}
+    block = cases.inject.generate_horse_block(horse, '跑馬地', 1650,
+                                               profile_data=profile, race_date='2026-10-07')
+    assert '`DEBUT` (香港出賽 0 場)' in block
+    assert '最佳距離: 資料不足' in block
+    assert '最佳距離: 0m' not in block
+
+
+def test_missing_raw_finish_does_not_invent_debut():
+    horse = {'num': 2, 'name': 'test', 'jockey': 'j', 'weight': 130,
+             'barrier': 6, 'races': []}
+    profile = {'entries': [{'date': '20/05/26', 'placing': 0, 'distance': 1650}]}
+    block = cases.inject.generate_horse_block(horse, '跑馬地', 1650,
+                                               profile_data=profile, race_date='2026-10-07')
+    assert '`HISTORY_UNVERIFIED`' in block
