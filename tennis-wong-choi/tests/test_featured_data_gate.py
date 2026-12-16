@@ -241,7 +241,6 @@ def test_600_live_60_days_zero_shadow_records_is_not_judged():
 def test_600_live_with_shadow_run_markers_but_zero_picks_is_judged_as_zero_days(monkeypatch):
     """對照：shadow 有 run log、零注 = 真零注；同一批 live 600 注先可以判（GATE_HELPS）。"""
     monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
-    monkeypatch.setattr(featured_shadow, "LIVE_MAX20_SINCE", "2100-01-01")
     conn = _db()
     _schemas(conn)
     days = [f"2026-12-{d:02d}" for d in range(2, 31)] + [f"2027-01-{d:02d}" for d in range(1, 32)]
@@ -271,7 +270,8 @@ def test_zero_pick_pass_with_run_log_counts_as_paired_zero_day():
     assert cmp["days"] == 1 and cmp["total_diff"] == pytest.approx(1.0) and cmp["live_settled"] == 1
 
 
-def test_record_writes_run_markers_even_with_zero_picks():
+def test_record_writes_run_markers_even_with_zero_picks(monkeypatch):
+    monkeypatch.setattr(featured, "RULE", featured.PRE_MAX20_RULE)
     conn = _db()
     featured.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"), run_id="r")
     featured_shadow.record(conn, "2026-12-02", "21:00", now=_now("2026-12-02"), run_id="r")
@@ -395,7 +395,8 @@ def test_pairing_matches_same_run_id_not_just_label():
     assert featured_shadow.paired_days(conn) == []
 
 
-def test_record_pair_uses_shared_run_id():
+def test_record_pair_uses_shared_run_id(monkeypatch):
+    monkeypatch.setattr(featured, "RULE", featured.PRE_MAX20_RULE)
     conn = _db()
     day = "2026-12-02"
     featured.record(conn, day, "21:00", now=_now(day), run_id="X")
@@ -446,6 +447,7 @@ def test_frozen_600_gate_verdict_wins_over_recompute():
 
 
 def test_real_writes_unique_runs_and_unmatched_live_or_shadow(monkeypatch):
+    monkeypatch.setattr(featured, "RULE", featured.PRE_MAX20_RULE)
     monkeypatch.setattr(featured, "meets_formal_profile", lambda *a, **k: True)
     monkeypatch.setattr("tennis_wc.pricing.families.family_for_market", lambda *a, **k: "first_set_winner")
     day, now = "2026-12-02", _now("2026-12-02")
@@ -511,7 +513,6 @@ def test_forward_board_gate_uses_one_snapshot_with_concurrent_settlement(tmp_pat
     from tennis_wc.store import db
 
     monkeypatch.setattr(featured, "ODDS_CAP_SINCE", "2100-01-01")
-    monkeypatch.setattr(featured_shadow, "LIVE_MAX20_SINCE", "2100-01-01")
     path = tmp_path / "board.sqlite"
     source = _db()
     _schemas(source)

@@ -242,36 +242,37 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             if arm.name == "pre_max20":
                 state = json.loads(state_path.read_text()) if state_path.exists() else {}
                 milestones = (featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL)
-                pending = next((m for m in milestones if state.get(f"pre_max20:{m}", {}).get("notification_pending")), None)
-                if pending is not None:
-                    milestone = pending
-                    frozen = state[f"pre_max20:{milestone}"]
-                else:
-                    cmp = featured_shadow.live_max20_comparison(conn)
+                missing = [m for m in milestones if f"pre_max20:{m}" not in state]
+                cmp = featured_shadow.live_max20_comparison(conn) if missing else None
+                if cmp and cmp["verdict"] is not None:
                     n = cmp["live"]["settled"]
-                    milestone = next((m for m in milestones if n >= m and f"pre_max20:{m}" not in state), None)
-                    if milestone is None or cmp["verdict"] is None:
-                        out[arm.name] = None
-                        continue
-                    verdict = cmp["verdict"]
-                    confirmation = ("；確認變差" if cmp.get("confirmed_worse") else
-                                    "；未確認變差" if cmp.get("confirmed_worse") is False else "")
-                    message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
-                               f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
-                               f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
-                    frozen = {"verdict": verdict, "settled": n, "comparison": cmp,
-                              "message": message, "notification_pending": True}
-                    state[f"pre_max20:{milestone}"] = frozen
-                    _atomic_json(state_path, state)
-                verdict = frozen["verdict"]
-                try:
-                    if notify(frozen["message"], audience="primary"):
-                        frozen["notification_pending"] = False
-                        frozen["sent_at"] = datetime.now().isoformat()
+                    for milestone in missing:
+                        if n < milestone:
+                            continue
+                        verdict = cmp["verdict"]
+                        confirmation = ("；確認變差" if cmp.get("confirmed_worse") else
+                                        "；未確認變差" if cmp.get("confirmed_worse") is False else "")
+                        message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
+                                   f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
+                                   f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
+                        state[f"pre_max20:{milestone}"] = {
+                            "verdict": verdict, "settled": n, "comparison": cmp,
+                            "message": message, "notification_pending": True}
                         _atomic_json(state_path, state)
-                except Exception:
-                    _LOG.exception("live_max20 verdict notification failed; will retry frozen result")
-                out[arm.name] = verdict
+                result = None
+                for milestone in milestones:
+                    frozen = state.get(f"pre_max20:{milestone}")
+                    if not frozen or not frozen.get("notification_pending"):
+                        continue
+                    result = frozen["verdict"]
+                    try:
+                        if notify(frozen["message"], audience="primary"):
+                            frozen["notification_pending"] = False
+                            frozen["sent_at"] = datetime.now().isoformat()
+                            _atomic_json(state_path, state)
+                    except Exception:
+                        _LOG.exception("live_max20 verdict notification failed; will retry frozen result")
+                out[arm.name] = result
                 continue
             if arm.name == "no_odds_cap":
                 inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)

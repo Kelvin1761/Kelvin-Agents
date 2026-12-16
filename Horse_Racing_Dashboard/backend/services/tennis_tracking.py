@@ -174,7 +174,7 @@ def _shadow_arms(c, log_dir=None):
             target = (featured_shadow.LIVE_MAX20_FINAL if f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}" in state
                       else featured_shadow.LIVE_MAX20_INTERIM)
             perf, real = cmp["shadow"], None
-            dates = featured_shadow.paired_days(c, arm.name, featured_shadow.LIVE_MAX20_SINCE)
+            dates = featured_shadow.paired_days(c, arm.name, min((r[0] for r in featured_shadow._max20_runs(c)), default="9999-12-31"))
             progress = {"settled": cmp["live"]["settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
         if arm.name == "no_data_gate":
             # EXP-20261130-01：進度同判決同 Telegram／總板一個函數（已核實配對日子），分母 = 配對日 live 已結算注數

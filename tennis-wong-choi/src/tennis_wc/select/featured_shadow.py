@@ -206,17 +206,30 @@ def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]
     return rows
 
 
+def _max20_runs(conn) -> set[tuple[str, str, str]]:
+    if not (_has_table(conn, "featured_run_log") and _has_table(conn, "featured_rule_runs")):
+        return set()
+    return {tuple(r) for r in conn.execute(
+        "SELECT r.match_date, r.run_label, r.run_id FROM featured_run_log r "
+        "JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE v.rule=?", (featured.MAX20_RULE,))}
+
+
+def _run_key(row: dict) -> tuple:
+    return (row["match_date"], row.get("run_label"), row.get("run_id"))
+
+
 def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -> dict:
     """Original live rule: live before max20, paired pre_max20 afterwards."""
     dates = sorted({r["match_date"] for r in shadow_rows})
     if not dates:
         return featured.performance([])
     date_set = set(dates)
+    switched = _max20_runs(conn)
     real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1], read_only=True)
-            if r["match_date"] in date_set and r["match_date"] < LIVE_MAX20_SINCE]
-    paired = set(paired_days(conn, arm, LIVE_MAX20_SINCE)) if arm else set()
+            if r["match_date"] in date_set and _run_key(r) not in switched]
+    paired = set(paired_days(conn, arm, dates[0])) if arm else set()
     real += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
-             if r["match_date"] in date_set & paired]
+             if r["match_date"] in date_set & paired and _run_key(r) in switched]
     return featured.performance(real)
 
 
@@ -249,6 +262,7 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
                          "WHERE arm = ? AND match_date >= ?", (arm, since))
     baseline = _runs(conn, "SELECT match_date, run_label, run_id FROM featured_shadow_runs "
                            "WHERE arm = 'pre_max20' AND match_date >= ?", (since,)) if arm != "pre_max20" else {}
+    switched = _max20_runs(conn)
     # Legacy picks have no provable run identity; reject the entire day.
     picks = {}
     for table, where in (("featured_picks", "1=1"),
@@ -265,8 +279,9 @@ def paired_days(conn, arm="no_data_gate", since=None) -> list[str]:
     for day, runs in live.items():
         if day in featured.TRANSITION_DAYS or runs != shadow.get(day, set()):
             continue
-        if arm != "pre_max20" and day >= LIVE_MAX20_SINCE:
-            if runs != baseline.get(day, set()):
+        switched_today = {(label, run_id) for d, label, run_id in switched if d == day}
+        if arm != "pre_max20" and switched_today:
+            if not switched_today <= baseline.get(day, set()):
                 continue
             baseline_picks = conn.execute("SELECT run_label, run_id FROM featured_shadow_picks WHERE arm='pre_max20' AND match_date=?", (day,)).fetchall()
             if not {(r[0], r[1]) for r in baseline_picks} <= runs:
@@ -295,12 +310,13 @@ def gate_inputs(conn, arm="no_data_gate", since=None) -> dict:
         else:
             days = paired_days(conn, arm, since)
         keep = set(days)
+        switched = _max20_runs(conn)
         live = [r for r in featured.picks_with_results(conn, since=since, read_only=True)
-                if r["match_date"] in keep and (arm == "pre_max20" or r["match_date"] < LIVE_MAX20_SINCE)
+                if r["match_date"] in keep and (arm == "pre_max20" or _run_key(r) not in switched)
                 and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
         if arm != "pre_max20":
             live += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
-                     if r["match_date"] in keep and r["match_date"] >= LIVE_MAX20_SINCE
+                     if r["match_date"] in keep and _run_key(r) in switched
                      and (arm != "no_data_gate" or r["match_date"] < featured.ODDS_CAP_SINCE)]
         if arm == "no_data_gate":
             live += [r for r in picks_with_results(conn, "no_odds_cap", read_only=True)
@@ -345,7 +361,6 @@ def gate_comparison(conn) -> dict:
     inp = gate_inputs(conn)
     return featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"])
 
-LIVE_MAX20_SINCE = "2026-12-16"
 LIVE_MAX20_INTERIM = 600
 LIVE_MAX20_FINAL = 2500
 
@@ -354,7 +369,8 @@ def live_max20_comparison(conn) -> dict:
     """Paired complete days, with day-cluster bootstrap of live minus shadow ROI."""
     import random
 
-    inp = gate_inputs(conn, "pre_max20", LIVE_MAX20_SINCE)
+    runs = _max20_runs(conn)
+    inp = gate_inputs(conn, "pre_max20", min((r[0] for r in runs), default="9999-12-31"))
     # Reject mixed release/rollback days and legacy runs without rule identity.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}
     if "rule" not in cols or not _has_table(conn, "featured_rule_runs"):
