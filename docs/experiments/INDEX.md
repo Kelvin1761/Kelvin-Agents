@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261216-12](EXP-20261216-12-hkjc-harville-exponent-protocol.md) | 2026-12-16 | HKJC | Harville 頭三條件指數修正 | **REJECT（Opus 12-16）**：候選比現行校準差 —— 逐匹頭三 log-loss +0.000357 [+0.000035,+0.000690]、ECE 0.0078→0.0104；比普通 Harville 好（−0.0020）但現行校準已經更好。Benter 借鏡 B2；引擎冇改 |
 | [EXP-20261216-10](EXP-20261216-10-hkjc-l200c-shadow-forward.md) | 2026-12-16 | HKJC | 上仗末段 200 米 C 臂 shadow forward | **已實作**：2026-12-16 起，1,000 場；前日 walk-forward 校準 |
 | [EXP-20261216-09](EXP-20261216-09-tennis-live-max20-shadow.md) | 2026-12-16 | Tennis | 試上線＋撤回監察 | **試上線**：600 注判撤回、2,500 注再判 |
 | [EXP-20261216-08](EXP-20261216-08-au-lpos-live-forward-protocol.md) | 2026-12-16 | AU | Lpos 試上線 forward 撤回監察 | **實作未完成**：2,500 場、v3 fixed_rule；未開始收數 |
