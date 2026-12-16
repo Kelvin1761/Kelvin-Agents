@@ -12,7 +12,7 @@ LPOS_A, LPOS_B = -1.1008497873571432, -0.10976351609298357
 LAST_N = 4
 
 
-def valid_prerace_snapshot(record: dict, *, event_id: int, race_day: str,
+def valid_prerace_snapshot(record: dict, *, event_id: int | None, race_day: str,
                            scored_at: datetime, jump_at: datetime) -> bool:
     """Accept only an identified snapshot captured before scoring and the jump.
 
@@ -27,7 +27,7 @@ def valid_prerace_snapshot(record: dict, *, event_id: int, race_day: str,
             return False
         if scored_at.utcoffset() is None or jump_at.utcoffset() is None:
             return False
-        return (type(record.get("event_id")) is int and record["event_id"] == event_id
+        return (type(record.get("event_id")) is int and (event_id is None or record["event_id"] == event_id)
                 and record.get("day") == race_day and isinstance(record.get("runners"), list)
                 and fetched_at < scored_at <= jump_at)
     except (KeyError, TypeError, ValueError, OverflowError):

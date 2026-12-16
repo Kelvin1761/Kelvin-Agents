@@ -100,6 +100,9 @@ def overlay_metadata(horses: dict) -> dict:
                          for key, field, label, dim in OVERLAYS],
             "trip_change": ({"dimension": MATRIX_LABELS.get("stability"), **trip} if isinstance(trip, dict) else None),
         }
+        if auto.get("lpos_status") == "ok":
+            out[str(number)]["overlays"].append({"key": "lpos", "label": "末段扣位 Lpos",
+                                               "dimension": "總分", "value": auto.get("lpos_adj", 0)})
     return {"schema": "au/overlays-v1", "horses": out}
 
 
@@ -376,7 +379,8 @@ def render_race_csv(logic_data: dict) -> str:
         *FEATURE_KEYS,
     ]
     lpos_fields = ("score_pre_lpos", "lpos_avg4", "lpos_adj")
-    if any("score_pre_lpos" in (h.get("python_auto") or {}) for h in logic_data.get("horses", {}).values()):
+    if any((h.get("python_auto") or {}).get("lpos_status") in ("ok", "no_history")
+           for h in logic_data.get("horses", {}).values()):
         fields.extend(lpos_fields)
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()

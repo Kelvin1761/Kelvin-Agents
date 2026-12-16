@@ -3975,6 +3975,30 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
     return confirmed
 
 
+def meeting_safe_to_rescore(folder: Path) -> bool:
+    """Whole-meeting rebuilds must not rewrite a race after its jump."""
+    from datetime import datetime, timezone
+    try:
+        timetable = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
+        paths = list(folder.glob("Race_*_Logic.json"))
+        if not paths:
+            return False
+        for path in paths:
+            match = re.fullmatch(r"Race_(\d+)_Logic\.json", path.name)
+            if not match:
+                return False
+            start = timetable["races"][match.group(1)]
+            if isinstance(start, bool):
+                return False
+            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
+                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
+            if jump.tzinfo is None or jump.utcoffset() is None or jump <= datetime.now(timezone.utc):
+                return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return False
+
+
 def has_new_lpos_snapshot(folder: Path) -> bool:
     """Only rescore an unstarted race when its matching page is newer than its Logic."""
     from datetime import datetime, timezone
@@ -4075,10 +4099,15 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
              "change": [sorted(stored_going), going]})
 
     lpos_changed = has_new_lpos_snapshot(folder)
+    safe_to_rescore = meeting_safe_to_rescore(folder)
     if not changes and not going_moved and not lpos_changed:
-        confirmed = confirm_unchanged_going(folder, going) if going else []
+        confirmed = confirm_unchanged_going(folder, going) if going and safe_to_rescore else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed)
+        return False
+
+    if not safe_to_rescore:
+        runlog.meeting(folder.name, "refresh_skipped", reason="場次已開跑或開跑時間未能確認")
         return False
 
     # ⚠️ 兩條唔同嘅路，睇變動係邊一層：

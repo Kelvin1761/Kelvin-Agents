@@ -35,3 +35,18 @@ def test_lpos_tag_changes_publication_fingerprint():
     before = schedule.race_content_fingerprint(entry)
     horse['analysis_summary']['tags']['good'].append({'label': '末段扣位 Lpos 1（+1 分）', 'why': 'forward'})
     assert schedule.race_content_fingerprint(entry) != before
+
+
+def test_whole_meeting_rescore_rejects_started_or_unknown_race(tmp_path):
+    now = datetime.now(timezone.utc)
+    (tmp_path / 'Race_1_Logic.json').write_text('{}')
+    (tmp_path / 'Race_2_Logic.json').write_text('{}')
+    times = tmp_path / 'Race_Start_Times.json'
+    times.write_text(json.dumps({'races': {'1': (now - timedelta(minutes=1)).isoformat(),
+                                             '2': (now + timedelta(hours=1)).isoformat()}}))
+    assert not schedule.meeting_safe_to_rescore(tmp_path)
+    times.write_text(json.dumps({'races': {'1': (now + timedelta(hours=1)).isoformat()}}))
+    assert not schedule.meeting_safe_to_rescore(tmp_path)
+    times.write_text(json.dumps({'races': {'1': (now + timedelta(hours=1)).isoformat(),
+                                             '2': (now + timedelta(hours=2)).isoformat()}}))
+    assert schedule.meeting_safe_to_rescore(tmp_path)

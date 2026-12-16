@@ -61,3 +61,23 @@ def test_health_coverage_threshold_and_no_data(monkeypatch, tmp_path):
     assert '⚠️' in health.lpos_coverage_advisories('2026-12-16', root=tmp_path)[0]
     monkeypatch.setattr(live, 'collect', lambda root, **kw: [])
     assert '不足' in health.lpos_coverage_advisories('2026-12-16', root=tmp_path)[0]
+
+
+def test_results_exclude_incomplete_cancelled_and_wrong_name(tmp_path, monkeypatch):
+    import unified_reflector_core as core
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    (meeting / 'Race_Start_Times.json').write_text(json.dumps({'abandoned': [2]}))
+    rows = [{'n': i, 'name': name, 'base': i, 'cand': i, 'status': 'ok'}
+            for i, name in enumerate(('Alpha', 'Beta', 'Gamma', 'Delta'), 1)]
+    entries = [{'horse_no': r['n'], 'horse_name': r['name'], 'placing': r['n']} for r in rows]
+    results = {1: {'results': entries}, 2: {'results': entries},
+               3: {'results': entries[:3]},
+               4: {'results': [dict(e, horse_name='Wrong') if e['horse_no'] == 4 else e for e in entries]}}
+    monkeypatch.setattr(core, 'find_existing_results_file', lambda *args: tmp_path / 'results.json')
+    monkeypatch.setattr(core, 'load_structured_results', lambda *args: results)
+    races = [{'meeting_path': meeting, 'race': n, 'rows': rows} for n in range(1, 5)]
+    joined = live.join_results(races)
+    assert [r.get('excluded_reason') for r in joined] == [None, 'cancelled',
+            'incomplete_or_identity_mismatch', 'incomplete_or_identity_mismatch']
+    assert [r['pos'] for r in joined[0]['rows']] == [1, 2, 3, 4]

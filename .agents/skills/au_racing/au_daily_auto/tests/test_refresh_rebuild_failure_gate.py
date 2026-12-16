@@ -51,6 +51,7 @@ def test_rebuild_returns_failure_after_successful_extract_failed_scoring(tmp_pat
 def test_failed_field_refresh_does_not_record_rescored_or_successful_update(tmp_path):
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2999-01-01T00:00:00+00:00'}}))
     old = folder / 'Race_1_Logic.json'
     old.write_text(json.dumps({'horses': {'1': {'horse_name': 'First'}, '2': {'horse_name': 'Second'}}}))
     original = old.read_bytes()
@@ -88,6 +89,7 @@ def test_successful_rebuild_still_returns_success(tmp_path):
 def test_actual_refresh_and_rebuild_chain_propagates_failure(tmp_path):
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2999-01-01T00:00:00+00:00'}}))
     old = folder / 'Race_1_Logic.json'
     old.write_text(json.dumps({'race_analysis': {'going': 'Good 4'},
                               'horses': {n: {'horse_name': n, 'jockey': 'Fixture Rider', 'barrier': n}
@@ -117,6 +119,7 @@ def test_unchanged_meeting_still_records_going_audit(tmp_path):
     # 2026-11-01 Albany：早更核實場地冇變，冇重評分，但體檢要見到 audit。
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2999-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'}}))
     for rno, going in ((1, 'Soft 5'), (2, 'Good 4')):
         (folder / f'Race_{rno}_Logic.json').write_text(json.dumps(
             {'race_analysis': {'race_number': rno, 'going': going}, 'horses': {}}))

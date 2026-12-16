@@ -61,7 +61,7 @@ def collect(root, start=START_DATE):
                 if not math.isfinite(base) or not math.isfinite(cand):
                     raise ValueError(f'{path}: nonfinite score')
                 n = int(horse.get('horse_number') or key)
-                rows.append({'n': n, 'base': base, 'cand': cand, 'status': auto['lpos_status']})
+                rows.append({'n': n, 'name': horse.get('horse_name', ''), 'base': base, 'cand': cand, 'status': auto['lpos_status']})
             if rows:
                 rows.sort(key=lambda row: row['n'])
                 races.append({'date': day, 'meeting': meeting.name, 'meeting_path': meeting,
@@ -79,8 +79,9 @@ def coverage(races):
 
 
 def join_results(races):
-    """Only invoked after the full frozen cohort exists; incomplete results block judgment."""
+    """Mark unusable races so they do not occupy places in the cohort."""
     from unified_reflector_core import find_existing_results_file, load_structured_results
+    from au_lpos_common import _norm
     cache, joined = {}, []
     for race in races:
         meeting = race['meeting_path']
@@ -88,14 +89,38 @@ def join_results(races):
             path = find_existing_results_file('au', meeting)
             cache[meeting] = load_structured_results('au', Path(path)) if path else {}
         result = cache[meeting].get(race['race']) or {}
-        scratched = set(result.get('scratched_horse_numbers') or [])
-        actual = {str(x['horse_no']): int(x['placing']) for x in result.get('results') or []
-                  if x.get('horse_no') and str(x['horse_no']) not in {str(n) for n in scratched}
-                  and 0 < int(x.get('placing') or 0) < 90}
-        rows = [dict(x, pos=actual[str(x['n'])]) for x in race['rows'] if str(x['n']) in actual]
-        if len(rows) != len(actual) or len(rows) < 3 or sum(x['pos'] <= 3 for x in rows) < 3 or not any(x['pos'] == 1 for x in rows):
-            return None
-        joined.append(dict(race, rows=rows))
+        try:
+            timetable = json.loads((meeting / 'Race_Start_Times.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            timetable = {}
+        meta = result.get('meta') or {}
+        cancelled = (str(race['race']) in {str(n) for n in timetable.get('abandoned', [])}
+                     or str(meta.get('status') or '').lower() in ('b', 'abandoned', 'cancelled', 'canceled'))
+        scratched = {str(n) for n in result.get('scratched_horse_numbers') or []}
+        entries = result.get('results') or []
+        actual = {}
+        try:
+            for entry in entries:
+                no = str(entry.get('horse_no') or '')
+                pos = int(entry.get('placing') or 0)
+                name = _norm(entry.get('horse_name'))
+                if not no or no in actual or not name or not 0 < pos < 90:
+                    raise ValueError('invalid result')
+                actual[no] = (name, pos)
+            runners = [x for x in race['rows'] if str(x['n']) not in scratched]
+            if (len(runners) < 3 or len(runners) != len(actual)
+                    or len({str(x['n']) for x in runners}) != len(runners)
+                    or any(str(x['n']) not in actual or _norm(x.get('name')) != actual[str(x['n'])][0] for x in runners)
+                    or sum(pos <= 3 for _, pos in actual.values()) < 3
+                    or not any(pos == 1 for _, pos in actual.values())):
+                raise ValueError('incomplete or mismatched result')
+            rows = [dict(x, pos=actual[str(x['n'])][1]) for x in runners]
+        except (ValueError, TypeError, KeyError):
+            rows = []
+        if cancelled or not rows:
+            joined.append(dict(race, excluded_reason='cancelled' if cancelled else 'incomplete_or_identity_mismatch'))
+        else:
+            joined.append(dict(race, rows=rows))
     return joined
 
 
@@ -134,7 +159,16 @@ def run(root, output, *, today=None, verdict_file=None):
                 for race in cohort:
                     race['meeting_path'] = Path(race['meeting_path'])
             else:
-                cohort = races[:TARGET_RACES]
+                checked = join_results(races)
+                excluded = [r for r in checked if r.get('excluded_reason')]
+                status['excluded'] = [{'meeting': r['meeting'], 'race': r['race'],
+                                       'excluded_reason': r['excluded_reason']} for r in excluded]
+                cohort = [r for r in checked if not r.get('excluded_reason')][:TARGET_RACES]
+                if len(cohort) < TARGET_RACES:
+                    status['state'] = 'awaiting_results'
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    output.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding='utf-8')
+                    return status
                 serial = [dict(r, meeting_path=str(r['meeting_path'])) for r in cohort]
                 fd, temp = tempfile.mkstemp(dir=verdict_file.parent, prefix='.lpos-cohort-')
                 try:
@@ -145,8 +179,8 @@ def run(root, output, *, today=None, verdict_file=None):
                     os.link(temp, cohort_file)
                 finally:
                     os.unlink(temp)
-            joined = join_results(cohort)
-            if joined is None:
+            joined = join_results(cohort) if cohort_file.exists() and 'checked' not in locals() else cohort
+            if joined is None or any(r.get('excluded_reason') for r in joined):
                 status['state'] = 'awaiting_results'
             else:
                 frozen = {'experiment': EXPERIMENT_ID, 'evaluation': evaluate(joined)}

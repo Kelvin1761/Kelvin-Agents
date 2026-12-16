@@ -66,6 +66,15 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
     if not match or not race.isdigit():
         return
     day, venue = match.groups()
+    race_data = logic_data.get("race_analysis") or {}
+    identity = race_data.get("meeting_intelligence") or {}
+    logic_day = str(identity.get("date") or race_data.get("date") or "")[:10]
+    logic_venue = identity.get("venue") or race_data.get("venue") or ""
+    if (logic_day != day or not venue_key(logic_venue) or venue_key(logic_venue) != venue_key(venue)
+            or logic_path.name != f"Race_{race}_Logic.json"):
+        for horse in horses:
+            horse["python_auto"]["lpos_status"] = "identity_mismatch"
+        return
     try:
         timetable = json.loads((logic_path.parent / "Race_Start_Times.json").read_text(encoding="utf-8"))
         if venue_key(timetable.get("venue", "")) != venue_key(venue) or int(race) in timetable.get("abandoned", []):
@@ -80,7 +89,7 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
         pages = [p for p in mobile.load_prerace(day, before=scored_at)
                  if p.get("day") == day and venue_key(p.get("venue", "")) == venue_key(venue)
                  and str(p.get("race")) == race and type(p.get("event_id")) is int
-                 and valid_prerace_snapshot(p, event_id=p["event_id"], race_day=day,
+                 and valid_prerace_snapshot(p, event_id=None, race_day=logic_day,
                                             scored_at=scored_at, jump_at=jump)]
         guides = list(logic_path.parent.glob(f"* Race {race} Formguide.md"))
         if len(pages) != 1 or len(guides) != 1:
