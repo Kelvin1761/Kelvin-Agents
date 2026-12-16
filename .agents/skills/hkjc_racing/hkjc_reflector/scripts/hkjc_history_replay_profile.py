@@ -46,7 +46,6 @@ def _archive() -> dict:
             ents.append({
                 "date": d, "venue_track": q.get("venue_track"), "distance": _int(q.get("distance")),
                 "class_grade": str(q.get("class") or "").strip(), "placing": _int(q.get("pos")),
-                "placing_raw": q.get("pos"),
                 "jockey": q.get("jockey"), "weight_carried": _int(q.get("actual_wt")), "rating": _int(q.get("rating")),
             })
         ents.sort(key=lambda e: (e["date"][6:], e["date"][3:5], e["date"][:2]), reverse=True)
