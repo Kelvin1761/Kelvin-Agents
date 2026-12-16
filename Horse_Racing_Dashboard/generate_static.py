@@ -46,6 +46,8 @@ from services.race_display_metadata import (
 )
 from services.multisport_exporter import build_multisport_feed, sydney_today
 from services.au_display_policy import apply_au_display_policy
+from services.au_benter_display import attach_benter
+from config import AU_ANALYSIS_ROOT
 from services.nba_tracking import TRACKING_START_DATE, ladbrokes_summary
 from services.hkjc_insights import export_insights as export_hkjc_insights
 from services.hkjc_roi_meta import export_race_meta as export_hkjc_race_meta
@@ -1574,6 +1576,7 @@ def main():
         data = collect_all_data(args.cache_path)
     
     apply_au_display_policy(data)
+    attach_benter(data, AU_ANALYSIS_ROOT)
     _ensure_region_side_roi(data)
     _ensure_au_venue_profiles(data)
     meeting_count = len(data["meetings"])

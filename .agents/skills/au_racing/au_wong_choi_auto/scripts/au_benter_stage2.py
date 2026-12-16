@@ -1,0 +1,406 @@
+"""AU Benter stage 2 post-race shadow; predictions and results are separate."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_SHARED = Path(__file__).resolve().parents[3] / 'shared_racing' / 'scripts'
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))
+import devig
+import model_probability
+
+
+def normalise_name(name: str) -> str:
+    """Matching only; reject duplicate normalized names rather than guessing."""
+    name = re.sub(r'\s*\([A-Za-z]{2,3}\)\s*$', '', name.strip())
+    return ''.join(c for c in name.casefold() if c.isalnum())
+
+
+def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str]) -> dict:
+    """Read a recorder day's immutable prefix once, including its SHA-256.
+
+    No file is created when the archive is unavailable. The caller owns retry
+    policy and must persist an offline status separately from the sealed rows.
+    """
+    folder = Path(log_root) / race_day
+    if not Path(log_root).is_dir():
+        return {'status': 'offline'}
+    try:
+        cat_hash = hashlib.sha256()
+        cat_bytes = 0
+        candidates = []
+        with (folder / 'catalogue.jsonl').open('rb') as fh:
+            for line in fh:
+                cat_hash.update(line)
+                cat_bytes += len(line)
+                row = json.loads(line)
+                if (row.get('type') == 'WIN' and
+                    normalise_name(row.get('venue', '')) == normalise_name(venue) and
+                    re.match(r'^R' + str(int(race)) + r'\b', row.get('name', ''), re.I) and
+                    _time(row['start']).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() == race_day):
+                    candidates.append(row)
+        if len(candidates) != 1:
+            return {'status': 'no_match'}
+        catalogue = candidates[0]
+        file_hash = hashlib.sha256()
+        file_bytes = 0
+        matching = []
+        with (folder / 'snapshots.jsonl').open('rb') as fh:
+            for line in fh:
+                file_hash.update(line)
+                file_bytes += len(line)
+                row = json.loads(line)
+                if row.get('market') == catalogue['market']:
+                    matching.append(row)
+        result = betfair_quote(catalogue, matching, names)
+        result['catalogue_path'] = str(folder / 'catalogue.jsonl')
+        result['snapshots_path'] = str(folder / 'snapshots.jsonl')
+        result['catalogue_sha256'] = cat_hash.hexdigest()
+        result['snapshots_sha256'] = file_hash.hexdigest()
+        result['catalogue_bytes'] = cat_bytes
+        result['snapshots_bytes'] = file_bytes
+        return result
+    except FileNotFoundError:
+        return {'status': 'no_quote'}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {'status': 'no_match'}
+
+
+def betfair_quote(catalogue: dict, snapshots: list[dict], names: list[str]) -> dict:
+    """Reconstruct the registered WIN T-10 quote for a pre-race field.
+
+    Caller must identify the market unambiguously and seal source file hashes.
+    Results must never be supplied as the field.
+    """
+    if catalogue.get('type') != 'WIN':
+        return {'status': 'no_match'}
+    try:
+        start = _time(catalogue['start'])
+        cutoff = (start - timedelta(minutes=10)).timestamp() * 1000
+        eligible = [s for s in snapshots if s.get('market') == catalogue['market']
+                    and _time(s['start']) == start and isinstance(s['ts'], (int, float))
+                    and s['ts'] <= cutoff and s.get('status') == 'OPEN'
+                    and s.get('inplay') is False]
+        if not eligible:
+            return {'status': 'no_quote'}
+        latest = max(s['ts'] for s in eligible)
+        chosen = [s for s in eligible if s['ts'] == latest]
+        if len(chosen) != 1:
+            return {'status': 'no_quote'}
+        snap = chosen[0]
+        cat = catalogue['runners']
+        key_names = [normalise_name(n) for n in names]
+        cat_names = [normalise_name(r['name']) for r in cat]
+        if (not all(key_names) or len(set(key_names)) != len(key_names)
+                or len(set(cat_names)) != len(cat_names)
+                or len({r['id'] for r in cat}) != len(cat)
+                or not set(key_names).issubset(cat_names)):
+            return {'status': 'no_match'}
+        ids = {normalise_name(r['name']): r['id'] for r in cat}
+        runners = snap['runners']
+        by_id = {r['id']: r for r in runners}
+        if len(by_id) != len(runners) or any(ids[k] not in by_id for k in key_names):
+            return {'status': 'no_match'}
+        if set(by_id) != {r['id'] for r in cat}:
+            return {'status': 'no_match'}
+        if any(r.get('status') not in ('ACTIVE', 'REMOVED', 'REMOVED_VACANT') for r in runners):
+            return {'status': 'unknown_status'}
+        if any(r.get('status') == 'ACTIVE' and r['id'] not in {ids[k] for k in key_names}
+               for r in runners):
+            return {'status': 'no_match'}
+        active = [(n, by_id[ids[k]]) for n, k in zip(names, key_names)
+                  if by_id[ids[k]].get('status') == 'ACTIVE']
+        if len(active) < 2:
+            return {'status': 'no_quote'}
+        prices = {}
+        for name, runner in active:
+            back, lay, ltp = (runner.get(k) for k in ('back', 'lay', 'ltp'))
+            def valid(v):
+                return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 1
+            price = (back + lay) / 2 if (valid(back) and valid(lay) and back <= lay
+                                          and lay / back <= 1.5) else ltp
+            if not valid(price):
+                return {'status': 'no_quote'}
+            prices[name] = price
+        probabilities = devig.power(list(prices.values()), allow_underround=True).probabilities
+        return {'status': 'ok', 'market': catalogue['market'], 'start': start.isoformat(), 'ts': snap['ts'],
+                'delayed': snap.get('delayed'), 'prices': prices,
+                'pi': dict(zip(prices, probabilities))}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {'status': 'no_match'}
+
+
+def _time(value: str) -> datetime:
+    result = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if result.tzinfo is None or result.utcoffset() is None:
+        raise ValueError('timestamp must include timezone')
+    return result
+
+
+def select_quote(snapshots: list[dict], race: str, start: datetime, now: datetime):
+    """Last race quote at or before T-10; only usable between cutoff and start."""
+    if start.tzinfo is None or now.tzinfo is None:
+        raise ValueError('timezone required')
+    cutoff = start - timedelta(minutes=10)
+    if not cutoff <= now < start:
+        raise ValueError('decision must be made from cutoff until start')
+    choices = []
+    for snap in snapshots:
+        try:
+            at = _time(snap['captured_at'])
+            runners = snap['races'][str(race)]
+            if at <= cutoff and isinstance(runners, dict) and runners:
+                choices.append((at, snap))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not choices:
+        return None
+    # Ambiguous equal-time snapshots are not safely ordered.
+    latest = max(t for t, _ in choices)
+    candidates = [s for t, s in choices if t == latest]
+    if len(candidates) != 1:
+        raise ValueError('ambiguous snapshots')
+    snap = candidates[0]
+    body = json.dumps(snap, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+    return {'captured_at': snap['captured_at'], 'sha256': hashlib.sha256(body).hexdigest(),
+            'runners': snap['races'][str(race)]}
+
+
+def market_probs(quote: dict, runners: list[str]) -> dict[str, float]:
+    if len(runners) != len(set(runners)) or set(quote) != set(runners):
+        raise ValueError('quote and sealed field must match exactly')
+    prices = [quote[n]['Sportsbet-FixedWin'] for n in runners]
+    result = devig.power(prices)
+    return dict(zip(runners, result.probabilities))
+
+
+def fundamental_probs(abilities: dict[str, float], calibration: dict, race_day: str):
+    """Only use a calibration fitted before race day; insufficient yields None."""
+    if calibration.get('status') != 'ok':
+        return None
+    if date.fromisoformat(calibration['fit_until']) >= date.fromisoformat(race_day):
+        raise ValueError('calibration is not strictly prior')
+    runners = list(abilities)
+    if len(runners) < 2 or any(not math.isfinite(float(v)) for v in abilities.values()):
+        raise ValueError('invalid abilities')
+    probs = model_probability.win_probs([abilities[n] for n in runners], calibration['beta_win'])
+    if not all(math.isfinite(float(x)) and x > 0 for x in probs):
+        raise ValueError('invalid calibration')
+    return {n: float(p) for n, p in zip(runners, probs)}
+
+
+def combine(f: dict[str, float] | None, market: dict[str, float], alpha: float, beta: float):
+    if f is None:
+        return None
+    if set(f) != set(market) or len(f) < 2 or not all(math.isfinite(x) for x in (alpha, beta)):
+        raise ValueError('invalid field or coefficients')
+    nums = list(market)
+    if any(not math.isfinite(float(p)) or p <= 0 for p in [*f.values(), *market.values()]):
+        raise ValueError('invalid probability')
+    logits = [alpha * math.log(f[n]) + beta * math.log(market[n]) for n in nums]
+    m = max(logits)
+    weights = [math.exp(x - m) for x in logits]
+    total = sum(weights)
+    return {n: x / total for n, x in zip(nums, weights)}
+
+
+def coefficients(history: list[dict], prior_days: list[str], target_day: str):
+    """Refit every seven race days, using only outcomes before the refit day.
+
+    history entries have day, f, pi and winner; prior_days is the complete
+    observed racing calendar, including days with no usable paired races.
+    """
+    days = sorted(set(prior_days))
+    target = date.fromisoformat(target_day)
+    if any(date.fromisoformat(d) >= target for d in days):
+        raise ValueError('calendar must be strictly prior')
+    if len(days) < 20:
+        return {'alpha': 0.0, 'beta': 1.0, 'version': 'warmup', 'fit_until': None}
+    # At 20 prior days use those 20; at 21–26 reuse the exact same fit.
+    count = 20 + ((len(days) - 20) // 7) * 7
+    fit_until = days[count - 1]
+    train = [r for r in history if r['day'] <= fit_until and r['day'] in days[:count]]
+    if not train:
+        return {'alpha': 0.0, 'beta': 1.0, 'version': 'insufficient_fit', 'fit_until': fit_until}
+    from scipy.optimize import minimize
+    def loss(x):
+        total = 0.0
+        for r in train:
+            p = combine(r['f'], r['pi'], float(x[0]), float(x[1]))
+            if p is None or r['winner'] not in p or p[r['winner']] <= 0:
+                raise ValueError('invalid training race')
+            total -= math.log(p[r['winner']])
+        return total
+    result = minimize(loss, [0.0, 1.0], method='BFGS')
+    if not result.success or not all(math.isfinite(float(v)) for v in result.x):
+        raise ValueError('MLE did not converge')
+    return {'alpha': float(result.x[0]), 'beta': float(result.x[1]),
+            'version': f'mle-{fit_until}', 'fit_until': fit_until}
+
+
+def append_once(path: Path, record: dict) -> bool:
+    """Lock, check the event key, and append exactly once; never rewrite history."""
+    import fcntl
+    if not record.get('meeting') or not record.get('race'):
+        raise ValueError('missing event key')
+    data = (json.dumps(record, sort_keys=True, ensure_ascii=False, allow_nan=False,
+                       separators=(',', ':')) + '\n').encode()
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.seek(0)
+        for line in fh:
+            old = json.loads(line)
+            if (old.get('meeting'), str(old.get('race')), old.get('arm')) == (record['meeting'], str(record['race']), record.get('arm')):
+                return False
+        fh.seek(0, 2)
+        fh.write(data)
+        fh.flush()
+        import os
+        os.fsync(fh.fileno())
+    return True
+
+
+def _read_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with path.open(encoding='utf-8') as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def _status(root: Path, day: str, status: str) -> None:
+    path = root / 'AU_Benter_Stage2_Status.jsonl'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps({'day': day, 'status': status}, sort_keys=True) + '\n')
+
+
+def retry_days(root: Path, day: date) -> list[date]:
+    latest = {r['day']: r['status'] for r in _read_rows(root / 'AU_Benter_Stage2_Status.jsonl')}
+    return sorted([day] + [day - timedelta(days=i) for i in range(1, 8)
+                           if latest.get((day - timedelta(days=i)).isoformat()) == 'offline'])
+
+
+def run_day(day: date | str, *, data_root: Path | None = None,
+            output_root: Path | None = None, log_root: Path | None = None) -> dict:
+    """Reconstruct only observable pre-cutoff inputs; never use results for the field."""
+    import au_early_prices
+    from au_bsp import LOG_ROOT
+    from wongchoi_paths import SnapshotArchiveOffline
+    day_s = day.isoformat() if isinstance(day, date) else date.fromisoformat(day).isoformat()
+    root = Path(data_root) if data_root is not None else model_probability.default_root('au')
+    out = Path(output_root) if output_root is not None else root
+    log_root = Path(log_root) if log_root is not None else LOG_ROOT
+    if not log_root.is_dir():
+        _status(out, day_s, 'offline')
+        return {'day': day_s, 'status': 'offline', 'written': 0}
+    try:
+        history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True)
+        # The filtering is repeated here as a defence against future changes to collect.
+        prior = [r for r in history if r['date'] < day_s]
+        prior = model_probability.current_model_races(
+            prior, 'au', model_probability.model_id('au'), model_probability.au_model_epoch())
+        params = model_probability.params_before(prior, day_s, 'au', warmup=20)
+        core = model_probability._core()
+        meetings = [m for m in model_probability.meeting_list('au', root) if m.name[:10] == day_s]
+        snapshots = []
+        for meeting in meetings:
+            snap, created, cutoff = core.select_prerace_snapshot(meeting, 'au')
+            if snap is not None and created is not None and cutoff is not None:
+                snapshots.append((meeting, Path(snap), created, core.load_prediction_rows(Path(snap), 'au')))
+    except SnapshotArchiveOffline:
+        _status(out, day_s, 'offline')
+        return {'day': day_s, 'status': 'offline', 'written': 0}
+    predictions = out / 'AU_Benter_Stage2.jsonl'
+    results_path = out / 'AU_Benter_Stage2_Results.jsonl'
+    old_predictions = _read_rows(predictions)
+    old_results = _read_rows(results_path)
+    settled = {(r['meeting'], str(r['race'])): r for r in old_results if r.get('day', '') < day_s and r.get('status') == 'matched'}
+    odds_index = au_early_prices.odds_index(root)
+    written = 0
+    for meeting, snap, created, races in snapshots:
+        manifest = snap / 'manifest.json'
+        csvs = sorted(snap.glob('*Auto_Scoring.csv'))
+        hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [manifest, *csvs]}
+        early_path = odds_index.get(meeting.name)
+        early = au_early_prices.early_prices(early_path, day_s) if early_path else {}
+        early_time = None
+        if early_path:
+            for s in json.loads(early_path.read_text(encoding='utf-8')).get('snapshots', []):
+                try:
+                    t = datetime.fromisoformat(s['captured_at'])
+                    if t.tzinfo is None:
+                        t = t.replace(tzinfo=au_early_prices.SYD)
+                    if au_early_prices.before_cutoff(t, day_s) and (early_time is None or t > early_time):
+                        early_time = t
+                except (ValueError, KeyError, TypeError):
+                    continue
+        for race, rows in sorted(races.items()):
+            if len(rows) < 2 or any(x.get('ability_score') is None or not x.get('horse_name') for x in rows):
+                continue
+            names = [x['horse_name'] for x in rows]
+            if len(set(names)) != len(names) or len({x['horse_no'] for x in rows}) != len(rows):
+                continue
+            by_name = {x['horse_name']: x for x in rows}
+            venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
+            bf = betfair_files(log_root, day_s, venue, race, names)
+            if bf['status'] == 'offline':
+                _status(out, day_s, 'offline')
+                return {'day': day_s, 'status': 'offline', 'written': written}
+            arms = []
+            if bf['status'] == 'ok' and created.timestamp() * 1000 <= bf['ts']:
+                arms.append(('bf_t10', bf['pi'], bf))
+            prices = early.get(str(race), {})
+            if early_time and created <= early_time and set(prices) == {str(x['horse_no']) for x in rows}:
+                try:
+                    sp = {x['horse_name']: prices[str(x['horse_no'])] for x in rows}
+                    probs = devig.power(list(sp.values())).probabilities
+                    arms.append(('sb_early', dict(zip(sp, probs)), {'prices': sp, 'captured_at': early_time.isoformat(),
+                                 'odds_path': str(early_path), 'odds_sha256': hashlib.sha256(early_path.read_bytes()).hexdigest()}))
+                except (ValueError, TypeError, OverflowError):
+                    pass
+            for arm, pi, source in arms:
+                abilities = {n: float(by_name[n]['ability_score']) for n in pi}
+                f = fundamental_probs(abilities, params, day_s)
+                if f is None:
+                    continue
+                train = []
+                for old in old_predictions:
+                    result = settled.get((old.get('meeting'), str(old.get('race'))))
+                    if old.get('arm') == arm and old.get('day', '') < day_s and result and result.get('winner') in old.get('pi', {}):
+                        train.append({'day': old['day'], 'f': old['f'], 'pi': old['pi'], 'winner': result['winner']})
+                days = sorted({r['day'] for r in train})
+                coef = coefficients(train, days, day_s)
+                record = {'day': day_s, 'meeting': meeting.name, 'race': race, 'arm': arm,
+                          'f': f, 'pi': pi, 'p': combine(f, pi, coef['alpha'], coef['beta']),
+                          'abilities': abilities, 'params': params, 'coefficients': coef,
+                          'snapshot': str(snap), 'snapshot_created_at': created.isoformat(),
+                          'snapshot_sha256': hashes, 'source': source}
+                written += append_once(predictions, record)
+        # Settlement is deliberately read only after all predictions in this meeting.
+        result_file = core.find_existing_results_file('au', meeting)
+        if result_file:
+            for race, result in core.load_structured_results('au', result_file).items():
+                winners = [x for x in result.get('results', []) if x.get('placing') == 1]
+                if len(winners) != 1:
+                    continue
+                row = winners[0]
+                predicted = races.get(race, [])
+                matches = [x for x in predicted if x['horse_no'] == row.get('horse_no')]
+                name = normalise_name(str(row.get('horse_name') or ''))
+                if len(matches) == 1 and name and name == normalise_name(matches[0]['horse_name']):
+                    append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                'status': 'matched', 'winner': matches[0]['horse_name'], 'sp': row.get('odds')})
+                else:
+                    append_once(results_path, {'day': day_s, 'meeting': meeting.name, 'race': race,
+                                'status': 'unmatched'})
+    _status(out, day_s, 'ok')
+    return {'day': day_s, 'status': 'ok', 'written': written}

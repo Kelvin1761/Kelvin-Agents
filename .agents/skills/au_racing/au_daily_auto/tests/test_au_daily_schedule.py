@@ -2704,3 +2704,20 @@ class TestBatchMergeFallback(unittest.TestCase):
             self.assertEqual(calls[2][calls[2].index('--base-snapshot') + 1], str(root / 'merge-01.json'))
             self.assertEqual(merged, folders)
             self.assertEqual(result, root / 'merge-02.json')
+
+
+def test_benter_retry_exception_does_not_skip_today(monkeypatch):
+    import sys
+    from datetime import date
+    from types import SimpleNamespace
+    calls = []
+    def run_day(day):
+        calls.append(day)
+        if day.day == 15:
+            raise ValueError('retry failed')
+        return {'day': str(day), 'status': 'ok'}
+    fake = SimpleNamespace(retry_days=lambda *a: [date(2026, 12, 15), date(2026, 12, 16)], run_day=run_day)
+    monkeypatch.setitem(sys.modules, 'au_benter_stage2', fake)
+    log = SimpleNamespace(warn=lambda *a: None, step=lambda *a, **k: None)
+    S.step_benter_stage2(log, date(2026, 12, 16))
+    assert calls == [date(2026, 12, 15), date(2026, 12, 16)]

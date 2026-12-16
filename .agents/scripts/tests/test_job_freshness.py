@@ -655,3 +655,21 @@ def test_text_report_shows_slot_error_without_crashing(monkeypatch, capsys):
     assert jf.main([]) == 0
     out = capsys.readouterr().out
     assert "❌ 壞 slot" in out and "slot 格式無效" in out and "正常" in out
+
+
+def test_benter_first_output_deadline_and_offline_streak(tmp_path, monkeypatch):
+    from datetime import timezone
+    monkeypatch.setattr(jf, 'AU_RACING', tmp_path)
+    monkeypatch.setattr(jf, 'check', lambda *a: {'registered': True, 'age_hours': 0, 'fresh': True,
+                        'max_age_hours': 72, 'sleep_hours': 0})
+    def at(day):
+        return datetime.fromisoformat(day + 'T12:00:00+11:00').timestamp()
+    label = 'au-wong-choi.benter-stage2'
+    assert jf.classify(label, 0, at('2026-12-30'))[0] == 'ok'
+    assert jf.classify(label, 0, at('2026-12-31'))[0] == 'warn'
+    path = tmp_path / 'AU_Benter_Stage2_Status.jsonl'
+    rows = [{'day': f'2026-12-{d:02}', 'status': 'offline'} for d in range(20, 25)]
+    path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert jf.classify(label, 0, at('2026-12-24'))[0] == 'warn'
+    path.write_text(path.read_text() + json.dumps({'day': '2026-12-24', 'status': 'ok'}) + '\n')
+    assert jf.classify(label, 0, at('2026-12-24'))[0] == 'ok'

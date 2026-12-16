@@ -735,3 +735,5 @@
 - [EXP-20261216-02](EXP-20261216-02-hkjc-rail-draw-v2.md) — HKJC 欄位×檔位×跑法×當季偏差×場地 dev 探索：6 個 arm 冇一個改善；逐檔 vs 三級變差（+0.00086）→ 檔位分唔係太粗
 - [EXP-20261216-11](EXP-20261216-11-hkjc-samedist-foreign-starts.md) — HKJC 同程及外隊港績修正：兩臂 dev 預先登記，待回放。
 - [EXP-20261216-13](EXP-20261216-13-hkjc-benter-clogit-weights-protocol.md) — HKJC Benter offset 維度及 leaf 權重：**REJECT（Opus 12-16）**，v5.2 Δll −0.00014 [−0.00028,+0.00001]、市場尺 FAIL；擬合權重≈現行 → 權重唔係瓶頸；17 leaf 臂因共線延後。
+- [EXP-20261216-13](EXP-20261216-13-hkjc-benter-clogit-weights-protocol.md) — HKJC Benter offset 維度及 leaf 權重：dev 預先登記，待研究。
+- [EXP-20261216-14](EXP-20261216-14-au-benter-stage2-shadow-protocol.md) — AU Benter 雙截點 shadow 協議；60 個合資格賽日先判。

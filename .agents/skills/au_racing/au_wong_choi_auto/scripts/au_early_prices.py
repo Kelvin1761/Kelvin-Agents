@@ -39,13 +39,16 @@ def odds_index(root: Path | None = None) -> dict[str, Path]:
     return out
 
 
+def before_cutoff(timestamp: datetime, race_date: str) -> bool:
+    return timestamp < datetime.combine(datetime.fromisoformat(race_date).date(), CUTOFF, SYD)
+
+
 def early_prices(path: Path, race_date: str) -> dict[str, dict[str, float]]:
     """→ {場次號: {馬號: 獨贏價}}，用賽日 10:30（悉尼）前最後一張快照。"""
     try:
         snaps = json.loads(path.read_text(encoding="utf-8")).get("snapshots") or []
     except (OSError, ValueError):
         return {}
-    cutoff = datetime.combine(datetime.fromisoformat(race_date).date(), CUTOFF, SYD)
     best = None
     for s in snaps:
         try:
@@ -54,7 +57,7 @@ def early_prices(path: Path, race_date: str) -> dict[str, dict[str, float]]:
             continue
         if t.tzinfo is None:
             t = t.replace(tzinfo=SYD)
-        if t < cutoff and (best is None or t > best[0]):
+        if before_cutoff(t, race_date) and (best is None or t > best[0]):
             best = (t, s.get("races") or {})
     if best is None:
         return {}
