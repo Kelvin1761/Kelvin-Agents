@@ -3580,11 +3580,18 @@ test('L200C shadow chip requires a measured value', () => {
   assert.equal(renderL200c({l200c_delta: 0}), '');
 });
 
-test('Benter shadow chip shows only complete valid values', () => {
+test('Benter rates show both lines and handle missing values', () => {
   const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
-  const match = html.match(/function renderBenterShadow\(horse\) \{[\s\S]*?\n\}/);
-  const render = vm.runInNewContext(`(${match[0]})`);
+  const match = html.match(/function renderBenterRates\(row\) \{[\s\S]*?\n\}/);
+  const render = vm.runInNewContext(`(${match[0]})`, {esc: value => value});
+  const win = {model: 0.12, market: 0.15, combined: 0.14, calibration: 'warmup'};
+  const place = {model: 0.38, market: 0.41, combined: 0.4, k: 3, arm: 'bf_place_t10'};
+  const output = render({benter_stage2: win, benter_place_stage2: place});
+  assert.match(output, /勝 模型12%｜市場15%｜合併14%/);
+  assert.match(output, /位 模型38%｜市場41%｜合併40%/);
+  assert.match(output, /K=3/);
+  assert.match(output, /Shadow・未驗證・未入分/);
+  assert.match(render({hkjc_benter_stage2: win}), /位 模型—｜市場—｜合併—/);
+  assert.match(render({benter_stage2: {...win, market: null}}), /市場—/);
   assert.equal(render({}), '');
-  assert.equal(render({benter_stage2: {combined: 0.4, market: null, model: 0.5}}), '');
-  assert.match(render({benter_stage2: {combined: 0.4, market: 0.3, model: 0.5}}), /Benter 合併 40.0%（市場 30.0%・模型 50.0%）· Shadow・未入分/);
 });
