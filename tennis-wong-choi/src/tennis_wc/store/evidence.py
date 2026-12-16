@@ -48,6 +48,9 @@ def freeze_context(context: dict, feed_key, feed_name, feed_selection, feed_line
                     and quote["selection_name"] == feed_selection and quote["line"] == feed_line):
                 candidates.append(quote)
     evidence["quote"] = candidates[0] if len(candidates) == 1 else None
+    # Preserve the exact input slate, including response identifiers and timestamps.
+    # A pair is not assumed to share a response; consumers must verify raw_response_id.
+    evidence["pricing_quotes"] = context.get("_quotes", [])
     evidence["quote_status"] = "OBSERVED" if evidence["quote"] else "UNVERIFIED"
     return json.dumps(evidence, sort_keys=True, allow_nan=False)
 
