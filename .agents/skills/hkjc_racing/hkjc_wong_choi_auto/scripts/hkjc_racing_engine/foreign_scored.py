@@ -2,6 +2,7 @@
 FOREIGN_SCORE_LIVE = True
 FOREIGN_PROVENANCE = 'foreign_scored'
 FOREIGN_HK_STANDARD = True
+import os
 import re
 
 from . import dimensions, distance_move, margins, scoring, tags
@@ -41,11 +42,38 @@ def _import_category(horse):
     return ''
 
 
-def hk_starts(horse):
+def hk_starts(horse, *, _legacy=False):
     """在港正式出賽場數；有任一本地出賽紀錄（>0 或本地近績字串）即回正數。"""
     if not isinstance(horse, dict):
         return 0
     data = horse.get('_data') or {}
+    unverified = 'HISTORY_UNVERIFIED' in (str(horse.get('career_tag') or ''), str(data.get('career_tag') or ''))
+    if not _legacy and os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') != '0' and not unverified:
+        # Explicit HK counts take precedence over total_starts, which may include overseas rows.
+        # A local race record contradicting zero wins over an unverified zero.
+        form = str(horse.get('last_6_finishes') or data.get('last_6_finishes') or '').strip()
+        detail = str(data.get('recent_6_detail') or horse.get('recent_6_detail') or '')
+        local_n = len([x for x in re.findall(r'\d+', form) if int(x) > 0])
+        local_n = max(local_n, len(re.findall(r'第\d+仗\(', detail)))
+        for source in (horse, data):
+            if source.get('hk_starts_source') != 'facts_hk_starts':
+                continue
+            val = source.get('hk_starts')
+            if val is not None and str(val).strip() != '':
+                try:
+                    n = int(str(val))
+                    if n >= 0:
+                        selected = max(n, local_n)
+                        flags = horse.get('fix_flags') or {}
+                        if selected != hk_starts(horse, _legacy=True):
+                            flags = horse.setdefault('fix_flags', {})
+                            flags['foreign_starts_fixed'] = True
+                            flags.pop('samedist_fixed', None)
+                        else:
+                            flags.pop('foreign_starts_fixed', None)
+                        return selected
+                except (ValueError, TypeError):
+                    pass
     for val in (horse.get('hk_starts'), data.get('hk_starts'),
                 horse.get('career_race_starts'), data.get('total_starts')):
         if val is not None and str(val).strip() != '':

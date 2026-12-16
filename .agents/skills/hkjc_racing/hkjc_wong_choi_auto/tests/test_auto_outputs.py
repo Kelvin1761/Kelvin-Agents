@@ -768,7 +768,7 @@ class AutoOutputTests(unittest.TestCase):
                 "energy_trend": "103→100→100→102→102→102 → 趨勢: 穩定",
                 "l400_trend": "23.17→23.55→22.42→22.22→23.04→23.50 → 趨勢: 波動",
                 "engine_type": "漸進加速型 | 信心: 中 | 依據: 近6場全段速剖面 3/6 場漸進加速型",
-                "best_distance": "1650m | 今仗 1650m = 同程適配",
+                "best_distance": "1650m | 今仗 1650m = 3場 (1-0-2)",  # 12-13 同程修正：要真實場數格式先加分
             }
         }
         scorer = SpeedScorer(horse, {"distance": "1650m"})

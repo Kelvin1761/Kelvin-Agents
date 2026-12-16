@@ -58,6 +58,10 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("fix1213_s", "12-13 同程修正撤回監察", "EXP-20261216-11", "fix1213", 40,
+                since="2026-12-17", extra={"fix": "samedist"}, action="CI 上界 < 0 撤回同拆標籤；否則保留，交 Kelvin 決定"),
+    ForwardTest("fix1213_f", "12-13 外隊港績修正撤回監察", "EXP-20261216-11", "fix1213", 60,
+                since="2026-12-17", extra={"fix": "foreign"}, action="60 匹或 2027-07-31 先到判；CI 上界 < 0 撤回同拆標籤"),
     ForwardTest("l200c_shadow", "上仗末段 200 米 C 臂（shadow）", "EXP-20261216-10", "l200c", 1000,
                 since="2026-12-16", action="配對 Δlog-loss 同場內 AUC；結果由 Kelvin 決定"),
     # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
@@ -738,7 +742,7 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged:
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
-                "note": judged.get("line", ""),
+                "note": judged.get("line", ""), "verdict": judged.get("verdict"),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
@@ -769,12 +773,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if count >= test.minimum and gate_status and gate_status not in {"collecting", "pending", "not_ready"}:
             return {"count": count, "minimum": test.minimum, "status": "decided",
                     "note": note, "verdict": str(gate_status), "first_enough_notify": True}
-    elif test.kind == "l200c":
-        item = (tracker.get("l200c_progress") or {}).get(test.key, {})
+    elif test.kind in {"l200c", "fix1213"}:
+        item = (tracker.get("fix1213_progress" if test.kind == "fix1213" else "l200c_progress") or {}).get(test.key, {})
         if item.get("error"):
             return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
         count = item.get("count", 0)
-        note = "已核實賽前快照、shadow 及賽果配對"
+        note = "已核實賽前快照及賽果配對" if test.kind == "fix1213" else "已核實賽前快照、shadow 及賽果配對"
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
         if test.extra.get("count_filter") == "group":
@@ -888,14 +892,14 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c"} and (first_decided or marker == "ready")
+        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
         if paired_notification:
             if paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c"}:
+        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -929,7 +933,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             print(f"forward 通知失敗：{test.key}: {type(exc).__name__}: {exc}")
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} else "場",
+        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key == "fix1213_s" else "場",
                                    status={"unknown": "error"}.get(i["status"], i["status"]),
                                    note=i["note"] or (t.action if i["status"] == "ready" else ""),
                                    verdict=i.get("verdict"))
@@ -1004,6 +1008,30 @@ def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     if not (folder / ".complete").is_file():
         folder = out_dir / test.experiment
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
+
+
+def _judge_fix1213(test, tracker, root, stamp):
+    judged = tracker.setdefault("judged", {})
+    if test.key in judged:
+        return
+    progress = tracker.setdefault("fix1213_progress", {})
+    try:
+        import hkjc_fix1213_forward as fix
+        scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_racing_engine import live_priors
+        today = live_priors.hk_today().isoformat()
+        result = fix.evaluate(fix.collect(root, today), test.extra["fix"], today)
+        progress[test.key] = {"count": result["count"]}
+        if "verdict" not in result:
+            return
+        decision = "建議撤回修正及拆標籤（等 Kelvin 決定）" if result["verdict"] == "withdraw" else "保留試上線"
+        line = (f"{test.label}：{result['days']} 賽日、{result['horses']} 匹次，"
+                f"殘差 {result['mean']:+.4f}，95% CI {result['ci']} → {decision}")
+        judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+    except Exception as exc:
+        progress[test.key] = {"error": f"評估失敗，未凍結：{type(exc).__name__}: {exc}"}
 
 
 def _judge_l200c(test, tracker, root, stamp):

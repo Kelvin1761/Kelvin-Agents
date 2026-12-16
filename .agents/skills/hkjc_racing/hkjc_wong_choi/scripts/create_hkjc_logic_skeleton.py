@@ -1550,6 +1550,7 @@ def build_skeleton(
     # inject 寫出嚟嘅格式係「生涯標記: `TAG` (香港出賽 N 場)」；舊 regex 港賽N 永遠 match 唔到
     hk_starts_m = re.search(r'香港出賽\s*(\d+)\s*場', horse_block) or re.search(r'港賽\s*(\d+)', horse_block)
     hk_starts = int(hk_starts_m.group(1)) if hk_starts_m else starts
+    hk_starts_source = 'facts_hk_starts' if hk_starts_m and '`HISTORY_UNVERIFIED`' not in horse_block else 'fallback_total_starts'
     text_hints_debut = '新馬' in horse_block or '首出' in horse_block or '(無往績記錄)' in horse_block
     # Hard guard: a horse with actual starts > 0 is NEVER a debut
     is_debut = text_hints_debut and hk_starts == 0 and starts == 0
@@ -1781,6 +1782,7 @@ def build_skeleton(
             'career_tag': career_tag,
             'career_stage_label': career_stage_label or '標準馬',
             'hk_starts': hk_starts,
+            'hk_starts_source': hk_starts_source,
             'trackwork_digest': tw_line,
             'trackwork_instruction': tw_instruction,
             'medical_flags': med_str,
@@ -1882,6 +1884,7 @@ def build_skeleton(
         'debut_trial_signal': '[FILL: weak/medium/strong/extreme]' if is_debut else '',
         'is_import': is_import,
         'hk_starts': hk_starts,
+        'hk_starts_source': hk_starts_source,
     }
 
 
