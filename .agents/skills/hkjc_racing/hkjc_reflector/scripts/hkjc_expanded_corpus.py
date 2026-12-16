@@ -41,6 +41,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[5]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
+DAILY = Path(__file__).resolve().parents[2] / "hkjc_daily_auto"
+if str(DAILY) not in sys.path:
+    sys.path.insert(0, str(DAILY))
+from hkjc_result_position import result_position  # noqa: E402
 
 BRAND_RE = re.compile(r"\(([A-Z]\d{3})\)")
 DIST_RE = re.compile(r"(\d{3,4})米")
@@ -210,8 +214,8 @@ def build(root: Path, out: Path) -> int:
                 runners = []
                 for row in race["results"]:
                     brand = BRAND_RE.search(str(row.get("horse_name") or ""))
-                    pos = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(row.get("pos") or "").strip())
-                    runners.append((row, brand.group(1) if brand else None, int(pos.group(1)) if pos else None))
+                    pos = result_position(row.get("pos"))
+                    runners.append((row, brand.group(1) if brand else None, pos))
                 finishers = [r for r in runners if r[2]]
                 n = len(finishers)
                 if n < 4:

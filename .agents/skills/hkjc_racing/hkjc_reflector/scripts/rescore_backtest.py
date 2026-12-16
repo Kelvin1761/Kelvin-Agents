@@ -45,9 +45,12 @@ if hasattr(sys.stdout, "reconfigure"):
 _ENGINE = Path(__file__).resolve().parents[2] / "hkjc_wong_choi_auto" / "scripts" / "hkjc_racing_engine"
 _AUTO = _ENGINE.parent
 _REPO = Path(__file__).resolve().parents[5]
+_DAILY = Path(__file__).resolve().parents[2] / "hkjc_daily_auto"
 sys.path.insert(0, str(_AUTO))
 sys.path.insert(0, str(_ENGINE.parent))
 sys.path.insert(0, str(_REPO))
+sys.path.insert(0, str(_DAILY))
+from hkjc_result_position import result_position  # noqa: E402
 from hkjc_racing_engine.engine_core import RacingEngine  # noqa: E402
 from hkjc_auto_orchestrator import _apply_sip_enhancements, _enrich_horse_headers  # noqa: E402
 from hkjc_racing_engine.renderer import ensure_verdict  # noqa: E402
@@ -83,9 +86,9 @@ def load_results(path: Path):
             try:
                 # Official results annotate ties, e.g. "3 平頭馬". They are
                 # finishers too; dropping them changes capture and field size.
-                position = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(row["pos"]).strip())
-                if position and int(position.group(1)) > 0:
-                    rr[int(row["horse_no"])] = int(position.group(1))
+                position = result_position(row["pos"])
+                if position is not None:
+                    rr[int(row["horse_no"])] = position
             except (KeyError, TypeError, ValueError):
                 continue
         if rr:
