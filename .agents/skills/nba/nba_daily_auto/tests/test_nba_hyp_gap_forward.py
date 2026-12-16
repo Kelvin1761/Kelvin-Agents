@@ -83,3 +83,19 @@ def test_review_and_evaluator_share_five_pp_boundary():
     import post_review_sports as review
     assert review._gap_band_open(-.05 + 5e-10) == '模型低過模型時隱含 ≥5pp'
     assert review._gap_band_open(-.05 + 2e-9) == '同模型時隱含 ±5pp'
+
+
+def test_midband_supported_board_numbers_and_summary(monkeypatch):
+    import nba_forward_tracker as tracker
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'H_MIDBAND')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    verdict = tracker._verdict({'test': test.test, 'verdict': 'supported'})
+    assert verdict == 'SUPPORTED'
+    item = {'days': 30, 'flagged_legs': 3300,
+            'checkpoint': {'days': 30, 'flagged_legs': 3205},
+            'ready': True, 'verdict': verdict}
+    board = tracker._board_row(tracker._forward_board(), test, item)
+    assert board['status'] == 'decided' and board['verdict'] == 'SUPPORTED'
+    assert '3300/3205 腿' in tracker.summary_line({test.key: item})
+    assert '殘差' in tracker._numbers(test, {'n_legs': 3300, 'days': 30,
+                                             'primary_delta': .01, 'ci95': [.001, .02]})
