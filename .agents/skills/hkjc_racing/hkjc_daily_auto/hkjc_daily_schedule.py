@@ -483,6 +483,67 @@ def create_prediction_snapshot(meeting_dir: Path, *, at: datetime | None = None)
                 raise
 
 
+def write_l200c_shadow(meeting_dir: Path, snapshot: Path, *, table_path: Path | None = None, at: datetime | None = None) -> Path:
+    """Freeze the separate shadow beside snapshots, before the first race starts."""
+    scripts = PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_racing_engine.last200 import shadow_features
+    from hkjc_shadow_monitor import _first_post_time
+
+    captured = at or now_local()
+    post = _first_post_time(meeting_dir)
+    if post is None or captured.tzinfo is None or post.tzinfo is None or captured >= post:
+        raise ValueError("L200C shadow capture time is not verifiably before first post")
+    race_date = meeting_dir.name[:10]
+    date.fromisoformat(race_date)
+    table_path = table_path or (Path(HK_RACING) / "HKJC_Sections" / "last200.json")
+    table = json.loads(table_path.read_text(encoding="utf-8"))
+    if not isinstance(table.get("horses"), dict):
+        raise ValueError("invalid L200C observations")
+    manifest_raw = (snapshot / "manifest.json").read_bytes()
+    manifest = json.loads(manifest_raw)
+    if manifest.get("immutable_prediction_snapshot") is not True:
+        raise ValueError("snapshot is not immutable")
+    expected = {row["name"]: row["sha256"] for row in manifest["files"]}
+    races = {}
+    for path in sorted(snapshot.glob("Race_*_Logic.json")):
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected.get(path.name):
+            raise ValueError("snapshot logic hash mismatch")
+        match = re.fullmatch(r"Race_(\d+)_Logic\.json", path.name)
+        if match:
+            horses = json.loads(raw).get("horses") or {}
+            features = shadow_features(horses, race_date, table)
+            for item in features.values():
+                record = item.get("last200") or {}
+                item["has_value"] = record.get("c") is not None
+                item["source_date"] = record.get("date")
+            races[match.group(1)] = features
+    if not races:
+        raise ValueError("snapshot has no races")
+    payload = {"version": 1, "snapshot": snapshot.name,
+               "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
+               "captured_at": captured.isoformat(), "races": races}
+    target = meeting_dir / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Never replace an earlier decision, including on unchanged snapshot reruns.
+    encoded = (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    fd, tmp = tempfile.mkstemp(prefix=".l200c-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(encoded)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            pass
+    finally:
+        os.unlink(tmp)
+    return target
+
+
 def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None = None) -> Path:
     """Create an immutable pre-race snapshot; identical reruns reuse the last one."""
     if snapshot_offload_marker(meeting_dir, "Prediction_Snapshots").is_file():
@@ -1362,6 +1423,10 @@ def _run_prerace_impl(
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
+    try:
+        write_l200c_shadow(meeting_dir, snapshot)
+    except Exception as exc:  # shadow is observational and must not block scoring
+        log(f"⚠️ L200C shadow 寫入失敗：{type(exc).__name__}: {exc}")
     try:
         with timed_prerace_step("evidence"):
             evidence = record_prediction_decision_if_configured(

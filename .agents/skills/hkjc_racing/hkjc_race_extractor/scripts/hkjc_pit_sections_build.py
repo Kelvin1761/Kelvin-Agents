@@ -391,6 +391,27 @@ def write(table: dict) -> Path:
     return p
 
 
+def write_last200(parsed: Path = PARSED) -> Path:
+    """Persist HKJC sectional observations; missing splits remain explicit."""
+    sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    from hkjc_racing_engine.last200 import race_features
+
+    horses: dict[str, list] = {}
+    with gzip.open(parsed, "rt", encoding="utf-8") as source:
+        for line in source:
+            race = json.loads(line)
+            for code, feature in race_features(race.get("horses") or []).items():
+                horses.setdefault(code, []).append({"date": race["date"], "race_no": race.get("race_no"), **feature})
+    for records in horses.values():
+        records.sort(key=lambda record: (record["date"], record.get("race_no") or 0))
+    p = out_path().with_name("last200.json")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": 1, "horses": horses}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+    return p
+
+
 def notify(msg: str) -> None:
     try:
         sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
@@ -421,6 +442,7 @@ def update() -> int:
             return 1
     table = build(load_rows())
     p = write(table)
+    write_last200()
     write_debut(debut_events())
     mh = market_history_table()
     write_market_history(mh)
@@ -446,6 +468,7 @@ def main() -> int:
         return update()
     table = build(load_rows())
     print(f"標準季 {table['seasons']}；當日快慢 {len(table['variant'])}；到 {table['last_date']} → {write(table)}")
+    print(f"末段 200 米資料 → {write_last200()}")
     mh = market_history_table()
     print(f"上仗賠率表 {len(mh['horses'])} 匹、到 {mh['last_date']} → {write_market_history(mh)}")
     rs = run_style_table()
