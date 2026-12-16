@@ -185,7 +185,11 @@ def _logic_needs_refresh(facts_path: Path, logic_path: Path, horse_nums: list[in
         return True
     expected = {str(num) for num in horse_nums}
     actual = {str(num) for num in horses}
-    return expected != actual
+    return expected != actual or any(
+        not isinstance(h, dict) or not h.get("hk_starts_source")
+        or not isinstance(h.get("_data"), dict) or not h["_data"].get("hk_starts_source")
+        for h in horses.values()
+    )
 
 
 def _generate_logic(target_dir: Path, skip_logic: bool, workers: int = 1) -> None:

@@ -1243,6 +1243,7 @@ class HKJCAutoOrchestrator:
         foreign_shadow.truncate_foreign_overseas_rows(horses, race_context.get("race_date"))
 
         for h_num, h_obj in horses.items():
+            h_obj.pop("fix_flags", None)
             h_name = h_obj.get("horse_name", "Unknown")
             print(f"   - Scoring Horse {h_num}: {h_name}")
 
