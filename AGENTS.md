@@ -449,6 +449,7 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
   只做評估基準或結算，唔准倒灌揀注。dashboard 標「Shadow・未入分」，上真錢要過市場尺 A（Δll 下界 >0）同 Kelvin 拍板。
   回測取賠率一定要最早快照（tennis：`MIN(id)`，後面嘅係走地價）；**賽馬第二階段例外**：可以用預先登記嘅決策截點快照
   （例如開跑前 10 分鐘最後一張），截點要喺睇結果之前寫低，唔准事後揀價。
+  **入位延伸（Kelvin 2026-12-16 批「分開兩行＋開入位 arm」）**：同一規則套用入位率 —— `p = σ(α·logit 模型入位率 + β·logit 去水位置市場率 + δ_場)`（δ 令全場總和 = 派位數），AU arm `bf_place_t10`／`sb_place_early`（EXP-20261216-19）、HKJC `hkjc_pla_t10`（EXP-20261217-01）。**賽前預覽**（`au_benter_preview.py`／`hkjc_benter_preview.py`）同封印共用 `compute_stage2`，只寫獨立預覽檔、唔准入 forward／擬合／評分，dashboard 標「賽前預覽」；forward 一律用官方賽果重核。
 - **唔准只針對最近一日／一個場次去調。** 單日結果冇功效。
 - **優先睇 out-of-sample。** dev + 時間 fold 揀，holdout 只做最後確認。
 - **保住可重現性。** 記低命令、dataset 路徑、commit hash。改評分 code 之前
