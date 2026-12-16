@@ -25,8 +25,7 @@ def test_first_threshold_and_bootstrap():
 
 def test_deadline_and_empty():
     assert fix.evaluate(sample(3), 'foreign', '2027-07-31')['trigger'] == '2027-07-31'
-    with pytest.raises(ValueError):
-        fix.evaluate({}, 'foreign', '2027-07-31')
+    assert 'verdict' not in fix.evaluate({}, 'foreign', '2027-07-31')
 
 
 def test_offline_never_freezes(monkeypatch, tmp_path):
@@ -36,3 +35,13 @@ def test_offline_never_freezes(monkeypatch, tmp_path):
     tracker._judge_fix1213(test, state, tmp_path, lambda: 'now')
     assert test.key not in state['judged']
     assert 'offline' in state['fix1213_progress'][test.key]['error']
+
+
+def test_sparse_waits_then_recovers_after_deadline():
+    days = {f'2027-07-{day:02d}': {} for day in range(1, 31)}
+    days['2027-07-01'] = {'foreign': [-0.5]}
+    assert 'verdict' not in fix.evaluate(days, 'foreign', '2027-07-31')
+    days['2027-08-01'] = {'foreign': [-0.5]}
+    result = fix.evaluate(days, 'foreign', '2027-08-01')
+    assert result['verdict'] == 'withdraw'
+    assert result['trigger'] == '2027-07-31'

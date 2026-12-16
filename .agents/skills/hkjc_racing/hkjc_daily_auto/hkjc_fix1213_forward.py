@@ -50,30 +50,31 @@ def collect(root, today):
 def evaluate(days, kind, today):
     selected, values, trigger = [], [], None
     for day in sorted(days):
-        if kind == 'foreign' and day > DEADLINE:
+        if day > today:
             break
         selected.append(day)
         values.extend(days[day].get(kind, []))
-        if (kind == 'samedist' and len(selected) >= 40) or (kind == 'foreign' and len(values) >= 60):
+        if trigger is None and ((kind == 'samedist' and len(selected) >= 40)
+                                or (kind == 'foreign' and len(values) >= 60)):
             trigger = day
+        if trigger is None and kind == 'foreign' and day >= DEADLINE:
+            trigger = DEADLINE
+        if trigger and sum(bool(days[d].get(kind, [])) for d in selected) >= 2:
             break
     if kind == 'foreign' and not trigger and today >= DEADLINE:
         trigger = DEADLINE
     count = len(selected) if kind == 'samedist' else len(values)
     result = {'count': count, 'days': len(selected), 'horses': len(values)}
-    if not trigger:
-        return result
     grouped = [days[d].get(kind, []) for d in selected]
-    if not values:
-        raise ValueError('無受影響馬，不能計算信賴區間')
+    if not trigger or sum(bool(v) for v in grouped) < 2:
+        return result
     sums = np.array([sum(v) for v in grouped])
     ns = np.array([len(v) for v in grouped])
     rng = np.random.default_rng(20261216)
     idx = rng.integers(0, len(grouped), size=(5000, len(grouped)))
     denominators = ns[idx].sum(axis=1)
-    if np.any(denominators == 0):
-        raise ValueError('bootstrap 抽到沒有受影響馬的樣本，暫不判')
-    ci = np.quantile(sums[idx].sum(axis=1) / denominators, [.025, .975])
+    valid = denominators > 0
+    ci = np.quantile(sums[idx].sum(axis=1)[valid] / denominators[valid], [.025, .975])
     if not np.isfinite(ci).all():
         raise ValueError('信賴區間非有限數值')
     return {**result, 'trigger': trigger, 'mean': float(sums.sum() / ns.sum()),

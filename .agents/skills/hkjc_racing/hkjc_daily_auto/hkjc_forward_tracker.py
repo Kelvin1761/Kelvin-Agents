@@ -1011,15 +1011,17 @@ def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
 
 
 def _judge_fix1213(test, tracker, root, stamp):
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
     judged = tracker.setdefault("judged", {})
     if test.key in judged:
         return
     progress = tracker.setdefault("fix1213_progress", {})
     try:
         import hkjc_fix1213_forward as fix
-        today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date().isoformat()
+        scripts = Path(__file__).resolve().parents[1] / "hkjc_wong_choi_auto" / "scripts"
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_racing_engine import live_priors
+        today = live_priors.hk_today().isoformat()
         result = fix.evaluate(fix.collect(root, today), test.extra["fix"], today)
         progress[test.key] = {"count": result["count"]}
         if "verdict" not in result:

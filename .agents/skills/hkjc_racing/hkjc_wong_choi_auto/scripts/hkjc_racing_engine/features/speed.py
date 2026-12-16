@@ -256,7 +256,7 @@ class SpeedScorer(BaseScorer):
             unproven = "未跑過" in distance_text or (fix and bool(count and int(count.group(1)) == 0))
             old_match = f"今仗 {distance}m =" in distance_text
             zero_starts = bool(count and int(count.group(1)) == 0) or bool(re.search(rf"今仗\s*{re.escape(distance)}m\s*=\s*未跑過", distance_text))
-            if fix and old_match and zero_starts and not matched:
+            if fix and old_match and zero_starts and not matched and not (self.horse_data.get("fix_flags") or {}).get("foreign_starts_fixed"):
                 self.horse_data.setdefault("fix_flags", {})["samedist_fixed"] = True
             if matched:
                 self.route_fit = (scoring.SPEED_MICRO_WEIGHTS.get("dist_match_bonus", 1.5), f"今程 {distance}m 跑過")

@@ -42,13 +42,13 @@ def _import_category(horse):
     return ''
 
 
-def hk_starts(horse):
+def hk_starts(horse, *, _legacy=False):
     """在港正式出賽場數；有任一本地出賽紀錄（>0 或本地近績字串）即回正數。"""
     if not isinstance(horse, dict):
         return 0
     data = horse.get('_data') or {}
     unverified = 'HISTORY_UNVERIFIED' in (str(horse.get('career_tag') or ''), str(data.get('career_tag') or ''))
-    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') != '0' and not unverified:
+    if not _legacy and os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') != '0' and not unverified:
         # Explicit HK counts take precedence over total_starts, which may include overseas rows.
         # A local race record contradicting zero wins over an unverified zero.
         form = str(horse.get('last_6_finishes') or data.get('last_6_finishes') or '').strip()
@@ -64,12 +64,13 @@ def hk_starts(horse):
                     n = int(str(val))
                     if n >= 0:
                         selected = max(n, local_n)
-                        try:
-                            old_total = float(data.get('total_starts'))
-                        except (TypeError, ValueError):
-                            old_total = None
-                        if old_total is not None and selected != old_total:
-                            horse.setdefault('fix_flags', {})['foreign_starts_fixed'] = True
+                        flags = horse.get('fix_flags') or {}
+                        if selected != hk_starts(horse, _legacy=True):
+                            flags = horse.setdefault('fix_flags', {})
+                            flags['foreign_starts_fixed'] = True
+                            flags.pop('samedist_fixed', None)
+                        else:
+                            flags.pop('foreign_starts_fixed', None)
                         return selected
                 except (ValueError, TypeError):
                     pass

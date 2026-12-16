@@ -46,15 +46,15 @@ def test_flags_and_csv_and_tags(monkeypatch):
              '_data': {'best_distance': '1400m | 今仗 1200m = 0場', 'total_starts': 10}}
     SpeedScorer(horse, {'distance': '1200m'}).compute()
     assert foreign_scored.hk_starts(horse) == 0
-    assert horse['fix_flags'] == {'samedist_fixed': True, 'foreign_starts_fixed': True}
+    assert horse['fix_flags'] == {'foreign_starts_fixed': True}
     horse['python_auto'] = {}
     logic = {'race_analysis': {}, 'horses': {'1': horse}}
     row = next(csv.DictReader(io.StringIO(renderer.render_race_csv(logic))))
     assert set(row['fix_flags'].split(',')) == set(horse['fix_flags'])
     chips = tags.horse_tags('1', horse, {}, runs=[], meta={})['note']
     selected = [t for t in chips if t['key'] in horse['fix_flags']]
-    assert len(selected) == 2
-    assert all('此修正影響呢匹馬嘅輸入' in t['why'] for t in selected)
+    assert len(selected) == 1
+    assert 'dev 期無法量度' in selected[0]['why']
 
 
 def test_no_flags_without_local_trigger(monkeypatch):
@@ -65,3 +65,17 @@ def test_no_flags_without_local_trigger(monkeypatch):
     SpeedScorer(horse, {'distance': '1200m'}).compute()
     foreign_scored.hk_starts(horse)
     assert not horse.get('fix_flags')
+
+
+def test_foreign_flag_compares_legacy_and_wins_over_samedist(monkeypatch):
+    monkeypatch.delenv('WC_HKJC_FIX_FOREIGN_STARTS', raising=False)
+    h = {'hk_starts': 2, 'hk_starts_source': 'facts_hk_starts', '_data': {'total_starts': 10}}
+    assert foreign_scored.hk_starts(h) == 2
+    assert not h.get('fix_flags')
+    h['hk_starts'] = 0
+    h['fix_flags'] = {'samedist_fixed': True}
+    assert foreign_scored.hk_starts(h) == 0
+    assert h['fix_flags'] == {'foreign_starts_fixed': True}
+    h['_data']['best_distance'] = '1400m | 今仗 1200m = 0場'
+    SpeedScorer(h, {'distance': '1200m'}).compute()
+    assert h['fix_flags'] == {'foreign_starts_fixed': True}

@@ -1041,7 +1041,9 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
     fix_flags = horse.get("fix_flags") or {}
     fix_tags = [
         _tag(key, label, "note", scored=True,
-             why="12-13 bug 修正；dev 回放中性（EXP-20261216-11）；forward 監察中。此修正影響呢匹馬嘅輸入。")
+             why=("12-13 bug 修正；dev 期無法量度（EXP-20261216-11）；forward 監察中"
+                  if key == "foreign_starts_fixed" else
+                  "12-13 bug 修正；dev 回放中性（EXP-20261216-11）；forward 監察中。此修正影響呢匹馬嘅輸入。"))
         for key, label in (("samedist_fixed", "同程修正・試上線"),
                            ("foreign_starts_fixed", "外隊馬港績修正・試上線"))
         if fix_flags.get(key)
