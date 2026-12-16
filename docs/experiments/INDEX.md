@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261216-09](EXP-20261216-09-tennis-live-max20-shadow.md) | 2026-12-16 | Tennis | 現役候選池加 20pp 分歧上限 | **預先登記**：紙上 shadow，600 中期、2,500 判 |
 | [EXP-20261216-08](EXP-20261216-08-au-lpos-live-forward-protocol.md) | 2026-12-16 | AU | Lpos 試上線 forward 撤回監察 | **實作未完成**：2,500 場、v3 fixed_rule；未開始收數 |
 | [EXP-20261216-06](EXP-20261216-06-au-formline-reentry-power.md) | 2026-12-16 | AU | 賽績線重新入分 | **未開（功效不足）**：理想訊號 PASS 0.2；sb_horse_index 唔係 as-of，備份 CSV 可做 |
 | [EXP-20261216-05](EXP-20261216-05-au-combo-zero-place.md) | 2026-12-16 | AU | 合作過零上名配搭 | **未開（功效不足）**：理想訊號 PASS 0.4（gap 2.5pp）；姓名漏配 0.04% 唔係成因 |

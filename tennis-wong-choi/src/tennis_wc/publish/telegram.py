@@ -221,6 +221,25 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     with get_connection() as conn:
         for arm in featured_shadow.ARMS.values():
+            if arm.name == "live_max20":
+                cmp = featured_shadow.live_max20_comparison(conn)
+                n = cmp["shadow"]["settled"]
+                state = json.loads(state_path.read_text()) if state_path.exists() else {}
+                milestone = next((m for m in (featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL)
+                                  if n >= m and f"live_max20:{m}" not in state), None)
+                if milestone is None or (milestone == featured_shadow.LIVE_MAX20_FINAL and cmp["verdict"] is None):
+                    out[arm.name] = None
+                    continue
+                verdict = "中期描述，未判決" if milestone == featured_shadow.LIVE_MAX20_INTERIM else cmp["verdict"]
+                message = (f"🎾 live_max20 紙上 shadow {milestone} 注：{verdict}；"
+                           f"同日配對 ROI 差 {cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
+                           f"ECE shadow/live {cmp['ece_shadow']}/{cmp['ece_live']}。EXP-20261216-09，等 Kelvin 決定。")
+                if notify(message, audience="primary"):
+                    state[f"live_max20:{milestone}"] = {"verdict": verdict, "settled": n, "comparison": cmp,
+                                                          "sent_at": datetime.now().isoformat()}
+                    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+                out[arm.name] = verdict
+                continue
             if arm.name == "no_odds_cap":
                 inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)
                 cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
@@ -446,6 +465,14 @@ def publish_forward_board(log_dir: Path) -> int:
                                          f"no_data_gate:{featured.GATE_FINAL_VERDICT}"),
                            **perf_fields(gp, lambda _p: featured.gate_display_verdict(gate_cmp, state))))
         for arm in featured_shadow.ARMS.values():
+            if arm.name == "live_max20":
+                cmp = featured_shadow.live_max20_comparison(conn)
+                key = f"live_max20:{featured_shadow.LIVE_MAX20_FINAL}"
+                rows.append(fb.row("shadow_live_max20", arm.label, arm.experiment,
+                                   count=cmp["shadow"]["settled"], minimum=featured_shadow.LIVE_MAX20_FINAL,
+                                   unit="注", status=status(cmp["shadow"]["settled"], featured_shadow.LIVE_MAX20_FINAL, key),
+                                   verdict=state.get(key, {}).get("verdict")))
+                continue
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）
             if arm.name == "no_odds_cap":

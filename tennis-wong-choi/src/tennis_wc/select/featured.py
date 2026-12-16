@@ -338,6 +338,14 @@ def default_run_id(run_label: str, now: datetime) -> str:
     return uuid.uuid4().hex
 
 
+def live_candidates(conn, match_date: str, now: datetime) -> list[Candidate]:
+    """The exact pool used by the current featured selection."""
+    pool = candidates(conn, match_date, now)
+    if match_date >= ODDS_CAP_SINCE:
+        pool = [c for c in pool if c.odds < ODDS_CAP]
+    return pool
+
+
 def record(conn, match_date: str, run_label: str, now: datetime | None = None,
            run_id: str | None = None) -> list[dict]:
     """Freeze any new picks for the date; return only the newly added ones.
@@ -353,9 +361,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     ).fetchall()
     taken = {int(r["match_id"]) for r in existing}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
-    pool = candidates(conn, match_date, now)
-    if match_date >= ODDS_CAP_SINCE:
-        pool = [c for c in pool if c.odds < ODDS_CAP]
+    pool = live_candidates(conn, match_date, now)
     picks = choose(pool, taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
