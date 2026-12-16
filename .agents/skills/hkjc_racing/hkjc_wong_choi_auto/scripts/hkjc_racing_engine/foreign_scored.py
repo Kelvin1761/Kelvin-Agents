@@ -48,7 +48,7 @@ def hk_starts(horse):
         return 0
     data = horse.get('_data') or {}
     unverified = 'HISTORY_UNVERIFIED' in (str(horse.get('career_tag') or ''), str(data.get('career_tag') or ''))
-    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') == '1' and not unverified:
+    if os.environ.get('WC_HKJC_FIX_FOREIGN_STARTS') != '0' and not unverified:
         # Explicit HK counts take precedence over total_starts, which may include overseas rows.
         # A local race record contradicting zero wins over an unverified zero.
         form = str(horse.get('last_6_finishes') or data.get('last_6_finishes') or '').strip()
@@ -63,7 +63,14 @@ def hk_starts(horse):
                 try:
                     n = int(str(val))
                     if n >= 0:
-                        return max(n, local_n)
+                        selected = max(n, local_n)
+                        try:
+                            old_total = float(data.get('total_starts'))
+                        except (TypeError, ValueError):
+                            old_total = None
+                        if old_total is not None and selected != old_total:
+                            horse.setdefault('fix_flags', {})['foreign_starts_fixed'] = True
+                        return selected
                 except (ValueError, TypeError):
                     pass
     for val in (horse.get('hk_starts'), data.get('hk_starts'),

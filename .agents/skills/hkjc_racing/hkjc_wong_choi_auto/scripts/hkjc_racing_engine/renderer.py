@@ -370,6 +370,7 @@ def render_race_csv(logic_data: dict) -> str:
         "same_distance_places",
         "grade",
         "model_pick_status",
+        "fix_flags",
         "shadow_flag_labels",
         "shadow_flag_reasons",
         *FEATURE_LABELS.keys(),
@@ -402,6 +403,7 @@ def render_race_csv(logic_data: dict) -> str:
             "same_distance_places": distance.get("same_distance_places", ""),
             "grade": auto.get("grade", ""),
             "model_pick_status": auto.get("model_pick_status", ""),
+            "fix_flags": ",".join(sorted(k for k, v in (horse.get("fix_flags") or {}).items() if v)),
             "shadow_flag_labels": _shadow_flag_labels(auto),
             "shadow_flag_reasons": _shadow_flag_reasons(auto),
         }

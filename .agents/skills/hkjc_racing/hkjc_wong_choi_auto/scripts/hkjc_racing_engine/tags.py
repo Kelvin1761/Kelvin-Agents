@@ -1038,7 +1038,15 @@ def _incident_tag(auto: dict) -> list[dict]:
 
 def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict,
                priority: str = "", extra: list | None = None, horses: dict | None = None) -> dict:
-    special = _trainer_tags(auto) + _jockey_change_tag(horse, auto, runs) + _first_ride_tag(horse) + _distance_venue_tags(horse, auto, runs, meta) + _distance_move_tags(auto)
+    fix_flags = horse.get("fix_flags") or {}
+    fix_tags = [
+        _tag(key, label, "note", scored=True,
+             why="12-13 bug 修正；dev 回放中性（EXP-20261216-11）；forward 監察中。此修正影響呢匹馬嘅輸入。")
+        for key, label in (("samedist_fixed", "同程修正・試上線"),
+                           ("foreign_starts_fixed", "外隊馬港績修正・試上線"))
+        if fix_flags.get(key)
+    ]
+    special = fix_tags + _trainer_tags(auto) + _jockey_change_tag(horse, auto, runs) + _first_ride_tag(horse) + _distance_venue_tags(horse, auto, runs, meta) + _distance_move_tags(auto)
     special += _surface_move_tags(horse, auto) + _class_move_tags(horse, meta) + _age_weight_tag(horse)
     venue = _same_distance_venue_tags(auto)
     if venue:   # 同一件事（同程）只出一個 chip：場地 chip 已講晒 distance_fit

@@ -251,9 +251,13 @@ class SpeedScorer(BaseScorer):
             # 「今程跑過」±1.5 由段速表現搬去同程表現（EXP-20261112-19，Kelvin 決定）：
             # 段速分唔再加；分數記低畀 engine 加落同程表現 leaf（同一個 leaf 分）。訊號數目照計，同測試嘅 arm 一樣。
             count = re.search(rf"今仗\s*{re.escape(distance)}m\s*=\s*(\d+)\s*場", distance_text)
-            fix = os.environ.get("WC_HKJC_FIX_SAMEDIST") == "1"
+            fix = os.environ.get("WC_HKJC_FIX_SAMEDIST") != "0"
             matched = bool(count and int(count.group(1)) > 0) if fix else (distance_text.startswith(f"{distance}m") or f"今仗 {distance}m =" in distance_text)
             unproven = "未跑過" in distance_text or (fix and bool(count and int(count.group(1)) == 0))
+            old_match = f"今仗 {distance}m =" in distance_text
+            zero_starts = bool(count and int(count.group(1)) == 0) or bool(re.search(rf"今仗\s*{re.escape(distance)}m\s*=\s*未跑過", distance_text))
+            if fix and old_match and zero_starts and not matched:
+                self.horse_data.setdefault("fix_flags", {})["samedist_fixed"] = True
             if matched:
                 self.route_fit = (scoring.SPEED_MICRO_WEIGHTS.get("dist_match_bonus", 1.5), f"今程 {distance}m 跑過")
                 reasons.append(f"今程跑過={distance}m")
