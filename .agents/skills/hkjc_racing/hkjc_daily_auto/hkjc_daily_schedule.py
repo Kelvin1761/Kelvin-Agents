@@ -1892,6 +1892,7 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
 
 
 def run_postrace(state: dict, state_path: Path) -> int:
+    step_benter_stage2(benter_retry_meetings())
     pending = pending_postrace_meetings()
     retry_payload = state.get("pending_dashboard_refresh") or {}
     retry_dirs = [Path(path) for path in retry_payload.get("meeting_dirs", [])]
@@ -2035,6 +2036,8 @@ def run_postrace(state: dict, state_path: Path) -> int:
     # A dashboard deployment failure must not suppress the independent review.
     if completed:
         update_post_review_async(completed)
+        step_benter_stage2(completed)
+        forward_tracker_remind(state, state_path)
 
     dashboard_targets = sorted({*retry_dirs, *completed}, key=lambda path: str(path))
     if dashboard_targets:
@@ -2057,7 +2060,6 @@ def run_postrace(state: dict, state_path: Path) -> int:
                 audience="content",
             )
         if completed:
-            forward_tracker_remind(state, state_path)
             update_pit_sections_async()     # 全部賽日入咗庫先更新一次段速表
             update_calibration_shadow_async()   # 校準機率 shadow（EXP-20261125-07）
     if overall == EXIT_TEMPORARY:
@@ -2392,6 +2394,35 @@ def official_injury_forward_section(state: dict, out_dir: Path | None = None) ->
     except Exception as exc:  # noqa: BLE001
         log(f"official-injury forward check failed: {exc}")
         return f"\n\n⚠️ {head} 檢查失敗，今個星期冇判定：{type(exc).__name__}: {exc}"
+
+
+def benter_retry_meetings(today=None):
+    """Retry recent completed meetings independently of the main postrace state."""
+    today = today or hk_today()
+    meetings = []
+    for meeting in HK_RACING.glob("????-??-??_*"):
+        try:
+            day = date.fromisoformat(meeting.name[:10])
+        except ValueError:
+            continue
+        if 0 <= (today - day).days <= 14 and any(meeting.glob("*全日賽果.json")):
+            meetings.append(meeting)
+    return sorted(meetings)
+
+
+def step_benter_stage2(meeting_dirs):
+    """賽後 shadow 失敗只記警告，不阻正式覆盤。"""
+    try:
+        import hkjc_benter_stage2 as stage2
+        for meeting in meeting_dirs:
+            try:
+                result = stage2.run_for_meeting(meeting, data_root=HK_RACING)
+                if result["skipped"]:
+                    log(f"WARN Benter shadow {meeting.name}: {result['skipped']}")
+            except Exception as exc:
+                log(f"WARN Benter shadow {meeting.name}: {type(exc).__name__}: {exc}")
+    except Exception as exc:
+        log(f"WARN Benter shadow: {type(exc).__name__}: {exc}")
 
 
 def forward_tracker_remind(state: dict, state_path: Path) -> None:

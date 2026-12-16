@@ -36,6 +36,7 @@ from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_wong_choi"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from wongchoi_paths import HK_RACING
 from hypothesis_judge import control_root
 from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
 from wongchoi_paths import AU_RACING
@@ -74,6 +75,7 @@ def _midday_slot(plist_dir: Path | None = None) -> str | None:
 
 # label（去咗 com.antigravity.）→ (glob 列表（任何一個新就算）, 最大年齡（鐘）)
 REGISTRY: dict[str, tuple[list[str], float]] = {
+    "hkjc-wong-choi.benter-stage2": ([str(HK_RACING / "HKJC_Benter_Stage2.jsonl")], 336),
     "au-wong-choi.morning": ([_slot_glob("au", "morning", FIXED_MODE_SLOTS[(Domain.AU, "morning")])], 28),
     "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
     "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
@@ -643,9 +645,89 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
+def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
+    """Postrace output must cover the latest completed meeting; grace only for first output."""
+    path = root / "HKJC_Benter_Stage2.jsonl"
+    meetings = []
+    for meeting in root.glob("????-??-??_*"):
+        try:
+            day = date.fromisoformat(meeting.name[:10])
+        except ValueError:
+            continue
+        if date(2026, 12, 16) <= day <= today and any(meeting.glob("*全日賽果.json")):
+            meetings.append((day, meeting.name[11:]))
+    if not path.exists():
+        if meetings:
+            if all((today - day).days > 14 for day, _ in meetings):
+                return "warn", "HKJC Benter shadow 超過 14 日未處理，需人手 --backfill-from <日期>：" + ", ".join(f"{d} {v}" for d, v in sorted(meetings))
+            return "bad", "HKJC Benter shadow 已完成賽日沒有輸出"
+        if today < date(2026, 12, 30):
+            return "ok", "HKJC Benter shadow 首次輸出寬限至 12-29"
+        return "bad", "HKJC Benter shadow 持續沒有首次輸出"
+    try:
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if not rows:
+            raise ValueError("empty")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
+        from hkjc_benter_stage2 import normalize_horse_name
+        available = set()
+        error_dates = set()
+        for day, venue in meetings:
+            meeting_rows = [r for r in rows if r.get("date") == day.isoformat() and r.get("venue") == venue]
+            seals = [r for r in meeting_rows if r.get("kind") == "seal"]
+            results = [r for r in meeting_rows if r.get("kind") == "result"]
+            voids = {str(r.get("race")) for r in meeting_rows
+                     if r.get("kind") == "void" and r.get("reason") == "scratched_after_seal"}
+            errors = {str(r.get("race")) for r in meeting_rows
+                      if r.get("kind") == "settle_error"}
+            if errors:
+                error_dates.add(day)
+            pairs = []
+            for seal in seals:
+                race_no = str(seal.get("race"))
+                if race_no in voids or race_no in errors:
+                    pairs.append(race_no)
+                    continue
+                matching = [r for r in results if str(r.get("race")) == race_no]
+                runners = seal.get("runners") or []
+                if len(matching) != 1 or len(runners) < 2:
+                    continue
+                result = matching[0]
+                if (seal.get("model_version") and seal.get("snapshot_sha256") and seal.get("quote_sha256")
+                        and any(str(r.get("no")) == str(result.get("winner_no")) and r.get("name")
+                                and normalize_horse_name(r["name"]) == normalize_horse_name(result.get("winner_name", "")) for r in runners)):
+                    pairs.append(str(seal.get("race")))
+            result_path = next((root / f"{day.isoformat()}_{venue}").glob("*全日賽果.json"))
+            official = json.loads(result_path.read_text(encoding="utf-8"))
+            expected = set(map(str, official))
+            if expected and set(pairs) == expected and len(pairs) == len(expected):
+                available.add((day.isoformat(), venue))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "bad", "HKJC Benter shadow 輸出損壞或空白"
+    recent_days = set(sorted({day for day, _ in meetings}, reverse=True)[:3])
+    if error_dates & recent_days:
+        return "bad", "HKJC Benter shadow 結算異常：" + ", ".join(str(d) for d in sorted(error_dates))
+    missing = [(d, v) for d, v in meetings if (d.isoformat(), v) not in available]
+    recent_missing = [(d, v) for d, v in missing if (today - d).days <= 14]
+    if recent_missing:
+        day, venue = max(recent_missing)
+        return "bad", f"HKJC Benter shadow 賽日 {day} {venue} 沒有輸出"
+    if missing:
+        message = "HKJC Benter shadow 超過 14 日未處理，需人手 --backfill-from <日期>：" + ", ".join(f"{d} {v}" for d, v in sorted(missing))
+        if error_dates:
+            message += "；舊結算異常：" + ", ".join(str(d) for d in sorted(error_dates))
+        return "warn", message
+    if error_dates:
+        return "warn", "HKJC Benter shadow 舊結算異常：" + ", ".join(str(d) for d in sorted(error_dates))
+    return "ok", "HKJC Benter shadow 已覆蓋已完成賽日"
+
+
 def classify(label: str, exit_code: int | None, now: float | None = None,
              plist_dir: Path | None = None) -> tuple[str, str]:
     """→ (等級 ok|warn|bad, 訊息)。健康.sh 用。"""
+    if label == "hkjc-wong-choi.benter-stage2":
+        today = datetime.fromtimestamp(now if now is not None else time.time(), ZoneInfo("Asia/Hong_Kong")).date()
+        return _hkjc_benter_health(HK_RACING, today)
     c = check(label, now, plist_dir)
     if not c["registered"]:
         if exit_code in (None, 0):

@@ -999,3 +999,33 @@ def test_l200c_shadow_freezes_snapshot_without_modifying_it(tmp_path, monkeypatc
     assert (snapshot / 'Race_1_Logic.json').read_bytes() == raw
     with pytest.raises(ValueError):
         schedule.write_l200c_shadow(meeting, snapshot, table_path=table, at=datetime(2026, 12, 16, 6, tzinfo=timezone.utc))
+
+
+def test_benter_step_is_non_blocking(tmp_path, monkeypatch):
+    import hkjc_benter_stage2 as stage
+    messages = []
+    monkeypatch.setattr(schedule, 'log', messages.append)
+    def fail(*args, **kwargs):
+        raise ValueError('missing evidence')
+    monkeypatch.setattr(stage, 'run_for_meeting', fail)
+    schedule.step_benter_stage2([tmp_path / '2026-12-16_HappyValley'])
+    assert any('WARN' in message and 'missing evidence' in message for message in messages)
+
+
+def test_benter_retry_independent_of_postrace_and_per_meeting_failure(tmp_path, monkeypatch):
+    import hkjc_benter_stage2 as stage
+    monkeypatch.setattr(schedule, 'HK_RACING', tmp_path)
+    for day in ('2026-12-01', '2026-12-03', '2026-12-15', '2026-12-16'):
+        meeting = tmp_path / f'{day}_HappyValley'
+        meeting.mkdir()
+        (meeting / '全日賽果.json').write_text('{}')
+    calls = []
+    def run(meeting, **kwargs):
+        calls.append(meeting.name)
+        if meeting.name.startswith('2026-12-03'):
+            raise ValueError('old failure')
+        return {'skipped': []}
+    monkeypatch.setattr(stage, 'run_for_meeting', run)
+    meetings = schedule.benter_retry_meetings(date(2026, 12, 16))
+    schedule.step_benter_stage2(meetings)
+    assert calls == ['2026-12-03_HappyValley', '2026-12-15_HappyValley', '2026-12-16_HappyValley']

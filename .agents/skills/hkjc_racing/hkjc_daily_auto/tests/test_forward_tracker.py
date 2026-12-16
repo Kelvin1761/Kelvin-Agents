@@ -1103,3 +1103,22 @@ def test_foreign_legacy_ready_marker_and_board_unit(tmp_path, monkeypatch):
                    notify=lambda _: pytest.fail('legacy notification repeated'))
     assert state[tracker.STATE_KEY]['judged'][test.key]['count'] == 60
     assert published[0]['unit'] == '匹次'
+
+
+def test_benter_judges_and_notifies_once(tmp_path, monkeypatch):
+    import hkjc_benter_forward as forward
+    t = _test('benter_stage2')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (t,))
+    monkeypatch.setattr(forward, 'evaluate', lambda *args: {'count': 60, 'rejected_evidence': [],
+                        'mean': .1, 'lower_95': .01, 'verdict': 'PASS'})
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    class Board:
+        def row(self, *args, **kw): return kw
+        def publish(self, *args): pass
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    messages = []
+    state = {}
+    for _ in range(2):
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda x: messages.append(x) or True)
+    assert len(messages) == 1 and 'PASS' in messages[0]
+    assert state[tracker.STATE_KEY]['judged'][t.key]['verdict'] == 'PASS'

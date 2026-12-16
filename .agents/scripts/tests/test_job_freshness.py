@@ -673,3 +673,65 @@ def test_benter_first_output_deadline_and_offline_streak(tmp_path, monkeypatch):
     assert jf.classify(label, 0, at('2026-12-24'))[0] == 'warn'
     path.write_text(path.read_text() + json.dumps({'day': '2026-12-24', 'status': 'ok'}) + '\n')
     assert jf.classify(label, 0, at('2026-12-24'))[0] == 'ok'
+
+
+def test_hkjc_benter_first_output_and_race_day(tmp_path):
+    from datetime import date
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 29))[0] == 'ok'
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'bad'
+    meeting = tmp_path / '2026-12-29_HappyValley'
+    meeting.mkdir()
+    (meeting / '全日賽果.json').write_text('{"1": {}}')
+    output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    output.write_text(json.dumps({'kind': 'seal', 'date': '2026-12-28', 'venue': 'ShaTin'}) + '\n')
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'bad'
+    seal = {'kind': 'seal', 'date': '2026-12-29', 'venue': 'HappyValley', 'race': 1,
+            'model_version': 'v1', 'snapshot_sha256': 'abc', 'quote_sha256': 'def',
+            'runners': [{'no': '1', 'name': '甲'}, {'no': '2', 'name': '乙'}]}
+    result = {'kind': 'result', 'date': '2026-12-29', 'venue': 'HappyValley', 'race': 1,
+              'winner_no': '1', 'winner_name': '甲(J123)'}
+    output.write_text(json.dumps(seal) + '\n')
+    assert jf._hkjc_benter_health(tmp_path, date(2027, 1, 1))[0] == 'bad'
+    output.write_text(''.join(json.dumps(r) + '\n' for r in (seal, result)))
+    assert jf._hkjc_benter_health(tmp_path, date(2027, 1, 1))[0] == 'ok'
+    output.write_text(''.join(json.dumps(r) + '\n' for r in (seal, result, {**result, 'kind': 'settle_error'})))
+    assert jf._hkjc_benter_health(tmp_path, date(2027, 1, 1))[0] == 'bad'
+
+
+def test_hkjc_benter_void_and_aging_errors(tmp_path):
+    from datetime import date
+    output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    rows = []
+    for day in ('2026-12-20', '2026-12-23', '2026-12-26', '2026-12-29'):
+        meeting = tmp_path / f'{day}_HappyValley'
+        meeting.mkdir()
+        (meeting / '全日賽果.json').write_text('{"1": {}}')
+        base = {'date': day, 'venue': 'HappyValley', 'race': 1}
+        rows.extend([{**base, 'kind': 'seal'}, {**base, 'kind': 'void', 'reason': 'scratched_after_seal'}])
+    output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'ok'
+    rows[1] = {**rows[1], 'kind': 'settle_error'}
+    output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    level, message = jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))
+    assert level == 'warn' and '2026-12-20' in message
+    rows[3] = {**rows[3], 'kind': 'settle_error'}
+    output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    level, message = jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))
+    assert level == 'bad' and '2026-12-23' in message and '2026-12-20' in message
+    rows.append({'kind': 'void', 'date': '2026-12-23', 'venue': 'HappyValley', 'race': 1, 'reason': 'scratched_after_seal'})
+    output.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 30))[0] == 'bad'
+
+
+def test_hkjc_benter_old_missing_and_conflicting_events(tmp_path):
+    from datetime import date
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    (meeting / '全日賽果.json').write_text('{"1": {}}')
+    level, message = jf._hkjc_benter_health(tmp_path, date(2027, 1, 1))
+    assert level == 'warn' and '--backfill-from' in message
+    base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
+    rows = [{**base, 'kind': kind} for kind in ('seal', 'result', 'void', 'settle_error')]
+    rows[2]['reason'] = 'scratched_after_seal'
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 20))[0] == 'bad'

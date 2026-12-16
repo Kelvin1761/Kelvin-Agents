@@ -254,6 +254,14 @@ case "$benter_level" in
   bad) note_bad "$benter_message" ;;
   *) warn "$benter_message" ;;
 esac
+# Benter 係 postrace 子步驟，冇獨立 plist，必須另外檢查。
+fresh_line=$("$PY" .agents/scripts/job_freshness.py --classify hkjc-wong-choi.benter-stage2 0 2>/dev/null || true)
+case "${fresh_line%%$'\t'*}" in
+  ok) ok "${fresh_line#*$'\t'}" ;;
+  bad) note_bad "${fresh_line#*$'\t'}" ;;
+  warn) warn "${fresh_line#*$'\t'}" ;;
+  *) warn "HKJC Benter shadow 健康檢查失敗" ;;
+esac
 
 # ── 每個 Wong Choi 嘅資料時效 ─────────────────────────────────────────────
 hdr "資料時效"

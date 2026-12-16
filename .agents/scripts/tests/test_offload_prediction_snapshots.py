@@ -248,6 +248,8 @@ ALLOWED = {
     ".agents/skills/au_racing/au_daily_auto/au_race_versions.py": "name passed to the resolver (C6 per-race version index)",
     ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_reverse_bias_shadow.py": "resolver for reads; writes refuse an offloaded meeting",
     ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_daily_schedule.py": "writer for today's meeting; refuses an offloaded one",
+    ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_stage2.py": "name passed to the resolver (Benter stage-2 seal)",
+    ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_forward.py": "name passed to the resolver (Benter forward settle)",
     # Not offloaded: the mover only walks AU Archive/ and HKJC meetings. Wire these first if that changes.
     ".agents/skills/nba/nba_daily_auto/nba_daily_schedule.py": "NBA",
     ".agents/skills/nba/nba_daily_auto/nba_no_prediction.py": "NBA",
