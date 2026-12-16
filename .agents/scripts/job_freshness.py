@@ -131,6 +131,9 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
     "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/runs/central/*/offsite-backup/attempt-*.json", f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
 }
+
+# 由其他 job 內部行嘅 step（冇自己 plist），健康檢查唔准當「未安裝」跳過（Astra 12-17 審計）。
+STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"})
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
 UNREGISTERED_REASON = {
     "hkjc-wong-choi.live": "淨係 HK 賽馬夜先有輸出",
@@ -759,7 +762,7 @@ def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
 # actual r4 seal format, stored per meeting and updated in place on settlement.
 EXOTIC_SHADOW_OUTPUT = "HKJC_Exotic_Shadow.json"
 DEPENDENT_OUTPUTS = {"hkjc-wong-choi.prerace": [str(HK_RACING / "*" / EXOTIC_SHADOW_OUTPUT)]}
-EXOTIC_ROLLOUT = date(2026, 12, 16)
+EXOTIC_ROLLOUT = date(2026, 12, 18)  # ed5671b3 12-17 先上線；12-16 跑馬地冇 shadow（Astra 12-17 審計）
 
 
 def exotic_shadow_health(now: float, root: Path = None) -> tuple[str, str]:

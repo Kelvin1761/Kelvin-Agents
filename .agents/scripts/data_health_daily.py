@@ -887,12 +887,12 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     out = []
     plist_dir = HOME / "Library" / "LaunchAgents"
     for label in J.REGISTRY:
-        if label != "hkjc-wong-choi.benter-stage2" and not (plist_dir / f"com.antigravity.{label}.plist").exists():
+        if label not in J.STEP_LABELS and not (plist_dir / f"com.antigravity.{label}.plist").exists():
             if levels is not None:
                 levels[label] = "removed"              # 刻意暫停／未安裝（例如 research-review 11-25 暫停）
             continue
         try:
-            level, msg = J.classify(label, None if label == "hkjc-wong-choi.benter-stage2" else launchd_last_exit(label))
+            level, msg = J.classify(label, None if label in J.STEP_LABELS else launchd_last_exit(label))
         except Exception as exc:  # noqa: BLE001
             level, msg = "warn", f"{type(exc).__name__}: {exc}"
         if levels is not None:

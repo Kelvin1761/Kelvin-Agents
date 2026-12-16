@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -737,8 +737,9 @@ def test_hkjc_benter_old_missing_and_conflicting_events(tmp_path):
     assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 20))[0] == 'bad'
 
 
-def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path):
+def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
+    monkeypatch.setattr(jf, 'EXOTIC_ROLLOUT', date(2026, 12, 16))  # 邏輯測試用固定日期
     tz = ZoneInfo('Asia/Hong_Kong')
     now = lambda day: datetime(2026, 12, day, 12, tzinfo=tz).timestamp()
     meeting = tmp_path / '2026-12-16_ShaTin'
@@ -767,6 +768,7 @@ def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path):
 
 def test_exotic_missing_meeting_with_scheduled_run_is_bad(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
+    monkeypatch.setattr(jf, 'EXOTIC_ROLLOUT', date(2026, 12, 16))  # 邏輯測試用固定日期
     run = tmp_path / 'attempt.json'
     run.write_text(json.dumps({'state': 'succeeded', 'operations': [{'detail': {'meeting': '2026-12-16|ShaTin'}}]}))
     monkeypatch.setitem(jf.REGISTRY, 'hkjc-wong-choi.prerace', ([str(run)], 13))
@@ -781,3 +783,14 @@ def test_exotic_warning_cannot_mask_failed_run(monkeypatch):
         'state': 'failed', 'benign': False, 'sleep_data_available': None})
     monkeypatch.setattr(jf, 'exotic_shadow_health', lambda *args: ('warn', 'missing'))
     assert jf.classify('hkjc-wong-choi.prerace', 0)[0] == 'bad'
+
+
+def test_exotic_rollout_is_after_actual_deploy():
+    """ed5671b3 喺 12-17 先上線；12-16 跑馬地冇 shadow，唔准當缺封印（Astra 12-17 審計）。"""
+    assert jf.EXOTIC_ROLLOUT >= date(2026, 12, 18)
+
+
+def test_step_labels_are_registered_and_checked_daily():
+    """冇自己 plist 嘅 step label 一定要喺 REGISTRY，而且 daily health 唔准當「未安裝」跳過。"""
+    assert jf.STEP_LABELS <= set(jf.REGISTRY)
+    assert {"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"} <= jf.STEP_LABELS

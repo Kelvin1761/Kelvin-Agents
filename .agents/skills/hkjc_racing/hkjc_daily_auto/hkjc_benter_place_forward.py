@@ -16,6 +16,9 @@ PASS_MARGIN = 1e-9  # 下界要實質大過 0；浮點噪音唔算優勢（Astra
 
 def evaluate(root, since='2026-12-16', minimum=60):
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+    _shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
+    if _shared not in sys.path:
+        sys.path.insert(0, _shared)  # tracker 唔會預先加呢條路徑（Astra 12-17 審計：生產 ModuleNotFoundError）
     from learning_racing_time import sealed_race_times
     path = Path(root) / 'HKJC_Benter_Stage2.jsonl'
     rows = stage._read_records(path)
