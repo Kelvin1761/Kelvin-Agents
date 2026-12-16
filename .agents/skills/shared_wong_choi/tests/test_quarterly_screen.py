@@ -63,6 +63,7 @@ def test_screen_idempotent_force_and_late_seal(tmp_path):
     assert calls == [('au', '2026-06-30', '2026-09-30')]
     assert q.screen('au', '2026Q3', tmp_path, rows, now) == 'skipped'
     assert path.read_bytes() == original and len(calls) == 1
+    q.seal('au', '2026Q3', tmp_path, now)
     assert q.screen('au', '2026Q3', tmp_path, rows, now, force=True) == 'written'
     assert path.read_bytes() == original
     exploratory = list((path.parent / 'exploratory').glob('au.explore-*.json'))
@@ -200,13 +201,14 @@ def test_formal_date_gate_force_isolates_ids_and_invalid_family(tmp_path, monkey
         with pytest.raises(SystemExit):
             q.main(['run', '--quarter', '2026Q3'])
     assert not (tmp_path / 'learning/screens/2026Q3/manifest.json').exists()
+    q.seal('au', '2026Q3', tmp_path, early)
     q.screen('au', '2026Q3', tmp_path, rows, early, force=True)
     folder = tmp_path / 'learning/screens/2026Q3'
     assert not list(folder.glob('*.json'))
     report = next((folder / 'exploratory').glob('au.explore-*.json'))
     assert (report.parent / json.loads(report.read_text())['sample']['ids_file']).exists()
     family = tmp_path / 'learning/families/au-L4-2026Q3.json'
-    family.parent.mkdir(parents=True)
+    family.parent.mkdir(parents=True, exist_ok=True)
     family.write_text('{broken')
     with pytest.raises(ValueError, match='invalid sealed family'):
         q.screen('au', '2026Q3', tmp_path, rows, datetime(2026, 10, 8, tzinfo=timezone.utc))
@@ -574,3 +576,20 @@ def test_one_domain_not_due_does_not_block_others(monkeypatch, tmp_path):
     monkeypatch.setattr(q, 'screen', lambda d, *a, **k: ran.append(d) or 'skipped')
     q.main(['run', '--quarter', '2026Q3'])
     assert 'hkjc' not in ran and 'au' in ran
+
+
+def test_exploration_missing_family_does_not_construct_members(tmp_path, monkeypatch):
+    def forbidden(*args):
+        pytest.fail('missing historical family must not be reconstructed')
+    monkeypatch.setattr(q, 'make_family', forbidden)
+    result = q.screen('au', '2026Q3', tmp_path, lambda *args: pytest.fail('must skip rows'),
+                      datetime(2026, 10, 8, tzinfo=timezone.utc), force=True)
+    assert result == 'missing_family'
+    assert not list(tmp_path.rglob('*.json'))
+
+
+def test_au_judge_requests_verified_atoms(monkeypatch):
+    calls = []
+    monkeypatch.setattr(q.judge, 'racing_rows', lambda *a, **kw: calls.append(kw) or [])
+    q.judge.rows_for('au', '2026-01-01', '2026-01-02', needed={'trip:大幅縮程'})
+    assert calls == [{'sealed_au_atoms': frozenset({'trip:大幅縮程'})}]

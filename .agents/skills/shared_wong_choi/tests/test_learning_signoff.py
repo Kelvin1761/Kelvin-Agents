@@ -174,3 +174,27 @@ def test_nested_extra_fields_never_in_brief(tmp_path):
     brief = signoff.make_brief(proposal, data, hashes)
     assert 'SECRET_' not in brief
     assert 'pass_rate' in brief and 'verdict' in brief
+
+
+def test_changed_family_seal_never_generates_brief(tmp_path):
+    setup(tmp_path)
+    path = tmp_path / 'learning/proposals/2026Q3/au/arm-1.json'
+    family = tmp_path / 'learning/families/au-L4-2026Q3.json'
+    doc = json.loads(family.read_text())
+    doc['alpha'] = .04
+    family.write_text(json.dumps(doc))
+    called = []
+    result = signoff.review_proposal(path, root=tmp_path, now=NOW, runner=lambda *a: called.append(a))
+    assert result['status'] == 'pending' and 'family seal mismatch' in result['reason']
+    assert not called
+
+
+def test_cli_registration_rejects_pending_hypothesis(tmp_path):
+    arm, package, path = prepared(tmp_path)
+    ledger = tmp_path / 'learning/hypotheses.jsonl'
+    row = json.loads(ledger.read_text())
+    row['state'] = 'pending_review'
+    ledger.write_text(json.dumps(row) + '\n')
+    with pytest.raises(ValueError, match='pending review'):
+        registry.register(arm, 'H-1', package, root=tmp_path, proposal=path, now=NOW)
+    assert not (tmp_path / 'learning/arms').exists()

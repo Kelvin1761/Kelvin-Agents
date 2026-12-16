@@ -125,10 +125,27 @@ class PinnedSnapshotCore:
     """Delegates to the reflector core, but select_prerace_snapshot always returns
     the one snapshot already verified against its manifest."""
 
-    def __init__(self, core, pinned, results=None):
+    def __init__(self, core, pinned, results=None, manifest_sha=None):
         self._core = core
         self._pinned = pinned
         self._results = results
+        self._snapshot = Path(pinned[0])
+        raw = (self._snapshot / "manifest.json").read_bytes()
+        if manifest_sha is not None and hashlib.sha256(raw).hexdigest() != manifest_sha:
+            raise ValueError("snapshot manifest changed")
+        manifest = json.loads(raw)
+        self._hashes = {item["name"]: item["sha256"] for item in manifest["files"]}
+
+    def read_verified(self, snapshot, name):
+        if Path(snapshot) != self._snapshot or name not in self._hashes or Path(name).name != name:
+            return None
+        path = self._snapshot / name
+        if path.is_symlink():
+            raise ValueError("snapshot file symlink rejected")
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != self._hashes[name]:
+            raise ValueError("snapshot file hash mismatch: " + name)
+        return raw
 
     def find_existing_results_file(self, *_args, **_kwargs):
         return self._results
@@ -224,7 +241,7 @@ def snapshot_races(arm: F.Arm, meeting_names: list, sources=None) -> list:
                 raise ValueError("results symlink or outside meeting")
         # Hand the verified snapshot itself to the collector: no second selection
         # that could resolve a different folder with the same name (Sol r3).
-        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff), results), zero)
+        got, _info = F.collect_meeting(arm, folder, PinnedSnapshotCore(core, (snapshot, created, cutoff), results, manifest_sha), zero)
         if any(r.get("snapshot") != Path(snapshot).name for r in got):
             raise ValueError(f"collected rows not from the verified snapshot: {name}")
         return got, ([[name, Path(snapshot).name, manifest_sha]] if got else [])

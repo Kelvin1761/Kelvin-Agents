@@ -253,6 +253,8 @@ def screen(domain, quarter, root=None, rows_fn=None, now=None, force=False):
             family_path = root / 'learning' / 'families' / f'{domain}-L4-{quarter}.json'
             if family_path.exists():
                 raise ValueError(f'invalid sealed family: {family_path}')
+            if force:
+                return 'missing_family'
             family = make_family(domain, quarter, now)
         if path.exists() and not force:
             return 'skipped'

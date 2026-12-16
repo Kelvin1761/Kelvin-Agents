@@ -216,7 +216,9 @@ def rows_for(domain: str, since: str, until: str, needed=None) -> list[dict]:
     if domain == "hkjc":
         return racing_rows(domain, since, until,
                            sealed_hkjc_atoms=True if needed is None else frozenset(needed))
-    return racing_rows(domain, since, until) if domain == "au" else sports_rows(domain, since, until)
+    if domain == "au":
+        return racing_rows(domain, since, until, sealed_au_atoms=True if needed is None else frozenset(needed))
+    return sports_rows(domain, since, until)
 
 
 # ---------------------------------------------------------------- 判
@@ -288,8 +290,13 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
     basis: dict[str, tuple] = {}
     for h in todo:
         today = hk_date if h.get("domain") == "hkjc" else default_today
-        needed = (frozenset(h.get("cohort") or ()) & QUARTERLY_SEALED_HKJC_ATOMS
-                  if h.get("domain") == "hkjc" else None)
+        if h.get("domain") == "hkjc":
+            needed = frozenset(h.get("cohort") or ()) & QUARTERLY_SEALED_HKJC_ATOMS
+        elif h.get("domain") == "au":
+            from learning_sealed_extract import AU_NEW_ATOMS
+            needed = frozenset(h.get("cohort") or ()) & (QUARTERLY_SEALED_AU_ATOMS | frozenset(AU_NEW_ATOMS))
+        else:
+            needed = None
         key = (h.get("domain"), h["born"], needed)
         basis[h["id"]] = _basis(h)
         if key not in cache:

@@ -285,15 +285,16 @@ def test_seal_is_atomic_on_publish_failure(tmp_path, monkeypatch):
     assert _ra.load_frozen(tmp_path, "au-new", sha)["weights"] == doc["weights"]
 
 
-def test_pinned_core_returns_only_the_verified_snapshot():
+def test_pinned_core_returns_only_the_verified_snapshot(tmp_path):
     class Core:
         def select_prerace_snapshot(self, *a, **k):
             return ("B", 2, 3)
         def load_prediction_rows(self, path, platform):
             return {"path": path}
-    pinned = _ra.PinnedSnapshotCore(Core(), ("A", 1, 3))
-    assert pinned.select_prerace_snapshot("anything", "au") == ("A", 1, 3)
-    assert pinned.load_prediction_rows("A", "au") == {"path": "A"}
+    (tmp_path / "manifest.json").write_text('{"files": []}')
+    pinned = _ra.PinnedSnapshotCore(Core(), (tmp_path, 1, 3))
+    assert pinned.select_prerace_snapshot("anything", "au") == (tmp_path, 1, 3)
+    assert pinned.load_prediction_rows(tmp_path, "au") == {"path": tmp_path}
 
 
 @pytest.mark.parametrize('meeting', ['2026-08-11_Test', '../2026-08-10_Test', '2026-08-10_../x'])
@@ -489,3 +490,18 @@ def test_new_templates_match_shadow(template, atom, direction, shadow):
     compiled = compile_au_arm(obj)
     assert compiled.same_mechanism_as == shadow
     assert compiled.term == ARMS[shadow].terms[0]
+
+
+def test_pinned_snapshot_logic_read_rechecks_hash(tmp_path):
+    import hashlib
+    import json
+    raw = b'{"horses":{}}'
+    (tmp_path / 'Race_1_Logic.json').write_bytes(raw)
+    (tmp_path / 'manifest.json').write_text(json.dumps({'files': [
+        {'name': 'Race_1_Logic.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}))
+    from au_registered_arm import PinnedSnapshotCore
+    core = PinnedSnapshotCore(None, (tmp_path, None, None))
+    assert core.read_verified(tmp_path, 'Race_1_Logic.json') == raw
+    (tmp_path / 'Race_1_Logic.json').write_bytes(b'changed')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        core.read_verified(tmp_path, 'Race_1_Logic.json')

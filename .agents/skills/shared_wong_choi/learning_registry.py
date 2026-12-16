@@ -342,6 +342,8 @@ def _register_locked(obj, hypothesis_id, package, *, proposal, root, now, chain,
     matches = [h for h in entries if h.get('id') == hypothesis_id]
     if len(matches) != 1: raise ValueError('hypothesis missing or duplicated')
     h = matches[0]
+    if h.get('state') in ('pending_review', 'pending_pack'):
+        raise ValueError('hypothesis pending review')
     if any(h.get(k) != obj[k] for k in ('domain', 'cohort', 'direction')): raise ValueError('hypothesis mechanism mismatch')
     born = date.fromisoformat(h['born'])
     if born > today: raise ValueError('hypothesis born in future')
