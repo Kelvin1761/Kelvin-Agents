@@ -29,10 +29,13 @@ import au_benter_stage2 as stage2
 import model_probability
 
 
-def early_market(path, day, race, numbers, race_start):
+def early_market(path, day, race, numbers, race_start, venue=None):
     """Use the same sealed T-10 quote selection as stage2."""
     try:
-        evidence = stage2.load_sb_evidence(path)
+        evidence = _odds_evidence(path)
+        document = evidence['document']
+        if document.get('date') != day or venue is None or stage2.normalise_name(str(document.get('venue') or '')) != stage2.normalise_name(venue):
+            return None
         quote = stage2.select_sb_quote(evidence, race_start=race_start, meeting_day=day)
         prices = quote['races'].get(str(race), {}) if quote else {}
         if set(prices) != {str(n) for n in numbers}:
@@ -91,7 +94,8 @@ def fit_before(races, day, odds_index):
             counts['missing_race_start'] += 1
             continue
         path = odds_index.get(race['meeting'])
-        pi = early_market(path, race['date'], race['race'], numbers, race['race_start']) if path else None
+        venue = re.sub(r'\s+Race\s+\d+.*$', '', race['meeting'][11:], flags=re.I)
+        pi = early_market(path, race['date'], race['race'], numbers, race['race_start'], venue) if path else None
         if pi is None:
             counts['unpriced'] += 1
             continue
@@ -108,15 +112,48 @@ def fit_before(races, day, odds_index):
             'meta': 'λ 用早價 π 擬合；runtime 套喺合併 p'}
 
 
+class _HistoryCore:
+    def __init__(self, core):
+        self.core, self.snapshots, self.rows = core, {}, {}
+
+    def __getattr__(self, name):
+        return getattr(self.core, name)
+
+    def select_prerace_snapshot(self, meeting, platform):
+        key = (meeting, platform)
+        if key not in self.snapshots:
+            self.snapshots[key] = self.core.select_prerace_snapshot(meeting, platform)
+        return self.snapshots[key]
+
+    def load_prediction_rows(self, path, platform):
+        key = (Path(path), platform)
+        if key not in self.rows:
+            self.rows[key] = self.core.load_prediction_rows(path, platform)
+        return self.rows[key]
+
+
+_HISTORY = {}
+
+
 def historical_races(root, day, coverage=None):
     coverage = coverage if coverage is not None else {}
-    core = model_probability._core()
-    races = []
+    key = _cache_key(day, root)
+    if key in _HISTORY:
+        races, prior, saved_coverage = _HISTORY[key]
+        coverage.update(saved_coverage)
+        return races
+    core = _HistoryCore(model_probability._core())
+    races, prior = [], []
     from au_bsp import LOG_ROOT
     catalogues = {}
     for meeting in model_probability.meeting_list('au', root):
         if not ('2026-08-05' <= meeting.name[:10] < day):
             continue
+        got, source = model_probability.collect_meeting('au', meeting, core)
+        if source == 'offline':
+            from wongchoi_paths import SnapshotArchiveOffline
+            raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
+        prior.extend(got)
         result_file = core.find_existing_results_file('au', meeting)
         if not result_file:
             coverage['meetings_no_results'] = coverage.get('meetings_no_results', 0) + 1
@@ -140,6 +177,7 @@ def historical_races(root, day, coverage=None):
             races.append({'date': meeting.name[:10], 'meeting': meeting.name, 'race': number,
                           'field': field, 'results': results,
                           'race_start': stage2.sb_race_start(catalogues[day_key], day_key, venue, number)})
+    _HISTORY[key] = (races, prior, dict(coverage))
     return races
 
 
@@ -227,6 +265,17 @@ def top_five(distribution):
 # Process-local caches are isolated by data root and by the code that produces them.
 _DAILY = {}
 _FITS = {}
+_ODDS = {}
+_SNAPSHOTS = {}
+
+
+def _odds_evidence(path):
+    path = Path(path)
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    if key not in _ODDS:
+        _ODDS[key] = stage2.load_sb_evidence(path)
+    return _ODDS[key]
 
 
 def _cache_key(day, root):
@@ -234,7 +283,11 @@ def _cache_key(day, root):
              Path(early.__file__), Path(model_probability.L.__file__),
              _SHARED / 'exotic_probability.py', _SHARED / 'devig.py',
              _SHARED.parent / 'race_reflector/scripts/unified_reflector_core.py',
-             model_probability.REPO / 'wongchoi_paths.py', model_probability.AU_GOLDEN)
+             model_probability.REPO / 'wongchoi_paths.py', model_probability.AU_GOLDEN,
+             Path(__file__).with_name('au_bsp.py'), _SHARED / 'corpus_paths.py',
+             _SHARED / 'corpus_exclusions.py', _SHARED.parent / 'resources/au_corpus_exclusions.json',
+             _SHARED.parent / 'live_record_exclusions.py',
+             _SHARED.parent / 'resources/live_record_exclusions.json')
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     return day, str(Path(root).resolve()), hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
@@ -250,7 +303,8 @@ def _valid_fit(fit, day):
 def _daily_context(day, root, log_root):
     key = _cache_key(day, root)
     if key not in _DAILY:
-        history, _ = model_probability.collect('au', root, until=day, fail_offline=True)
+        historical_races(root, day)
+        history = _HISTORY[key][1] if key in _HISTORY else model_probability.collect('au', root, until=day, fail_offline=True)[0]
         model = model_probability.model_id('au')
         prior = model_probability.current_model_races(history, 'au', model, model_probability.au_model_epoch())
         _DAILY[key] = {'day': day, 'prior': prior,
@@ -275,13 +329,21 @@ def _valid_price(value):
         return False
 
 
-def _racecard_field(meeting, race):
+def _racecard_field(meeting, race, now):
     cards = sorted(meeting.glob(f'* Race {race} Racecard.md'))
     if not cards:
-        return {}
-    text = cards[0].read_text(encoding='utf-8', errors='replace')
-    matches = re.findall(r'^(\d+)\.\s+(.+?)(?:\s+\(\d+\))?(?:\s*\|.*)?$', text, re.M)
-    return {n: name.strip() for n, name in matches}
+        return {}, None
+    card = cards[0]
+    future = card.stat().st_mtime > now.timestamp()
+    text = card.read_text(encoding='utf-8', errors='replace')
+    names = {}
+    for n, raw in re.findall(r'^(\d+)\.\s+(.+?)(?:\s*\|.*)?$', text, re.M):
+        status = re.search(r'\s+-\s*status\s*:\s*([^|]+)', raw, re.I)
+        name = raw[:status.start()] if status else raw
+        name = re.sub(r'\s+\(\d+\)\s*$', '', name).strip()
+        if future or not status:
+            names[n] = name
+    return names, 'racecard_after_now' if future else 'racecard'
 
 
 def _scratched(item):
@@ -307,7 +369,7 @@ def race_exotics(meeting_dir, race_no, now):
         return result
     try:
         from au_bsp import LOG_ROOT
-        evidence = stage2.load_sb_evidence(path)
+        evidence = _odds_evidence(path)
         catalogue = [json.loads(line) for line in (LOG_ROOT / day / 'catalogue.jsonl').read_text().splitlines() if line.strip()]
         venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting_dir.name[11:], flags=re.I)
         start = stage2.sb_race_start(catalogue, day, venue, race_no)
@@ -344,12 +406,24 @@ def race_exotics(meeting_dir, race_no, now):
         except Exception:
             # A failed stage2 is not a prerequisite for the independent market path.
             win = place = None
-        names = _racecard_field(meeting_dir, race_no)
-        field_source = 'racecard' if names else ('scoring' if rows else 'quote_only')
-        names.update({str(r['horse_no']): r.get('horse_name') for r in rows if isinstance(r, dict) and 'horse_no' in r and r.get('horse_name')})
+        names, card_source = _racecard_field(meeting_dir, race_no, now)
+        field_source = card_source or 'quote_only'
         result['field_source'] = field_source
-        active = {n for n in names if not _scratched(quoted.get(n))}
+        active = set(names) if card_source else set(priced)
+        extras = set(quoted) - active if card_source else set()
+        if extras:
+            result['extra_quote_runners'] = sorted(extras, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x))
+        priced = {n: item for n, item in priced.items() if n in active}
         missing = active - set(priced)
+        if missing:
+            result['status'] = 'incomplete_prices'
+            result['missing_prices'] = sorted(missing, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x))
+            return result
+        if len(active) < 4:
+            result['reason'] = 'too_few_priced'
+            return result
+        if not card_source:
+            names.update({str(r['horse_no']): r.get('horse_name') for r in rows if isinstance(r, dict) and 'horse_no' in r and r.get('horse_name')})
         if len(priced) < 4 and not missing:
             result['reason'] = 'too_few_priced'
             return result
@@ -357,27 +431,30 @@ def race_exotics(meeting_dir, race_no, now):
             result['status'] = 'incomplete_prices' if missing else 'unavailable'
             result['reason'] = 'no_priced_runners'
             return result
+        market_place = None
+        market_k = places_paid(len(active))
+        if market_k and all(_valid_price(priced[n].get('Sportsbet-FixedPlace')) for n in priced):
+            try:
+                market_place = stage2.place_market_probs({n: float(priced[n]['Sportsbet-FixedPlace']) for n in priced}, market_k)
+            except (ValueError, TypeError, RuntimeError, OverflowError):
+                pass
         if win and win.get('p') and set(win['p']) == {r['horse_name'] for r in rows}:
             nums = [str(r['horse_no']) for r in rows]
             if set(nums) == set(priced):
-                p = {n: float(win['p'][names[n]]) for n in nums}
-                pp = {n: float(place['p'][names[n]]) for n in nums} if place and place.get('p') and set(place['p']) == set(win['p']) else None
-                k = place.get('k') if pp else None
+                row_names = {str(r['horse_no']): r['horse_name'] for r in rows}
+                p = {n: float(win['p'][row_names[n]]) for n in nums}
+                pp = {n: float(place['p'][row_names[n]]) for n in nums} if place and place.get('p') and set(place['p']) == set(win['p']) else None
+                k = place.get('k') if pp else places_paid(len(active))
                 result['source'] = 'stage2'
         if result['source'] is None:
             nums = list(priced)
             p = dict(zip(nums, devig.power([float(priced[n]['Sportsbet-FixedWin']) for n in nums],
                                            allow_underround=True).probabilities))
             k = places_paid(len(active) if names else len(nums))
-            pp = None
-            if k and all(_valid_price(priced[n].get('Sportsbet-FixedPlace')) for n in nums):
-                try:
-                    pp = stage2.place_market_probs({n: float(priced[n]['Sportsbet-FixedPlace']) for n in nums}, k)
-                except (ValueError, TypeError, RuntimeError, OverflowError):
-                    pp = None
+            pp = market_place
             result['source'] = 'early_market'
         result['runners'] = [{'no': n, 'name': names.get(n), 'p_win': float(p[n]),
-                              'p_place': float(pp[n]) if pp else None} for n in nums]
+                              'p_place': None, 'p_place_market': float(market_place[n]) if market_place else None} for n in nums]
         if missing:
             result['status'] = 'incomplete_prices'
             result['missing_prices'] = sorted(missing, key=lambda x: int(x) if x.isdigit() else x)
@@ -389,6 +466,10 @@ def race_exotics(meeting_dir, race_no, now):
         result['lambdas'] = {f'lambda{i}': fit[f'lambda{i}'] for i in (2, 3, 4)}
         full = probabilities(nums, [p[n] for n in nums], [pp[n] for n in nums] if pp else None,
                              fit, day, place_k=k)
+        if k in (2, 3):
+            for runner in result['runners']:
+                n = runner['no']
+                runner['p_place'] = sum(v for combo, v in full['trifecta'].items() if n in combo[:k])
         distributions = {'Exacta': full['exacta'], 'Trifecta': full['trifecta'],
                          'First4': full['first4'], 'Q': full['quinella']}
         if len(nums) >= 8:
