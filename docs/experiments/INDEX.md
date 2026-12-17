@@ -744,4 +744,4 @@
 - [EXP-20261216-17 HKJC Benter Stage 2 shadow 協議](EXP-20261216-17-hkjc-benter-stage2-shadow-protocol.md)
 
 - [EXP-20261217-01：HKJC Benter 入位 shadow](EXP-20261217-01-hkjc-benter-place-shadow.md)
-- [EXP-20261217-02 AU Benter 合併勝率做排名](EXP-20261217-02-au-benter-combined-ranking.md) — dev＋holdout PASS（追市場軌）；同純市場冇分別；等 Kelvin 拍板試上線。
+- [EXP-20261217-02 AU Benter 合併勝率做排名](EXP-20261217-02-au-benter-combined-ranking.md) — dev＋holdout PASS（追市場軌）；同純市場冇分別；Kelvin 決定唔上線（模型權重近零）。

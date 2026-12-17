@@ -36,3 +36,9 @@
 
 ## 下一步（等 Kelvin 拍板）
 照「先上線再 forward 監察」試上線。AU 排名同 Gold／Good 跟 A；落注單（`au_betting.top_two`）同 ROI 隔離，唔跟住變。dashboard／Telegram 標「試上線・forward 監察中」。同一個改動改 AGENTS.md 嗰條 Benter「唔准回流評分」，並預先登記 forward 撤回準則。
+
+## Kelvin 決定（2026-12-17）：唔上線
+Kelvin 一度批「試上線」，之後撤回，理由係「模型權重近乎零」：α 約 0、β 約 1.05，即係合併排名約等於早更市場排名，排名唔再代表模型自己嘅判斷。
+- 生產冇改動，AGENTS.md「Benter 第二階段唔准回流評分」照舊有效。
+- 做咗一半嘅 code 已擱置：分支 `terra-au-benter-ranking-20261217`（核心＋鎖價／renderer 半成品）同 `terra-au-benter-ranking-tracker-20261217`（forward tracker），兩個都未覆核、未入 main。
+- 往後方向：模型要先喺早更價之上有獨立資訊，例如市場未有嘅新資料、價差同時機，用市場尺 B 判。做到之後，合併排名先有意義。
