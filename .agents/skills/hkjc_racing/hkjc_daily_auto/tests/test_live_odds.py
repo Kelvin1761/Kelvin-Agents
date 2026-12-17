@@ -112,3 +112,58 @@ def test_worker_failure_records_streak(tmp_path, monkeypatch):
     state = json.loads(args.live_state.read_text())
     assert state['meetings']['2026-12-16|HappyValley']['odds_capture']['failure_streak'] == 2
     assert len(alerts) == 1
+
+
+def test_all_windows_boundaries_and_no_overlap(tmp_path, monkeypatch):
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    calls = []
+    monkeypatch.setattr(live, '_launch_odds', lambda *a, **kw: calls.append(kw['label']))
+    start = datetime(2026, 12, 16, 21, tzinfo=live.HK)
+    windows = [('t30', 1680, 1920), ('t10', 480, 720),
+               ('t5', 240, 360), ('t2', 90, 150), ('t1', 20, 80)]
+    for seconds in range(0, 2001):
+        calls.clear()
+        live.capture_live_odds(meeting, {3: start}, start - timedelta(seconds=seconds))
+        expected = [f'live_{name}_R3' for name, lo, hi in windows if lo <= seconds <= hi]
+        assert calls == expected
+        assert len(calls) <= 1
+
+
+def test_t1_every_sixty_second_tick_phase_has_a_capture(tmp_path, monkeypatch):
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    calls = []
+    monkeypatch.setattr(live, '_launch_odds', lambda *a, **kw: calls.append(kw['label']))
+    start = datetime(2026, 12, 16, 21, tzinfo=live.HK)
+    for offset in range(60):
+        calls.clear()
+        for seconds in (80 + offset, 20 + offset):
+            live.capture_live_odds(meeting, {1: start}, start - timedelta(seconds=seconds))
+        assert 'live_t1_R1' in calls
+
+
+def test_simultaneous_races_retry_after_lock_release(tmp_path, monkeypatch):
+    import fcntl
+    import hkjc_odds_capture as odds
+    import hkjc_daily_schedule as sched
+    from types import SimpleNamespace
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    state = tmp_path / 'state.json'
+    labels = []
+    monkeypatch.setattr(sched, 'capture_prerace_odds', lambda state, path, meeting, directory, label, **kw: labels.append(label) or {'status': 'ok'})
+    def launch(directory, day, venue, *, label):
+        args = SimpleNamespace(live_state=state, missing_race=None, venue_code='HV', date=day, meeting_dir=directory, label=label)
+        odds.live_worker(args)
+    monkeypatch.setattr(live, '_launch_odds', launch)
+    start = datetime(2026, 12, 16, 21, tzinfo=live.HK)
+    with state.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        live.capture_live_odds(meeting, {1: start, 2: start}, start - timedelta(seconds=80))
+    assert labels == []
+    live.capture_live_odds(meeting, {1: start, 2: start}, start - timedelta(seconds=20))
+    assert labels == ['live_t1_R1', 'live_t1_R2']

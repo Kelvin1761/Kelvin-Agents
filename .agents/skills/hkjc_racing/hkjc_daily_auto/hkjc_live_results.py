@@ -215,7 +215,8 @@ def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datet
             _launch_odds(meeting_dir, day, venue, missing_race=int(number.group(1)))
     for race, start in starts.items():
         remaining = (start - now).total_seconds()
-        for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60)):
+        for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60),
+                                   ("t5", 240, 360), ("t2", 90, 150), ("t1", 20, 80)):
             if lower <= remaining <= upper:
                 _launch_odds(meeting_dir, day, venue, label=f"live_{name}_R{race}")
 
