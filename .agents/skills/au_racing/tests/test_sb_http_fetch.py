@@ -199,3 +199,41 @@ class HybridTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_status_sidecar_and_snapshot(tmp_path):
+    status = {'scratched': [1], 'runners': [1, 2, 3, 4]}
+    races = [(1, {'meta': {'odds': {2: {'Sportsbet-FixedWin': 3.0}}, 'sb_status': status}}, [])]
+    assert C._write_odds_snapshot(races, tmp_path, '2026-11-17', 'Scone') == 1
+    snapshot = json.loads((tmp_path / 'Odds.json').read_text())['snapshots'][0]
+    assert snapshot['scratched'] == {'1': [1]}
+    assert snapshot['races']['1'] == {'2': {'Sportsbet-FixedWin': 3.0}, '3': {}, '4': {}}
+
+
+def test_status_present_and_unknown():
+    case = HttpFetcherTests()
+    case.setUp()
+    try:
+        f = case.fetcher(FakeSession({RACE: (200, PAGE)}, API_OK))
+        f.get(RACE)
+        sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+        assert sidecar['scratched'] == [1]
+        assert sidecar['runners'] == [1, 2, 3]
+    finally:
+        case.tearDown()
+
+
+def test_unknown_runner_status_is_not_reported():
+    import copy
+    card = copy.deepcopy(RACECARD)
+    del card['racecardEvent']['markets'][0]['selections'][1]['statusCode']
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    case = HttpFetcherTests()
+    case.setUp()
+    try:
+        fetcher = case.fetcher(FakeSession({RACE: (200, PAGE)}, api))
+        fetcher.get(RACE)
+        sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+        assert 'scratched' not in sidecar
+    finally:
+        case.tearDown()

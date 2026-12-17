@@ -2166,6 +2166,23 @@ def step_calibration_shadow(runlog: RunLog) -> bool:
     runlog.step("calibration-shadow", "ok", detail=(out or "").strip().splitlines()[-1:])
 
 
+def step_exotic_shadow(runlog: RunLog, today: date) -> None:
+    """Update today's shadow after the Sportsbet early quote cutoff, without blocking live."""
+    try:
+        now = datetime.now(ZoneInfo('Australia/Sydney'))
+        if now.date() != today or (now.hour, now.minute) < (10, 30):
+            runlog.step('exotic-shadow', 'skipped', detail='before 10:30 Sydney')
+            return
+        import au_exotic_shadow
+        for meeting in sorted(AU_RACING.glob(f'{today.isoformat()} * Race *-*')):
+            if meeting.is_dir():
+                au_exotic_shadow.run_for_meeting(meeting, now)
+        runlog.step('exotic-shadow', 'ok')
+    except Exception as exc:  # noqa: BLE001 - optional shadow
+        log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{type(exc).__name__}: {exc}')
+        runlog.step('exotic-shadow', 'failed', detail=str(exc))
+
+
 def step_benter_stage2(runlog: RunLog, review_day: date) -> None:
     """Optional shadow reconstruction; failure cannot fail the daily run."""
     try:
@@ -5495,6 +5512,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         folder = Path(raw)
         if folder.is_dir() and folder.parent != ARCHIVE_ROOT and folder not in updated:
             updated.append(folder)
+    step_exotic_shadow(runlog, today)
     evidence_ok = step_prediction_evidence(runlog, updated)
     if not evidence_ok:
         temporary = True

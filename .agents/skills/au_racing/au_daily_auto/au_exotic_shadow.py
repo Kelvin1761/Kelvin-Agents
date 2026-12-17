@@ -1,0 +1,110 @@
+"""Point-in-time AU exotic shadow; successful races are immutable."""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+SCRIPTS = Path(__file__).resolve().parent.parent / 'au_wong_choi_auto' / 'scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import au_exotic_probability as exotic
+
+
+def run_for_meeting(meeting_dir, now):
+    meeting = Path(meeting_dir)
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('now must be timezone-aware')
+    path = meeting / 'AU_Exotic_Shadow.json'
+    # The lock covers reading, calculating and atomic replacement across scheduler runs.
+    with (meeting / '.au_exotic_shadow.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists():
+            doc = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(doc, dict) or not isinstance(doc.get('races'), dict):
+                raise ValueError('invalid existing shadow file')
+        else:
+            doc = {'races': {}}
+        odds_path = exotic.early.odds_index(exotic.model_probability.default_root('au')).get(meeting.name)
+        race_numbers = set()
+        match = re.search(r'Race\s+(\d+)-(\d+)', meeting.name, re.I)
+        if match:
+            race_numbers.update(range(int(match.group(1)), int(match.group(2)) + 1))
+        if odds_path:
+            evidence = exotic._odds_evidence(odds_path)
+            for snap in evidence['document']['snapshots']:
+                race_numbers.update(int(n) for n in (snap.get('races') or {}) if str(n).isdigit())
+        code_sha = hashlib.sha256(Path(exotic.__file__).read_bytes() + Path(__file__).read_bytes()).hexdigest()
+        for no in sorted(race_numbers):
+            key = str(no)
+            if doc['races'].get(key, {}).get('sealed_at'):
+                continue
+            result = exotic.race_exotics(meeting, no, now)
+            for label in ('Q', 'Duet', 'Exacta', 'Trifecta', 'First4'):
+                for combo in result.get(label) or []:
+                    combo['price'] = None
+            if result.get('status') == 'ok':
+                if not result.get('odds_sha256') or not result.get('quote_captured_at'):
+                    raise ValueError('successful race lacks quote evidence')
+                result['sealed_at'] = now.isoformat()
+                result['code_sha256'] = code_sha
+            doc['races'][key] = result
+        doc['generated_at'] = now.isoformat()
+        doc['code_sha256'] = code_sha
+        fd, name = tempfile.mkstemp(prefix='.au-exotic-', suffix='.tmp', dir=meeting)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                json.dump(doc, out, ensure_ascii=False, indent=2, allow_nan=False)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(name, path)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+        return doc
+
+
+def worker(root=None, now=None, interval=120):
+    """Run beside the Benter preview, at most once per interval across processes."""
+    now = now or datetime.now(ZoneInfo('Australia/Sydney'))
+    if (now.hour, now.minute) < (10, 30):
+        return 'skipped'
+    root = Path(root) if root is not None else exotic.model_probability.default_root('au')
+    with (root / '.au-exotic-worker.lock').open('a+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 'busy'
+        lock.seek(0)
+        try:
+            last = float(lock.read())
+        except ValueError:
+            last = 0
+        current = time.time()
+        if 0 <= current - last < interval:
+            return 'throttled'
+        lock.seek(0)
+        lock.truncate()
+        lock.write(str(current))
+        lock.flush()
+        failed = False
+        for meeting in sorted(root.glob(f'{now.date().isoformat()} * Race *-*')):
+            if meeting.is_dir():
+                try:
+                    run_for_meeting(meeting, now)
+                except Exception as exc:  # noqa: BLE001
+                    print(f'AU exotic shadow {meeting.name}: {type(exc).__name__}: {exc}', file=sys.stderr)
+                    failed = True
+        return 'failed' if failed else 'ok'
+
+
+if __name__ == '__main__':
+    worker()

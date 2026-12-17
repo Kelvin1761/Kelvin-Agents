@@ -80,6 +80,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
     "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
     "au-wong-choi.benter-stage2": ([f"{AU_RACING}/AU_Benter_Stage2_Status.jsonl"], 72),
+    "au-wong-choi.exotic-shadow": ([f"{AU_RACING}/* Race *-*/AU_Exotic_Shadow.json"], 72),
     "au-wong-choi.healthcheck": ([f"{AUD}/logs/healthcheck.out"], 18),
     "au-wong-choi.mobile-sectionals": ([f"{AUD}/work/au-mobile-sectionals-fetch.json"], 28),
     "au-wong-choi.betfair-snapshot": ([f"{AUD}/logs/betfair-snapshot.out"], 0.5),
@@ -133,7 +134,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
 }
 
 # 由其他 job 內部行嘅 step（冇自己 plist），健康檢查唔准當「未安裝」跳過（Astra 12-17 審計）。
-STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"})
+STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2", "au-wong-choi.exotic-shadow"})
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
 UNREGISTERED_REASON = {
     "hkjc-wong-choi.live": "淨係 HK 賽馬夜先有輸出",

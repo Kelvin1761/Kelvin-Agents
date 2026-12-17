@@ -179,17 +179,21 @@ class HttpFetcher:
     def _write_odds_sidecar(self, url: str, html: str) -> None:
         """賽事頁 → API 賠率 → `<cache>.odds.json`。任何失敗都唔影響攞頁，只記低。"""
         try:
+            self._api_status = None
             odds, event_id = self.api_odds(url, html)
         except Exception as exc:  # noqa: BLE001
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
         if not odds:
             self.odds_missed.append(f"{url}（{event_id or '搵唔到對應賽事'}）")
             return
-        odds_sidecar_path(url).write_text(json.dumps({
+        sidecar = {
             "source": "sportsbet_api_racecard", "event_id": event_id,
             "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "odds": {str(k): v for k, v in sorted(odds.items())},
-        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        }
+        if self._api_status is not None:
+            sidecar.update(self._api_status)
+        odds_sidecar_path(url).write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding="utf-8")
         self.odds_written += 1
 
     def _all_racing(self, day: str) -> dict:
@@ -271,6 +275,16 @@ class HttpFetcher:
         # 盤（同一個 runnerNumber、L 價只有獨贏），逐盤讀會覆蓋咗位置價 → PlcOdds 全部 `-`，
         # 當日快照判無效、dashboard 0/N 匹有賠率。
         wp = [m for m in markets if _norm(m.get("name")) == "winorplace"]
+        selections = (wp[0].get("selections") or []) if wp else []
+        # Only publish a complete status field when every selection has a recognised status.
+        if selections and all(s.get("runnerNumber") and
+                              (isinstance(s.get("isOut"), bool) or s.get("statusCode") in ("A", "S"))
+                              for s in selections):
+            self._api_status = {
+                "scratched": sorted(int(s["runnerNumber"]) for s in selections
+                                    if s.get("isOut") is True or s.get("statusCode") == "S"),
+                "runners": sorted(int(s["runnerNumber"]) for s in selections),
+            }
         for market in wp[:1]:
             for sel in market.get("selections") or []:
                 num = sel.get("runnerNumber")

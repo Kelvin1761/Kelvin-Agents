@@ -1444,10 +1444,17 @@ def _write_odds_snapshot(races, out, date_str, venue):
     import json as _json
 
     snap = {}
+    scratches = {}
     for race_no, p, _blocks in races:
         od = (p["meta"].get("odds") or {})
         if od:
             snap[str(race_no)] = {str(n): v for n, v in sorted(od.items())}
+            status = p["meta"].get("sb_status")
+            if status is not None:
+                for n in status["runners"]:
+                    if n not in status["scratched"]:
+                        snap[str(race_no)].setdefault(str(n), {})
+                scratches[str(race_no)] = status["scratched"]
     if not snap:
         return 0
     path = out / "Odds.json"
@@ -1457,12 +1464,15 @@ def _write_odds_snapshot(races, out, date_str, venue):
             raise ValueError
     except (OSError, ValueError):
         doc = {"venue": venue, "date": date_str, "snapshots": []}
-    doc["snapshots"].append({
+    snapshot = {
         "captured_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "races": snap,
-    })
+    }
+    if scratches:
+        snapshot["scratched"] = scratches
+    doc["snapshots"].append(snapshot)
     path.write_text(_json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
-    return sum(len(v) for v in snap.values())
+    return sum(sum(bool(v) for v in race.values()) for race in snap.values())
 
 
 # B3（12-11）：舊 parse 將檔位當官方預計走位；新抽法讀 Speedmap data-position。只入顯示唔入分。env=0 退返舊行為。
@@ -1815,6 +1825,12 @@ def main():
             if not pr["meta"].get("odds"):
                 # HTTP 攞嘅頁冇 JS 賠率 → 讀攞頁嗰刻寫嘅 API sidecar（見 sb_http_fetch）
                 pr["meta"]["odds"] = cached_page_odds(f._cache_path(base_url))
+                try:
+                    sidecar = json.loads(Path(f._cache_path(base_url)).with_suffix(".odds.json").read_text(encoding="utf-8"))
+                    if isinstance(sidecar.get("scratched"), list) and isinstance(sidecar.get("runners"), list):
+                        pr["meta"]["sb_status"] = {"scratched": sidecar["scratched"], "runners": sidecar["runners"]}
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
             race_no = pr["meta"].get("race_number", i)
             out.append((race_no, pr, parse_runner_blocks(html)))
             # Expert Tips 存檔（2026-10-14）：賽前頁先有，賽後重抽就冇咗，以前

@@ -794,3 +794,10 @@ def test_step_labels_are_registered_and_checked_daily():
     """冇自己 plist 嘅 step label 一定要喺 REGISTRY，而且 daily health 唔准當「未安裝」跳過。"""
     assert jf.STEP_LABELS <= set(jf.REGISTRY)
     assert {"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"} <= jf.STEP_LABELS
+
+
+def test_au_exotic_registered_with_benter_freshness():
+    patterns, hours = jf.REGISTRY['au-wong-choi.exotic-shadow']
+    assert patterns[0].endswith('/* Race *-*/AU_Exotic_Shadow.json')
+    assert hours == jf.REGISTRY['au-wong-choi.benter-stage2'][1]
+    assert 'au-wong-choi.exotic-shadow' in jf.STEP_LABELS
