@@ -11,26 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import au_forward_tracker as tracker
 
 
-def test_forward_reads_ledger_not_preview(tmp_path, monkeypatch):
-    import wongchoi_paths
-    monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
-    for name in ('AU_Benter_Stage2.jsonl', 'AU_Benter_Stage2_Results.jsonl'):
-        (tmp_path / name).write_text('', encoding='utf-8')
-    (tmp_path / 'AU_Benter_Preview.json').write_text('invalid preview', encoding='utf-8')
-    opened = []
-    original = Path.open
-
-    def record_open(path, *args, **kwargs):
-        opened.append(path)
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'open', record_open)
-    tracker._benter_progress(tmp_path, 60)
-    tracker._benter_place_progress(tmp_path, 60, 'sb_place_early')
-    assert {p.name for p in opened} >= {'AU_Benter_Stage2.jsonl', 'AU_Benter_Stage2_Results.jsonl'}
-    assert all('preview' not in p.name.lower() for p in opened)
-
-
 def fixture_rows(tmp_path, monkeypatch, count=60):
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)

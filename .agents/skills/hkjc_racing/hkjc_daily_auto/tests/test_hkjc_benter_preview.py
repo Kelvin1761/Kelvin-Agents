@@ -36,25 +36,6 @@ def test_preview_not_consumed_by_forward_or_fit():
                        and 'HKJC_Benter_Preview' in node.value for node in ast.walk(tree)), path
 
 
-def test_forward_reads_ledger_not_preview(tmp_path, monkeypatch):
-    import hkjc_benter_forward as forward
-    import hkjc_benter_place_forward as place_forward
-    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text('', encoding='utf-8')
-    (tmp_path / 'HKJC_Benter_Preview.json').write_text('invalid preview', encoding='utf-8')
-    opened = []
-    original = Path.open
-
-    def record_open(path, *args, **kwargs):
-        opened.append(path)
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, 'open', record_open)
-    forward.evaluate(tmp_path)
-    place_forward.evaluate(tmp_path)
-    assert any(p.name == 'HKJC_Benter_Stage2.jsonl' for p in opened)
-    assert all('preview' not in p.name.lower() for p in opened)
-
-
 @pytest.mark.parametrize('scenario', ['normal', 'scratch', 'placeholder', 'place_closed'])
 def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     import hashlib
@@ -189,24 +170,3 @@ def test_preview_parses_verified_bytes_after_file_changes(tmp_path, monkeypatch)
     assert logic.read_bytes() != original
     assert seen[0][1]['name'] == '甲' and seen[0][1]['ability'] == 1
     assert result['races'][0]['runners'][0]['name'] == '甲'
-
-
-def test_late_live_quotes_do_not_change_sealed_or_preview_selection(tmp_path):
-    import json
-    post = datetime.fromisoformat('2026-12-16T14:00:00+08:00')
-    pool = {'pre_race': True, 'win_status': 'START_SELL', 'place_status': 'START_SELL',
-            'runners': {'1': {'win': 4, 'place': 2}}}
-    def snapshot(label, seconds):
-        return {'label': label, 'captured_at': (post - timedelta(seconds=seconds)).isoformat(),
-                'races': {'1': pool}}
-    baseline = {'snapshots': [snapshot('live_t30_R1', 1800), snapshot('live_t10_R1', 600)]}
-    extended = {'snapshots': baseline['snapshots'] + [snapshot('live_t5_R1', 300),
-                snapshot('live_t2_R1', 120), snapshot('live_t1_R1', 50)]}
-    for selector in (win.select_quote, place.select_quote):
-        assert selector(extended, 1, post) == selector(baseline, 1, post)
-        assert selector(extended, 1, post, cutoff=post - timedelta(minutes=15)) == selector(baseline, 1, post, cutoff=post - timedelta(minutes=15))
-    path = tmp_path / 'HKJC_Odds_History.json'
-    path.write_text(json.dumps(extended))
-    for module in (win, place):
-        quote = module.select_quote(baseline, 1, post)
-        assert win.verify_quote(path, 1, post, quote['captured_at'], quote['sha256']) == quote

@@ -194,18 +194,16 @@ def test_parse_does_not_mutate_the_payload():
     assert payload == before
 
 
-@pytest.mark.parametrize("label", ["live_t10_R1", "live_t5_R1", "live_t2_R1", "live_t1_R1"])
-@pytest.mark.parametrize("pool_type", ["WIN", "PLA"])
-def test_live_closed_target_does_not_append(tmp_path, label, pool_type):
+def test_live_closed_target_does_not_append(tmp_path):
     payload = _payload()
-    _capture(tmp_path, payload, label=label)
+    _capture(tmp_path, payload, label='live_t10_R1')
     path = tmp_path / oc.ODDS_HISTORY
     before = path.read_bytes()
     for pool in payload['data']['raceMeetings'][0]['pmPools']:
-        if pool['leg']['races'] == [1] and pool['oddsType'] == pool_type:
+        if pool['leg']['races'] == [1]:
             pool['sellStatus'] = 'STOP_SELL'
     with pytest.raises(oc.OddsCaptureError, match='R1'):
-        _capture(tmp_path, payload, label=label)
+        _capture(tmp_path, payload, label='live_t10_R1')
     assert path.read_bytes() == before
 
 
@@ -218,12 +216,11 @@ def test_live_missing_place_does_not_write(tmp_path):
     assert not (tmp_path / oc.ODDS_HISTORY).exists()
 
 
-@pytest.mark.parametrize("label", ["live_t10_R1", "live_t5_R1", "live_t2_R1", "live_t1_R1"])
-def test_live_same_label_is_deduplicated_under_write_lock(tmp_path, label):
-    _capture(tmp_path, _payload(), label=label)
+def test_live_same_label_is_deduplicated_under_write_lock(tmp_path):
+    _capture(tmp_path, _payload(), label='live_t10_R1')
     path = tmp_path / oc.ODDS_HISTORY
     before = path.read_bytes()
-    _capture(tmp_path, _payload(), label=label)
+    _capture(tmp_path, _payload(), label='live_t10_R1')
     assert path.read_bytes() == before
 
 

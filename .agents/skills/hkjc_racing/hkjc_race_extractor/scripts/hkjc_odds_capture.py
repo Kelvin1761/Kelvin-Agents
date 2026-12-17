@@ -240,7 +240,7 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
             "scoring_input": False,
             "snapshots": [],
         }
-    target = re.fullmatch(r"live_t(?:1|2|5|10|30)_R([1-9]\d*)", label)
+    target = re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label)
     if target and any(s.get("label") == label and target.group(1) in (s.get("races") or {})
                       for s in doc["snapshots"] if isinstance(s, dict)):
         return path
@@ -276,7 +276,7 @@ def _capture_win_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue
     （賽後）。兩者都唔寫檔、唔當失敗 —— 收市價賽果頁已經有，唔使重複影。
     """
     races = parse_pools(fetch_pools(race_date, venue_code, getter=getter))
-    target = re.fullmatch(r"live_t(?:1|2|5|10|30)_R([1-9]\d*)", label)
+    target = re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label)
     if target:
         race = races.get(target.group(1), {})
         runners = race.get("runners", {}).values()
@@ -404,7 +404,7 @@ def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
                    "source": "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)",
                    "scoring_input": False, "snapshots": []}
         # 壞檔不覆蓋，留待人手處理。
-        if re.fullmatch(r"live_t(?:1|2|5|10|30)_R([1-9]\d*)", label) and any(
+        if re.fullmatch(r"live_t(?:10|30)_R([1-9]\d*)", label) and any(
                 isinstance(s, dict) and s.get("label") == label for s in doc["snapshots"]):
             return  # 臨場標籤已寫過：WIN 重試唔再重複追加組合價（Astra r3）
         at = captured_at or datetime.now().astimezone()
