@@ -92,6 +92,7 @@ def pytest_configure(config):
         "WONGCHOI_AU_MIRROR_ROOT": root / "mirror" / "au",
         "WONGCHOI_HK_MIRROR_ROOT": root / "mirror" / "hkjc",
         "WONGCHOI_CONTROL_STATE_ROOT": root / "control",
+        "WC_FORWARD_BOARD_ROOT": root / "forward-board",
         "WC_SNAPSHOT_ARCHIVE_ROOT": root / "snapshots",
         "WC_HOT_DATA_ROOT": root / "data",
         "WC_WARM_ARCHIVE_ROOT": root / "warm-archive",
