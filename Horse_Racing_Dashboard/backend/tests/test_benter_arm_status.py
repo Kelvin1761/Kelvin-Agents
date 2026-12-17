@@ -12,6 +12,12 @@ import services.au_benter_display as au_display  # noqa: E402
 import services.hkjc_benter_display as hkjc_display  # noqa: E402
 
 
+def _switch_label(day):
+    from datetime import date
+    d = date.fromisoformat(day)
+    return f'新版{d.month}月{d.day}日起計'
+
+
 def _by_arm(items):
     return {item['arm']: item for item in items}
 
@@ -83,17 +89,17 @@ def test_au_pre_switch_label_and_ignores_v1_sb_rows(tmp_path, monkeypatch):
     for arm in ('sb_early', 'sb_place_early'):
         assert arms[arm]['phase'] == 'pre_switch'
         assert arms[arm]['settled_days'] == 0
-        assert arms[arm]['label'] == f'v2 由 {au_display.SB_V2_SWITCH_DAY} 起'
+        assert arms[arm]['label'] == _switch_label(au_display.SB_V2_SWITCH_DAY)
         assert arms[arm]['code_version'] == au_display.CODE_VERSIONS[arm]
 
     assert arms['bf_t10']['phase'] == 'warmup'
     assert arms['bf_t10']['settled_days'] == 1
-    assert arms['bf_t10']['label'] == '暖身 1/20'
+    assert arms['bf_t10']['label'] == '累積緊 1／20 個賽日，夠數先校準'
     assert arms['bf_t10']['code_version'] == 'v1'
 
     assert arms['bf_place_t10']['phase'] == 'warmup'
     assert arms['bf_place_t10']['settled_days'] == 1
-    assert arms['bf_place_t10']['label'] == '暖身 1/20'
+    assert arms['bf_place_t10']['label'] == '累積緊 1／20 個賽日，夠數先校準'
     assert arms['bf_place_t10']['code_version'] == au_display.CODE_VERSIONS['bf_place_t10']
 
 
@@ -142,13 +148,13 @@ def test_au_warmup_5_days_and_last_skip(tmp_path, monkeypatch):
     for arm in ('sb_early', 'sb_place_early'):
         assert arms[arm]['phase'] == 'warmup'
         assert arms[arm]['settled_days'] == 5
-        assert arms[arm]['label'] == '暖身 5/20'
+        assert arms[arm]['label'] == '累積緊 5／20 個賽日，夠數先校準'
 
     assert arms['bf_t10']['phase'] == 'warmup'
     assert arms['bf_t10']['settled_days'] == 6  # 1 pre-switch + 5 post-switch
-    assert arms['bf_t10']['label'] == '暖身 6/20'
-    assert arms['bf_t10']['last_skip'] == 'no_quote 1 場'
-    assert arms['sb_early']['last_skip'] == 'runner_mismatch 2 場'
+    assert arms['bf_t10']['label'] == '累積緊 6／20 個賽日，夠數先校準'
+    assert arms['bf_t10']['last_skip'] == '欠報價或評分快照 1 場'
+    assert arms['sb_early']['last_skip'] == '場次或馬匹對唔上 2 場'
     assert arms['bf_place_t10']['last_skip'] is None
     assert arms['sb_place_early']['last_skip'] is None
 
@@ -171,7 +177,7 @@ def test_au_judging_25_days_and_judged_60_days(tmp_path, monkeypatch):
     for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early'):
         assert arms[arm]['phase'] == 'judging'
         assert arms[arm]['settled_days'] == 25
-        assert arms[arm]['label'] == '判決進度 25/60'
+        assert arms[arm]['label'] == '測試中 25／60 個賽日'
 
     # Extend to 60 settled days -> judged
     for offset in range(25, 60):
@@ -186,7 +192,7 @@ def test_au_judging_25_days_and_judged_60_days(tmp_path, monkeypatch):
     for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early'):
         assert arms[arm]['phase'] == 'judging'
         assert arms[arm]['settled_days'] == 60
-        assert arms[arm]['label'] == '待判決'
+        assert arms[arm]['label'] == '等緊評估'
 
 
 def test_au_missing_files_defaults_to_zero_without_error(tmp_path, monkeypatch):
@@ -200,7 +206,7 @@ def test_au_missing_files_defaults_to_zero_without_error(tmp_path, monkeypatch):
     for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early'):
         assert arms[arm]['settled_days'] == 0
         assert arms[arm]['phase'] == 'warmup'
-        assert arms[arm]['label'] == '暖身 0/20'
+        assert arms[arm]['label'] == '累積緊 0／20 個賽日，夠數先校準'
         assert arms[arm]['last_skip'] is None
     assert arms['bf_t10']['code_version'] == 'v1'
     assert arms['bf_place_t10']['code_version'] == 'v1'
@@ -216,12 +222,12 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     arms = _by_arm(payload['hkjc_benter_arm_status'])
     assert arms['hkjc_win_t10']['phase'] == 'pre_switch'
     assert arms['hkjc_win_t10']['settled_days'] == 0
-    assert arms['hkjc_win_t10']['label'] == f'v2 由 {hkjc_display.HKJC_WIN_V2_SWITCH_DAY} 起'
+    assert arms['hkjc_win_t10']['label'] == _switch_label(hkjc_display.HKJC_WIN_V2_SWITCH_DAY)
     assert arms['hkjc_win_t10']['code_version'] == hkjc_display.WIN_CODE_VERSION
     assert arms['hkjc_win_t10']['last_skip'] is None
     assert arms['hkjc_pla_t10']['phase'] == 'warmup'
     assert arms['hkjc_pla_t10']['settled_days'] == 0
-    assert arms['hkjc_pla_t10']['label'] == '暖身 0/20'
+    assert arms['hkjc_pla_t10']['label'] == '累積緊 0／20 個賽日，夠數先校準'
     assert arms['hkjc_pla_t10']['code_version'] == 'v1'
     assert arms['hkjc_pla_t10']['last_skip'] is None
 
@@ -230,8 +236,8 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     hkjc_display.attach_hkjc_benter(payload, tmp_path)
     arms = _by_arm(payload['hkjc_benter_arm_status'])
     assert arms['hkjc_win_t10']['phase'] == 'warmup'
-    assert arms['hkjc_win_t10']['label'] == '暖身 0/20'
-    assert arms['hkjc_pla_t10']['label'] == '暖身 0/20'
+    assert arms['hkjc_win_t10']['label'] == '累積緊 0／20 個賽日，夠數先校準'
+    assert arms['hkjc_pla_t10']['label'] == '累積緊 0／20 個賽日，夠數先校準'
 
     # 3. Warmup 5 days (+ 1 pre-switch v1 day that must not count for WIN v2) + void skip on latest day
     rows = _hkjc_settled_day_rows((switch - timedelta(days=2)).isoformat(), win_v2=False)
@@ -246,11 +252,11 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     arms = _by_arm(payload['hkjc_benter_arm_status'])
     assert arms['hkjc_win_t10']['phase'] == 'warmup'
     assert arms['hkjc_win_t10']['settled_days'] == 5
-    assert arms['hkjc_win_t10']['label'] == '暖身 5/20'
-    assert arms['hkjc_win_t10']['last_skip'] == 'scratched_after_seal 1 場'
+    assert arms['hkjc_win_t10']['label'] == '累積緊 5／20 個賽日，夠數先校準'
+    assert arms['hkjc_win_t10']['last_skip'] == '退賽 1 場'
     assert arms['hkjc_pla_t10']['phase'] == 'warmup'
     assert arms['hkjc_pla_t10']['settled_days'] == 6  # 1 pre-switch + 5 post-switch
-    assert arms['hkjc_pla_t10']['label'] == '暖身 6/20'
+    assert arms['hkjc_pla_t10']['label'] == '累積緊 6／20 個賽日，夠數先校準'
     assert arms['hkjc_pla_t10']['code_version'] == 'hkjc-place-code-v1'
     assert arms['hkjc_pla_t10']['last_skip'] is None
 
@@ -265,7 +271,7 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     for arm in ('hkjc_win_t10', 'hkjc_pla_t10'):
         assert arms[arm]['phase'] == 'judging'
         assert arms[arm]['settled_days'] == 25
-        assert arms[arm]['label'] == '判決進度 25/60'
+        assert arms[arm]['label'] == '測試中 25／60 個賽日'
 
     # 5. Judged 60 days
     for offset in range(25, 60):
@@ -277,7 +283,7 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     for arm in ('hkjc_win_t10', 'hkjc_pla_t10'):
         assert arms[arm]['phase'] == 'judging'
         assert arms[arm]['settled_days'] == 60
-        assert arms[arm]['label'] == '待判決'
+        assert arms[arm]['label'] == '等緊評估'
 
 
 def test_tracker_published_progress_and_decision(tmp_path, monkeypatch):
@@ -287,13 +293,13 @@ def test_tracker_published_progress_and_decision(tmp_path, monkeypatch):
     path = tmp_path / 'au.json'
     path.write_text(json.dumps({'domain': 'au', 'tests': [row]}))
     arm = _by_arm(au_display._build_au_arm_status([], [], tmp_path))['bf_t10']
-    assert (arm['settled_days'], arm['label']) == (61, '待判決')
+    assert (arm['settled_days'], arm['label']) == (61, '等緊評估')
     row['status'] = 'decided'
     path.write_text(json.dumps({'domain': 'au', 'tests': [row]}))
-    assert _by_arm(au_display._build_au_arm_status([], [], tmp_path))['bf_t10']['label'] == '已判決'
+    assert _by_arm(au_display._build_au_arm_status([], [], tmp_path))['bf_t10']['label'] == '已評估'
     row['status'] = 'error'
     path.write_text(json.dumps({'domain': 'au', 'tests': [row]}))
-    assert _by_arm(au_display._build_au_arm_status([], [], tmp_path))['bf_t10']['label'] == 'tracker 異常／資料過期'
+    assert _by_arm(au_display._build_au_arm_status([], [], tmp_path))['bf_t10']['label'] == '進度未更新'
 
 
 def test_forward_board_stale_and_missing(tmp_path, monkeypatch):

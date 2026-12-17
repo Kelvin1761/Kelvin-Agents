@@ -7,7 +7,7 @@ import sys
 import time
 from datetime import date
 from pathlib import Path
-from services.benter_forward_board import read_forward_board, progress
+from services.benter_forward_board import read_forward_board, progress, phase_and_label, skip_summary, describe_arm
 
 _HKJC_SCRIPTS = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
 if str(_HKJC_SCRIPTS) not in sys.path:
@@ -63,19 +63,7 @@ def _summarize_hkjc_skips(rows, skip_kinds):
             counts[reason] = counts.get(reason, 0) + 1
     if not counts:
         return None
-    return ', '.join(f'{k} {v} 場' for k, v in sorted(counts.items()))
-
-
-def _phase_and_label(settled_days, *, today_s, switch_day=None, judged=False):
-    if switch_day is not None and today_s < switch_day:
-        return 'pre_switch', f'v2 由 {switch_day} 起'
-    if judged:
-        return 'judged', '已判決'
-    if settled_days >= 60:
-        return 'judging', '待判決'
-    if settled_days >= 20:
-        return 'judging', f'判決進度 {settled_days}/60'
-    return 'warmup', f'暖身 {settled_days}/20'
+    return skip_summary(counts)
 
 
 def _build_hkjc_arm_status(rows, events):
@@ -101,8 +89,7 @@ def _build_hkjc_arm_status(rows, events):
         and (d := _iso_day(r.get('date'))) is not None and d >= switch_day
     ]
     win_n, win_judged = progress(board.get('benter_stage2_v2', {}) if board is not None else None, len(win_days))
-    win_phase, win_label = (('error', 'tracker 異常／資料過期') if win_n is None else
-                            _phase_and_label(win_n, today_s=today_s, switch_day=switch_day, judged=win_judged))
+    win_phase, win_label = phase_and_label(win_n, today_s=today_s, switch_day=switch_day, judged=win_judged)
     win_status = {
         'arm': 'hkjc_win_t10',
         'code_version': win_cv,
@@ -140,8 +127,7 @@ def _build_hkjc_arm_status(rows, events):
         and r.get('arm') in (None, 'hkjc_pla_t10')
     ]
     pla_n, pla_judged = progress(board.get('benter_place', {}) if board is not None else None, len(pla_days))
-    pla_phase, pla_label = (('error', 'tracker 異常／資料過期') if pla_n is None else
-                            _phase_and_label(pla_n, today_s=today_s, judged=pla_judged))
+    pla_phase, pla_label = phase_and_label(pla_n, today_s=today_s, judged=pla_judged)
     pla_status = {
         'arm': 'hkjc_pla_t10',
         'code_version': pla_cv,
@@ -150,7 +136,7 @@ def _build_hkjc_arm_status(rows, events):
         'label': pla_label,
         'last_skip': _summarize_hkjc_skips(pla_rows, ('place_void', 'place_settle_error')),
     }
-    return [win_status, pla_status]
+    return [describe_arm(win_status), describe_arm(pla_status)]
 
 
 def _name(value):

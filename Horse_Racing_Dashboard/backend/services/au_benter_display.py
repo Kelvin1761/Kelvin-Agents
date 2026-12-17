@@ -7,7 +7,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from services.benter_forward_board import read_forward_board, progress
+from services.benter_forward_board import read_forward_board, progress, phase_and_label, skip_summary, describe_arm
 
 SYD = ZoneInfo('Australia/Sydney')
 _AU_STAGE2_SCRIPT = Path(__file__).resolve().parents[3] / '.agents/skills/au_racing/au_wong_choi_auto/scripts/au_benter_stage2.py'
@@ -83,16 +83,10 @@ def _format_au_last_skip(latest_status, arm):
         if isinstance(skipped, int) and not isinstance(skipped, bool) and skipped > 0:
             reasons = info.get('skip_reasons')
             if isinstance(reasons, dict):
-                parts = [
-                    f'{k} {v} 場'
-                    for k, v in sorted(reasons.items())
-                    if isinstance(k, str) and k and isinstance(v, int) and not isinstance(v, bool) and v > 0
-                ]
-                if parts:
-                    return ', '.join(parts)
-            return f'{skipped} 場'
+                return skip_summary(reasons)
+            return None
     if latest_status.get('status') == 'offline':
-        return 'offline'
+        return '資料離線'
     return None
 
 
@@ -177,33 +171,18 @@ def _build_au_arm_status(predictions, results, root):
                 valid_days.add(day)
 
         n, judged = progress(board.get(board_keys[arm], {}) if board is not None else None, len(valid_days))
-        if n is None:
-            phase = 'error'
-            label = 'tracker 異常／資料過期'
-        elif arm in _SB_V2_ARMS and today_s < switch_day:
-            phase = 'pre_switch'
-            label = f'v2 由 {switch_day} 起'
-        elif judged:
-            phase = 'judged'
-            label = '已判決'
-        elif n >= 60:
-            phase = 'judging'
-            label = '待判決'
-        elif n >= 20:
-            phase = 'judging'
-            label = f'判決進度 {n}/60'
-        else:
-            phase = 'warmup'
-            label = f'暖身 {n}/20'
+        phase, label = phase_and_label(n, today_s=today_s,
+                                       switch_day=switch_day if arm in _SB_V2_ARMS else None,
+                                       judged=judged)
 
-        summary.append({
+        summary.append(describe_arm({
             'arm': arm,
             'code_version': code_version,
             'phase': phase,
             'settled_days': n,
             'label': label,
             'last_skip': _format_au_last_skip(latest_status, arm),
-        })
+        }))
     return summary
 
 

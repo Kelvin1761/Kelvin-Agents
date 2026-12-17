@@ -5413,6 +5413,8 @@ function renderDashboard() {
   });
   if (activeRegion !== 'au') html += '</div>';
 
+  html += renderBenterProgress(activeRegion === 'hkjc' ? DASHBOARD_DATA.hkjc_benter_arm_status : DASHBOARD_DATA.benter_arm_status);
+
   if (selectedMeeting) {
     const racesData = getRacesData(selectedMeeting);
     if (racesData) {
@@ -7908,38 +7910,35 @@ function renderMarketReference(horse) {
   return `<span class="mkt__ref" title="${src} · 去水（勝 power／位 odds-ratio／前三四 discounted Harville）· 市場推算，非模型，唔入評分">📊 市場參考（去水，非模型）${bits.join(' · ')}</span>`;
 }
 
+function renderBenterProgress(arms) {
+  if (!Array.isArray(arms)) return '';
+  const groups = new Map();
+  for (const arm of arms) {
+    if (!arm?.display_group || !arm.display_market || !arm.label) continue;
+    if (!groups.has(arm.display_group)) groups.set(arm.display_group, []);
+    groups.get(arm.display_group).push(arm);
+  }
+  if (!groups.size) return '';
+  const rows = [...groups].map(([group, items]) => {
+    const details = items.map(a => `${a.display_market}：${a.arm || ''}${a.code_version ? ` ${a.code_version}` : ''}${a.last_skip ? `；最近跳場：${a.last_skip}` : ''}`).join('；');
+    const states = items.map(a => `${esc(a.display_market)}：${esc(a.label)}`).join('；');
+    return `<div tabindex="0" title="${esc(details)}">獨贏／位置・${esc(group)}｜${states}</div>`;
+  }).join('');
+  return `<div class="benter-arm-status card" style="font-size:12px;line-height:1.6"><strong>Benter 測試進度｜Shadow・未入分</strong>${rows}</div>`;
+}
+
 function renderBenterRates(row) {
   if (!row) return '';
   const preview = !!(row.benter_win_preview || row.benter_place_preview);
   const win = row.hkjc_benter_stage2 || row.benter_stage2 || row.benter_win_preview;
   const place = row.hkjc_benter_place_stage2 || row.benter_place_stage2 || row.benter_place_preview;
-  const isAuRow = !!(row.benter_stage2 || row.benter_place_stage2 || row.benter_preview_status || row.benter_unavailable_arms
-    || (win && /^(?:bf_|sb_)/.test(String(win.arm || '')))
-    || (place && /^(?:bf_|sb_)/.test(String(place.arm || ''))));
-  const isHkjc = !isAuRow && !!(row.hkjc_benter_stage2 || row.hkjc_benter_place_stage2
-    || (win && String(win.arm || '').startsWith('hkjc_'))
-    || (place && String(place.arm || '').startsWith('hkjc_'))
-    || (typeof selectedMeeting !== 'undefined' && selectedMeeting && selectedMeeting.region === 'hkjc'));
-  const armList = typeof DASHBOARD_DATA !== 'undefined' && DASHBOARD_DATA
-    ? (isHkjc ? DASHBOARD_DATA.hkjc_benter_arm_status : DASHBOARD_DATA.benter_arm_status)
-    : null;
-  const armParts = Array.isArray(armList)
-    ? armList
-        .filter(a => a && a.arm && a.label)
-        .map(a => `${a.arm}${a.code_version ? ` ${a.code_version}` : ''}：${a.label}${a.last_skip ? `（最近跳場：${a.last_skip}）` : ''}`)
-    : [];
-  const armLine = armParts.length
-    ? `<div class="benter-arm-status" style="font-size:11px;color:#6b7280;line-height:1.4;font-weight:400">${esc(armParts.join(' · '))}</div>`
-    : '';
   const missingBetfair = Array.isArray(row.benter_unavailable_arms) && row.benter_unavailable_arms.length
     ? `<div>${esc(row.benter_unavailable_arms.join('、'))}：Betfair 資料未到</div>` : '';
   if (!win && !place && row.benter_preview_status) {
     const state = {calibration_preparing: '校準準備中', calibration_failed: '校準失敗', betfair_unavailable: 'Betfair 資料未到'}[row.benter_preview_status] || '';
-    return armLine
-      ? `<div class="benter-rates" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${armLine}<div>${esc(state)}</div><div>Shadow・未驗證・未入分</div></div>`
-      : `<div class="benter-rates">${esc(state || '校準準備中')}</div>`;
+    return `<div class="benter-rates">${esc(state || '校準準備中')}</div>`;
   }
-  if (!win && !place) return armLine + missingBetfair;
+  if (!win && !place) return missingBetfair;
   const pct = v => Number.isFinite(v) && v >= 0 && v <= 1 ? `${Math.round(v * 100)}%` : '—';
   const line = (label, b) => `${label} 模型${pct(b?.model)}｜市場${pct(b?.market)}｜合併${pct(b?.combined)}`;
   const detail = (label, b, fallback) => {
@@ -7947,7 +7946,7 @@ function renderBenterRates(row) {
     return `${label}：${b.arm || fallback}${b.k != null ? `，K=${b.k}` : ''}${b.quote_ts ? `，報價時間 ${b.quote_ts}` : ''}${b.calibration === 'warmup' ? '，暖身期（合併使用市場）' : ''}`;
   };
   const tip = `${detail('勝', win, row.hkjc_benter_stage2 ? 'HKJC 獨贏，開跑前至少 10 分鐘' : 'bf_t10，開跑前至少 10 分鐘')}；${detail('位', place, '入位')}。${preview ? "賽前預覽" : "只顯示已結算日"}；Shadow、未驗證、未入分。`;
-  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${armLine}${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分${preview ? "・賽前預覽" : ""}</div></div>`;
+  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分${preview ? "・賽前預覽" : ""}</div></div>`;
 }
 
 // ═══════════════════════════════════════════════

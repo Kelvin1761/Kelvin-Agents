@@ -3625,3 +3625,20 @@ test('AU run style displays engine label and confidence only when available', ()
   assert.match(html, /不入評分/);
   assert.equal(renderRunStyleOutlook({source: 'au', label: ''}), '');
 });
+
+test('Benter progress is grouped once and details stay in tooltips', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const fn = html.match(/function renderBenterProgress\(arms\) \{[\s\S]*?\n\}/)[0];
+  const render = vm.runInNewContext(`(${fn})`, {esc: v => String(v)});
+  const result = render([
+    {display_group:'Betfair 賽前10分鐘',display_market:'獨贏',label:'累積緊 3／20 個賽日，夠數先校準',arm:'bf_t10',code_version:'v1',last_skip:'機率計唔到 4 場'},
+    {display_group:'Betfair 賽前10分鐘',display_market:'位置',label:'測試中 21／60 個賽日',arm:'bf_place_t10',code_version:'v1'},
+  ]);
+  assert.equal((result.match(/Betfair 賽前10分鐘/g) || []).length, 1);
+  assert.match(result, /獨贏／位置・Betfair 賽前10分鐘/);
+  assert.match(result, /title="[^"]*bf_t10 v1；最近跳場：機率計唔到 4 場/);
+  assert.match(result, /獨贏：累積緊 3／20 個賽日，夠數先校準；位置：測試中 21／60 個賽日/);
+  assert.equal(render([]), '');
+  const rates = html.match(/function renderBenterRates\(row\) \{[\s\S]*?\n\}/)[0];
+  assert.doesNotMatch(rates, /arm_status|armLine/);
+});
