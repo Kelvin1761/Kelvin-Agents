@@ -408,16 +408,19 @@ def race_exotics(meeting_dir, race_no, now):
             win = place = None
         names, card_source = _racecard_field(meeting_dir, race_no, now)
         quote_runners = {str(n) for n in quoted if str(n).isdigit()}
-        sb_status = (quote.get('scratched') or {}).get(str(race_no))
-        use_sb = card_source != 'racecard' and isinstance(sb_status, list)
+        sb_field = (quote.get('field') or {}).get(str(race_no))
+        use_sb = (isinstance(sb_field, dict)
+                  and isinstance(sb_field.get('runners'), list)
+                  and isinstance(sb_field.get('scratched'), list))
+        sb_status = sb_field['scratched'] if use_sb else None
         if use_sb and card_source == 'racecard_after_now':
             names = {}
         field_source = 'sb_status' if use_sb else (card_source or 'quote_only')
         result['field_source'] = field_source
         # Without a racecard, every quoted runner counts as declared: a runner quoted without a
         # valid price is not a confirmed scratching (Astra r3), so the race is incomplete.
-        active = (quote_runners - {str(n) for n in sb_status}) if use_sb else (set(names) if card_source else quote_runners)
-        extras = quote_runners - active if card_source == 'racecard' else set()
+        active = ({str(n) for n in sb_field['runners']} - {str(n) for n in sb_status}) if use_sb else (set(names) if card_source else quote_runners)
+        extras = quote_runners - active if card_source == 'racecard' and not use_sb else set()
         if extras:
             result['extra_quote_runners'] = sorted(extras, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x))
         priced = {n: item for n, item in priced.items() if n in active}
