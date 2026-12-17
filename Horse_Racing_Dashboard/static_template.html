@@ -5922,9 +5922,17 @@ function renderAuExoticShadow(race) {
     ipf_not_converged: 'IPF 邊際校準未收斂（ipf_not_converged）',
     no_price: '未有足夠市場賠率（no_price）',
     error: '組合資料讀取失敗（error）',
+    unavailable: '暫時未計到組合（unavailable）',
+    no_early_odds: '未有 Sportsbet 早盤價（no_early_odds）',
+    no_eligible_early_quote: '早盤價未齊／時間唔合（no_eligible_early_quote）',
+    odds_meeting_mismatch: '賠率同場次對唔上（odds_meeting_mismatch）',
+    too_few_priced: '有價馬匹太少（too_few_priced）',
+    no_priced_runners: '冇馬有價（no_priced_runners）',
+    input_or_cache_unavailable: '輸入資料未齊（input_or_cache_unavailable）',
   };
   if (shadow.status !== 'ok') {
-    const reason = shadow.reason ? String(shadow.reason) : (reasonMap[shadow.status] || `暫無可用資料（${shadow.status || 'N/A'}）`);
+    const code = shadow.reason ? String(shadow.reason) : String(shadow.status || '');
+    const reason = reasonMap[code] || reasonMap[shadow.status] || `暫無可用資料（${code || 'N/A'}）`;
     return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">組合｜Shadow・紙上・未入分</summary><div style="margin-top:8px;font-size:.82rem;color:var(--color-text-soft)">${esc(reason)}</div></details>`;
   }
   const pct = v => (typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—');
