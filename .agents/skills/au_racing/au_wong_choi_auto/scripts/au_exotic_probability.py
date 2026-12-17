@@ -5,7 +5,12 @@ combined win p. This module does not schedule, publish, or place bets.
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
+import os
+import re
+import tempfile
 import math
 import sys
 from datetime import date, datetime
@@ -20,6 +25,8 @@ if str(_SHARED) not in sys.path:
 import devig
 from exotic_probability import fit_lambdas, ipf, joint, project_top2, project_top3
 import au_early_prices as early
+import au_benter_stage2 as stage2
+import model_probability
 
 
 def early_market(path, day, race, numbers):
@@ -39,6 +46,8 @@ def early_market(path, day, race, numbers):
         if not choices or max(choices).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() != day:
             return None
         quotes = early.early_prices(Path(path), day).get(str(race), {})
+        if set(quotes) != {str(n) for n in numbers}:
+            return None
         odds = [quotes[str(n)] for n in numbers]
         if not all(math.isfinite(x) for x in odds):
             return None
@@ -47,31 +56,43 @@ def early_market(path, day, race, numbers):
         return None
 
 
-def fit_before(races, day, odds_index):
-    """Fit prior races with complete four-place results; report exclusions.
+def match_result(field, results):
+    """Require a unique, complete number AND normalized-name identity match."""
+    def identity(row):
+        return str(row.get('horse_no', row.get('n', ''))), stage2.normalise_name(str(row.get('horse_name', row.get('name', '')) or ''))
+    left = [identity(row) for row in field]
+    right = [identity(row) for row in results]
+    for identities in (left, right):
+        if (any(not n or not name for n, name in identities)
+                or len({n for n, _ in identities}) != len(identities)
+                or len({name for _, name in identities}) != len(identities)):
+            return None
+    if set(left) != set(right):
+        return None
+    by_identity = dict(zip(right, results))
+    return [{'n': n, 'name': row.get('horse_name', row.get('name')),
+             'pos': by_identity[(n, name)].get('placing', by_identity[(n, name)].get('pos'))}
+            for row, (n, name) in zip(field, left)]
 
-    Each input supplies date, meeting, race and rows (n, name, pos), already
-    identity-matched to the authoritative results. Dead heats are excluded.
-    """
+
+def fit_before(races, day, odds_index):
+    """Fit only races with separately supplied prediction field and results."""
     date.fromisoformat(day)
-    train, counts = [], {'prior_races': 0, 'invalid_result': 0, 'unpriced': 0}
+    train, counts = [], {'prior_races': 0, 'identity_mismatch': 0, 'invalid_result': 0, 'unpriced': 0}
     for race in races:
         if not ('2026-08-05' <= race['date'] < day):
             continue
         counts['prior_races'] += 1
-        rows = race['rows']
+        rows = match_result(race.get('field', []), race.get('results', []))
+        if rows is None or not rows:
+            counts['identity_mismatch'] += 1
+            continue
         try:
             numbers = [str(r['n']) for r in rows]
-            names = [r['name'].strip().casefold() for r in rows]
             pos = [int(r['pos']) for r in rows]
-            if (len(rows) < 4 or len(set(numbers)) != len(rows) or
-                    len(set(names)) != len(rows) or not all(names) or
-                    any(pos.count(i) != 1 for i in range(1, 5)) or
-                    any(p < 1 for p in pos)):
+            if (len(rows) < 4 or any(pos.count(i) != 1 for i in range(1, 5))
+                    or any(p < 1 for p in pos) or len(set(pos)) != len(pos)):
                 raise ValueError('invalid result')
-            # Any tied placing is excluded, including below fourth.
-            if len(set(pos)) != len(pos):
-                raise ValueError('dead heat')
             order = [pos.index(i) for i in range(1, 5)]
         except (KeyError, TypeError, ValueError):
             counts['invalid_result'] += 1
@@ -82,12 +103,70 @@ def fit_before(races, day, odds_index):
             counts['unpriced'] += 1
             continue
         train.append({'x': np.log(pi), 'n': len(rows), 'order': order, 'date': race['date']})
+    result = {'n': len(train), 'n_races': len(train), 'coverage': counts}
     if not train:
-        raise ValueError('no eligible prior races')
-    values = fit_lambdas(train, 1., places=4)
-    return {'fit_until': max(r['date'] for r in train), 'n_races': len(train),
+        return {**result, 'status': 'not_converged'}
+    try:
+        values = fit_lambdas(train, 1., places=4)
+    except RuntimeError:
+        return {**result, 'status': 'not_converged'}
+    return {**result, 'status': 'ok', 'fit_until': max(r['date'] for r in train),
             'lambda2': values[0], 'lambda3': values[1], 'lambda4': values[2],
-            'coverage': counts, 'meta': 'λ 用早價 π 擬合；runtime 套喺合併 p'}
+            'meta': 'λ 用早價 π 擬合；runtime 套喺合併 p'}
+
+
+def historical_races(root, day, coverage=None):
+    coverage = coverage if coverage is not None else {}
+    core = model_probability._core()
+    races = []
+    for meeting in model_probability.meeting_list('au', root):
+        if not ('2026-08-05' <= meeting.name[:10] < day):
+            continue
+        result_file = core.find_existing_results_file('au', meeting)
+        if not result_file:
+            coverage['meetings_no_results'] = coverage.get('meetings_no_results', 0) + 1
+            continue
+        snap, created, cutoff = core.select_prerace_snapshot(meeting, 'au')
+        if not snap or not created or not cutoff:
+            coverage['meetings_no_snapshot'] = coverage.get('meetings_no_snapshot', 0) + 1
+            continue
+        fields = core.load_prediction_rows(Path(snap), 'au')
+        for number, result in core.load_structured_results('au', result_file).items():
+            scratches = {str(n) for n in result.get('scratched_horse_numbers', [])}
+            field = [r for r in fields.get(number, []) if str(r.get('horse_no')) not in scratches]
+            results = [r for r in result.get('results', []) if str(r.get('horse_no')) not in scratches]
+            races.append({'date': meeting.name[:10], 'meeting': meeting.name, 'race': number,
+                          'field': field, 'results': results})
+    return races
+
+
+def cached_fit(day, root, control_root=None):
+    date.fromisoformat(day)
+    control = Path(control_root or os.environ.get('WONGCHOI_CONTROL_STATE_ROOT') or Path.home() / 'WongChoiData' / 'WongChoiControl')
+    path = control / 'au_exotic_lambda' / (day + '.json')
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in
+              (Path(__file__), _SHARED / 'exotic_probability.py')}
+    key = {'day': day, 'code_hash': hashes}
+    try:
+        cached = json.loads(path.read_text())
+        if cached.get('key') == key and cached.get('status') in ('ok', 'not_converged'):
+            return cached
+    except (OSError, ValueError, AttributeError):
+        pass
+    source_coverage = {}
+    races = historical_races(root, day, source_coverage)
+    result = {**fit_before(races, day, early.odds_index(root)), 'key': key}
+    result['coverage'].update(source_coverage)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.lambda-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as out:
+            json.dump(result, out, ensure_ascii=False, allow_nan=False)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    return result
 
 
 def probabilities(numbers, win, place, fit, meeting_date, *, place_k=None):
@@ -126,3 +205,108 @@ def top_five(distribution):
     return [{'combination': key, 'probability': p, 'fair_odds': 1 / p,
              'indicative_odds': 1 + .8 / p}
             for key, p in sorted(distribution.items(), key=lambda x: (-x[1], x[0]))[:5] if p > 0]
+
+
+def race_exotics(meeting_dir, race_no, now):
+    """Preview a race using only evidence observable by the supplied aware time."""
+    meeting_dir = Path(meeting_dir)
+    day = meeting_dir.name[:10]
+    result = {'status': 'unavailable', 'source': None, 'lambdas': None, 'runners': [],
+              'Q': None, 'Duet': None, 'Exacta': None, 'Trifecta': None, 'First4': None}
+    if now.tzinfo is None or now.utcoffset() is None or now.astimezone(early.SYD).date().isoformat() != day:
+        raise ValueError('now must be timezone-aware and on the meeting day')
+    root = model_probability.default_root('au')
+    path = early.odds_index(root).get(meeting_dir.name)
+    if not path:
+        result['reason'] = 'no_early_odds'
+        return result
+    try:
+        from au_bsp import LOG_ROOT
+        evidence = stage2.load_sb_evidence(path)
+        catalogue = [json.loads(line) for line in (LOG_ROOT / day / 'catalogue.jsonl').read_text().splitlines() if line.strip()]
+        venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting_dir.name[11:], flags=re.I)
+        start = stage2.sb_race_start(catalogue, day, venue, race_no)
+        quote = stage2.select_sb_quote(evidence, race_start=start, meeting_day=day, now=now)
+        if not quote or now >= start:
+            result['reason'] = 'no_eligible_early_quote'
+            return result
+        core = model_probability._core()
+        _, _, cutoff = core.select_prerace_snapshot(meeting_dir, 'au')
+        selected = stage2.select_sb_scoring_snapshot(core, meeting_dir, quote['captured_at'], cutoff) if cutoff else None
+        if not selected:
+            result['reason'] = 'no_eligible_scoring_snapshot'
+            return result
+        _, created, all_rows = selected
+        rows = all_rows.get(int(race_no), all_rows.get(str(race_no), []))
+        if not stage2.valid_scoring_rows(rows):
+            result['reason'] = 'invalid_scoring_field'
+            return result
+        if (evidence['document'].get('date') != day or
+                stage2.normalise_name(str(evidence['document'].get('venue') or '')) != stage2.normalise_name(venue)):
+            result['reason'] = 'odds_meeting_mismatch'
+            return result
+        try:
+            quote_runners = quote['races'][str(race_no)]
+            names_by_no = {str(r['horse_no']): r['horse_name'] for r in rows}
+            number_pi = stage2.market_probs(quote_runners, list(names_by_no))
+            fallback_pi = {names_by_no[n]: float(value) for n, value in number_pi.items()}
+        except (KeyError, TypeError, ValueError):
+            result['reason'] = 'invalid_early_prices'
+            return result
+        history, _ = model_probability.collect('au', root, until=day, fail_offline=True)
+        prior = model_probability.current_model_races(history, 'au', model_probability.model_id('au'), model_probability.au_model_epoch())
+        meeting = {'day': day, 'prior': prior, 'params': model_probability.params_before(prior, day, 'au', warmup=20),
+                   'predictions': stage2._read_rows(root / 'AU_Benter_Stage2.jsonl'),
+                   'results': stage2._read_rows(root / 'AU_Benter_Stage2_Results.jsonl'),
+                   'log_root': LOG_ROOT, 'model_version': model_probability.model_id('au')}
+        race = {'rows': rows, 'number': race_no, 'venue': venue, 'created': created, 'sb_evidence': evidence,
+                'race_start': start, 'now': now}
+        win = stage2.compute_stage2('sb_early', meeting, race, None)
+        place = stage2.compute_stage2('sb_place_early', meeting, race, None)
+        p = win.get('p') or fallback_pi
+        if not p:
+            result['reason'] = 'no_win_probability'
+            return result
+        result['source'] = 'stage2' if win.get('p') else 'early_market'
+        pp = place.get('p')
+        result['runners'] = [{'no': r['horse_no'], 'name': r['horse_name'], 'p_win': float(p[r['horse_name']]),
+                              'p_place': float(pp[r['horse_name']]) if pp and r['horse_name'] in pp else None} for r in rows]
+        fit = cached_fit(day, root)
+        if fit['status'] != 'ok':
+            result['status'] = 'not_converged'
+            return result
+        result['lambdas'] = {f'lambda{i}': fit[f'lambda{i}'] for i in (2, 3, 4)}
+        nums = [r['horse_no'] for r in rows]
+        f = np.asarray([p[r['horse_name']] for r in rows], dtype=float)
+        gs = [fit[f'lambda{i}'] for i in (2, 3, 4)]
+        distributions = {}
+        for k, label in ((2, 'Exacta'), (3, 'Trifecta'), (4, 'First4')):
+            if len(rows) < k:
+                continue
+            order, weights = joint(f, *gs[:k-1])
+            if pp and k == place.get('k'):
+                target = (project_top2 if k == 2 else project_top3)([pp[r['horse_name']] for r in rows], f)
+                weights = ipf(order, weights, f, target)
+            distributions[label] = {tuple(nums[i] for i in order_row): float(w) for order_row, w in zip(order, weights)}
+        exacta = distributions.get('Exacta', {})
+        distributions['Q'] = {(a, b): exacta[(a, b)] + exacta[(b, a)] for a, b in itertools.combinations(nums, 2)}
+        if len(rows) >= 8:
+            duet = {pair: 0. for pair in itertools.combinations(nums, 2)}
+            for combo, value in distributions['Trifecta'].items():
+                for pair in itertools.combinations(nums, 2):
+                    if set(pair).issubset(combo):
+                        duet[pair] += value
+            distributions['Duet'] = duet
+        for label, values in distributions.items():
+            result[label] = [{'combo': list(item['combination']), 'p': item['probability'],
+                              'fair_odds': item['fair_odds'], 'bonus80_price': item['indicative_odds']}
+                             for item in top_five(values)]
+        result['status'] = 'ok'
+    except OSError as exc:
+        result['reason'] = 'input_or_cache_unavailable'
+        result['detail'] = str(exc)
+    except RuntimeError as exc:
+        if 'IPF did not converge' not in str(exc):
+            raise
+        result['status'] = 'ipf_not_converged'
+    return result
