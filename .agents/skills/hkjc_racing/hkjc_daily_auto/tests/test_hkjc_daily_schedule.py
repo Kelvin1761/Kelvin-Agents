@@ -232,10 +232,18 @@ def test_log_is_redirectable_for_tests(tmp_path: Path) -> None:
 
 def test_notify_forwards_content_audience() -> None:
     with mock.patch.object(
-        schedule, "send_message", return_value={"ok": True, "status": "sent"}
+        schedule, "send_message", return_value={"ok": True, "status": "sent", "sent_parts": 1}
     ) as sender:
         assert schedule.notify("analysis done", audience="content") is True
     sender.assert_called_once_with("analysis done", audience="content")
+
+
+def test_notify_requires_delivery() -> None:
+    for result, expected in [({"ok": True, "status": "disabled", "sent_parts": 0}, False),
+                             ({"ok": False, "status": "partial_failure", "sent_parts": 1}, True),
+                             ({"ok": True, "status": "dry_run", "sent_parts": 1}, False)]:
+        with mock.patch.object(schedule, "send_message", return_value=result):
+            assert schedule.notify("test") is expected
 
 
 def test_previous_calendar_month_handles_year_boundary() -> None:

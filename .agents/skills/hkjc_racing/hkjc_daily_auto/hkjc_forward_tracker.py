@@ -748,8 +748,13 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                 "note": "等待確認首個實際啟用賽日；不計舊場"}
     judged = (tracker.get("judged") or {}).get(test.key)
     if judged:
+        note = judged.get("line", "")
+        if test.kind == "shadow_profile" and judged.get("verdict") == "retain_experimental_live":
+            note = "維持試上線（gate 判定）"
+        elif test.kind == "shadow_profile" and judged.get("verdict") == "recommend_rollback":
+            note = "建議退回（等你拍板）"
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
-                "note": judged.get("line", ""), "verdict": judged.get("verdict"),
+                "note": note, "verdict": judged.get("verdict"),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "state_judge":
@@ -771,6 +776,10 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         gate_status = gate.get("status") or gate.get("verdict")
         if gate_status:
             note = f"rollback gate：{gate_status}"
+        if gate_status == "retain_experimental_live":
+            note = "維持試上線（gate 判定）"
+        elif gate_status == "recommend_rollback":
+            note = "建議退回（等你拍板）"
         recorded = int(item.get("races") or 0)
         if count == 0 and recorded >= STALLED_AFTER_ROWS:
             return {"count": 0, "minimum": test.minimum, "status": "stalled",
@@ -814,7 +823,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # A broken version must never fall back to a stale state cache.
         if not isinstance(paired, int):
-            rough = _race_count(root, test.since)
+            rough = (_group_race_count(root, test.since) if test.extra.get("count_filter") == "group"
+                     else _race_count(root, test.since))
             return {"count": None, "rough_count": rough, "minimum": test.minimum,
                     "status": "stalled" if rough >= test.minimum else "collecting",
                     "note": f"約 {rough} 場已完賽（未核實配對）" + ("；夠場數但未評估" if rough >= test.minimum else "")}
@@ -865,6 +875,10 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
 ICON = {"error": "⚠️", "collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "✅", "unknown": "❔"}
 
 
+def _verdict_version(item: dict) -> str:
+    return hashlib.sha256(item.get("note", "").encode("utf-8")).hexdigest()
+
+
 def _line(test: ForwardTest, item: dict) -> str:
     count = f"約{item['rough_count']}" if "rough_count" in item else "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
     minimum = "—" if item["minimum"] is None or (item["status"] == "unknown" and not item["minimum"]) else str(item["minimum"])
@@ -894,7 +908,7 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
     for test, item in sorted(items, key=lambda pair: order[pair[1]["status"]]):
         if item.get("needs_decision") and not test.decided:
             pending.append(_line(test, item))
-        elif item["status"] == "decided" and reported.get(test.key):
+        elif item["status"] == "decided" and reported.get(test.key) == _verdict_version(item):
             closed += 1
         else:
             lines.append(_line(test, item))
@@ -918,13 +932,13 @@ def mark_weekly_reported(state: dict, *, root: Path, ledger_path: Path | None, r
         shown = progress(test, root=root, ledger=ledger, state=reported_state) if reported_state is not None else item
         if (item["status"] == "decided" and shown == item
                 and (test.decided or not item.get("needs_decision"))):
-            reported[test.key] = True
+            reported[test.key] = _verdict_version(item)
 
 
 
 def remind(state: dict, *, root: Path, ledger_path: Path | None,
            notify: Callable[[str], bool], persist: Callable[[], None] | None = None) -> list[str]:
-    """Persist notification markers before sending (at most once)."""
+    """Mark notifications only after the sender reports delivery."""
     ledger = _ledger_summary(ledger_path)
     tracker = state.setdefault(STATE_KEY, {})
     ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
@@ -968,9 +982,11 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
+            decision = ("建議退回，等 Kelvin 拍板" if item.get("needs_decision")
+                        else "維持試上線（gate 判定）")
             message = (f"⏰ Forward 測試夠數兼 rollback gate 有判決：{test.label}（{test.experiment}）"
                        f"{item['count']}/{item['minimum']}｜{item.get('verdict')}\n"
-                       f"要做：Kelvin 決定留／退（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
+                       f"{decision}（永遠唔會自動改模型）\n記錄：docs/experiments/{test.experiment}*.md")
         elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"要做：{test.action}")
@@ -983,14 +999,16 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
         # Legacy pending records are consumed once using their original message.
         if paired_notification:
-            message = pending.pop(test.key, {}).get("message", message)
-            paired_sent[test.key] = True
-        else:
-            sent[test.key] = marker
-        if persist:
-            persist()
+            message = pending.get(test.key, {}).get("message", message)
         try:
             if notify(message):
+                if paired_notification:
+                    pending.pop(test.key, None)
+                    paired_sent[test.key] = True
+                else:
+                    sent[test.key] = marker
+                if persist:
+                    persist()
                 messages.append(message)
             else:
                 print(f"forward 通知失敗：{test.key}")

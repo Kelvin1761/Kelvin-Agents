@@ -118,11 +118,11 @@ def test_remind_sends_once_per_status(tmp_path):
     assert len(sent) == 1
 
 
-def test_failed_telegram_is_not_retried(tmp_path):
+def test_failed_telegram_is_not_marked(tmp_path):
     ledger_path = _ledger(tmp_path / "l.json", {"race_shape_st_draw70": {"active_races": 81}}, [])
     state: dict = {}
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: False)
-    assert state[tracker.STATE_KEY]["notified"]["race_shape_st_draw70"] == "ready"
+    assert "race_shape_st_draw70" not in state[tracker.STATE_KEY]["notified"]
 
 
 def _fake_run(deltas):
@@ -309,7 +309,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
-    assert item["count"] is None and item["rough_count"] == 19 and item["status"] == "collecting"
+    assert item["count"] is None and item["rough_count"] == 1 and item["status"] == "collecting"
 
 
 def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
@@ -331,7 +331,7 @@ def test_shadow_profile_with_rollback_gate_decision_is_decided(tmp_path):
         ledger = {key: {**base, "rollback_gate": gate}}
         got = tracker.progress(_test(key), root=tmp_path, ledger=ledger, state={})
         assert got["status"] == "decided" and got["verdict"] == "retain_experimental_live"
-        assert "retain_experimental_live" in got["note"]
+        assert "維持試上線（gate 判定）" in got["note"]
     got = tracker.progress(_test(key), root=tmp_path, ledger={key: base}, state={})
     assert got["status"] == "ready"
 
@@ -343,6 +343,7 @@ def test_rollback_gate_first_enough_still_notifies_once(tmp_path):
     state, sent = {}, []
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert any("rollback gate 有判決" in m and "retain_experimental_live" in m for m in sent)
+    assert any("維持試上線（gate 判定）" in m and "決定留／退" not in m for m in sent)
     n = len(sent)
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert len(sent) == n                                    # 只提一次
@@ -449,7 +450,7 @@ def test_judged_ab_notifies_once_after_failure(tmp_path, monkeypatch):
     state = {}
     tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
     assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: False)
-    assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
     assert not tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
 
 
@@ -653,14 +654,14 @@ def test_group_recent_versions_not_pruned(tmp_path, monkeypatch):
     assert count(state) == 3
 
 
-def test_group_ready_notification_not_retried_after_send_failure(tmp_path, monkeypatch):
+def test_group_ready_notification_retried_after_send_failure(tmp_path, monkeypatch):
     keys = {("m", i) for i in range(1, 4)}
     test, out, run_n, judge, count = _group_rig(tmp_path, monkeypatch, 3, keys)
     state, sent = {}, []
     judge(state, run_n(3))
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: False)
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
-    assert not sent
+    assert len(sent) == 1
     assert state[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
 
 
@@ -675,7 +676,7 @@ def test_group_prune_failure_is_only_a_warning(tmp_path, monkeypatch):
     assert count(state) == 3
 
 
-def test_group_marker_persisted_before_send_survives_kill(tmp_path, monkeypatch):
+def test_group_marker_not_persisted_when_send_interrupted(tmp_path, monkeypatch):
     import copy
     import pytest
     keys = {("m", i) for i in range(1, 4)}
@@ -685,13 +686,13 @@ def test_group_marker_persisted_before_send_survives_kill(tmp_path, monkeypatch)
     def persist():
         disk.update(copy.deepcopy(state))
     def die(_):
-        assert disk[tracker.STATE_KEY]["paired_ready_notified"][test.key] is True
+        assert not disk
         raise SystemExit("killed during send")
     with pytest.raises(SystemExit):
         tracker.remind(state, root=tmp_path, ledger_path=None, notify=die, persist=persist)
     sent = []
-    tracker.remind(disk, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
-    assert not sent
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
+    assert len(sent) == 1
 
 
 def test_registered_arms_progress_notify_once_and_isolate(monkeypatch, tmp_path, capsys):
@@ -899,18 +900,19 @@ def test_joint_lock2_cancelled_trial_is_decided(tmp_path, monkeypatch):
     assert tracker.judge_ready(state, root=tmp_path, run_cmd=lambda *a, **k: pytest.fail("cancelled trial ran"),
                                harness=Path("h"), python="py", out_dir=tmp_path, stamp=lambda: "now") == []
 
-def test_notification_marker_is_persisted_before_failed_send(tmp_path, capsys):
+def test_notification_marker_is_persisted_only_after_delivery(tmp_path, capsys):
     import copy
     ledger_path = _ledger(tmp_path / 'l.json', {'race_shape_st_draw70': {'active_races': 81}}, [])
     state, disk = {}, {}
     def persist():
         disk.update(copy.deepcopy(state))
     def fail(_):
-        assert disk[tracker.STATE_KEY]['notified']['race_shape_st_draw70'] == 'ready'
+        assert 'race_shape_st_draw70' not in state[tracker.STATE_KEY]['notified']
         return False
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=fail, persist=persist)
     assert '失敗' in capsys.readouterr().out
-    tracker.remind(disk, root=tmp_path, ledger_path=ledger_path, notify=lambda _: (_ for _ in ()).throw(AssertionError('resent')), persist=lambda: None)
+    tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda _: True, persist=persist)
+    assert disk[tracker.STATE_KEY]['notified']['race_shape_st_draw70'] == 'ready'
 
 def test_joint_lock2_activation_marker_imported_once(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, '__file__', str(tmp_path / 'hkjc_forward_tracker.py'))
@@ -1193,8 +1195,10 @@ def test_shadow_final_frozen_and_missing_profile_error(tmp_path, monkeypatch):
     state = {}
     tracker.remind(state, root=tmp_path, ledger_path=path, notify=lambda _: True)
     assert state[tracker.STATE_KEY]["judged"][test.key]["verdict"] == "retain_experimental_live"
+    state[tracker.STATE_KEY]["judged"][test.key]["line"] = "rollback gate：retain_experimental_live"
     _ledger(path, {}, [])
-    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["status"] == "decided"
+    item = tracker.progress(test, root=tmp_path, ledger={}, state=state)
+    assert item["status"] == "decided" and item["note"] == "維持試上線（gate 判定）"
     text = tracker.section({}, root=tmp_path, ledger_path=path)
     assert "⚠️" in text and "資料錯誤" in text and str(path) in text
 
@@ -1225,6 +1229,25 @@ def test_weekly_report_does_not_hide_a_newer_decision(tmp_path, monkeypatch):
     latest = {tracker.STATE_KEY: {"judged": {test.key: {"line": "新結果", "count": 61}}}}
     tracker.mark_weekly_reported(latest, root=tmp_path, ledger_path=None, reported_state=sent)
     assert test.key not in latest[tracker.STATE_KEY]["weekly_reported"]
+
+
+def test_weekly_new_verdict_is_shown_after_old_report(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    state = {tracker.STATE_KEY: {"judged": {test.key: {"line": "舊結果", "count": 60}}}}
+    tracker.mark_weekly_reported(state, root=tmp_path, ledger_path=None)
+    assert "舊結果" not in tracker.section(state, root=tmp_path, ledger_path=None)
+    state[tracker.STATE_KEY]["judged"][test.key]["line"] = "新結果"
+    assert "新結果" in tracker.section(state, root=tmp_path, ledger_path=None)
+
+
+def test_group_rough_count_uses_group_races(tmp_path):
+    test = _test("group_model_shadow")
+    for i in range(4):
+        _meeting(tmp_path, f"2026-12-{i+1:02d}_ShaTin", 10, group={1})
+    item = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert item["rough_count"] == 4
+    assert item["status"] == "collecting" and "夠場數" not in item["note"]
 
 
 def test_unknown_rollback_status_is_not_a_final_judgment(tmp_path):

@@ -381,7 +381,7 @@ def notify(message: str, *, audience: str = "primary") -> bool:
         result = send_message(message, audience=audience)
         if not result.get("ok"):
             log(f"Telegram warning: {result}")
-        return bool(result.get("ok"))
+        return result.get("status") not in {"disabled", "dry_run"} and result.get("sent_parts", 0) > 0
     except Exception as exc:  # noqa: BLE001
         log(f"Telegram warning: {type(exc).__name__}: {exc}")
         return False
