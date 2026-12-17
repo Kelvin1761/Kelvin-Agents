@@ -1,0 +1,132 @@
+{
+  "source": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-colab-dev/job/au_dev_replay_rerun.json",
+  "source_sha256": "344bffdee2cae4e7bd0c633507356efb3f6c64ee5d1d226fa8b8b7d9c44aee90",
+  "priced_races": 2880,
+  "priced_days": 105,
+  "excluded": {
+    "no_same_day_snapshot": 484,
+    "odds_field_mismatch": 807,
+    "invalid_result": 9,
+    "missing_price_or_devig_failure": 33
+  },
+  "neutral60": 1472,
+  "runners": 27722,
+  "bootstrap": 2000,
+  "seed": 20261217,
+  "results": [
+    {
+      "arm": 0,
+      "group": "all",
+      "n_races": 2447,
+      "n_days": 85,
+      "delta_ll": 0.0005012981580381411,
+      "ci95": [
+        -0.002226475480175185,
+        0.0025549417309328553
+      ],
+      "coefficient": -0.0020607066591913953,
+      "coefficient_ci95": [
+        -0.006553438247087769,
+        0.0028136850059242266
+      ],
+      "p_one_sided": 0.7656171914042978,
+      "pass_rule": false,
+      "holm_p": 1.0,
+      "lord_threshold": 0.010937254144361839,
+      "lord_reject": false
+    },
+    {
+      "arm": 0,
+      "group": "any_neutral60",
+      "n_races": 507,
+      "n_days": 83,
+      "delta_ll": 0.0002521141108770046,
+      "ci95": [
+        -0.007433923958672642,
+        0.006580397756042232
+      ],
+      "coefficient": -0.002070706297141024,
+      "coefficient_ci95": [
+        -0.006589621163339985,
+        0.002897503714634566
+      ],
+      "p_one_sided": 0.5992003998001,
+      "pass_rule": false
+    },
+    {
+      "arm": 0,
+      "group": "no_neutral60",
+      "n_races": 1940,
+      "n_days": 85,
+      "delta_ll": 0.0005664199683013869,
+      "ci95": [
+        -0.002515708377881287,
+        0.002853839994777563
+      ],
+      "coefficient": -0.002058093351747858,
+      "coefficient_ci95": [
+        -0.006547458643035102,
+        0.002825028508041496
+      ],
+      "p_one_sided": 0.7301349325337332,
+      "pass_rule": false
+    },
+    {
+      "arm": 1,
+      "group": "all",
+      "n_races": 2447,
+      "n_days": 85,
+      "delta_ll": 0.00042892459557892907,
+      "ci95": [
+        -0.0023421146773937637,
+        0.0023030955813684844
+      ],
+      "coefficient": -0.07756188071400923,
+      "coefficient_ci95": [
+        -0.22274128967719176,
+        0.0859757308509747
+      ],
+      "p_one_sided": 0.7766116941529235,
+      "pass_rule": false,
+      "holm_p": 1.0,
+      "lord_threshold": 0.0036079483414047674,
+      "lord_reject": false
+    },
+    {
+      "arm": 1,
+      "group": "any_neutral60",
+      "n_races": 507,
+      "n_days": 83,
+      "delta_ll": -1.0160180269804908e-05,
+      "ci95": [
+        -0.007490187480498448,
+        0.00642148401865788
+      ],
+      "coefficient": -0.07855099507423093,
+      "coefficient_ci95": [
+        -0.2278770244084896,
+        0.08731831565262395
+      ],
+      "p_one_sided": 0.5557221389305347,
+      "pass_rule": false
+    },
+    {
+      "arm": 1,
+      "group": "no_neutral60",
+      "n_races": 1940,
+      "n_days": 85,
+      "delta_ll": 0.0005436751014321808,
+      "ci95": [
+        -0.002748079589321995,
+        0.0027306895529286964
+      ],
+      "coefficient": -0.07730338536316779,
+      "coefficient_ci95": [
+        -0.2218907484850974,
+        0.08633082822139958
+      ],
+      "p_one_sided": 0.7486256871564217,
+      "pass_rule": false
+    }
+  ]
+}
