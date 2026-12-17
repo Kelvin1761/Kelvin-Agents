@@ -201,6 +201,13 @@ def ensure_verdict(logic_data: dict) -> dict:
     # 放喺前面嘅話，`top1_top2_gap` 會用對調後嘅次序計，變成**負數**
     # （2026-08-22 Randwick R1 實測 −0.84），而 `top_pick_tied = gap < 0.5`
     # 就會無條件變 True。呢啲指標描述嘅係**能力分散度**，唔係展示次序。
+    trial = logic_data.get("benter_ranking")
+    original_ranking = list(ranked)
+    if isinstance(trial, dict) and trial.get("status") == "locked":
+        order = trial.get("ranking") or []
+        by_number = {item["horse_number"]: item for item in ranked}
+        if len(order) == len(by_number) and set(order) == set(by_number):
+            ranked = [by_number[number] for number in order]
     watch_limit = max(4, radar_size)
     for idx, item in enumerate(ranked, start=1):
         auto = horses[item["horse_number"]]["python_auto"]
@@ -239,6 +246,10 @@ def ensure_verdict(logic_data: dict) -> dict:
             ),
         },
     }
+    if isinstance(trial, dict):
+        verdict["benter_ranking"] = trial
+        verdict["original_ranking"] = [{"horse_number": x["horse_number"], "horse_name": x["horse_name"]}
+                                       for x in original_ranking]
     logic_data["python_auto_verdict"] = verdict
     return verdict
 
@@ -345,6 +356,9 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
         "## [第二部分] 🛡️ 戰馬矩陣剖析",
         "",
     ]
+    if "original_ranking" in verdict:
+        original_json = json.dumps(verdict["original_ranking"], ensure_ascii=True, separators=(",", ":"))
+        lines.insert(0, f"<!-- wc-au-original-ranking:v1:{original_json} -->")
     if market_ref.get("runners") or market_ref.get("note"):
         lines.extend([_market_ref_note(market_ref), ""])
     for horse_num, horse in _horses_by_rank(horses):
@@ -543,6 +557,18 @@ def _panorama(race, verdict, horses, divergence=()):
     race_class = race.get("race_class", "")
     speed_map = race.get("speed_map", {}) if isinstance(race.get("speed_map"), dict) else {}
     track_bias = _meeting_track_bias_text(race, speed_map)
+    trial = verdict.get("benter_ranking")
+    original = {x["horse_number"]: i for i, x in enumerate(verdict.get("original_ranking", []), 1)}
+    locked = isinstance(trial, dict) and trial.get("status") == "locked"
+    trial_columns = " | 合併勝率 | 原排名 | 截價時間" if isinstance(trial, dict) else ""
+    trial_separator = "---:|---:|---|" if isinstance(trial, dict) else ""
+    def trial_cells(item):
+        if not isinstance(trial, dict):
+            return ""
+        number = item["horse_number"]
+        probability = trial.get("p", {}).get(number) if locked else None
+        prob = f"{probability:.2%}" if probability is not None else "—"
+        return f" | {prob} | {original.get(number, '—')} | {trial.get('captured_at', '—')}"
     return "\n".join([
         "## [第一部分] 🗺️ 戰場全景",
         "",
@@ -565,10 +591,11 @@ def _panorama(race, verdict, horses, divergence=()):
         "",
         "**📊 全場綜合戰力排名**",
         "",
-        f"| 排名 | 馬號 | 馬名 | {ABILITY_LABEL} | Grade | 資料 | 定位 |",
-        "|---:|---:|---|---:|---|:---:|---|",
+        *(["試上線・forward 監察中" if locked else "未有早更價・模型排名", ""] if isinstance(trial, dict) else []),
+        f"| 排名 | 馬號 | 馬名 | {ABILITY_LABEL} | Grade | 資料 | 定位{trial_columns} |",
+        "|---:|---:|---|---:|---|:---:|---|" + trial_separator,
         *[
-            f"| {item['rank']} | {item['horse_number']} | {item['horse_name']} | {item['ability_score']:.1f} | {item['grade']} | {_coverage_cell(horses[str(item['horse_number'])].get('python_auto', {}))} | {_horse_positioning(horses[str(item['horse_number'])], horses[str(item['horse_number'])].get('python_auto', {}))} |"
+            f"| {item['rank']} | {item['horse_number']} | {item['horse_name']} | {item['ability_score']:.1f} | {item['grade']} | {_coverage_cell(horses[str(item['horse_number'])].get('python_auto', {}))} | {_horse_positioning(horses[str(item['horse_number'])], horses[str(item['horse_number'])].get('python_auto', {}))}{trial_cells(item)} |"
             for item in verdict.get("ranking", [])
         ],
         "",

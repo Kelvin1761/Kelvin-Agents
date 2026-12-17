@@ -68,6 +68,13 @@ def top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     if not f.exists():
         return []
     body = f.read_text(errors="replace")
+    match = re.search(r"^<!-- wc-au-original-ranking:v1:(.*?) -->$", body, re.M)
+    if match:
+        try:
+            rows = json.loads(match.group(1))
+            return [(int(row["horse_number"]), str(row["horse_name"])) for row in rows[:2]]
+        except (ValueError, TypeError, KeyError):
+            return []  # Do not silently bet the combined ranking on malformed metadata.
     i = body.find("全場綜合戰力排名")
     if i < 0:
         return []

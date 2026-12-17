@@ -213,6 +213,7 @@ def score_logic_data(
         if logic_data is None
         else logic_data
     )
+    logic_data.pop("benter_ranking", None)
     race_number = logic_data["race_analysis"].get("race_number")
     facts_path = _facts_path_for_logic(logic_path, race_number)
     logic_data, audit = _prepare_logic_data(
@@ -290,6 +291,13 @@ def process_logic_file(
         going_override,
         logic_data=logic_data,
     )
+    import au_benter_ranking as benter
+    if benter.enabled():
+        verdict = ensure_verdict(logic_data)
+        record = benter.resolve(logic_path.parent, logic_data["race_analysis"].get("race_number"),
+                                verdict["ranking"], datetime.now(timezone.utc))
+        logic_data["benter_ranking"] = record or {"status": "no_quote"}
+        ensure_verdict(logic_data)
     # Write JSON first to avoid inconsistent state (json write before md/csv)
     _write_json_atomic(logic_path, logic_data)
     md_path, csv_path = write_race_outputs(logic_path, logic_data)
