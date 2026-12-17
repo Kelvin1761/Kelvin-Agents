@@ -86,9 +86,18 @@ def sportsbet_round_label(*values: str | None) -> str:
         text = str(value or "").strip()
         if not text:
             continue
-        # A separator identifies a match-round suffix, unlike tournament titles.
         suffix = re.split(r"\s+-\s+", text)[-1].strip()
         for pattern, label in ROUND_PATTERNS:
             if pattern.fullmatch(suffix):
+                return label
+        # Without a separator only accept explicit multiword round names or
+        # qualifying.  Bare "Finals" may be part of a tournament title.
+        for pattern, label in ROUND_PATTERNS:
+            match = pattern.search(suffix)
+            if (match and match.end() == len(suffix) and match.start() > 0
+                    and suffix[match.start() - 1].isspace()
+                    and (label in {"QUALIFYING", "Q1", "Q2", "Q3"}
+                         and match.group().lower().startswith("qualifying")
+                         or match.group().lower().startswith(("round ", "quarter", "semi")))):
                 return label
     return ""

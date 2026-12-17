@@ -104,6 +104,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     from tennis_wc.sources.ingest_rankings import ingest_rankings
     from tennis_wc.sources.ingest_sackmann import ingest_tml_low_tier_history
     from tennis_wc.sources.ingest_tournaments import ingest_tournaments
+    from tennis_wc.sources.round_backfill import backfill_rounds_for_date
     from tennis_wc.model.elo_builder import build_sackmann_elo
 
     year = int(match_date[:4])
@@ -117,6 +118,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
         ("upcoming_matches", lambda: ingest_upcoming_matches(match_date)),
         ("odds", lambda: _ingest_odds_reporting(ingest_odds, match_date)),
         ("event_markets", lambda: enrich_sportsbet_event_markets(match_date)),
+        ("round_backfill", lambda: backfill_rounds_for_date(match_date)),
         ("metadata_backfill", lambda: backfill_confirmed_metadata_for_date(match_date)),
     ):
         stages.run(label, step)

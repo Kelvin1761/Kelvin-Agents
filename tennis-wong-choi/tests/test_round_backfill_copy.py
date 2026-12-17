@@ -21,6 +21,10 @@ ROUND_EXAMPLES = {
     'Round of 32': 'R32', 'Round of 64': 'R64', 'Round of 128': 'R128',
     'SF': 'SF', 'QF': 'QF', 'Men’s Singles - Final': 'F',
     'Challenger - Round of 32': 'R32', 'WTA Tour Finals': '', '': '',
+    'ATP Canberra Qualifying': 'QUALIFYING', 'ATP Canberra - Qualifying': 'QUALIFYING',
+    'ATP Canberra Round of 32': 'R32', 'ATP Canberra - Round 2': 'ROUND 2',
+    'ATP Canberra Semifinal': 'SF',
+    'ATP Canberra': '', 'ATP Canberra Prequalifying': '',
 }
 
 
