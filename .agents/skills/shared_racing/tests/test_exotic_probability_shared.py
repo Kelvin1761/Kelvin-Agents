@@ -38,3 +38,29 @@ def test_fit_failure_is_not_hidden(monkeypatch):
     monkeypatch.setattr(shared, 'minimize_scalar', lambda *a, **kw: SimpleNamespace(success=False, message='failed'))
     with pytest.raises(RuntimeError, match='failed'):
         shared.fit_lambdas([{'x': np.log([.5, .3, .15, .05]), 'n': 4, 'order': [0, 1, 2, 3]}], 1, places=4)
+
+
+def test_hkjc_baseline_twenty_seeded_fields():
+    import subprocess
+    import types
+
+    root = Path(__file__).resolve().parents[4]
+    source = subprocess.check_output(['git', 'show', 'HEAD~1:.agents/skills/shared_racing/scripts/hkjc_exotic_probability.py'], cwd=root, text=True)
+    baseline = types.ModuleType('old_hkjc_exotic_probability')
+    exec(compile(source, 'HEAD~1:hkjc_exotic_probability.py', 'exec'), baseline.__dict__)
+    rng = np.random.default_rng(20261217)
+    for case in range(20):
+        n = 5 + case % 5
+        win = rng.dirichlet(np.full(n, 2.0))
+        raw_order, raw_joint = baseline.joint(win, .9, .85)
+        raw = np.bincount(raw_order.ravel(), weights=np.repeat(raw_joint, 3), minlength=n)
+        old_target = baseline.project_top3(raw, win)
+        new_target = shared.project_top3(raw, win)
+        np.testing.assert_allclose(new_target, old_target, rtol=0, atol=1e-12)
+        old_order, old_base = baseline.joint(win, .81, .75)
+        new_order, new_base = shared.joint(win, .81, .75)
+        np.testing.assert_array_equal(new_order, old_order)
+        np.testing.assert_allclose(new_base, old_base, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(shared.ipf(new_order, new_base, win, new_target),
+                                   baseline.ipf(old_order, old_base, win, old_target),
+                                   rtol=0, atol=1e-12)
