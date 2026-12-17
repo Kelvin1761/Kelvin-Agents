@@ -259,7 +259,10 @@ def feature_name(model: dict, feature: str) -> str:
     the renderer's FEATURE_LABELS; printing "x `x`" reads like a bug.
     """
     label = model["feature_labels"].get(feature)
-    return f"{label} `{feature}`" if label else f"`{feature}`"
+    text = f"{label} `{feature}`" if label else f"`{feature}`"
+    if feature == "pace_map_score":
+        text += "（歷史名稱，實為檔位分，非步速）"
+    return text
 
 
 def bar(fraction: float, width: int = 20) -> str:
