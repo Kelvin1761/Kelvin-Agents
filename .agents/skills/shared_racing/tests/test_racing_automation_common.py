@@ -441,6 +441,7 @@ def test_telegram_content_includes_extra_targets_without_duplicates(monkeypatch)
 
 
 def test_telegram_content_is_sent_to_primary_and_extra(monkeypatch) -> None:
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)  # 測試隔離成個 session 關 Telegram；呢度係 mock 發送
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_TOKEN", "test-token")
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_CHAT", "111")
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_EXTRA", "222")
@@ -485,6 +486,7 @@ def test_telegram_document_builds_multipart_utf8(tmp_path: Path) -> None:
 def test_telegram_document_is_sent_to_primary_only_by_default(
     monkeypatch, tmp_path: Path
 ) -> None:
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)  # 測試隔離成個 session 關 Telegram；呢度係 mock 發送
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_TOKEN", "test-token")
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_CHAT", "111")
     monkeypatch.setenv("WC_NOTIFY_TELEGRAM_EXTRA", "222")

@@ -25,6 +25,13 @@ from test_research_index import clock_args, rehash
 from test_research_registry import spec
 
 
+@pytest.fixture(autouse=True)
+def _telegram_switch_off_by_default(monkeypatch):
+    # 測試隔離 plugin 成個 session 設 WC_TELEGRAM_DISABLE=1；呢度全部用 fake transport，
+    # 要測開關本身嘅 test 自己 setenv。
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
+
+
 SENT = {"ok": True, "status": "sent", "sent_parts": 1, "sent_targets": 1}
 
 
@@ -317,6 +324,7 @@ def test_storage_failure_after_claim_never_causes_automatic_resend(tmp_path, mon
     with pytest.raises(OSError):
         box.dispatch(path)
     monkeypatch.undo()
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)  # undo 會還原 session 嘅關閉開關
     assert box.dispatch(path)["status"] == "reconcile_required"
     assert len(calls) == (0 if boundary == "intent_fsync" else 1)
 
