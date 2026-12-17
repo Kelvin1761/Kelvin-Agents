@@ -1,16 +1,156 @@
 """Attach settled HKJC Benter shadow values to dashboard snapshots only."""
+import ast
 import json
 import math
 import re
 import sys
 import time
+from datetime import date
 from pathlib import Path
+from services.benter_forward_board import read_forward_board, progress
 
 _HKJC_SCRIPTS = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
 if str(_HKJC_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_HKJC_SCRIPTS))
 from hkjc_racing_engine.live_priors import hk_today
 from services.meeting_detector import HKJC_FOLDER_VENUE_MAP
+
+_HKJC_STAGE2_SCRIPT = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_benter_stage2.py'
+
+
+def _load_hkjc_stage2_constants():
+    scripts_dir = str(_HKJC_STAGE2_SCRIPT.parent)
+    added = scripts_dir not in sys.path
+    if added:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import hkjc_benter_stage2 as stage2
+        return stage2.HKJC_WIN_V2_SWITCH_DAY, stage2.WIN_CODE_VERSION
+    except Exception:
+        tree = ast.parse(_HKJC_STAGE2_SCRIPT.read_text(encoding='utf-8'))
+        found = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id in ('HKJC_WIN_V2_SWITCH_DAY', 'WIN_CODE_VERSION'):
+                    found[node.targets[0].id] = ast.literal_eval(node.value)
+        return found['HKJC_WIN_V2_SWITCH_DAY'], found['WIN_CODE_VERSION']
+    finally:
+        if added and scripts_dir in sys.path:
+            sys.path.remove(scripts_dir)
+
+
+HKJC_WIN_V2_SWITCH_DAY, WIN_CODE_VERSION = _load_hkjc_stage2_constants()
+
+
+def _iso_day(value):
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _summarize_hkjc_skips(rows, skip_kinds):
+    dated = [(d, r) for r in rows if (d := _iso_day(r.get('date'))) is not None]
+    if not dated:
+        return None
+    latest_day = max(d for d, _ in dated)
+    counts = {}
+    for d, r in dated:
+        if d == latest_day and r.get('kind') in skip_kinds:
+            reason = r.get('reason') if isinstance(r.get('reason'), str) and r.get('reason') else r.get('kind')
+            counts[reason] = counts.get(reason, 0) + 1
+    if not counts:
+        return None
+    return ', '.join(f'{k} {v} 場' for k, v in sorted(counts.items()))
+
+
+def _phase_and_label(settled_days, *, today_s, switch_day=None, judged=False):
+    if switch_day is not None and today_s < switch_day:
+        return 'pre_switch', f'v2 由 {switch_day} 起'
+    if judged:
+        return 'judged', '已判決'
+    if settled_days >= 60:
+        return 'judging', '待判決'
+    if settled_days >= 20:
+        return 'judging', f'判決進度 {settled_days}/60'
+    return 'warmup', f'暖身 {settled_days}/20'
+
+
+def _build_hkjc_arm_status(rows, events):
+    today_s = hk_today().isoformat()
+    switch_day = HKJC_WIN_V2_SWITCH_DAY
+    board = read_forward_board('hkjc')
+
+    # hkjc_win_t10 (v2 switch on HKJC_WIN_V2_SWITCH_DAY)
+    win_cv = WIN_CODE_VERSION
+    win_days = set()
+    for (day, _venue_key, _race_no), group in events.items():
+        day_iso = _iso_day(day)
+        if not day_iso or day_iso < switch_day:
+            continue
+        if group.get('void') or group.get('settle_error'):
+            continue
+        seals = [s for s in group.get('seal', []) if s.get('code_version') == win_cv]
+        if len(seals) == 1 and len(group.get('result', [])) == 1:
+            win_days.add(day_iso)
+    win_rows = [
+        r for r in rows
+        if r.get('kind') in ('seal', 'result', 'void', 'settle_error')
+        and (d := _iso_day(r.get('date'))) is not None and d >= switch_day
+    ]
+    win_n, win_judged = progress(board.get('benter_stage2_v2', {}) if board is not None else None, len(win_days))
+    win_phase, win_label = (('error', 'tracker 異常／資料過期') if win_n is None else
+                            _phase_and_label(win_n, today_s=today_s, switch_day=switch_day, judged=win_judged))
+    win_status = {
+        'arm': 'hkjc_win_t10',
+        'code_version': win_cv,
+        'phase': win_phase,
+        'settled_days': win_n,
+        'label': win_label,
+        'last_skip': _summarize_hkjc_skips(win_rows, ('void', 'settle_error')),
+    }
+
+    # hkjc_pla_t10 (no v2 switch; read code_version from sealed rows, fallback 'v1')
+    pla_versions = [
+        r['code_version'] for r in rows
+        if r.get('kind') == 'place_seal' and r.get('arm') == 'hkjc_pla_t10'
+        and isinstance(r.get('code_version'), str) and r['code_version']
+    ]
+    pla_cv = pla_versions[-1] if pla_versions else 'v1'
+    pla_days = set()
+    for (day, _venue_key, _race_no), group in events.items():
+        day_iso = _iso_day(day)
+        if not day_iso:
+            continue
+        if any(r.get('arm') in (None, 'hkjc_pla_t10') for r in group.get('place_void', []) + group.get('place_settle_error', [])):
+            continue
+        seals = [
+            s for s in group.get('place_seal', [])
+            if s.get('arm') == 'hkjc_pla_t10'
+            and ((s.get('code_version') if isinstance(s.get('code_version'), str) and s.get('code_version') else 'v1') == pla_cv)
+        ]
+        results = [r for r in group.get('place_result', []) if r.get('arm') == 'hkjc_pla_t10']
+        if len(seals) == 1 and len(results) == 1:
+            pla_days.add(day_iso)
+    pla_rows = [
+        r for r in rows
+        if r.get('kind') in ('place_seal', 'place_result', 'place_void', 'place_settle_error')
+        and r.get('arm') in (None, 'hkjc_pla_t10')
+    ]
+    pla_n, pla_judged = progress(board.get('benter_place', {}) if board is not None else None, len(pla_days))
+    pla_phase, pla_label = (('error', 'tracker 異常／資料過期') if pla_n is None else
+                            _phase_and_label(pla_n, today_s=today_s, judged=pla_judged))
+    pla_status = {
+        'arm': 'hkjc_pla_t10',
+        'code_version': pla_cv,
+        'phase': pla_phase,
+        'settled_days': pla_n,
+        'label': pla_label,
+        'last_skip': _summarize_hkjc_skips(pla_rows, ('place_void', 'place_settle_error')),
+    }
+    return [win_status, pla_status]
 
 
 def _name(value):
@@ -40,10 +180,12 @@ def attach_hkjc_benter(payload, root):
         with (Path(root) / 'HKJC_Benter_Stage2.jsonl').open(encoding='utf-8') as handle:
             rows = [json.loads(line) for line in handle if line.strip()]
         if not all(isinstance(row, dict) for row in rows):
+            payload['hkjc_benter_arm_status'] = _build_hkjc_arm_status([], {})
             return payload
     except FileNotFoundError:
         rows = []
     except (OSError, ValueError, TypeError):
+        payload['hkjc_benter_arm_status'] = _build_hkjc_arm_status([], {})
         return payload
 
     events = {}
@@ -52,6 +194,7 @@ def attach_hkjc_benter(payload, root):
             continue
         key = (row.get('date'), _venue(row.get('venue')), _number(row.get('race')))
         events.setdefault(key, {}).setdefault(row['kind'], []).append(row)
+    payload['hkjc_benter_arm_status'] = _build_hkjc_arm_status(rows, events)
     # A day is publishable only after every non-void race has a result.
     # Include dashboard races as well as event rows so missing seals cannot
     # make an unfinished race disappear from the completeness check.

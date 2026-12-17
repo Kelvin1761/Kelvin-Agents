@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import tempfile
@@ -17,16 +18,103 @@ from au_racing_engine.market_reference import places_paid
 SYD = ZoneInfo('Australia/Sydney')
 
 
-def build_preview(now, *, data_root=None, log_root=None):
+def cache_key(day):
+    # Hash the actual calculation code as well as the published arm versions.
+    files = (Path(__file__), Path(b.__file__), Path(b.model_probability.__file__))
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.read_bytes())
+    epoch = b.model_probability.au_model_epoch()
+    if not epoch:
+        raise RuntimeError('model epoch unavailable')
+    return {'day': day, 'code_version': digest.hexdigest(),
+            'golden': b.model_probability.model_id('au'), 'model_epoch': epoch}
+
+
+def collect_prior(root, day):
+    history, _ = b.model_probability.collect('au', root, until=day, fail_offline=True)
+    prior = [r for r in history if r['date'] < day]
+    return b.model_probability.current_model_races(prior, 'au', b.model_probability.model_id('au'),
+                                                    b.model_probability.au_model_epoch())
+
+
+def atomic_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix='.benter-preview-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump(payload, fh, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            fh.write('\n')
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def cache_path(root, day):
+    return root / f'AU_Benter_Preview_Calibration_{day}.json'
+
+
+def read_cache(root, day):
+    try:
+        value = json.loads(cache_path(root, day).read_text(encoding='utf-8'))
+        if value['key'] == cache_key(day) and isinstance(value['prior'], list) and value['prior']:
+            for race in value['prior']:
+                if 'model_ids' in race:
+                    race['model_ids'] = set(race['model_ids'])
+            return value['prior']
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        pass
+    return None
+
+
+def build_cache(root, day):
+    key = cache_key(day)
+    prior = collect_prior(root, day)
+    if not prior:
+        raise RuntimeError('empty calibration history')
+    if key != cache_key(day):
+        raise RuntimeError('calibration code or golden changed during collection')
+    serializable = [{**race, 'model_ids': sorted(race['model_ids'], key=str)}
+                    if 'model_ids' in race else race for race in prior]
+    atomic_json(cache_path(root, day), {'key': key, 'prior': serializable})
+
+
+def cache_supervisor(root, day, timeout=180):
+    import fcntl
+    import subprocess
+    import sys
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / f'.benter-preview-calibration-{day}.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        if read_cache(root, day) is not None:
+            return
+        try:
+            subprocess.run([sys.executable, __file__, '--build-cache', str(root), day],
+                           timeout=timeout, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
+            # Timeout cannot establish whether the archive is offline: report it explicitly.
+            detail = '外置快照讀取逾時，離線狀態未確認' if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                detail += ': ' + exc.stderr.decode('utf-8', errors='replace')[-2000:]
+            atomic_json(root / 'AU_Benter_Preview_Calibration_Status.json',
+                        {'day': day, 'status': 'calibration_failed', 'detail': detail, 'at': datetime.now(SYD).isoformat()})
+        else:
+            atomic_json(root / 'AU_Benter_Preview_Calibration_Status.json',
+                        {'day': day, 'status': 'ready', 'at': datetime.now(SYD).isoformat()})
+
+
+def build_preview(now, *, data_root=None, log_root=None, prior=None):
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('timezone required')
     day = now.astimezone(SYD).date().isoformat()
     root = Path(data_root) if data_root is not None else b.model_probability.default_root('au')
     logs = Path(log_root) if log_root is not None else LOG_ROOT
-    history, _ = b.model_probability.collect('au', root, until=day, fail_offline=True)
-    prior = [r for r in history if r['date'] < day]
-    prior = b.model_probability.current_model_races(prior, 'au', b.model_probability.model_id('au'),
-                                                   b.model_probability.au_model_epoch())
+    if prior is None:
+        prior = collect_prior(root, day)
     context = {'day': day, 'prior': prior,
                'model_version': b.model_probability.model_id('au'),
                'params': b.model_probability.params_before(prior, day, 'au', warmup=20),
@@ -34,21 +122,32 @@ def build_preview(now, *, data_root=None, log_root=None):
                'results': b._read_rows(root / 'AU_Benter_Stage2_Results.jsonl'), 'log_root': logs}
     core = b.model_probability._core()
     try:
-        catalogues = b._read_rows(logs / day / 'catalogue.jsonl')
+        with (logs / day / 'catalogue.jsonl').open(encoding='utf-8') as fh:
+            catalogues = [json.loads(line) for line in fh if line.strip()]
     except (OSError, ValueError):
-        catalogues = []
+        return {'day': day, 'generated_at': now.isoformat(), 'label': 'Betfair 資料未到',
+                'status': 'betfair_unavailable', 'unavailable_arms': ['bf_t10', 'bf_place_t10'], 'races': []}
+    try:
+        with (logs / day / 'snapshots.jsonl').open('rb'):
+            betfair_unavailable = False
+    except OSError:
+        betfair_unavailable = True
     output = []
-    odds_index = au_early_prices.odds_index(root)
-    for meeting in b.model_probability.meeting_list('au', root):
-        if meeting.name[:10] != day:
+    for meeting in sorted(root.glob(f'{day}*')):
+        if meeting.is_symlink() or not meeting.is_dir():
+            continue
+        # Never follow an offload marker or a snapshot directory symlink in preview.
+        from wongchoi_paths import snapshot_offload_marker
+        markers = [snapshot_offload_marker(meeting, n) for n in getattr(core, 'SNAPSHOT_DIRS', ())] or [snapshot_offload_marker(meeting)]
+        if any(m.exists() or m.with_name(m.name.split('.offloaded')[0]).is_symlink() for m in markers):
             continue
         snap, created, cutoff = core.select_prerace_snapshot(meeting, 'au')
         if snap is None or created is None or cutoff is None or created > now:
             continue
         races = core.load_prediction_rows(Path(snap), 'au')
-        early_path = odds_index.get(meeting.name)
+        early_path = meeting / 'Odds.json'
         try:
-            sb_evidence = b.load_sb_evidence(early_path) if early_path else None
+            sb_evidence = b.load_sb_evidence(early_path) if not early_path.is_symlink() and early_path.is_file() else None
         except (OSError, ValueError, TypeError):
             sb_evidence = None
         venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
@@ -63,6 +162,8 @@ def build_preview(now, *, data_root=None, log_root=None):
                 continue  # 冇唯一開跑時間就唔預覽，免得截點退返 now（Astra r3）
             effective_cutoff = min(now, start - timedelta(minutes=10))
             for arm in ('bf_t10', 'bf_place_t10', 'sb_place_early', 'sb_early'):
+                if betfair_unavailable and arm in ('bf_t10', 'bf_place_t10'):
+                    continue
                 arm_rows, arm_created = rows, created
                 if arm in ('sb_early', 'sb_place_early'):
                     selected_quote = b.select_sb_quote(sb_evidence, race_start=start, meeting_day=day, now=now) if sb_evidence else None
@@ -107,23 +208,32 @@ def build_preview(now, *, data_root=None, log_root=None):
                                             'f': f.get(x['horse_name']) if f else None,
                                             'pi': pi.get(x['horse_name']) if pi else None,
                                             'p': p.get(x['horse_name']) if p else None} for x in arm_rows]})
-    return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證', 'races': output}
+    return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證', 'races': output,
+            'unavailable_arms': ['bf_t10', 'bf_place_t10'] if betfair_unavailable else []}
 
 
 def write_preview(now=None, *, data_root=None, log_root=None):
     now = now or datetime.now(SYD)
     root = Path(data_root) if data_root is not None else b.model_probability.default_root('au')
-    payload = build_preview(now, data_root=root, log_root=log_root)
-    root.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix='.benter-preview-', dir=root)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-            json.dump(payload, fh, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-            fh.write('\n')
-        os.replace(name, root / 'AU_Benter_Preview.json')
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    day = now.astimezone(SYD).date().isoformat()
+    prior = read_cache(root, day)
+    if prior is None:
+        import subprocess
+        import sys
+        try:
+            status = json.loads((root / 'AU_Benter_Preview_Calibration_Status.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            status = {}
+        failed = status.get('day') == day and status.get('status') == 'calibration_failed'
+        payload = {'day': day, 'generated_at': now.isoformat(), 'label': '校準失敗' if failed else '校準準備中',
+                   'status': 'calibration_failed' if failed else 'calibration_preparing', 'races': []}
+        atomic_json(root / 'AU_Benter_Preview.json', payload)
+        subprocess.Popen([sys.executable, __file__, '--cache-supervisor', str(root), day],
+                         start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return payload
+    payload = build_preview(now, data_root=root, log_root=log_root, prior=prior)
+    atomic_json(root / 'AU_Benter_Preview.json', payload)
     return payload
 
 
@@ -167,5 +277,9 @@ if __name__ == '__main__':
     import sys
     if sys.argv[1] == '--compute':
         write_preview(data_root=Path(sys.argv[2]))
+    elif sys.argv[1] == '--build-cache':
+        build_cache(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1] == '--cache-supervisor':
+        cache_supervisor(Path(sys.argv[2]), sys.argv[3])
     elif sys.argv[1] == '--worker':
         throttled_worker()
