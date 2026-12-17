@@ -3616,3 +3616,68 @@ test('exotic shadow shows missing prices and settlement', () => {
   assert.match(result, /中 \$30\.00/);
   assert.equal(render(null), '');
 });
+
+test('au exotic shadow ok renders runners table and five pool tables with EV and bonus conversion', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const match = html.match(/function renderAuExoticShadow\(race\) \{[\s\S]*?\n\}/);
+  assert.ok(match);
+  assert.match(html, /if \(m\.region === 'au'\) html \+= renderAuExoticShadow\(analysis\);/);
+  const render = new Function('esc', `${match[0]}; return renderAuExoticShadow`)(s => String(s));
+  const out = render({
+    au_exotic_shadow: {
+      status: 'ok',
+      source: 'stage2',
+      lambdas: [0.8, 0.7, 0.6],
+      runners: [
+        { no: 1, name: 'Alpha', p_win: 0.2, p_place: 0.5 },
+        { no: 3, name: 'Beta', p_win: 0.35, p_place: 0.65 },
+      ],
+      Q: [
+        { combo: [3, 11], p: 0.237, fair_odds: 4.22, bonus80_price: 4.38, price: null },
+        { combo: [1, 3], p: 0.237, fair_odds: 4.22, bonus80_price: 4.38, price: 5.0 },
+      ],
+      Duet: [{ combo: [1, 3], p: 0.4, fair_odds: 2.5, bonus80_price: 3.0, price: 2.4 }],
+      Exacta: [{ combo: [3, 1], p: 0.12, fair_odds: 8.33, bonus80_price: 7.67, price: null }],
+      Trifecta: [{ combo: [3, 1, 2], p: 0.04, fair_odds: 25.0, bonus80_price: 21.0, price: null }],
+      First4: [{ combo: [3, 1, 2, 4], p: 0.015, fair_odds: 66.67, bonus80_price: 54.33, price: null }],
+    },
+  });
+  assert.match(out, /組合｜Shadow・紙上・未入分/);
+  assert.match(out, /overflow-x:auto/);
+  assert.ok(out.indexOf('Beta') < out.indexOf('Alpha'));
+  assert.match(out, /35\.0%/);
+  assert.match(out, /65\.0%/);
+  assert.match(out, /Q（連贏）/);
+  assert.match(out, /Duet（位置Q）/);
+  assert.match(out, /Exacta（二重彩）/);
+  assert.match(out, /Trifecta（三重彩）/);
+  assert.match(out, /First4（四重彩）/);
+  assert.match(out, /<td>3－11<\/td><td>23\.7%<\/td><td>4\.22<\/td><td>4\.38<\/td><td>—<\/td><td>—<\/td><td>—<\/td>/);
+  assert.match(out, /<td>1－3<\/td><td>23\.7%<\/td><td>4\.22<\/td><td>4\.38<\/td><td>5\.00<\/td><td>\+18\.5%<\/td><td>94\.8%<\/td>/);
+  assert.match(out, /<td>1－3<\/td><td>40\.0%<\/td><td>2\.50<\/td><td>3\.00<\/td><td>2\.40<\/td><td>-4\.0%<\/td><td>56\.0%<\/td>/);
+  assert.match(out, /合併勝率≈市場勝率，現金預期接近負水錢；Bonus bet 揀 Bonus 轉現最高嘅組合。來源：stage2/);
+  assert.equal(render({}), '');
+  assert.equal(render(null), '');
+});
+
+test('au exotic shadow non-ok status renders gray reason only without tables', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const match = html.match(/function renderAuExoticShadow\(race\) \{[\s\S]*?\n\}/);
+  assert.ok(match);
+  const render = new Function('esc', `${match[0]}; return renderAuExoticShadow`)(s => String(s));
+  for (const status of ['not_converged', 'ipf_not_converged', 'no_price', 'error']) {
+    const out = render({
+      au_exotic_shadow: {
+        status,
+        source: 'early_market',
+        runners: [{ no: 1, name: 'ShouldNotShow', p_win: 0.2, p_place: 0.5 }],
+        Q: [{ combo: [1, 2], p: 0.1, fair_odds: 10, bonus80_price: 9, price: 8 }],
+      },
+    });
+    assert.match(out, /組合｜Shadow・紙上・未入分/);
+    assert.match(out, new RegExp(status));
+    assert.match(out, /color:var\(--color-text-soft\)/);
+    assert.doesNotMatch(out, /<table/);
+    assert.doesNotMatch(out, /ShouldNotShow/);
+  }
+});
