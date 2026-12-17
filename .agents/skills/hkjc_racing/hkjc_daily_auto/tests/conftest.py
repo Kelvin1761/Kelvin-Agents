@@ -10,6 +10,7 @@ WIN/PLA 賠率快照。測試入面好多個 case 直接行呢兩個 function，
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,12 @@ import pytest
 def pytest_configure(config):
     """喺呢個資料夾入面直接跑 pytest，根目錄 conftest 唔會載入 —— 冇咗資料隔離，
     `HK_RACING` 會指住真資料根（2026-12-17 一個測試因此覆寫咗真 Forward_Checks）。
-    呢度補載同一個 plugin；由 repo 根跑就已經載咗，唔會重複。"""
+    呢度補載同一個 plugin；由 repo 根跑就已經載咗，唔會重複。
+
+    Telegram 亦成個 session 關掉（寫 os.environ，唔用 monkeypatch）：12-17 嗰次
+    worker thread 喺 monkeypatch 還原後先行到 `notify`，真係發咗一個每週 review
+    俾 Kelvin。要測發送嘅 test 自己 `monkeypatch.delenv("WC_TELEGRAM_DISABLE")`。"""
+    os.environ["WC_TELEGRAM_DISABLE"] = "1"
     if config.pluginmanager.hasplugin("wongchoi_test_isolation"):
         return
     root = Path(__file__).resolve().parents[5]
