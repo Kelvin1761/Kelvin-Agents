@@ -37,6 +37,8 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("benter_ranking_trial", "Benter 合併排名試上線撤回監察", "EXP-20261217-02",
+                "benter_ranking_trial", 60, "賽日", "查看凍結判決；撤回與否由 Kelvin 決定"),
     ForwardTest("benter_stage2", "Benter 第二階段 Betfair shadow", "EXP-20261216-14",
                 "benter_stage2", 60, "賽日", "主指標同截點市場 log-loss 差，賽日 bootstrap 2,000 次 95% 下界 > 0；查看凍結結果，上線由 Kelvin 決定"),
     ForwardTest("benter_stage2_sb_early_v2", "Benter 第二階段 Sportsbet early shadow v2", "EXP-20261216-14",
@@ -228,6 +230,8 @@ def _default_run(cmd: list[str]) -> tuple[int, str]:
 def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run) -> dict:
     """→ {count, minimum, ready, done, error}。讀唔到就 error，唔當 ready。"""
     out = {"count": None, "minimum": test.minimum, "ready": False, "done": False, "error": ""}
+    if test.kind == "benter_ranking_trial":
+        return _ranking_trial_progress(work_dir, test.minimum)
     if test.kind in ("benter_stage2", "benter_stage2_sb_early"):
         return _benter_progress(work_dir, test.minimum, "sb_early" if test.kind.endswith("sb_early") else "bf_t10")
     if test.kind in ("benter_place_bf_t10", "benter_place_sb_early"):
@@ -307,6 +311,135 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         return out
     out["error"] = f"unknown kind {test.kind}"
     return out
+
+
+# Lock writer is being built separately: keep its schema at this boundary.
+RANKING_LOCK_FILE = "Benter_Ranking_Lock.json"
+LOCK_RACE, LOCK_CAPTURED, LOCK_ODDS_SHA = "race", "captured_at", "odds_sha256"
+LOCK_ALPHA, LOCK_BETA, LOCK_RUNNERS = "alpha", "beta", "runners"
+LOCK_NUMBER, LOCK_NAME = "horse_no", "horse_name"
+LOCK_F, LOCK_PI, LOCK_P = "f", "pi", "p"
+LOCK_COMBINED_RANK, LOCK_MODEL_RANK = "combined_rank", "model_rank"
+RANKING_VERDICT_FILE = "au-benter-ranking-trial-verdict.json"
+
+
+def _ranking_trial_verdict(changes):
+    return ("建議撤回" if changes["gold"] < -0.01 - 1e-12
+            or changes["good"] < -0.01 - 1e-12 or changes["gap"] >= 0 else "保留")
+
+
+def _ranking_lock_rows(path):
+    raw = path.read_text(encoding="utf-8")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        value = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if isinstance(value, dict):
+        value = value.get("races", [value])
+    if not isinstance(value, list) or not value:
+        raise ValueError("empty or invalid lock")
+    return value
+
+
+def _ranking_trial_progress(work_dir: Path, minimum: int) -> dict:
+    """Use the first complete locked days; missing/ambiguous inputs cannot decide."""
+    import hashlib
+    import math
+    from datetime import date
+    for path in (REPO, REPO / ".agents/skills/shared_racing", REPO / ".agents/skills/shared_racing/scripts"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    import devig
+    import model_probability as mp
+    from eval_metrics import race_metrics
+
+    root = mp.default_root("au")
+    core = mp._core()
+    days, pending = {}, set()
+    for meeting in mp.meeting_list("au", root):
+        lock = meeting / RANKING_LOCK_FILE
+        if not lock.is_file():
+            continue
+        day = date.fromisoformat(meeting.name[:10]).isoformat()
+        try:
+            records = _ranking_lock_rows(lock)
+            result_path = core.find_existing_results_file("au", meeting)
+            results = core.load_structured_results("au", result_path) if result_path else {}
+            seen = set()
+            for record in records:
+                race = int(record[LOCK_RACE])
+                if race in seen:
+                    raise ValueError("duplicate race")
+                seen.add(race)
+                if not record[LOCK_CAPTURED] or not _SHA.fullmatch(record[LOCK_ODDS_SHA]):
+                    raise ValueError("invalid lock metadata")
+                if not all(math.isfinite(float(record[k])) for k in (LOCK_ALPHA, LOCK_BETA)):
+                    raise ValueError("invalid coefficients")
+                runners = record[LOCK_RUNNERS]
+                if not isinstance(runners, list) or len(runners) < 3:
+                    raise ValueError("invalid runners")
+                numbers = [int(r[LOCK_NUMBER]) for r in runners]
+                if len(set(numbers)) != len(numbers) or any(n <= 0 for n in numbers):
+                    raise ValueError("invalid runner numbers")
+                for key in (LOCK_COMBINED_RANK, LOCK_MODEL_RANK):
+                    if sorted(int(r[key]) for r in runners) != list(range(1, len(runners) + 1)):
+                        raise ValueError("invalid ranking")
+                for key in (LOCK_F, LOCK_PI, LOCK_P):
+                    values = [float(r[key]) for r in runners]
+                    if not all(math.isfinite(v) and 0 < v <= 1 for v in values) or abs(sum(values) - 1) > 1e-6:
+                        raise ValueError("invalid probabilities")
+                result = results.get(race, {}).get("results", [])
+                by_no = {int(r["horse_no"]): r for r in result}
+                if len(by_no) != len(result) or set(by_no) != set(numbers):
+                    raise ValueError("incomplete results or changed field")
+                if any(str(r.get(LOCK_NAME, "")).strip().casefold() != str(by_no[int(r[LOCK_NUMBER])].get("horse_name", "")).strip().casefold() or not r.get(LOCK_NAME) for r in runners):
+                    raise ValueError("runner identity mismatch")
+                positions = {n: int(by_no[n]["placing"]) for n in numbers}
+                winners = [n for n in numbers if positions[n] == 1]
+                if len(winners) != 1 or sum(p <= 3 for p in positions.values()) < 3:
+                    raise ValueError("incomplete or tied results")
+                sp = devig.power([float(by_no[n]["odds"]) for n in numbers]).probabilities
+                winner = winners[0]
+                actual = {n for n in numbers if positions[n] <= 3}
+                metrics = {}
+                for arm, key, prob in (("combined", LOCK_COMBINED_RANK, LOCK_P), ("model", LOCK_MODEL_RANK, LOCK_F)):
+                    order = [int(r[LOCK_NUMBER]) for r in sorted(runners, key=lambda r: int(r[key]))]
+                    m = race_metrics(order, actual, winner=winner, actual_pos=positions, field_size=len(numbers))
+                    win_p = float(next(r[prob] for r in runners if int(r[LOCK_NUMBER]) == winner))
+                    metrics[arm] = {"gold": int(m["gold"]), "good": int(m["good_positional"]),
+                                    "gap": -math.log(win_p) + math.log(sp[numbers.index(winner)])}
+                digest = hashlib.sha256(json.dumps([record, result], sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+                days.setdefault(day, []).append({"metrics": metrics, "evidence": digest})
+        except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            pending.add(day)
+    for day in pending:
+        days.pop(day, None)
+    chosen = sorted(days)[:minimum]
+    path = work_dir / RANKING_VERDICT_FILE
+    evaluation = None
+    error = ""
+    if path.exists():
+        evaluation = json.loads(path.read_text(encoding="utf-8"))
+        evidence = evaluation.get("evidence", {})
+        if len(evidence) != minimum or any(sorted(x["evidence"] for x in days.get(day, [])) != hashes for day, hashes in evidence.items()):
+            evaluation, error = None, "evidence_missing"
+    elif len(chosen) == minimum and not any(day <= chosen[-1] for day in pending):
+        rows = [r["metrics"] for day in chosen for r in days[day]]
+        def mean(arm, metric):
+            return sum(r[arm][metric] for r in rows) / len(rows)
+        changes = {metric: mean("combined", metric) - mean("model", metric) for metric in ("gold", "good", "gap")}
+        verdict = _ranking_trial_verdict(changes)
+        evaluation = {"verdict": verdict, "days": chosen, "races": len(rows), "changes": changes,
+                      "evidence": {day: sorted(r["evidence"] for r in days[day]) for day in chosen}}
+        work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open("x", encoding="utf-8") as out:
+                json.dump(evaluation, out, ensure_ascii=False, indent=2, allow_nan=False)
+        except FileExistsError:
+            evaluation, error = None, "evidence_missing"
+    return {"count": len(days), "minimum": minimum, "ready": evaluation is not None, "done": evaluation is not None,
+            "verdict": evaluation.get("verdict") if evaluation else None, "error": error,
+            "pending_days": sorted(pending)}
 
 
 def _verify_sb_v2(row, snapshot, day, race, arm):
@@ -796,6 +929,8 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                     else "🧪 自學 forward 已判" if item["done"] else "🧪 自學 forward 夠數")
             delivered = push(f"{head}：{test.label}（{test.experiment}）\n"
                  f"{item['count']}/{item['minimum']} {test.unit}\n"
+                 + (f"判決：{item['verdict']}\n" if test.kind == "benter_ranking_trial" and item.get("verdict") else "")
+                 +
                  f"下一步：{test.action}\n"
                  "（live 唔會自動改，上唔上線係你決定）")
             if delivered is True:
@@ -807,7 +942,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  minimum=report[t.key]["minimum"], unit=t.unit,
                                  status=("error" if report[t.key]["error"] else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
-                                 note=report[t.key]["error"] or (f"拒絕來源證據 {report[t.key]['rejected_evidence']} 行" if report[t.key].get("rejected_evidence") else (t.action if report[t.key]["ready"] else "")))
+                                 note=report[t.key]["error"] or (f"判決：{report[t.key]['verdict']}；{t.action}" if t.kind == "benter_ranking_trial" and report[t.key].get("verdict") else f"未完成或無法核對的賽日：{', '.join(report[t.key]['pending_days'])}" if t.kind == "benter_ranking_trial" and report[t.key].get("pending_days") else f"拒絕來源證據 {report[t.key]['rejected_evidence']} 行" if report[t.key].get("rejected_evidence") else (t.action if report[t.key]["ready"] else "")))
                           for t in tests]
                          + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
                                     unit="場", status="error", note=registry_problem)] if registry_problem else []))
