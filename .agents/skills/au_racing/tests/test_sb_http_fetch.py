@@ -204,10 +204,15 @@ if __name__ == "__main__":
 def test_status_sidecar_and_snapshot(tmp_path):
     status = {'scratched': [1], 'runners': [1, 2, 3, 4]}
     races = [(1, {'meta': {'odds': {2: {'Sportsbet-FixedWin': 3.0}}, 'sb_status': status}}, [])]
+    old_races = [(1, {'meta': {'odds': races[0][1]['meta']['odds']}}, [])]
+    assert C._write_odds_snapshot(old_races, tmp_path, '2026-11-17', 'Scone') == 1
     assert C._write_odds_snapshot(races, tmp_path, '2026-11-17', 'Scone') == 1
-    snapshot = json.loads((tmp_path / 'Odds.json').read_text())['snapshots'][0]
-    assert snapshot['scratched'] == {'1': [1]}
-    assert snapshot['races']['1'] == {'2': {'Sportsbet-FixedWin': 3.0}, '3': {}, '4': {}}
+    snapshots = json.loads((tmp_path / 'Odds.json').read_text())['snapshots']
+    assert json.dumps(snapshots[0]['races']) == json.dumps(snapshots[1]['races'])
+    snapshot = snapshots[1]
+    assert snapshot['field'] == {'1': status}
+    assert json.dumps(snapshot['races'], ensure_ascii=False) == json.dumps(
+        {'1': {'2': {'Sportsbet-FixedWin': 3.0}}}, ensure_ascii=False)
 
 
 def test_status_present_and_unknown():
@@ -237,3 +242,22 @@ def test_unknown_runner_status_is_not_reported():
         assert 'scratched' not in sidecar
     finally:
         case.tearDown()
+
+
+def test_cached_sidecar_prices_and_status_read_once(tmp_path, monkeypatch):
+    cache = tmp_path / 'page.html'
+    cache.write_text('no odds')
+    sidecar = cache.with_suffix('.odds.json')
+    sidecar.write_text(json.dumps({'odds': {'2': {'Sportsbet-FixedWin': 3.0}},
+                                   'runners': [1, 2], 'scratched': [1]}))
+    original = Path.read_text
+    reads = []
+    def read_once(path, *args, **kwargs):
+        if path == sidecar:
+            reads.append(path)
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read_once)
+    odds, status = C.cached_page_data(cache)
+    assert odds == {2: {'Sportsbet-FixedWin': 3.0}}
+    assert status == {'runners': [1, 2], 'scratched': [1]}
+    assert len(reads) == 1

@@ -19,14 +19,22 @@ if str(SCRIPTS) not in sys.path:
 import au_exotic_probability as exotic
 
 
-def run_for_meeting(meeting_dir, now):
+def run_for_meeting(meeting_dir, now, lock_timeout=30):
     meeting = Path(meeting_dir)
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('now must be timezone-aware')
     path = meeting / 'AU_Exotic_Shadow.json'
     # The lock covers reading, calculating and atomic replacement across scheduler runs.
     with (meeting / '.au_exotic_shadow.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + lock_timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'AU exotic shadow lock timeout: {meeting.name}')
+                time.sleep(min(.1, max(0, deadline - time.monotonic())))
         if path.exists():
             doc = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(doc, dict) or not isinstance(doc.get('races'), dict):
@@ -47,28 +55,32 @@ def run_for_meeting(meeting_dir, now):
             key = str(no)
             if doc['races'].get(key, {}).get('sealed_at'):
                 continue
-            result = exotic.race_exotics(meeting, no, now)
-            for label in ('Q', 'Duet', 'Exacta', 'Trifecta', 'First4'):
-                for combo in result.get(label) or []:
-                    combo['price'] = None
-            if result.get('status') == 'ok':
-                if not result.get('odds_sha256') or not result.get('quote_captured_at'):
-                    raise ValueError('successful race lacks quote evidence')
-                result['sealed_at'] = now.isoformat()
-                result['code_sha256'] = code_sha
+            try:
+                result = exotic.race_exotics(meeting, no, now)
+                for label in ('Q', 'Duet', 'Exacta', 'Trifecta', 'First4'):
+                    for combo in result.get(label) or []:
+                        combo['price'] = None
+                if result.get('status') == 'ok':
+                    if not result.get('odds_sha256') or not result.get('quote_captured_at'):
+                        raise ValueError('successful race lacks quote evidence')
+                    result['sealed_at'] = now.isoformat()
+                    result['code_sha256'] = code_sha
+                json.dumps(result, allow_nan=False)
+            except Exception as exc:  # noqa: BLE001 - isolate each race
+                result = {'status': 'error', 'detail': f'{type(exc).__name__}: {exc}'}
             doc['races'][key] = result
-        doc['generated_at'] = now.isoformat()
-        doc['code_sha256'] = code_sha
-        fd, name = tempfile.mkstemp(prefix='.au-exotic-', suffix='.tmp', dir=meeting)
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as out:
-                json.dump(doc, out, ensure_ascii=False, indent=2, allow_nan=False)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(name, path)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+            doc['generated_at'] = now.isoformat()
+            doc['code_sha256'] = code_sha
+            fd, name = tempfile.mkstemp(prefix='.au-exotic-', suffix='.tmp', dir=meeting)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                    json.dump(doc, out, ensure_ascii=False, indent=2, allow_nan=False)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(name, path)
+            finally:
+                if os.path.exists(name):
+                    os.unlink(name)
         return doc
 
 

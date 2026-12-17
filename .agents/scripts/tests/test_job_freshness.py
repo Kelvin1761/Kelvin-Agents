@@ -862,3 +862,23 @@ def test_au_exotic_registered_with_benter_freshness():
     assert patterns[0].endswith('/* Race *-*/AU_Exotic_Shadow.json')
     assert hours == jf.REGISTRY['au-wong-choi.benter-stage2'][1]
     assert 'au-wong-choi.exotic-shadow' in jf.STEP_LABELS
+
+
+def test_au_exotic_archive_and_non_race_grace(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    label = 'au-wong-choi.exotic-shadow'
+    monkeypatch.setattr(jf, 'AU_RACING', tmp_path)
+    monkeypatch.setitem(jf.REGISTRY, label, ([str(tmp_path / '* Race *-*' / 'AU_Exotic_Shadow.json'),
+                                              str(tmp_path / 'Archive' / '* Race *-*' / 'AU_Exotic_Shadow.json')], 72))
+    now = datetime(2026, 12, 19, 11, tzinfo=ZoneInfo('Australia/Sydney'))
+    assert jf.classify(label, 0, now.timestamp())[0] == 'ok'
+    meeting = tmp_path / '2026-12-19 Venue Race 1-2'
+    meeting.mkdir()
+    assert jf.classify(label, 0, now.replace(hour=10, minute=29).timestamp())[0] == 'ok'
+    assert jf.classify(label, 0, now.timestamp())[0] == 'bad'
+    archived = tmp_path / 'Archive' / '2026-12-18 Venue Race 1-2'
+    archived.mkdir(parents=True)
+    path = archived / 'AU_Exotic_Shadow.json'
+    path.write_text('{}')
+    os.utime(path, (now.timestamp(), now.timestamp()))
+    assert jf.classify(label, 0, now.timestamp())[0] == 'ok'

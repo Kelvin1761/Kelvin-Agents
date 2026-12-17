@@ -72,7 +72,7 @@ def select_sb_quote(evidence, *, race_start, meeting_day, now=None):
         snapshot = chosen[0]
         canonical = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         return {'captured_at': latest, 'races': snapshot.get('races'),
-                'scratched': snapshot.get('scratched'),
+                'field': snapshot.get('field'),
                 'sb_snapshot_sha256': hashlib.sha256(canonical).hexdigest()}
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         return None

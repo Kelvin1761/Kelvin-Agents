@@ -62,3 +62,31 @@ def test_worker_runs_only_after_cutoff_and_throttles(tmp_path, monkeypatch):
     assert shadow.worker(tmp_path, after) == 'ok'
     assert seen == [meeting]
     assert shadow.worker(tmp_path, after) == 'throttled'
+
+
+def test_each_race_is_persisted_and_errors_are_isolated(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-19 Venue Race 1-3'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(shadow.exotic.early, 'odds_index', lambda *_: {})
+    def race(_, no, now):
+        if no == 2:
+            assert json.loads((meeting / 'AU_Exotic_Shadow.json').read_text())['races']['1']['sealed_at']
+            raise ValueError('broken race')
+        return {'status': 'ok', 'quote_captured_at': now.isoformat(), 'odds_sha256': 'abc'}
+    monkeypatch.setattr(shadow.exotic, 'race_exotics', race)
+    result = shadow.run_for_meeting(meeting, now)
+    assert result['races']['2']['status'] == 'error'
+    assert result['races']['3']['sealed_at']
+
+
+def test_meeting_lock_times_out(tmp_path):
+    import fcntl
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    with (meeting / '.au_exotic_shadow.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        import pytest
+        with pytest.raises(TimeoutError):
+            shadow.run_for_meeting(meeting, now, lock_timeout=0)

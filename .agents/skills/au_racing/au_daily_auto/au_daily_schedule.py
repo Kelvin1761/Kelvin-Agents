@@ -2176,7 +2176,10 @@ def step_exotic_shadow(runlog: RunLog, today: date) -> None:
         import au_exotic_shadow
         for meeting in sorted(AU_RACING.glob(f'{today.isoformat()} * Race *-*')):
             if meeting.is_dir():
-                au_exotic_shadow.run_for_meeting(meeting, now)
+                try:
+                    au_exotic_shadow.run_for_meeting(meeting, now)
+                except TimeoutError as exc:
+                    log(f'⚠️ AU exotic shadow 跳過：{exc}')
         runlog.step('exotic-shadow', 'ok')
     except Exception as exc:  # noqa: BLE001 - optional shadow
         log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{type(exc).__name__}: {exc}')
