@@ -44,5 +44,6 @@ def _no_live_hkjc_fetches(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolated_dashboard_publication_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "forward-board"))
     monkeypatch.setenv("WC_DASHBOARD_PUBLICATION_LOCK_PATH", str(tmp_path / "dashboard.lock"))
     monkeypatch.delenv("_WC_DASHBOARD_PUBLICATION_LOCK_HELD", raising=False)
