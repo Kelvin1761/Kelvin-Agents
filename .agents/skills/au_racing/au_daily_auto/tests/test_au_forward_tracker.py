@@ -131,32 +131,72 @@ def test_benter_arms_require_evidence_and_are_independent(tmp_path, monkeypatch)
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
     snapshot, evidence, digest = _evidence(tmp_path)
-    key = {'day': '2026-12-16', 'meeting': 'm', 'race': 1}
+    key = {'day': '2026-12-18', 'meeting': 'm', 'race': 1}
     base = {**key, 'f': {'a': .7, 'b': .3}, 'pi': {'a': .5, 'b': .5},
             'p': {'a': .7, 'b': .3}, 'coefficients': {'alpha': 1, 'beta': 1},
-            'snapshot': snapshot, 'snapshot_sha256': {'manifest.json': digest}, 'snapshot_created_at': '2026-12-16T09:00:00+11:00'}
+            'snapshot': snapshot, 'snapshot_sha256': {'manifest.json': digest}, 'snapshot_created_at': '2026-12-18T09:00:00+11:00'}
+    import hashlib
+    snap = Path(snapshot)
+    manifest = json.dumps({'created_at': base['snapshot_created_at']}).encode()
+    (snap / 'manifest.json').write_bytes(manifest)
+    base['snapshot_sha256']['manifest.json'] = hashlib.sha256(manifest).hexdigest()
+    base['params'] = {'fit_until': '2026-12-17'}
+    base['coefficients']['version'] = 'mle'
+    base['coefficients']['fit_until'] = '2026-12-17'
+    csv = b'race_number,horse_number,horse_name,ability_score\n1,1,a,1\n1,2,b,1\n'
+    (snap / 'Race_1_Auto_Scoring.csv').write_bytes(csv)
+    base['snapshot_sha256']['Race_1_Auto_Scoring.csv'] = hashlib.sha256(csv).hexdigest()
+    quote = {'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': {'1': {'Sportsbet-FixedWin': 2}, '2': {'Sportsbet-FixedWin': 2}}}}
+    raw = json.dumps({'date': key['day'], 'venue': 'Venue', 'snapshots': [quote]}).encode()
+    odds = tmp_path / 'odds.json'
+    odds.write_bytes(raw)
+    oh = hashlib.sha256(raw).hexdigest()
+    qh = hashlib.sha256(json.dumps(quote, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    cat = json.dumps({'type': 'WIN', 'venue': 'Venue', 'name': 'R1 test', 'start': '2026-12-18T14:00:00+11:00'}).encode() + b'\n'
+    cat_path = tmp_path / 'catalogue.jsonl'
+    cat_path.write_bytes(cat)
+    source = {'odds_path': str(odds), 'odds_sha256': oh, 'odds_file_sha256': oh, 'odds_file_bytes': len(raw),
+              'sb_snapshot_sha256': qh, 'prices': {'a': 2., 'b': 2.}, 'race_start': '2026-12-18T14:00:00+11:00',
+              'captured_at': quote['captured_at'], 'catalogue_path': str(cat_path),
+              'catalogue_bytes': len(cat), 'catalogue_sha256': hashlib.sha256(cat).hexdigest()}
     rows = [{**base, 'arm': 'bf_t10', 'source': {'ts': 100}},
-            {**base, 'arm': 'sb_early', 'source': {'odds_path': evidence, 'odds_sha256': digest, 'captured_at': '2026-12-16T10:00:00+11:00'}}]
+            {**base, 'arm': 'sb_early', 'code_version': 'au-sb-win-code-v2', 'source': source,
+             'odds_file_sha256': oh, 'sb_snapshot_sha256': qh}]
     (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     (tmp_path / 'AU_Benter_Stage2_Results.jsonl').write_text(json.dumps({**key, 'winner': 'a', 'status': 'matched'}) + '\n')
     assert tracker._benter_progress(tmp_path, 1, 'bf_t10')['count'] == 0
     assert tracker._benter_progress(tmp_path, 1, 'sb_early')['verdict'] == 'PASS'
     assert not (tmp_path / 'au-benter-stage2-bf_t10-verdict.json').exists()
+    rows[1]['coefficients'].update(alpha=0, beta=1, version='warmup')
+    rows[1]['p'] = {'a': .99, 'b': .01}
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    bad = tracker._benter_progress(tmp_path, 1, 'sb_early')
+    assert bad['error'] == 'settle_error' and bad['verdict'] is None
+    manifest = json.dumps({'created_at': '2026-12-18T11:00:00+11:00'}).encode()
+    (snap / 'manifest.json').write_bytes(manifest)
+    rows[1]['snapshot_sha256']['manifest.json'] = hashlib.sha256(manifest).hexdigest()
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    bad = tracker._benter_progress(tmp_path, 1, 'sb_early')
+    assert bad['rejected_evidence'] == 1 and bad['verdict'] is None
+    rows[1]['source']['prices']['a'] = 3
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    changed = tracker._benter_progress(tmp_path, 1, 'sb_early')
+    assert changed['error'] == 'settle_error' and changed['verdict'] is None
 
 
 def test_benter_rejects_invalid_source_times(tmp_path, monkeypatch):
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
     snapshot, evidence, digest = _evidence(tmp_path)
-    key = {'day': '2026-12-16', 'meeting': 'm', 'race': 1}
+    key = {'day': '2026-12-18', 'meeting': 'm', 'race': 1}
     base = {**key, 'f': {'a': .7, 'b': .3}, 'pi': {'a': .5, 'b': .5},
             'p': {'a': .7, 'b': .3}, 'coefficients': {'alpha': 1, 'beta': 1},
             'snapshot': snapshot, 'snapshot_sha256': {'manifest.json': digest},
-            'snapshot_created_at': '2026-12-16T09:00:00+11:00'}
+            'snapshot_created_at': '2026-12-18T09:00:00+11:00'}
     rows = [{**base, 'arm': 'bf_t10', 'source': {'snapshots_path': evidence, 'snapshots_bytes': 8, 'snapshots_sha256': digest, 'catalogue_path': evidence, 'catalogue_bytes': 8, 'catalogue_sha256': digest,
-             'start': '2026-12-16T14:00:00+11:00', 'ts': 1000}},
-            {**base, 'arm': 'sb_early', 'source': {'odds_path': evidence, 'odds_sha256': digest,
-             'captured_at': '2026-12-16T23:00:00+11:00'}}]
+             'start': '2026-12-18T14:00:00+11:00', 'ts': 1000}},
+            {**base, 'arm': 'sb_early', 'code_version': 'au-sb-win-code-v2', 'source': {'odds_path': evidence, 'odds_sha256': digest,
+             'captured_at': '2026-12-18T23:00:00+11:00'}}]
     (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     (tmp_path / 'AU_Benter_Stage2_Results.jsonl').write_text(json.dumps({**key, 'winner': 'a', 'status': 'matched'}) + '\n')
     for arm in ('bf_t10', 'sb_early'):
@@ -172,13 +212,13 @@ def test_benter_rejects_sixty_days_fake_hash_and_cutoff(tmp_path, monkeypatch):
     snapshot, evidence, digest = _evidence(tmp_path)
     predictions, results = [], []
     for i in range(60):
-        day = (datetime.date(2026, 1, 1) + datetime.timedelta(days=i)).isoformat()
+        day = (datetime.date(2026, 12, 18) + datetime.timedelta(days=i)).isoformat()
         key = {'day': day, 'meeting': day + ' Venue', 'race': 1}
         base = {**key, 'f': {'a': .7, 'b': .3}, 'pi': {'a': .5, 'b': .5},
                 'p': {'a': .7, 'b': .3}, 'coefficients': {'alpha': 1, 'beta': 1},
                 'snapshot': snapshot, 'snapshot_sha256': {'manifest.json': digest},
                 'snapshot_created_at': day + 'T09:00:00+11:00'}
-        predictions.append({**base, 'arm': 'sb_early', 'source': {'odds_path': evidence,
+        predictions.append({**base, 'arm': 'sb_early', 'code_version': 'au-sb-win-code-v2', 'source': {'odds_path': evidence,
                             'odds_sha256': digest, 'captured_at': day + 'T10:30:00+11:00'}})
         predictions.append({**base, 'arm': 'bf_t10', 'source': {'snapshots_path': evidence,
                             'snapshots_bytes': 8, 'snapshots_sha256': 'a' * 64,
@@ -197,14 +237,77 @@ def test_benter_offline_archive_marks_day_unverifiable(tmp_path, monkeypatch):
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
     snapshot, evidence, digest = _evidence(tmp_path)
-    key = {'day': '2026-12-16', 'meeting': 'm', 'race': 1}
-    row = {**key, 'arm': 'sb_early', 'snapshot': snapshot,
+    key = {'day': '2026-12-18', 'meeting': 'm', 'race': 1}
+    row = {**key, 'arm': 'sb_early', 'code_version': 'au-sb-win-code-v2', 'snapshot': snapshot,
            'snapshot_sha256': {'manifest.json': digest},
-           'snapshot_created_at': '2026-12-16T09:00:00+11:00',
+           'snapshot_created_at': '2026-12-18T09:00:00+11:00',
            'source': {'odds_path': '/Volumes/unmounted-test/odds.json', 'odds_sha256': digest,
-                      'captured_at': '2026-12-16T10:00:00+11:00'}}
+                      'captured_at': '2026-12-18T10:00:00+11:00'}}
     (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(json.dumps(row) + '\n')
     (tmp_path / 'AU_Benter_Stage2_Results.jsonl').write_text(json.dumps({**key, 'winner': 'a', 'status': 'matched'}) + '\n')
     got = tracker._benter_progress(tmp_path, 1, 'sb_early')
-    assert got['unverifiable'] == ['2026-12-16'] and got['rejected_evidence'] == 0
+    assert got['unverifiable'] == ['2026-12-18'] and got['rejected_evidence'] == 0
     assert got['count'] == 0 and not got['ready'] and got['verdict'] is None
+
+
+def _benter_sb_days(tmp_path, monkeypatch, count, warmup=False):
+    import datetime
+    import wongchoi_paths
+    import au_benter_stage2 as stage2
+    monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
+    monkeypatch.setattr(tracker, '_verify_sb_v2', lambda *args: None)
+    snapshot, evidence, digest = _evidence(tmp_path)
+    predictions, results = [], []
+    for i in range(count):
+        date = datetime.date(2026, 12, 18) + datetime.timedelta(days=i)
+        day = date.isoformat()
+        key = {'day': day, 'meeting': day + ' Venue', 'race': 1}
+        pi = {'a': (1 / 1.1) / (1 / 1.1 + 1 / 2.0), 'b': (1 / 2.0) / (1 / 1.1 + 1 / 2.0)}
+        f = {'a': .8, 'b': .2}
+        coef = {'alpha': 0 if warmup else 1, 'beta': 1,
+                'version': 'warmup' if warmup else 'mle',
+                'fit_until': (date - datetime.timedelta(days=1)).isoformat()}
+        predictions.append({**key, 'arm': 'sb_early', 'code_version': 'au-sb-win-code-v2',
+                            'f': f, 'pi': pi, 'p': dict(pi) if warmup else stage2.combine(f, pi, 1, 1),
+                            'coefficients': coef, 'params': {'fit_until': coef['fit_until']},
+                            'snapshot': snapshot, 'snapshot_sha256': {'manifest.json': digest},
+                            'snapshot_created_at': day + 'T09:00:00+11:00',
+                            'source': {'odds_path': evidence, 'odds_sha256': digest,
+                                       'captured_at': day + 'T10:00:00+11:00'}})
+        results.append({**key, 'winner': 'a', 'status': 'matched'})
+    def write():
+        for name, rows in [('AU_Benter_Stage2.jsonl', predictions), ('AU_Benter_Stage2_Results.jsonl', results)]:
+            (tmp_path / name).write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    return predictions, write
+
+
+def test_benter_sb_missing_coefficient_fit_until_sixty_days(tmp_path, monkeypatch):
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 60)
+    for row in rows:
+        del row['coefficients']['fit_until']
+    write()
+    got = tracker._benter_progress(tmp_path, 60, 'sb_early')
+    assert got['error'] == 'settle_error' and not got['ready'] and got['verdict'] is None
+
+
+def test_benter_sb_one_invalid_fit_in_sixty_one_days(tmp_path, monkeypatch):
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 61)
+    for invalid in ('not-a-date', rows[0]['day']):
+        rows[0]['coefficients']['fit_until'] = invalid
+        write()
+        got = tracker._benter_progress(tmp_path, 60, 'sb_early')
+        assert got['count'] == 60 and got['error'] == 'settle_error' and got['verdict'] is None
+    rows[0]['coefficients']['fit_until'] = '2026-12-17'
+    rows[0]['coefficients']['alpha'] = float('nan')
+    write()
+    got = tracker._benter_progress(tmp_path, 60, 'sb_early')
+    assert got['count'] == 60 and got['error'] == 'settle_error' and got['verdict'] is None
+
+
+def test_benter_sb_sixty_warmup_days_zero_delta(tmp_path, monkeypatch):
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 60, warmup=True)
+    write()
+    got = tracker._benter_progress(tmp_path, 60, 'sb_early')
+    assert got['count'] == 60 and got['ready'] and got['verdict'] == 'FAIL' and not got['error']
+    verdict = json.loads((tmp_path / 'au-benter-stage2-sb_early-v2-verdict.json').read_text())
+    assert verdict['mean'] == verdict['lower_95'] == 0
