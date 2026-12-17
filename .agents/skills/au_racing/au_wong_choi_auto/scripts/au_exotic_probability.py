@@ -409,7 +409,9 @@ def race_exotics(meeting_dir, race_no, now):
         names, card_source = _racecard_field(meeting_dir, race_no, now)
         field_source = card_source or 'quote_only'
         result['field_source'] = field_source
-        active = set(names) if card_source else set(priced)
+        # Without a racecard, every quoted runner counts as declared: a runner quoted without a
+        # valid price is not a confirmed scratching (Astra r3), so the race is incomplete.
+        active = set(names) if card_source else set(quoted)
         extras = set(quoted) - active if card_source else set()
         if extras:
             result['extra_quote_runners'] = sorted(extras, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x))

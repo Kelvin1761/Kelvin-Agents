@@ -159,9 +159,16 @@ def market_race(tmp_path, monkeypatch):
     return meeting, now, quote
 
 
-def test_fallback_excludes_unpriced_and_missing_place(market_race):
+def test_fallback_unpriced_quote_runner_is_incomplete(market_race):
     meeting, now, quote = market_race
     quote['races']['1']['5']['Sportsbet-FixedWin'] = None
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['status'] == 'incomplete_prices' and result['missing_prices'] == ['5']
+
+
+def test_fallback_missing_place_still_prices_combos(market_race):
+    meeting, now, quote = market_race
+    del quote['races']['1']['5']
     del quote['races']['1']['1']['Sportsbet-FixedPlace']
     result = exotic.race_exotics(meeting, 1, now)
     assert result['status'] == 'ok' and result['source'] == 'early_market'
@@ -172,8 +179,8 @@ def test_fallback_excludes_unpriced_and_missing_place(market_race):
 
 def test_fallback_too_few_priced(market_race):
     meeting, now, quote = market_race
-    quote['races']['1']['4']['Sportsbet-FixedWin'] = 1
-    quote['races']['1']['5']['Sportsbet-FixedWin'] = None
+    del quote['races']['1']['4']
+    del quote['races']['1']['5']
     result = exotic.race_exotics(meeting, 1, now)
     assert result['reason'] == 'too_few_priced'
 
