@@ -2649,7 +2649,10 @@ def run_weekly_forward(state_path: Path) -> int:
         state = load_state(state_path)
         before = copy.deepcopy(state)
         first_text = first_section_forward_section(state)
-        injury_text = official_injury_forward_section(state)
+        if state.get("first_section_forward_final"):
+            first_text = ""  # 凍結後由 tracker 統一顯示及結案
+        # Kelvin 已於 2026-12-17 決定 B1 唔轉 issue；tracker 記錄決定。
+        injury_text = ""
         try:
             forward_tracker.judge_ready(
                 state, root=HK_RACING, run_cmd=run_cmd, harness=EVAL_HARNESS,
@@ -2688,9 +2691,8 @@ def run_weekly_forward(state_path: Path) -> int:
                     frozen = current.get(key)
                     if isinstance(frozen, dict) and frozen.get("line") and frozen != state.get(key):
                         if key == "first_section_forward_final":
-                            first_text = "\n\n" + frozen["line"]
-                        else:
-                            injury_text = "\n\n" + frozen["line"]
+                            first_text = ""
+                        # B1 已由 Kelvin 決定；唔再重播舊建議。
                 if (current.get("weekly_forward_pending")
                         and current.get("weekly_forward_pending") == before.get("weekly_forward_pending")
                         and current.get("weekly_review_ready")):
@@ -2702,9 +2704,21 @@ def run_weekly_forward(state_path: Path) -> int:
                 text = first_text + injury_text
                 text += forward_tracker.section(current, root=HK_RACING,
                                                 ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME)
+                reported_state = copy.deepcopy(current)
             finally:
                 _clear_holder(lock_path)
-        notify("📊 HKJC 每週模型 review｜forward" + text)
+        if notify("📊 HKJC 每週模型 review｜forward" + text):
+            with lock_path.open("a", encoding="utf-8") as scheduler_lock:
+                if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
+                    raise RuntimeError("weekly-forward 無法保存已報狀態")
+                _write_holder(lock_path, "weekly-forward")
+                try:
+                    latest = load_state(state_path)
+                    forward_tracker.mark_weekly_reported(latest, root=HK_RACING,
+                        ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, reported_state=reported_state)
+                    save_state(state_path, latest)
+                finally:
+                    _clear_holder(lock_path)
     return EXIT_OK
 
 

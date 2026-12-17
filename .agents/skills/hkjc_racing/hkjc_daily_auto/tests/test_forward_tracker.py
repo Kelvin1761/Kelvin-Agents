@@ -135,7 +135,7 @@ def _fake_run(deltas):
             out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(61)), encoding="utf-8")
         if "compare" in cmd:
             out = Path(cmd[cmd.index("--out") + 1])
-            out.write_text(json.dumps({"races": 61, "verdict": {"detail": {
+            out.write_text(json.dumps({"races": 61, "races_with_ranking_change": 0, "verdict": {"detail": {
                 "primary": {"gold": {"delta": deltas[0]}, "good_positional": {"delta": deltas[1]}},
                 "ranking": {"ndcg_at5": {"delta": deltas[2]}}}}}), encoding="utf-8")
         return 0, "ok"
@@ -201,7 +201,7 @@ def test_post_live_revert_says_old_version_did_not_lose(tmp_path):
     assert any("hkjc_arm_revert_rating_gap.py" in " ".join(map(str, c)) for c in calls)
 
 
-def test_identical_arms_are_not_judged(tmp_path):
+def test_identical_arms_are_judged_as_tie(tmp_path):
     """Sol 覆核 2026-11-24：低覆蓋訊號兩邊完全冇分別（Δ 全 0）唔可以當「全部 ≥ 0」建議退回；唔凍結，繼續收集。"""
     for i in range(6):
         _meeting(tmp_path, f"2026-11-{12 + i:02d}_ShaTin", 11)
@@ -209,8 +209,8 @@ def test_identical_arms_are_not_judged(tmp_path):
     state: dict = {}
     lines = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
-    assert lines and all("唔判" in line for line in lines if "上線後" in line)
-    assert not state[tracker.STATE_KEY]["judged"]
+    assert lines and all("三項打和" in line for line in lines)
+    assert all(v["verdict"] == "tie" and len(v["evidence"]) == 3 for v in state[tracker.STATE_KEY]["judged"].values())
 
 
 def test_not_enough_races_runs_nothing(tmp_path):
@@ -309,7 +309,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
     item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
-    assert item["count"] is None and item["status"] == "collecting"
+    assert item["count"] is None and item["rough_count"] == 19 and item["status"] == "collecting"
 
 
 def test_state_judge_count_uses_since_even_without_frozen_state(tmp_path):
@@ -1168,3 +1168,67 @@ def test_benter_v2_old_judgement_does_not_block_freeze(tmp_path, monkeypatch):
     assert tracker_state['judged']['benter_stage2']['verdict'] == 'OLD'
     assert tracker_state['judged'][t.key]['count'] == 60
     assert next(counts) == 61
+
+
+def test_weekly_closure_pending_and_tie_warning(tmp_path, monkeypatch):
+    tests = (_test("l400_standardised"), _test("rating_gap_post_live"), _test("gear_removed"))
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", tests)
+    state = {tracker.STATE_KEY: {"judged": {
+        tests[0].key: {"count": 60, "line": "三項打和 ⚠️ 兩臂排名完全一樣，可能 arm 冇生效", "verdict": "tie"},
+        tests[1].key: {"count": 60, "line": "建議退回（等你決定）"}}}}
+    first = tracker.section(state, root=tmp_path, ledger_path=None)
+    assert "三項打和" in first and "等你拍板" in first and "要查" in first
+    tracker.mark_weekly_reported(state, root=tmp_path, ledger_path=None)
+    second = tracker.section(state, root=tmp_path, ledger_path=None)
+    assert "已結案 2 個（dashboard 有齊）" in second
+    assert "建議退回" in second and "要查" in second
+
+
+def test_shadow_final_frozen_and_missing_profile_error(tmp_path, monkeypatch):
+    test = _test("race_shape_legacy_unbounded")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    path = _ledger(tmp_path / "ledger.json", {test.profile: {"active_races": 81, "races": 90,
+                   "rollback_gate": {"status": "retain_experimental_live"}}}, [])
+    monkeypatch.setattr(tracker, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("isolated")))
+    state = {}
+    tracker.remind(state, root=tmp_path, ledger_path=path, notify=lambda _: True)
+    assert state[tracker.STATE_KEY]["judged"][test.key]["verdict"] == "retain_experimental_live"
+    _ledger(path, {}, [])
+    assert tracker.progress(test, root=tmp_path, ledger={}, state=state)["status"] == "decided"
+    text = tracker.section({}, root=tmp_path, ledger_path=path)
+    assert "⚠️" in text and "資料錯誤" in text and str(path) in text
+
+
+def test_unverified_count_and_evaluation_threshold(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    for i in range(6):
+        _meeting(tmp_path, f"2026-11-{12+i:02d}_ShaTin", 11)
+    item = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert item["status"] == "stalled" and "約 66 場已完賽（未核實配對）" in item["note"]
+    assert "夠場數但未評估" in item["note"]
+    run, calls = _fake_run((0, 0, 0))
+    tracker.judge_ready({}, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert len(calls) == 3
+
+
+def test_kelvin_decisions_are_recorded():
+    for key in ("draw_style_post_live", "surface_move_post_live", "jockey_up_shadow", "official_injury"):
+        assert "2026-12-17 Kelvin" in _test(key).decided
+    assert "唔轉 issue" in _test("official_injury").decided
+
+
+def test_weekly_report_does_not_hide_a_newer_decision(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    sent = {tracker.STATE_KEY: {"judged": {test.key: {"line": "舊結果", "count": 60}}}}
+    latest = {tracker.STATE_KEY: {"judged": {test.key: {"line": "新結果", "count": 61}}}}
+    tracker.mark_weekly_reported(latest, root=tmp_path, ledger_path=None, reported_state=sent)
+    assert test.key not in latest[tracker.STATE_KEY]["weekly_reported"]
+
+
+def test_unknown_rollback_status_is_not_a_final_judgment(tmp_path):
+    test = _test("race_shape_legacy_unbounded")
+    item = tracker.progress(test, root=tmp_path, state={}, ledger={test.profile: {
+        "active_races": 90, "rollback_gate": {"status": "error"}}})
+    assert item["status"] != "decided"

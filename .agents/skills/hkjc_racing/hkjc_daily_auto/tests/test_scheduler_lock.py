@@ -96,7 +96,7 @@ def test_weekly_replay_releases_scheduler_lock_and_serializes_forward(tmp_path, 
     assert state["lineup_update"] and state["first_section_forward_final"]["line"] == "決定"
     assert state[sched.forward_tracker.STATE_KEY]["reminded"] == {"other": True}
     assert state[sched.forward_tracker.STATE_KEY]["judged"]["test"] == {"line": "判決"}
-    assert messages == ["📊 HKJC 每週模型 review｜forward\n\n前速 forward 原文\n\n傷患原文\n\n追蹤原文"]
+    assert messages == ["📊 HKJC 每週模型 review｜forward\n\n追蹤原文"]
 
 
 def test_weekly_reports_concurrent_frozen_decisions_not_replay(tmp_path, monkeypatch):
@@ -117,7 +117,7 @@ def test_weekly_reports_concurrent_frozen_decisions_not_replay(tmp_path, monkeyp
     monkeypatch.setattr(sched, "first_section_forward_section", first)
     monkeypatch.setattr(sched, "official_injury_forward_section", lambda state: "")
     monkeypatch.setattr(sched.forward_tracker, "judge_ready", judge)
-    monkeypatch.setattr(sched.forward_tracker, "section", lambda state, **kw: state[key]["judged"]["foreign"]["line"])
+    monkeypatch.setattr(sched.forward_tracker, "section", lambda state, **kw: state["first_section_forward_final"]["line"] + state[key]["judged"]["foreign"]["line"])
     monkeypatch.setattr(sched, "forward_tracker_remind", lambda *args: None)
     monkeypatch.setattr(sched, "notify", lambda message, **kw: messages.append(message))
     assert sched.run_weekly_forward(path) == sched.EXIT_OK

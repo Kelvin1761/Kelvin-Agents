@@ -165,6 +165,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("jockey_up_shadow", "換上頂級騎師入分（shadow）", "EXP-20261114-08", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_jockey_up_shadow.py",
                 action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                decided="2026-12-17 Kelvin 唔入分：Gold／Good 打和、NDCG +0.0097 證據不足",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261115-04（Kelvin 2026-11-15「開 forward shadow」）：維度 × 情境（短途／長途／泥地／跑馬地）互動，唔入分。
     # 回放：dev PASS；holdout Δlog-loss −0.00069 同 dev 一致，但家族 5 個設定 Holm 99% 唔過。β 凍結喺 arm 入面。
@@ -206,6 +207,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("draw_style_post_live", "檔位×跑法上線後 vs 冇組件", "EXP-20261116-01", "harness_ab", 60,
                 since="2026-11-16", arm="docs/experiments/patches/hkjc_arm_draw_style_revert.py",
                 action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                decided="2026-12-17 Kelvin 照建議退回（60 場：Gold 0、Good 0、NDCG +0.0061）；ENABLED=False",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261116-06（Kelvin 2026-11-16 揀 B：全語料過閘就直接入分）：上仗事件報告（走外疊冇遮擋 +、醫療 −）。
     # EXP-20261117-03：大幅增程（≥400 米）入分；回放 dev／holdout Holm 2 PASS。退回式 forward 監察。
@@ -241,6 +243,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("surface_move_post_live", "轉場組件上線後 vs 冇組件", "EXP-20261117-06", "harness_ab", 60,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py",
                 action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                decided="2026-12-17 Kelvin 照建議退回（60 場：Gold +1.67pp、Good 0、NDCG +0.0077）；ENABLED=False",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261119-01（Kelvin「兩個都上線」）：同程上名要同場地（V2）＋馬齡（A2）入分；回放 dev／holdout Holm 2 PASS。退回式 forward 監察。
     ForwardTest("venue_age_post_live", "同程場地＋馬齡上線後 vs 冇組件", "EXP-20261119-01", "harness_ab", 60,
@@ -287,7 +290,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("first_section", "頭段速度（已退回）", "EXP-20261016-53", "state_judge", 150,
                 since="2026-10-17", state_key="first_section_forward_final", action="每週自動判，見前速 forward 一段"),
     ForwardTest("official_injury", "官方傷患紀錄 B1", "EXP-20261020-02", "state_judge", 60,
-                since="2026-10-21", state_key="official_injury_forward_final", action="每週自動判，見傷患記錄一段"),
+                since="2026-10-21", state_key="official_injury_forward_final", decided="2026-12-17 Kelvin 唔轉 issue：73 場三項全 0，冇量度得到好處", action="每週自動判，見傷患記錄一段"),
     ForwardTest("awt_experience", "冇泥地經驗（AWT）", "EXP-20261027-03", "awt_races", 30,
                 since="2026-10-28", action="夠數之後重跑分層加權差（預先登記），正數而且 CI 下界 > 0 先開排名候選"),
     # EXP-20261029-01 喺 36 個賽日再篩六個訊號（試閘、距最後一課、上仗後負荷、同日同場地快操速度、
@@ -747,20 +750,21 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     if judged:
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
                 "note": judged.get("line", ""), "verdict": judged.get("verdict"),
+                "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
             # 定案：用凍結嗰刻判定器真係用咗幾多場，唔再跟住賽果場數增長（Sol 2026-11-30）
             return {"count": _frozen_races(frozen), "minimum": test.minimum, "status": "decided",
-                    "note": frozen["line"]}
+                    "note": frozen["line"], "needs_decision": any(x in frozen["line"] for x in ("建議", "等 Kelvin", "等你", "可以考慮重新上線"))}
         count = _race_count(root, test.since) if test.since else None
         return {"count": count, "minimum": test.minimum, "status": "collecting",
                 "note": f"{ROUGH_NOTE}｜{test.action}" if count is not None else test.action, "rough": count is not None}
     if test.kind == "shadow_profile":
         item = ledger.get(test.profile)
         if not item:
-            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": "ledger 冇呢個 profile"}
+            return {"count": None, "minimum": test.minimum, "status": "error", "note": f"資料錯誤：ledger 冇 profile {test.profile}；ledger：{ledger.get('_path', '未提供')}"}
         count = int(item.get("active_races") or 0)
         note = ""
         gate = item.get("rollback_gate") or {}
@@ -774,9 +778,10 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         if recorded == 0 and int(item.get("_ledger_rows") or 0) >= STALLED_AFTER_ROWS:
             return {"count": 0, "minimum": test.minimum, "status": "stalled",
                     "note": "ledger 有其他 profile 嘅記錄，呢個一場都冇 —— 唔喺預設 shadow 清單？要決定撤定駁返"}
-        if count >= test.minimum and gate_status and gate_status not in {"collecting", "pending", "not_ready"}:
+        if count >= test.minimum and gate_status in {"retain_experimental_live", "recommend_rollback"}:
             return {"count": count, "minimum": test.minimum, "status": "decided",
-                    "note": note, "verdict": str(gate_status), "first_enough_notify": True}
+                    "note": note, "verdict": str(gate_status), "first_enough_notify": True,
+                    "needs_decision": str(gate_status).startswith("recommend_")}
     elif test.kind in {"benter_stage2", "benter_place"}:
         item = (tracker.get("benter_progress") or {}).get(test.key, {})
         if item.get("error"):
@@ -809,8 +814,10 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # A broken version must never fall back to a stale state cache.
         if not isinstance(paired, int):
-            return {"count": None, "minimum": test.minimum, "status": "collecting",
-                    "note": "未核實兩臂配對；等待評估"}
+            rough = _race_count(root, test.since)
+            return {"count": None, "rough_count": rough, "minimum": test.minimum,
+                    "status": "stalled" if rough >= test.minimum else "collecting",
+                    "note": f"約 {rough} 場已完賽（未核實配對）" + ("；夠場數但未評估" if rough >= test.minimum else "")}
         count = paired
         note = "已核實兩臂配對（上次評估）"
         if test.extra.get("count_filter") == "group":
@@ -855,11 +862,11 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
     return out
 
 
-ICON = {"collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "✅", "unknown": "❔"}
+ICON = {"error": "⚠️", "collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "✅", "unknown": "❔"}
 
 
 def _line(test: ForwardTest, item: dict) -> str:
-    count = "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
+    count = f"約{item['rough_count']}" if "rough_count" in item else "—" if item["count"] is None else (f"約{item['count']}" if item.get("rough") else str(item["count"]))
     minimum = "—" if item["minimum"] is None or (item["status"] == "unknown" and not item["minimum"]) else str(item["minimum"])
     display = "—" if count == "—" and minimum == "—" else f"{count}/{minimum}"
     text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{display}"
@@ -867,7 +874,7 @@ def _line(test: ForwardTest, item: dict) -> str:
         text += f" —— 夠數：{test.action}"
         if test.kind == "registered_arm" and item["note"]:
             text += f"｜{item['note']}"
-    elif item["note"] and item["status"] in {"stalled", "decided", "unknown"}:
+    elif item["note"] and item["status"] in {"stalled", "decided", "unknown", "error"}:
         text += f" —— {item['note']}"
     elif item["note"]:
         text += f"｜{item['note']}"
@@ -876,12 +883,43 @@ def _line(test: ForwardTest, item: dict) -> str:
 
 def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
     ledger = _ledger_summary(ledger_path)
+    ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
     lines = ["🧪 Forward 測試進度（夠數會另外 Telegram 提你；永遠唔會自動改模型）"]
-    order = {"ready": 0, "stalled": 1, "collecting": 2, "unknown": 3, "decided": 4}
+    order = {"ready": 0, "stalled": 1, "collecting": 2, "unknown": 3, "error": 1, "decided": 4}
     items = [(t, progress(t, root=root, ledger=ledger, state=state)) for t in tuple(FORWARD_TESTS) + _registered_tests(state)]
+    reported = (state.get(STATE_KEY) or {}).get("weekly_reported", {})
+    closed = 0
+    pending = []
+    investigate = []
     for test, item in sorted(items, key=lambda pair: order[pair[1]["status"]]):
-        lines.append(_line(test, item))
+        if item.get("needs_decision") and not test.decided:
+            pending.append(_line(test, item))
+        elif item["status"] == "decided" and reported.get(test.key):
+            closed += 1
+        else:
+            lines.append(_line(test, item))
+        if item.get("verdict") == "tie" and "兩臂排名完全一樣" in item.get("note", ""):
+            investigate.append(f"⚠️ {test.label}：兩臂排名完全一樣，可能 arm 冇生效")
+    if pending:
+        lines.extend(["📌 等你拍板", *pending])
+    if investigate:
+        lines.extend(["🔎 要查", *investigate])
+    if closed:
+        lines.append(f"已結案 {closed} 個（dashboard 有齊）")
     return "\n\n" + "\n".join(lines)
+
+
+def mark_weekly_reported(state: dict, *, root: Path, ledger_path: Path | None, reported_state: dict | None = None) -> None:
+    ledger = _ledger_summary(ledger_path)
+    tracker = state.setdefault(STATE_KEY, {})
+    reported = tracker.setdefault("weekly_reported", {})
+    for test in tuple(FORWARD_TESTS) + _registered_tests(state):
+        item = progress(test, root=root, ledger=ledger, state=state)
+        shown = progress(test, root=root, ledger=ledger, state=reported_state) if reported_state is not None else item
+        if (item["status"] == "decided" and shown == item
+                and (test.decided or not item.get("needs_decision"))):
+            reported[test.key] = True
+
 
 
 def remind(state: dict, *, root: Path, ledger_path: Path | None,
@@ -889,7 +927,15 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     """Persist notification markers before sending (at most once)."""
     ledger = _ledger_summary(ledger_path)
     tracker = state.setdefault(STATE_KEY, {})
+    ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
+    registered = _registered_tests(state, refresh=True)
     for test in FORWARD_TESTS:
+        if test.kind == "shadow_profile" and not test.decided and test.key not in tracker.setdefault("judged", {}):
+            item = progress(test, root=root, ledger=ledger, state=state)
+            if item["status"] == "decided":
+                tracker["judged"][test.key] = {"line": item["note"], "count": item["count"],
+                    "verdict": item["verdict"], "needs_decision": item.get("needs_decision", False),
+                    "first_enough_notify": True, "decided_at": datetime.now(timezone.utc).isoformat()}
         if test.kind == "benter_stage2":
             _judge_benter(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
         if test.kind == "benter_place":
@@ -902,7 +948,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     sent = tracker.setdefault("notified", {})
     messages = []
     rows = []
-    for test in tuple(FORWARD_TESTS) + _registered_tests(state, refresh=True):
+    for test in tuple(FORWARD_TESTS) + registered:
         item = progress(test, root=root, ledger=ledger, state=state)
         rows.append((test, item))
         paired_sent = tracker.setdefault("paired_ready_notified", {})
@@ -953,7 +999,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2_v2", "benter_place"} else "場",
-                                   status={"unknown": "error"}.get(i["status"], i["status"]),
+                                   status="ready" if i.get("needs_decision") else {"unknown": "error"}.get(i["status"], i["status"]),
                                    note=i["note"] or (t.action if i["status"] == "ready" else ""),
                                    verdict=i.get("verdict"))
                             for t, i in rows])
@@ -1295,7 +1341,8 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         if failed:
             lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{failed}")
             continue
-        deltas = _compare_deltas(json.loads(cmp_path.read_text(encoding="utf-8")))
+        report = json.loads(cmp_path.read_text(encoding="utf-8"))
+        deltas = _compare_deltas(report)
         if deltas["races"] != paired:
             lines.append(f"⚠️ {test.label} 配對數同評估器不一致，唔判")
             continue
@@ -1323,12 +1370,24 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
             continue
-        (folder / ".complete").write_text("complete\n", encoding="utf-8")
-        # 兩邊完全冇分別（低覆蓋訊號冇觸發）唔可以當「全部 ≥ 0」—— 否則一定判「建議退回」（Sol 覆核 2026-11-24）。
-        # 唔凍結，下次夠數再判。
         if all(abs(deltas[k]) < 1e-12 for k in ("gold", "good", "ndcg")):
-            lines.append(f"ℹ️ {test.label}（{test.experiment}）forward {deltas['races']} 場兩邊冇分別（訊號未觸發夠），唔判，繼續收集")
+            changed = report.get("races_with_ranking_change")
+            if type(changed) is not int or not 0 <= changed <= paired:
+                lines.append(f"⚠️ {test.label} 缺少有效排名變動場數，唔判：{cmp_path}")
+                continue
+            line = (f"{test.label}（{test.experiment}）forward {paired} 場："
+                    f"三項打和（排名改變 {changed} 場）→ 維持現狀")
+            if changed == 0:
+                line += "；⚠️ 兩臂排名完全一樣，可能 arm 冇生效"
+            (folder / ".complete").write_text("complete\n", encoding="utf-8")
+            judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(),
+                "verdict": "tie", "ranking_changed": changed, "first_enough_notify": True,
+                "missing_baseline": _key_list(cand_keys - base_keys),
+                "missing_candidate": _key_list(base_keys - cand_keys),
+                "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, cand, cmp_path)}}
+            lines.append("🧪 " + line)
             continue
+        (folder / ".complete").write_text("complete\n", encoding="utf-8")
         passed = deltas["gold"] >= 0 and deltas["good"] >= 0 and deltas["ndcg"] >= 0
         verdict = test.extra.get("pass_verdict", "建議剷走（等你決定）") if passed else "維持現狀"
         line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
