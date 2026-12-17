@@ -277,14 +277,18 @@ class HttpFetcher:
         wp = [m for m in markets if _norm(m.get("name")) == "winorplace"]
         selections = (wp[0].get("selections") or []) if wp else []
         # Only publish a complete status field when every selection has a recognised status.
-        if selections and all(s.get("runnerNumber") and
-                              (isinstance(s.get("isOut"), bool) or s.get("statusCode") in ("A", "S"))
-                              for s in selections):
-            self._api_status = {
-                "scratched": sorted(int(s["runnerNumber"]) for s in selections
-                                    if s.get("isOut") is True or s.get("statusCode") == "S"),
-                "runners": sorted(int(s["runnerNumber"]) for s in selections),
-            }
+        # A status parse failure only drops the field; the price path below is unchanged (Astra r2).
+        try:
+            if selections and all(s.get("runnerNumber") and
+                                  (isinstance(s.get("isOut"), bool) or s.get("statusCode") in ("A", "S"))
+                                  for s in selections):
+                self._api_status = {
+                    "scratched": sorted(int(s["runnerNumber"]) for s in selections
+                                        if s.get("isOut") is True or s.get("statusCode") == "S"),
+                    "runners": sorted(int(s["runnerNumber"]) for s in selections),
+                }
+        except (TypeError, ValueError):
+            self._api_status = None
         for market in wp[:1]:
             for sel in market.get("selections") or []:
                 num = sel.get("runnerNumber")
