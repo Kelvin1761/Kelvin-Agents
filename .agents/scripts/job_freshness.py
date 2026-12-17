@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import glob
 import json
 import os
@@ -648,6 +649,88 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 
+@lru_cache(maxsize=1)
+def _au_switch_day():
+    """Use the stage-2 constant even when its optional imports are unavailable."""
+    path = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_wong_choi_auto/scripts/au_benter_stage2.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SB_V2_SWITCH_DAY' for t in node.targets):
+            return date.fromisoformat(ast.literal_eval(node.value))
+    raise ValueError('SB_V2_SWITCH_DAY missing')
+
+
+def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tuple[str, str] | None:
+    """Check completed meetings against the latest status for each day."""
+    days = set()
+    switch_day = _au_switch_day()
+    for base in (root, root / 'Archive'):
+        for meeting in base.glob('????-??-??*'):
+            if not meeting.is_dir():
+                continue
+            try:
+                day = date.fromisoformat(meeting.name[:10])
+            except ValueError:
+                continue
+            if (switch_day <= day < today and (any(meeting.glob('Race_Results_*.json')) or (meeting / 'Race_Results_Reflector.md').is_file())):
+                days.add(day.isoformat())
+    latest = {row.get('day'): row for row in lines if isinstance(row, dict)}
+    summaries, warnings, errors = [], [], []
+    recent_days = sorted(days)[-7:]
+    for day, row in latest.items():
+        try:
+            parsed = date.fromisoformat(day)
+        except (TypeError, ValueError):
+            continue
+        if day not in recent_days and 0 <= (today - parsed).days <= 30 and row.get('status') == 'offline':
+            warnings.append(f'AU Benter {day} 未解決狀態：offline')
+    try:
+        seals = [json.loads(line) for line in (root / 'AU_Benter_Stage2.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+    except (OSError, ValueError, TypeError):
+        seals = []
+    for day in recent_days:
+        row = latest.get(day)
+        if not row:
+            errors.append(f'AU Benter {day} 有賽果但沒有 status')
+            continue
+        if row.get('status') != 'ok':
+            warnings.append(f'AU Benter {day} 未解決狀態：{row.get("status") or "未知"}')
+            continue
+        arms = row.get('arms')
+        if not isinstance(arms, dict):
+            errors.append(f'AU Benter {day} 沒有各臂 status')
+            continue
+        for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early'):
+            counts = arms.get(arm)
+            if not isinstance(counts, dict):
+                errors.append(f'AU Benter {day} {arm} 沒有 status')
+                continue
+            n, written, skipped = (counts.get(k) for k in ('candidates', 'written', 'skipped'))
+            reasons = counts.get('skip_reasons')
+            if (any(type(x) is not int or x < 0 for x in (n, written, skipped)) or not n
+                    or written + skipped != n or not isinstance(reasons, dict)
+                    or any(not isinstance(k, str) or not k or type(v) is not int or v <= 0 for k, v in reasons.items())
+                    or sum(reasons.values()) != skipped):
+                errors.append(f'AU Benter {day} {arm} 候選或跳場紀錄不完整')
+                continue
+            seal_count = sum(isinstance(seal, dict) and seal.get('day') == day and seal.get('arm') == arm for seal in seals)
+            if written and seal_count < written:
+                errors.append(f'AU Benter {day} {arm} 封印不足：{seal_count}/{written}')
+            if reasons.get('already_sealed') and seal_count < reasons['already_sealed']:
+                warnings.append(f'AU Benter {day} {arm} already_sealed 但封印不足')
+            if written == 0 and skipped == n and set(reasons) != {'already_sealed'}:
+                warnings.append(f"AU Benter {day} {arm} 全部跳過：{reasons}")
+            if skipped:
+                summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())))
+    if errors:
+        return 'bad', '；'.join(errors + warnings)
+    if warnings:
+        return 'warn', '；'.join(warnings)
+    if summaries:
+        return 'ok', 'AU Benter 跳場：' + '；'.join(summaries)
+    return None
+
+
 def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
     path = root / "HKJC_Benter_Stage2.jsonl"
@@ -857,6 +940,9 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
             if not lines:
                 raise FileNotFoundError
             latest = lines[-1]
+            output_health = _au_benter_output_health(Path(AU_RACING), today, lines)
+            if output_health and output_health[0] in ('bad', 'warn'):
+                return output_health
             if latest.get("status") == "offline":
                 by_day = {date.fromisoformat(row["day"]): row["status"] for row in lines}
                 day = date.fromisoformat(latest["day"])
@@ -866,6 +952,9 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
                 if (today - start).days > 3:
                     return "warn", f"{label} 持續離線超過 3 日（由 {start} 起）"
         except FileNotFoundError:
+            output_health = _au_benter_output_health(Path(AU_RACING), today, [])
+            if output_health:
+                return output_health
             if today >= date(2026, 12, 17) + timedelta(days=14):
                 return "warn", f"{label} 登記 14 日後仍無首次輸出"
             return "ok", f"{label}（首次輸出寬限期）"
@@ -893,6 +982,8 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）
         return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
+        if label == 'au-wong-choi.benter-stage2' and output_health:
+            return output_health
         return "ok", f"{label}（輸出 {age}；扣除睡眠 {c['sleep_hours']:.1f} 小時後 {c['effective_age_hours']:.1f} 小時）" if sleep_note else f"{label}（輸出 {age}）"
     # 退出碼非 0：只有最新 run 自己寫住已完成並成功／休眠先算自癒；SIGKILL 殘留嘅 running 唔算自癒。
     if c.get("current_run_evidence") and (c.get("state") or "").lower() in COMPLETED_HEALTHY_STATES:

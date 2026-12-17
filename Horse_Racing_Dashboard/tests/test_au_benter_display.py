@@ -130,3 +130,20 @@ def test_preview_uses_number_and_name_and_falls_back_to_valid_sb(tmp_path):
     (tmp_path / 'AU_Benter_Stage2_Results.jsonl').write_text(json.dumps({**base, 'day': '2026-12-01', 'winner': 'Horse A'}) + '\n')
     attach_benter(data, tmp_path)
     assert 'benter_place_preview' not in horse and 'benter_win_preview' not in horse
+
+
+def test_preparing_status_only_on_matching_unsettled_au_day_and_cleared(tmp_path):
+    horse = {'horse_name': 'A'}
+    other = {'horse_name': 'B'}
+    data = {'meetings': [{'date': '2026-12-01', 'venue': 'A', 'region': 'au'},
+                         {'date': '2026-12-02', 'venue': 'B', 'region': 'au'}],
+            'races': {'2026-12-01|A': {'races_by_analyst': {'K': [{'race_number': 1, 'horses': [horse]}]}},
+                      '2026-12-02|B': {'races_by_analyst': {'K': [{'race_number': 1, 'horses': [other]}]}}}}
+    path = tmp_path / 'AU_Benter_Preview.json'
+    path.write_text(json.dumps({'day': '2026-12-01', 'status': 'calibration_preparing'}))
+    attach_benter(data, tmp_path)
+    assert horse['benter_preview_status'] == 'calibration_preparing'
+    assert 'benter_preview_status' not in other
+    path.write_text('{}')
+    attach_benter(data, tmp_path)
+    assert 'benter_preview_status' not in horse

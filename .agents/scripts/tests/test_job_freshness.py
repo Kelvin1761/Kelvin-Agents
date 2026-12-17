@@ -672,7 +672,28 @@ def test_benter_first_output_deadline_and_offline_streak(tmp_path, monkeypatch):
     path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert jf.classify(label, 0, at('2026-12-24'))[0] == 'warn'
     path.write_text(path.read_text() + json.dumps({'day': '2026-12-24', 'status': 'ok'}) + '\n')
-    assert jf.classify(label, 0, at('2026-12-24'))[0] == 'ok'
+    assert jf.classify(label, 0, at('2026-12-24'))[0] == 'warn'
+
+
+def test_au_benter_completed_races_require_accounted_candidates(tmp_path):
+    today = date(2026, 12, 20)
+    assert jf._au_benter_output_health(tmp_path, today, []) is None
+    meeting = tmp_path / '2026-12-19_Test'
+    meeting.mkdir()
+    (meeting / 'Race_Results_Test.json').write_text('{}')
+    assert jf._au_benter_output_health(tmp_path, today, [])[0] == 'bad'
+    arms = {arm: {'candidates': 3, 'written': 0, 'skipped': 3,
+                  'skip_reasons': {'invalid_prices': 3}}
+            for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    rows = [{'day': '2026-12-19', 'status': 'ok', 'arms': arms}]
+    level, message = jf._au_benter_output_health(tmp_path, today, rows)
+    assert level == 'warn' and 'invalid_prices' in message
+    for arm in arms:
+        arms[arm] = {'candidates': 3, 'written': 1, 'skipped': 2, 'skip_reasons': {'invalid_prices': 2}}
+    arms['sb_early'] = {'candidates': 0, 'written': 0, 'skipped': 0, 'skip_reasons': {}}
+    assert jf._au_benter_output_health(tmp_path, today, rows)[0] == 'bad'
+    arms['sb_early'] = {'candidates': 3, 'written': 0, 'skipped': 3, 'skip_reasons': {}}
+    assert jf._au_benter_output_health(tmp_path, today, rows)[0] == 'bad'
 
 
 def test_hkjc_benter_first_output_and_race_day(tmp_path):
@@ -794,3 +815,43 @@ def test_step_labels_are_registered_and_checked_daily():
     """冇自己 plist 嘅 step label 一定要喺 REGISTRY，而且 daily health 唔准當「未安裝」跳過。"""
     assert jf.STEP_LABELS <= set(jf.REGISTRY)
     assert {"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"} <= jf.STEP_LABELS
+
+
+def test_au_benter_old_offline_and_already_sealed(tmp_path):
+    day = '2026-12-19'
+    meeting = tmp_path / (day + '_Test')
+    meeting.mkdir()
+    (meeting / 'Race_Results_Test.json').write_text('{}')
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), [{'day': day, 'status': 'offline'}])[0] == 'warn'
+    arms = {arm: {'candidates': 1, 'written': 0, 'skipped': 1, 'skip_reasons': {'already_sealed': 1}} for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    rows = [{'day': day, 'status': 'ok', 'arms': arms}]
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), rows)[0] == 'warn'
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps({'day': day, 'arm': arm}) + '\n' for arm in arms))
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), rows)[0] == 'ok'
+
+
+def test_au_benter_collects_bad_after_warning_and_old_offline(tmp_path):
+    for day in ('2026-12-19', '2026-12-20'):
+        meeting = tmp_path / (day + '_Test')
+        meeting.mkdir()
+        (meeting / 'Race_Results_Test.json').write_text('{}')
+    rows = [{'day': '2026-12-19', 'status': 'offline'},
+            {'day': '2026-12-20', 'status': 'ok', 'arms': {}}]
+    level, detail = jf._au_benter_output_health(tmp_path, date(2026, 12, 22), rows)
+    assert level == 'bad' and 'offline' in detail
+    level, detail = jf._au_benter_output_health(tmp_path, date(2027, 1, 10), rows[:1])
+    assert level == 'bad' and 'offline' in detail
+
+
+def test_au_benter_written_count_requires_matching_seals(tmp_path):
+    day = '2026-12-19'
+    meeting = tmp_path / (day + '_Test')
+    meeting.mkdir()
+    (meeting / 'Race_Results_Test.json').write_text('{}')
+    arms = {arm: {'candidates': 2, 'written': 2, 'skipped': 0, 'skip_reasons': {}} for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    rows = [{'day': day, 'status': 'ok', 'arms': arms}]
+    path = tmp_path / 'AU_Benter_Stage2.jsonl'
+    path.write_text(''.join(json.dumps({'day': day, 'arm': arm}) + '\n' for arm in arms))
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows)[0] == 'bad'
+    path.write_text(path.read_text() * 2)
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows) is None

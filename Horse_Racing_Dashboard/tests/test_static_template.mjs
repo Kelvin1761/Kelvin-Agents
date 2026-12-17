@@ -3595,6 +3595,9 @@ test('Benter rates show both lines and handle missing values', () => {
   assert.match(render({hkjc_benter_stage2: win, hkjc_benter_place_stage2: place}), /位 模型38%｜市場41%｜合併40%/);
   assert.match(render({benter_stage2: {...win, market: null}}), /市場—/);
   assert.equal(render({}), '');
+  assert.match(render({benter_preview_status: 'calibration_preparing'}), /校準準備中/);
+  assert.match(render({benter_preview_status: 'calibration_failed'}), /校準失敗/);
+  assert.match(render({benter_preview_status: 'betfair_unavailable'}), /Betfair 資料未到/);
   const preview = render({benter_win_preview: win, benter_place_preview: place});
   assert.match(preview, /勝 模型12%｜市場15%｜合併14%/);
   assert.match(preview, /Shadow・未驗證・未入分・賽前預覽/);

@@ -359,3 +359,125 @@ def test_sb_seal_requires_unique_start(tmp_path, monkeypatch, duplicate):
     predictions = output / 'AU_Benter_Stage2.jsonl'
     records = [json.loads(line) for line in predictions.read_text().splitlines()] if predictions.exists() else []
     assert not any(r['arm'] in ('sb_early', 'sb_place_early') for r in records)
+
+
+def test_cache_matches_direct_preview_bytes(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    monkeypatch.setattr(preview, 'collect_prior', lambda *a: [{'date': '2026-12-17', 'model_ids': {'current'}, 'rows': []}])
+    now = datetime.fromisoformat('2026-12-18T10:29:00+11:00')
+    direct = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+    preview.build_cache(tmp_path, '2026-12-18')
+    cached = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs',
+                                   prior=preview.read_cache(tmp_path, '2026-12-18'))
+    for payload in (direct, cached):
+        payload.pop('generated_at')
+    assert json.dumps(direct, ensure_ascii=False, separators=(',', ':')).encode() == json.dumps(cached, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def test_cache_miss_starts_detached_and_identity_invalidates(tmp_path, monkeypatch):
+    import subprocess
+    calls = []
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: calls.append((a, kw)))
+    now = datetime.fromisoformat('2026-12-18T10:29:00+11:00')
+    result = preview.write_preview(now, data_root=tmp_path)
+    assert result['status'] == 'calibration_preparing'
+    assert calls[0][1]['start_new_session'] is True
+    monkeypatch.setattr(preview.b.model_probability, 'au_model_epoch', lambda: 'epoch')
+    monkeypatch.setattr(preview, 'collect_prior', lambda *a: [])
+    with pytest.raises(RuntimeError, match='empty calibration history'):
+        preview.build_cache(tmp_path, '2026-12-18')
+    assert not preview.cache_path(tmp_path, '2026-12-18').exists()
+    monkeypatch.setattr(preview, 'collect_prior', lambda *a: [{'date': '2026-12-17'}])
+    preview.build_cache(tmp_path, '2026-12-18')
+    assert preview.read_cache(tmp_path, '2026-12-18') == [{'date': '2026-12-17'}]
+    monkeypatch.setattr(preview.b.model_probability, 'model_id', lambda *a: 'changed')
+    assert preview.read_cache(tmp_path, '2026-12-18') is None
+
+
+def test_cache_supervisor_reports_timeout(tmp_path, monkeypatch):
+    import subprocess
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+    monkeypatch.setattr(subprocess, 'run', timeout)
+    preview.cache_supervisor(tmp_path, '2026-12-18', timeout=.01)
+    status = json.loads((tmp_path / 'AU_Benter_Preview_Calibration_Status.json').read_text())
+    assert status['status'] == 'calibration_failed' and '離線狀態未確認' in status['detail']
+
+
+def test_cache_roundtrips_collected_model_ids_and_offline(tmp_path, monkeypatch):
+    from wongchoi_paths import SnapshotArchiveOffline
+    prior = [{'date': '2026-12-17', 'model_ids': {None, 'golden'}, 'rows': []}]
+    monkeypatch.setattr(preview, 'collect_prior', lambda *a: prior)
+    preview.build_cache(tmp_path, '2026-12-18')
+    assert preview.read_cache(tmp_path, '2026-12-18') == prior
+    def offline(*args):
+        raise SnapshotArchiveOffline('snapshot offline: fixture')
+    monkeypatch.setattr(preview, 'collect_prior', offline)
+    with pytest.raises(SnapshotArchiveOffline):
+        preview.build_cache(tmp_path, '2026-12-19')
+    assert not preview.cache_path(tmp_path, '2026-12-19').exists()
+
+
+def test_cached_preview_uses_only_local_today_and_is_fast(tmp_path, monkeypatch):
+    import time
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    day = '2026-12-18'
+    monkeypatch.setattr(preview, 'collect_prior', lambda *a: [{'date': '2026-12-17', 'rows': []}])
+    preview.build_cache(tmp_path, day)
+    def forbidden(*args, **kwargs):
+        raise AssertionError('preview must not scan historical corpus')
+    monkeypatch.setattr(b.model_probability, 'meeting_list', forbidden)
+    monkeypatch.setattr(preview.au_early_prices, 'odds_index', forbidden)
+    (tmp_path / '2026-12-17 Old Race 1-1').mkdir()
+    now = datetime.fromisoformat('2026-12-18T10:29:00+11:00')
+    started = time.perf_counter()
+    result = preview.write_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+    elapsed = time.perf_counter() - started
+    print(f'cached fixture preview: {elapsed:.3f}s')
+    assert result['races'] and elapsed < 10
+    assert all(row['meeting'].startswith(day) for row in result['races'])
+    (tmp_path / (day + ' Venue Race 1-1') / '_prediction_snapshots.offloaded.json').write_text('{}')
+    assert not preview.write_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')['races']
+
+
+def test_nonempty_fitted_cache_matches_direct_preview(tmp_path, monkeypatch):
+    real_params = b.model_probability.params_before
+    real_top2 = b.model_probability.top2_params_before
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    monkeypatch.setattr(b.model_probability, 'params_before', real_params)
+    monkeypatch.setattr(b.model_probability, 'top2_params_before', real_top2)
+    start = datetime.fromisoformat('2026-11-20')
+    prior = []
+    for i in range(24):
+        n = 5 + i % 3
+        prior.append({'date': (start + timedelta(days=i)).date().isoformat(),
+                      'meeting': f'meeting-{i}', 'race': 1,
+                      'rows': [{'ability': float((j * 7 + i * 3) % 13),
+                                'pos': ((j + i) % n) + 1} for j in range(n)]})
+    monkeypatch.setattr(preview, 'collect_prior', lambda *args: prior)
+    assert real_params(prior, '2026-12-18', 'au')['status'] == 'ok'
+    now = datetime.fromisoformat('2026-12-18T10:29:00+11:00')
+    direct = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+    preview.build_cache(tmp_path, '2026-12-18')
+    cached = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs',
+                                   prior=preview.read_cache(tmp_path, '2026-12-18'))
+    assert direct == cached
+    assert any(runner['f'] is not None for race in cached['races'] for runner in race['runners'])
+
+
+def test_missing_betfair_snapshots_preserves_sportsbet_preview(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    (tmp_path / 'logs/2026-12-18/snapshots.jsonl').unlink()
+    now = datetime.fromisoformat('2026-12-18T10:29:00+11:00')
+    result = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert result['unavailable_arms'] == ['bf_t10', 'bf_place_t10']
+    assert any(row['arm'] == 'sb_place_early' for row in result['races'])
+    assert not any(row['arm'].startswith('bf_') for row in result['races'])
+
+
+def test_missing_model_epoch_rejects_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: None)
+    monkeypatch.setattr(preview, 'collect_prior', lambda *args: [{'date': '2026-12-17'}])
+    with pytest.raises(RuntimeError, match='epoch unavailable'):
+        preview.build_cache(tmp_path, '2026-12-18')
+    assert not preview.cache_path(tmp_path, '2026-12-18').exists()
