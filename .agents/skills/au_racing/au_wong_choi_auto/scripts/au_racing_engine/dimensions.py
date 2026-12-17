@@ -46,6 +46,7 @@ LEAF_SPECS = (
     # data column for research tools only; NOT evidence — a disabled leaf at 60 must not trip the thin-evidence rail (17.7% → 4.5%).
     LeafSpec('trial_score', '試閘分', None, True, False, shown_in_report=False),
     LeafSpec('sectional_score', '段速分', None, True, False),
+    # 歷史名稱：值係 draw.py 檔位分（60＋draw_feature，EXP-20261102-09），唔係步速；真步速見 pace_figure_score。
     LeafSpec('pace_map_score', '檔位分', 4, False, False),
     LeafSpec('jockey_score', '騎師分', 5, False, True),
     LeafSpec('trainer_score', '練馬師分', 6, False, True),
