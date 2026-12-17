@@ -3616,3 +3616,12 @@ test('exotic shadow shows missing prices and settlement', () => {
   assert.match(result, /中 \$30\.00/);
   assert.equal(render(null), '');
 });
+
+test('AU run style displays engine label and confidence only when available', () => {
+  const { renderRunStyleOutlook } = loadTemplateFunctions();
+  const html = renderRunStyleOutlook({source: 'au', label: '後上', consistency: '信心高'});
+  assert.match(html, /預計跑法: <strong>後上<\/strong> · 信心高/);
+  assert.match(html, /Sportsbet/);
+  assert.match(html, /不入評分/);
+  assert.equal(renderRunStyleOutlook({source: 'au', label: ''}), '');
+});

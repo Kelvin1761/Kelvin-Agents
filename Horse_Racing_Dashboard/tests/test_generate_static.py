@@ -580,3 +580,11 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
     horses[0]['horse_number'] = 1
     generate_static._attach_meeting_context(SimpleNamespace(folder_paths={'Kelvin': tmp_path}), {'region': 'hkjc'}, races)
     assert 'l200c_delta' not in horses[0]
+
+
+def test_serialize_au_run_style():
+    from models.race import HorseAnalysis, RaceAnalysis
+    horse = HorseAnalysis(horse_number=1, horse_name='Alpha', run_style_outlook={
+        'source': 'au', 'label': '後上', 'consistency': '信心高'})
+    race = RaceAnalysis(race_number=1, horses=[horse])
+    assert generate_static._serialize_race(race)['horses'][0]['run_style_outlook'] == horse.run_style_outlook

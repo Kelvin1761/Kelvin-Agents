@@ -7593,7 +7593,14 @@ function dimFactorLabel(d) {
 // Kelvin 2026-11-05: 預計跑法 label，參考用。2026-11-16 起同入分、即場形勢同一個標準（engine run_style.py）：
 // 近 6 仗第一個沿途位 ÷ 完成匹數平均，≤30% 放頭、≤60% 守中、其餘後上；一致性 = 幾多仗同類。
 function renderRunStyleOutlook(outlook) {
-  if (!outlook || !Array.isArray(outlook.runs) || !outlook.runs.length) return '';
+  if (!outlook) return '';
+  if (outlook.source === 'au') {
+    if (!outlook.label) return '';
+    const tip = '來源：AU 引擎根據 Sportsbet 往績走位計算；預測跑法只供參考，不入評分。';
+    const confidence = outlook.consistency ? ` · ${esc(outlook.consistency)}` : '';
+    return `<div class="horse-card__run-style" title="${esc(tip)}">🏃 預計跑法: <strong>${esc(outlook.label)}</strong>${confidence}</div>`;
+  }
+  if (!Array.isArray(outlook.runs) || !outlook.runs.length) return '';
   // Kelvin 2026-11-05：卡面只顯示跑法；每仗日期同沿途位留喺 tooltip。
   const hit = Number.isFinite(outlook.hit_rate) ? `，歷史命中 ${outlook.hit_rate.toFixed(1)}%` : '';
   const avg = Number.isFinite(outlook.habit) ? `平均第 ${Math.round(outlook.habit * 100)}% 位置；` : '';

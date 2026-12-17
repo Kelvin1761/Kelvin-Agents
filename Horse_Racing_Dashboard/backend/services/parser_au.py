@@ -3,6 +3,7 @@ AU Deep Parser — Parses full horse analysis from AU Racing Analysis.txt files.
 Different section headers from HKJC: ⏱️/🐴/🧠/📊/💡 (5 blocks x 13 subfields).
 """
 import re
+import json
 import csv
 import io
 from pathlib import Path
@@ -1319,6 +1320,33 @@ def _parse_au_race_header(text: str) -> dict:
     return info
 
 
+def _attach_au_run_style(horses, analysis_path: Path):
+    """Copy the engine's display-only prediction; never infer a style here."""
+    if not analysis_path.name.endswith("_Auto_Analysis.md"):
+        return
+    logic_path = analysis_path.with_name(analysis_path.name.replace("_Auto_Analysis.md", "_Logic.json"))
+    try:
+        payload = json.loads(logic_path.read_text(encoding="utf-8"))
+        entries = payload["horses"]
+        if not isinstance(entries, dict):
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    for horse in horses:
+        entry = entries.get(str(horse.horse_number))
+        if not isinstance(entry, dict) or str(entry.get("horse_name", "")).casefold().strip() != horse.horse_name.casefold().strip():
+            continue
+        auto = entry.get("python_auto")
+        rows = auto.get("data_readout") if isinstance(auto, dict) else None
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict) and row.get("label") == "預測跑法" and isinstance(row.get("value"), str) and row["value"].strip():
+                horse.run_style_outlook = {"source": "au", "label": row["value"].strip(),
+                                           "consistency": row.get("trend") if isinstance(row.get("trend"), str) else ""}
+                break
+
+
 def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optional[RaceAnalysis]:
     """Parse a complete AU Racing Analysis.txt file."""
     path = Path(filepath)
@@ -1358,6 +1386,8 @@ def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optiona
         if idx >= 0:
             last_horse_end = max(last_horse_end, idx + len(h_block))
     
+    _attach_au_run_style(horses, path)
+
     # Top picks
     top_picks = _parse_au_csv_block(text)
     if not top_picks:

@@ -1210,3 +1210,28 @@ def test_official_rating_parity(parsed_meeting):
 def test_official_rating_is_shown_on_the_horse_card():
     text = (Path(__file__).resolve().parents[2] / "static_template.html").read_text(encoding="utf-8")
     assert "horse.rating != null" in text and "評分 ${" in text
+
+
+def test_au_run_style_reads_engine_readout_only(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from services.parser_au import _attach_au_run_style
+
+    path = tmp_path / 'Race_1_Auto_Analysis.md'
+    logic = tmp_path / 'Race_1_Logic.json'
+    horses = [SimpleNamespace(horse_number=1, horse_name='Alpha', run_style_outlook=None),
+              SimpleNamespace(horse_number=2, horse_name='Beta', run_style_outlook=None),
+              SimpleNamespace(horse_number=3, horse_name='Changed', run_style_outlook=None)]
+    logic.write_text(json.dumps({'horses': {
+        '1': {'horse_name': 'Alpha', 'python_auto': {'data_readout': [
+            {'label': '預測跑法', 'value': '後上', 'trend': '信心高'}]}},
+        '2': {'horse_name': 'Beta', '_data': {'running_style_line': '前置'}},
+        '3': {'horse_name': 'Other', 'python_auto': {'data_readout': [
+            {'label': '預測跑法', 'value': '前置'}]}}}}), encoding='utf-8')
+    _attach_au_run_style(horses, path)
+    assert horses[0].run_style_outlook == {'source': 'au', 'label': '後上', 'consistency': '信心高'}
+    assert horses[1].run_style_outlook is None and horses[2].run_style_outlook is None
+    logic.write_text('{', encoding='utf-8')
+    horses[0].run_style_outlook = None
+    _attach_au_run_style(horses, path)
+    assert horses[0].run_style_outlook is None
