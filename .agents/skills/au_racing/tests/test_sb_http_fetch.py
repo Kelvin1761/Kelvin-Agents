@@ -261,3 +261,21 @@ def test_cached_sidecar_prices_and_status_read_once(tmp_path, monkeypatch):
     assert odds == {2: {'Sportsbet-FixedWin': 3.0}}
     assert status == {'runners': [1, 2], 'scratched': [1]}
     assert len(reads) == 1
+
+
+def test_non_numeric_runner_number_keeps_prices():
+    """Astra r2: an odd runnerNumber drops the status field, never the race's prices."""
+    import copy
+    card = copy.deepcopy(RACECARD)
+    card['racecardEvent']['markets'][0]['selections'][0]['runnerNumber'] = 'SCR'
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    case = HttpFetcherTests()
+    case.setUp()
+    try:
+        fetcher = case.fetcher(FakeSession({RACE: (200, PAGE)}, api))
+        fetcher.get(RACE)
+        sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+        assert 'scratched' not in sidecar
+        assert set(sidecar['odds']) == {'2', '3'}
+    finally:
+        case.tearDown()
