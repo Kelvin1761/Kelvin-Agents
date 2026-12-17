@@ -115,6 +115,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("l400_weight_post_live", "L400 負磅換算上線後 vs 舊版", "EXP-20261112-13", "harness_ab", 60,
                 since="2026-11-13", arm="docs/experiments/patches/hkjc_arm_revert_l400_weight.py",
                 action="自動判：同一批 live 場次，舊版 − live 嘅 Gold／Good／NDCG@5 全部 ≥ 0 → 問你退唔退；否則保留負磅換算",
+                decided="2026-12-18 Kelvin 打和結案＝維持現狀（保留負磅換算）：被表現數字（EXP-20261123-10）中和，排名影響近零；負磅另開盤點",
                 extra={"pass_verdict": "舊版唔輸（等你決定退唔退）"}),
     # EXP-20261114-03（Kelvin 2026-11-14 決定 1A 上線）：外層權重改 S 版（6,047 場歷史回放 dev fit、段速固定）。
     # 回放 holdout 1,710 場 Gold +1.93、Good +2.16（四指標 CI 全正）；live 389 場 fixed_rule REJECT（嗰批係舊權重調參場次）。
@@ -129,6 +130,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sectional_ft_post_live", "段速 FT 組件上線後 vs 冇組件", "EXP-20261114-04", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_revert_sectional_ft.py",
                 action="自動判：同一批 live 場次，舊版 − live 嘅 Gold／Good／NDCG@5 全部 ≥ 0 → 問你退唔退；否則保留組件",
+                decided="2026-12-18 Kelvin 打和結案＝維持現狀（保留組件）：被表現數字（EXP-20261123-10）中和，排名影響近零",
                 extra={"pass_verdict": "冇組件唔輸（等你決定退唔退）"}),
     # EXP-20261114-06（Kelvin 2026-11-14 決定 3：顯示層＋forward）：初出馬「練馬師初出上名率」只顯示（標籤），
     # shadow arm = 初出馬 raw + 0.75 × z（as-of）。回放 holdout Gold +0.12、Good −0.06（~1 場）、頭二 +0.23 [+0.06,+0.47]。
