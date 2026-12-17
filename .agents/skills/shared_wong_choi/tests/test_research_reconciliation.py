@@ -23,6 +23,12 @@ from test_research_resources import fixture
 CRASH_TIMEOUT_SECONDS = 300
 
 
+@pytest.fixture(autouse=True)
+def _telegram_switch_off_by_default(monkeypatch):
+    # 測試隔離 plugin 成個 session 設 WC_TELEGRAM_DISABLE=1；呢度全部用 fake transport／本機 helper。
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
+
+
 def interrupted_fixture(tmp_path, point):
     spec, args, runtime, registry = fixture(tmp_path)
 

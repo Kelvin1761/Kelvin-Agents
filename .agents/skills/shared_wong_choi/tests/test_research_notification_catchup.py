@@ -22,6 +22,12 @@ from test_research_notifications import fixture as box_fixture, route
 from test_research_index import clock_args
 
 
+@pytest.fixture(autouse=True)
+def _telegram_switch_off_by_default(monkeypatch):
+    # 測試隔離 plugin 成個 session 設 WC_TELEGRAM_DISABLE=1；呢度全部用 fake transport／本機 helper。
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
+
+
 def catchup(runtime, registry, helper, **changes):
     return ResearchNotificationRunner(runtime, registry).catch_up(**{
         'domain': Domain.AU, 'route': route(), 'helper_path': helper,

@@ -19,6 +19,12 @@ from test_research_racing_settlement_page_runtime import payload
 from test_research_supervision import source_runtime
 
 
+@pytest.fixture(autouse=True)
+def _telegram_switch_off_by_default(monkeypatch):
+    # 測試隔離 plugin 成個 session 設 WC_TELEGRAM_DISABLE=1；呢度全部用 fake transport／本機 helper。
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
+
+
 def setup(tmp_path, domain):
     source = _au_source if domain is Domain.AU else _hkjc_source
     root, as_of, result = source(tmp_path)
