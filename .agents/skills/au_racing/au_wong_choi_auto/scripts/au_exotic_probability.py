@@ -358,7 +358,7 @@ def race_exotics(meeting_dir, race_no, now):
     from au_racing_engine.market_reference import places_paid
     meeting_dir = Path(meeting_dir)
     day = meeting_dir.name[:10]
-    result = {'status': 'unavailable', 'source': None, 'lambdas': None, 'runners': [],
+    result = {'status': 'unavailable', 'source': None, 'field_source': None, 'lambdas': None, 'runners': [],
               'Q': None, 'Duet': None, 'Exacta': None, 'Trifecta': None, 'First4': None}
     if now.tzinfo is None or now.utcoffset() is None or now.astimezone(early.SYD).date().isoformat() != day:
         raise ValueError('now must be timezone-aware and on the meeting day')
@@ -407,12 +407,17 @@ def race_exotics(meeting_dir, race_no, now):
             # A failed stage2 is not a prerequisite for the independent market path.
             win = place = None
         names, card_source = _racecard_field(meeting_dir, race_no, now)
-        field_source = card_source or 'quote_only'
+        quote_runners = {str(n) for n in quoted if str(n).isdigit()}
+        sb_status = (quote.get('scratched') or {}).get(str(race_no))
+        use_sb = card_source != 'racecard' and isinstance(sb_status, list)
+        if use_sb and card_source == 'racecard_after_now':
+            names = {}
+        field_source = 'sb_status' if use_sb else (card_source or 'quote_only')
         result['field_source'] = field_source
         # Without a racecard, every quoted runner counts as declared: a runner quoted without a
         # valid price is not a confirmed scratching (Astra r3), so the race is incomplete.
-        active = set(names) if card_source else set(quoted)
-        extras = set(quoted) - active if card_source else set()
+        active = (quote_runners - {str(n) for n in sb_status}) if use_sb else (set(names) if card_source else quote_runners)
+        extras = quote_runners - active if card_source == 'racecard' else set()
         if extras:
             result['extra_quote_runners'] = sorted(extras, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x))
         priced = {n: item for n, item in priced.items() if n in active}
@@ -424,7 +429,7 @@ def race_exotics(meeting_dir, race_no, now):
         if len(active) < 4:
             result['reason'] = 'too_few_priced'
             return result
-        if not card_source:
+        if card_source != 'racecard':
             names.update({str(r['horse_no']): r.get('horse_name') for r in rows if isinstance(r, dict) and 'horse_no' in r and r.get('horse_name')})
         if len(priced) < 4 and not missing:
             result['reason'] = 'too_few_priced'
@@ -481,6 +486,11 @@ def race_exotics(meeting_dir, race_no, now):
                               'fair_odds': item['fair_odds'], 'bonus80_price': item['indicative_odds']}
                              for item in top_five(values)]
         result['status'] = 'ok'
+        result['quote_captured_at'] = quote['captured_at'].isoformat()
+        result['odds_sha256'] = evidence.get('sha256')
+        result['quote'] = quoted
+        if use_sb:
+            result['scratched'] = sb_status
     except OSError as exc:
         result['reason'] = 'input_or_cache_unavailable'
         result['detail'] = str(exc)

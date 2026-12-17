@@ -855,3 +855,10 @@ def test_au_benter_written_count_requires_matching_seals(tmp_path):
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows)[0] == 'bad'
     path.write_text(path.read_text() * 2)
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows) is None
+
+
+def test_au_exotic_registered_with_benter_freshness():
+    patterns, hours = jf.REGISTRY['au-wong-choi.exotic-shadow']
+    assert patterns[0].endswith('/* Race *-*/AU_Exotic_Shadow.json')
+    assert hours == jf.REGISTRY['au-wong-choi.benter-stage2'][1]
+    assert 'au-wong-choi.exotic-shadow' in jf.STEP_LABELS
