@@ -39,11 +39,11 @@ class ForwardTest:
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("benter_stage2", "Benter 第二階段 Betfair shadow", "EXP-20261216-14",
                 "benter_stage2", 60, "賽日", "主指標同截點市場 log-loss 差，賽日 bootstrap 2,000 次 95% 下界 > 0；查看凍結結果，上線由 Kelvin 決定"),
-    ForwardTest("benter_stage2_sb_early", "Benter 第二階段 Sportsbet early shadow", "EXP-20261216-14",
+    ForwardTest("benter_stage2_sb_early_v2", "Benter 第二階段 Sportsbet early shadow v2", "EXP-20261216-14",
                 "benter_stage2_sb_early", 60, "賽日", "同早段市場比較，查看獨立凍結結果；上線由 Kelvin 決定"),
     ForwardTest("benter_place_bf_t10", "Benter 入位 Betfair T−10 shadow", "EXP-20261216-19",
                 "benter_place_bf_t10", 60, "賽日", "場均二元 log-loss 差，按日 bootstrap 2,000 次，95% 下界 > 1e−9；上線由 Kelvin 決定"),
-    ForwardTest("benter_place_sb_early", "Benter 入位 Sportsbet early shadow", "EXP-20261216-19",
+    ForwardTest("benter_place_sb_early_v2", "Benter 入位 Sportsbet early shadow v2", "EXP-20261216-19",
                 "benter_place_sb_early", 60, "賽日", "場均二元 log-loss 差，按日 bootstrap 2,000 次，95% 下界 > 1e−9；上線由 Kelvin 決定"),
     ForwardTest("wet_cohort", "濕地好手模型殘差 forward", "EXP-20261216-03",
                 "wet_cohort", 4107, "匹", "已凍結判決；查看狀態，不自動改模型",
@@ -309,6 +309,66 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     return out
 
 
+def _verify_sb_v2(row, snapshot, day, race, arm):
+    """Reconstruct the sealed quote from the exact source and scoring files."""
+    import hashlib
+    import math
+    import au_benter_stage2 as stage2
+
+    source = row["source"]
+    raw = Path(source["odds_path"]).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if (digest != source["odds_sha256"] or digest != source["odds_file_sha256"]
+            or digest != row["odds_file_sha256"] or len(raw) != source["odds_file_bytes"]):
+        raise ValueError("odds file changed")
+    document = json.loads(raw)
+    if 'manifest.json' not in row['snapshot_sha256']:
+        raise ValueError('unsealed manifest')
+    manifest = json.loads((snapshot / 'manifest.json').read_bytes())
+    created = stage2._time(manifest['created_at'])
+    if created != stage2._time(row['snapshot_created_at']) or created > stage2._time(source['captured_at']):
+        raise ValueError('scoring chronology mismatch')
+    cat_path = Path(source['catalogue_path'])
+    size = source['catalogue_bytes']
+    if type(size) is not int or size < 0:
+        raise ValueError('invalid catalogue length')
+    with cat_path.open('rb') as fh:
+        cat_raw = fh.read(size)
+    if len(cat_raw) != size or hashlib.sha256(cat_raw).hexdigest() != source['catalogue_sha256']:
+        raise ValueError('catalogue changed')
+    catalogues = [json.loads(line) for line in cat_raw.splitlines() if line.strip()]
+    start = stage2.sb_race_start(catalogues, day, document['venue'], race)
+    if document['date'] != day or start is None or start != stage2._time(source['race_start']):
+        raise ValueError('race start mismatch')
+    evidence = {"document": document}
+    quote = stage2.select_sb_quote(evidence, race_start=stage2._time(source["race_start"]), meeting_day=day)
+    if (quote is None or quote["captured_at"] != stage2._time(source["captured_at"])
+            or quote["sb_snapshot_sha256"] != source["sb_snapshot_sha256"]
+            or quote["sb_snapshot_sha256"] != row["sb_snapshot_sha256"]):
+        raise ValueError("quote changed")
+    meeting_csv = snapshot / "Meeting_Auto_Scoring.csv"
+    scoring = [meeting_csv] if meeting_csv.exists() else sorted(snapshot.glob("Race_*_Auto_Scoring.csv"))
+    if not scoring or any(p.name not in row["snapshot_sha256"] for p in scoring):
+        raise ValueError("unsealed scoring file")
+    rows = stage2.model_probability._core().load_prediction_rows(snapshot, "au")[int(race)]
+    if not stage2.valid_scoring_rows(rows):
+        raise ValueError('duplicate scoring runners')
+    runners = quote["races"][str(race)]
+    if set(runners) != {str(x["horse_no"]) for x in rows}:
+        raise ValueError("runner mismatch")
+    field = "Sportsbet-FixedPlace" if arm == "sb_place_early" else "Sportsbet-FixedWin"
+    prices = {x["horse_name"]: float(runners[str(x["horse_no"])][field]) for x in rows}
+    if (len(prices) != len(rows) or prices != source["prices"]
+            or any(not math.isfinite(x) or x <= 1 for x in prices.values())):
+        raise ValueError("price mismatch")
+    if arm == "sb_place_early":
+        pi = stage2.place_market_probs(prices, row["k"])
+    else:
+        pi = dict(zip(prices, stage2.devig.power(list(prices.values())).probabilities))
+    if set(pi) != set(row["pi"]) or any(abs(pi[n] - float(row["pi"][n])) > 1e-9 for n in pi):
+        raise ValueError("market probability mismatch")
+
+
 def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     """Count complete settled bf_t10 days; freeze the first 60-day verdict."""
     import hashlib
@@ -347,6 +407,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     days = {}
     seen = set()
     rejected_evidence = 0
+    settle_errors = 0
     unverifiable_days = set()
     def verify(path, expected, size=None):
         path = Path(path)
@@ -361,7 +422,8 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     for r in predictions:
         key = (r.get("day"), r.get("meeting"), str(r.get("race")))
         result = settled.get(key)
-        if r.get("arm") != arm or not result or result.get("status") != "matched" or key in seen:
+        if (r.get("arm") != arm or not result or result.get("status") != "matched" or key in seen
+                or (arm == "sb_early" and (r.get("code_version") != "au-sb-win-code-v2" or key[0] < "2026-12-18"))):
             continue
         source = r.get("source") or {}
         try:
@@ -407,6 +469,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
                 quote = timestamp(source["captured_at"]).astimezone(au_early_prices.SYD)
                 if not au_early_prices.before_cutoff(quote, key[0]):
                     raise ValueError("quote outside cutoff")
+                _verify_sb_v2(r, snap, key[0], key[2], arm)
             if quote.astimezone(au_early_prices.SYD).date() != day or created > quote:
                 raise ValueError("invalid evidence chronology")
         except SnapshotArchiveOffline:
@@ -414,35 +477,64 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
             continue
         except (KeyError, TypeError, ValueError, OverflowError, OSError, AttributeError):
             rejected_evidence += 1
+            if arm == "sb_early":
+                settle_errors += 1
             continue
         f, pi, p, coef = (r.get(k) for k in ("f", "pi", "p", "coefficients"))
         if not all(isinstance(x, dict) and x for x in (f, pi, p, coef)) or set(f) != set(pi) or set(p) != set(pi):
+            if arm == 'sb_early':
+                settle_errors += 1
             continue
         try:
             from datetime import date
             date.fromisoformat(key[0])
             if any(not math.isfinite(float(coef[k])) for k in ("alpha", "beta")):
+                if arm == 'sb_early':
+                    settle_errors += 1
                 continue
             if any(not math.isfinite(float(v)) or not 0 < float(v) <= 1 for obj in (f, pi, p) for v in obj.values()):
+                if arm == 'sb_early':
+                    settle_errors += 1
                 continue
             if any(abs(sum(map(float, obj.values())) - 1) > 1e-6 for obj in (f, pi, p)):
+                if arm == 'sb_early':
+                    settle_errors += 1
                 continue
+            if arm == 'sb_early':
+                import au_benter_stage2 as stage2
+                if (not r.get('params', {}).get('fit_until') or date.fromisoformat(r['params']['fit_until']) >= day
+                        or (coef.get('version') != 'warmup' and not coef.get('fit_until'))
+                        or (coef.get('fit_until') and date.fromisoformat(coef['fit_until']) >= day)
+                        or not coef.get('version')):
+                    settle_errors += 1
+                    continue
+                if coef['version'] == 'warmup' and (float(coef['alpha']) != 0 or float(coef['beta']) != 1):
+                    settle_errors += 1
+                    continue
+                expected = pi if coef['version'] == 'warmup' else stage2.combine(f, pi, float(coef['alpha']), float(coef['beta']))
+                if expected is None or any(abs(expected[n] - float(p[n])) > 1e-9 for n in p):
+                    settle_errors += 1
+                    continue
+                p = expected
             winner = result["winner"]
-            delta = math.log(float(p[winner])) - math.log(float(pi[winner]))
+            float(pi[winner])  # Require a settled winner present in the market, including warmup.
+            delta = 0.0 if arm == 'sb_early' and coef['version'] == 'warmup' else math.log(float(p[winner])) - math.log(float(pi[winner]))
         except (KeyError, TypeError, ValueError, OverflowError):
+            if arm == 'sb_early':
+                settle_errors += 1
             continue
         seen.add(key)
         days.setdefault(key[0], []).append(delta)
     for day in unverifiable_days:
         days.pop(day, None)
     count = len(days)
-    path = work_dir / f"au-benter-stage2-{arm}-verdict.json"
+    path = work_dir / f"au-benter-stage2-{arm}{'-v2' if arm == 'sb_early' else ''}-verdict.json"
     evaluation = None
     if path.exists():
         evaluation = json.loads(path.read_text(encoding="utf-8"))
-        if rejected_evidence or unverifiable_days:
+        if rejected_evidence or unverifiable_days or settle_errors:
             evaluation = None
-    elif count >= minimum and not rejected_evidence and not unverifiable_days:
+    elif count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
         chosen = sorted(days)[:minimum]
         groups = [days[d] for d in chosen]
         rng = random.Random(20261216)
@@ -461,9 +553,9 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
                 json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
         except FileExistsError:
             evaluation = json.loads(path.read_text(encoding="utf-8"))
-    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days,
+    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
-            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": ""}
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": "settle_error" if settle_errors else ""}
 
 
 def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
@@ -520,7 +612,8 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
     for r in predictions:
         key = (r.get("day"), r.get("meeting"), str(r.get("race")), r.get("arm"))
         result = settled.get(key)
-        if r.get("arm") != arm or not result or result.get("status") != "matched" or key in seen:
+        if (r.get("arm") != arm or not result or result.get("status") != "matched" or key in seen
+                or (arm == "sb_place_early" and (r.get("code_version") != "place-code-v2" or key[0] < "2026-12-18"))):
             continue
         source = r.get("source") or {}
         try:
@@ -566,6 +659,7 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
                 quote = timestamp(source["captured_at"]).astimezone(au_early_prices.SYD)
                 if not au_early_prices.before_cutoff(quote, key[0]):
                     raise ValueError("quote outside cutoff")
+                _verify_sb_v2(r, snap, key[0], key[2], arm)
             if quote.astimezone(au_early_prices.SYD).date() != day or created > quote:
                 raise ValueError("invalid evidence chronology")
         except SnapshotArchiveOffline:
@@ -573,6 +667,8 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
             continue
         except (KeyError, TypeError, ValueError, OverflowError, OSError, AttributeError):
             rejected_evidence += 1
+            if arm == "sb_place_early":
+                settle_errors += 1
             continue
         f, pi, p, coef = (r.get(k) for k in ("f", "pi", "p", "coefficients"))
         try:
@@ -624,7 +720,7 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
         days.pop(day, None)
         evidence.pop(day, None)
     count = len(days)
-    path = work_dir / f"au-benter-place-{arm}-verdict.json"
+    path = work_dir / f"au-benter-place-{arm}{'-v2' if arm == 'sb_place_early' else ''}-verdict.json"
     evaluation = None
     error = "settle_error" if settle_errors else "mixed_versions" if len(versions) > 1 else ""
     PASS_MARGIN = 1e-9

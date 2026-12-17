@@ -1,0 +1,60 @@
+import json
+from datetime import datetime
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import au_benter_stage2 as b
+
+
+DAY = '2026-12-16'
+
+
+def dt(value):
+    return datetime.fromisoformat(value)
+
+
+def snapshot(value, races=None):
+    return {'captured_at': value, 'races': races if races is not None else {'1': {'1': {'Sportsbet-FixedWin': 2}}}}
+
+
+def select(snaps, start='2026-12-16T11:00:00+11:00', now=None):
+    evidence = {'document': {'snapshots': snaps}}
+    return b.select_sb_quote(evidence, race_start=dt(start) if start else None, meeting_day=DAY,
+                             now=dt(now) if now else None)
+
+
+def test_time_boundaries_and_preview_now():
+    snaps = [snapshot(f'2026-12-16T{t}+11:00') for t in ('10:25:00', '10:28:00', '10:30:00')]
+    assert select(snaps)['captured_at'] == dt('2026-12-16T10:28:00+11:00')
+    assert select(snaps, start='2026-12-16T10:35:00+11:00')['captured_at'] == dt('2026-12-16T10:25:00+11:00')
+    assert select(snaps, now='2026-12-16T10:26:00+11:00')['captured_at'] == dt('2026-12-16T10:25:00+11:00')
+
+
+def test_previous_day_duplicate_and_missing_start_rejected():
+    yesterday = snapshot('2026-12-15T23:00:00+11:00')
+    current = snapshot('2026-12-16T10:00:00+11:00')
+    assert select([yesterday]) is None
+    assert select([snapshot('2026-12-16T10:00:00')]) is None
+    assert select([current, dict(current)]) is None
+    assert select([current], start=None) is None
+    cat = {'type': 'WIN', 'name': 'R1', 'venue': 'Venue', 'start': '2026-12-16T11:00:00+11:00'}
+    assert b.sb_race_start([], DAY, 'Venue', 1) is None
+    assert b.sb_race_start([cat, dict(cat)], DAY, 'Venue', 1) is None
+    assert b.sb_race_start([cat], DAY, 'Venue', 1) == dt(cat['start'])
+
+
+@pytest.mark.parametrize('arm,market', [('sb_early', 'Sportsbet-FixedWin'), ('sb_place_early', 'Sportsbet-FixedPlace')])
+def test_latest_missing_race_or_price_does_not_fall_back(tmp_path, arm, market):
+    rows = [{'horse_no': i, 'horse_name': str(i), 'ability_score': i} for i in range(1, 6)]
+    runners = {str(i): {market: 2.5} for i in range(1, 6)}
+    old = snapshot('2026-12-16T10:00:00+11:00', {'1': runners})
+    for latest in (snapshot('2026-12-16T10:10:00+11:00', {}),
+                   snapshot('2026-12-16T10:10:00+11:00', {'1': {k: v for k, v in runners.items() if k != '1'}})):
+        path = tmp_path / 'Odds.json'
+        path.write_text(json.dumps({'snapshots': [old, latest]}))
+        race = {'rows': rows, 'number': 1, 'created': dt('2026-12-16T09:00:00+11:00'),
+                'sb_evidence': b.load_sb_evidence(path), 'race_start': dt('2026-12-16T11:00:00+11:00')}
+        assert b.compute_stage2(arm, {'day': DAY}, race, None)['pi'] is None

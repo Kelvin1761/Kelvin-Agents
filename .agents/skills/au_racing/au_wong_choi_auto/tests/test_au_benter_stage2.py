@@ -8,6 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import pytest
 
+
+@pytest.mark.parametrize('arm', ['sb_early', 'sb_place_early'])
+def test_sb_fit_identity_requires_current_model_arm_version_and_switch_day(arm):
+    row = {'arm': arm, 'code_version': b.CODE_VERSIONS[arm], 'model_version': 'current', 'day': '2026-12-18'}
+    assert b.sb_training_identity_matches(row, arm, 'current')
+    for field, value in [('arm', 'other'), ('code_version', 'old'), ('model_version', 'old'), ('day', '2026-12-17')]:
+        assert not b.sb_training_identity_matches({**row, field: value}, arm, 'current')
+    assert not b.sb_training_identity_matches(row, arm, None)
+
 import au_benter_stage2 as b
 
 
@@ -149,22 +158,25 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from datetime import timezone
     import au_early_prices
-    meeting = tmp_path / '2026-12-16 Venue Race 1-1'
-    snap = meeting / 'snapshot'
+    meeting = tmp_path / '2026-12-18 Venue Race 1-1'
+    snap = meeting / '_prediction_snapshots' / 'snapshot'
     snap.mkdir(parents=True)
-    (snap / 'manifest.json').write_text('{}')
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-17T22:00:00+00:00'}))
     (snap / 'Race_1_Auto_Scoring.csv').write_text('sealed')
-    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': {'1': {'Sportsbet-FixedWin': 2}, '2': {'Sportsbet-FixedWin': 2}}}}]}))
+    (meeting / 'Odds.json').write_text(json.dumps({'date': '2026-12-18', 'venue': 'Venue', 'snapshots': [{'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': {'1': {'Sportsbet-FixedWin': 2}, '2': {'Sportsbet-FixedWin': 2}}}}]}))
     logs = tmp_path / 'logs'
     logs.mkdir()
+    (logs / '2026-12-18').mkdir()
+    (logs / '2026-12-18' / 'catalogue.jsonl').write_text(json.dumps({
+        'type': 'WIN', 'venue': 'Venue', 'name': 'R1', 'start': '2026-12-18T14:00:00+11:00'}) + '\n')
     rows = [{'horse_no': 1, 'horse_name': 'A', 'ability_score': 3}, {'horse_no': 2, 'horse_name': 'B', 'ability_score': 1}]
     sp = {'value': 5}
-    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snap, datetime(2026, 12, 15, 22, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc)),
+    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snap, datetime(2026, 12, 17, 22, tzinfo=timezone.utc), datetime(2026, 12, 18, 2, tzinfo=timezone.utc)),
         load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: meeting / 'result',
         load_structured_results=lambda *a: {1: {'results': [{'placing': 1, 'horse_no': 1, 'horse_name': 'A', 'odds': sp['value']}]}})
     monkeypatch.setattr(b.model_probability, '_core', lambda: core)
     monkeypatch.setattr(b.model_probability, 'meeting_list', lambda *a: [meeting])
-    monkeypatch.setattr(b.model_probability, 'collect', lambda *a, **kw: ([{'date': '2026-12-15'}, {'date': '2026-12-16'}], {}))
+    monkeypatch.setattr(b.model_probability, 'collect', lambda *a, **kw: ([{'date': '2026-12-15'}, {'date': '2026-12-18'}], {}))
     def params(races, target, platform, warmup):
         assert [r['date'] for r in races] == ['2026-12-15']
         return {'status': 'ok', 'fit_until': '2026-12-15', 'beta_win': 0.2}
@@ -174,24 +186,25 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: '2026-12-01T00:00:00+11:00')
     monkeypatch.setattr(b, 'betfair_files', lambda *a, **kw: {'status': 'no_quote'})
     output = tmp_path / 'out'
-    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
+    assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
     path = output / 'AU_Benter_Stage2.jsonl'
     before = path.read_bytes()
     sp['value'] = 999
-    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 0
+    assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 0
     assert path.read_bytes() == before
     assert '999' not in path.read_text()
     assert json.loads(before)['p'] == pytest.approx(json.loads(before)['pi'])
     assert json.loads((output / 'AU_Benter_Stage2_Results.jsonl').read_text())['winner'] == 'A'
     core.load_structured_results = lambda *a: {1: {'results': [{'placing': 1, 'horse_no': 1, 'horse_name': 'B'}]}}
     mismatch = tmp_path / 'mismatch'
-    b.run_day('2026-12-16', data_root=tmp_path, output_root=mismatch, log_root=logs)
+    b.run_day('2026-12-18', data_root=tmp_path, output_root=mismatch, log_root=logs)
     assert json.loads((mismatch / 'AU_Benter_Stage2_Results.jsonl').read_text())['status'] == 'unmatched'
     other = tmp_path / 'other'
-    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=other, log_root=logs)['written'] == 1
+    assert b.run_day('2026-12-18', data_root=tmp_path, output_root=other, log_root=logs)['written'] == 1
     assert json.loads((other / path.name).read_text())['p'] == json.loads(before)['p']
-    core.select_prerace_snapshot = lambda *a: (snap, datetime(2026, 12, 16, 1, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc))
-    assert b.run_day('2026-12-16', data_root=tmp_path, output_root=tmp_path / 'late', log_root=logs)['written'] == 0
+    core.select_prerace_snapshot = lambda *a: (snap, datetime(2026, 12, 18, 1, tzinfo=timezone.utc), datetime(2026, 12, 18, 2, tzinfo=timezone.utc))
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T01:00:00+00:00'}))
+    assert b.run_day('2026-12-18', data_root=tmp_path, output_root=tmp_path / 'late', log_root=logs)['written'] == 0
 
 
 def test_unknown_runner_status_rejects_whole_field():

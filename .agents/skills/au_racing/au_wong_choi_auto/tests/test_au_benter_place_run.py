@@ -12,28 +12,28 @@ import au_benter_stage2 as b
 
 @pytest.mark.parametrize('count,k', [(5, 2), (8, 3)])
 def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k):
-    day = '2026-12-16'
+    day = '2026-12-18'
     meeting = tmp_path / f'{day} Venue Race 1-1'
-    snapdir = meeting / 'snapshot'
+    snapdir = meeting / '_prediction_snapshots' / 'snapshot'
     snapdir.mkdir(parents=True)
-    (snapdir / 'manifest.json').write_text('{}')
+    (snapdir / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T09:00:00+11:00'}))
     (snapdir / 'Race_1_Auto_Scoring.csv').write_text('sealed')
     rows = [{'horse_no': i, 'horse_name': f'Horse {i}', 'ability_score': i} for i in range(1, count + 1)]
     prices = {str(i): {'Sportsbet-FixedPlace': 2.5} for i in range(1, count + 1)}
-    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': prices}}]}))
+    (meeting / 'Odds.json').write_text(json.dumps({'date': day, 'venue': 'Venue', 'snapshots': [{'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': prices}}]}))
     logs = tmp_path / 'logs' / day
     logs.mkdir(parents=True)
-    start = '2026-12-16T03:00:00+00:00'
+    start = '2026-12-18T03:00:00+00:00'
     runners = [{'id': i, 'name': f'Horse {i}'} for i in range(1, count + 1)]
     win = {'type': 'WIN', 'market': 'win', 'event_id': 'e', 'venue': 'Venue', 'name': 'R1 1200m', 'start': start, 'runners': runners}
     place = {**win, 'type': 'PLACE', 'market': 'place'}
     (logs / 'catalogue.jsonl').write_text('\n'.join(map(json.dumps, [win, place])) + '\n')
-    quote = {'market': 'place', 'start': start, 'ts': datetime(2026, 12, 16, 2, 49, tzinfo=timezone.utc).timestamp() * 1000,
+    quote = {'market': 'place', 'start': start, 'ts': datetime(2026, 12, 18, 2, 49, tzinfo=timezone.utc).timestamp() * 1000,
              'status': 'OPEN', 'inplay': False, 'winners': k,
              'runners': [{'id': i, 'status': 'ACTIVE', 'back': 2.5, 'lay': 2.5} for i in range(1, count + 1)]}
     (logs / 'snapshots.jsonl').write_text(json.dumps(quote) + '\n')
     result_rows = [{'horse_no': i, 'horse_name': f'Horse {i}', 'placing': min(i, k) if i <= k + 1 else i} for i in range(1, count + 1)]
-    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, datetime(2026, 12, 15, 22, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc)),
+    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, datetime(2026, 12, 17, 22, tzinfo=timezone.utc), datetime(2026, 12, 18, 2, tzinfo=timezone.utc)),
                            load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: meeting / 'result',
                            load_structured_results=lambda *a: {1: {'results': result_rows}})
     mp = b.model_probability
@@ -59,10 +59,18 @@ def test_place_arms_settlement_and_idempotence(tmp_path, monkeypatch, count, k):
     assert b.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)['written'] == 0
     assert (pred.read_bytes(), results.read_bytes()) == before
     prices.pop('1')
-    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': prices}}]}))
+    (meeting / 'Odds.json').write_text(json.dumps({'date': day, 'venue': 'Venue', 'snapshots': [{'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': prices}}]}))
     (logs / 'snapshots.jsonl').write_text('')
     missing = tmp_path / 'missing'
     assert b.run_day(day, data_root=tmp_path, output_root=missing, log_root=logs.parent)['written'] == 0
+    rows[0]['ability_score'] = None
+    invalid = tmp_path / 'invalid'
+    b.run_day(day, data_root=tmp_path, output_root=invalid, log_root=logs.parent)
+    status = json.loads((invalid / 'AU_Benter_Stage2_Status.jsonl').read_text().splitlines()[-1])
+    for counts in status['arms'].values():
+        assert counts['candidates'] == counts['skipped'] == 1
+        assert counts['written'] == 0
+        assert counts['skip_reasons'] == {'invalid_scoring_rows': 1}
 
 
 @pytest.mark.parametrize('fault,expected', [('scratch', 'void'), ('missing', 'settle_error'), ('name', 'settle_error')])

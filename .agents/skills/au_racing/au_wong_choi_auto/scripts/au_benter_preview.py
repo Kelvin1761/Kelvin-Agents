@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import hashlib
 import os
 import re
 import tempfile
@@ -29,6 +28,7 @@ def build_preview(now, *, data_root=None, log_root=None):
     prior = b.model_probability.current_model_races(prior, 'au', b.model_probability.model_id('au'),
                                                    b.model_probability.au_model_epoch())
     context = {'day': day, 'prior': prior,
+               'model_version': b.model_probability.model_id('au'),
                'params': b.model_probability.params_before(prior, day, 'au', warmup=20),
                'predictions': b._read_rows(root / 'AU_Benter_Stage2.jsonl'),
                'results': b._read_rows(root / 'AU_Benter_Stage2_Results.jsonl'), 'log_root': logs}
@@ -47,23 +47,10 @@ def build_preview(now, *, data_root=None, log_root=None):
             continue
         races = core.load_prediction_rows(Path(snap), 'au')
         early_path = odds_index.get(meeting.name)
-        snapshots = []
-        odds_hash = None
-        if early_path:
-            try:
-                raw = early_path.read_bytes()
-                odds_hash = hashlib.sha256(raw).hexdigest()
-                for item in json.loads(raw).get('snapshots', []):
-                    try:
-                        t = datetime.fromisoformat(item['captured_at'])
-                        if t.tzinfo is None:
-                            t = t.replace(tzinfo=SYD)
-                        if au_early_prices.before_cutoff(t, day):
-                            snapshots.append((t, item.get('races') or {}))
-                    except (KeyError, TypeError, ValueError):
-                        continue
-            except (OSError, ValueError, TypeError, AttributeError):
-                early_path = None
+        try:
+            sb_evidence = b.load_sb_evidence(early_path) if early_path else None
+        except (OSError, ValueError, TypeError):
+            sb_evidence = None
         venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
         for race, rows in sorted(races.items()):
             if (len(rows) < 2 or any(x.get('ability_score') is None or not x.get('horse_name') for x in rows)
@@ -71,44 +58,33 @@ def build_preview(now, *, data_root=None, log_root=None):
                     or len({x['horse_no'] for x in rows}) != len(rows)):
                 continue
             names = [x['horse_name'] for x in rows]
-            cats = [c for c in catalogues if c.get('type') == 'WIN'
-                    and b.normalise_name(c.get('venue', '')) == b.normalise_name(venue)
-                    and re.match(r'^R' + str(int(race)) + r'\b', c.get('name', ''), re.I)]
-            try:
-                start = b._time(cats[0]['start']) if len(cats) == 1 else None
-                if start and start.astimezone(SYD).date().isoformat() != day:
-                    start = None
-            except (KeyError, ValueError, TypeError):
-                start = None
+            start = b.sb_race_start(catalogues, day, venue, race)
             if start is None or now >= start:
                 continue  # 冇唯一開跑時間就唔預覽，免得截點退返 now（Astra r3）
             effective_cutoff = min(now, start - timedelta(minutes=10))
-            candidates = [(t, prices) for t, prices in snapshots if t <= effective_cutoff]
-            early_time, best = max(candidates, key=lambda item: item[0]) if candidates else (None, {})
-            prices = {}
-            for race_no, runners in best.items():
-                prices[str(race_no)] = {}
-                for number, quotes in (runners or {}).items():
-                    try:
-                        value = float((quotes or {}).get('Sportsbet-FixedPlace'))
-                        if value > 1:
-                            prices[str(race_no)][str(number)] = value
-                    except (TypeError, ValueError):
+            for arm in ('bf_t10', 'bf_place_t10', 'sb_place_early', 'sb_early'):
+                arm_rows, arm_created = rows, created
+                if arm in ('sb_early', 'sb_place_early'):
+                    selected_quote = b.select_sb_quote(sb_evidence, race_start=start, meeting_day=day, now=now) if sb_evidence else None
+                    selected = b.select_sb_scoring_snapshot(core, meeting, selected_quote['captured_at'], cutoff) if selected_quote else None
+                    if selected is None or race not in selected[2]:
                         continue
-            preview_odds = {'prices': prices, 'sha256': odds_hash} if odds_hash else None
-            for arm in ('bf_t10', 'bf_place_t10', 'sb_place_early'):
-                computed = b.compute_stage2(arm, context, {'rows': rows, 'number': race,
-                                            'venue': venue, 'created': created,
-                                            'early_path': early_path, 'early_time': early_time,
-                                            'preview_odds': preview_odds}, effective_cutoff)
+                    _, arm_created, sb_races = selected
+                    arm_rows = sb_races[race]
+                    if not b.valid_scoring_rows(arm_rows):
+                        continue
+                computed = b.compute_stage2(arm, context, {'rows': arm_rows, 'number': race,
+                                            'venue': venue, 'created': arm_created,
+                                            'sb_evidence': sb_evidence, 'race_start': start,
+                                            'now': now}, effective_cutoff)
                 quote = computed['source']
                 pi = computed.get('pi')
-                k = computed.get('k') or (places_paid(len(rows)) if arm != 'bf_t10' else None)
+                k = computed.get('k') or (places_paid(len(rows)) if arm in ('bf_place_t10', 'sb_place_early') else None)
                 valid = bool(pi)
                 f = computed.get('f')
                 if f is None and not pi:
                     abilities = {x['horse_name']: float(x['ability_score']) for x in rows}
-                    if arm == 'bf_t10':
+                    if arm in ('bf_t10', 'sb_early'):
                         f = b.fundamental_probs(abilities, context['params'], day)
                     elif k in (2, 3):
                         params = (b.model_probability.top2_params_before(prior, day, 'au', warmup=20)
@@ -125,12 +101,12 @@ def build_preview(now, *, data_root=None, log_root=None):
                 output.append({'meeting': meeting.name, 'race': race, 'arm': arm,
                                'quote_at': (datetime.fromtimestamp(quote['ts'] / 1000, SYD).isoformat() if valid and 'ts' in quote else quote.get('captured_at') if valid else None),
                                'locked': (bool(start and now >= start - timedelta(minutes=10))
-                                          or (arm == 'sb_place_early' and not au_early_prices.before_cutoff(now, day))),
+                                          or (arm in ('sb_early', 'sb_place_early') and not au_early_prices.before_cutoff(now, day))),
                                'k': k, 'warmup': computed['coefficients']['version'] if computed.get('coefficients') else 'calibration_insufficient',
                                'runners': [{'no': x['horse_no'], 'name': x['horse_name'],
                                             'f': f.get(x['horse_name']) if f else None,
                                             'pi': pi.get(x['horse_name']) if pi else None,
-                                            'p': p.get(x['horse_name']) if p else None} for x in rows]})
+                                            'p': p.get(x['horse_name']) if p else None} for x in arm_rows]})
     return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證', 'races': output}
 
 

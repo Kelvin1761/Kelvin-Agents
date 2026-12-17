@@ -31,16 +31,18 @@ def test_quote_now_and_cutoff():
 
 
 def test_preview_missing_price_and_shared_calculation(tmp_path, monkeypatch):
-    day = '2026-12-16'
+    day = '2026-12-18'
     meeting = tmp_path / (day + ' Venue Race 1-1')
     meeting.mkdir()
     odds = {str(i): {'Sportsbet-FixedPlace': 2.5} for i in range(1, 6)}
-    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': odds}}]}))
-    snapdir = meeting / 'snapshot'
-    snapdir.mkdir()
+    (meeting / 'Odds.json').write_text(json.dumps({'date': day, 'venue': 'Venue', 'snapshots': [{'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': odds}}]}))
+    snapdir = meeting / '_prediction_snapshots' / 'snapshot'
+    snapdir.mkdir(parents=True)
+    (snapdir / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-17T22:00:00+00:00'}))
+    (snapdir / 'Race_1_Auto_Scoring.csv').write_text('sealed')
     rows = [{'horse_no': i, 'horse_name': str(i), 'ability_score': i} for i in range(1, 6)]
-    created = datetime(2026, 12, 15, 22, tzinfo=timezone.utc)
-    start = datetime(2026, 12, 16, 3, tzinfo=timezone.utc)
+    created = datetime(2026, 12, 17, 22, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 18, 3, tzinfo=timezone.utc)
     core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, created, start),
                            load_prediction_rows=lambda *a: {1: rows})
     mp = b.model_probability
@@ -62,7 +64,7 @@ def test_preview_missing_price_and_shared_calculation(tmp_path, monkeypatch):
              'status': 'OPEN', 'inplay': False, 'runners': [{'id': i, 'status': 'ACTIVE', 'back': 5, 'lay': 5} for i in range(1, 6)]}
     (logs / 'snapshots.jsonl').write_text(json.dumps(quote) + '\n')
     data = preview.build_preview(start - timedelta(minutes=5), data_root=tmp_path, log_root=logs.parent)
-    win, place, sb = data['races']
+    win, place, sb, _ = data['races']
     sealed_quote = b.betfair_files(logs.parent, day, 'Venue', 1, [x['horse_name'] for x in rows])
     calculated = b.compute_stage2('bf_t10', {'day': day, 'prior': [], 'params': params, 'predictions': [], 'results': [], 'log_root': logs.parent},
                                   {'rows': rows, 'number': 1, 'venue': 'Venue', 'created': created}, start)
@@ -75,7 +77,7 @@ def test_preview_missing_price_and_shared_calculation(tmp_path, monkeypatch):
     (logs / 'catalogue.jsonl').write_text(json.dumps(cat) + '\n' + json.dumps(place_cat) + '\n')
     place_quote = {**quote, 'market': 'place', 'winners': 2}
     (logs / 'snapshots.jsonl').write_text(json.dumps(quote) + '\n' + json.dumps(place_quote) + '\n')
-    _, place, _ = preview.build_preview(start - timedelta(minutes=5), data_root=tmp_path, log_root=logs.parent)['races']
+    _, place, _, _ = preview.build_preview(start - timedelta(minutes=5), data_root=tmp_path, log_root=logs.parent)['races']
     sealed_place = b.betfair_place_files(logs.parent, day, 'Venue', 1, [x['horse_name'] for x in rows])
     expected = b.compute_stage2('bf_place_t10', {'day': day, 'prior': [], 'predictions': [], 'results': [], 'log_root': logs.parent},
                                 {'rows': rows, 'number': 1, 'venue': 'Venue', 'created': created}, start)
@@ -107,23 +109,23 @@ def test_preview_file_is_not_consumed_by_forward_tracker_or_fit():
                        and 'AU_Benter_Preview' in node.value for node in ast.walk(tree)), str(path)
 
 
-def _sealed_fixture(module, tmp_path, monkeypatch, suspended=False):
-    day = '2026-12-16'
+def _sealed_fixture(module, tmp_path, monkeypatch, suspended=False, expected_written=4):
+    day = '2026-12-16' if expected_written == 2 else '2026-12-18'
     meeting = tmp_path / (day + ' Venue Race 1-1')
-    snapdir = meeting / 'snapshot'
+    snapdir = meeting / ('snapshot' if expected_written == 2 else '_prediction_snapshots/snapshot')
     snapdir.mkdir(parents=True)
-    (snapdir / 'manifest.json').write_text('{}')
+    (snapdir / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-17T22:00:00+00:00'}) if expected_written != 2 else '{}')
     (snapdir / 'Race_1_Auto_Scoring.csv').write_text('sealed')
     rows = [{'horse_no': i, 'horse_name': f'Horse {i}', 'ability_score': i} for i in range(1, 6)]
     odds = {str(i): {'Sportsbet-FixedWin': 5, 'Sportsbet-FixedPlace': 2.5} for i in range(1, 6)}
-    (meeting / 'Odds.json').write_text(json.dumps({'snapshots': [{'captured_at': '2026-12-16T10:00:00+11:00', 'races': {'1': odds}}]}))
+    (meeting / 'Odds.json').write_text(json.dumps({'date': day, 'venue': 'Venue', 'snapshots': [{'captured_at': day + 'T10:00:00+11:00', 'races': {'1': odds}}]}))
     logs = tmp_path / 'logs' / day
     logs.mkdir(parents=True)
-    start = '2026-12-16T03:00:00+00:00'
+    start = day + 'T03:00:00+00:00'
     runners = [{'id': i, 'name': f'Horse {i}'} for i in range(1, 6)]
     win = {'type': 'WIN', 'market': 'win', 'event_id': 'e', 'venue': 'Venue', 'name': 'R1', 'start': start, 'runners': runners}
     (logs / 'catalogue.jsonl').write_text('\n'.join(map(json.dumps, [win, {**win, 'type': 'PLACE', 'market': 'place'}])) + '\n')
-    quote = {'start': start, 'ts': datetime(2026, 12, 16, 2, 49, tzinfo=timezone.utc).timestamp() * 1000,
+    quote = {'start': start, 'ts': datetime.fromisoformat(day + 'T02:49:00+00:00').timestamp() * 1000,
              'status': 'OPEN', 'inplay': False, 'winners': 2,
              'runners': [{'id': i, 'status': 'ACTIVE', 'back': 5, 'lay': 5} for i in range(1, 6)]}
     (logs / 'snapshots.jsonl').write_text('\n'.join(json.dumps({**quote, 'market': market}) for market in ('win', 'place')) + '\n')
@@ -131,7 +133,7 @@ def _sealed_fixture(module, tmp_path, monkeypatch, suspended=False):
         with (logs / 'snapshots.jsonl').open('a') as fh:
             for market in ('win', 'place'):
                 fh.write(json.dumps({**quote, 'market': market, 'status': 'SUSPENDED', 'ts': quote['ts'] + 30000}) + '\n')
-    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, datetime(2026, 12, 15, 22, tzinfo=timezone.utc), datetime(2026, 12, 16, 2, tzinfo=timezone.utc)),
+    core = SimpleNamespace(select_prerace_snapshot=lambda *a: (snapdir, datetime.fromisoformat(('2026-12-15' if expected_written == 2 else '2026-12-17') + 'T22:00:00+00:00'), datetime.fromisoformat(day + 'T02:00:00+00:00')),
                            load_prediction_rows=lambda *a: {1: rows}, find_existing_results_file=lambda *a: None)
     mp = module.model_probability
     monkeypatch.setattr(mp, '_core', lambda: core)
@@ -144,22 +146,30 @@ def _sealed_fixture(module, tmp_path, monkeypatch, suspended=False):
     monkeypatch.setattr(mp, 'params_before', lambda *a, **kw: params)
     monkeypatch.setattr(mp, 'top2_params_before', lambda *a, **kw: params)
     output = tmp_path / 'out'
-    assert module.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)['written'] == 4
+    assert module.run_day(day, data_root=tmp_path, output_root=output, log_root=logs.parent)['written'] == expected_written
     return (output / 'AU_Benter_Stage2.jsonl').read_bytes().replace(str(tmp_path).encode(), b'<ROOT>')
 
 
 def test_sealed_bytes_match_before_refactor(tmp_path, monkeypatch):
-    actual = _sealed_fixture(b, tmp_path, monkeypatch)
+    actual = _sealed_fixture(b, tmp_path, monkeypatch, expected_written=2)
     expected = Path(__file__).with_name('fixtures') / 'au_benter_stage2_before.jsonl'
-    assert actual == expected.read_bytes()
+    _assert_bf_unchanged(actual, expected.read_bytes())
+
+
+def _assert_bf_unchanged(actual, expected):
+    actual_lines = {json.loads(line)['arm']: line for line in actual.splitlines()}
+    old_lines = {json.loads(line)['arm']: line for line in expected.splitlines()}
+    for arm in ('bf_t10', 'bf_place_t10'):
+        assert actual_lines[arm] == old_lines[arm]
+    assert set(actual_lines) == {'bf_t10', 'bf_place_t10'}
 
 
 def test_suspended_sealed_bytes_and_preview_match(tmp_path, monkeypatch):
-    actual = _sealed_fixture(b, tmp_path, monkeypatch, suspended=True)
+    actual = _sealed_fixture(b, tmp_path, monkeypatch, suspended=True, expected_written=2)
     expected = Path(__file__).with_name('fixtures') / 'au_benter_stage2_suspended_before.jsonl'
-    assert actual == expected.read_bytes()
+    _assert_bf_unchanged(actual, expected.read_bytes())
     sealed = {row['arm']: row for row in map(json.loads, actual.splitlines())}
-    assert len(sealed) == 4
+    assert len(sealed) == 2
     now = datetime(2026, 12, 16, 2, 55, tzinfo=timezone.utc)
     visible = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')['races']
     for item in visible:
@@ -170,11 +180,11 @@ def test_suspended_sealed_bytes_and_preview_match(tmp_path, monkeypatch):
 
 def test_sportsbet_preview_uses_single_read_and_no_future_price(tmp_path, monkeypatch):
     _sealed_fixture(b, tmp_path, monkeypatch)
-    path = next(tmp_path.glob('2026-12-16*/Odds.json'))
+    path = next(tmp_path.glob('2026-12-18*/Odds.json'))
     data = json.loads(path.read_text())
-    data['snapshots'].append({'captured_at': '2026-12-16T10:11:00+11:00', 'races': {'1': {
+    data['snapshots'].append({'captured_at': '2026-12-18T10:11:00+11:00', 'races': {'1': {
         str(i): {'Sportsbet-FixedPlace': 1.5 if i == 1 else 4} for i in range(1, 6)}}})
-    data['snapshots'].append({'captured_at': '2026-12-16T10:30:00+11:00', 'races': {'1': {
+    data['snapshots'].append({'captured_at': '2026-12-18T10:30:00+11:00', 'races': {'1': {
         str(i): {'Sportsbet-FixedPlace': 9} for i in range(1, 6)}}})
     path.write_text(json.dumps(data))
     original = Path.read_bytes
@@ -184,12 +194,12 @@ def test_sportsbet_preview_uses_single_read_and_no_future_price(tmp_path, monkey
             reads.append(p)
         return original(p)
     monkeypatch.setattr(Path, 'read_bytes', read_bytes)
-    early = preview.build_preview(datetime.fromisoformat('2026-12-16T10:00:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')['races'][2]
+    early = preview.build_preview(datetime.fromisoformat('2026-12-18T10:00:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')['races'][2]
     assert len(reads) == 1
-    assert early['quote_at'] == '2026-12-16T10:00:00+11:00'
+    assert early['quote_at'] == '2026-12-18T10:00:00+11:00'
     assert early['runners'][0]['pi'] == pytest.approx(0.4)
-    later = preview.build_preview(datetime.fromisoformat('2026-12-16T10:31:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')['races'][2]
-    assert later['quote_at'] == '2026-12-16T10:11:00+11:00'
+    later = preview.build_preview(datetime.fromisoformat('2026-12-18T10:31:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')['races'][2]
+    assert later['quote_at'] == '2026-12-18T10:11:00+11:00'
     assert later['runners'][0]['pi'] != pytest.approx(0.4)
 
 
@@ -238,33 +248,114 @@ def test_logger_preview_is_detached(monkeypatch):
 
 def test_sportsbet_early_race_uses_t_minus_ten(tmp_path, monkeypatch):
     _sealed_fixture(b, tmp_path, monkeypatch)
-    path = next(tmp_path.glob('2026-12-16*/Odds.json'))
+    path = next(tmp_path.glob('2026-12-18*/Odds.json'))
     data = json.loads(path.read_text())
-    data['snapshots'].append({'captured_at': '2026-12-16T10:28:00+11:00', 'races': {'1': {
+    data['snapshots'].append({'captured_at': '2026-12-18T10:28:00+11:00', 'races': {'1': {
         str(i): {'Sportsbet-FixedPlace': 1.5 if i == 1 else 4} for i in range(1, 6)}}})
     path.write_text(json.dumps(data))
-    catalogue = tmp_path / 'logs' / '2026-12-16' / 'catalogue.jsonl'
+    catalogue = tmp_path / 'logs' / '2026-12-18' / 'catalogue.jsonl'
     cats = [json.loads(line) for line in catalogue.read_text().splitlines()]
     for cat in cats:
-        cat['start'] = '2026-12-16T10:35:00+11:00'
+        cat['start'] = '2026-12-18T10:35:00+11:00'
     catalogue.write_text('\n'.join(map(json.dumps, cats)) + '\n')
-    sb = preview.build_preview(datetime.fromisoformat('2026-12-16T10:29:00+11:00'),
+    sb = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
                                data_root=tmp_path, log_root=tmp_path / 'logs')['races'][2]
     assert sb['locked']
-    assert sb['quote_at'] == '2026-12-16T10:00:00+11:00'
+    assert sb['quote_at'] == '2026-12-18T10:00:00+11:00'
     assert sb['runners'][0]['pi'] == pytest.approx(0.4)
 
 
 def test_race_without_unique_start_is_not_previewed(tmp_path, monkeypatch):
     """冇唯一 WIN catalogue（開跑時間未知）就唔預覽，截點唔准退返 now（Astra r3）。"""
     _sealed_fixture(b, tmp_path, monkeypatch)
-    catalogue = tmp_path / 'logs' / '2026-12-16' / 'catalogue.jsonl'
+    catalogue = tmp_path / 'logs' / '2026-12-18' / 'catalogue.jsonl'
     cats = [json.loads(line) for line in catalogue.read_text().splitlines()]
     catalogue.write_text('\n'.join(map(json.dumps, [c for c in cats if c.get('type') != 'WIN'])) + '\n')
-    out = preview.build_preview(datetime.fromisoformat('2026-12-16T10:29:00+11:00'),
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
                                 data_root=tmp_path, log_root=tmp_path / 'logs')
     assert out['races'] == []
     catalogue.write_text('\n'.join(map(json.dumps, cats + [c for c in cats if c.get('type') == 'WIN'])) + '\n')
-    out = preview.build_preview(datetime.fromisoformat('2026-12-16T10:29:00+11:00'),
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
                                 data_root=tmp_path, log_root=tmp_path / 'logs')
     assert out['races'] == []
+
+
+def test_sb_seal_preview_same_snapshot_and_single_read(tmp_path, monkeypatch):
+    import hashlib
+
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    path = next(tmp_path.glob('2026-12-18*/Odds.json'))
+    def snapshot(clock, win, place):
+        return {'captured_at': f'2026-12-18T{clock}:00+11:00', 'races': {'1': {
+            str(i): {'Sportsbet-FixedWin': win if i == 1 else 5,
+                     'Sportsbet-FixedPlace': place if i == 1 else 2.5} for i in range(1, 6)}}}
+    snaps = [snapshot('10:10', 2, 1.5), snapshot('10:25', 3, 2), snapshot('10:28', 8, 4)]
+    raw = json.dumps({'date': '2026-12-18', 'venue': 'Venue', 'snapshots': snaps}).encode()
+    path.write_bytes(raw)
+    catalogue = tmp_path / 'logs' / '2026-12-18' / 'catalogue.jsonl'
+    cats = [json.loads(line) for line in catalogue.read_text().splitlines()]
+    for cat in cats:
+        cat['start'] = '2026-12-18T10:35:00+11:00'
+    catalogue.write_text('\n'.join(map(json.dumps, cats)) + '\n')
+    original = Path.read_bytes
+    reads = []
+    def read_bytes(p):
+        if p == path:
+            reads.append(p)
+            if len(reads) > 1:
+                return b'{}'
+        return original(p)
+    monkeypatch.setattr(Path, 'read_bytes', read_bytes)
+    output = tmp_path / 'new_out'
+    b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=tmp_path / 'logs')
+    assert len(reads) == 1
+    records = {r['arm']: r for r in map(json.loads, (output / 'AU_Benter_Stage2.jsonl').read_text().splitlines())}
+    digest = hashlib.sha256(json.dumps(snaps[1], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    for arm, price in [('sb_early', 3), ('sb_place_early', 2)]:
+        row = records[arm]
+        assert row['source']['captured_at'] == snaps[1]['captured_at']
+        assert row['source']['prices']['Horse 1'] == price
+        assert row['sb_snapshot_sha256'] == digest
+        assert row['odds_file_sha256'] == hashlib.sha256(raw).hexdigest()
+        assert row['source']['odds_file_bytes'] == len(raw)
+    reads.clear()
+    visible = preview.build_preview(datetime.fromisoformat('2026-12-18T10:30:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')
+    sb = next(r for r in visible['races'] if r['arm'] == 'sb_place_early')
+    assert len(reads) == 1
+    assert sb['quote_at'] == snaps[1]['captured_at']
+    assert {r['name']: r['pi'] for r in sb['runners']} == records['sb_place_early']['pi']
+    win = next(r for r in visible['races'] if r['arm'] == 'sb_early')
+    assert win['quote_at'] == snaps[1]['captured_at']
+    assert {r['name']: r['pi'] for r in win['runners']} == records['sb_early']['pi']
+
+
+def test_older_sb_snapshot_duplicate_numbers_skips_both_arms(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    original = b.select_sb_scoring_snapshot
+    def duplicate(*args):
+        snap, created, races = original(*args)
+        rows = [dict(row) for row in races[1]]
+        rows[1]['horse_no'] = rows[0]['horse_no']
+        return snap, created, {1: rows}
+    monkeypatch.setattr(b, 'select_sb_scoring_snapshot', duplicate)
+    output = tmp_path / 'duplicate_out'
+    b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=tmp_path / 'logs')
+    records = [json.loads(line) for line in (output / 'AU_Benter_Stage2.jsonl').read_text().splitlines()]
+    assert {row['arm'] for row in records} == {'bf_t10', 'bf_place_t10'}
+    visible = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'), data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert not any(row['arm'].startswith('sb_') for row in visible['races'])
+
+
+@pytest.mark.parametrize('duplicate', [False, True])
+def test_sb_seal_requires_unique_start(tmp_path, monkeypatch, duplicate):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    catalogue = tmp_path / 'logs' / '2026-12-18' / 'catalogue.jsonl'
+    cats = [json.loads(line) for line in catalogue.read_text().splitlines()]
+    wins = [c for c in cats if c['type'] == 'WIN']
+    cats = cats + wins if duplicate else [c for c in cats if c['type'] != 'WIN']
+    catalogue.write_text('\n'.join(map(json.dumps, cats)) + '\n')
+    output = tmp_path / 'no_start'
+    b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=tmp_path / 'logs')
+    predictions = output / 'AU_Benter_Stage2.jsonl'
+    records = [json.loads(line) for line in predictions.read_text().splitlines()] if predictions.exists() else []
+    assert not any(r['arm'] in ('sb_early', 'sb_place_early') for r in records)
