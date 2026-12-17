@@ -15,14 +15,14 @@ def test_same_day_before_cutoff_and_power(tmp_path):
     path = tmp_path / 'Odds.json'
     def snap(at, odds):
         return {'captured_at': at, 'races': {'1': {str(i): {'Sportsbet-FixedWin': x} for i, x in enumerate(odds, 1)}}}
-    path.write_text(json.dumps({'snapshots': [snap('2026-11-19T10:00:00+11:00', [2, 3, 4, 5]),
+    path.write_text(json.dumps({'date': '2026-11-20', 'venue': 'Venue', 'snapshots': [snap('2026-11-19T10:00:00+11:00', [2, 3, 4, 5]),
                          snap('2026-11-20T10:00:00+11:00', [2, 3, 4, 5]),
                          snap('2026-11-20T10:30:00+11:00', [2, 3, 4, 5])]}))
     start = datetime(2026, 11, 20, 10, 35, tzinfo=ZoneInfo('Australia/Sydney'))
-    actual = exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4], start)
+    actual = exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4], start, 'Venue')
     assert actual == pytest.approx(exotic.devig.power([2, 3, 4, 5]).probabilities)
-    assert exotic.early_market(path, '2026-11-21', 1, [1, 2, 3, 4], start) is None
-    assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 9], start) is None
+    assert exotic.early_market(path, '2026-11-21', 1, [1, 2, 3, 4], start, 'Venue') is None
+    assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 9], start, 'Venue') is None
 
 
 def test_probabilities_preserve_mass_and_fit_cutoff():
@@ -204,7 +204,7 @@ def test_stage2_failure_falls_back_and_daily_memo(market_race, monkeypatch):
         result = exotic.race_exotics(meeting, 1, now)
         assert result['status'] == 'ok' and result['source'] == 'early_market'
         assert all(r['p_place'] is not None for r in result['runners'])
-    assert calls == {'collect': 1, 'params': 1, 'fit': 1}
+    assert calls == {'collect': 0, 'params': 1, 'fit': 1}
 
 
 @pytest.mark.parametrize('k', [2, 3])
@@ -230,8 +230,8 @@ def test_incomplete_and_scratched_runners(market_race):
     quote['races']['1']['5']['Sportsbet-FixedWin'] = None
     result = exotic.race_exotics(meeting, 1, now)
     assert result['status'] == 'incomplete_prices' and result['missing_prices'] == ['5']
-    assert result['runners'][0]['name'] == 'Horse One' and result['Exacta'] is None
-    quote['races']['1']['5']['scratched'] = True
+    assert result['Exacta'] is None
+    (meeting / '12-19 Race 1 Racecard.md').write_text('1. Horse One\n2. Horse Two\n3. Horse Three\n4. Horse Four\n5. Horse Five - status:Scratched\n')
     assert exotic.race_exotics(meeting, 1, now)['status'] == 'ok'
 
 
@@ -276,3 +276,79 @@ def test_memory_cache_rejects_future_fit(tmp_path, monkeypatch):
     exotic._FITS[key] = {'status': 'ok', 'fit_until': day}
     monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'not_converged'})
     assert exotic._daily_fit(day, tmp_path)['status'] == 'not_converged'
+
+
+def test_card_scratch_extras_and_future(market_race):
+    import os
+    meeting, now, quote = market_race
+    card = meeting / '12-19 Race 1 Racecard.md'
+    card.write_text('1. One\n2. Two\n3. Three\n4. Four\n5. Five - STATUS:Late Scratching\n')
+    os.utime(card, (now.timestamp() - 1, now.timestamp() - 1))
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['status'] == 'ok' and result['extra_quote_runners'] == ['5']
+    assert {r['no'] for r in result['runners']} == {'1', '2', '3', '4'}
+    os.utime(card, (now.timestamp() + 1, now.timestamp() + 1))
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['field_source'] == 'racecard_after_now'
+    assert len(result['runners']) == 5 and result['runners'][-1]['name'] == 'Five'
+
+
+def test_mismatch_rejected(tmp_path):
+    path = tmp_path / 'Odds.json'
+    path.write_text(json.dumps({'date': '2026-11-20', 'venue': 'Wrong', 'snapshots': []}))
+    start = datetime.fromisoformat('2026-11-20T12:00:00+11:00')
+    assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4], start, 'Venue') is None
+
+
+def test_one_priced_runner_does_not_devig(market_race):
+    meeting, now, quote = market_race
+    quote['races']['1'] = {'1': {'Sportsbet-FixedWin': 2}}
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['reason'] == 'too_few_priced'
+
+
+def test_evidence_memo_invalidates_on_file_change(tmp_path, monkeypatch):
+    path = tmp_path / 'odds.json'
+    path.write_text('one')
+    calls = []
+    monkeypatch.setattr(exotic.stage2, 'load_sb_evidence', lambda p: calls.append(p.read_text()) or {'raw': p.read_text()})
+    exotic._odds_evidence(path)
+    exotic._odds_evidence(path)
+    assert calls == ['one']
+    path.write_text('changed')
+    exotic._odds_evidence(path)
+    assert calls == ['one', 'changed']
+
+
+def test_history_core_reuses_snapshot_and_rows(tmp_path):
+    class Core:
+        def __init__(self):
+            self.calls = []
+        def select_prerace_snapshot(self, *args):
+            self.calls.append('snapshot')
+            return (tmp_path, 1, 2)
+        def load_prediction_rows(self, *args):
+            self.calls.append('rows')
+            return {1: []}
+    base = Core()
+    core = exotic._HistoryCore(base)
+    for _ in range(2):
+        core.select_prerace_snapshot(tmp_path, 'au')
+        core.load_prediction_rows(tmp_path, 'au')
+    assert base.calls == ['snapshot', 'rows']
+
+
+def test_displayed_place_matches_combination_marginal(market_race, monkeypatch):
+    meeting, now, quote = market_race
+    quote['races']['1'] = {str(n): {'Sportsbet-FixedWin': n + 2., 'Sportsbet-FixedPlace': n + 1.5} for n in range(1, 6)}
+    fit = {'status': 'ok', 'fit_until': '2026-12-18', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: fit)
+    result = exotic.race_exotics(meeting, 1, now)
+    runners = result['runners']
+    assert result['status'] == 'ok'
+    assert all(r['p_place_market'] is not None for r in runners)
+    dist = exotic.probabilities([r['no'] for r in runners], [r['p_win'] for r in runners],
+                                [r['p_place_market'] for r in runners], fit, '2026-12-19', place_k=2)
+    for runner in runners:
+        expected = sum(value for pair, value in dist['exacta'].items() if runner['no'] in pair)
+        assert runner['p_place'] == pytest.approx(expected, abs=1e-9)
