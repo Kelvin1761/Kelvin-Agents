@@ -745,3 +745,4 @@
 
 - [EXP-20261217-01：HKJC Benter 入位 shadow](EXP-20261217-01-hkjc-benter-place-shadow.md)
 - [EXP-20261217-02 AU Benter 合併勝率做排名](EXP-20261217-02-au-benter-combined-ranking.md) — dev＋holdout PASS（追市場軌）；同純市場冇分別；Kelvin 決定唔上線（模型權重近零）。
+- [EXP-20261217-03 贏市場 dev 診斷 AU＋HKJC](EXP-20261217-03-beat-market-dev-diagnostics.md) — 殘差／分段 FAIL；AU replay 步速分＝檔位+60 bug；HKJC log f 係數弱正留做假設。
