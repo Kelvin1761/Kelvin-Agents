@@ -581,14 +581,14 @@
 - [EXP-20261115-19](EXP-20261115-19-hkjc-draw-model.md) — HKJC 正式檔位模型：歷史比率取代三級制最多打和（S=80 頂點 −0.00023）；「現有＋逐檔殘差曲線」dev −0.00081 PASS、holdout／terminal 同方向；交 Kelvin forward
 - [EXP-20261116-01](EXP-20261116-01-au-prior-odds-results.md) — AU 上仗賠率（HKJC EXP-20261115-07 嘅 AU 版，Kelvin 批准測）：walk-forward β 上仗 log 賠率 −3.8 分，但 **REJECT ×3**：P Gold −1.02 [−1.96,−0.16]、Good +0.32、冠軍 +0.86；首選更似熱門、頭四覆蓋變窄；只冇往績指示 NDCG CI 全負
 - [EXP-20261116-02](EXP-20261116-02-au-outer-refit-results.md) — AU 外層權重 walk-forward refit（HKJC S 版做法，pace_perf 固定）：**REJECT ×2**：R Gold −0.51、Good −0.78、top5 AUC −0.30 CI 全負；AU 冇 2026-08 前乾淨回放，3,736 場 refit 只加噪音（同 EXP-20260928-02 一致）
-- EXP-20261116-01 HKJC 檔位×跑法＋逐檔曲線上線（dev/holdout PASS）；負磅殘差修正 REJECT；SIP-C 實為檔位修正
+- [EXP-20261116-01](EXP-20261116-01-hkjc-draw-style-live.md) HKJC 檔位×跑法＋逐檔曲線：2026-12-17 按 60 場 forward 退回（Gold／Good Δ 0、NDCG@5 +0.0061）；負磅殘差修正 REJECT；SIP-C 實為檔位修正
 - EXP-20261116-03 HKJC 剷走 SIP-C（打和；訊號由檔位×跑法接手）
 - EXP-20261116-04 HKJC 跑法×場地偏差喺 live 上重測 REJECT（β fit 到 0）；跑法多變馬用分佈加權 REJECT，現行平均法唔改
 - EXP-20261115-21 HKJC 晨操特徵篩選（現役馬 1,003 匹、1,696 場）：11 個特徵冇穩定剩餘訊號，唔上線
 - EXP-20261115-22 HKJC 上仗事件報告診斷：走外疊冇遮擋兩段都 +2–4pp；醫療 −2–4pp；冷門有藉口好過乾淨冷門
 - [EXP-20261116-05](EXP-20261116-05-hkjc-weight-residual-ft-and-hiclass.md) — 負磅殘差：段速 FT 負磅換算三個 arm 打和、高班直接修正 H log-loss 跨零，全部 REJECT
 - [EXP-20261116-06](EXP-20261116-06-hkjc-incident-history-live.md) — HKJC 上仗事件報告入分（走外疊冇遮擋 +、醫療 −）：補抓 2019–23 後 dev／holdout PASS（Holm 2），上線＋forward 退回監察
-- [EXP-20261117-06](EXP-20261117-06-hkjc-kelvin-seven-labels.md) — HKJC Kelvin 七個構思：轉場（跑馬地轉沙田草地 −5pp、反方向 +3pp、初次沙田草地／泥地）入分上線（dev −0.00072、holdout −0.00095，Holm 3）；初落班＋同程上過名、騎師揀馬入分唔過 → 標籤；3 歲頂磅、同馬房正次選冇訊號 → 注意
+- [EXP-20261117-06](EXP-20261117-06-hkjc-kelvin-seven-labels.md) — HKJC Kelvin 七個構思：轉場組件 2026-12-17 按 60 場 forward 退回（Gold +1.67pp、Good Δ 0、NDCG@5 +0.0077）；初落班＋同程上過名、騎師揀馬入分唔過 → 標籤；3 歲頂磅、同馬房正次選冇訊號 → 注意
 - [EXP-20261117-09](EXP-20261117-09-hkjc-awt-transitions-trainer.md) — HKJC 泥地轉場四方向入分 dev −0.00015 跨零 REJECT（β 穩定，維持標籤）；練馬師×泥地轉場：蔡約翰冇訊號，容天鵬 +6.2pp 兩段一致 → 練馬師 pattern 標籤
 - [EXP-20261117-08](EXP-20261117-08-hkjc-ranking-scenario.md) — HKJC 排名表重做（騎練、檔位、跑法、全部標籤、開跑前賠率）＋情境（利咩跑法／欄；強偏差日 ±10pp ≈ ±8.7 分；即場偏差只持續約兩成 → ×0.2）；全場重點改結構化、寫馬名
 - [EXP-20261117-07](EXP-20261117-07-hkjc-refit-ablation-trackwork-battlefield.md) — HKJC J1 逐個拎走（老馬贏後唯一單獨顯著、匆匆再出有害 → 精簡版 forward）；現行權重 refit AUC +0.0031 但 log-loss 跨零 REJECT；晨操×出賽頻率冇訊號；戰場全景 6 季跑法／檔位表

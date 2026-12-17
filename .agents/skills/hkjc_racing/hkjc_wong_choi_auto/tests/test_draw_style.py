@@ -1,6 +1,7 @@
 """檔位 × 跑法組件（EXP-20261116-01）：只用嚴格早過今仗嘅跑法、≥2 仗先有跑法、場內置中、退回開關、shadow 同步。"""
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -39,6 +40,7 @@ class DrawStyleTest(unittest.TestCase):
         self.assertAlmostEqual(sum(adj.values()), 0.0, places=9)
         self.assertGreater(adj["1"], adj["12"])        # 沙田短途後上馬：內檔好過外檔
 
+    @patch.object(ds, "ENABLED", True)
     def test_apply_updates_raw_and_shadows_and_revert(self):
         hs = {"1": horse("L001", 1), "2": horse("L002", 12)}
         self.assertEqual(ds.apply(hs, CTX, TABLE), 2)
@@ -54,6 +56,7 @@ class DrawStyleTest(unittest.TestCase):
 
 
 
+@patch.object(ds, "ENABLED", True)
 class DrawTagTest(unittest.TestCase):
     """Kelvin 2026-11-17：檔位只出一個「內檔／中檔／外檔 優勢／劣勢」chip；跑法唔夾檔位另出扣分位。"""
 

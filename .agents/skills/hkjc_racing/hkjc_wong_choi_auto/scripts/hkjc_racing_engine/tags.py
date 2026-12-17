@@ -386,7 +386,9 @@ def _hist(horse: dict) -> list[dict]:
 
 def _surface_move_tags(horse: dict, auto: dict) -> list[dict]:
     """轉場（EXP-20261117-06）：入分嘅四種寫埋影響；其他方向按回放殘差顯示（未入分）。"""
-    from .surface_move import BETA, LABEL, SURFACE_NAME
+    from .surface_move import BETA, LABEL, SURFACE_NAME, ENABLED
+    if not ENABLED:
+        return []
     out = []
     mv = auto.get("surface_move") or {}
     parts = [LABEL[k] for k in BETA if mv.get(k)]
@@ -930,7 +932,8 @@ def _style_vs_band(det: dict) -> float:
 def _draw_tags(horse: dict, auto: dict, field_dim_mean: float = 0.0) -> list[dict]:
     """field_dim_mean：全場檔位分影響（原始尺）平均。排名只睇同場比較，所以檔位分要對全場平均先講優／劣勢——
     以前對固定中心 63 計，令「檔位中性」嘅中檔馬都出「劣勢」（Kelvin 2026-11-22）。逐檔修正、跑法×檔位本身已場內置中。"""
-    det = auto.get("draw_style_detail") or {}
+    from .draw_style import ENABLED
+    det = (auto.get("draw_style_detail") or {}) if ENABLED else {}
     try:
         d = int(horse.get("barrier") or horse.get("draw") or det.get("draw") or 0)
     except (TypeError, ValueError):
@@ -956,8 +959,9 @@ def _draw_tags(horse: dict, auto: dict, field_dim_mean: float = 0.0) -> list[dic
         good = total > 0
         named_here = style_named and not misfit and (style_part > 0) == good
         label = f"{_BAND_WORD[band]}{style if named_here else ''}{'優勢' if good else '劣勢'}（{d}檔）"
-        why = (f"{dim_why + '。' if dim_why else ''}組成（原始分，對全場平均）：檔位分 {dim:+.1f}、{place} {d} 檔歷史修正 {curve_part:+.1f}"
-               + ("" if misfit else f"、跑法×檔位 {style_part:+.1f}") + f"。{basis}"
+        why = (f"{dim_why + '。' if dim_why else ''}組成（原始分，對全場平均）：檔位分 {dim:+.1f}"
+               + (f"、{place} {d} 檔歷史修正 {curve_part:+.1f}" if ENABLED else "")
+               + (f"、跑法×檔位 {style_part:+.1f}" if ENABLED and not misfit else "") + f"。{basis if ENABLED else ''}"
                + ("呢段檔位對呢個跑法特別有利／不利，所以寫埋跑法名。" if named_here else ""))
         out.append(_tag("draw", label, "good" if good else "bad", why=why, scored=True, impact=round(total, 2)))
     if misfit:
