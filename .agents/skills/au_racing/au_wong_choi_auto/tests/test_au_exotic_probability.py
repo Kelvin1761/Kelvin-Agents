@@ -1,4 +1,6 @@
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import sys
 from pathlib import Path
 
@@ -16,17 +18,18 @@ def test_same_day_before_cutoff_and_power(tmp_path):
     path.write_text(json.dumps({'snapshots': [snap('2026-11-19T10:00:00+11:00', [2, 3, 4, 5]),
                          snap('2026-11-20T10:00:00+11:00', [2, 3, 4, 5]),
                          snap('2026-11-20T10:30:00+11:00', [2, 3, 4, 5])]}))
-    actual = exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4])
+    start = datetime(2026, 11, 20, 10, 35, tzinfo=ZoneInfo('Australia/Sydney'))
+    actual = exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 4], start)
     assert actual == pytest.approx(exotic.devig.power([2, 3, 4, 5]).probabilities)
-    assert exotic.early_market(path, '2026-11-21', 1, [1, 2, 3, 4]) is None
-    assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 9]) is None
+    assert exotic.early_market(path, '2026-11-21', 1, [1, 2, 3, 4], start) is None
+    assert exotic.early_market(path, '2026-11-20', 1, [1, 2, 3, 9], start) is None
 
 
 def test_probabilities_preserve_mass_and_fit_cutoff():
     fit = {'fit_until': '2026-11-19', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
     dist = exotic.probabilities([1, 2, 3, 4, 5], [.3, .25, .2, .15, .1], None, fit, '2026-11-20')
-    for rows in dist.values():
-        assert sum(rows.values()) == pytest.approx(1)
+    for name, rows in dist.items():
+        assert sum(rows.values()) == pytest.approx(3 if name == 'duet' else 1)
     assert len(exotic.top_five(dist['quinella'])) == 5
     with pytest.raises(ValueError, match='strictly prior'):
         exotic.probabilities([1, 2, 3, 4, 5], [.3, .25, .2, .15, .1], None, fit, '2026-11-19')
@@ -41,6 +44,7 @@ def test_fit_excludes_same_day_and_dead_heats(monkeypatch):
     monkeypatch.setattr(exotic, 'fit_lambdas', fit)
     def race(day, positions):
         return {'date': day, 'meeting': day, 'race': 1,
+                'race_start': datetime.fromisoformat(day + 'T12:00:00+11:00'),
                 'field': [{'n': i, 'name': str(i)} for i in range(1, 5)],
                 'results': [{'n': i, 'name': str(i), 'pos': p} for i, p in enumerate(positions, 1)]}
     races = [race('2026-11-18', [1, 2, 3, 4]), race('2026-11-19', [1, 2, 2, 4]),
@@ -68,12 +72,12 @@ def test_cache_key_and_not_converged(tmp_path, monkeypatch):
     first = exotic.cached_fit('2026-11-20', tmp_path, tmp_path)
     assert first['status'] == 'not_converged' and first['n'] == 0
     assert exotic.cached_fit('2026-11-20', tmp_path, tmp_path) == first
-    assert len(calls) == 1
+    assert len(calls) == 2
     path = tmp_path / 'au_exotic_lambda' / '2026-11-20.json'
-    first['key']['code_hash']['exotic_probability.py'] = 'stale'
+    first['key'][2] = 'stale'
     path.write_text(json.dumps(first))
     exotic.cached_fit('2026-11-20', tmp_path, tmp_path)
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 def test_ipf_iteration_limit_raises():
@@ -115,8 +119,8 @@ def test_runtime_ipf_failure_discards_all_combinations(tmp_path, monkeypatch):
     monkeypatch.setattr(exotic.model_probability, 'params_before', lambda *args, **kwargs: {})
     monkeypatch.setattr(exotic.stage2, '_read_rows', lambda *args: [])
     monkeypatch.setattr(exotic.stage2, 'compute_stage2', lambda arm, *args: {'p': ({str(n): 3/8 for n in range(1, 9)} if arm == 'sb_place_early' else {str(n): 1/8 for n in range(1, 9)}), 'k': 3})
-    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
-    def no_convergence(*args):
+    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'fit_until': '2026-12-18', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
+    def no_convergence(*args, **kwargs):
         raise RuntimeError('IPF did not converge')
     monkeypatch.setattr(exotic, 'ipf', no_convergence)
     result = exotic.race_exotics(meeting, 1, now)
@@ -151,7 +155,7 @@ def market_race(tmp_path, monkeypatch):
             return meeting, now, now
     monkeypatch.setattr(exotic.model_probability, '_core', lambda: Core())
     monkeypatch.setattr(exotic.stage2, 'select_sb_scoring_snapshot', lambda *args: None)
-    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
+    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'fit_until': '2026-12-18', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
     return meeting, now, quote
 
 
@@ -187,7 +191,7 @@ def test_stage2_failure_falls_back_and_daily_memo(market_race, monkeypatch):
         return {}
     def fit(*args):
         calls['fit'] += 1
-        return {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+        return {'status': 'ok', 'fit_until': '2026-12-18', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
     monkeypatch.setattr(exotic.model_probability, 'collect', collect)
     monkeypatch.setattr(exotic.model_probability, 'current_model_races', lambda *args: [])
     monkeypatch.setattr(exotic.model_probability, 'model_id', lambda *args: 'test')
@@ -201,3 +205,74 @@ def test_stage2_failure_falls_back_and_daily_memo(market_race, monkeypatch):
         assert result['status'] == 'ok' and result['source'] == 'early_market'
         assert all(r['p_place'] is not None for r in result['runners'])
     assert calls == {'collect': 1, 'params': 1, 'fit': 1}
+
+
+@pytest.mark.parametrize('k', [2, 3])
+def test_joint_marginals_are_consistent(k):
+    nums = [1, 2, 3, 4, 5]
+    win = [.3, .25, .2, .15, .1]
+    place = [.7, .6, .5, .4, .3] if k == 3 else [.55, .5, .4, .3, .25]
+    fit = {'fit_until': '2026-11-19', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    dist = exotic.probabilities(nums, win, place, fit, '2026-11-20', place_k=k)
+    for a in nums:
+        assert sum(dist['exacta'][a, b] for b in nums if b != a) == pytest.approx(win[a-1], abs=1e-9)
+        for b in nums:
+            if b == a: continue
+            assert dist['exacta'][a, b] == pytest.approx(sum(v for (x, y, z), v in dist['trifecta'].items() if (x, y) == (a, b)), abs=1e-9)
+            assert dist['quinella'][tuple(sorted((a,b)))] == pytest.approx(dist['exacta'][a,b] + dist['exacta'][b,a], abs=1e-9)
+    for triple, prob in dist['trifecta'].items():
+        assert sum(v for combo, v in dist['first4'].items() if combo[:3] == triple) == pytest.approx(prob, abs=1e-9)
+
+
+def test_incomplete_and_scratched_runners(market_race):
+    meeting, now, quote = market_race
+    (meeting / '12-19 Race 1 Racecard.md').write_text('1. Horse One (2)\n2. Horse Two (3)\n3. Horse Three (4)\n4. Horse Four (5)\n5. Horse Five (1)\n')
+    quote['races']['1']['5']['Sportsbet-FixedWin'] = None
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['status'] == 'incomplete_prices' and result['missing_prices'] == ['5']
+    assert result['runners'][0]['name'] == 'Horse One' and result['Exacta'] is None
+    quote['races']['1']['5']['scratched'] = True
+    assert exotic.race_exotics(meeting, 1, now)['status'] == 'ok'
+
+
+def test_fit_skips_missing_start(monkeypatch):
+    race = {'date': '2026-11-19', 'meeting': 'x', 'race': 1,
+            'field': [{'n': i, 'name': str(i)} for i in range(1, 5)],
+            'results': [{'n': i, 'name': str(i), 'pos': i} for i in range(1, 5)]}
+    result = exotic.fit_before([race], '2026-11-20', {})
+    assert result['coverage']['missing_race_start'] == 1
+
+
+def test_quote_respects_t_minus_ten(tmp_path):
+    path = tmp_path / 'Odds.json'
+    prices = {str(i): {'Sportsbet-FixedWin': i+1} for i in range(1, 5)}
+    path.write_text(json.dumps({'snapshots': [{'captured_at': '2026-11-20T10:29:00+11:00', 'races': {'1': prices}}]}))
+    start = datetime(2026, 11, 20, 10, 35, tzinfo=ZoneInfo('Australia/Sydney'))
+    assert exotic.early_market(path, '2026-11-20', 1, [1,2,3,4], start) is None
+
+
+def test_disk_cache_isolated_by_root_and_rejects_future_fit(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(exotic, 'historical_races', lambda *args: calls.append(1) or [])
+    monkeypatch.setattr(exotic.early, 'odds_index', lambda *_: {})
+    root1, root2, control = tmp_path / 'a', tmp_path / 'b', tmp_path / 'control'
+    first = exotic.cached_fit('2026-11-20', root1, control)
+    assert len(calls) == 1
+    exotic.cached_fit('2026-11-20', root2, control)
+    assert len(calls) == 2
+    path = control / 'au_exotic_lambda/2026-11-20.json'
+    stale = json.loads(path.read_text())
+    stale.update(status='ok', fit_until='2026-11-20')
+    path.write_text(json.dumps(stale))
+    exotic.cached_fit('2026-11-20', root2, control)
+    assert len(calls) == 3
+    assert first['key'] != stale['key']
+
+
+def test_memory_cache_rejects_future_fit(tmp_path, monkeypatch):
+    day = '2026-11-20'
+    exotic._FITS.clear()
+    key = exotic._cache_key(day, tmp_path)
+    exotic._FITS[key] = {'status': 'ok', 'fit_until': day}
+    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'not_converged'})
+    assert exotic._daily_fit(day, tmp_path)['status'] == 'not_converged'
