@@ -164,6 +164,7 @@ def send_message(
             "ok": False,
             "status": "partial_failure" if sent_targets else "request_failed",
             "sent_parts": sent,
+            "total_parts": len(parts) * len(targets),
             "sent_targets": sent_targets,
             "failed_targets": len(failures),
             "error": failures[0],
@@ -173,6 +174,7 @@ def send_message(
         "ok": True,
         "status": "sent",
         "sent_parts": sent,
+        "total_parts": len(parts) * len(targets),
         "sent_targets": sent_targets,
     }
 

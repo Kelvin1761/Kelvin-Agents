@@ -827,7 +827,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                      else _race_count(root, test.since))
             return {"count": None, "rough_count": rough, "minimum": test.minimum,
                     "status": "stalled" if rough >= test.minimum else "collecting",
-                    "note": f"約 {rough} 場已完賽（未核實配對）" + ("；夠場數但未評估" if rough >= test.minimum else "")}
+                    "note": (f"夠場數（粗數 {rough}）但未評估；未核實配對" if rough >= test.minimum
+                             else f"約 {rough} 場已完賽（未核實配對）")}
         count = paired
         note = "已核實兩臂配對（上次評估）"
         if test.extra.get("count_filter") == "group":
@@ -875,8 +876,13 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
 ICON = {"error": "⚠️", "collecting": "⏳", "ready": "⏰", "stalled": "⚠️", "decided": "✅", "unknown": "❔"}
 
 
-def _verdict_version(item: dict) -> str:
-    return hashlib.sha256(item.get("note", "").encode("utf-8")).hexdigest()
+def _verdict_version(test: ForwardTest, item: dict, state: dict) -> str:
+    tracker = state.get(STATE_KEY) or {}
+    frozen = (tracker.get("judged") or {}).get(test.key) or (state.get(test.state_key) if test.state_key else None) or {}
+    identity = {"key": test.key, "decided_at": frozen.get("decided_at"),
+                "count": frozen.get("count", frozen.get("races", item.get("count"))),
+                "evidence": frozen.get("evidence"), "line": frozen.get("line", item.get("note"))}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _line(test: ForwardTest, item: dict) -> str:
@@ -895,7 +901,7 @@ def _line(test: ForwardTest, item: dict) -> str:
     return text
 
 
-def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
+def section(state: dict, *, root: Path, ledger_path: Path | None, shown_versions: dict | None = None) -> str:
     ledger = _ledger_summary(ledger_path)
     ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
     lines = ["🧪 Forward 測試進度（夠數會另外 Telegram 提你；永遠唔會自動改模型）"]
@@ -908,10 +914,12 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
     for test, item in sorted(items, key=lambda pair: order[pair[1]["status"]]):
         if item.get("needs_decision") and not test.decided:
             pending.append(_line(test, item))
-        elif item["status"] == "decided" and reported.get(test.key) == _verdict_version(item):
+        elif item["status"] == "decided" and reported.get(test.key) == _verdict_version(test, item, state):
             closed += 1
         else:
             lines.append(_line(test, item))
+            if shown_versions is not None and item["status"] == "decided":
+                shown_versions[test.key] = _verdict_version(test, item, state)
         if item.get("verdict") == "tie" and "兩臂排名完全一樣" in item.get("note", ""):
             investigate.append(f"⚠️ {test.label}：兩臂排名完全一樣，可能 arm 冇生效")
     if pending:
@@ -923,16 +931,19 @@ def section(state: dict, *, root: Path, ledger_path: Path | None) -> str:
     return "\n\n" + "\n".join(lines)
 
 
-def mark_weekly_reported(state: dict, *, root: Path, ledger_path: Path | None, reported_state: dict | None = None) -> None:
+def mark_weekly_reported(state: dict, *, root: Path, ledger_path: Path | None,
+                         reported_state: dict | None = None, shown_versions: dict | None = None) -> None:
+    if shown_versions is None:
+        shown_versions = {}
+        section(reported_state if reported_state is not None else state, root=root,
+                ledger_path=ledger_path, shown_versions=shown_versions)
     ledger = _ledger_summary(ledger_path)
-    tracker = state.setdefault(STATE_KEY, {})
-    reported = tracker.setdefault("weekly_reported", {})
+    reported = state.setdefault(STATE_KEY, {}).setdefault("weekly_reported", {})
     for test in tuple(FORWARD_TESTS) + _registered_tests(state):
         item = progress(test, root=root, ledger=ledger, state=state)
-        shown = progress(test, root=root, ledger=ledger, state=reported_state) if reported_state is not None else item
-        if (item["status"] == "decided" and shown == item
-                and (test.decided or not item.get("needs_decision"))):
-            reported[test.key] = _verdict_version(item)
+        if (item["status"] == "decided" and test.key in shown_versions
+                and shown_versions[test.key] == _verdict_version(test, item, state)):
+            reported[test.key] = shown_versions[test.key]
 
 
 
@@ -967,6 +978,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         rows.append((test, item))
         paired_sent = tracker.setdefault("paired_ready_notified", {})
         pending = tracker.setdefault("paired_pending", {})
+        if "rough_count" in item and item["status"] == "stalled":
+            continue  # 粗數未核實，只喺週報顯示。
         first_decided = item["status"] == "decided" and item.get("first_enough_notify")
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue

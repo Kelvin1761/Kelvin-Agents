@@ -376,11 +376,15 @@ def _run_shadow(cmd, timeout, env_overlay):
     return process.returncode, output
 
 
-def notify(message: str, *, audience: str = "primary") -> bool:
+def notify(message: str, *, audience: str = "primary", require_complete: bool = False) -> bool:
     try:
         result = send_message(message, audience=audience)
         if not result.get("ok"):
             log(f"Telegram warning: {result}")
+        if require_complete:
+            return (result.get("ok") is True and result.get("status") == "sent"
+                    and result.get("total_parts", 0) > 0
+                    and result.get("sent_parts") == result.get("total_parts"))
         return result.get("status") not in {"disabled", "dry_run"} and result.get("sent_parts", 0) > 0
     except Exception as exc:  # noqa: BLE001
         log(f"Telegram warning: {type(exc).__name__}: {exc}")
@@ -2693,21 +2697,16 @@ def run_weekly_forward(state_path: Path) -> int:
                         if key == "first_section_forward_final":
                             first_text = ""
                         # B1 已由 Kelvin 決定；唔再重播舊建議。
-                if (current.get("weekly_forward_pending")
-                        and current.get("weekly_forward_pending") == before.get("weekly_forward_pending")
-                        and current.get("weekly_review_ready")):
-                    current.pop("weekly_forward_pending", None)
-                    current.pop("weekly_review_ready", None)
-                    current["last_weekly_review"] = stamp()
                 save_state(state_path, current)
                 forward_tracker_remind(current, state_path)
                 text = first_text + injury_text
+                reported_versions = {}
                 text += forward_tracker.section(current, root=HK_RACING,
-                                                ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME)
-                reported_state = copy.deepcopy(current)
+                                                ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME,
+                                                shown_versions=reported_versions)
             finally:
                 _clear_holder(lock_path)
-        if notify("📊 HKJC 每週模型 review｜forward" + text):
+        if notify("📊 HKJC 每週模型 review｜forward" + text, require_complete=True):
             with lock_path.open("a", encoding="utf-8") as scheduler_lock:
                 if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
                     raise RuntimeError("weekly-forward 無法保存已報狀態")
@@ -2715,7 +2714,13 @@ def run_weekly_forward(state_path: Path) -> int:
                 try:
                     latest = load_state(state_path)
                     forward_tracker.mark_weekly_reported(latest, root=HK_RACING,
-                        ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, reported_state=reported_state)
+                        ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, shown_versions=reported_versions)
+                    if (latest.get("weekly_forward_pending")
+                            and latest.get("weekly_forward_pending") == before.get("weekly_forward_pending")
+                            and latest.get("weekly_review_ready")):
+                        latest.pop("weekly_forward_pending", None)
+                        latest.pop("weekly_review_ready", None)
+                        latest["last_weekly_review"] = stamp()
                     save_state(state_path, latest)
                 finally:
                     _clear_holder(lock_path)

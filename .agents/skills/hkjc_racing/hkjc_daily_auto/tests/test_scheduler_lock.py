@@ -123,7 +123,7 @@ def test_weekly_reports_concurrent_frozen_decisions_not_replay(tmp_path, monkeyp
     assert sched.run_weekly_forward(path) == sched.EXIT_OK
     assert "新前速" in messages[0] and "新判決" in messages[0]
     assert "舊前速" not in messages[0] and "舊判決" not in messages[0]
-    assert "weekly_forward_pending" not in sched.load_state(path)
+    assert "weekly_forward_pending" in sched.load_state(path)
 
 
 def test_recovery_retries_pending_after_merge_lock_timeout(tmp_path, monkeypatch):
@@ -363,3 +363,23 @@ def test_l200c_fit_runs_outside_scheduler_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(sched.forward_tracker, '_judge_l200c', fit)
     sched.run_l200c_forward(path)
     assert sched.load_state(path)['forward_tracker']['l200c_progress']['l200c_shadow']['count'] == 1
+
+
+def test_weekly_partial_delivery_retries_full_report(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    sched.save_state(path, {"weekly_forward_pending": "p", "weekly_review_ready": True})
+    monkeypatch.setattr(sched, "first_section_forward_section", lambda state: "")
+    monkeypatch.setattr(sched.forward_tracker, "judge_ready", lambda *a, **kw: None)
+    monkeypatch.setattr(sched, "forward_tracker_remind", lambda *a: None)
+    monkeypatch.setattr(sched.forward_tracker, "section", lambda *a, **kw: "\n\n完整週報")
+    sent = []
+    replies = iter([{"ok": False, "status": "partial_failure", "sent_parts": 1, "total_parts": 2},
+                    {"ok": True, "status": "sent", "sent_parts": 2, "total_parts": 2}])
+    monkeypatch.setattr(sched, "send_message", lambda message, **kw: sent.append(message) or next(replies))
+    sched.run_weekly_forward(path)
+    assert sched.load_state(path)["weekly_forward_pending"] == "p"
+    assert "last_weekly_review" not in sched.load_state(path)
+    sched.run_weekly_forward(path)
+    assert sent[0] == sent[1]
+    assert "weekly_forward_pending" not in sched.load_state(path)
+    assert sched.load_state(path)["last_weekly_review"]

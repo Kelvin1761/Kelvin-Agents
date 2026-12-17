@@ -1051,3 +1051,13 @@ def test_exotic_shadow_step_never_breaks_run(tmp_path, monkeypatch):
     monkeypatch.setattr(hkjc_exotic_shadow, 'run_for_meeting', lambda _: {'status': 'no_verified_snapshot'})
     schedule.step_exotic_shadow(tmp_path, 'postrace')
     assert any('no_verified_snapshot' in text and '⚠️' in text for text in messages)
+
+
+def test_notify_complete_requires_all_parts():
+    cases = [({"ok": False, "status": "partial_failure", "sent_parts": 1, "total_parts": 2}, False),
+             ({"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 2}, False),
+             ({"ok": True, "status": "sent", "sent_parts": 2, "total_parts": 2}, True),
+             ({"ok": True, "status": "sent", "sent_parts": 1}, False)]
+    for result, expected in cases:
+        with mock.patch.object(schedule, "send_message", return_value=result):
+            assert schedule.notify("週報", require_complete=True) is expected

@@ -1209,8 +1209,11 @@ def test_unverified_count_and_evaluation_threshold(tmp_path, monkeypatch):
     for i in range(6):
         _meeting(tmp_path, f"2026-11-{12+i:02d}_ShaTin", 11)
     item = tracker.progress(test, root=tmp_path, ledger={}, state={})
-    assert item["status"] == "stalled" and "約 66 場已完賽（未核實配對）" in item["note"]
-    assert "夠場數但未評估" in item["note"]
+    assert item["status"] == "stalled" and "夠場數（粗數 66）但未評估" in item["note"]
+    messages = []
+    tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda msg: messages.append(msg) or True)
+    assert not messages
+    assert "夠場數（粗數 66）但未評估" in tracker.section({}, root=tmp_path, ledger_path=None)
     run, calls = _fake_run((0, 0, 0))
     tracker.judge_ready({}, root=tmp_path, run_cmd=run, harness=Path("h"), python="py", out_dir=tmp_path / "out", stamp=lambda: "now")
     assert len(calls) == 3
@@ -1255,3 +1258,29 @@ def test_unknown_rollback_status_is_not_a_final_judgment(tmp_path):
     item = tracker.progress(test, root=tmp_path, state={}, ledger={test.profile: {
         "active_races": 90, "rollback_gate": {"status": "error"}}})
     assert item["status"] != "decided"
+
+
+@pytest.mark.parametrize("field,value", [("decided_at", "later"), ("count", 61), ("evidence", {"day": "new-sha"})])
+def test_weekly_verdict_identity_changes_even_with_same_text(tmp_path, monkeypatch, field, value):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    frozen = {"line": "相同判決", "count": 60, "decided_at": "today", "evidence": {"day": "old-sha"}}
+    state = {tracker.STATE_KEY: {"judged": {test.key: frozen}}}
+    shown = {}
+    assert "相同判決" in tracker.section(state, root=tmp_path, ledger_path=None, shown_versions=shown)
+    frozen[field] = value
+    tracker.mark_weekly_reported(state, root=tmp_path, ledger_path=None, shown_versions=shown)
+    assert test.key not in state[tracker.STATE_KEY]["weekly_reported"]
+    assert "相同判決" in tracker.section(state, root=tmp_path, ledger_path=None)
+
+
+@pytest.mark.parametrize("field,value", [("decided_at", "later"), ("count", 61), ("evidence", {"day": "new-sha"})])
+def test_reported_verdict_reappears_when_identity_changes(tmp_path, monkeypatch, field, value):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    frozen = {"line": "相同判決", "count": 60, "decided_at": "today", "evidence": {"day": "old-sha"}}
+    state = {tracker.STATE_KEY: {"judged": {test.key: frozen}}}
+    tracker.mark_weekly_reported(state, root=tmp_path, ledger_path=None)
+    assert "相同判決" not in tracker.section(state, root=tmp_path, ledger_path=None)
+    frozen[field] = value
+    assert "相同判決" in tracker.section(state, root=tmp_path, ledger_path=None)
