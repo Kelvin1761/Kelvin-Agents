@@ -2743,7 +2743,7 @@ test("horse card shows the 預計跑法 label from the engine standard (Kelvin 2
   assert.match(html, /平均第 61% 位置/);
   assert.match(html, /2026-10-19 第58%（守中）/);
   assert.match(html, /歷史命中 52\.0%/);
-  assert.match(html, /同檔位×跑法入分同一個標準/);
+  assert.match(html, /依引擎跑法分類標準/);
   assert.doesNotMatch(html, /null|undefined|NaN/);
   assert.equal(renderRunStyleOutlook(null), "");
 });

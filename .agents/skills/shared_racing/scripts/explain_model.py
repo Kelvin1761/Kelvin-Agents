@@ -81,6 +81,11 @@ def load_engine(engine_dir: Path):
         time_module = importlib.import_module(f"{package}.full_time_speed")
         full_time_model = {"gain": time_module.FULL_TIME_SPEED_GAIN, "start": time_module.FULL_TIME_START_DATE}
 
+    disabled_adjustments = set()
+    if package == "hkjc_racing_engine":
+        disabled_adjustments = {name for name in ("draw_style", "surface_move")
+                                if not importlib.import_module(f"{package}.{name}").ENABLED}
+
     weights = dict(scoring.MATRIX_WEIGHTS)
     formulas = {k: list(v) for k, v in matrix_mapper.MATRIX_FORMULAS.items()}
     # Leaves kept only as data columns (AU registry `shown_in_report=False`) stay
@@ -123,7 +128,8 @@ def load_engine(engine_dir: Path):
                                   if k not in hidden),
         "ranking_overlays": tuple(getattr(scoring, "RANKING_OVERLAYS", ()) or ()),
         "ranking_adjustments": tuple(
-            getattr(scoring, "RANKING_ADJUSTMENTS", ()) or ()
+            item for item in (getattr(scoring, "RANKING_ADJUSTMENTS", ()) or ())
+            if item.get("key") not in disabled_adjustments
         ),
         "contract_version": getattr(scoring, "SCORING_CONTRACT_VERSION", None),
         "bands": band_thresholds(scoring),

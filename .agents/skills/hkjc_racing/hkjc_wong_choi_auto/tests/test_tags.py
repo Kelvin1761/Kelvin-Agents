@@ -281,7 +281,9 @@ def _hh(*rows):
     return {"hk_history": [dict(zip(("surface", "class", "distance", "placing", "jockey"), r)) for r in rows]}
 
 
-def test_surface_tags_scored_and_info():
+def test_surface_tags_scored_and_info(monkeypatch):
+    from hkjc_racing_engine import surface_move
+    monkeypatch.setattr(surface_move, "ENABLED", True)
     auto = {"surface_move": {"today": "田草", "hv_to_st": True, "first_st": True}, "surface_move_delta": -3.9}
     t = tags._surface_move_tags({"_data": _hh(("谷草", "4", 1200, 5, "A"))}, auto)
     assert t[0]["label"] == "跑馬地轉沙田草地、初次沙田草地" and t[0]["scored"] and t[0]["tone"] == "bad"
@@ -393,3 +395,16 @@ def test_joint_lock2_chip_only_for_moved_horses(tmp_path):
     assert chip["label"] == "J1 試行 · 第5→3"
     assert "第 3–6" in chip["why"] and "+1.2500" in chip["why"]
     assert not any(t["key"] == "joint_lock2" for items in out["2"].values() for t in items)
+
+
+def test_disabled_components_hide_stale_scored_tags():
+    from hkjc_racing_engine import draw_style, surface_move
+    from unittest.mock import patch
+    auto = {"draw_style_detail": {"group": "STS", "style": "B", "draw": 10, "style_part": -0.9, "curve_part": 0.2},
+            "grade_transparency": {"rows": [{"key": "race_shape", "impact": 1.0}]},
+            "surface_move": {"today": "田草", "hv_to_st": True}, "surface_move_delta": -2.0}
+    with patch.object(draw_style, "ENABLED", False), patch.object(surface_move, "ENABLED", False):
+        draw = tags._draw_tags({"barrier": "10"}, auto)
+        assert len(draw) == 1 and draw[0]["impact"] == 1.0
+        assert "跑法×檔位" not in draw[0]["why"] and "歷史修正" not in draw[0]["why"]
+        assert tags._surface_move_tags({"_data": _hh(("谷草", "4", 1200, 5, "A"))}, auto) == []

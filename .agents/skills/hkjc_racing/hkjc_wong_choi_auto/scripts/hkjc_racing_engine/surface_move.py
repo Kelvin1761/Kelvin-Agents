@@ -13,7 +13,7 @@ raw' = raw + Σ β_k·(f_k − 場均)：
 """
 from __future__ import annotations
 
-ENABLED = True
+ENABLED = False  # Kelvin 2026-12-17 按 forward 判決退回；保留代碼供日後重開。
 BETA = {"hv_to_st": -2.65, "st_to_hv": 1.12, "first_st": -1.70, "first_awt": -2.03}
 LABEL = {"hv_to_st": "跑馬地轉沙田草地", "st_to_hv": "沙田草地轉跑馬地", "first_st": "初次沙田草地", "first_awt": "初次泥地"}
 SURFACES = ("谷草", "田草", "泥地")

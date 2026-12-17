@@ -126,11 +126,6 @@ ul, ol { padding-left:1.5rem; }
 <td>冇上仗 = 場均＋缺失指示；外隊馬中性；冇表 = 不套用</td>
 </tr>
 <tr>
-<td>檔位×跑法修正（EXP-20261116-01） <code>draw_style</code></td>
-<td>β_style·(跑法格值 − 場均) + β_curve·(逐檔格值 − 場均)；跑法格 = 組別 × 慣性跑法（之前最多 6 仗早段位置）× 檔位段，逐檔格 = 組別 × 檔號 × 大場（hkjc_racing_engine/draw_style.py，格值凍結喺 resources/hkjc_draw_style.json）</td>
-<td>冇檔號 = 格值 0；之前少過 2 仗 = 跑法「未知」；冇賽日 = 不套用</td>
-</tr>
-<tr>
 <td>上仗事件報告（EXP-20261116-06） <code>incident_history</code></td>
 <td>β_wide·(上仗走外疊冇遮擋 − 場均) + β_med·(上仗醫療事故 − 場均)；只睇日期嚴格早過今仗嘅最近一仗 HKJC 競賽事件報告（hkjc_racing_engine/incident_history.py）</td>
 <td>上仗冇事件報告／冇上仗 = 當冇旗；外隊馬中性；冇表 = 不套用</td>
@@ -139,11 +134,6 @@ ul, ol { padding-left:1.5rem; }
 <td>大幅增程（EXP-20261117-03；返首本豁免 EXP-20261124-08） <code>distance_move</code></td>
 <td>β·([今仗路程 − 上仗路程 ≥ 400 米] − 場均)，β = −0.926（原始分）；上仗 = HKJC 馬匹頁最近一場香港賽事、日期嚴格早過今仗（hkjc_racing_engine/distance_move.py）</td>
 <td>冇上仗（初出／外隊）= 冇旗；冇今仗路程 = 不套用；大幅減程只顯示、唔入分；以前喺今仗路程 ±100 米上過名或者上上仗／再前一仗跑過 = 返首本，唔當增程</td>
-</tr>
-<tr>
-<td>轉場（EXP-20261117-06） <code>surface_move</code></td>
-<td>Σ β·(旗 − 場均)：跑馬地轉沙田草地 −2.65、沙田草地轉跑馬地 +1.12、初次沙田草地 −1.70、初次泥地 −2.03（原始分）；往績 = HKJC 馬匹頁香港賽事、日期嚴格早過今仗（hkjc_racing_engine/surface_move.py）</td>
-<td>冇香港往績（初出／外隊）= 冇旗；其他轉場方向只顯示、唔入分</td>
 </tr>
 <tr>
 <td>同程上名場地（EXP-20261119-01） <code>same_distance_venue</code></td>
@@ -494,8 +484,8 @@ ul, ol { padding-left:1.5rem; }
 </tr>
 </tbody></table>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-17 21:44 AEDT</code></li>
-<li>Git commit：<code>11fb2164</code></li>
+<ul><li>生成時間：<code>2026-12-18 01:59 AEDT</code></li>
+<li>Git commit：<code>e471524e</code></li>
 <li>Scoring contract：<code>HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1</code></li>
 <li><code>scoring.py</code> 指紋：<code>cc0f29a1e3e5</code></li>
 <li><code>matrix_mapper.py</code> 指紋：<code>a675ec199a4c</code></li>

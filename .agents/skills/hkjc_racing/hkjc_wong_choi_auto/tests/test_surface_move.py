@@ -1,6 +1,7 @@
 """轉場組件（EXP-20261117-06 K2）：谷草／田草／泥地、場內置中、冇往績中性、退回開關。"""
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -32,6 +33,7 @@ class SurfaceMoveTest(unittest.TestCase):
         self.assertTrue(f["first_awt"] and not f["hv_to_st"])
         self.assertFalse(any(sm.flags(horse(), "田草").values()))          # 初出 = 冇旗
 
+    @patch.object(sm, "ENABLED", True)
     def test_apply_centred_shadow_and_disable(self):
         hs = {"1": horse("谷草"), "2": horse("田草")}
         self.assertEqual(sm.apply(hs, {"venue": "沙田", "track": "Turf"}), 2)

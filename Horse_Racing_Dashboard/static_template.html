@@ -7598,7 +7598,7 @@ function renderRunStyleOutlook(outlook) {
   const hit = Number.isFinite(outlook.hit_rate) ? `，歷史命中 ${outlook.hit_rate.toFixed(1)}%` : '';
   const avg = Number.isFinite(outlook.habit) ? `平均第 ${Math.round(outlook.habit * 100)}% 位置；` : '';
   const tip = `近${outlook.runs.length}仗第一個沿途位：${avg}${outlook.runs.map(r => `${r.date} 第${Math.round(r.frac * 100)}%（${r.style}）`).join('、')}`
-    + `${hit}。同檔位×跑法入分同一個標準。`;
+    + `${hit}。依引擎跑法分類標準。`;
   const head = `預計跑法: <strong>${esc(outlook.label)}</strong> · ${esc(outlook.consistency)}`;
   return `<div class="horse-card__run-style" title="${esc(tip)}">🏃 ${head}</div>`;
 }
