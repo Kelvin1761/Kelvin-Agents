@@ -114,7 +114,7 @@ def test_runtime_ipf_failure_discards_all_combinations(tmp_path, monkeypatch):
     monkeypatch.setattr(exotic.model_probability, 'au_model_epoch', lambda: None)
     monkeypatch.setattr(exotic.model_probability, 'params_before', lambda *args, **kwargs: {})
     monkeypatch.setattr(exotic.stage2, '_read_rows', lambda *args: [])
-    monkeypatch.setattr(exotic.stage2, 'compute_stage2', lambda arm, *args: {'p': ({str(n): 3/8 for n in range(1, 9)} if arm == 'sb_place_early' else None), 'k': 3})
+    monkeypatch.setattr(exotic.stage2, 'compute_stage2', lambda arm, *args: {'p': ({str(n): 3/8 for n in range(1, 9)} if arm == 'sb_place_early' else {str(n): 1/8 for n in range(1, 9)}), 'k': 3})
     monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
     def no_convergence(*args):
         raise RuntimeError('IPF did not converge')
@@ -122,3 +122,82 @@ def test_runtime_ipf_failure_discards_all_combinations(tmp_path, monkeypatch):
     result = exotic.race_exotics(meeting, 1, now)
     assert result['status'] == 'ipf_not_converged'
     assert all(result[name] is None for name in ('Q', 'Duet', 'Exacta', 'Trifecta', 'First4'))
+
+@pytest.fixture
+def market_race(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    import au_bsp
+    exotic._DAILY.clear()
+    exotic._FITS.clear()
+    day = '2026-12-19'
+    meeting = tmp_path / (day + ' Venue Race 1-1')
+    meeting.mkdir()
+    odds = meeting / 'Odds.json'
+    odds.write_text('{}')
+    logs = tmp_path / day
+    logs.mkdir()
+    (logs / 'catalogue.jsonl').write_text('{}\n')
+    monkeypatch.setattr(au_bsp, 'LOG_ROOT', tmp_path)
+    monkeypatch.setattr(exotic.model_probability, 'default_root', lambda *_: tmp_path)
+    monkeypatch.setattr(exotic.early, 'odds_index', lambda *_: {meeting.name: odds})
+    monkeypatch.setattr(exotic.stage2, 'load_sb_evidence', lambda *_: {'document': {'date': day, 'venue': 'Venue'}})
+    now = datetime(2026, 12, 19, 10, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(exotic.stage2, 'sb_race_start', lambda *_: now.replace(hour=12))
+    quote = {'captured_at': now, 'races': {'1': {str(n): {'Sportsbet-FixedWin': 5., 'Sportsbet-FixedPlace': 2.} for n in range(1, 6)}}}
+    monkeypatch.setattr(exotic.stage2, 'select_sb_quote', lambda *args, **kwargs: quote)
+    class Core:
+        def select_prerace_snapshot(self, *args):
+            return meeting, now, now
+    monkeypatch.setattr(exotic.model_probability, '_core', lambda: Core())
+    monkeypatch.setattr(exotic.stage2, 'select_sb_scoring_snapshot', lambda *args: None)
+    monkeypatch.setattr(exotic, 'cached_fit', lambda *args: {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6})
+    return meeting, now, quote
+
+
+def test_fallback_excludes_unpriced_and_missing_place(market_race):
+    meeting, now, quote = market_race
+    quote['races']['1']['5']['Sportsbet-FixedWin'] = None
+    del quote['races']['1']['1']['Sportsbet-FixedPlace']
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['status'] == 'ok' and result['source'] == 'early_market'
+    assert {r['no'] for r in result['runners']} == {'1', '2', '3', '4'}
+    assert all(r['p_place'] is None for r in result['runners'])
+    assert result['First4']
+
+
+def test_fallback_too_few_priced(market_race):
+    meeting, now, quote = market_race
+    quote['races']['1']['4']['Sportsbet-FixedWin'] = 1
+    quote['races']['1']['5']['Sportsbet-FixedWin'] = None
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['reason'] == 'too_few_priced'
+
+
+def test_stage2_failure_falls_back_and_daily_memo(market_race, monkeypatch):
+    meeting, now, quote = market_race
+    rows = [{'horse_no': n, 'horse_name': str(n), 'ability_score': 1} for n in range(1, 6)]
+    monkeypatch.setattr(exotic.stage2, 'select_sb_scoring_snapshot', lambda *args: (meeting, now, {1: rows}))
+    calls = {'collect': 0, 'params': 0, 'fit': 0}
+    def collect(*args, **kwargs):
+        calls['collect'] += 1
+        return [], {}
+    def params(*args, **kwargs):
+        calls['params'] += 1
+        return {}
+    def fit(*args):
+        calls['fit'] += 1
+        return {'status': 'ok', 'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    monkeypatch.setattr(exotic.model_probability, 'collect', collect)
+    monkeypatch.setattr(exotic.model_probability, 'current_model_races', lambda *args: [])
+    monkeypatch.setattr(exotic.model_probability, 'model_id', lambda *args: 'test')
+    monkeypatch.setattr(exotic.model_probability, 'au_model_epoch', lambda: None)
+    monkeypatch.setattr(exotic.model_probability, 'params_before', params)
+    monkeypatch.setattr(exotic.stage2, '_read_rows', lambda *args: [])
+    monkeypatch.setattr(exotic.stage2, 'compute_stage2', lambda *args: {'p': None})
+    monkeypatch.setattr(exotic, 'cached_fit', fit)
+    for _ in range(2):
+        result = exotic.race_exotics(meeting, 1, now)
+        assert result['status'] == 'ok' and result['source'] == 'early_market'
+        assert all(r['p_place'] is not None for r in result['runners'])
+    assert calls == {'collect': 1, 'params': 1, 'fit': 1}

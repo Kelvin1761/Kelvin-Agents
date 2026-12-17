@@ -578,8 +578,14 @@ def compute_stage2(arm, meeting, race, cutoff):
     by_name = {x['horse_name']: x for x in rows}
     abilities = {n: float(by_name[n]['ability_score']) for n in pi}
     if arm in ('bf_place_t10', 'sb_place_early'):
-        calibration = (model_probability.top2_params_before(prior, day_s, 'au', warmup=20)
-                       if k == 2 else model_probability.params_before(prior, day_s, 'au', warmup=20))
+        cached_params = meeting.get('_place_params')
+        if cached_params is not None and k in cached_params:
+            calibration = cached_params[k]
+        else:
+            calibration = (model_probability.top2_params_before(prior, day_s, 'au', warmup=20)
+                           if k == 2 else model_probability.params_before(prior, day_s, 'au', warmup=20))
+            if cached_params is not None:
+                cached_params[k] = calibration
         if calibration.get('status') != 'ok':
             return {'source': source, 'pi': pi, 'k': k, 'p': None}
         if not calibration.get('fit_until') or calibration['fit_until'] >= day_s:
