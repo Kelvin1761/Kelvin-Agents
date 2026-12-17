@@ -207,8 +207,49 @@ def top_five(distribution):
             for key, p in sorted(distribution.items(), key=lambda x: (-x[1], x[0]))[:5] if p > 0]
 
 
+# Process-local caches are isolated by data root and by the code that produces them.
+_DAILY = {}
+_FITS = {}
+
+
+def _cache_key(day, root):
+    files = (Path(__file__), Path(stage2.__file__), Path(model_probability.__file__),
+             _SHARED / 'exotic_probability.py', _SHARED / 'devig.py')
+    digest = hashlib.sha256(b''.join(p.read_bytes() for p in files)).hexdigest()
+    return day, str(Path(root).resolve()), digest
+
+
+def _daily_context(day, root, log_root):
+    key = _cache_key(day, root)
+    if key not in _DAILY:
+        history, _ = model_probability.collect('au', root, until=day, fail_offline=True)
+        model = model_probability.model_id('au')
+        prior = model_probability.current_model_races(history, 'au', model, model_probability.au_model_epoch())
+        _DAILY[key] = {'day': day, 'prior': prior,
+                       'params': model_probability.params_before(prior, day, 'au', warmup=20),
+                       'predictions': stage2._read_rows(root / 'AU_Benter_Stage2.jsonl'),
+                       'results': stage2._read_rows(root / 'AU_Benter_Stage2_Results.jsonl'),
+                       'log_root': log_root, 'model_version': model, '_place_params': {}}
+    return _DAILY[key]
+
+
+def _daily_fit(day, root):
+    key = _cache_key(day, root)
+    if key not in _FITS:
+        _FITS[key] = cached_fit(day, root)
+    return _FITS[key]
+
+
+def _valid_price(value):
+    try:
+        return not isinstance(value, bool) and math.isfinite(float(value)) and float(value) > 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def race_exotics(meeting_dir, race_no, now):
-    """Preview a race using only evidence observable by the supplied aware time."""
+    """Preview using a sealed quote, falling back to its priced field."""
+    from au_racing_engine.market_reference import places_paid
     meeting_dir = Path(meeting_dir)
     day = meeting_dir.name[:10]
     result = {'status': 'unavailable', 'source': None, 'lambdas': None, 'runners': [],
@@ -227,75 +268,85 @@ def race_exotics(meeting_dir, race_no, now):
         venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting_dir.name[11:], flags=re.I)
         start = stage2.sb_race_start(catalogue, day, venue, race_no)
         quote = stage2.select_sb_quote(evidence, race_start=start, meeting_day=day, now=now)
-        if not quote or now >= start:
+        if not quote or start is None or now >= start:
             result['reason'] = 'no_eligible_early_quote'
-            return result
-        core = model_probability._core()
-        _, _, cutoff = core.select_prerace_snapshot(meeting_dir, 'au')
-        selected = stage2.select_sb_scoring_snapshot(core, meeting_dir, quote['captured_at'], cutoff) if cutoff else None
-        if not selected:
-            result['reason'] = 'no_eligible_scoring_snapshot'
-            return result
-        _, created, all_rows = selected
-        rows = all_rows.get(int(race_no), all_rows.get(str(race_no), []))
-        if not stage2.valid_scoring_rows(rows):
-            result['reason'] = 'invalid_scoring_field'
             return result
         if (evidence['document'].get('date') != day or
                 stage2.normalise_name(str(evidence['document'].get('venue') or '')) != stage2.normalise_name(venue)):
             result['reason'] = 'odds_meeting_mismatch'
             return result
+        quoted = quote.get('races', {}).get(str(race_no), {})
+        if not isinstance(quoted, dict):
+            quoted = {}
+        priced = {str(n): item for n, item in quoted.items() if isinstance(item, dict)
+                  and _valid_price(item.get('Sportsbet-FixedWin'))}
+        if len(priced) < 4:
+            result['reason'] = 'too_few_priced'
+            return result
+        # Names are not present in Odds.json; use scoring names only as optional labels.
+        rows = []
+        win = place = None
         try:
-            quote_runners = quote['races'][str(race_no)]
-            names_by_no = {str(r['horse_no']): r['horse_name'] for r in rows}
-            number_pi = stage2.market_probs(quote_runners, list(names_by_no))
-            fallback_pi = {names_by_no[n]: float(value) for n, value in number_pi.items()}
-        except (KeyError, TypeError, ValueError):
-            result['reason'] = 'invalid_early_prices'
-            return result
-        history, _ = model_probability.collect('au', root, until=day, fail_offline=True)
-        prior = model_probability.current_model_races(history, 'au', model_probability.model_id('au'), model_probability.au_model_epoch())
-        meeting = {'day': day, 'prior': prior, 'params': model_probability.params_before(prior, day, 'au', warmup=20),
-                   'predictions': stage2._read_rows(root / 'AU_Benter_Stage2.jsonl'),
-                   'results': stage2._read_rows(root / 'AU_Benter_Stage2_Results.jsonl'),
-                   'log_root': LOG_ROOT, 'model_version': model_probability.model_id('au')}
-        race = {'rows': rows, 'number': race_no, 'venue': venue, 'created': created, 'sb_evidence': evidence,
-                'race_start': start, 'now': now}
-        win = stage2.compute_stage2('sb_early', meeting, race, None)
-        place = stage2.compute_stage2('sb_place_early', meeting, race, None)
-        p = win.get('p') or fallback_pi
-        if not p:
-            result['reason'] = 'no_win_probability'
-            return result
-        result['source'] = 'stage2' if win.get('p') else 'early_market'
-        pp = place.get('p')
-        result['runners'] = [{'no': r['horse_no'], 'name': r['horse_name'], 'p_win': float(p[r['horse_name']]),
-                              'p_place': float(pp[r['horse_name']]) if pp and r['horse_name'] in pp else None} for r in rows]
-        fit = cached_fit(day, root)
+            core = model_probability._core()
+            _, _, cutoff = core.select_prerace_snapshot(meeting_dir, 'au')
+            selected = stage2.select_sb_scoring_snapshot(core, meeting_dir, quote['captured_at'], cutoff) if cutoff else None
+            if selected and day >= stage2.SB_V2_SWITCH_DAY:
+                _, created, all_rows = selected
+                rows = all_rows.get(int(race_no), all_rows.get(str(race_no), []))
+                if stage2.valid_scoring_rows(rows):
+                    meeting = _daily_context(day, root, LOG_ROOT)
+                    race = {'rows': rows, 'number': race_no, 'venue': venue, 'created': created,
+                            'sb_evidence': evidence, 'race_start': start, 'now': now}
+                    win = stage2.compute_stage2('sb_early', meeting, race, None)
+                    if win.get('p'):
+                        place = stage2.compute_stage2('sb_place_early', meeting, race, None)
+        except Exception:
+            # A failed stage2 is not a prerequisite for the independent market path.
+            win = place = None
+        names = {str(r['horse_no']): r.get('horse_name') for r in rows if isinstance(r, dict) and 'horse_no' in r}
+        if win and win.get('p') and set(win['p']) == {r['horse_name'] for r in rows}:
+            nums = [str(r['horse_no']) for r in rows]
+            if set(nums) == set(priced):
+                p = {n: float(win['p'][names[n]]) for n in nums}
+                pp = {n: float(place['p'][names[n]]) for n in nums} if place and place.get('p') and set(place['p']) == set(win['p']) else None
+                k = place.get('k') if pp else None
+                result['source'] = 'stage2'
+        if result['source'] is None:
+            nums = list(priced)
+            p = dict(zip(nums, devig.power([float(priced[n]['Sportsbet-FixedWin']) for n in nums],
+                                           allow_underround=True).probabilities))
+            k = places_paid(len(nums))
+            pp = None
+            if k and all(_valid_price(priced[n].get('Sportsbet-FixedPlace')) for n in nums):
+                try:
+                    pp = stage2.place_market_probs({n: float(priced[n]['Sportsbet-FixedPlace']) for n in nums}, k)
+                except (ValueError, TypeError, RuntimeError, OverflowError):
+                    pp = None
+            result['source'] = 'early_market'
+        result['runners'] = [{'no': n, 'name': names.get(n), 'p_win': float(p[n]),
+                              'p_place': float(pp[n]) if pp else None} for n in nums]
+        fit = _daily_fit(day, root)
         if fit['status'] != 'ok':
             result['status'] = 'not_converged'
             return result
         result['lambdas'] = {f'lambda{i}': fit[f'lambda{i}'] for i in (2, 3, 4)}
-        nums = [r['horse_no'] for r in rows]
-        f = np.asarray([p[r['horse_name']] for r in rows], dtype=float)
+        f = np.asarray([p[n] for n in nums], dtype=float)
         gs = [fit[f'lambda{i}'] for i in (2, 3, 4)]
         distributions = {}
-        for k, label in ((2, 'Exacta'), (3, 'Trifecta'), (4, 'First4')):
-            if len(rows) < k:
-                continue
-            order, weights = joint(f, *gs[:k-1])
-            if pp and k == place.get('k'):
-                target = (project_top2 if k == 2 else project_top3)([pp[r['horse_name']] for r in rows], f)
+        for size, label in ((2, 'Exacta'), (3, 'Trifecta'), (4, 'First4')):
+            order, weights = joint(f, *gs[:size-1])
+            if pp and size == k:
+                target = (project_top2 if size == 2 else project_top3)([pp[n] for n in nums], f)
                 weights = ipf(order, weights, f, target)
             distributions[label] = {tuple(nums[i] for i in order_row): float(w) for order_row, w in zip(order, weights)}
-        exacta = distributions.get('Exacta', {})
+        exacta = distributions['Exacta']
         distributions['Q'] = {(a, b): exacta[(a, b)] + exacta[(b, a)] for a, b in itertools.combinations(nums, 2)}
-        if len(rows) >= 8:
+        if len(nums) >= 8:
             duet = {pair: 0. for pair in itertools.combinations(nums, 2)}
+            indexes = {n: i for i, n in enumerate(nums)}
             for combo, value in distributions['Trifecta'].items():
-                for pair in itertools.combinations(nums, 2):
-                    if set(pair).issubset(combo):
-                        duet[pair] += value
+                for pair in itertools.combinations(sorted(combo, key=indexes.get), 2):
+                    duet[pair] += value
             distributions['Duet'] = duet
         for label, values in distributions.items():
             result[label] = [{'combo': list(item['combination']), 'p': item['probability'],
