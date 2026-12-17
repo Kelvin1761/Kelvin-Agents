@@ -10,7 +10,24 @@ WIN/PLA 賠率快照。測試入面好多個 case 直接行呢兩個 function，
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
+
+
+def pytest_configure(config):
+    """喺呢個資料夾入面直接跑 pytest，根目錄 conftest 唔會載入 —— 冇咗資料隔離，
+    `HK_RACING` 會指住真資料根（2026-12-17 一個測試因此覆寫咗真 Forward_Checks）。
+    呢度補載同一個 plugin；由 repo 根跑就已經載咗，唔會重複。"""
+    if config.pluginmanager.hasplugin("wongchoi_test_isolation"):
+        return
+    root = Path(__file__).resolve().parents[5]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import wongchoi_test_isolation
+
+    config.pluginmanager.register(wongchoi_test_isolation, "wongchoi_test_isolation")
 
 
 @pytest.fixture(autouse=True)

@@ -41,13 +41,27 @@ def _hold(lock_path: Path, mode: str = "prerace"):
 
 
 def test_weekly_replay_releases_scheduler_lock_and_serializes_forward(tmp_path, monkeypatch):
+    # 2026-12-17：喺 hkjc_daily_auto/ 入面直接跑 pytest 冇載入根目錄隔離，
+    # HK_RACING 係真資料根；`run_l200c_forward` 讀真資料慢過 5 秒令 wait 逾時，
+    # worker thread 喺 monkeypatch 還原之後繼續跑真 weekly-forward，覆寫咗
+    # 15 個真 Forward_Checks/*/compare.json。所以：路徑全部指 tmp、唔准開子程序、
+    # 唔測嘅 L200C 步驟換走、worker 係 daemon、等待放寬。
+    data_root = tmp_path / "hk_racing"
+    data_root.mkdir()
+    monkeypatch.setattr(sched, "HK_RACING", data_root)
+    monkeypatch.setattr(sched, "EVAL_HARNESS", tmp_path / "no-harness.py")
+    monkeypatch.setenv("WC_HKJC_SCHED_LOG_DIR", str(tmp_path / "logs"))
+    def no_subprocess(*args, **kwargs):
+        raise AssertionError(f"test must not spawn subprocesses: {args!r}")
+    monkeypatch.setattr(sched, "run_cmd", no_subprocess)
+    monkeypatch.setattr(sched, "run_l200c_forward", lambda path: None)
     state_path = tmp_path / "state.json"
     entered, release = threading.Event(), threading.Event()
     messages, result = [], []
     monkeypatch.setattr(sched, "run_weekly", lambda state, path, gate: sched.EXIT_OK)
     def slow_replay(state):
         entered.set()
-        assert release.wait(10)
+        assert release.wait(60)
         state["first_section_forward_final"] = {"line": "決定"}
         return "\n\n前速 forward 原文"
     monkeypatch.setattr(sched, "first_section_forward_section", slow_replay)
@@ -66,15 +80,16 @@ def test_weekly_replay_releases_scheduler_lock_and_serializes_forward(tmp_path, 
         return sched.EXIT_OK
     monkeypatch.setattr(sched, "run_lineup", lineup)
     args = ["--state-file", str(state_path)]
-    worker = threading.Thread(target=lambda: result.append(sched.main(["--mode", "weekly", *args])))
+    worker = threading.Thread(target=lambda: result.append(sched.main(["--mode", "weekly", *args])),
+                              daemon=True)
     worker.start()
     try:
-        assert entered.wait(5)
+        assert entered.wait(60)
         assert sched.main(["--mode", "lineup", *args]) == sched.EXIT_OK
         assert sched.run_weekly_forward(state_path) == sched.EXIT_OK
     finally:
         release.set()
-        worker.join(10)
+        worker.join(60)
     assert not worker.is_alive()
     assert result == [sched.EXIT_OK]
     state = sched.load_state(state_path)
