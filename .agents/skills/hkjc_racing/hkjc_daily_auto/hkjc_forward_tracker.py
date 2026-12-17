@@ -59,7 +59,7 @@ class ForwardTest:
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-17", action="賽日 bootstrap 2,000 次，95% 下界 > 1e-9；上線由 Kelvin 決定"),
-    ForwardTest("benter_stage2", "Benter 第二階段 HKJC shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-16", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
+    ForwardTest("benter_stage2_v2", "Benter 第二階段 HKJC WIN v2 shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-20", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
     ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,
                 since="2026-12-17", action="勝出馬 Δlog-loss 95% 下界大於零建議撤回；由 Kelvin 決定"),
     ForwardTest("fix1213_s", "12-13 同程修正撤回監察", "EXP-20261216-11", "fix1213", 40,
@@ -952,7 +952,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
             print(f"forward 通知失敗：{test.key}: {type(exc).__name__}: {exc}")
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2", "benter_place"} else "場",
+        fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2_v2", "benter_place"} else "場",
                                    status={"unknown": "error"}.get(i["status"], i["status"]),
                                    note=i["note"] or (t.action if i["status"] == "ready" else ""),
                                    verdict=i.get("verdict"))

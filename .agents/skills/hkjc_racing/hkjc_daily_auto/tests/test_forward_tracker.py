@@ -1107,7 +1107,7 @@ def test_foreign_legacy_ready_marker_and_board_unit(tmp_path, monkeypatch):
 
 def test_benter_judges_and_notifies_once(tmp_path, monkeypatch):
     import hkjc_benter_forward as forward
-    t = _test('benter_stage2')
+    t = _test('benter_stage2_v2')
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', (t,))
     monkeypatch.setattr(forward, 'evaluate', lambda *args: {'count': 60, 'rejected_evidence': [],
                         'mean': .1, 'lower_95': .01, 'verdict': 'PASS'})
@@ -1147,3 +1147,24 @@ def test_benter_place_revokes_missing_evidence_and_alerts(tmp_path, monkeypatch)
     run()
     assert t.key not in state[tracker.STATE_KEY]['judged']
     assert len(messages) == 2 and 'evidence_missing' in messages[-1]
+
+
+def test_benter_v2_old_judgement_does_not_block_freeze(tmp_path, monkeypatch):
+    import hkjc_benter_forward as forward
+    t = _test('benter_stage2_v2')
+    tracker_state = {'judged': {'benter_stage2': {'verdict': 'OLD'}}}
+    counts = iter([59, 60, 61])
+    def evaluate(*args):
+        count = next(counts)
+        result = {'count': count, 'rejected_evidence': []}
+        if count >= 60:
+            result.update(mean=.1, lower_95=.01, verdict='PASS')
+        return result
+    monkeypatch.setattr(forward, 'evaluate', evaluate)
+    tracker._judge_benter(t, tracker_state, tmp_path, lambda: 'today')
+    assert tracker_state['benter_progress'][t.key]['count'] == 59
+    tracker._judge_benter(t, tracker_state, tmp_path, lambda: 'tomorrow')
+    tracker._judge_benter(t, tracker_state, tmp_path, lambda: 'later')
+    assert tracker_state['judged']['benter_stage2']['verdict'] == 'OLD'
+    assert tracker_state['judged'][t.key]['count'] == 60
+    assert next(counts) == 61

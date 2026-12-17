@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 from hkjc_result_position import result_position
 
 HK = ZoneInfo("Asia/Hong_Kong")
+WIN_CODE_VERSION = 'hkjc-win-code-v2'
+HKJC_WIN_V2_SWITCH_DAY = '2026-12-20'
 SCRATCH_CODES = frozenset({'WV', 'WV-A', 'WX', 'WX-A', 'SCR'})
 
 
@@ -37,8 +39,10 @@ def timestamp(value: str) -> datetime:
 
 
 def quote_digest(snapshot: dict) -> str:
+    # A bad price in one pool must not prevent the other pool being sealed.
+    # Python's JSON reader accepts NaN/Infinity; preserve them in the digest.
     body = json.dumps(snapshot, sort_keys=True, ensure_ascii=False,
-                      separators=(',', ':'), allow_nan=False).encode('utf-8')
+                      separators=(',', ':'), allow_nan=True).encode('utf-8')
     return hashlib.sha256(body).hexdigest()
 
 
@@ -89,18 +93,38 @@ def select_quote(history: dict, race: int, start: datetime, *, cutoff: datetime 
             'pool': pool}
 
 
+def select_scoring_snapshot(snapshots, quote):
+    """Select the latest verified scoring snapshot no later than the quote."""
+    if not quote:
+        return None
+    at = timestamp(quote['captured_at'])
+    eligible = [item for item in snapshots if item[0] <= at]
+    return max(eligible, key=lambda item: item[0]) if eligible else None
+
+
+def valid_price(price) -> bool:
+    """Shared HKJC WIN/PLA price boundary, including missing values."""
+    if isinstance(price, bool) or not isinstance(price, (int, float)):
+        return False
+    try:
+        return math.isfinite(price) and 1 < price < 999
+    except OverflowError:
+        return False
+
+
 def market_probs(pool: dict, runners: list[str]) -> dict[str, float]:
     """HKJC market_ruler convention: normalize reciprocals of WIN prices."""
     if len(runners) < 2 or len(set(runners)) != len(runners):
         raise ValueError('invalid runner field')
-    quotes = pool['runners']
-    if set(quotes) != set(runners):
-        raise ValueError('quote and field differ')
+    quotes = pool.get('runners')
+    if not isinstance(quotes, dict) or set(quotes) != set(runners):
+        raise ValueError('missing_or_invalid_win_price')
     inverse = []
     for runner in runners:
-        price = quotes[runner]['win']
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 1:
-            raise ValueError('invalid WIN price')
+        entry = quotes[runner]
+        price = entry.get('win') if isinstance(entry, dict) else None
+        if not valid_price(price):
+            raise ValueError('missing_or_invalid_win_price')
         inverse.append(1.0 / price)
     total = sum(inverse)
     return dict(zip(runners, (x / total for x in inverse)))
@@ -305,7 +329,8 @@ def _append_event(path: Path, record: dict) -> bool:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, root: Path) -> dict:
+def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, root: Path,
+                   code_version=WIN_CODE_VERSION) -> dict:
     date.fromisoformat(target_day)
     conflicts = {(r['date'], r['venue'], str(r['race'])) for r in records
                  if r.get('kind') in ('void', 'settle_error')}
@@ -314,7 +339,9 @@ def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, roo
                and (r['date'], r['venue'], str(r['race'])) not in conflicts}
     train = []
     for row in records:
-        if row.get('kind') != 'seal' or row.get('model_version') != model_version or row.get('date', '') >= target_day:
+        if (row.get('kind') != 'seal' or row.get('model_version') != model_version
+                or row.get('code_version') != code_version or row.get('date', '') >= target_day
+                or (code_version == WIN_CODE_VERSION and row.get('date', '') < HKJC_WIN_V2_SWITCH_DAY)):
             continue
         result = results.get((row['date'], row['venue'], str(row['race'])))
         if not result:
@@ -368,6 +395,42 @@ def compute_stage2(arm, meeting, race, cutoff):
     return {'names': names, 'f': f, 'pi': pi, 'p': p, 'quote': quote}
 
 
+def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
+    """Return verified T-10 candidates, excluding races with conflicting post times."""
+    from learning_racing_time import sealed_race_times
+
+    candidates = {}
+    for manifest_path in sorted(snapshot_root.glob('*/manifest.json')) if snapshot_root else []:
+        try:
+            manifest = json.loads(manifest_path.read_bytes())
+            if manifest.get('immutable_prediction_snapshot') is not True:
+                continue
+            created = timestamp(manifest['created_at'])
+            if as_of is not None and created > as_of:
+                continue
+            entries = {x['name']: x['sha256'] for x in manifest['files']}
+            raw = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
+            if hashlib.sha256(raw).hexdigest() != entries['Race_Start_Times.sealed.json']:
+                continue
+            for logic in manifest_path.parent.glob('Race_*_Logic.json'):
+                number = int(logic.name.split('_')[1])
+                logic_bytes = logic.read_bytes()
+                if hashlib.sha256(logic_bytes).hexdigest() != entries[logic.name]:
+                    continue
+                times = sealed_race_times(raw, manifest['created_at'], number)
+                if not times or created > times[0] - timedelta(minutes=10):
+                    continue
+                candidates.setdefault(number, []).append((created, times[0], logic, manifest_path, logic_bytes))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return unambiguous_candidates(candidates) if reject_conflicts else candidates
+
+
+def unambiguous_candidates(candidates):
+    return {number: rows for number, rows in candidates.items()
+            if len({row[1] for row in rows}) == 1}
+
+
 def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict:
     """Seal verified pre-race evidence, then settle against official results."""
     import sys
@@ -376,7 +439,6 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         if str(directory) not in sys.path:
             sys.path.insert(0, str(directory))
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
-    from learning_racing_time import sealed_race_times
     import model_probability as model
 
     meeting = Path(meeting_dir)
@@ -390,32 +452,16 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
     except SnapshotArchiveOffline:
         snapshot_root = None
         report['skipped'].append({'reason': 'snapshot_offline'})
-    races = {}
-    for manifest_path in sorted(snapshot_root.glob('*/manifest.json')) if snapshot_root else []:
-        try:
-            manifest = json.loads(manifest_path.read_bytes())
-            if manifest.get('immutable_prediction_snapshot') is not True:
-                continue
-            created = timestamp(manifest['created_at'])
-            entries = {x['name']: x['sha256'] for x in manifest['files']}
-            raw = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
-            if hashlib.sha256(raw).hexdigest() != entries['Race_Start_Times.sealed.json']:
-                continue
-            for logic in manifest_path.parent.glob('Race_*_Logic.json'):
-                number = int(logic.name.split('_')[1])
-                if hashlib.sha256(logic.read_bytes()).hexdigest() != entries[logic.name]:
-                    continue
-                times = sealed_race_times(raw, manifest['created_at'], number)
-                if times is None or created > times[0] - timedelta(minutes=10):
-                    continue
-                if str(number) not in races or created > races[str(number)][0]:
-                    races[str(number)] = (created, times[0], logic, manifest_path)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
+    all_candidates = scoring_candidates(snapshot_root, reject_conflicts=False)
+    snapshot_candidates = unambiguous_candidates(all_candidates)
+    races = {str(number): max(rows, key=lambda row: row[0])
+             for number, rows in snapshot_candidates.items()}
+    place_races = {str(number): max(rows, key=lambda row: row[0])[:4]
+                   for number, rows in all_candidates.items()}
     if not races and snapshot_root is not None:
         report['skipped'].append({'reason': 'no_post_time'})
     existing = {(r.get('date'), r.get('venue'), str(r.get('race'))) for r in records if r.get('kind') == 'seal'}
-    todo = [(n, data) for n, data in races.items() if (day, venue, n) not in existing]
+    todo = [(n, data) for n, data in races.items() if (day, venue, n) not in existing and day >= HKJC_WIN_V2_SWITCH_DAY]
     if todo:
         try:
             history = json.loads((meeting / 'HKJC_Odds_History.json').read_text(encoding='utf-8'))
@@ -427,22 +473,28 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         except (OSError, ValueError, KeyError, TypeError, SnapshotArchiveOffline) as exc:
             report['skipped'].append({'reason': 'inputs_unavailable', 'detail': str(exc)})
             todo = []
-    for number, (created, post, logic, manifest_path) in todo:
+    for number, (_, post, _, _, _) in todo:
         try:
-            scored = model._hkjc_logic_rows(logic.parent, int(number))
+            quote = select_quote(history, int(number), post)
+            selected = select_scoring_snapshot(snapshot_candidates[int(number)], quote)
+            if selected is None:
+                raise ValueError('no scoring snapshot before quote')
+            created, post, logic, manifest_path, logic_bytes = selected
+            scored = model._hkjc_logic_rows(logic.parent, int(number), verified_bytes=logic_bytes)
             computed = compute_stage2('hkjc_win_t10',
                 {'model': model, 'model_version': model_version, 'prior': prior, 'day': day,
                  'history': history, 'coef': coef},
                 {'scored': scored, 'number': number, 'post': post, 'created': created}, post - timedelta(minutes=10))
             names, f, pi, p, quote = (computed[k] for k in ('names', 'f', 'pi', 'p', 'quote'))
             row = {'kind': 'seal', 'date': day, 'venue': venue, 'race': int(number), 'model_version': model_version,
+                   'code_version': WIN_CODE_VERSION,
                    'snapshot_path': str(logic.parent.resolve()), 'snapshot_sha256': hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
                    'snapshot_ts': created.isoformat(), 'post_time': post.isoformat(),
                    'quote_path': str((meeting / 'HKJC_Odds_History.json').resolve()), 'quote_sha256': quote['sha256'],
                    'quote_ts': quote['captured_at'], 'runners': [{'no': n, 'name': names[n], 'f': f[n], 'pi': pi[n], 'p': p[n]} for n in names], **coef}
             report['sealed'] += int(_append_event(output, row))
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-            report['skipped'].append({'race': int(number), 'reason': str(exc)})
+            report['skipped'].append({'race': int(number), 'arm': 'hkjc_win_t10', 'reason': str(exc)})
     records = _read_records(output)
     result_files = sorted(meeting.glob('*全日賽果.json'))
     if result_files:
@@ -484,7 +536,7 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         except (OSError, ValueError, TypeError, KeyError) as exc:
             report['skipped'].append({'reason': 'invalid_results', 'detail': str(exc)})
     import hkjc_benter_place
-    hkjc_benter_place.run_for_meeting(meeting, day, venue, output, races, model, data_root)
+    hkjc_benter_place.run_for_meeting(meeting, day, venue, output, place_races, model, data_root, report=report)
     return report
 
 

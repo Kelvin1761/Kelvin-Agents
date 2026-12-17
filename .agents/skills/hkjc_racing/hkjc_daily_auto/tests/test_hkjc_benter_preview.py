@@ -87,7 +87,18 @@ def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     monkeypatch.setitem(sys.modules, 'hkjc_benter_stage2', win)
     monkeypatch.setitem(sys.modules, 'hkjc_benter_place', place)
     win.run_for_meeting(meeting, data_root=tmp_path)
-    assert ledger.read_bytes() == expected
+    # WIN adds its code version; all prior evidence and PLA bytes are unchanged.
+    old_lines = expected.splitlines(keepends=True)
+    new_lines = ledger.read_bytes().splitlines(keepends=True)
+    assert [line for line in new_lines if json.loads(line).get('arm') == 'hkjc_pla_t10'] == [
+        line for line in old_lines if json.loads(line).get('arm') == 'hkjc_pla_t10']
+    assert any(json.loads(line).get('arm') == 'hkjc_pla_t10' for line in old_lines) == (scenario not in ('placeholder', 'place_closed'))
+    old_rows = [json.loads(line) for line in old_lines]
+    new_rows = [json.loads(line) for line in ledger.read_bytes().splitlines()]
+    for row in new_rows:
+        if row['kind'] == 'seal':
+            assert row.pop('code_version') == win.WIN_CODE_VERSION
+    assert new_rows == old_rows
 
 
 def test_preview_uses_only_quotes_available_now_and_does_not_write(tmp_path, monkeypatch):

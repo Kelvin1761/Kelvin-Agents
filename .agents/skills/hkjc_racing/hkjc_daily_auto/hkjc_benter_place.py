@@ -36,12 +36,12 @@ def select_quote(history: dict, race: int, start, *, cutoff=None):
 
 def market_probs(pool: dict, runners: list[str]) -> dict[str, float]:
     k = places(len(runners))
-    if len(set(runners)) != len(runners) or set(pool['runners']) != set(runners):
-        raise ValueError('quote and field differ')
-    prices = [pool['runners'][n]['place'] for n in runners]
-    if any(isinstance(p, bool) or not isinstance(p, (int, float)) or
-           not math.isfinite(p) or p <= 1 or p >= 999 for p in prices):
-        raise ValueError('invalid PLA price')
+    quotes = pool.get('runners')
+    if len(set(runners)) != len(runners) or not isinstance(quotes, dict) or set(quotes) != set(runners):
+        raise ValueError('missing_or_invalid_pla_price')
+    prices = [quotes[n].get('place') if isinstance(quotes[n], dict) else None for n in runners]
+    if any(not win.valid_price(p) for p in prices):
+        raise ValueError('missing_or_invalid_pla_price')
     result = devig.proportional(prices, target_sum=k, allow_underround=True)
     if any(not 0 < p < 1 for p in result.probabilities):
         raise ValueError('market probabilities outside open interval')
@@ -217,8 +217,8 @@ def compute_stage2(arm, meeting, race, cutoff):
     return {'names': names, 'f': f, 'pi': pi, 'p': p, 'quote': quote, 'k': k, 'delta': delta}
 
 
-def run_for_meeting(meeting, day, venue, output, races, model, data_root):
-    """Seal and settle independently; WIN events and report are untouched."""
+def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, report=None):
+    """Seal and settle independently of WIN."""
     from wongchoi_paths import SnapshotArchiveOffline
     records = win._read_records(output)
     existing = {(r.get('date'), r.get('venue'), str(r.get('race'))) for r in records
@@ -252,7 +252,9 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root):
                    'quote_sha256': quote['sha256'], 'quote_ts': quote['captured_at'],
                    'runners': [{'no': n, 'name': names[n], 'f': f[n], 'pi': pi[n], 'p': p[n]} for n in names]}
             win._append_event(output, row)
-        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            if report is not None and str(exc) == 'missing_or_invalid_pla_price':
+                report['skipped'].append({'race': int(number), 'arm': 'hkjc_pla_t10', 'reason': str(exc)})
             continue
     result_files = sorted(meeting.glob('*全日賽果.json'))
     if not result_files:

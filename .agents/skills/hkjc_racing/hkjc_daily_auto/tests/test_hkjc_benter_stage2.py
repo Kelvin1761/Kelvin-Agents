@@ -161,6 +161,9 @@ def test_meeting_reads_only_verified_sealed_times(tmp_path):
 def _integration_meeting(tmp_path, monkeypatch, result_name=None):
     import hashlib
     import sys
+    monkeypatch.setattr(m, 'HKJC_WIN_V2_SWITCH_DAY', '2026-01-01')
+    import hkjc_benter_stage2 as imported_stage
+    monkeypatch.setattr(imported_stage, 'HKJC_WIN_V2_SWITCH_DAY', '2026-01-01')
     sys.path.insert(0, str(path.parents[4] / '.agents/skills/shared_racing/scripts'))
     import model_probability as model
     monkeypatch.setattr(model, 'model_id', lambda platform: 'v1')
@@ -216,8 +219,49 @@ def test_fit_uses_only_settled_prior_same_version(tmp_path):
                       'runners': [{'no': '1', 'name': '甲', 'f': .5, 'pi': .5}, {'no': '2', 'name': '乙', 'f': .5, 'pi': .5}]},
                      {'kind': 'result', 'date': day, 'venue': 'HV', 'race': 1, 'winner_no': '1', 'winner_name': '甲'}])
     assert m.fit_alpha_beta(rows, '2026-12-16', 'new', tmp_path)['calibration'] == 'warmup'
-    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path)['calibration'] == 'mle'
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path)['calibration'] == 'warmup'
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path, None)['calibration'] == 'mle'
     assert m.fit_alpha_beta(rows, '2026-11-20', 'old', tmp_path)['calibration'] == 'warmup'
+    for row in rows:
+        if row['kind'] == 'seal' and row['date'] <= '2026-11-10':
+            row['code_version'] = m.WIN_CODE_VERSION
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path)['calibration'] == 'warmup'
+    assert m.fit_alpha_beta(rows, '2026-12-16', 'old', tmp_path, None)['calibration'] == 'warmup'
+
+
+@pytest.mark.parametrize('value', [999, 1000, 0, -1, 1, None, float('nan'), float('inf'), True, False])
+@pytest.mark.parametrize('arm', ['win', 'place'])
+def test_invalid_price_skips_entire_market(value, arm):
+    import hkjc_benter_place as place
+    runners = ['1', '2', '3', '4']
+    pool = {'runners': {n: {'win': 4, 'place': 2} for n in runners}}
+    pool['runners']['1'][arm] = value
+    module = m if arm == 'win' else place
+    with pytest.raises(ValueError, match=f'missing_or_invalid_{"win" if arm == "win" else "pla"}_price'):
+        module.market_probs(pool, runners)
+    del pool['runners']['1'][arm]
+    with pytest.raises(ValueError, match='missing_or_invalid'):
+        module.market_probs(pool, runners)
+
+
+def test_forward_reads_legacy_only_on_explicit_version(tmp_path, monkeypatch):
+    import hkjc_benter_forward as forward
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    monkeypatch.setattr(forward.stage, 'model_probabilities', lambda *a: {'1': .4, '2': .6})
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    rows = m._read_records(ledger)
+    assert rows[0].pop('code_version') == m.WIN_CODE_VERSION
+    ledger.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    before = ledger.read_bytes()
+    assert forward.evaluate(tmp_path, minimum=1)['count'] == 0
+    assert forward.evaluate(tmp_path, minimum=1, code_version=None)['count'] == 1
+    assert ledger.read_bytes() == before
+    # A later v2 seal with another model must not contaminate legacy evaluation.
+    v2 = dict(rows[0], date='2026-12-17', model_version='different', code_version=m.WIN_CODE_VERSION)
+    with ledger.open('a') as stream:
+        stream.write(json.dumps(v2) + '\n')
+    assert forward.evaluate(tmp_path, minimum=1, code_version=None)['count'] == 1
 
 
 def test_forward_rechecks_files_and_quote_cutoff(tmp_path, monkeypatch):
@@ -512,3 +556,116 @@ def test_win_official_recheck_excludes_forward_and_fit(tmp_path, monkeypatch, ca
     assert reason in result['rejected_evidence'][0]['reason']
     assert m.fit_alpha_beta(rows, '2026-12-17', 'v1', tmp_path)['calibration'] == 'warmup'
     assert reason in caplog.text
+
+
+def test_v2_switch_prevents_backfill_and_retry(tmp_path, monkeypatch):
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    monkeypatch.setattr(m, 'HKJC_WIN_V2_SWITCH_DAY', '2026-12-20')
+    for _ in range(2):
+        m.run_for_meeting(meeting, data_root=tmp_path)
+    assert not [r for r in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+                if r.get('kind') == 'seal' and r.get('code_version') == m.WIN_CODE_VERSION]
+
+
+def test_scoring_snapshot_selection_before_quote():
+    early = m.timestamp('2026-12-20T10:00:00+08:00')
+    late = m.timestamp('2026-12-20T10:55:00+08:00')
+    quote = {'captured_at': '2026-12-20T10:50:00+08:00'}
+    assert m.select_scoring_snapshot([(late, 'late'), (early, 'early')], quote)[1] == 'early'
+    assert m.select_scoring_snapshot([(late, 'late')], quote) is None
+
+
+@pytest.mark.parametrize('days,expected', [(19, 'warmup'), (20, 'mle'), (21, 'mle')])
+def test_v2_fit_warmup_boundary(tmp_path, monkeypatch, days, expected):
+    from datetime import date, timedelta
+    import scipy.optimize
+    from types import SimpleNamespace
+    monkeypatch.setattr(m, 'verify_win_settlement', lambda *a: '1')
+    monkeypatch.setattr(scipy.optimize, 'minimize', lambda *a, **kw: SimpleNamespace(success=True, x=[.2, .8]))
+    rows = []
+    for i in range(days):
+        day = (date(2026, 12, 20) + timedelta(days=i)).isoformat()
+        base = {'date': day, 'venue': 'HV', 'race': 1}
+        rows.extend([{**base, 'kind': 'seal', 'model_version': 'v1', 'code_version': m.WIN_CODE_VERSION,
+                      'runners': [{'no': '1', 'f': .5, 'pi': .5}, {'no': '2', 'f': .5, 'pi': .5}]},
+                     {**base, 'kind': 'result'}])
+    assert m.fit_alpha_beta(rows, '2027-03-01', 'v1', tmp_path)['calibration'] == expected
+
+
+def test_later_snapshot_does_not_hide_eligible_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+    import hkjc_benter_preview as preview
+    import model_probability as model
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    history_path = meeting / 'HKJC_Odds_History.json'
+    history = json.loads(history_path.read_text())
+    history['snapshots'][0]['captured_at'] = '2026-12-16T10:45:00+08:00'
+    history_path.write_text(json.dumps(history))
+    snap = meeting / 'Prediction_Snapshots' / 'one'
+    later = snap.parent / 'two'
+    shutil.copytree(snap, later)
+    manifest_path = later / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['created_at'] = '2026-12-16T10:48:00+08:00'
+    times_path = later / 'Race_Start_Times.sealed.json'
+    times = json.loads(times_path.read_text())
+    times['decision_at'] = manifest['created_at']
+    times_path.write_text(json.dumps(times))
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((later / entry['name']).read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    seen = []
+    original = model._hkjc_logic_rows
+    def record_snapshot(directory, *args, **kwargs):
+        seen.append(Path(directory).name)
+        return original(directory, *args, **kwargs)
+    monkeypatch.setattr(model, '_hkjc_logic_rows', record_snapshot)
+    payload = preview.build_preview(meeting, m.timestamp('2026-12-16T10:50:00+08:00'), data_root=tmp_path)
+    row = next(row for row in payload['races'] if row['arm'] == 'hkjc_win_t10')
+    result = m.run_for_meeting(meeting, data_root=tmp_path)
+    assert result['sealed'] == 1
+    seal = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[0]
+    assert seen[:2] == ['one', 'one']
+    assert Path(seal['snapshot_path']).name == 'one'
+    assert row['quote_at'] == seal['quote_ts']
+    assert {r['no']: r['pi'] for r in row['runners']} == {r['no']: r['pi'] for r in seal['runners']}
+
+
+def test_conflicting_post_times_skip_preview_and_win_seal(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+    import hkjc_benter_preview as preview
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    snap = meeting / 'Prediction_Snapshots' / 'one'
+    other = snap.parent / 'two'
+    shutil.copytree(snap, other)
+    times_path = other / 'Race_Start_Times.sealed.json'
+    times = json.loads(times_path.read_text())
+    times['races']['1'] = '2026-12-16T11:30:00+08:00'
+    times_path.write_text(json.dumps(times))
+    manifest_path = other / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((other / entry['name']).read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    payload = preview.build_preview(meeting, m.timestamp('2026-12-16T10:50:00+08:00'), data_root=tmp_path)
+    assert payload['races'] == []
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['sealed'] == 0
+
+
+def test_backfill_before_switch_and_cross_day_retry(tmp_path, monkeypatch):
+    from datetime import datetime as real_datetime
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    monkeypatch.setattr(m, 'HKJC_WIN_V2_SWITCH_DAY', '2026-12-20')
+    class Clock(real_datetime):
+        day = 20
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, cls.day, 12, tzinfo=tz)
+    monkeypatch.setattr(m, 'datetime', Clock)
+    assert m.main(['--backfill-from', '2026-12-16', '--data-root', str(tmp_path)]) == 0
+    Clock.day = 21
+    assert m.main(['--backfill-from', '2026-12-16', '--data-root', str(tmp_path)]) == 0
+    assert not [r for r in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+                if r.get('kind') == 'seal' and r.get('code_version') == m.WIN_CODE_VERSION]

@@ -22,7 +22,6 @@ for directory in (ROOT, ROOT / '.agents/skills/shared_racing/scripts',
 
 def build_preview(meeting, now, *, data_root):
     import model_probability as model
-    from learning_racing_time import sealed_race_times
     from wongchoi_paths import prediction_snapshot_dir
 
     if now.utcoffset() is None:
@@ -39,42 +38,19 @@ def build_preview(meeting, now, *, data_root):
     prior = [r for r in prior if r['date'] < day]
     coefficients = {'hkjc_win_t10': win.fit_alpha_beta(records, day, version, Path(data_root)),
                     'hkjc_pla_t10': place.fit_records(records, day, version, Path(data_root))}
-    candidates = {}
-    for manifest_path in sorted(prediction_snapshot_dir(meeting, 'Prediction_Snapshots').glob('*/manifest.json')):
-        try:
-            manifest = json.loads(manifest_path.read_bytes())
-            if manifest.get('immutable_prediction_snapshot') is not True:
-                continue
-            created = win.timestamp(manifest['created_at'])
-            entries = {x['name']: x['sha256'] for x in manifest['files']}
-            raw = (manifest_path.parent / 'Race_Start_Times.sealed.json').read_bytes()
-            if hashlib.sha256(raw).hexdigest() != entries['Race_Start_Times.sealed.json']:
-                continue
-            for logic in manifest_path.parent.glob('Race_*_Logic.json'):
-                number = int(logic.name.split('_')[1])
-                logic_bytes = logic.read_bytes()
-                if hashlib.sha256(logic_bytes).hexdigest() != entries[logic.name]:
-                    continue
-                times = sealed_race_times(raw, manifest['created_at'], number)
-                if times and created <= now:
-                    candidates.setdefault(number, []).append((created, times[0], logic, logic_bytes))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue
+    candidates = win.scoring_candidates(prediction_snapshot_dir(meeting, 'Prediction_Snapshots'), as_of=now)
     output = []
     for number, snapshots in sorted(candidates.items()):
-        starts = {x[1] for x in snapshots}
-        if len(starts) != 1:
-            continue
-        post = next(iter(starts))
+        post = snapshots[0][1]
         if post.astimezone(win.HK).date().isoformat() != day or now >= post:
             continue
         cutoff = min(now, post - timedelta(minutes=10))
         try:
             quote = win.select_quote(history, number, post, cutoff=cutoff)
-            eligible = [x for x in snapshots if quote and x[0] <= win.timestamp(quote['captured_at'])]
-            if not eligible:
+            selected = win.select_scoring_snapshot(snapshots, quote)
+            if selected is None:
                 continue
-            created, _, logic, logic_bytes = max(eligible, key=lambda x: x[0])
+            created, _, logic, _, logic_bytes = selected
             scored = model._hkjc_logic_rows(logic.parent, number, verified_bytes=logic_bytes)
             for arm, module in (('hkjc_win_t10', win), ('hkjc_pla_t10', place)):
                 try:

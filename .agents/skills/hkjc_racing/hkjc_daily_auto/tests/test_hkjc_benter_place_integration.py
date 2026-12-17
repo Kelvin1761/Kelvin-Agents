@@ -12,6 +12,42 @@ import hkjc_benter_place as place
 import hkjc_benter_forward as forward
 
 
+@pytest.mark.parametrize('arm,value', [('win', 999), ('win', float('nan')),
+                                      ('place', 999), ('place', float('inf'))])
+def test_invalid_one_arm_other_arm_seals_and_previews(tmp_path, monkeypatch, arm, value):
+    from datetime import datetime
+    import hkjc_benter_preview as preview
+
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    names = {'1': '甲', '2': '乙', '3': '丙', '4': '丁'}
+    snap = meeting / 'Prediction_Snapshots/one'
+    logic = snap / 'Race_1_Logic.json'
+    logic.write_text(json.dumps({'horses': {n: {'horse_name': name, 'python_auto': {
+        'ability_score_raw': int(n), 'scoring_contract_id': 'v1'}} for n, name in names.items()}}))
+    manifest_path = snap / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((snap / entry['name']).read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    history_path = meeting / 'HKJC_Odds_History.json'
+    history = json.loads(history_path.read_text())
+    pool = history['snapshots'][0]['races']['1']
+    pool['place_status'] = 'START_SELL'
+    pool['runners'] = {n: {'win': 4, 'place': 2} for n in names}
+    pool['runners']['1'][arm] = value
+    history_path.write_text(json.dumps(history))
+    monkeypatch.setattr(m, 'model_probabilities', lambda *a: {n: .25 for n in names})
+    monkeypatch.setattr(place, 'model_probabilities', lambda *a: {n: .5 for n in names})
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    rows = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+    expected_kind = 'place_seal' if arm == 'win' else 'seal'
+    assert [r['kind'] for r in rows] == [expected_kind]
+    assert {'race': 1, 'arm': 'hkjc_win_t10' if arm == 'win' else 'hkjc_pla_t10',
+            'reason': f'missing_or_invalid_{"win" if arm == "win" else "pla"}_price'} in report['skipped']
+    result = preview.build_preview(meeting, datetime.fromisoformat('2026-12-16T10:55:00+08:00'), data_root=tmp_path)
+    assert [r['arm'] for r in result['races']] == ['hkjc_pla_t10' if arm == 'win' else 'hkjc_win_t10']
+
+
 @pytest.mark.parametrize('scenario,expected', [('normal', 'place_result'), ('tie', 'place_result'),
                                                ('scratch', 'place_void'), ('missing', 'place_settle_error')])
 def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):

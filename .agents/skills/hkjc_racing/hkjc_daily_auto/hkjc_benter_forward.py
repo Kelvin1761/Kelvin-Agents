@@ -13,28 +13,32 @@ import hkjc_benter_stage2 as stage
 PASS_MARGIN = 1e-9  # 下界要實質大過 0；浮點噪音唔算優勢（Astra r4）
 
 
-def evaluate(root, since='2026-12-16', minimum=60):
+def evaluate(root, since='2026-12-16', minimum=60, code_version=stage.WIN_CODE_VERSION):
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
     _shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
     if _shared not in sys.path:
         sys.path.insert(0, _shared)  # tracker 唔會預先加呢條路徑（Astra 12-17 審計：生產 ModuleNotFoundError）
     from learning_racing_time import sealed_race_times
+    if code_version == stage.WIN_CODE_VERSION:
+        since = max(since, stage.HKJC_WIN_V2_SWITCH_DAY)
     path = Path(root) / 'HKJC_Benter_Stage2.jsonl'
     rows = stage._read_records(path)
     sys.path.insert(0, str(Path(__file__).resolve().parents[4] / '.agents/skills/shared_racing/scripts'))
     import model_probability as model
-    versions = {r.get('model_version') for r in rows if r.get('kind') == 'seal' and r.get('date', '') >= since}
+    versions = {r.get('model_version') for r in rows if r.get('kind') == 'seal'
+                and r.get('code_version') == code_version and r.get('date', '') >= since}
     prior_cache = {}
     grouped = defaultdict(list)
     for row in rows:
-        if row.get('kind') in ('seal', 'result', 'void', 'settle_error'):
+        if (row.get('kind') in ('seal', 'result', 'void', 'settle_error')
+                and (row.get('kind') != 'seal' or row.get('code_version') == code_version)):
             grouped[(row.get('date'), row.get('venue'), str(row.get('race')))].append(row)
     days = defaultdict(list)
     rejected = []
     for key, events in sorted(grouped.items(), key=lambda x: str(x[0])):
         seals = [x for x in events if x.get('kind') == 'seal']
         results = [x for x in events if x.get('kind') == 'result']
-        if not results:
+        if not results or not seals:
             continue
         try:
             day, venue, number = key
@@ -95,7 +99,7 @@ def evaluate(root, since='2026-12-16', minimum=60):
                 raise ValueError('fundamental probability mismatch')
             if any(abs(pi[n] - probs['pi'][n]) > 1e-9 for n in names):
                 raise ValueError('market probability mismatch')
-            coef = stage.fit_alpha_beta(rows, day, seal['model_version'], root)
+            coef = stage.fit_alpha_beta(rows, day, seal['model_version'], root, code_version)
             alpha, beta = float(seal['alpha']), float(seal['beta'])
             if (not math.isfinite(alpha) or not math.isfinite(beta) or
                     abs(alpha - coef['alpha']) > 1e-6 or abs(beta - coef['beta']) > 1e-6):
