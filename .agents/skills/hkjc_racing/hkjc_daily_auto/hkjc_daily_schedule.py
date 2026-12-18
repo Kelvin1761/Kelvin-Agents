@@ -2951,7 +2951,8 @@ def main(argv: list[str] | None = None) -> int:
         holder = _describe_holder(lock_path)
         first_pid = _holder_pid(lock_path)
         waited = _acquire_lock(lock, LOCK_WAIT_SECONDS)
-        if waited is None and args.mode == "postrace":
+        retry_postrace = args.mode == "postrace" and LOCK_WAIT_SECONDS > 0  # WC_HKJC_LOCK_WAIT=0 = 即退（測試／人手）
+        if waited is None and retry_postrace:
             # Postrace has only one daily slot; recovery only retries prerace.
             log("HKJC postrace 撞鎖，再等最多 900 秒重試一次")
             waited = _acquire_lock(lock, POSTRACE_RETRY_WAIT_SECONDS)
@@ -2965,7 +2966,7 @@ def main(argv: list[str] | None = None) -> int:
             if handed_over:
                 holder = f"{holder}（等緊嗰陣換過手，之前係 {before}）"
             skips = _record_skip(lock_path, args.mode, holder)
-            total_wait = LOCK_WAIT_SECONDS + (POSTRACE_RETRY_WAIT_SECONDS if args.mode == "postrace" else 0)
+            total_wait = LOCK_WAIT_SECONDS + (POSTRACE_RETRY_WAIT_SECONDS if retry_postrace else 0)
             log(f"HKJC {args.mode} 等咗最多 {total_wait}s 都攞唔到鎖：{holder}"
                 f"（連續第 {skips} 次被擋）")
             # 連續被擋就係餓死，唔係一次巧合。`watch` 一日得四格、`postrace`
