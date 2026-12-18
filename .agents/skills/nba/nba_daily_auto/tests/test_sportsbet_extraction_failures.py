@@ -17,6 +17,61 @@ import claw_sportsbet_odds as claw  # noqa: E402
 
 
 class SportsbetExtractionFailureTests(unittest.TestCase):
+    def test_research_capture_keeps_sides_and_leaves_existing_fields_unchanged(self) -> None:
+        extractor = claw.SportsbetNBAExtractor()
+        # Same normalized entity shape as the existing unavailable-market fixture.
+        book = {"markets": {
+            "1": {"name": "Total Points", "eventId": 123, "outcomeIds": [11, 12]},
+            "2": {"name": "Line", "eventId": 123, "outcomeIds": [13, 14]},
+            "3": {"name": "Herbert Jones - Assists", "eventId": 123, "outcomeIds": [15, 16]},
+            "4": {"name": "1st Half Total Points", "eventId": 123, "outcomeIds": [11, 12]},
+            "5": {"name": "Total Points", "eventId": 999, "outcomeIds": [11, 12]},
+        }, "outcomes": {}}
+        for ident, name, line, num in ((11, "Over", "+225.5", 90), (12, "Under", "+225.5", 95),
+                                       (13, "Boston Celtics", "-3.5", 91), (14, "Los Angeles Lakers", "+3.5", 94),
+                                       (15, "Over", "+1.5", 80), (16, "Under", "+1.5", 96)):
+            book["outcomes"][str(ident)] = {"name": name, "handicap": {"display": line},
+                                            "winPrice": {"num": num, "den": 100}}
+        parsed = extractor._parse_normalized_markets(book, event_id=123)
+        cleaned = extractor._clean_markets(parsed)
+        before = extractor._format_as_sportsbet("game", "BOS", "LAL", cleaned)
+        capture = extractor._research_markets(book, 123, "2026-12-18T00:00:00+00:00")
+        after = extractor._format_as_sportsbet("game", "BOS", "LAL", cleaned)
+        for key in ("extraction_time", "captured_at_utc"):
+            before.pop(key)
+            after.pop(key)
+        self.assertEqual(before, after)
+        self.assertEqual(capture["captured_at"], "2026-12-18T00:00:00+00:00")
+        self.assertEqual(capture["game_totals"], [{"market": "Total Points", "selections": [
+            {"name": "Over", "line": "+225.5", "price": 1.9},
+            {"name": "Under", "line": "+225.5", "price": 1.95}]}])
+        self.assertEqual([s["line"] for s in capture["game_spreads"][0]["selections"]], ["-3.5", "+3.5"])
+        self.assertNotIn("player_over_under", capture)  # lives in player_props_two_way
+        book["outcomes"]["12"]["active"] = False
+        self.assertEqual(len(extractor._research_markets(book, 123, "t")["game_totals"][0]["selections"]), 1)
+        self.assertEqual(extractor._research_markets({}, 123, "t"), {
+            "captured_at": "t", "game_totals": [], "game_spreads": []})
+
+    def test_traversal_includes_research_capture_in_snapshot(self) -> None:
+        extractor = claw.SportsbetNBAExtractor()
+        book = {"markets": {
+            "1": {"name": "Match Betting", "eventId": 123, "outcomeIds": [1]},
+            "2": {"name": "Total Points", "eventId": 123, "outcomeIds": [2, 3]},
+        }, "outcomes": {
+            "1": {"name": "Boston Celtics", "winPrice": 1.8},
+            "2": {"name": "Over", "handicap": {"value": 225.5}, "winPrice": 1.9},
+            "3": {"name": "Under", "handicap": {"value": 225.5}, "winPrice": 1.95},
+        }}
+        html = "window.__PRELOADED_STATE__ = " + json.dumps({"entities": {"sportsbook": book}}) + ";\n"
+        with mock.patch.object(extractor.session, "get", return_value=mock.Mock(text=html)):
+            snapshots = extractor.traverse_and_extract([{
+                "game_name": "Boston Celtics at Los Angeles Lakers", "url": "https://example.invalid", "event_id": 123,
+            }])
+        capture = snapshots["BOS_LAL"]["research_markets"]
+        self.assertTrue(capture["captured_at"].endswith("+00:00"))
+        self.assertEqual(len(capture["game_totals"][0]["selections"]), 2)
+        self.assertEqual(snapshots["BOS_LAL"]["game_lines"]["ml_away"], "1.8")
+
     def test_market_names_are_exact_single_stat_contracts(self) -> None:
         extractor = claw.SportsbetNBAExtractor()
         cases = {

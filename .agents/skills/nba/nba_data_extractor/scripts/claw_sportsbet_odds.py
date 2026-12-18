@@ -257,6 +257,7 @@ class SportsbetNBAExtractor:
             print(f"\n[{idx}/{len(matches)}] 🕵️ 讀取賽事: {game_name}")
             try:
                 resp = self.session.get(url, timeout=15)
+                captured_at = datetime.now(timezone.utc).isoformat()
                 html = resp.text
                 
                 idx_state = html.find("window.__PRELOADED_STATE__ = ")
@@ -291,6 +292,8 @@ class SportsbetNBAExtractor:
                         home_abbr = TEAM_NAMES[home_name]
                         
                         formatted = self._format_as_sportsbet(game_name, away_abbr, home_abbr, cleaned, match)
+                        formatted["research_markets"] = self._research_markets(
+                            sportsbook, match.get("event_id"), captured_at)
                         all_odds_data[f"{away_abbr}_{home_abbr}"] = formatted
                         print(f"   ✅ 成功提取 {len(cleaned)} 種類別，已格式化為 {away_abbr} @ {home_abbr}")
                     else:
@@ -301,6 +304,47 @@ class SportsbetNBAExtractor:
                 print(f"   ⚠️ 讀取時發生錯誤: {e}")
                 
         return all_odds_data
+
+    def _research_markets(self, sportsbook, event_id, captured_at):
+        """Capture raw full-game market sides separately from all decision inputs."""
+        # Player O/U two-way prices already live in `player_props_two_way`
+        # (one source per concept); this block adds only game-level markets.
+        result = {"captured_at": captured_at, "game_totals": [], "game_spreads": []}
+        outcomes = sportsbook.get("outcomes") or {}
+        for market in (sportsbook.get("markets") or {}).values():
+            if self._unavailable(market):
+                continue
+            market_event = market.get("eventId")
+            if event_id is not None and market_event is not None and str(market_event) != str(event_id):
+                continue
+            name = market.get("name", "")
+            if name == "Total Points":
+                category = "game_totals"
+            elif name in {"Line", "Line Betting", "Handicap Betting"}:
+                category = "game_spreads"
+            else:
+                continue
+            sides = []
+            for outcome_id in market.get("outcomeIds", []):
+                outcome = outcomes.get(str(outcome_id)) or {}
+                if not outcome or self._unavailable(outcome):
+                    continue
+                price = outcome.get("winPrice")
+                try:
+                    if isinstance(price, dict):
+                        denominator = float(price["den"])
+                        price = round(1 + float(price["num"]) / denominator, 2) if denominator > 0 else None
+                    elif type(price) not in (int, float):
+                        price = None
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    price = None
+                handicap = outcome.get("handicap")
+                line = handicap.get("display", handicap.get("value")) if isinstance(handicap, dict) else handicap
+                if outcome.get("name") and price is not None:
+                    sides.append({"name": outcome["name"], "line": line, "price": price})
+            if sides:
+                result[category].append({"market": name, "selections": sides})
+        return result
 
     @staticmethod
     def _sgm_pricing_context(sportsbook, event_id):
