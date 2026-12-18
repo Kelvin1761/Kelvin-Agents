@@ -71,6 +71,14 @@ def build_preview(meeting, now, *, data_root):
     return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證・未入分・賽前預覽', 'races': output}
 
 
+def trigger_kv_flush():
+    try:
+        from benter_kv_push import spawn_flush
+        spawn_flush()
+    except Exception:
+        pass  # Preview generation must remain independent of publication.
+
+
 def write_preview(root, now=None):
     from hkjc_racing_engine.live_priors import hk_today
     now = now or datetime.now(win.HK)
@@ -87,6 +95,7 @@ def write_preview(root, now=None):
                     json.dump(payload, f, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
                     f.write('\n')
                 os.replace(name, meeting / 'HKJC_Benter_Preview.json')
+                trigger_kv_flush()
             finally:
                 if os.path.exists(name):
                     os.unlink(name)

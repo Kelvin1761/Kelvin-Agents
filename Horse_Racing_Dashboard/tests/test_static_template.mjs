@@ -99,6 +99,8 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
+      applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
+      refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
       renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
@@ -3714,4 +3716,85 @@ test('AU exotic incomplete prices are explained', () => {
   const match = html.match(/function renderAuExoticShadow\(race\) \{[\s\S]*?\n\}/);
   const render = new Function('esc', `${match[0]}; return renderAuExoticShadow`)(s => String(s));
   assert.match(render({au_exotic_shadow: {status: 'incomplete_prices'}}), /部分馬匹未有報價/);
+});
+
+
+test('Benter projection matches venue, race and horse, keeps settled and newer values', () => {
+  const now = Date.now(), date = '2026-12-18';
+  const horse = {horse_number: 1, horse_name: 'Runner'};
+  const settled = {horse_number: 2, horse_name: 'Settled', benter_stage2: {market: .8}};
+  const meeting = {date, venue: 'Rosehill', region: 'au'};
+  const data = {races: {[`${date}|Rosehill`]: {races_by_analyst: {a: [{race_number: 1, start_time: now/1000 + 3600, horses: [horse, settled]}]}}}};
+  const {applyBenterProjection, renderBenterRates} = loadTemplateFunctions();
+  const projection = {day: date, version: '123456abcdef', pushed_at: new Date(now - 700000).toISOString(), races: [
+    {meeting: date + ' Rosehill Race 1-8', race: 1, arm: 'bf_t10', quote_at: 'time', runners: [
+      {no: 1, name: 'Runner', f: .2, pi: .3, p: .4}, {no: 2, name: 'Settled', f: .1, pi: .1, p: .1}]}]};
+  assert.equal(applyBenterProjection(data, meeting, projection, now), true);
+  assert.equal(horse.benter_win_preview.combined, .4);
+  assert.equal(settled.benter_stage2.market, .8);
+  assert.match(renderBenterRates(horse), /更新延遲/);
+  projection.pushed_at = new Date(now - 800000).toISOString();
+  projection.races[0].runners[0].p = .9;
+  applyBenterProjection(data, meeting, projection, now);
+  assert.equal(horse.benter_win_preview.combined, .4);
+  projection.day = '2026-12-17';
+  assert.equal(applyBenterProjection(data, meeting, projection, now), false);
+});
+
+test('Benter empty quotes preserve old values and identical projections do not change', () => {
+  const now = Date.now(), date = '2026-12-18';
+  const horse = {horse_number: 1, horse_name: 'Runner'};
+  const meeting = {date, venue: 'Rosehill', region: 'au'};
+  const data = {races: {[`${date}|Rosehill`]: {races_by_analyst: {a: [{race_number: 1, start_time: now/1000 + 3600, horses: [horse]}]}}}};
+  const {applyBenterProjection} = loadTemplateFunctions();
+  const runner = {no: 1, name: 'Runner', f: .2, pi: .3, p: .4};
+  const projection = {day: date, version: '123456abcdef', pushed_at: new Date(now).toISOString(), races: [{meeting: date + ' Rosehill', race: 1, arm: 'bf_t10', runners: [runner]}]};
+  assert.equal(applyBenterProjection(data, meeting, projection, now), true);
+  assert.equal(applyBenterProjection(data, meeting, projection, now), false);
+  runner.f = runner.pi = runner.p = null;
+  assert.equal(applyBenterProjection(data, meeting, projection, now), false);
+  assert.equal(horse.benter_win_preview.combined, .4);
+});
+
+test('Benter clears unavailable only for arms with valid new quotes', () => {
+  const now = Date.now(), date = '2026-12-18';
+  const horse = {horse_number: 1, horse_name: 'Runner', benter_unavailable_arms: ['bf_t10', 'bf_place_t10']};
+  const meeting = {date, venue: 'Rosehill', region: 'au'};
+  const data = {races: {[`${date}|Rosehill`]: {races_by_analyst: {a: [{race_number: 1, start_time: now / 1000 + 3600, horses: [horse]}]}}}};
+  const runner = {no: 1, name: 'Runner', f: .2, pi: .3, p: .4};
+  const projection = {day: date, version: '123456abcdef', pushed_at: new Date(now).toISOString(), races: [
+    {meeting: date + ' Rosehill', race: 1, arm: 'bf_t10', runners: [runner]}]};
+  const {applyBenterProjection, renderBenterRates} = loadTemplateFunctions();
+  assert.equal(applyBenterProjection(data, meeting, projection, now), true);
+  assert.deepEqual(Array.from(horse.benter_unavailable_arms), ['bf_place_t10']);
+  assert.match(renderBenterRates(horse), /勝 模型20%｜市場30%｜合併40%/);
+  assert.doesNotMatch(renderBenterRates(horse), /bf_t10：Betfair 資料未到/);
+  assert.match(renderBenterRates(horse), /bf_place_t10：Betfair 資料未到/);
+  projection.races = [];
+  assert.equal(applyBenterProjection(data, meeting, projection, now), false);
+  assert.deepEqual(Array.from(horse.benter_unavailable_arms), ['bf_place_t10']);
+});
+
+test('Benter updates a whole race atomically without retaining partial old quotes', () => {
+  const now = Date.now(), date = '2026-12-18';
+  const horses = [{horse_number: 1, horse_name: 'A'}, {horse_number: 2, horse_name: 'B'}];
+  const meeting = {date, venue: 'Rosehill', region: 'au'};
+  const data = {races: {[`${date}|Rosehill`]: {races_by_analyst: {a: [{race_number: 1, start_time: now / 1000 + 3600, horses}]}}}};
+  const projection = {day: date, version: '123456abcdef', pushed_at: new Date(now).toISOString(), races: [
+    {meeting: date + ' Rosehill', race: 1, arm: 'bf_t10', quote_at: 'old', runners: [
+      {no: 1, name: 'A', f: .2, pi: .3, p: .4}, {no: 2, name: 'B', f: .3, pi: .4, p: .5}]}]};
+  const {applyBenterProjection} = loadTemplateFunctions();
+  assert.equal(applyBenterProjection(data, meeting, projection, now), true);
+  const old = JSON.stringify(horses);
+  projection.pushed_at = new Date(now + 1000).toISOString();
+  projection.races[0].quote_at = 'new';
+  projection.races[0].runners[0].p = .7;
+  projection.races[0].runners[1].f = projection.races[0].runners[1].pi = projection.races[0].runners[1].p = null;
+  assert.equal(applyBenterProjection(data, meeting, projection, now), false);
+  assert.equal(JSON.stringify(horses), old);
+  projection.races[0].runners[1].p = .6;
+  assert.equal(applyBenterProjection(data, meeting, projection, now), true);
+  assert.equal(horses[1].benter_win_preview.market, null);
+  assert.equal(horses[0].benter_win_preview.quote_ts, 'new');
+  assert.equal(horses[1].benter_pushed_at, projection.pushed_at);
 });

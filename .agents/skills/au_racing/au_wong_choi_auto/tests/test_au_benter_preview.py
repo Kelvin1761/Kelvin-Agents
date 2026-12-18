@@ -12,6 +12,19 @@ import au_benter_stage2 as b
 import au_benter_preview as preview
 
 
+@pytest.fixture(autouse=True)
+def isolate_preview_processes(monkeypatch):
+    # Git is used only to read the historical fixture; all preview spawns are mocked.
+    import subprocess
+    original = subprocess.Popen
+    monkeypatch.delenv('WC_BENTER_KV_PUSH', raising=False)
+    def safe_popen(args, *a, **kw):
+        if args[:2] == ['git', 'show']:
+            return original(args, *a, **kw)
+        raise AssertionError('unexpected preview subprocess')
+    monkeypatch.setattr(subprocess, 'Popen', safe_popen)
+
+
 def test_quote_now_and_cutoff():
     start = datetime(2026, 12, 16, 3, tzinfo=timezone.utc)
     cat = {'type': 'WIN', 'market': 'm', 'start': start.isoformat(), 'runners': [
@@ -408,6 +421,7 @@ def test_cache_supervisor_reports_timeout(tmp_path, monkeypatch):
 
 def test_cache_roundtrips_collected_model_ids_and_offline(tmp_path, monkeypatch):
     from wongchoi_paths import SnapshotArchiveOffline
+    monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: 'fixture-epoch')
     prior = [{'date': '2026-12-17', 'model_ids': {None, 'golden'}, 'rows': []}]
     monkeypatch.setattr(preview, 'collect_prior', lambda *a: prior)
     preview.build_cache(tmp_path, '2026-12-18')
@@ -483,3 +497,32 @@ def test_missing_model_epoch_rejects_cache(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match='epoch unavailable'):
         preview.build_cache(tmp_path, '2026-12-18')
     assert not preview.cache_path(tmp_path, '2026-12-18').exists()
+
+
+def test_write_preview_triggers_detached_kv(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_BENTER_KV_PUSH', '1')
+    import subprocess
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    monkeypatch.delenv('WC_BENTER_KV_DISABLE', raising=False)
+    calls = []
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: calls.append((a, kw)))
+    monkeypatch.setattr(preview, 'read_cache', lambda *a: [1])
+    monkeypatch.setattr(preview, 'build_preview', lambda *a, **kw: {'races': []})
+    preview.write_preview(datetime.now(timezone.utc), data_root=tmp_path)
+    assert (tmp_path / 'AU_Benter_Preview.json').exists()
+    assert calls[0][0][0][-1] == '--flush' and calls[0][1]['start_new_session']
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    preview.write_preview(datetime.now(timezone.utc), data_root=tmp_path)
+
+
+def test_external_kv_switch_cannot_spawn_real_process(monkeypatch, tmp_path):
+    import subprocess
+    monkeypatch.setenv('WC_BENTER_KV_PUSH', '1')
+    monkeypatch.delenv('WC_BENTER_KV_DISABLE', raising=False)
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    calls = []
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: calls.append(a))
+    monkeypatch.setattr(preview, 'read_cache', lambda *a: [1])
+    monkeypatch.setattr(preview, 'build_preview', lambda *a, **kw: {'races': []})
+    preview.write_preview(datetime.now(timezone.utc), data_root=tmp_path)
+    assert len(calls) == 1 and calls[0][0][-1] == '--flush'

@@ -10,6 +10,19 @@ import hkjc_benter_stage2 as win
 import hkjc_benter_place as place
 
 
+@pytest.fixture(autouse=True)
+def isolate_preview_processes(monkeypatch):
+    # Git is used only to read the historical fixture; all preview spawns are mocked.
+    import subprocess
+    original = subprocess.Popen
+    monkeypatch.delenv('WC_BENTER_KV_PUSH', raising=False)
+    def safe_popen(args, *a, **kw):
+        if args[:2] == ['git', 'show']:
+            return original(args, *a, **kw)
+        raise AssertionError('unexpected preview subprocess')
+    monkeypatch.setattr(subprocess, 'Popen', safe_popen)
+
+
 def test_cutoff_and_both_pools_and_placeholder():
     post = datetime.fromisoformat('2026-12-16T14:00:00+08:00')
     def snap(minutes, place_status='START_SELL', price=2):
@@ -210,3 +223,22 @@ def test_late_live_quotes_do_not_change_sealed_or_preview_selection(tmp_path):
     for module in (win, place):
         quote = module.select_quote(baseline, 1, post)
         assert win.verify_quote(path, 1, post, quote['captured_at'], quote['sha256']) == quote
+
+
+def test_write_preview_triggers_detached_kv(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_BENTER_KV_PUSH', '1')
+    import subprocess
+    import hkjc_benter_preview as preview
+    from hkjc_racing_engine.live_priors import hk_today
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    monkeypatch.delenv('WC_BENTER_KV_DISABLE', raising=False)
+    meeting = tmp_path / (hk_today().isoformat() + '_ShaTin')
+    meeting.mkdir()
+    monkeypatch.setattr(preview, 'build_preview', lambda *a, **kw: {'races': []})
+    calls = []
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: calls.append((a, kw)))
+    preview.write_preview(tmp_path)
+    assert (meeting / 'HKJC_Benter_Preview.json').exists()
+    assert calls[0][0][0][-1] == '--flush' and calls[0][1]['start_new_session']
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    preview.write_preview(tmp_path)

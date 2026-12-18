@@ -212,6 +212,14 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
             'unavailable_arms': ['bf_t10', 'bf_place_t10'] if betfair_unavailable else []}
 
 
+def trigger_kv_flush():
+    try:
+        from benter_kv_push import spawn_flush
+        spawn_flush()
+    except Exception:
+        pass  # Preview generation must remain independent of publication.
+
+
 def write_preview(now=None, *, data_root=None, log_root=None):
     now = now or datetime.now(SYD)
     root = Path(data_root) if data_root is not None else b.model_probability.default_root('au')
@@ -228,12 +236,14 @@ def write_preview(now=None, *, data_root=None, log_root=None):
         payload = {'day': day, 'generated_at': now.isoformat(), 'label': '校準失敗' if failed else '校準準備中',
                    'status': 'calibration_failed' if failed else 'calibration_preparing', 'races': []}
         atomic_json(root / 'AU_Benter_Preview.json', payload)
+        trigger_kv_flush()
         subprocess.Popen([sys.executable, __file__, '--cache-supervisor', str(root), day],
                          start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return payload
     payload = build_preview(now, data_root=root, log_root=log_root, prior=prior)
     atomic_json(root / 'AU_Benter_Preview.json', payload)
+    trigger_kv_flush()
     return payload
 
 

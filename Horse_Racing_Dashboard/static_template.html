@@ -7994,6 +7994,90 @@ function renderBenterProgress(arms) {
   return `<div class="benter-arm-status card" style="font-size:12px;line-height:1.6"><strong>Benter 測試進度｜Shadow・未入分</strong>${rows}</div>`;
 }
 
+// Apply only matching, pre-race projections; the baked settlement always wins.
+function applyBenterProjection(data, meeting, projection, now = Date.now()) {
+  if (!projection || projection.day !== meeting.date || !/^[a-f0-9]{12}$/.test(projection.version || '') ||
+      !Number.isFinite(Date.parse(projection.pushed_at)) || !Array.isArray(projection.races)) return false;
+  const entry = data.races?.[`${meeting.date}|${meeting.venue}`];
+  if (!entry) return false;
+  let changed = false;
+  const normalize = value => String(value ?? '').replace(/\([a-z]\d{3}\)/ig, '').toLocaleLowerCase().replace(/\s+/g, '');
+  const venue = value => normalize(value).replace(/[\s_-]/g, '').replace(/^happyvalley$/, 'hv').replace(/^shatin$/, 'st').replace(/^沙田$/, 'st').replace(/^跑馬地$/, 'hv');
+  const valid = value => value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1);
+  for (const races of Object.values(entry.races_by_analyst || {})) for (const race of races) {
+    if (race.abandoned || !Number.isFinite(race.start_time) || race.start_time * 1000 <= now) continue;
+    const horses = (race.horses || []).filter(h => !(h.benter_stage2 || h.benter_place_stage2 || h.hkjc_benter_stage2 || h.hkjc_benter_place_stage2));
+    if (!horses.length || horses.some(h => Date.parse(h.benter_pushed_at) > Date.parse(projection.pushed_at))) continue;
+    const staged = horses.map(horse => ({horse, values: {benter_win_preview: null, benter_place_preview: null}}));
+    let invalid = false, found = false;
+    for (const [arms, field] of [[meeting.region === 'hkjc' ? ['hkjc_win_t10'] : ['bf_t10'], 'benter_win_preview'],
+      [meeting.region === 'hkjc' ? ['hkjc_pla_t10'] : ['bf_place_t10', 'sb_place_early'], 'benter_place_preview']]) {
+      for (const arm of arms) {
+        const rows = projection.races.filter(r => r && r.arm === arm && String(r.race) === String(race.race_number) &&
+          typeof r.meeting === 'string' && (r.meeting.startsWith(meeting.date + '_') || r.meeting.startsWith(meeting.date + ' ')) &&
+          venue(r.meeting.slice(11).replace(/\s+Race\s+\d+.*$/i, '')) === venue(meeting.venue));
+        if (!rows.length) continue;
+        if (rows.length !== 1 || !Array.isArray(rows[0].runners)) { invalid = true; break; }
+        const row = rows[0];
+        for (const item of staged) {
+          const horse = item.horse;
+          const runners = row.runners.filter(r => r && String(r.no) === String(horse.horse_number) &&
+            normalize(r.name) === normalize(horse.horse_name_en || horse.horse_name) && normalize(r.name));
+          if (runners.length !== 1 || !['f','pi','p'].every(k => valid(runners[0][k] ?? null)) ||
+              ['f','pi','p'].every(k => runners[0][k] == null)) { invalid = true; break; }
+          const runner = runners[0];
+          item.values[field] = {model: runner.f ?? null, market: runner.pi ?? null,
+            combined: runner.p ?? null, arm, k: row.k, quote_ts: row.quote_at, calibration: row.warmup};
+        }
+        found = true;
+        break;
+      }
+    }
+    if (invalid || !found) continue;
+    for (const {horse, values} of staged) {
+      const quotedArms = Object.values(values).filter(Boolean).map(value => value.arm);
+      const unavailable = Array.isArray(horse.benter_unavailable_arms)
+        ? horse.benter_unavailable_arms.filter(arm => !quotedArms.includes(arm)) : horse.benter_unavailable_arms;
+      if (Object.entries(values).some(([field, value]) => JSON.stringify(horse[field] ?? null) !== JSON.stringify(value)) ||
+          JSON.stringify(horse.benter_unavailable_arms) !== JSON.stringify(unavailable) ||
+          horse.benter_pushed_at !== projection.pushed_at || horse.benter_version !== projection.version) {
+        Object.assign(horse, values, {benter_pushed_at: projection.pushed_at, benter_version: projection.version});
+        if (Array.isArray(unavailable)) horse.benter_unavailable_arms = unavailable;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+let benterRenderPending = false;
+function renderBenterWhenReady() {
+  if (!benterRenderPending || /^(INPUT|SELECT)$/i.test(document.activeElement?.tagName || '')) return;
+  benterRenderPending = false;
+  if (typeof render === 'function') render();
+}
+document.addEventListener('focusout', () => setTimeout(renderBenterWhenReady, 0));
+async function refreshBenter() {
+  const meetings = (DASHBOARD_DATA.meetings || []).filter(m => {
+    if (!['au', 'hkjc'].includes(m.region)) return false;
+    const parts = new Intl.DateTimeFormat('en-CA', {timeZone: m.region === 'au' ? 'Australia/Sydney' : 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts(new Date());
+    const part = type => parts.find(p => p.type === type)?.value;
+    return m.date === `${part('year')}-${part('month')}-${part('day')}`;
+  });
+  let changed = false;
+  await Promise.all(meetings.map(async meeting => {
+    try {
+      const params = new URLSearchParams({platform: meeting.region, date: meeting.date, venue: meeting.venue});
+      const response = await authorizedFetch(`/api/benter?${params}`, {cache: 'no-store'}, false);
+      if (!response.ok) return;
+      const projection = await response.json();
+      changed = applyBenterProjection(DASHBOARD_DATA, meeting, projection) || changed;
+    } catch (_) { /* retain the last successful values */ }
+  }));
+  if (changed) benterRenderPending = true;
+  renderBenterWhenReady();
+}
+setInterval(refreshBenter, 60000);
+
 function renderBenterRates(row) {
   if (!row) return '';
   const preview = !!(row.benter_win_preview || row.benter_place_preview);
@@ -8013,7 +8097,7 @@ function renderBenterRates(row) {
     return `${label}：${b.arm || fallback}${b.k != null ? `，K=${b.k}` : ''}${b.quote_ts ? `，報價時間 ${b.quote_ts}` : ''}${b.calibration === 'warmup' ? '，暖身期（合併使用市場）' : ''}`;
   };
   const tip = `${detail('勝', win, row.hkjc_benter_stage2 ? 'HKJC 獨贏，開跑前至少 10 分鐘' : 'bf_t10，開跑前至少 10 分鐘')}；${detail('位', place, '入位')}。${preview ? "賽前預覽" : "只顯示已結算日"}；Shadow、未驗證、未入分。`;
-  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分${preview ? "・賽前預覽" : ""}</div></div>`;
+  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分${preview ? "・賽前預覽" : ""}${row.benter_pushed_at ? `・${Date.now() - Date.parse(row.benter_pushed_at) > 600000 ? "更新延遲・" : ""}更新 ${esc(row.benter_pushed_at)}` : ""}</div></div>`;
 }
 
 // ═══════════════════════════════════════════════
