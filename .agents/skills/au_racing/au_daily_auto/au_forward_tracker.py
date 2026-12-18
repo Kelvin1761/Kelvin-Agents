@@ -37,6 +37,9 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("exotic_shadow", "AU 組合定額紙上盤", "EXP-20261218-11",
+                "status_file", 300, "注", "合計 ROI 按賽日 bootstrap 95% 下界 > 0 為 PASS；上線由 Kelvin 決定",
+                status_file="au-exotic-shadow-forward-status.json", ready_from_status=True),
     ForwardTest("benter_stage2", "Benter 第二階段 Betfair shadow", "EXP-20261216-14",
                 "benter_stage2", 60, "賽日", "主指標同截點市場 log-loss 差，賽日 bootstrap 2,000 次 95% 下界 > 0；查看凍結結果，上線由 Kelvin 決定"),
     ForwardTest("benter_stage2_sb_early_v2", "Benter 第二階段 Sportsbet early shadow v2", "EXP-20261216-14",
@@ -273,6 +276,8 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
         evaluation = status.get("evaluation")
+        if test.key == "exotic_shadow" and isinstance(evaluation, dict) and evaluation.get("bets"):
+            out["count"] = int(evaluation["bets"])  # report the frozen judgment sample, not the running total
         if test.key.startswith("learn_"):
             # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
             # au-speed-shadow 冇 verdict），保持舊行為。

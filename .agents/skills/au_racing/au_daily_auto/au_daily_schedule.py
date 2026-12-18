@@ -5355,6 +5355,16 @@ def push_run_summary(runlog: RunLog, mode: str) -> None:
         runlog.step("run-summary", "failed", detail=f"{type(exc).__name__}: {exc}")
 
 
+def step_exotic_settlement(runlog: RunLog, review_day: date) -> None:
+    """Optional paper settlement cannot stop other evening steps."""
+    try:
+        import au_exotic_settlement
+        status = au_exotic_settlement.update(AU_RACING, ARCHIVE_ROOT, WORK_DIR, review_day)
+        runlog.step("exotic-settlement", "ok", bets=status['races_collected'])
+    except Exception as exc:  # noqa: BLE001
+        runlog.step("exotic-settlement", "failed", detail=f"{type(exc).__name__}: {exc}")
+
+
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
     archived: list[str] = []
     analysed: list[Path] = []
@@ -5377,6 +5387,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             # the full-field corpus is incomplete.  Mark the run retryable so
             # launchd, /diag and the independent healthcheck all see it.
             temporary = True
+    step_exotic_settlement(runlog, review_day)
     # 練馬師剩餘表現 overlay 要最新賽果（EXP-20261122-02）；分析下一日之前一定要重建。
     step_trainer_residual_table(runlog)
     step_trainer_residual_shadow(runlog)   # 判到明顯差就自動回退指針（EXP-20261125-08），一定要喺分析之前
