@@ -750,3 +750,5 @@
 - [EXP-20261218-01](EXP-20261218-01-au-pace-figure-market-residual.md) — AU 真步速對市場殘差：原值及場內百分位 dev 均未達預登記門檻，FAIL（CI 跨零）。
 - [EXP-20261218-02 HKJC 負磅市場殘差（dev）](EXP-20261218-02-hkjc-weight-market-residual.md) — a／b FAIL，見習減磅無資料；影響量度為近似。
 - [EXP-20261218-04 HKJC 評分管理市場殘差](EXP-20261218-04-hkjc-rating-management-market-residual.md) — **dev FAIL**：九臂未過市場殘差門檻；c 缺實際評分帶未測，不開 holdout，label 只顯示、未入分。
+
+- [EXP-20261218-05 HKJC 頂位撞牆及練馬師排名研究](EXP-20261218-05-hkjc-wall-rank.md) — 12-09 快取事後篩選，三臂排名必要條件未達；非正式 KEEP 證據。
