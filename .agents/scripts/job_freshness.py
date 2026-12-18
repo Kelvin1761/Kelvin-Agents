@@ -734,6 +734,10 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
 
 def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
+    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name
+
+    switch_day = date.fromisoformat(HKJC_WIN_V2_SWITCH_DAY)
     path = root / "HKJC_Benter_Stage2.jsonl"
     meetings = []
     for meeting in root.glob("????-??-??_*"):
@@ -741,7 +745,7 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
             day = date.fromisoformat(meeting.name[:10])
         except ValueError:
             continue
-        if date(2026, 12, 16) <= day <= today and any(meeting.glob("*全日賽果.json")):
+        if switch_day <= day <= today and any(meeting.glob("*全日賽果.json")):
             meetings.append((day, meeting.name[11:]))
     if not path.exists():
         if meetings:
@@ -755,8 +759,6 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         if not rows:
             raise ValueError("empty")
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
-        from hkjc_benter_stage2 import normalize_horse_name
         available = set()
         error_dates = set()
         for day, venue in meetings:

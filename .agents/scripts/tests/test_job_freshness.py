@@ -746,16 +746,38 @@ def test_hkjc_benter_void_and_aging_errors(tmp_path):
 
 def test_hkjc_benter_old_missing_and_conflicting_events(tmp_path):
     from datetime import date
-    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting = tmp_path / '2026-12-20_HappyValley'
     meeting.mkdir()
     (meeting / '全日賽果.json').write_text('{"1": {}}')
-    level, message = jf._hkjc_benter_health(tmp_path, date(2027, 1, 1))
+    level, message = jf._hkjc_benter_health(tmp_path, date(2027, 1, 5))
     assert level == 'warn' and '--backfill-from' in message
-    base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
+    base = {'date': '2026-12-20', 'venue': 'HappyValley', 'race': 1}
     rows = [{**base, 'kind': kind} for kind in ('seal', 'result', 'void', 'settle_error')]
     rows[2]['reason'] = 'scratched_after_seal'
     (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert jf._hkjc_benter_health(tmp_path, date(2026, 12, 20))[0] == 'bad'
+
+
+def test_hkjc_benter_switch_day_and_place_independence(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+    monkeypatch.syspath_prepend(str(Path(jf.__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc_daily_auto'))
+    import hkjc_benter_stage2 as stage
+
+    switch = date(2026, 12, 25)
+    monkeypatch.setattr(stage, 'HKJC_WIN_V2_SWITCH_DAY', switch.isoformat())
+    earlier = switch - timedelta(days=1)
+    for day in (earlier, switch):
+        meeting = tmp_path / f'{day}_HappyValley'
+        meeting.mkdir()
+        (meeting / '全日賽果.json').write_text('{"1": {}}')
+    assert jf._hkjc_benter_health(tmp_path, earlier)[0] == 'ok'
+    assert jf._hkjc_benter_health(tmp_path, switch)[0] == 'bad'
+    ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    ledger.write_text(json.dumps({'kind': 'place_seal', 'date': earlier.isoformat(),
+                                  'venue': 'HappyValley', 'race': 1}) + '\n')
+    assert jf._hkjc_benter_win_health(tmp_path, earlier)[0] == 'ok'
+    assert jf._hkjc_benter_place_health(tmp_path, earlier)[0] == 'bad'
+    assert jf._hkjc_benter_win_health(tmp_path, switch)[0] == 'bad'
 
 
 def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path, monkeypatch):
