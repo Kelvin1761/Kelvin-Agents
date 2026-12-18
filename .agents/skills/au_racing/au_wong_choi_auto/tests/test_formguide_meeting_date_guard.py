@@ -26,7 +26,7 @@ def test_missing_meeting_date_retains_history(caplog, meeting_date):
     expected = data_prep._summarize_formguide_section(section, "Runner", meeting_date="")
     assert actual == expected
     assert actual["latest_official_date"] == "2026-08-02"
-    assert not caplog.records
+    assert "point-in-time filtering cannot be validated" in caplog.text
 
 
 def test_valid_date_preserves_previous_filter_and_full_digest(monkeypatch, caplog):
@@ -58,5 +58,25 @@ def test_loader_warns_once_per_file_and_retains_all_history(tmp_path, caplog, fo
     assert result["2"]["latest_official_date"] == "2026-08-03"
     assert len(caplog.records) == 1
     assert folder in caplog.text and "Race 2 Formguide.md" in caplog.text
-    assert "point-in-time filtering was not performed" in caplog.text
+    assert "point-in-time filtering cannot be validated" in caplog.text
     assert "later than the current race may be included" in caplog.text
+
+
+def test_invalid_history_dates_are_excluded(monkeypatch):
+    section = "| J: Test Rider |\n" + _run("2026-07-01")
+    template = data_prep._parse_formguide_entries(section, "Runner")[0]
+    dates = ["", "bad", "2026-02-30", "20260701", "2026-08-01", "2026-08-02", "2026-07-01"]
+    entries = [dict(template, date=value) for value in dates]
+    monkeypatch.setattr(data_prep, "_parse_formguide_entries", lambda *_: entries)
+    actual = data_prep._summarize_formguide_section(section, "Runner", meeting_date="2026-08-01")
+    monkeypatch.setattr(data_prep, "_parse_formguide_entries", lambda *_: [entries[-1]])
+    expected = data_prep._summarize_formguide_section(section, "Runner", meeting_date="2026-08-01")
+    assert actual == expected
+    assert actual["latest_official_date"] == "2026-07-01"
+
+
+def test_invalid_meeting_date_warns_and_preserves_legacy_filter(caplog):
+    section = "| J: Test Rider |\n" + _run("2026-08-02") + _run("2026-07-01")
+    result = data_prep._summarize_formguide_section(section, "Runner", meeting_date="2026-99-99")
+    assert result["latest_official_date"] == "2026-08-02"
+    assert "point-in-time filtering cannot be validated" in caplog.text
