@@ -37,6 +37,9 @@ class ForwardTest:
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("sgm_edge", "SGM edge 紙上 ROI", "EXP-20261218-09",
+                "docs/experiments/patches/nba_sgm_edge_forward/evaluate.py", "SGM_EDGE",
+                "600 張未必足夠功效；結果交 Kelvin 決定"),
     # Kelvin 12-16 破例批准；只監察假設，唔改模型。
     ForwardTest("hyp_midband", "40–60% 模型機率殘差（紙上、未入分）", "EXP-20261216-04",
                 "docs/experiments/patches/nba_hyp_midband_forward/evaluate.py", "H_MIDBAND",
@@ -538,10 +541,10 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         return (f"被剔走 {result.get('n_bets')} 注、{result.get('days')} 日；平注 ROI {pct(result.get('roi'))} "
                 f"[{pct(ci[0])}, {pct(ci[1])}]；保留注 ROI {pct(result.get('kept_roi'))}；未能標記 {result.get('unknown')} 注"
                 + (f"；原始 p {result['p_one_sided']:.3f}；Holm 待定" if holm is None and result.get("p_one_sided") is not None else ("" if holm is None else f"；Holm p {holm:.3f}")))
-    if test.test in ("SR", "BR3", "BR4"):
+    if test.test in ("SR", "BR3", "BR4", "SGM_EDGE"):
         line = (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]")
-        return line + (f"；命中 {fmt(result.get('hit_rate'))}" if test.test == "SR" else "")
+        return line + (f"；命中 {fmt(result.get('hit_rate'))}" if test.test == "SR" else (f"；{result.get('power_limit')}" if test.test == "SGM_EDGE" else ""))
     if test.test in ("LS", "BP", "GAP", "LBE", "SBE"):
         ci = result.get("ci") or [None, None]
         unit = {"LS": "注", "BP": "注", "GAP": "腿", "LBE": "腿", "SBE": "腿"}[test.test]
@@ -816,7 +819,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test == "3PM_BB":
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 腿" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("BR3", "BR4"):
+        elif test.test in ("BR3", "BR4", "SGM_EDGE"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))

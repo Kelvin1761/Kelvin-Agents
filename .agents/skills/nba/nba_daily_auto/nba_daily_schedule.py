@@ -967,6 +967,23 @@ def _record_no_prediction_ledger(
     _market_ledger(log, "no_prediction", call)
 
 
+def _sgm_edge_step(day: str, log: Any, *, snapshot: Path | None = None, folder: Path | None = None) -> None:
+    """Paper experiment only; errors cannot interrupt the existing card or postgame."""
+    try:
+        import nba_sgm_edge
+        if snapshot is not None:
+            result = nba_sgm_edge.record(day, snapshot, NBA_ANALYSIS, reference_folder=folder)
+        else:
+            result = nba_sgm_edge.settle(day, NBA_ANALYSIS, market_ledger.ledger_root() / 'ledger')
+        log.step('sgm_edge_record' if snapshot is not None else 'sgm_edge_settle', 'ok', result=result)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            log.step('sgm_edge_record' if snapshot is not None else 'sgm_edge_settle', 'failed',
+                     error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+
+
 def _forward_tracker(log: Any) -> None:
     """EXP-20261109-04: forward tests — first time a checkpoint is reached, freeze + Telegram once."""
     try:
@@ -1889,6 +1906,7 @@ def run_pregame(
         )
     _send_featured_card(target_date, snapshot, log)
     _record_featured_shadow(target_date, folder, snapshot, log)
+    _sgm_edge_step(target_date, log, snapshot=snapshot, folder=folder)
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
     return "complete"
 
@@ -2155,6 +2173,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _record_no_prediction_ledger(written_off, target_date, log)
                     _settle_market_ledger(archives[0], target_date, log)
                     _settle_featured_shadow(target_date, archives, log)
+                    _sgm_edge_step(target_date, log)
                     _forward_tracker(log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")
@@ -2214,6 +2233,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         _record_no_prediction_ledger(written_off, target_date, log)
         _settle_market_ledger(archive if archive.is_dir() else folder, target_date, log)
         _settle_featured_shadow(target_date, [archive if archive.is_dir() else folder], log)
+        _sgm_edge_step(target_date, log)
         _forward_tracker(log)
         _post_review(target_date, log)
     board_has_bets = False

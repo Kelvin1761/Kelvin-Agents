@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 | [EXP-20261218-08](EXP-20261218-08-nba-sgm-edge-legs.md) | 2026-12-18 | NBA | SGM edge 腿 dev 前後半重播 | 探索；固定抽水及無真 SGM 報價，未核實正式對照 |
 | [EXP-20261218-07](EXP-20261218-07-nba-sgm-two-leg-banker.md) | 2026-12-18 | NBA | Two-leg SGM dev replay | Exploratory; baseline not verified; ROI unavailable |
+| [EXP-20261218-09](EXP-20261218-09-nba-sgm-edge-forward.md) | 2026-12-18 | NBA | SGM edge 揀腿紙上 forward | **未完成、未啟動**：排程、tracker 同獨立覆核待辦 |
 | [EXP-20261216-18](EXP-20261216-18-hkjc-scratched-starts-fix.md) | 2026-12-16 | HKJC | 退出不計出賽與撤回監察 | **未完成**：Kelvin 批試上線；影子重建及 tracker 尚未接通，未部署 |
 | [EXP-20261216-16](EXP-20261216-16-hkjc-exotic-paper-roi-protocol.md) | 2026-12-16 | HKJC | 組合彩池無價選注紙上 ROI | [結果](EXP-20261216-16-hkjc-exotic-paper-roi-results.md)：研究用途，未證明可落注 EV |
 | [EXP-20261216-15](EXP-20261216-15-hkjc-exotic-joint-prob-protocol.md) | 2026-12-16 | HKJC | 組合聯合機率三臂 | **PASS（研究層，Opus 12-16）**：discounted Harville＋IPF 組合機率全期贏普通 Harville（Q log-loss −0.011、單T −0.028、三重彩 −0.032，CI 全 <0）—— 做組合彩池 shadow 嘅機率基礎；未證明投注價值；派彩 parser＋Q／QP 官方賠率探測 |
