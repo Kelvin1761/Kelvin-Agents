@@ -2,6 +2,9 @@
 import os
 os.environ.setdefault('PYTHONUTF8', '1')
 import sys
+if os.environ.get('WC_TELEGRAM_DISABLE', '').strip().lower() in {'1', 'true', 'yes'}:
+    print('{"ok": true, "status": "disabled", "sent_parts": 0}')
+    sys.exit(0)
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 

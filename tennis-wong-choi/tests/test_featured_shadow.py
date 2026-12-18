@@ -190,6 +190,7 @@ def test_live_odds_cap_date_switch(conn, monkeypatch):
 
 @pytest.mark.parametrize("upper, expected", [(-1, "建議撤回 cap3（等 Kelvin）"), (0, "保留")])
 def test_cap_milestone_verdict_and_freeze(conn, tmp_path, monkeypatch, upper, expected):
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import contextmanager
     import tennis_wc.publish.telegram as T
     import tennis_wc.store.db as db
@@ -235,6 +236,7 @@ def test_cap_board_uses_300_and_frozen_revert_verdict(tmp_path, monkeypatch, con
 
 
 def test_cap_send_failure_is_logged_and_not_retried(tmp_path, monkeypatch, conn, caplog):
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import contextmanager
     import tennis_wc.publish.telegram as T
     import tennis_wc.store.db as db
@@ -487,3 +489,28 @@ def test_mixed_rule_day_excluded_from_every_shadow_denominator(conn, monkeypatch
     cmp = S.live_max20_comparison(conn)
     assert cmp["excluded_days"] == excluded
     assert cmp["paired_days"] == cmp["live"]["settled"] == cmp["shadow"]["settled"] == 0
+
+
+def test_disabled_milestone_retries_after_enable(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, 'get_connection', fake_conn)
+    monkeypatch.setattr(S, 'live_max20_comparison', lambda _: {
+        'live': {'settled': 600}, 'roi_diff': -.01, 'ci_low': -.1,
+        'ci_high': .1, 'verdict': '保留'})
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
+    T.shadow_forward_milestones(tmp_path)
+    state = json.loads((tmp_path / T.FORWARD_STATE).read_text())
+    assert state['pre_max20:600']['notification_pending'] is True
+    assert 'sent_at' not in state['pre_max20:600']
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE')
+    sent = []
+    monkeypatch.setattr(T, 'notify', lambda message, audience: sent.append(message) or True)
+    T.shadow_forward_milestones(tmp_path)
+    state = json.loads((tmp_path / T.FORWARD_STATE).read_text())
+    assert state['pre_max20:600']['notification_pending'] is False
+    assert state['pre_max20:600']['sent_at'] and sent

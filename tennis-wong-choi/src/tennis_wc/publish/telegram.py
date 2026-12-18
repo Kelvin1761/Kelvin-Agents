@@ -69,6 +69,8 @@ def chunks(text: str, *, limit: int = 3800) -> list[str]:
 
 
 def notify(text: str, *, audience: str = "primary", path: Path | None = None) -> bool:
+    if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
+        return False
     token = _env(path).get("WC_NOTIFY_TELEGRAM_TOKEN")
     chats = targets(path, audience=audience)
     if not token or not chats:
@@ -286,6 +288,9 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 message = (f"🎾 Tennis cap3 forward：{cmp['live_settled']} 注，{cmp['days']} 個完整配對日；"
                            f"live − no_odds_cap 每日盈虧差 95% CI [{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u。"
                            f"{verdict}（EXP-20261212-03）")
+                if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
+                    out[arm.name] = verdict
+                    continue
                 state[key] = {"verdict": verdict, "settled": cmp["live_settled"], "sent_at": datetime.now().isoformat()}
                 state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
                 try:
@@ -436,6 +441,8 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
                f"配對 log-loss 差 {overall['mean']:+.5f}，95% CI "
                f"[{overall['ci_low']:+.5f}, {overall['ci_high']:+.5f}]；"
                f"缺失率 {result['missing_rate']:.1%}；判決 {result['verdict']}。")
+    if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
+        return result["verdict"]
     state[key] = {"verdict": result["verdict"], "sent_at": datetime.now().isoformat()}
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     failed = False

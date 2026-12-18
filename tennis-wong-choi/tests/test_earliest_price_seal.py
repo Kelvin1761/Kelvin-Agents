@@ -55,6 +55,7 @@ def test_no_backfill_and_empty_card(tmp_path):
 
 
 def test_milestone_freezes_once_and_does_not_retry_notification(tmp_path, monkeypatch):
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import nullcontext
     from tennis_wc.publish import telegram
     from tennis_wc.select import earliest_price_eval
@@ -149,6 +150,7 @@ def test_superseded_excluded_before_and_after_seal(tmp_path):
 
 
 def test_corrupt_verdict_rejudged_and_atomic(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import nullcontext
     from tennis_wc.publish import telegram
     from tennis_wc.select import earliest_price_eval

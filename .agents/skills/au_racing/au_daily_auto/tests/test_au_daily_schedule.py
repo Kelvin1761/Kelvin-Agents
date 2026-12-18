@@ -29,6 +29,15 @@ import au_daily_schedule as S  # noqa: E402
 from wongchoi_paths import au_historical_results_csv  # noqa: E402
 
 
+def test_push_status_disabled_and_other_outlets(monkeypatch):
+    monkeypatch.setenv("WC_TELEGRAM_DISABLE", " YES ")
+    assert S._push_status(["telegram: skipped (disabled)"]) == "skipped"
+    assert S._push_status(["telegram: skipped (disabled)", "ntfy: ok"]) == "ok"
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE")
+    assert S._push_status(["telegram: skipped (disabled)"]) == "ok"
+    assert S._push_status([]) == "no-outlet"
+
+
 def setUpModule():
     """把測試嘅 log 引去 tmp。冇呢個嘅話 `log()` 會寫入生產
     `logs/au_daily_schedule.log` —— 實測污染過一個正在跑嘅晚更 run。"""

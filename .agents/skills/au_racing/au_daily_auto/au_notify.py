@@ -181,10 +181,11 @@ def split_blocks(text: str, limit: int = LIMIT) -> list[str]:
 def push(text: str, title: str = "🏇 AU 覆盤",
          audience: str = "primary", include_ntfy: bool = True) -> list[str]:
     """推一段自訂文字（覆盤／摘要用）。太長會喺馬場邊界分條。"""
+    disabled = os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}
     tok = os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN")
     chunks = split_blocks(text)
-    out = []
-    for chat in (telegram_targets(audience) if tok else []):
+    out = ["telegram: skipped (disabled)"] if disabled else []
+    for chat in (telegram_targets(audience) if tok and not disabled else []):
         for chunk in chunks:
             err = post(f"https://api.telegram.org/bot{tok}/sendMessage",
                        json.dumps({"chat_id": chat, "text": chunk,
@@ -205,6 +206,7 @@ def push(text: str, title: str = "🏇 AU 覆盤",
 
 def send(run: dict) -> list[str]:
     """回一串「邊個出口點樣」嘅描述。冇配置就回空。"""
+    disabled = os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}
     status = run.get("status") or "?"
     if (os.environ.get("WC_NOTIFY_ONLY_PROBLEMS") and status == "ok"
             and not speed_stage4_summary(run)):
@@ -214,7 +216,9 @@ def send(run: dict) -> list[str]:
     out = []
     tg_token = os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN")
     tg_chat = os.environ.get("WC_NOTIFY_TELEGRAM_CHAT")
-    if tg_token and tg_chat:
+    if disabled:
+        out.append("telegram: skipped (disabled)")
+    elif tg_token and tg_chat:
         # 純文字，唔用 Markdown —— 場次名同錯誤訊息入面嘅 `_`、`*`、`[` 會令
         # Telegram 嘅 Markdown parser 直接拒收成條訊息，變成靜靜咁冇通知。
         payload = json.dumps({"chat_id": tg_chat,

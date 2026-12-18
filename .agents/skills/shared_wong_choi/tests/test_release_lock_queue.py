@@ -137,22 +137,27 @@ def test_waiting_for_gate_slot_does_not_hold_or_time_approval_lock(repo, monkeyp
             acquired.set()
             assert release.wait(10)
 
-    holder = threading.Thread(target=occupy_slot)
+    holder = threading.Thread(target=occupy_slot, daemon=True)
     holder.start()
-    assert acquired.wait(5)
     result = {}
-    worker = threading.Thread(target=lambda: result.update(auto(repo, prepared["commit"])))
-    worker.start()
+    worker = None
     try:
+        assert acquired.wait(5)
+        worker = threading.Thread(target=lambda: result.update(auto(repo, prepared["commit"])), daemon=True)
+        worker.start()
         time.sleep(0.5)
         assert worker.is_alive()
         with (state(repo) / "auto-release.lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     finally:
+        if worker is not None:
+            worker.join(timeout=0.1)
         release.set()
         holder.join(5)
-        worker.join(30)
-    assert not worker.is_alive()
+        if worker is not None:
+            worker.join(timeout=5)
+        assert not holder.is_alive()
+        assert worker is None or not worker.is_alive()
     assert result["automation_status"] == "completed", result.get("error")
     assert result["lock_waited_seconds"] < 0.2

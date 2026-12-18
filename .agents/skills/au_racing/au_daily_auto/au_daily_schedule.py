@@ -5198,6 +5198,13 @@ def finish_run(runlog: RunLog, dashboard_ok: bool, hard_temporary: bool) -> int:
     return EXIT_OK
 
 
+def _push_status(sent: list[str]) -> str:
+    if (os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}
+            and sent == ["telegram: skipped (disabled)"]):
+        return "skipped"
+    return "ok" if sent else "no-outlet"
+
+
 def push_reflection(runlog: RunLog) -> None:
     """今次 run 有覆盤過嘅賽日，推一段逐個馬場嘅表現去手機。
 
@@ -5241,7 +5248,7 @@ def push_reflection(runlog: RunLog) -> None:
                 continue
             # 覆盤係內容 —— 額外收件人收得到。
             sent = au_notify.push(text, audience="content")
-            runlog.step("reflect-push", "ok" if sent else "no-outlet", day=day,
+            runlog.step("reflect-push", _push_status(sent), day=day,
                         detail="; ".join(sent) or None)
             push_betting(runlog, day, "settle")
         except Exception as exc:  # noqa: BLE001
@@ -5273,7 +5280,7 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
         sent = au_notify.push(text, audience="content")
-        runlog.step("betting-push", "ok" if sent else "no-outlet", mode=mode,
+        runlog.step("betting-push", _push_status(sent), mode=mode,
                     day=day, detail="; ".join(sent) or None)
     except Exception as exc:  # noqa: BLE001
         runlog.step("betting-push", "failed", mode=mode,
@@ -5322,7 +5329,7 @@ def push_run_summary(runlog: RunLog, mode: str) -> None:
         # 收件人收得到。運維訊息（診斷、體檢、自動補救）維持 primary —— 嗰啲有
         # 檔案路徑、commit、log 節錄，畀第三者係雜訊亦唔應該外傳。
         sent = au_notify.push(text, audience="content")
-        runlog.step("run-summary", "ok" if sent else "no-outlet", mode=mode,
+        runlog.step("run-summary", _push_status(sent), mode=mode,
                     detail="; ".join(sent) or None)
     except Exception as exc:  # noqa: BLE001
         runlog.step("run-summary", "failed", detail=f"{type(exc).__name__}: {exc}")

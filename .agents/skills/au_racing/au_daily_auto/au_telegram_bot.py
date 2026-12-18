@@ -63,6 +63,8 @@ HELP = ("我識嘅嘢：\n"
 
 
 def api(method: str, **params):
+    if method == "sendMessage" and os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
+        return None
     tok = os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN", "")
     if not tok:
         return None

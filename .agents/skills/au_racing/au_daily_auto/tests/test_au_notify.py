@@ -112,6 +112,10 @@ class SendTests(unittest.TestCase):
             "WC_NOTIFY_TELEGRAM_TOKEN", "WC_NOTIFY_TELEGRAM_CHAT")
 
     def setUp(self):
+        patcher = unittest.mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("WC_TELEGRAM_DISABLE", None)
         for k in self.KEYS:
             os.environ.pop(k, None)
 
@@ -292,3 +296,48 @@ class RunSummaryTests(unittest.TestCase):
 
     def test_evening_says_nothing_when_no_new_analysis(self):
         self.assertIsNone(self.S.evening({"races_added": []}))
+
+
+def test_disabled_senders_do_not_read_credentials_or_send(monkeypatch):
+    import au_telegram_bot
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', ' YES ')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_TOKEN', 'fake')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_CHAT', 'fake')
+    def unexpected(*args, **kwargs):
+        raise AssertionError('network used')
+    monkeypatch.setattr(N, 'post', unexpected)
+    monkeypatch.setattr(au_telegram_bot.urllib.request, 'urlopen', unexpected)
+    assert N.push('message') == ['telegram: skipped (disabled)']
+    assert N.send(run()) == ['telegram: skipped (disabled)']
+    assert au_telegram_bot.api('sendMessage', text='message') is None
+
+
+def test_disabled_telegram_preserves_other_channels(monkeypatch):
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
+    monkeypatch.setenv('WC_NOTIFY_NTFY_TOPIC', 'topic')
+    monkeypatch.setenv('WC_NOTIFY_WEBHOOK', 'https://example.test/hook')
+    monkeypatch.delenv('WC_NOTIFY_ONLY_PROBLEMS', raising=False)
+    urls = []
+    monkeypatch.setattr(N, 'post', lambda url, *args: urls.append(url))
+    assert N.push('message') == ['telegram: skipped (disabled)', 'ntfy: ok']
+    assert N.send(run()) == ['telegram: skipped (disabled)', 'ntfy: ok', 'webhook: ok']
+    assert len(urls) == 3 and all('telegram.org' not in url for url in urls)
+
+
+def test_disabled_bot_still_polls_and_handles_commands(monkeypatch, tmp_path):
+    import au_telegram_bot as bot
+    import io
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_TOKEN', 'fake')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_CHAT', '123')
+    monkeypatch.setenv('WC_TELEGRAM_OFFSET_FILE', str(tmp_path / 'offset.json'))
+    called = []
+    monkeypatch.setitem(bot.COMMANDS, '/test', lambda: called.append(True) or 'reply')
+    class Response(io.BytesIO):
+        pass
+    def open_request(req, timeout):
+        assert req.full_url.endswith('/getUpdates')
+        return Response(b'{"ok":true,"result":[{"update_id":10,"message":{"chat":{"id":123},"text":"/test"}}]}')
+    monkeypatch.setattr(bot.urllib.request, 'urlopen', open_request)
+    assert bot.main() == 0
+    assert called == [True] and bot.load_offset() == 11

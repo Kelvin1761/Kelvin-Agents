@@ -49,7 +49,9 @@ def net(tmp_path, monkeypatch):
         calls.append(url)
         return replies.pop(0) if replies else Reply()
     monkeypatch.setattr(requests, "get", fake_get)
-    return calls, replies
+    yield calls, replies
+    for key in H._state:
+        H._state[key] = 0
 
 
 def test_closed_answer_is_replayed_without_a_request(net):

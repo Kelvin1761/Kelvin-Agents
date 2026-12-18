@@ -23,7 +23,8 @@ def _protected(path):
             or (p.parent == _REAL_HOME and p.name.startswith('.wongchoi_')))
 
 
-_TELEGRAM_HOSTS = ('api.telegram.org',)
+_BLOCKED_HOSTS = {'api.telegram.org', 'site.api.espn.com',
+                  'site.web.api.espn.com', 'sports.core.api.espn.com'}
 _NOTIFY_ENV_KEYS = (
     'TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID',
     'WC_NOTIFY_TELEGRAM_TOKEN', 'WC_NOTIFY_TELEGRAM_CHAT', 'WC_NOTIFY_TELEGRAM_EXTRA',
@@ -31,21 +32,29 @@ _NOTIFY_ENV_KEYS = (
 )
 
 
-def _telegram_host(host):
+def _blocked_host(host):
     if isinstance(host, bytes):
         host = host.decode('ascii', 'ignore')
-    return isinstance(host, str) and host.lower().rstrip('.') in _TELEGRAM_HOSTS
+    return isinstance(host, str) and host.lower().rstrip('.') in _BLOCKED_HOSTS
 
 
 def _audit_access(event, args):
     # 2026-12-17：測試漏出嘅 thread 喺 session 完咗之後發咗真 Telegram。audit hook 拆唔走，
     # 所以呢度一攔，連 monkeypatch 還原後先行嘅 thread 都發唔到；唔理 sender 有冇睇 WC_TELEGRAM_DISABLE。
-    if event in ('socket.getaddrinfo', 'socket.gethostbyname') and args and _telegram_host(args[0]):
-        _violations.append((event, 'api.telegram.org'))
-        raise PermissionError('pytest blocked a real Telegram request')
-    if event == 'http.client.connect' and len(args) > 1 and _telegram_host(args[1]):
-        _violations.append((event, 'api.telegram.org'))
-        raise PermissionError('pytest blocked a real Telegram request')
+    if event in ('socket.getaddrinfo', 'socket.gethostbyname') and args and _blocked_host(args[0]):
+        _violations.append((event, args[0]))
+        raise PermissionError('pytest blocked a real network request: %s' % args[0])
+    if event == 'http.client.connect' and len(args) > 1 and _blocked_host(args[1]):
+        _violations.append((event, args[1]))
+        raise PermissionError('pytest blocked a real network request: %s' % args[1])
+    # HTTPS proxies connect to the proxy first; block the CONNECT target too.
+    if event == 'http.client.send' and len(args) > 1 and isinstance(args[1], bytes):
+        first = args[1].split(b'\r\n', 1)[0].split()
+        if len(first) >= 2 and first[0].upper() == b'CONNECT':
+            host = first[1].rsplit(b':', 1)[0]
+            if _blocked_host(host):
+                _violations.append((event, host))
+                raise PermissionError('pytest blocked a real network request: %s' % os.fsdecode(host))
     paths = ()
     if event == 'open':
         paths = args[:1]
@@ -75,7 +84,7 @@ def pytest_configure(config):
     # 唔放入 _wongchoi_old_env：unconfigure 唔還原，session 完咗仲行緊嘅 thread 都係關住。
     # 要測發送嘅 test 自己 monkeypatch.delenv("WC_TELEGRAM_DISABLE")。
     os.environ["WC_TELEGRAM_DISABLE"] = "1"
-    # 唔係個個 sender 都睇 WC_TELEGRAM_DISABLE（au_notify、tennis publish、send_telegram_msg 唔睇），
+    # 清走 credentials 係額外防線，防止其他 sender 冇睇停用旗，
     # 所以連 credentials 都拎走；HOME 已轉去 tmp，~/.wongchoi_notify.env 亦被 audit hook 攔住。同樣唔還原。
     for key in _NOTIFY_ENV_KEYS:
         os.environ.pop(key, None)

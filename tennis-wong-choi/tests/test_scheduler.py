@@ -207,3 +207,10 @@ def test_control_json_reports_partial_source_imports(monkeypatch, capsys):
     assert analysis["imports"]["rankings_atp"]["held_rows"] == 6
     assert analysis["imports"]["history_lowtier"]["held_identity_conflicts"] == 344
     assert analysis["error_count"] == analysis["warning_count"] == 1
+
+
+def test_telegram_disabled_before_credentials_read(monkeypatch):
+    from tennis_wc.publish import telegram
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', 'true')
+    monkeypatch.setattr(telegram, '_env', lambda *a: (_ for _ in ()).throw(AssertionError('credentials read')))
+    assert telegram.notify('message') is False
