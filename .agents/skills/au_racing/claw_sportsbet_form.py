@@ -1140,6 +1140,26 @@ def _sydney_today():
     return datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
 
 
+def _parse_start_epoch(value):
+    """Parse finite positive epoch seconds or a tz-aware ISO timestamp; fail closed."""
+    if isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            start = float(value)
+            return start if 0 < start < float('inf') else None
+        if isinstance(value, str):
+            from datetime import datetime
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                return None
+            start = parsed.timestamp()
+            return start if 0 < start < float('inf') else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return None
+
+
 def write_meeting(races, out_dir, date_str, venue, verbose=True,
                   speedmaps=None, odds=None, pit_mode=None, record_first_seen=True):
     """寫下游兼容嘅 Sportsbet meeting 檔。`races` = [(race_no, parsed, blocks)]。
@@ -1160,11 +1180,8 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
             starts = {}
         safe = []
         for race_no, parsed, blocks in races:
-            try:
-                start = float(starts[str(race_no)])
-                future = 0 < start < float('inf') and time.time() < start
-            except (KeyError, TypeError, ValueError, OverflowError):
-                future = False
+            start = _parse_start_epoch(starts.get(str(race_no)))
+            future = start is not None and time.time() < start
             if date_str < _sydney_today() or not future or _race_is_post_race_page(blocks, date_str):
                 blocked.append(race_no)
             else:
@@ -1245,8 +1262,8 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
         if protected:
             try:
                 current = json.loads((out / 'Race_Start_Times.json').read_text())['races']
-                start = float(current[str(race_no)])
-                safe_now = 0 < start < float('inf') and time.time() < start
+                start = _parse_start_epoch(current[str(race_no)]) if isinstance(current, dict) else None
+                safe_now = start is not None and time.time() < start
             except (OSError, KeyError, TypeError, ValueError, OverflowError):
                 safe_now = False
             if date_str < _sydney_today() or not safe_now or _race_is_post_race_page(blocks, date_str):

@@ -526,3 +526,143 @@ def test_external_kv_switch_cannot_spawn_real_process(monkeypatch, tmp_path):
     monkeypatch.setattr(preview, 'build_preview', lambda *a, **kw: {'races': []})
     preview.write_preview(datetime.now(timezone.utc), data_root=tmp_path)
     assert len(calls) == 1 and calls[0][0][-1] == '--flush'
+
+
+def _write_scoring_csv(path: Path, race: int, abilities: list[float]) -> None:
+    lines = ['race_number,horse_number,horse_name,rank,grade,model_pick_status,ability_score']
+    order = sorted(range(len(abilities)), key=lambda idx: -abilities[idx])
+    ranks = {idx: rank for rank, idx in enumerate(order, 1)}
+    for idx, score in enumerate(abilities):
+        no = idx + 1
+        lines.append(f'{race},{no},Horse {no},{ranks[idx]},B,WATCH,{score}')
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def test_per_race_cutoff_prevents_post_cutoff_replacement_overwrite(tmp_path, monkeypatch):
+    day = '2026-12-18'
+    meeting = tmp_path / (day + ' Venue Race 1-2')
+    snaps_root = meeting / '_prediction_snapshots'
+    s1 = snaps_root / '20261218T100000.000000+1100-s1'
+    s2_r1 = snaps_root / '20261218T115500.000000+1100-s2r1'
+    s2_r2 = snaps_root / '20261218T115500.000000+1100-s2r2'
+    for folder, ts in ((s1, '2026-12-18T10:00:00+11:00'),
+                       (s2_r1, '2026-12-18T11:55:00+11:00'),
+                       (s2_r2, '2026-12-18T11:55:00+11:00')):
+        folder.mkdir(parents=True)
+        (folder / 'manifest.json').write_text(json.dumps({'created_at': ts}), encoding='utf-8')
+    _write_scoring_csv(s1 / 'Race_1_Auto_Scoring.csv', 1, [1.0, 2.0, 3.0, 4.0, 5.0])
+    _write_scoring_csv(s1 / 'Race_2_Auto_Scoring.csv', 2, [1.0, 2.0, 3.0, 4.0, 5.0])
+    (s2_r1 / 'Race_Snapshot_Scope.json').write_text(json.dumps({'scope': 'per_race', 'race': 1}), encoding='utf-8')
+    _write_scoring_csv(s2_r1 / 'Race_1_Auto_Scoring.csv', 1, [50.0, 1.0, 1.0, 1.0, 1.0])
+    (s2_r2 / 'Race_Snapshot_Scope.json').write_text(json.dumps({'scope': 'per_race', 'race': 2}), encoding='utf-8')
+    _write_scoring_csv(s2_r2 / 'Race_2_Auto_Scoring.csv', 2, [50.0, 1.0, 1.0, 1.0, 1.0])
+
+    odds_race = {str(i): {'Sportsbet-FixedWin': 5.0, 'Sportsbet-FixedPlace': 2.5} for i in range(1, 6)}
+    (meeting / 'Odds.json').write_text(json.dumps({
+        'date': day, 'venue': 'Venue',
+        'snapshots': [{'captured_at': '2026-12-18T10:05:00+11:00', 'races': {'1': odds_race, '2': odds_race}}],
+    }), encoding='utf-8')
+
+    logs = tmp_path / 'logs' / day
+    logs.mkdir(parents=True)
+    runners = [{'id': i, 'name': f'Horse {i}'} for i in range(1, 6)]
+    r1_start = '2026-12-18T12:00:00+11:00'
+    r2_start = '2026-12-18T12:40:00+11:00'
+    cats = [
+        {'type': 'WIN', 'market': 'm1', 'event_id': 'e1', 'venue': 'Venue', 'name': 'R1', 'start': r1_start, 'runners': runners},
+        {'type': 'WIN', 'market': 'm2', 'event_id': 'e2', 'venue': 'Venue', 'name': 'R2', 'start': r2_start, 'runners': runners},
+    ]
+    (logs / 'catalogue.jsonl').write_text('\n'.join(map(json.dumps, cats)) + '\n', encoding='utf-8')
+    quote_ts = datetime.fromisoformat('2026-12-18T11:45:00+11:00').timestamp() * 1000
+    snaps = [
+        {'market': 'm1', 'start': r1_start, 'ts': quote_ts, 'status': 'OPEN', 'inplay': False,
+         'runners': [{'id': i, 'status': 'ACTIVE', 'back': 5, 'lay': 5} for i in range(1, 6)]},
+        {'market': 'm2', 'start': r2_start, 'ts': quote_ts, 'status': 'OPEN', 'inplay': False,
+         'runners': [{'id': i, 'status': 'ACTIVE', 'back': 5, 'lay': 5} for i in range(1, 6)]},
+    ]
+    (logs / 'snapshots.jsonl').write_text('\n'.join(map(json.dumps, snaps)) + '\n', encoding='utf-8')
+
+    mp = b.model_probability
+    params = {'status': 'ok', 'fit_until': '2026-12-15', 'beta_win': .2, 'a': 0., 'alpha': .1, 'gamma': 1.}
+    monkeypatch.setattr(mp, 'collect', lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(mp, 'current_model_races', lambda x, *a: x)
+    monkeypatch.setattr(mp, 'model_id', lambda *a: 'current')
+    monkeypatch.setattr(mp, 'au_model_epoch', lambda: 'epoch')
+    monkeypatch.setattr(mp, 'params_before', lambda *a, **kw: params)
+    monkeypatch.setattr(mp, 'top2_params_before', lambda *a, **kw: params)
+
+    now = datetime.fromisoformat('2026-12-18T11:56:00+11:00')
+    visible = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')['races']
+    by_key = {(row['race'], row['arm']): row for row in visible}
+
+    # R1 passed T-10 cutoff (11:50) -> MUST keep S1 (Horse 1 weakest), NOT S2_r1 (11:55)!
+    r1_bf = by_key[(1, 'bf_t10')]
+    assert r1_bf['locked'] is True
+    r1_f = {r['name']: r['f'] for r in r1_bf['runners']}
+    assert r1_f['Horse 1'] < r1_f['Horse 5']
+
+    # R2 still before T-10 cutoff (12:30) -> uses fresh pre-cutoff S2_r2 (Horse 1 strongest)!
+    r2_bf = by_key[(2, 'bf_t10')]
+    assert r2_bf['locked'] is False
+    r2_f = {r['name']: r['f'] for r in r2_bf['runners']}
+    assert r2_f['Horse 1'] > r2_f['Horse 5']
+
+    # Both sb_early arms use the 10:05 early quote -> MUST use S1 (10:00), never 11:55!
+    for race in (1, 2):
+        sb_f = {r['name']: r['f'] for r in by_key[(race, 'sb_early')]['runners']}
+        assert sb_f['Horse 1'] < sb_f['Horse 5']
+
+
+def test_sb_early_preview_falls_back_when_latest_snapshot_is_other_race_per_race(tmp_path, monkeypatch):
+    day = '2026-12-18'
+    meeting = tmp_path / (day + ' Venue Race 1-2')
+    snaps_root = meeting / '_prediction_snapshots'
+    s1 = snaps_root / '20261218T090000.000000+1100-s1'
+    s2_r2 = snaps_root / '20261218T093000.000000+1100-s2r2'
+    s1.mkdir(parents=True)
+    s2_r2.mkdir(parents=True)
+    (s1 / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T09:00:00+11:00'}), encoding='utf-8')
+    _write_scoring_csv(s1 / 'Race_1_Auto_Scoring.csv', 1, [1.0, 2.0, 3.0, 4.0, 5.0])
+    _write_scoring_csv(s1 / 'Race_2_Auto_Scoring.csv', 2, [1.0, 2.0, 3.0, 4.0, 5.0])
+    (s2_r2 / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T09:30:00+11:00'}), encoding='utf-8')
+    (s2_r2 / 'Race_Snapshot_Scope.json').write_text(json.dumps({'scope': 'per_race', 'race': 2}), encoding='utf-8')
+    _write_scoring_csv(s2_r2 / 'Race_2_Auto_Scoring.csv', 2, [50.0, 1.0, 1.0, 1.0, 1.0])
+
+    # Legacy whole-meeting select_prerace_snapshot must not drop R1 because of per-race S2_r2.
+    core = b.model_probability._core()
+    assert core.select_prerace_snapshot(meeting, 'au')[0] == s1
+
+    odds_race = {str(i): {'Sportsbet-FixedWin': 5.0, 'Sportsbet-FixedPlace': 2.5} for i in range(1, 6)}
+    (meeting / 'Odds.json').write_text(json.dumps({
+        'date': day, 'venue': 'Venue',
+        'snapshots': [{'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': odds_race, '2': odds_race}}],
+    }), encoding='utf-8')
+
+    logs = tmp_path / 'logs' / day
+    logs.mkdir(parents=True)
+    runners = [{'id': i, 'name': f'Horse {i}'} for i in range(1, 6)]
+    cats = [
+        {'type': 'WIN', 'market': 'm1', 'event_id': 'e1', 'venue': 'Venue', 'name': 'R1',
+         'start': '2026-12-18T12:00:00+11:00', 'runners': runners},
+        {'type': 'WIN', 'market': 'm2', 'event_id': 'e2', 'venue': 'Venue', 'name': 'R2',
+         'start': '2026-12-18T12:40:00+11:00', 'runners': runners},
+    ]
+    (logs / 'catalogue.jsonl').write_text('\n'.join(map(json.dumps, cats)) + '\n', encoding='utf-8')
+    (logs / 'snapshots.jsonl').write_text('', encoding='utf-8')
+
+    mp = b.model_probability
+    params = {'status': 'ok', 'fit_until': '2026-12-15', 'beta_win': .2, 'a': 0., 'alpha': .1, 'gamma': 1.}
+    monkeypatch.setattr(mp, 'collect', lambda *a, **kw: ([], {}))
+    monkeypatch.setattr(mp, 'current_model_races', lambda x, *a: x)
+    monkeypatch.setattr(mp, 'model_id', lambda *a: 'current')
+    monkeypatch.setattr(mp, 'au_model_epoch', lambda: 'epoch')
+    monkeypatch.setattr(mp, 'params_before', lambda *a, **kw: params)
+    monkeypatch.setattr(mp, 'top2_params_before', lambda *a, **kw: params)
+
+    now = datetime.fromisoformat('2026-12-18T10:10:00+11:00')
+    visible = preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')['races']
+    by_key = {(row['race'], row['arm']): row for row in visible}
+    r1_sb_f = {r['name']: r['f'] for r in by_key[(1, 'sb_early')]['runners']}
+    r2_sb_f = {r['name']: r['f'] for r in by_key[(2, 'sb_early')]['runners']}
+    assert r1_sb_f['Horse 1'] < r1_sb_f['Horse 5']
+    assert r2_sb_f['Horse 1'] > r2_sb_f['Horse 5']

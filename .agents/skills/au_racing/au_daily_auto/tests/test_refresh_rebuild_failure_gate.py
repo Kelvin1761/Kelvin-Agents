@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import csv
+import hashlib
 import json
+import os
 import sys
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +14,7 @@ import pytest
 DAILY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DAILY))
 import au_daily_schedule as S  # noqa: E402
+import au_race_versions  # noqa: E402
 
 
 class RunLog:
@@ -34,18 +39,106 @@ def _state(numbers):
                 'barriers': {n: n for n in numbers}}}
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_race_bundle(folder: Path, rno: int, *, tag: str, going: str = 'Good 4',
+                       day: str = '2026-08-05', horses: tuple[str, ...] = ('1', '2')) -> dict[str, Path]:
+    mm_dd = day[5:]
+    files = {
+        f'{mm_dd} Race {rno} Racecard.md': f'RACE {rno} — 1200m\n1. Horse {rno} {tag} (1)\n',
+        f'{mm_dd} Race {rno} Formguide.md': f'RACE {rno} — 1200m\n[1] Horse {rno} {tag} (1)\n',
+        f'{mm_dd} Race {rno} Facts.md': f'# Facts R{rno} {tag}\n### 馬號 1 — Horse {rno} {tag}\n',
+        f'Race_{rno}_Logic.json': json.dumps({
+            'race_analysis': {'race_number': rno, 'going': going},
+            'horses': {
+                h: {
+                    'horse_name': f'Horse {rno}-{h} {tag}',
+                    'jockey': 'Fixture Rider',
+                    'barrier': h,
+                    'python_auto': {
+                        'ability_score': 70.0,
+                        'score_provenance': {'form_score': 'recent_form+class_weighted'},
+                    },
+                }
+                for h in horses
+            },
+        }),
+        f'Race_{rno}_Auto_Analysis.md': f'# R{rno} Analysis {tag}\n',
+        f'Race_{rno}_Auto_Scoring.csv': (
+            'race_number,rank,horse_number,horse_name,grade,ability_score\n'
+            f'{rno},1,1,Horse {rno}-1 {tag},A,70.0\n'
+        ),
+    }
+    paths = {}
+    for name, content in files.items():
+        path = folder / name
+        path.write_text(content, encoding='utf-8')
+        paths[name] = path
+    return paths
+
+
+def _staged_runner(race_id_to_no: dict[str, int], *, tag: str = 'new', day: str = '2026-08-05',
+                   fail_orch_races: dict[int, int] | None = None,
+                   fail_claw_races: dict[int, int] | None = None,
+                   going: str = 'Good 4'):
+    fail_orch_races = fail_orch_races or {}
+    fail_claw_races = fail_claw_races or {}
+
+    def _run(cmd, **kwargs):
+        script = Path(cmd[1])
+        if script == S.CLAW:
+            out_dir = Path(cmd[cmd.index('--out-dir') + 1])
+            rid = cmd[cmd.index('--races') + 1]
+            rno = race_id_to_no[rid]
+            if rno in fail_claw_races:
+                return (fail_claw_races[rno], 'extract failed')
+            mm_dd = day[5:]
+            (out_dir / f'{mm_dd} Race {rno} Racecard.md').write_text(f'RACE {rno} {tag}\n', encoding='utf-8')
+            (out_dir / f'{mm_dd} Race {rno} Formguide.md').write_text(f'FG {rno} {tag}\n', encoding='utf-8')
+            return (0, f'extract completed\nAU_UPDATED_RACES=[{rno}]')
+        if script == S.AU_ORCH:
+            stage = Path(cmd[2])
+            cards = list(stage.glob('* Race * Racecard.md'))
+            assert len(cards) == 1
+            rno = int(cards[0].name.split(' Race ')[1].split(' ')[0])
+            if rno in fail_orch_races:
+                return (fail_orch_races[rno], 'scoring failed')
+            _write_race_bundle(stage, rno, tag=tag, going=going, day=day, horses=('1',))
+            return (0, 'scoring completed')
+        if script == S.AU_AUTO_ORCH:
+            logic_path = Path(cmd[2])
+            rno = int(logic_path.name.split('_')[1])
+            if rno in fail_orch_races:
+                return (fail_orch_races[rno], 'rescore failed')
+            stage = logic_path.parent
+            _write_race_bundle(stage, rno, tag=tag, going=going, day=day, horses=('1', '2'))
+            return (0, 'rescore completed')
+        raise AssertionError(f'unexpected cmd: {cmd}')
+
+    return _run
+
+
 @pytest.mark.parametrize("returncode", [1, 2, 124])
 def test_rebuild_returns_failure_after_successful_extract_failed_scoring(tmp_path, returncode):
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({
+        'races': {'1': '2999-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'}
+    }))
+    old_files = _write_race_bundle(folder, 1, tag='old')
+    before = {name: _sha(path) for name, path in old_files.items()}
     log = RunLog()
     metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1, '457': 2}, fail_orch_races={1: returncode})
     with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (returncode, 'scoring failed')]):
-        assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is False
+         patch.object(S, 'run_cmd', side_effect=runner):
+        assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4', target_races=[1]) is False
     assert any(f'rc={returncode}' in message for message in log.warnings)
+    assert {name: _sha(path) for name, path in old_files.items()} == before
 
 
 def test_failed_field_refresh_does_not_record_rescored_or_successful_update(tmp_path):
@@ -76,14 +169,25 @@ def test_failed_field_refresh_does_not_record_rescored_or_successful_update(tmp_
 def test_successful_rebuild_still_returns_success(tmp_path):
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({
+        'races': {'1': '2999-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'}
+    }))
+    _write_race_bundle(folder, 1, tag='old')
+    _write_race_bundle(folder, 2, tag='old')
     log = RunLog()
     metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1, '457': 2}, tag='new')
     with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (0, 'scoring completed')]):
+         patch.object(S, 'run_cmd', side_effect=runner):
         assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is True
     assert not log.warnings
+    assert 'new' in (folder / 'Race_1_Auto_Analysis.md').read_text(encoding='utf-8')
+    assert 'new' in (folder / 'Race_2_Auto_Analysis.md').read_text(encoding='utf-8')
+    rows = list(csv.DictReader((folder / 'Meeting_Auto_Scoring.csv').open(encoding='utf-8')))
+    assert [r['race_number'] for r in rows] == ['1', '2']
+    assert all('new' in r['horse_name'] for r in rows)
 
 
 def test_actual_refresh_and_rebuild_chain_propagates_failure(tmp_path):
@@ -105,7 +209,7 @@ def test_actual_refresh_and_rebuild_chain_propagates_failure(tmp_path):
          patch.object(S, 'record_odds_snapshot') as after_snapshot, \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings'), \
-         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1, 2]'), (1, 'scoring failed')]) as commands:
+         patch.object(S, 'run_cmd', side_effect=[(0, 'extract completed\nAU_UPDATED_RACES=[1]'), (1, 'scoring failed')]) as commands:
         with pytest.raises(S.TemporaryFailure, match='重建出賽名單失敗'):
             S.refresh_one_meeting(log, folder, {})
     assert commands.call_count == 2
@@ -144,18 +248,20 @@ def test_unchanged_meeting_still_records_going_audit(tmp_path):
 def test_partial_rebuild_does_not_process_protected_race(tmp_path):
     folder = tmp_path / '2026-08-05 Fixture Race 1-2'
     folder.mkdir()
-    (folder / '08-05 Race 1 Racecard.md').write_text('protected')
-    (folder / '08-05 Race 2 Racecard.md').write_text('updated')
+    r1_files = _write_race_bundle(folder, 1, tag='protected')
+    r2_files = _write_race_bundle(folder, 2, tag='old')
+    # Missing timetable -> fail closed for both races, zero subprocess calls, zero byte writes.
+    before = {name: _sha(path) for name, path in {**r1_files, **r2_files}.items()}
     log = RunLog()
     metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
     with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
          patch.object(S, 'warm_people_pages'), \
          patch.object(S, 'apply_ra_ratings') as ra, \
-         patch.object(S, 'run_cmd', return_value=(0, 'AU_UPDATED_RACES=[2]')) as command:
+         patch.object(S, 'run_cmd') as command:
         assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4') is False
-    assert ra.call_args.kwargs['allowed_races'] == {2}
-    assert command.call_count == 1
-    assert (folder / '08-05 Race 1 Racecard.md').read_text() == 'protected'
+    ra.assert_not_called()
+    command.assert_not_called()
+    assert {name: _sha(path) for name, path in {**r1_files, **r2_files}.items()} == before
 
 
 def test_unchanged_going_preserves_started_and_unknown_races(tmp_path):
@@ -179,3 +285,201 @@ def test_unchanged_going_rechecks_before_replace(tmp_path):
         assert S.confirm_unchanged_going(tmp_path, 'Good 4') == []
     assert path.read_bytes() == original
     assert not (tmp_path / 'Race_1_Logic.json.tmp').exists()
+
+
+def test_mixed_meeting_per_race_refresh_preserves_started_sha256_merges_csv_and_seals_per_race(tmp_path, monkeypatch):
+    monkeypatch.setattr(au_race_versions, 'INDEX_PATH', tmp_path / 'versions.sqlite')
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({
+        'venue': 'Fixture',
+        'races': {'1': '2000-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'},
+    }))
+    r1_files = _write_race_bundle(folder, 1, tag='started_old')
+    r2_files = _write_race_bundle(folder, 2, tag='future_old')
+    (folder / 'Meeting_Auto_Scoring.csv').write_text(
+        'race_number,rank,horse_number,horse_name,grade,ability_score\n'
+        '1,1,1,Horse 1-1 started_old,A,70.0\n'
+        '2,1,1,Horse 2-1 future_old,A,70.0\n',
+        encoding='utf-8',
+    )
+    # Pre-existing morning snapshot (must remain untouched byte-for-byte)
+    old_snap = folder / '_prediction_snapshots' / '20260805T000000.000000+0000-oldsnap00000'
+    old_snap.mkdir(parents=True)
+    (old_snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-08-05T00:00:00+00:00'}), encoding='utf-8')
+    (old_snap / 'Race_1_Auto_Scoring.csv').write_text(r1_files['Race_1_Auto_Scoring.csv'].read_text(), encoding='utf-8')
+    (old_snap / 'Race_2_Auto_Scoring.csv').write_text(r2_files['Race_2_Auto_Scoring.csv'].read_text(), encoding='utf-8')
+    r1_before = {name: _sha(path) for name, path in r1_files.items()}
+    old_snap_before = {p.name: _sha(p) for p in old_snap.iterdir()}
+
+    log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    live = {
+        1: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
+        2: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
+    }
+    metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1, '457': 2}, tag='midday_new')
+    with patch.object(S, 'live_race_state', return_value=(live, 'Good 4')), \
+         patch.object(S, 'mapping_key_for', return_value='fixture'), \
+         patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'market_drift'), \
+         patch.object(S, 'record_odds_from_cache', return_value=2), \
+         patch.object(S, 'record_betfair_prices', return_value=0), \
+         patch.object(S, 'record_odds_snapshot', return_value=2), \
+         patch.object(S, 'warm_people_pages'), \
+         patch.object(S, 'apply_ra_ratings'), \
+         patch.object(S, 'run_cmd', side_effect=runner):
+        assert S.refresh_one_meeting(log, folder, {}) is True
+
+    # 1. Started race files + old snapshot untouched (exact SHA-256)
+    assert {name: _sha(path) for name, path in r1_files.items()} == r1_before
+    assert {p.name: _sha(p) for p in old_snap.iterdir()} == old_snap_before
+    # 2. Future race files updated
+    assert 'midday_new' in (folder / 'Race_2_Auto_Analysis.md').read_text(encoding='utf-8')
+    # 3. Meeting_Auto_Scoring.csv merges R1 old rows + R2 new rows
+    merged_rows = list(csv.DictReader((folder / 'Meeting_Auto_Scoring.csv').open(encoding='utf-8')))
+    assert [(r['race_number'], r['horse_name']) for r in merged_rows] == [
+        ('1', 'Horse 1-1 started_old'),
+        ('2', 'Horse 2-1 midday_new'),
+    ]
+    # 4. Pure started skip is NOT partial -> finish_run returns EXIT_OK
+    assert not any(m.get('status') == 'refresh_deferred' for m in log.data['meetings_processed'])
+    assert log.data['per_race_refreshed'][folder.name] == [2]
+    with patch.object(S, 'close_browser'):
+        assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_OK
+
+    # 5. Per-race snapshot sealing: seals ONLY R2, leaves old snapshot untouched
+    with patch.object(S, 'record_prediction_decision_if_configured',
+                      return_value={'status': 'appended', 'prediction_id': 'pred-r2'}):
+        assert S.step_prediction_evidence(log, [folder]) is True
+    assert {p.name: _sha(p) for p in old_snap.iterdir()} == old_snap_before
+    snaps = sorted(p for p in (folder / '_prediction_snapshots').iterdir() if p.is_dir())
+    assert len(snaps) == 2
+    new_snap = next(p for p in snaps if p != old_snap)
+    manifest = json.loads((new_snap / 'manifest.json').read_text(encoding='utf-8'))
+    sealed_names = {item['name'] for item in manifest['files']}
+    assert 'Race_2_Logic.json' in sealed_names and 'Race_2_Auto_Scoring.csv' in sealed_names
+    assert 'Race_1_Logic.json' not in sealed_names and 'Meeting_Auto_Scoring.csv' not in sealed_names
+    assert json.loads((new_snap / 'Race_Snapshot_Scope.json').read_text(encoding='utf-8')) == {'race': 2, 'scope': 'per_race'}
+
+
+def test_pure_started_meeting_refresh_skip_is_normal_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({
+        'races': {'1': '2000-01-01T00:00:00+00:00', '2': '2000-01-01T01:00:00+00:00'},
+    }))
+    r1 = _write_race_bundle(folder, 1, tag='started')
+    r2 = _write_race_bundle(folder, 2, tag='started')
+    before = {name: _sha(path) for name, path in {**r1, **r2}.items()}
+    log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    live = {
+        1: {'going': 'Soft 5', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
+        2: {'going': 'Soft 5', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
+    }
+    metadata = {'meetingId': '123', 'races': ['456', '457'], 'date': '2026-08-05'}
+    with patch.object(S, 'live_race_state', return_value=(live, 'Soft 5')), \
+         patch.object(S, 'mapping_key_for', return_value='fixture'), \
+         patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'market_drift'), \
+         patch.object(S, 'record_odds_from_cache', return_value=2), \
+         patch.object(S, 'record_betfair_prices', return_value=0), \
+         patch.object(S, 'warm_people_pages'), \
+         patch.object(S, 'run_cmd') as commands:
+        assert S.refresh_one_meeting(log, folder, {}) is False
+    commands.assert_not_called()
+    assert {name: _sha(path) for name, path in {**r1, **r2}.items()} == before
+    assert any(m.get('status') == 'refresh_skipped_started' for m in log.data['meetings_processed'])
+    with patch.object(S, 'close_browser'):
+        assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_OK
+
+
+def test_crossing_start_time_during_rebuild_skips_commit_and_keeps_old_files(tmp_path):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-1'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2999-01-01T00:00:00+00:00'}}))
+    r1 = _write_race_bundle(folder, 1, tag='original')
+    before = {name: _sha(path) for name, path in r1.items()}
+    log = RunLog()
+    report = {}
+    metadata = {'meetingId': '123', 'races': ['456'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1}, tag='late_new')
+    with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'warm_people_pages'), \
+         patch.object(S, 'apply_ra_ratings'), \
+         patch.object(S, '_race_is_future', side_effect=[True, False]), \
+         patch.object(S, 'run_cmd', side_effect=runner):
+        assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4', target_races=[1], report=report) is True
+    assert report['crossed_start'] == [1] and report['updated'] == [] and report['failed'] == []
+    assert {name: _sha(path) for name, path in r1.items()} == before
+    assert not list(tmp_path.glob(f'.{folder.name}.*'))
+
+
+def test_replace_failure_mid_commit_rolls_back_all_race_files(tmp_path):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-1'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2999-01-01T00:00:00+00:00'}}))
+    r1 = _write_race_bundle(folder, 1, tag='original')
+    before = {name: _sha(path) for name, path in r1.items()}
+    log = RunLog()
+    report = {}
+    metadata = {'meetingId': '123', 'races': ['456'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1}, tag='new_broken')
+    real_replace = os.replace
+    calls = {'n': 0}
+
+    def flaky_replace(src, dst):
+        calls['n'] += 1
+        if calls['n'] == 3:
+            raise OSError('simulated replace error')
+        return real_replace(src, dst)
+
+    with patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'warm_people_pages'), \
+         patch.object(S, 'apply_ra_ratings'), \
+         patch.object(S, 'run_cmd', side_effect=runner), \
+         patch.object(S.os, 'replace', side_effect=flaky_replace):
+        assert S.rebuild_meeting_from_cache(log, folder, 'fixture', 'Good 4', target_races=[1], report=report) is False
+    assert report['failed'] == [1] and report['updated'] == []
+    assert {name: _sha(path) for name, path in r1.items()} == before
+    assert not list(tmp_path.glob(f'.{folder.name}.*'))
+
+
+def test_mixed_meeting_unknown_start_or_failed_unstarted_still_marks_partial(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path / 'logs'))
+    folder = tmp_path / '2026-08-05 Fixture Race 1-3'
+    folder.mkdir()
+    # R1 started, R2 future, R3 missing start time (unknown)
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({
+        'races': {'1': '2000-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'},
+    }))
+    r1 = _write_race_bundle(folder, 1, tag='r1_old')
+    r2 = _write_race_bundle(folder, 2, tag='r2_old')
+    r3 = _write_race_bundle(folder, 3, tag='r3_old')
+    r1_before = {name: _sha(path) for name, path in r1.items()}
+    r3_before = {name: _sha(path) for name, path in r3.items()}
+    log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    live = {
+        1: {'going': 'Soft 5', 'field': ['1', '2'], 'jockeys': {'1': 'Fixture Rider', '2': 'Fixture Rider'}, 'barriers': {'1': '1', '2': '2'}},
+        2: {'going': 'Soft 5', 'field': ['1', '2'], 'jockeys': {'1': 'Fixture Rider', '2': 'Fixture Rider'}, 'barriers': {'1': '1', '2': '2'}},
+        3: {'going': 'Soft 5', 'field': ['1', '2'], 'jockeys': {'1': 'Fixture Rider', '2': 'Fixture Rider'}, 'barriers': {'1': '1', '2': '2'}},
+    }
+    metadata = {'meetingId': '123', 'races': ['456', '457', '458'], 'date': '2026-08-05'}
+    runner = _staged_runner({'456': 1, '457': 2, '458': 3}, tag='soft5_new', going='Soft 5')
+    with patch.object(S, 'live_race_state', return_value=(live, 'Soft 5')), \
+         patch.object(S, 'mapping_key_for', return_value='fixture'), \
+         patch.object(S, 'load_mapping', return_value={'fixture': metadata}), \
+         patch.object(S, 'market_drift'), \
+         patch.object(S, 'record_odds_from_cache', return_value=3), \
+         patch.object(S, 'record_betfair_prices', return_value=0), \
+         patch.object(S, 'record_odds_snapshot', return_value=3), \
+         patch.object(S, 'run_cmd', side_effect=runner):
+        assert S.refresh_one_meeting(log, folder, {}) is True
+    assert {name: _sha(path) for name, path in r1.items()} == r1_before
+    assert {name: _sha(path) for name, path in r3.items()} == r3_before
+    assert 'soft5_new' in (folder / 'Race_2_Auto_Analysis.md').read_text(encoding='utf-8')
+    assert any(m.get('status') == 'refresh_deferred' for m in log.data['meetings_processed'])
+    with patch.object(S, 'close_browser'):
+        assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_TEMPORARY

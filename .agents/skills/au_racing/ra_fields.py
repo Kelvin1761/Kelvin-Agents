@@ -386,9 +386,18 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
                 from datetime import datetime
                 from zoneinfo import ZoneInfo
                 starts = json.loads((folder / 'Race_Start_Times.json').read_text())['races']
-                start = float(starts[str(race_no)])
+                raw_start = starts[str(race_no)]
+                if isinstance(raw_start, bool):
+                    start = None
+                elif isinstance(raw_start, (int, float)):
+                    start = float(raw_start)
+                elif isinstance(raw_start, str):
+                    parsed = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+                    start = parsed.timestamp() if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
+                else:
+                    start = None
                 safe = (day >= datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat()
-                        and 0 < start < float('inf') and time.time() < start)
+                        and start is not None and 0 < start < float('inf') and time.time() < start)
             except (OSError, KeyError, TypeError, ValueError, OverflowError):
                 safe = False
             if not safe:
