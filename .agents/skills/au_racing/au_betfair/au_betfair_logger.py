@@ -300,6 +300,12 @@ def main() -> int:
                                      stderr=subprocess.DEVNULL, start_new_session=True)
                 except Exception as exc:  # Preview must never interrupt price logging.
                     print(f"Benter preview warning: {type(exc).__name__}: {exc}", file=sys.stderr)
+                try:
+                    exotic = HERE.parent / 'au_daily_auto' / 'au_exotic_shadow.py'
+                    subprocess.Popen([sys.executable, str(exotic)], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, start_new_session=True)
+                except Exception as exc:  # Shadow must never interrupt price logging.
+                    print(f"AU exotic shadow warning: {type(exc).__name__}: {exc}", file=sys.stderr)
         elif args.cmd == "settle":
             today = datetime.now(SYDNEY).date()
             days = [str(today - timedelta(days=k)) for k in range(SETTLE_LOOKBACK_DAYS, -1, -1)]

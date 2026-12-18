@@ -81,6 +81,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
     "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
     "au-wong-choi.benter-stage2": ([f"{AU_RACING}/AU_Benter_Stage2_Status.jsonl"], 72),
+    "au-wong-choi.exotic-shadow": ([f"{AU_RACING}/* Race *-*/AU_Exotic_Shadow.json", f"{AU_RACING}/Archive/* Race *-*/AU_Exotic_Shadow.json"], 72),
     "au-wong-choi.healthcheck": ([f"{AUD}/logs/healthcheck.out"], 18),
     "au-wong-choi.mobile-sectionals": ([f"{AUD}/work/au-mobile-sectionals-fetch.json"], 28),
     "au-wong-choi.betfair-snapshot": ([f"{AUD}/logs/betfair-snapshot.out"], 0.5),
@@ -134,7 +135,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
 }
 
 # 由其他 job 內部行嘅 step（冇自己 plist），健康檢查唔准當「未安裝」跳過（Astra 12-17 審計）。
-STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2"})
+STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2", "au-wong-choi.exotic-shadow"})
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
 UNREGISTERED_REASON = {
     "hkjc-wong-choi.live": "淨係 HK 賽馬夜先有輸出",
@@ -927,6 +928,13 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
     if label == "hkjc-wong-choi.benter-stage2":
         today = datetime.fromtimestamp(now if now is not None else time.time(), ZoneInfo("Asia/Hong_Kong")).date()
         return _hkjc_benter_health(HK_RACING, today)
+    if label == "au-wong-choi.exotic-shadow":
+        local = datetime.fromtimestamp(now if now is not None else time.time(), ZoneInfo("Australia/Sydney"))
+        if (local.hour, local.minute) < (10, 30):
+            return "ok", f"{label}（未到 10:30）"
+        if not any(p.is_dir() for base in (Path(AU_RACING), Path(AU_RACING) / "Archive")
+                   for p in base.glob(f"{local.date().isoformat()} * Race *-*")):
+            return "ok", f"{label}（今日未見 AU 場次）"
     c = check(label, now, plist_dir)
     if not c["registered"]:
         if exit_code in (None, 0):

@@ -244,6 +244,8 @@ def test_logger_preview_is_detached(monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['logger', 'snapshot'])
     assert module.main() == 0
     assert calls[0][1]['start_new_session'] is True
+    assert calls[1][0][0][1].endswith('au_exotic_shadow.py')
+    assert calls[1][1]['start_new_session'] is True
 
 
 def test_sportsbet_early_race_uses_t_minus_ten(tmp_path, monkeypatch):

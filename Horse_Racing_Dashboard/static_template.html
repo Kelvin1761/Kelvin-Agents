@@ -77,6 +77,10 @@
     .tw-table { width: 100%; border-collapse: collapse; font-size: .7rem; font-variant-numeric: tabular-nums; }
     .tw-table th, .tw-table td { padding: 4px 8px; border-top: 1px solid var(--color-surface-alt); text-align: left; }
     .tw-table th { color: var(--color-text-soft); font-weight: 650; }
+    .au-exotic-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+    .au-exotic-table { width: 100%; border-collapse: collapse; font-size: .76rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .au-exotic-table th, .au-exotic-table td { padding: 5px 8px; border-bottom: 1px solid var(--color-surface-alt); text-align: left; }
+    .au-exotic-table th { color: var(--color-text-soft); font-weight: 700; font-size: .72rem; }
     .tw-empty { padding: 6px 11px; font-size: .7rem; color: var(--color-text-muted); }
     .dim-strip__total { margin-top: 6px; font-size: 0.68rem; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
     .dim-strip__total b { color: var(--color-text); }
@@ -5910,6 +5914,68 @@ function renderExoticShadow(shadow) {
   return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary title="discounted Harville＋IPF 組合機率（EXP-20261216-15）；未證明有投注價值，只係紙上記錄">組合彩池｜Shadow・紙上・未入分</summary>${sections}</details>`;
 }
 
+function renderAuExoticShadow(race) {
+  const shadow = race && typeof race === 'object' ? race.au_exotic_shadow : null;
+  if (!shadow || typeof shadow !== 'object') return '';
+  const sourceLabel = shadow.source ? String(shadow.source) : '—';
+  const note = `合併勝率≈市場勝率，現金預期接近負水錢；Bonus bet 揀 Bonus 轉現最高嘅組合。來源：${sourceLabel}`;
+  const reasonMap = {
+    not_converged: '組合機率未收斂（not_converged）',
+    ipf_not_converged: 'IPF 邊際校準未收斂（ipf_not_converged）',
+    no_price: '未有足夠市場賠率（no_price）',
+    incomplete_prices: '部分馬匹未有報價（incomplete_prices）',
+    after_jump: '賽事已開跑（after_jump）',
+    error: '組合資料讀取失敗（error）',
+    unavailable: '暫時未計到組合（unavailable）',
+    no_early_odds: '未有 Sportsbet 早盤價（no_early_odds）',
+    no_eligible_early_quote: '早盤價未齊／時間唔合（no_eligible_early_quote）',
+    odds_meeting_mismatch: '賠率同場次對唔上（odds_meeting_mismatch）',
+    too_few_priced: '有價馬匹太少（too_few_priced）',
+    no_priced_runners: '冇馬有價（no_priced_runners）',
+    input_or_cache_unavailable: '輸入資料未齊（input_or_cache_unavailable）',
+  };
+  if (shadow.status !== 'ok') {
+    const code = shadow.reason ? String(shadow.reason) : String(shadow.status || '');
+    const reason = reasonMap[code] || reasonMap[shadow.status] || `暫無可用資料（${code || 'N/A'}）`;
+    return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">組合｜Shadow・紙上・未入分</summary><div style="margin-top:8px;font-size:.82rem;color:var(--color-text-soft)">${esc(reason)}</div></details>`;
+  }
+  const pct = v => (typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—');
+  const signedPct = v => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+    const val = v * 100;
+    const fixed = (Math.abs(val) < 0.05 ? 0 : val).toFixed(1);
+    return (val >= 0.05 ? '+' : '') + fixed + '%';
+  };
+  const num = v => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—');
+  const winVal = v => (typeof v === 'number' && Number.isFinite(v) ? v : -1);
+  const runners = Array.isArray(shadow.runners)
+    ? [...shadow.runners].sort((a, b) => winVal(b && b.p_win) - winVal(a && a.p_win) || (Number(a && a.no) || 0) - (Number(b && b.no) || 0))
+    : [];
+  const runnersSection = runners.length
+    ? `<h4 style="margin:10px 0 6px;font-size:.84rem">每馬勝率／入位率</h4><div class="au-exotic-scroll" style="overflow-x:auto"><table class="au-exotic-table"><thead><tr><th>馬號</th><th>馬名</th><th>勝率%</th><th>入位率%</th></tr></thead><tbody>${runners.map(r => `<tr><td>${esc(r.no == null ? '—' : String(r.no))}</td><td>${esc(r.name || '—')}</td><td>${pct(r.p_win)}</td><td>${pct(r.p_place)}</td></tr>`).join('')}</tbody></table></div>`
+    : '';
+  const poolDefs = [
+    ['Q', 'Q（連贏）', '－'],
+    ['Duet', 'Duet（位置Q）', '－'],
+    ['Exacta', 'Exacta（二重彩）', '→'],
+    ['Trifecta', 'Trifecta（三重彩）', '→'],
+    ['First4', 'First4（四重彩）', '→'],
+  ];
+  const poolSections = poolDefs.map(([key, label, sep]) => {
+    const rows = Array.isArray(shadow[key]) ? shadow[key] : [];
+    if (!rows.length) return '';
+    const body = rows.map(r => {
+      const hasP = typeof r.p === 'number' && Number.isFinite(r.p);
+      const hasPrice = typeof r.price === 'number' && Number.isFinite(r.price) && r.price > 0;
+      const cashEv = hasP && hasPrice ? signedPct(r.p * r.price - 1) : '—';
+      const bonusConv = hasP && hasPrice ? pct(r.p * (r.price - 1)) : '—';
+      return `<tr><td>${esc((Array.isArray(r.combo) ? r.combo : []).join(sep))}</td><td>${pct(r.p)}</td><td>${num(r.fair_odds)}</td><td>${num(r.bonus80_price)}</td><td>${hasPrice ? num(r.price) : '—'}</td><td>${cashEv}</td><td>${bonusConv}</td></tr>`;
+    }).join('');
+    return `<h4 style="margin:12px 0 6px;font-size:.84rem">${label}</h4><div class="au-exotic-scroll" style="overflow-x:auto"><table class="au-exotic-table"><thead><tr><th>組合</th><th>機率%</th><th>合理賠率</th><th>80% 轉現所需價</th><th>實價</th><th>現金 EV</th><th>Bonus 轉現</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  }).join('');
+  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">組合｜Shadow・紙上・未入分</summary>${runnersSection}${poolSections}<div style="margin-top:10px;font-size:.76rem;color:var(--color-text-soft);line-height:1.5" title="${esc(note)}">${esc(note)}</div></details>`;
+}
+
 function renderRaceDetail() {
   const m = selectedMeeting;
   const raceNum = currentRace;
@@ -5985,6 +6051,7 @@ function renderRaceDetail() {
   }
 
   if (m.region === 'hkjc') html += renderExoticShadow(analysis.exotic_shadow);
+  if (m.region === 'au') html += renderAuExoticShadow(analysis);
   if (m.region === 'au') html += renderAuFullTimeStatus(analysis);
 
   // 🗺️ 戰場全景 — simple inline card before consensus

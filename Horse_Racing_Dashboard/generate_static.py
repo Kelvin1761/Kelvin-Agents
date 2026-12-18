@@ -519,6 +519,16 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
     """`start_time` (epoch) on each race, both regions; state / tier for AU."""
     if str(meeting_data.get("region") or "").lower() in {"au", "australia"}:
         meeting_data.update(au_venue_profile(meeting_data.get("venue")))
+        from services.au_exotic_display import AU_EXOTIC_SHADOW_FILE, attach_au_exotic
+        folders = getattr(meeting, "folder_paths", None) or {}
+        canonical = next(
+            (Path(f) for f in folders.values() if (Path(f) / AU_EXOTIC_SHADOW_FILE).is_file()),
+            None,
+        )
+        for analyst, races in (races_data.get("races_by_analyst") or {}).items():
+            meeting_dir = canonical or folders.get(analyst)
+            for race in races:
+                attach_au_exotic(race, meeting_dir, race.get("race_number"))
     if str(meeting_data.get("region") or "").lower() == "hkjc":
         from services.hkjc_exotic_display import attach_exotic
         attach_exotic(meeting, races_data)

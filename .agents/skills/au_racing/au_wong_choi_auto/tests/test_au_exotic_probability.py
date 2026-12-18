@@ -359,3 +359,32 @@ def test_displayed_place_matches_combination_marginal(market_race, monkeypatch):
     for runner in runners:
         expected = sum(value for pair, value in dist['exacta'].items() if runner['no'] in pair)
         assert runner['p_place'] == pytest.approx(expected, abs=1e-9)
+
+
+def test_sb_status_with_missing_and_future_racecard(market_race):
+    meeting, now, quote = market_race
+    quote['field'] = {'1': {'runners': [1, 2, 3, 4, 5], 'scratched': [5]}}
+    del quote['races']['1']['4']
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['field_source'] == 'sb_status'
+    assert result['status'] == 'incomplete_prices'
+    assert result['missing_prices'] == ['4']
+    quote['races']['1']['4'] = {'Sportsbet-FixedWin': 5.0}
+    card = meeting / 'test Race 1 Racecard.md'
+    card.write_text('1. A\n2. B\n3. C\n4. D\n5. E\n')
+    import os
+    os.utime(card, (now.timestamp() + 100, now.timestamp() + 100))
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['field_source'] == 'sb_status'
+    assert result['status'] == 'ok'
+    assert {r['no'] for r in result['runners']} == {'1', '2', '3', '4'}
+
+
+def test_sb_field_is_authoritative_even_with_racecard(market_race, monkeypatch):
+    meeting, now, quote = market_race
+    quote['field'] = {'1': {'runners': [1, 2, 3, 4, 5, 6], 'scratched': [5]}}
+    monkeypatch.setattr(exotic, '_racecard_field', lambda *_: ({str(n): str(n) for n in range(1, 6)}, 'racecard'))
+    result = exotic.race_exotics(meeting, 1, now)
+    assert result['field_source'] == 'sb_status'
+    assert result['status'] == 'incomplete_prices'
+    assert result['missing_prices'] == ['6']

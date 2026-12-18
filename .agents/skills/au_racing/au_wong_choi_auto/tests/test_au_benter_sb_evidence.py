@@ -58,3 +58,36 @@ def test_latest_missing_race_or_price_does_not_fall_back(tmp_path, arm, market):
         race = {'rows': rows, 'number': 1, 'created': dt('2026-12-16T09:00:00+11:00'),
                 'sb_evidence': b.load_sb_evidence(path), 'race_start': dt('2026-12-16T11:00:00+11:00')}
         assert b.compute_stage2(arm, {'day': DAY}, race, None)['pi'] is None
+
+@pytest.mark.parametrize('arm', ['sb_early', 'sb_place_early'])
+def test_unpriced_sixth_declared_runner_does_not_change_stage2(arm):
+    day = '2026-12-19'
+    rows = [{'horse_no': i, 'horse_name': str(i), 'ability_score': i} for i in range(1, 6)]
+    runners = {str(i): {'Sportsbet-FixedWin': 4., 'Sportsbet-FixedPlace': 2.2} for i in range(1, 6)}
+    snap = {'captured_at': day + 'T10:00:00+11:00', 'races': {'1': runners}}
+    race = {'rows': rows, 'number': 1, 'venue': 'Venue', 'created': dt(day + 'T09:00:00+11:00'),
+            'race_start': dt(day + 'T11:00:00+11:00'),
+            'sb_evidence': {'path': 'Odds.json', 'sha256': 'abc', 'bytes': 1,
+                        'document': {'date': day, 'venue': 'Venue', 'snapshots': [snap]}}}
+    meeting = {'day': day, 'prior': [], 'predictions': [], 'results': [], 'params': {}}
+    baseline = b.compute_stage2(arm, meeting, race, None)
+    snap['field'] = {'1': {'runners': [1, 2, 3, 4, 5, 6], 'scratched': []}}
+    result = b.compute_stage2(arm, meeting, race, None)
+    assert baseline['pi'] is not None
+    assert result['pi'] == baseline['pi']
+    assert result['p'] == baseline['p']
+    assert result['source'].get('skip_reason') != 'runner_mismatch'
+
+
+def test_quote_hash_preserves_legacy_snapshot_when_field_added():
+    import hashlib
+    import json
+    from datetime import datetime
+    legacy = {'captured_at': '2026-12-18T10:00:00+11:00', 'races': {'1': {}}}
+    expected = hashlib.sha256(json.dumps(legacy, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    snapshot = {**legacy, 'field': {'1': {'runners': [1], 'scratched': []}}}
+    quote = b.select_sb_quote({'document': {'snapshots': [snapshot]}},
+                              race_start=datetime.fromisoformat('2026-12-18T12:00:00+11:00'),
+                              meeting_day='2026-12-18')
+    assert quote['sb_snapshot_sha256'] == expected
+    assert quote['field'] == snapshot['field']
