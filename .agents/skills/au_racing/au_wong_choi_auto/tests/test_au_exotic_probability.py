@@ -232,13 +232,18 @@ def test_joint_marginals_are_consistent(k):
 
 
 def test_incomplete_and_scratched_runners(market_race):
+    import os
     meeting, now, quote = market_race
-    (meeting / '12-19 Race 1 Racecard.md').write_text('1. Horse One (2)\n2. Horse Two (3)\n3. Horse Three (4)\n4. Horse Four (5)\n5. Horse Five (1)\n')
+    card = meeting / '12-19 Race 1 Racecard.md'
+    before = now.timestamp() - 1
+    card.write_text('1. Horse One (2)\n2. Horse Two (3)\n3. Horse Three (4)\n4. Horse Four (5)\n5. Horse Five (1)\n')
+    os.utime(card, (before, before))
     quote['races']['1']['5']['Sportsbet-FixedWin'] = None
     result = exotic.race_exotics(meeting, 1, now)
     assert result['status'] == 'incomplete_prices' and result['missing_prices'] == ['5']
     assert result['Exacta'] is None
-    (meeting / '12-19 Race 1 Racecard.md').write_text('1. Horse One\n2. Horse Two\n3. Horse Three\n4. Horse Four\n5. Horse Five - status:Scratched\n')
+    card.write_text('1. Horse One\n2. Horse Two\n3. Horse Three\n4. Horse Four\n5. Horse Five - status:Scratched\n')
+    os.utime(card, (before, before))
     assert exotic.race_exotics(meeting, 1, now)['status'] == 'ok'
 
 
