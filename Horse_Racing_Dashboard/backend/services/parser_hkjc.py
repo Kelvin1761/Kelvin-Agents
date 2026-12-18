@@ -14,6 +14,7 @@ from models.race import (
 )
 from services.parser_au import _parse_monte_carlo_table
 from services.hkjc_summary_text import enrich_summary
+from services.hkjc_rating_manage import load_rating_manage
 
 
 # ──────────────────────────────────────────────
@@ -1301,6 +1302,9 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     for horse in horses:
         horse.run_style_outlook = run_styles.get(horse.horse_number)
         horse.guest_jockey = (logic_scoring.get(horse.horse_number) or {}).get("guest_jockey")
+    rating_manage = load_rating_manage(path) if is_auto else {}
+    for horse in horses:
+        horse.rating_manage = rating_manage.get(horse.horse_number)
     ages = _load_logic_ages(path) if is_auto else {}
     for horse in horses:
         horse.age = ages.get(horse.horse_number)

@@ -588,3 +588,10 @@ def test_serialize_au_run_style():
         'source': 'au', 'label': '後上', 'consistency': '信心高'})
     race = RaceAnalysis(race_number=1, horses=[horse])
     assert generate_static._serialize_race(race)['horses'][0]['run_style_outlook'] == horse.run_style_outlook
+
+
+def test_hkjc_rating_manage_survives_snapshot_serialization():
+    from models.race import HorseAnalysis, RaceAnalysis
+    horse = HorseAnalysis(horse_number=1, horse_name="測試", rating_manage={"rest_low_rating": True})
+    payload = generate_static._serialize_race(RaceAnalysis(race_number=1, horses=[horse]))
+    assert payload["horses"][0]["rating_manage"] == {"rest_low_rating": True}

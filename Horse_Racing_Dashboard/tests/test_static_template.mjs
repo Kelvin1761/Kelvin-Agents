@@ -101,7 +101,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
     globalThis.__dashboardTest = {
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
-      renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -3797,4 +3797,15 @@ test('Benter updates a whole race atomically without retaining partial old quote
   assert.equal(horses[1].benter_win_preview.market, null);
   assert.equal(horses[0].benter_win_preview.quote_ts, 'new');
   assert.equal(horses[1].benter_pushed_at, projection.pushed_at);
+});
+
+test('rating management shows one unscored chip with only matching definitions', () => {
+  const { renderRatingManage } = loadTemplateFunctions();
+  assert.equal(renderRatingManage({ rating_manage: { first_drop: null, rest_low_rating: false } }), '');
+  const html = renderRatingManage({ rating_manage: { rest_low_rating: true, two_large_defeats_drop: true } });
+  assert.equal((html.match(/評分管理・未入分/g) || []).length, 1);
+  assert.match(html, /休後低分/);
+  assert.match(html, /連敗減分/);
+  assert.match(html, /研究中（EXP-20261218-04）/);
+  assert.doesNotMatch(html, /首次跌六分/);
 });

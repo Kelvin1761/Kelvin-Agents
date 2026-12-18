@@ -6866,7 +6866,7 @@ function renderHkjcRanking(raceKey) {
       + `<span class="hkm-no">${esc(h.horse_number)}</span>${esc(h.horse_name)}${typeof ratingBadge === 'function' ? ratingBadge(h.final_grade || '') : ''}</div>`
       + `<div class="hkm-meta">${meta}</div>${renderBenterRates(h)}</div>`
       + `<div class="hkm-num">${score}${odds}</div></div>`
-      + `<div class="hkm-tags">${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
+      + `<div class="hkm-tags">${renderRatingManage(h)}${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
       + `</article>`;
   });
   html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ROI 頭兩選。</div></div>`;
@@ -7524,6 +7524,20 @@ function jockeyPriority(t) {
 }
 function isJockeyTag(t) {
   return !!jockeyClass(t);
+}
+
+function renderRatingManage(horse) {
+  const signals = horse.rating_manage || {};
+  const definitions = {
+    first_drop: '首次跌六分：今仗評分比近六仗最高低至少六分，上仗尚未達此條件',
+    second_drop: '第二次：上仗首次跌六分',
+    two_large_defeats_drop: '連敗減分：近兩仗均負至少五個馬位，今仗評分低於上仗',
+    rest_low_rating: '休後低分：休息至少六十日，今仗評分比近六仗最高低至少六分',
+  };
+  const hits = Object.entries(definitions).filter(([key]) => signals[key] === true).map(([, value]) => value);
+  if (!hits.length) return '';
+  const tip = hits.join('；') + '；研究中（EXP-20261218-04）';
+  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">📉 評分管理・未入分</span>`;
 }
 
 function renderL200c(horse) {
@@ -8229,6 +8243,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   }
   html += renderTrackworkTimeline(horse);
   if (horse.analysis_summary?.tags) html += renderGuestJockey(horse.guest_jockey, horse.analysis_summary);
+  html += renderRatingManage(horse);
   html += renderL200c(horse);
   html += renderVerdictChips(horse);
   // 數據判讀 used to live here. It restated what the ranking matrix now shows
