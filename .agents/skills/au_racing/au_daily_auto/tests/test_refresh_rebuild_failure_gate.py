@@ -483,3 +483,68 @@ def test_mixed_meeting_unknown_start_or_failed_unstarted_still_marks_partial(tmp
     assert any(m.get('status') == 'refresh_deferred' for m in log.data['meetings_processed'])
     with patch.object(S, 'close_browser'):
         assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_TEMPORARY
+
+
+def test_commit_rechecks_during_replacements_and_restores(tmp_path, monkeypatch):
+    stage = tmp_path / 'stage'; stage.mkdir()
+    files = {}
+    for name in ('a', 'b'):
+        (tmp_path / name).write_text('old')
+        (stage / name).write_text('new')
+        files[name] = stage / name
+    checks = iter([True, True, False])
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: next(checks))
+    monkeypatch.setattr(S, '_race_start_status', lambda *args: 'started')
+    assert S._commit_race_files(tmp_path, 1, files, stage / 'backup') == 'crossed_start'
+    assert [(tmp_path / n).read_text() for n in files] == ['old', 'old']
+
+
+def test_interrupted_rollback_retains_journal_and_recovers(tmp_path, monkeypatch):
+    stage = tmp_path / 'stage'; stage.mkdir()
+    for name in ('a', 'b'):
+        (tmp_path / name).write_text('old')
+        (stage / name).write_text('new')
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: True)
+    real = S.os.replace
+    def broken(src, dst):
+        if Path(src).name in ('b', '.restore-a'):
+            raise OSError('injected')
+        return real(src, dst)
+    monkeypatch.setattr(S.os, 'replace', broken)
+    with pytest.raises(OSError):
+        S._commit_race_files(tmp_path, 1, {n: stage / n for n in ('a', 'b')}, stage / 'backup')
+    assert list(tmp_path.glob('.race-transaction-*.json'))
+    assert list(tmp_path.glob('.race-backup-*'))
+    monkeypatch.setattr(S.os, 'replace', real)
+    S._recover_meeting_journals(tmp_path)
+    assert [(tmp_path / n).read_text() for n in ('a', 'b')] == ['old', 'old']
+    assert not list(tmp_path.glob('.race-transaction-*.json'))
+
+
+def test_unreadable_updated_csv_refuses_merge(tmp_path):
+    meeting = tmp_path / 'Meeting_Auto_Scoring.csv'
+    meeting.write_text('race_number,horse_name\n1,Old\n')
+    (tmp_path / 'Race_1_Auto_Scoring.csv').write_bytes(b'\xff')
+    with pytest.raises(S.TemporaryFailure):
+        S._merge_meeting_scoring_csv(tmp_path, updated_races={1})
+    assert 'Old' in meeting.read_text()
+
+
+def test_process_death_journal_restores_on_next_start(tmp_path, monkeypatch):
+    stage = tmp_path / 'stage'; stage.mkdir()
+    for name in ('a', 'b'):
+        (tmp_path / name).write_text('old')
+        (stage / name).write_text('new')
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: True)
+    real = S.os.replace
+    def interrupted(src, dst):
+        if Path(src) == stage / 'b':
+            raise KeyboardInterrupt()
+        return real(src, dst)
+    monkeypatch.setattr(S.os, 'replace', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        S._commit_race_files(tmp_path, 1, {n: stage / n for n in ('a', 'b')}, stage / 'backup')
+    assert (tmp_path / 'a').read_text() == 'new'
+    monkeypatch.setattr(S.os, 'replace', real)
+    S._recover_meeting_journals(tmp_path)
+    assert [(tmp_path / n).read_text() for n in ('a', 'b')] == ['old', 'old']

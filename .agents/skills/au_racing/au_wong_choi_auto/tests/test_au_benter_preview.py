@@ -346,13 +346,18 @@ def test_sb_seal_preview_same_snapshot_and_single_read(tmp_path, monkeypatch):
 
 def test_older_sb_snapshot_duplicate_numbers_skips_both_arms(tmp_path, monkeypatch):
     _sealed_fixture(b, tmp_path, monkeypatch)
-    original = b.select_sb_scoring_snapshot
+    original = b._meeting_snapshot_pool
     def duplicate(*args):
-        snap, created, races = original(*args)
-        rows = [dict(row) for row in races[1]]
-        rows[1]['horse_no'] = rows[0]['horse_no']
-        return snap, created, {1: rows}
-    monkeypatch.setattr(b, 'select_sb_scoring_snapshot', duplicate)
+        pool, disk_pool, cutoff = original(*args)
+        altered = {}
+        for path, (created, races) in disk_pool.items():
+            rows = [dict(row) for row in races.get(1, [])]
+            if len(rows) >= 2:
+                rows[1]['horse_no'] = rows[0]['horse_no']
+            altered[path] = (created, {**races, 1: rows})
+        return pool, altered, cutoff
+    monkeypatch.setattr(b, '_meeting_snapshot_pool', duplicate)
+    monkeypatch.setattr(preview, '_meeting_snapshot_pool', duplicate)
     output = tmp_path / 'duplicate_out'
     b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=tmp_path / 'logs')
     records = [json.loads(line) for line in (output / 'AU_Benter_Stage2.jsonl').read_text().splitlines()]

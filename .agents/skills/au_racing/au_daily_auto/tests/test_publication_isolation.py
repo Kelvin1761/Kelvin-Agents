@@ -380,3 +380,40 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
     advance.assert_not_called()
     assert log.data['cloudflare_deployment']['verified']['ok'] is True
     assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])
+
+
+def test_timetable_only_update_does_not_seal_meeting(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['timetables_changed'] = [str(folder)]
+    evidence = Mock(return_value=True)
+    board = Mock(return_value=True)
+    monkeypatch.setattr(S, 'dashboard_au_meetings', lambda *a: [])
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', board)
+    for name in ('step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=True, skip_analysis=True,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert evidence.call_args.args[1] == []
+    assert board.call_args.args[1] == [folder]
+
+
+def test_morning_seals_only_rebuilt_races_still_unstarted(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1, 2]}
+    monkeypatch.setattr(S, 'step_refresh_active', lambda *a, **k: [folder])
+    monkeypatch.setattr(S, '_race_is_future', lambda _folder, race: race == 2)
+    monkeypatch.setattr(S, 'step_race_start_times', lambda *a: None)
+    evidence = Mock(return_value=True)
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', lambda *a, **k: True)
+    for name in ('step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=True,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert evidence.call_args.args[1] == [folder]
+    assert log.data['per_race_refreshed'][folder.name] == [2]

@@ -107,61 +107,8 @@ def cache_supervisor(root, day, timeout=180):
                         {'day': day, 'status': 'ready', 'at': datetime.now(SYD).isoformat()})
 
 
-def _meeting_snapshot_pool(core, meeting: Path, now: datetime):
-    """Collect valid non-symlink prediction snapshots created no later than `now`."""
-    from wongchoi_paths import prediction_snapshot_dir
-
-    disk_pool: dict[Path, tuple[datetime, dict]] = {}
-    dirs = ([prediction_snapshot_dir(meeting, n) for n in getattr(core, 'SNAPSHOT_DIRS', ())]
-            or [prediction_snapshot_dir(meeting)])
-    for snap_root in dirs:
-        if snap_root.is_symlink() or not snap_root.is_dir():
-            continue
-        for manifest in snap_root.glob('*/manifest.json'):
-            if manifest.is_symlink() or manifest.parent.is_symlink():
-                continue
-            try:
-                created = b._time(json.loads(manifest.read_text(encoding='utf-8'))['created_at'])
-                if created.tzinfo is None or created.utcoffset() is None or created > now:
-                    continue
-                if (not list(manifest.parent.glob('Race_*_Auto_Scoring.csv'))
-                        and not (manifest.parent / 'Meeting_Auto_Scoring.csv').is_file()):
-                    continue
-                resolved = manifest.parent.resolve()
-                if resolved in disk_pool:
-                    continue
-                disk_pool[resolved] = (created, core.load_prediction_rows(manifest.parent, 'au'))
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
-    pool = dict(disk_pool)
-    base_snap, base_created, base_cutoff = core.select_prerace_snapshot(meeting, 'au')
-    if base_snap is not None and base_created is not None and base_created <= now:
-        resolved = Path(base_snap).resolve()
-        if resolved not in pool:
-            try:
-                pool[resolved] = (base_created, core.load_prediction_rows(Path(base_snap), 'au'))
-            except (OSError, ValueError, TypeError):
-                pass
-    return pool, disk_pool, base_cutoff
-
-
-def _select_race_snapshot(pool: dict, race: int, max_created: datetime, *, strict_lt: datetime | None = None):
-    """Return latest unique (created, rows) containing `race` within its cutoff."""
-    candidates = []
-    for snap_path, (created, races_map) in pool.items():
-        if race not in races_map or created > max_created:
-            continue
-        if strict_lt is not None and created >= strict_lt:
-            continue
-        candidates.append((created, snap_path, races_map[race]))
-    if not candidates:
-        return None
-    latest = max(c[0] for c in candidates)
-    chosen = [c for c in candidates if c[0] == latest]
-    if len(chosen) != 1:
-        return None
-    return chosen[0][0], chosen[0][2]
-
+_meeting_snapshot_pool = b._meeting_snapshot_pool
+_select_race_snapshot = b._select_race_snapshot
 
 def build_preview(now, *, data_root=None, log_root=None, prior=None):
     if now.tzinfo is None or now.utcoffset() is None:
@@ -228,21 +175,12 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
                     selected_quote = b.select_sb_quote(sb_evidence, race_start=start, meeting_day=day, now=now) if sb_evidence else None
                     if not selected_quote:
                         continue
-                    sb_cutoff = base_cutoff if base_cutoff is not None else effective_cutoff
-                    selected = b.select_sb_scoring_snapshot(core, meeting, selected_quote['captured_at'], sb_cutoff)
-                    if selected is not None and race in selected[2]:
-                        _, arm_created, sb_races = selected
-                        arm_rows = sb_races[race]
-                    elif selected is not None:
-                        fallback = _select_race_snapshot(
-                            disk_pool, race, min(selected_quote['captured_at'], effective_cutoff),
-                            strict_lt=base_cutoff,
-                        )
-                        if fallback is None:
-                            continue
-                        arm_created, arm_rows = fallback
-                    else:
+                    selected = _select_race_snapshot(
+                        disk_pool, race, min(selected_quote['captured_at'], effective_cutoff),
+                        strict_lt=base_cutoff)
+                    if selected is None:
                         continue
+                    arm_created, arm_rows = selected
                     if arm_created > effective_cutoff or not b.valid_scoring_rows(arm_rows):
                         continue
                 computed = b.compute_stage2(arm, context, {'rows': arm_rows, 'number': race,

@@ -227,3 +227,13 @@ def test_same_model_warmup_filters_old_epoch(monkeypatch):
     assert b.model_probability.current_model_races(rows, 'au', 'x', None) == []
     monkeypatch.setattr(b.model_probability, 'eligible', lambda races, platform: races)
     assert b.model_probability.params_before(current, '2026-02-01', 'au', warmup=20)['status'] == 'insufficient'
+
+
+def test_shared_selector_uses_latest_snapshot_containing_race():
+    import au_benter_preview as preview
+    t = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    pool = {Path('/full'): (t, {1: ['r1'], 2: ['r2']}),
+            Path('/r2'): (t + timedelta(minutes=1), {2: ['new']})}
+    assert preview._select_race_snapshot is b._select_race_snapshot
+    assert b._select_race_snapshot(pool, 1, t + timedelta(minutes=2)) == (t, ['r1'])
+    assert b._select_race_snapshot(pool, 2, t + timedelta(minutes=2)) == (t + timedelta(minutes=1), ['new'])

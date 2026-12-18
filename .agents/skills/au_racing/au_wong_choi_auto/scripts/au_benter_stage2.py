@@ -6,7 +6,7 @@ import json
 import math
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -113,6 +113,62 @@ def select_sb_scoring_snapshot(core, meeting, quote_at, cutoff):
     if len(chosen) != 1:
         return None
     return chosen[0], latest, core.load_prediction_rows(chosen[0], 'au')
+
+def _meeting_snapshot_pool(core, meeting: Path, now: datetime):
+    """Collect valid non-symlink prediction snapshots created no later than `now`."""
+    from wongchoi_paths import prediction_snapshot_dir
+
+    disk_pool: dict[Path, tuple[datetime, dict]] = {}
+    dirs = ([prediction_snapshot_dir(meeting, n) for n in getattr(core, 'SNAPSHOT_DIRS', ())]
+            or [prediction_snapshot_dir(meeting)])
+    for snap_root in dirs:
+        if snap_root.is_symlink() or not snap_root.is_dir():
+            continue
+        for manifest in snap_root.glob('*/manifest.json'):
+            if manifest.is_symlink() or manifest.parent.is_symlink():
+                continue
+            try:
+                created = _time(json.loads(manifest.read_text(encoding='utf-8'))['created_at'])
+                if created.tzinfo is None or created.utcoffset() is None or created > now:
+                    continue
+                if (not list(manifest.parent.glob('Race_*_Auto_Scoring.csv'))
+                        and not (manifest.parent / 'Meeting_Auto_Scoring.csv').is_file()):
+                    continue
+                resolved = manifest.parent.resolve()
+                if resolved in disk_pool:
+                    continue
+                disk_pool[resolved] = (created, core.load_prediction_rows(manifest.parent, 'au'))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    pool = dict(disk_pool)
+    base_snap, base_created, base_cutoff = core.select_prerace_snapshot(meeting, 'au')
+    if base_snap is not None and base_created is not None and base_created <= now:
+        resolved = Path(base_snap).resolve()
+        if resolved not in pool:
+            try:
+                pool[resolved] = (base_created, core.load_prediction_rows(Path(base_snap), 'au'))
+            except (OSError, ValueError, TypeError):
+                pass
+    return pool, disk_pool, base_cutoff
+
+
+def _select_race_snapshot(pool: dict, race: int, max_created: datetime, *, strict_lt: datetime | None = None):
+    """Return latest unique (created, rows) containing `race` within its cutoff."""
+    candidates = []
+    for snap_path, (created, races_map) in pool.items():
+        if race not in races_map or created > max_created:
+            continue
+        if strict_lt is not None and created >= strict_lt:
+            continue
+        candidates.append((created, snap_path, races_map[race]))
+    if not candidates:
+        return None
+    latest = max(c[0] for c in candidates)
+    chosen = [c for c in candidates if c[0] == latest]
+    if len(chosen) != 1:
+        return None
+    return chosen[0][0], chosen[0][2]
+
 
 def normalise_name(name: str) -> str:
     """Matching only; reject duplicate normalized names rather than guessing."""
@@ -763,9 +819,9 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         meetings = [m for m in model_probability.meeting_list('au', root) if m.name[:10] == day_s]
         snapshots = []
         for meeting in meetings:
-            snap, created, cutoff = core.select_prerace_snapshot(meeting, 'au')
-            if snap is not None and created is not None and cutoff is not None:
-                snapshots.append((meeting, Path(snap), created, cutoff, core.load_prediction_rows(Path(snap), 'au')))
+            pool, disk_pool, cutoff = _meeting_snapshot_pool(core, meeting, datetime.max.replace(tzinfo=timezone.utc))
+            if pool:
+                snapshots.append((meeting, pool, disk_pool, cutoff))
     except SnapshotArchiveOffline:
         _status(out, day_s, 'offline')
         return {'day': day_s, 'status': 'offline', 'written': 0}
@@ -787,16 +843,32 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         start_evidence = None
     written = 0
     counts = _arm_counts()
-    for meeting, snap, created, cutoff, races in snapshots:
-        manifest = snap / 'manifest.json'
-        csvs = sorted(snap.glob('*Auto_Scoring.csv'))
-        hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [manifest, *csvs]}
+    for meeting, pool, disk_pool, cutoff in snapshots:
+        race_numbers = sorted({r for _created, race_map in pool.values() for r in race_map})
+        races = {}
         early_path = odds_index.get(meeting.name)
         try:
             sb_evidence = load_sb_evidence(early_path) if early_path and day_s >= SB_V2_SWITCH_DAY else None
         except (OSError, ValueError, TypeError):
             sb_evidence = None
-        for race, rows in sorted(races.items()):
+        for race in race_numbers:
+            venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
+            race_start = sb_race_start(catalogues, day_s, venue, race)
+            if race_start is None:
+                continue
+            effective_cutoff = race_start - timedelta(minutes=10)
+            selected_race = _select_race_snapshot(pool, race, effective_cutoff)
+            if selected_race is None:
+                continue
+            created, rows = selected_race
+            races[race] = rows
+            matching = [path for path, (at, mapping) in pool.items()
+                        if at == created and mapping.get(race) == rows]
+            if len(matching) != 1:
+                continue
+            snap = matching[0]
+            hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in [snap / 'manifest.json', *sorted(snap.glob('*Auto_Scoring.csv'))]}
             if len(rows) < 2 or any(x.get('ability_score') is None or not x.get('horse_name') for x in rows):
                 for arm in counts:
                     counts[arm]['candidates'] += 1
@@ -811,13 +883,19 @@ def run_day(day: date | str, *, data_root: Path | None = None,
             venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
             race_start = sb_race_start(catalogues, day_s, venue, race)
             quote = select_sb_quote(sb_evidence, race_start=race_start, meeting_day=day_s) if sb_evidence else None
-            selected = select_sb_scoring_snapshot(core, meeting, quote['captured_at'], cutoff) if quote else None
             sb_bundle = None
-            if selected and race in selected[2]:
-                sb_snap, sb_created, sb_races = selected
-                sb_files = [sb_snap / 'manifest.json', *sorted(sb_snap.glob('*Auto_Scoring.csv'))]
-                sb_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sb_files}
-                sb_bundle = (sb_races[race], sb_snap, sb_created, sb_hashes)
+            if quote:
+                sb_selected = _select_race_snapshot(
+                    disk_pool, race, min(quote['captured_at'], effective_cutoff), strict_lt=cutoff)
+                if sb_selected:
+                    sb_created, sb_rows = sb_selected
+                    matches = [path for path, (at, mapping) in disk_pool.items()
+                               if at == sb_created and mapping.get(race) == sb_rows]
+                    if len(matches) == 1:
+                        sb_snap = matches[0]
+                        sb_files = [sb_snap / 'manifest.json', *sorted(sb_snap.glob('*Auto_Scoring.csv'))]
+                        sb_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sb_files}
+                        sb_bundle = (sb_rows, sb_snap, sb_created, sb_hashes)
             for arm in ('bf_t10', 'sb_early'):
                 counts[arm]['candidates'] += 1
                 arm_rows, arm_snap, arm_created, arm_hashes = rows, snap, created, hashes

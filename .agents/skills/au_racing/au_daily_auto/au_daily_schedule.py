@@ -3804,37 +3804,68 @@ def _collect_staged_race_files(stage: Path, race_no: int, *, require_inputs: boo
     return staged
 
 
+def _recover_race_journal(journal: Path) -> None:
+    """Restore every pre-transaction file; keep journal and backups on any error."""
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    folder = journal.parent
+    backup = folder / data["backup"]
+    for item in data["files"]:
+        dst = folder / item["name"]
+        if item["existed"]:
+            # Copy, don't consume the backup: recovery itself may be interrupted.
+            tmp = folder / (".restore-" + item["name"])
+            shutil.copy2(backup / item["name"], tmp)
+            os.replace(tmp, dst)
+        else:
+            dst.unlink(missing_ok=True)
+    journal.unlink()
+    shutil.rmtree(backup)
+
+
+def _recover_meeting_journals(folder: Path) -> None:
+    for journal in sorted(folder.glob(".race-transaction-*.json")):
+        _recover_race_journal(journal)
+
+
 def _commit_race_files(folder: Path, race_no: int, staged_files: dict[str, Path],
                        backup_dir: Path) -> str:
-    """Re-verify start time and atomically replace one race's files with rollback on error."""
+    """Journal backups before replacement, and recover after interruption."""
+    _recover_meeting_journals(folder)
     if not _race_is_future(folder, race_no):
         return "unknown_start" if _race_start_status(folder, race_no) == "unknown" else "crossed_start"
-
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    backups: dict[Path, Path | None] = {}
-    for name in sorted(staged_files):
-        dst = folder / name
-        if dst.exists():
-            bak = backup_dir / name
-            shutil.copy2(dst, bak)
-            backups[dst] = bak
-        else:
-            backups[dst] = None
-
-    replaced: list[Path] = []
+    backup = Path(tempfile.mkdtemp(prefix=f".race-backup-{race_no}-", dir=folder))
+    journal = folder / f".race-transaction-{race_no}.json"
+    entries = []
     try:
         for name in sorted(staged_files):
             dst = folder / name
-            os.replace(staged_files[name], dst)
-            replaced.append(dst)
-    except Exception:
-        for dst in reversed(replaced):
-            bak = backups.get(dst)
-            if bak is not None and bak.exists():
-                os.replace(bak, dst)
-            else:
-                dst.unlink(missing_ok=True)
+            existed = dst.exists()
+            if existed:
+                shutil.copy2(dst, backup / name)
+            entries.append({"name": name, "existed": existed})
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                         prefix=".race-journal-", delete=False) as handle:
+            json.dump({"backup": backup.name, "files": entries}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+            journal_tmp = Path(handle.name)
+        os.replace(journal_tmp, journal)
+    except BaseException:
+        if not journal.exists():
+            shutil.rmtree(backup, ignore_errors=True)
         raise
+    try:
+        for name in sorted(staged_files):
+            if not _race_is_future(folder, race_no):
+                outcome = "unknown_start" if _race_start_status(folder, race_no) == "unknown" else "crossed_start"
+                _recover_race_journal(journal)
+                return outcome
+            os.replace(staged_files[name], folder / name)
+    except Exception:
+        _recover_race_journal(journal)
+        raise
+    journal.unlink()
+    shutil.rmtree(backup)
     return "committed"
 
 
@@ -3865,11 +3896,18 @@ def _merge_meeting_scoring_csv(folder: Path, *, updated_races: set[int] | None =
         try:
             with path.open(encoding="utf-8-sig", newline="") as handle:
                 rows = [dict(row) for row in csv.DictReader(handle)]
-        except (OSError, csv.Error, UnicodeError):
+        except (OSError, csv.Error, UnicodeError) as exc:
+            if rno in updated_set:
+                raise TemporaryFailure(f"R{rno} scoring CSV unreadable: {exc}") from exc
             continue
         if rows:
             per_race_rows[rno] = rows
+        elif rno in updated_set:
+            raise TemporaryFailure(f"R{rno} scoring CSV empty")
 
+    missing_updated = updated_set - set(per_race_rows)
+    if missing_updated:
+        raise TemporaryFailure(f"Missing updated scoring CSV: {sorted(missing_updated)}")
     all_races = sorted(set(per_race_rows) | (set(existing_rows_by_race) - updated_set))
     merged: list[dict] = []
     for rno in all_races:
@@ -4045,7 +4083,7 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
             else:
                 summary["unknown"].append(rno)
         except Exception as exc:  # noqa: BLE001
-            runlog.warn(f"{folder.name} R{rno}: 原子替換失敗已回滾（{type(exc).__name__}: {exc}）")
+            runlog.warn(f"{folder.name} R{rno}: 原子替換失敗（備份可能保留，請檢查）（{type(exc).__name__}: {exc}）")
             summary["failed"].append(rno)
         finally:
             shutil.rmtree(staging_parent, ignore_errors=True)
@@ -4112,7 +4150,7 @@ def _rescore_races_isolated(runlog: RunLog, folder: Path, races: list[int],
             else:
                 summary["unknown"].append(rno)
         except Exception as exc:  # noqa: BLE001
-            runlog.warn(f"{folder.name} R{rno}: 重評分原子替換失敗已回滾（{type(exc).__name__}: {exc}）")
+            runlog.warn(f"{folder.name} R{rno}: 重評分原子替換失敗（備份可能保留，請檢查）（{type(exc).__name__}: {exc}）")
             summary["failed"].append(rno)
         finally:
             shutil.rmtree(staging_parent, ignore_errors=True)
@@ -4721,9 +4759,7 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         return False
 
     _merge_meeting_scoring_csv(folder, updated_races=set(updated_races))
-    any_protected = any(_race_start_status(folder, rno) != "future" for rno in stored)
-    if set(updated_races) != set(stored) or any_protected:
-        runlog.data.setdefault("per_race_refreshed", {})[folder.name] = list(updated_races)
+    runlog.data.setdefault("per_race_refreshed", {})[folder.name] = list(updated_races)
 
     if field_rebuilt and rescore_races:
         reason = f"field-level change: {', '.join(field_changed)} + rescore"
@@ -6017,6 +6053,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     temporary = False
     updated: list[Path] = []
     archived: list[str] = []
+    filled: list[Path] = []
 
     # ⚠️ 收拾尋日一定要行喺**計合併名單之前**。倒轉嘅話名單會喺覆盤歸檔之前
     # 影低，跟住合併一啲已經搬走嘅 folder，把空殼加返上 dashboard。
@@ -6081,6 +6118,15 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             runlog.error("fill-today", f"{type(exc).__name__}: {exc}")
             temporary = True
 
+    per_race = runlog.data.setdefault("per_race_refreshed", {})
+    for folder in filled:
+        per_race.setdefault(folder.name, race_numbers(folder))
+    evidence_meetings = []
+    for folder in updated:
+        races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]
+        if races:
+            per_race[folder.name] = races
+            evidence_meetings.append(folder)
     # A new or re-timed timetable only reaches the board when its meeting is
     # merged again, even if nothing in the analysis changed.
     for raw in runlog.data.get("timetables_changed") or []:
@@ -6088,7 +6134,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if folder.is_dir() and folder.parent != ARCHIVE_ROOT and folder not in updated:
             updated.append(folder)
     step_exotic_shadow(runlog, today)
-    evidence_ok = step_prediction_evidence(runlog, updated)
+    evidence_ok = step_prediction_evidence(runlog, evidence_meetings)
     if not evidence_ok:
         temporary = True
     ok = step_dashboard(
@@ -6339,6 +6385,13 @@ def main(argv: list[str] | None = None) -> int:
         runlog = RunLog(args.mode, today, log_path,
                         notify=not args.no_notify)
         check_timezone(runlog)
+        try:
+            for journal in AU_RACING.glob("*/.race-transaction-*.json"):
+                _recover_race_journal(journal)
+        except Exception as exc:  # noqa: BLE001
+            runlog.error("race-recovery", f"Recovery failed; backups retained: {exc}")
+            runlog.finish("partial")
+            return EXIT_TEMPORARY
         log(f"=== AU Wong Choi {args.mode} run · day={today} "
             f"· fetch delay={fetch_delay()}s ===")
         if not check_data_root(runlog):
