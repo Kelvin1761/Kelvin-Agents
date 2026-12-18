@@ -7,9 +7,10 @@ import json
 import os
 import shutil
 import stat
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 
 SOURCE_METADATA_NAME = "Research_Source_File_Metadata.json"
@@ -137,6 +138,8 @@ def create_immutable_snapshot(
     reuse_additional_files: Mapping[str, bytes] | None = None,
     reuse_signature: str | None = None,
     expected_source_hashes: Mapping[str, str] | None = None,
+    seal_at_completion: bool = False,
+    validate_seal: Callable[[datetime], None] | None = None,
 ) -> Path:
     if type(capture_file_metadata) is not bool:
         raise ValueError("boolean metadata capture flag required")
@@ -288,6 +291,8 @@ def create_immutable_snapshot(
                             raise RuntimeError("existing metadata snapshot bytes differ")
                         if expected["name"] in selected_names and actual != originals[expected["name"]]:
                             raise RuntimeError("existing metadata snapshot source metadata differs")
+                if validate_seal is not None:
+                    validate_seal(datetime.now(timezone.utc))
                 return manifest_path.parent
 
     if reused_clock:
@@ -300,12 +305,7 @@ def create_immutable_snapshot(
     if clock.tzinfo is None or clock.utcoffset() is None:
         raise ValueError("snapshot timestamp must be timezone-aware")
     root.mkdir(parents=True, exist_ok=True)
-    name = clock.strftime("%Y%m%dT%H%M%S.%f%z") + f"-{signature[:12]}"
-    temporary = root / f".{name}.tmp"
-    final = root / name
-    if final.exists() or temporary.exists():
-        raise RuntimeError(f"snapshot destination already exists: {final}")
-    temporary.mkdir()
+    temporary = Path(tempfile.mkdtemp(prefix=".snapshot-", suffix=".tmp", dir=root))
     try:
         for source in files:
             if capture_file_metadata:
@@ -319,6 +319,12 @@ def create_immutable_snapshot(
                 shutil.copy2(source, temporary / source.name)
         for name, payload in sorted(generated.items()):
             (temporary / name).write_bytes(payload)
+        if seal_at_completion:
+            clock = datetime.now(timezone.utc)
+        name = clock.strftime("%Y%m%dT%H%M%S.%f%z") + f"-{signature[:12]}"
+        final = root / name
+        if final.exists():
+            raise RuntimeError(f"snapshot destination already exists: {final}")
         manifest = {
             "schema_version": "wong-choi-prediction-snapshot/v1",
             "domain": domain,
@@ -335,7 +341,15 @@ def create_immutable_snapshot(
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        if validate_seal is not None:
+            validate_seal(datetime.now(timezone.utc))
         temporary.replace(final)
+        if validate_seal is not None:
+            try:
+                validate_seal(datetime.now(timezone.utc))
+            except Exception:
+                shutil.rmtree(final)
+                raise
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         raise

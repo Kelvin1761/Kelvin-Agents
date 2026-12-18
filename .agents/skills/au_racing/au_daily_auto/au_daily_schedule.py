@@ -3285,25 +3285,43 @@ def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
     replay_patterns = _au_race_replay_patterns(race_no)
     if not _race_is_future(folder, race_no):
         return None
-    snapshot = create_immutable_snapshot(
-        folder,
-        domain="au",
-        event_id=folder.name,
-        patterns=_au_race_evidence_patterns(race_no),
-        recommendations=recommendations,
-        additional_files={
-            PROJECTION_NAME: projection,
-            "Race_Snapshot_Scope.json": scope_bytes,
-            "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
-            **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {}),
-        },
-        at=captured_at,
-        capture_file_metadata=True,
-        metadata_source_names=sorted({
-            path.name for pattern in replay_patterns
-            for path in folder.glob(pattern) if path.is_file() and path.stat().st_size > 0
-        }),
-    )
+
+    class SealRejected(Exception):
+        pass
+
+    def validate_seal(completed_at: datetime) -> None:
+        try:
+            captured_start = _parse_start_timestamp(json.loads(timetable_raw or b"{}")["races"][str(race_no)])
+        except (ValueError, TypeError, KeyError):
+            captured_start = None
+        if (captured_start is None or completed_at >= captured_start
+                or _race_start_status(folder, race_no, now=completed_at) != "future"):
+            raise SealRejected(f"{folder.name} R{race_no}: 封印完成時已開跑或開跑時間無法核實")
+
+    try:
+        snapshot = create_immutable_snapshot(
+            folder,
+            domain="au",
+            event_id=folder.name,
+            patterns=_au_race_evidence_patterns(race_no),
+            recommendations=recommendations,
+            additional_files={
+                PROJECTION_NAME: projection,
+                "Race_Snapshot_Scope.json": scope_bytes,
+                "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
+                **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {}),
+            },
+            seal_at_completion=True,
+            validate_seal=validate_seal,
+            capture_file_metadata=True,
+            metadata_source_names=sorted({
+                path.name for pattern in replay_patterns
+                for path in folder.glob(pattern) if path.is_file() and path.stat().st_size > 0
+            }),
+        )
+    except SealRejected as exc:
+        runlog.warn(str(exc))
+        return None
     record = record_prediction_decision_if_configured(
         domain=Domain.AU,
         event_id=folder.name,
@@ -3376,7 +3394,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 additional_files={PROJECTION_NAME: projection,
                                   "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
                                   **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {})},
-                at=captured_at,
+                seal_at_completion=True,
                 capture_file_metadata=True,
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS
                     for path in folder.glob(pattern) if path.is_file() and path.stat().st_size > 0}),
@@ -3874,7 +3892,10 @@ def _commit_race_files(folder: Path, race_no: int, staged_files: dict[str, Path]
     try:
         shutil.rmtree(backup)
     except OSError as exc:
-        log(f"⚠️  已更新但未能清理備份 {backup}: {exc}")
+        try:
+            log(f"⚠️  已更新但未能清理備份 {backup}: {exc}")
+        except OSError:
+            pass  # The replacement is already committed, even if logging also fails.
     return "committed"
 
 

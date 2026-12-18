@@ -514,6 +514,19 @@ def test_committed_backup_cleanup_failure_is_warning(tmp_path, monkeypatch):
     assert any('injected' in msg for msg in messages)
 
 
+def test_committed_backup_cleanup_and_logging_failure(tmp_path, monkeypatch):
+    stage = tmp_path / 'stage'; stage.mkdir()
+    (tmp_path / 'a').write_text('old')
+    (stage / 'a').write_text('new')
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: True)
+    def fail(*args, **kwargs):
+        raise OSError('injected')
+    monkeypatch.setattr(S.shutil, 'rmtree', fail)
+    monkeypatch.setattr(S, 'log', fail)
+    assert S._commit_race_files(tmp_path, 1, {'a': stage / 'a'}, stage / 'backup') == 'committed'
+    assert (tmp_path / 'a').read_text() == 'new'
+
+
 def test_interrupted_rollback_retains_journal_and_recovers(tmp_path, monkeypatch):
     stage = tmp_path / 'stage'; stage.mkdir()
     for name in ('a', 'b'):

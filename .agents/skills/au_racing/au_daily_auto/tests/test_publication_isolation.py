@@ -442,3 +442,36 @@ def test_race_start_during_projection_does_not_create_snapshot(tmp_path, monkeyp
     monkeypatch.setattr(S, 'create_immutable_snapshot', create)
     assert S._seal_one_race_evidence(log, folder, 1, tmp_path) is None
     create.assert_not_called()
+
+
+def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import shared_wong_choi.immutable_snapshot as snapshots
+
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': start.isoformat()}}))
+    (folder / 'Race_1_Auto_Scoring.csv').write_text('horse,score\nA,1\n')
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
+    original_copy = snapshots._copy_bound_source
+    class Clock(datetime):
+        current = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    def copy_then_start(*args):
+        original_copy(*args)
+        Clock.current = start
+
+    monkeypatch.setattr(snapshots, 'datetime', Clock)
+    monkeypatch.setattr(snapshots, '_copy_bound_source', copy_then_start)
+    record = Mock()
+    monkeypatch.setattr(S, 'record_prediction_decision_if_configured', record)
+    assert S._seal_one_race_evidence(log, folder, 1, tmp_path) is None
+    record.assert_not_called()
+    assert not list((folder / '_prediction_snapshots').glob('*/manifest.json'))
+    assert any('封印完成時' in str(item) for item in log.data.get('warnings', []))
