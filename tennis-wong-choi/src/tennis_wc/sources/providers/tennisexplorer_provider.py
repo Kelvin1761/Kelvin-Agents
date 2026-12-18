@@ -419,6 +419,23 @@ def _build_result(
     )
 
 
+class SourceLayoutChanged(RuntimeError):
+    """The scoreboard no longer contains recognisable results."""
+
+
+def validated_results_page(html: str) -> tuple[list[ParsedResult], int]:
+    parser = _ResultsTableParser()
+    parser.feed(html)
+    has_marker = any({"head", "flags"}.issubset(classes.split()) or
+                     row_id.startswith("r") for row_id, classes, _ in parser.rows)
+    if "<table" not in html.lower() or not has_marker:
+        raise SourceLayoutChanged("TennisExplorer scoreboard structure missing")
+    results, skipped = parse_results_page(html)
+    if not results:
+        raise SourceLayoutChanged("TennisExplorer scoreboard has no parseable results")
+    return results, skipped
+
+
 class TennisExplorerResultsProvider:
     provider_name = "tennisexplorer"
 
@@ -429,7 +446,7 @@ class TennisExplorerResultsProvider:
             return False
 
     def fetch_results_for_date(self, match_date: str) -> tuple[list[ParsedResult], int]:
-        return parse_results_page(self.fetch_results_page_for_date(match_date).html)
+        return validated_results_page(self.fetch_results_page_for_date(match_date).html)
 
     def fetch_results_page_for_date(self, match_date: str) -> ResultsPage:
         day = date.fromisoformat(match_date)
@@ -444,6 +461,9 @@ class TennisExplorerResultsProvider:
         from curl_cffi import requests
 
         response = requests.get(url, impersonate="chrome", timeout=30)
+        host = (urlsplit(str(response.url)).hostname or "").lower()
+        if host != "tennisexplorer.com" and not host.endswith(".tennisexplorer.com"):
+            raise SourceLayoutChanged(f"TennisExplorer redirected to {host or 'unknown host'}")
         if response.status_code != 200:
             raise RuntimeError(
                 f"tennisexplorer results returned HTTP {response.status_code} for {url}"

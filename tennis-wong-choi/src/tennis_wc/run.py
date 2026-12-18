@@ -384,8 +384,12 @@ def review_day(match_date: str) -> dict:
         settled = settle_props(conn)
         pending = conn.execute("SELECT COUNT(*) FROM prop_tracker WHERE match_date=? AND result_status='PENDING'",
                                (match_date,)).fetchone()[0]
+    te = results.get("tennisexplorer") or {}
+    source_errors = [{"source": "tennisexplorer", **error} for error in te.get("errors", [])]
+    if te.get("error"):
+        source_errors.append({"source": "tennisexplorer", "error": te["error"]})
     return {"date": match_date, "results": results, "settlement": settled,
-            "pending_for_date": pending}
+            "source_errors": source_errors, "pending_for_date": pending}
 
 
 FINISHED_AFTER_MINUTES = 90   # a best-of-three is rarely over sooner

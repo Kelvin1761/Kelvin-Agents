@@ -327,9 +327,20 @@ def daily(today: date) -> None:
 
     yesterday = (today - timedelta(days=1)).isoformat()
     preflight()
-    _lowtier_corpus(yesterday)
+    history = _lowtier_corpus(yesterday)
     log(f"Reviewing previous day: {yesterday}")
     review = run.review_day(yesterday)
+    review.setdefault("source_errors", []).extend({"source": "tennisexplorer_history", **e}
+                                   for e in (history or {}).get("errors", []))
+    _CONTROL_ANALYSES.append({"date": yesterday, "stage": "review", "errors": review["source_errors"],
+                              "error_count": len(review["source_errors"])})
+    if review["source_errors"]:
+        log(f"WARNING: review source_errors: {json.dumps(review['source_errors'], ensure_ascii=False)}")
+    try:
+        from tennis_wc.publish.telegram import tennis_source_alert
+        tennis_source_alert(LOG_DIR, review["source_errors"])
+    except Exception as exc:  # noqa: BLE001
+        log(f"Tennis source alert failed: {exc}")
     log(f"Review: graded={review['settlement']['graded']} voided={review['settlement']['voided']} "
         f"pending_for_date={review['pending_for_date']}")
     if os.environ.get("TENNIS_NOTIFY_PERFORMANCE") == "1":
@@ -409,15 +420,17 @@ def _post_review(match_date: str) -> None:
         log(f"WARNING: post review failed: {exc}")
 
 
-def _lowtier_corpus(match_date: str) -> None:
+def _lowtier_corpus(match_date: str) -> dict:
     """TennisExplorer scoreboard -> history (the only ITF source)."""
     from tennis_wc.sources.ingest_tennisexplorer_history import ingest_tennisexplorer_history
 
     try:
         summary = ingest_tennisexplorer_history(match_date, None)
         log(f"Lower-tier corpus: {summary.get('matches')} matches, {summary.get('players_created')} new players")
+        return summary
     except Exception as exc:  # noqa: BLE001
         log(f"WARNING: lower-tier corpus top-up failed: {exc}")
+        return {"errors": [{"error": f"{type(exc).__name__}: {exc}"}]}
 
 
 def _dashboard_settlements(match_date: str) -> None:

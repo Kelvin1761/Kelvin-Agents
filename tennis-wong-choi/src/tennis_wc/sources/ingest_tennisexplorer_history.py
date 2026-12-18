@@ -29,7 +29,7 @@ from tennis_wc.sources.providers.tennisexplorer_provider import (
     ResultsPage,
     RESULTS_URL,
     TennisExplorerResultsProvider,
-    parse_results_page,
+    validated_results_page,
 )
 
 PROVIDER_NAME = "tennisexplorer"
@@ -315,10 +315,10 @@ def ingest_tennisexplorer_history(
                         or fetched_at > datetime.now(timezone.utc)):
                     raise ValueError('TennisExplorer source date/URL/clock/content is invalid')
                 phase = 'parse'
-                results, parse_skipped = parse_results_page(page.html)
+                results, parse_skipped = validated_results_page(page.html)
             except Exception as exc:  # one bad day must not end the corpus build
                 summary["errors"].append({'date': match_date, 'phase': phase,
-                                          'raw_response_id': raw_id, 'error': str(exc)})
+                                          'raw_response_id': raw_id, 'error': f'{type(exc).__name__}: {exc}'})
                 continue
             counts = _store_history(conn, match_date, results, raw_id)
             conn.commit()

@@ -916,3 +916,57 @@ def test_tennis_import_warning_reads_partial_success_manifest(tmp_path, monkeypa
                 'error_count': 0, 'warning_count': 1}
     _manifest(tmp_path, 'tennis', '2026-12-01', 'a', 'succeeded', now, 'daily', {'source_analyses': [analysis]})
     assert D.tennis_import_warning(now.timestamp(), tmp_path)
+
+
+def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
+    import sqlite3
+    db = tmp_path / 'tennis.db'
+    con = sqlite3.connect(db)
+    con.executescript('''
+        CREATE TABLE matches(id INTEGER, match_date TEXT);
+        CREATE TABLE match_results(match_id INTEGER, source_provider TEXT, winner_player_id INTEGER);
+        CREATE TABLE player_match_history(match_date TEXT, source_provider TEXT, history_status TEXT);
+        CREATE TABLE prop_tracker(match_date TEXT, result_status TEXT);
+        INSERT INTO matches VALUES(1,'2026-12-15');
+        INSERT INTO match_results VALUES(1,'tennisexplorer',1);
+        INSERT INTO player_match_history VALUES('2026-12-15','tennisexplorer','ACTIVE');
+    ''')
+    con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
+                    [('2026-12-15', 'WON')] * 9 + [('2026-12-15', 'PENDING')] +
+                    [('2026-12-16', 'WON')] * 2 + [('2026-12-16', 'PENDING')] * 8)
+    con.commit()
+    con.close()
+    checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
+    assert [row['status'] for row in checks] == ['dead', 'dead', 'dead']
+
+
+def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
+    import sqlite3
+    db = tmp_path / 'tennis.db'
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE matches(id INTEGER, match_date TEXT);
+        CREATE TABLE match_results(match_id INTEGER, source_provider TEXT, winner_player_id INTEGER);
+        CREATE TABLE player_match_history(match_date TEXT, source_provider TEXT, history_status TEXT);
+        CREATE TABLE prop_tracker(match_date TEXT, result_status TEXT);
+        INSERT INTO matches VALUES(1,'2026-12-16');
+        INSERT INTO match_results VALUES(1,'tennisexplorer',1);
+        INSERT INTO player_match_history VALUES('2026-12-16','tennisexplorer','ACTIVE');
+    """)
+    con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
+                    [('2026-12-15', 'WON')] * 95 + [('2026-12-15', 'PENDING')] * 5 +
+                    [('2026-12-16', 'WON')] * 74 + [('2026-12-16', 'PENDING')] * 26 +
+                    [('2026-12-17', 'WON')] * 18 + [('2026-12-17', 'PENDING')] * 82)
+    con.commit()
+    con.close()
+    before = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
+    after = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T22:00:00+11:00').timestamp())
+    assert before[2]['status'] == 'warn'
+    assert '2026-12-16' in before[2]['error']
+    assert [row['status'] for row in after] == ['dead', 'dead', 'dead']
+    assert all('2026-12-17' in row['error'] for row in after)
+    rep = {'date': '2026-12-18', 'summary': {'dead_sources': 3, 'field_alerts': 0, 'stale_jobs': 0, 'dormant_domains': []},
+           'sources': after, 'field_alerts': {}, 'stale_jobs': [], 'coverage_gaps': {}}
+    output = D.render(rep)
+    assert '2026-12-17 有效行 0' in output
+    assert '從未（按賽程）' not in output

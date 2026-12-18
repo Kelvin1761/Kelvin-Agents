@@ -44,11 +44,11 @@ def test_each_day_preserves_html_hash_url_clock_and_history_link(tmp_path,monkey
 
 def test_parse_failure_preserves_response_and_next_day_continues(tmp_path,monkeypatch):
     _setup(tmp_path,monkeypatch)
-    real=corpus.parse_results_page
+    real=corpus.validated_results_page
     def parser(html):
         if 'Ivan One' in html:raise ValueError('simulated parser failure')
         return real(html)
-    monkeypatch.setattr(corpus,'parse_results_page',parser)
+    monkeypatch.setattr(corpus,'validated_results_page',parser)
     summary=corpus.ingest_tennisexplorer_history('2026-03-01','2026-03-02',provider=_stub())
     assert summary['dates']==1 and summary['matches']==1
     error=summary['errors'][0];assert error['phase']=='parse' and error['raw_response_id'] is not None
@@ -63,7 +63,7 @@ def test_store_failure_prevents_parse_or_history(tmp_path,monkeypatch):
     def fail(*args,**kwargs):raise RuntimeError('source store failed')
     def forbidden(*args):raise AssertionError('parser must not run')
     monkeypatch.setattr(corpus,'store_raw_response',fail)
-    monkeypatch.setattr(corpus,'parse_results_page',forbidden)
+    monkeypatch.setattr(corpus,'validated_results_page',forbidden)
     summary=corpus.ingest_tennisexplorer_history('2026-03-01',provider=_stub())
     assert summary['errors'][0]['phase']=='source_store'
     with get_connection() as conn:assert conn.execute('SELECT COUNT(*) FROM player_match_history').fetchone()[0]==0
@@ -94,7 +94,8 @@ def test_results_only_custom_provider_cannot_fake_raw_source(tmp_path,monkeypatc
 def test_empty_day_keeps_original_page_without_history(tmp_path,monkeypatch):
     _setup(tmp_path,monkeypatch)
     summary=corpus.ingest_tennisexplorer_history('2026-03-03',provider=_stub())
-    assert summary['dates']==1 and summary['matches']==0 and not summary['errors']
+    assert summary['dates']==0 and summary['matches']==0
+    assert 'SourceLayoutChanged' in summary['errors'][0]['error']
     assert json.loads(_raws()[0]['response_json'])['html'].startswith('<table>')
 
 
