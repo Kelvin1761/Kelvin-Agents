@@ -1,6 +1,9 @@
 #!/bin/bash
 set -u
 
+# Kelvin 12-18 批准：預覽推 KV。
+export WC_BENTER_KV_PUSH=1
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 CONTROL_PLANE="$REPO_ROOT/.agents/skills/shared_wong_choi/control_plane.py"

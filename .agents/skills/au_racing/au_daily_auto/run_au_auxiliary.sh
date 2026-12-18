@@ -5,6 +5,9 @@
 # Telegram credentials。集中喺 wrapper，避免 plist 複製一段難測、難搬機嘅 `zsh -lc`。
 set -eu
 
+# Kelvin 12-18 批准：預覽推 KV。
+export WC_BENTER_KV_PUSH=1
+
 TASK="${1:-}"
 SCRIPT_DIR="${0:A:h}"
 PROJECT_ROOT="${SCRIPT_DIR:h:h:h:h}"

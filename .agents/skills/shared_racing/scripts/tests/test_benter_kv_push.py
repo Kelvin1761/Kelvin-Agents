@@ -14,9 +14,43 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.delenv('WC_BENTER_KV_DISABLE', raising=False)
     monkeypatch.setattr(mod, 'control_state_root', lambda: tmp_path)
     monkeypatch.setattr(mod, 'previews', lambda: [('au', '2026-12-18', 'A', {'day': '2026-12-18', 'races': []})])
+    monkeypatch.setattr(mod, 'find_npx', lambda: ('/node/bin/npx', '/node/bin'))
+    monkeypatch.setattr(mod, 'send_message', lambda *a, **k: {'ok': True, 'status': 'sent'})
     now = [1000]
     monkeypatch.setattr(mod.time, 'time', lambda: now[0])
     return now
+
+
+def test_alert_dedup_stderr_and_recovery(monkeypatch, tmp_path):
+    now = setup(monkeypatch, tmp_path)
+    messages = []
+    monkeypatch.setattr(mod, 'send_message', lambda message, **kw: messages.append((message, kw)) or {'ok': True, 'status': 'sent'})
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'wrangler', stderr=b'x' * 600)
+    monkeypatch.setattr(mod.subprocess, 'run', fail)
+    for _ in range(5):
+        mod.flush()
+        now[0] += 10000
+    state = json.loads((tmp_path / 'runtime_cache/benter_kv_state.json').read_text())
+    assert state['last_stderr'] == 'x' * 500
+    assert len(messages) == 1 and messages[0][1]['audience'] == 'primary'
+    monkeypatch.setattr(mod.subprocess, 'run', lambda *a, **kw: None)
+    mod.flush()
+    mod.flush()
+    assert len(messages) == 2 and '已恢復' in messages[1][0]
+
+
+def test_missing_dependency_alert_and_telegram_disabled(monkeypatch, tmp_path):
+    setup(monkeypatch, tmp_path)
+    messages = []
+    monkeypatch.setattr(mod, 'send_message', lambda *a, **k: messages.append(a) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(mod, 'find_npx', lambda: (_ for _ in ()).throw(RuntimeError('Node >=20 and npx not found')))
+    mod.flush()
+    assert len(messages) == 1
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '1')
+    assert not mod.notify('test')
+    mod.flush()
+    assert len(messages) == 1
 
 
 def test_throttle_deduplicate_and_queue(monkeypatch, tmp_path):
@@ -32,6 +66,9 @@ def test_throttle_deduplicate_and_queue(monkeypatch, tmp_path):
     mod.flush()
     assert len(calls) == 2
     assert calls[0][1]['timeout'] == 30
+    assert calls[0][0][0][:3] == ['/node/bin/npx', '--yes', 'wrangler@' + mod.wrangler_version()]
+    assert calls[0][1]['cwd'] == mod.DASHBOARD
+    assert calls[0][1]['env']['PATH'].split(mod.os.pathsep)[0] == '/node/bin'
     assert calls[1][0][0][-2] == 'benter:au:2026-12-18:B'
 
 
@@ -157,3 +194,56 @@ def test_hkjc_venue_matches_dashboard_key(monkeypatch, tmp_path):
     folder.mkdir()
     (folder / 'HKJC_Benter_Preview.json').write_text(json.dumps({'day': day, 'races': [{'meeting': folder.name}]}))
     assert [item[2] for item in mod.previews()] == ['ShaTin']
+
+
+def test_find_npx_prefers_path_then_latest_usable_nvm(monkeypatch, tmp_path):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    def install(folder, major):
+        folder.mkdir(parents=True)
+        node = folder / 'node'
+        node.write_text(f'#!/bin/sh\nprintf "{major}\\n"\n')
+        node.chmod(0o755)
+        npx = folder / 'npx'
+        npx.write_text('#!/bin/sh\n')
+        npx.chmod(0o755)
+    path_bin = tmp_path / 'path'
+    install(path_bin, 18)
+    monkeypatch.setenv('PATH', str(path_bin))
+    install(tmp_path / '.nvm/versions/node/v20.11.0/bin', 20)
+    latest = tmp_path / '.nvm/versions/node/v22.1.0/bin'
+    install(latest, 22)
+    assert mod.find_npx() == (str(latest / 'npx'), str(latest))
+    (path_bin / 'node').write_text('#!/bin/sh\nprintf "21\\n"\n')
+    assert mod.find_npx() == (str(path_bin / 'npx'), str(path_bin))
+
+
+def test_missing_npx_or_version_records_failure(monkeypatch, tmp_path):
+    import pytest
+    setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, 'find_npx', lambda: (_ for _ in ()).throw(RuntimeError('missing npx')))
+    mod.flush()
+    state = json.loads((tmp_path / 'runtime_cache/benter_kv_state.json').read_text())
+    assert state['failures'] == 1 and state['pending'] and not state['sent']
+    assert state['next_retry_at'] == 1300
+    monkeypatch.setattr(mod, 'DASHBOARD', tmp_path)
+    with pytest.raises(RuntimeError):
+        mod.wrangler_version()
+    monkeypatch.setattr(mod.time, 'time', lambda: 1300)
+    mod.flush()
+    state = json.loads((tmp_path / 'runtime_cache/benter_kv_state.json').read_text())
+    assert state['failures'] == 2 and state['pending'] and not state['sent']
+
+
+def test_find_npx_missing(monkeypatch, tmp_path):
+    import pytest
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('PATH', '')
+    with pytest.raises(RuntimeError):
+        mod.find_npx()
+
+
+def test_production_wrappers_enable_push():
+    for wrapper in ('au_racing/au_daily_auto/run_au_auxiliary.sh',
+                    'hkjc_racing/hkjc_daily_auto/run_hkjc_daily_schedule.sh'):
+        text = (mod.ROOT / '.agents/skills' / wrapper).read_text()
+        assert 'export WC_BENTER_KV_PUSH=1' in text

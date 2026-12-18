@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,50 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 from wongchoi_paths import control_state_root, AU_RACING, HK_RACING
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from racing_telegram import send_message
 sys.path.insert(0, str(ROOT / 'Horse_Racing_Dashboard/backend'))
 
 LOG = logging.getLogger(__name__)
 DASHBOARD = ROOT / 'Horse_Racing_Dashboard'
+
+
+def find_npx():
+    """Find npx alongside a working Node >=20, preferring PATH over nvm."""
+    candidates = []
+    node = shutil.which('node')
+    npx = shutil.which('npx')
+    if node and npx:
+        candidates.append((Path(node), Path(npx)))
+    versions = Path.home() / '.nvm/versions/node'
+    def version_key(path):
+        match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', path.name)
+        return tuple(map(int, match.groups())) if match else (0, 0, 0)
+    for version in sorted(versions.glob('v*'), key=version_key, reverse=True):
+        if version_key(version)[0] >= 20:
+            candidates.append((version / 'bin/node', version / 'bin/npx'))
+    for node_path, npx_path in candidates:
+        if not os.access(node_path, os.X_OK) or not os.access(npx_path, os.X_OK):
+            continue
+        try:
+            result = subprocess.run([str(node_path), '-p', 'process.versions.node.split(".")[0]'],
+                                    capture_output=True, text=True, timeout=5, check=True)
+            if int(result.stdout.strip()) >= 20:
+                return str(npx_path), str(node_path.parent)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    raise RuntimeError('Node >=20 and npx not found')
+
+
+def wrangler_version():
+    try:
+        package = json.loads((DASHBOARD / 'package.json').read_text(encoding='utf-8'))
+        version = package['devDependencies']['wrangler'].lstrip('^~')
+        if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', version):
+            raise ValueError('invalid version')
+        return version
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError('Pinned Wrangler version not found') from exc
 
 
 def previews():
@@ -60,6 +101,17 @@ def save_state(path, state):
     finally:
         if os.path.exists(name):
             os.unlink(name)
+
+
+def notify(message):
+    if os.environ.get('WC_TELEGRAM_DISABLE'):
+        return False
+    try:
+        result = send_message(message, audience='primary')
+        return result.get('ok', False) and result.get('status') == 'sent'
+    except Exception as exc:
+        LOG.warning('Benter KV notification failed: %s', type(exc).__name__)
+        return False
 
 
 def flush():
@@ -103,19 +155,41 @@ def flush():
                 state['count'] += 1
                 save_state(path, state)
                 try:
-                    subprocess.run(['npx', 'wrangler', 'kv', 'key', 'put', '--binding', 'WC_STATE', '--remote', target,
+                    version = wrangler_version()
+                    npx, node_dir = find_npx()
+                    env = dict(os.environ, PATH=node_dir + os.pathsep + os.environ.get('PATH', ''))
+                    subprocess.run([npx, '--yes', f'wrangler@{version}', 'kv', 'key', 'put', '--binding', 'WC_STATE', '--remote', target,
                                     json.dumps(value, ensure_ascii=False, separators=(',', ':'))],
-                                   cwd=DASHBOARD, timeout=30, check=True, capture_output=True)
+                                   cwd=DASHBOARD, env=env, timeout=30, check=True, capture_output=True)
                 except Exception as exc:
                     failures = min(state.get('failures', 0) + 1, 10)
                     state['failures'] = failures
                     state['next_retry_at'] = now + min(300 * 2 ** (failures - 1), 86400)
+                    stderr = getattr(exc, 'stderr', None) or b''
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode('utf-8', errors='replace')
+                    state['last_stderr'] = str(stderr)[-500:]
+                    missing = (isinstance(exc, FileNotFoundError) or
+                               isinstance(exc, RuntimeError) and
+                               ('not found' in str(exc).lower() or 'missing' in str(exc).lower()))
+                    reason = ('missing_node_or_wrangler' if missing else
+                              f'{type(exc).__name__}:{getattr(exc, "returncode", "")}')
+                    state['last_failure_reason'] = reason
+                    save_state(path, state)
+                    alerts = state.setdefault('alert_days', {})
+                    if (failures >= 3 or missing) and alerts.get(reason) != day:
+                        if notify(f'⚠️ Benter KV 推送失敗（{reason}，連續 {failures} 次）。請檢查推送狀態。'):
+                            alerts[reason] = day
+                            state['alert_active'] = True
                     LOG.warning('Benter KV push failed: %s', type(exc).__name__)
                 else:
                     sent[target] = item['hash']
                     del pending[target]
                     state['failures'] = 0
                     state['next_retry_at'] = 0
+            if state.get('alert_active') and state.get('failures') == 0:
+                if notify('✅ Benter KV 推送已恢復。'):
+                    state['alert_active'] = False
             save_state(path, state)
     except Exception as exc:
         LOG.warning('Benter KV flush unavailable: %s', type(exc).__name__)
