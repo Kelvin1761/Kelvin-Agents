@@ -1,6 +1,8 @@
 import json
 import pytest
 import sys
+import subprocess
+import os
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +20,7 @@ def fixed_shadow_clock(monkeypatch):
 
     monkeypatch.setattr(shadow, 'datetime', Clock)
     monkeypatch.setattr(shadow.time, 'time', lambda: 1000000.0)
+    monkeypatch.setattr(shadow.subprocess, 'run', lambda *args, **kwargs: None)
 
 
 def test_seal_is_immutable_and_unsealed_updates(tmp_path, monkeypatch):
@@ -25,6 +28,7 @@ def test_seal_is_immutable_and_unsealed_updates(tmp_path, monkeypatch):
     meeting.mkdir()
     now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
     monkeypatch.setattr(shadow.exotic.early, 'odds_index', lambda *_: {})
+    monkeypatch.setattr(shadow, '_price_combinations', lambda *args: None)
     state = {'calls': []}
     def race(_, no, now):
         state['calls'].append(no)
@@ -245,3 +249,156 @@ def test_seal_records_first_snapshot_topn_and_available_ev(tmp_path, monkeypatch
     assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result) is None
     del first['topn']
     assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result) is None
+
+
+def test_combo_quote_sealed_and_time_rules(tmp_path, monkeypatch):
+    import sb_exotic_price as sb
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    monkeypatch.setattr(shadow.exotic.early, 'odds_index', lambda *_: {})
+    monkeypatch.setattr(sb, 'racecard', lambda *args, **kwargs: {})
+    class Quoter:
+        def __init__(self, *args, **kwargs): self.count = 0
+        def quote(self, *args):
+            self.count += 1
+            return {'price': 8.25, 'quotation_id': 'id', 'price_captured_at': now.isoformat()}, None
+    monkeypatch.setattr(sb, 'Quoter', Quoter)
+    base = {'status': 'ok', 'quote_captured_at': now.isoformat(), 'odds_sha256': 'abc',
+            'race_start': now.replace(hour=12).isoformat(), 'field_source': 'sb_status',
+            'Q': [{'combo': ['1', '2'], 'p': .2}]}
+    monkeypatch.setattr(shadow.exotic, 'race_exotics', lambda *args: base.copy())
+    sealed = shadow.run_for_meeting(meeting, now, clock=lambda: now)
+    assert sealed['races']['1']['Q'][0]['price'] is None
+    shadow.supplement_prices([meeting], clock=lambda: now)
+    combo = json.loads((meeting / 'AU_Exotic_Shadow.json').read_text())['races']['1']['Q'][0]
+    assert combo['price'] == 8.25 and combo['quotation_id'] == 'id'
+    assert combo['ev'] == pytest.approx(.65) and combo['bonus_conversion'] == pytest.approx(1.45)
+    result = dict(base, sealed_at=now.isoformat(), quote_captured_at=now.replace(minute=31).isoformat(), Q=[{'combo': ['1', '2'], 'p': .2}])
+    shadow._price_combinations(result, meeting, 1, now.replace(hour=12), lambda: now)
+    assert result['Q'][0]['ev'] is None and result['Q'][0]['ev_reason'] == 'probability_after_price'
+
+
+def test_clean_subprocess_import_and_optional_missing_price_module(tmp_path):
+    # Isolated interpreter has no pytest-added AU paths.
+    script = Path(shadow.__file__).resolve()
+    code = """import importlib.util, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('isolated_shadow', p)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+from datetime import datetime, timezone, timedelta
+now = datetime.now(timezone.utc)
+r = {'sealed_at': now.isoformat(), 'Q': [{'combo': ['1','2'], 'price': None}]}
+sys.path.insert(0, str(p.parent.parent))
+import sb_exotic_price
+sys.path.remove(str(p.parent.parent))
+del sys.modules['sb_exotic_price']
+class Block:
+    def find_spec(self, fullname, *args):
+        if fullname == 'sb_exotic_price': raise ImportError('blocked for test')
+sys.meta_path.insert(0, Block())
+m._price_combinations(r, pathlib.Path('2026-12-19 Venue Race 1-1'), 1, now + timedelta(hours=1), lambda: now)
+assert 'ImportError' in r['Q'][0]['price_reason']
+sys.meta_path.pop(0)
+sys.path.remove(str(p.parent.parent))
+import requests
+from unittest.mock import patch
+with patch.object(requests, 'get', side_effect=RuntimeError('offline')):
+    m._price_combinations(r, pathlib.Path('2026-12-19 Venue Race 1-1'), 1, now + timedelta(hours=1), lambda: now)
+assert 'RuntimeError: offline' in r['Q'][0]['price_reason']
+"""
+    # Popen avoids the worker subprocess mock in this test module.
+    proc = subprocess.Popen([sys.executable, '-c', code, str(script)], cwd=script.parent,
+                            env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'},
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, (out, err)
+
+
+def test_supplement_after_jump_preserves_sealed_fields(tmp_path):
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    race = {'sealed_at': now.isoformat(), 'race_start': now.isoformat(), 'other': {'unchanged': 1},
+            'Q': [{'combo': ['1', '2'], 'p': .2, 'price': None}]}
+    path = meeting / 'AU_Exotic_Shadow.json'
+    path.write_text(json.dumps({'races': {'1': race}, 'generated_at': 'unchanged'}))
+    shadow.supplement_prices([meeting], clock=lambda: now)
+    updated = json.loads(path.read_text())
+    assert updated['generated_at'] == 'unchanged'
+    assert updated['races']['1']['other'] == race['other']
+    assert updated['races']['1']['Q'][0] == dict(race['Q'][0], price_reason='after_jump')
+
+
+def test_worker_limits_supplement_to_scheduler_time_left(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    (meeting / 'AU_Exotic_Shadow.json').write_text('{}')
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    ticks = iter([0, 100])
+    monkeypatch.setattr(shadow.time, 'monotonic', lambda: next(ticks))
+    monkeypatch.setattr(shadow, 'run_for_meeting', lambda *args, **kwargs: None)
+    calls = []
+    monkeypatch.setattr(shadow.subprocess, 'run', lambda *args, **kwargs: calls.append(kwargs))
+    assert shadow.worker(tmp_path, now) == 'skipped_no_seal'
+    assert calls[0]['timeout'] == 10
+
+
+def test_quote_cap_spans_supplement_rounds_and_rejects_post_jump_price(monkeypatch):
+    """Astra r2: the 3-quote cap is per race across rounds; a price quoted at/after the jump is dropped."""
+    import sb_exotic_price as sb
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    start = now.replace(hour=12)
+    posts = []
+    monkeypatch.setattr(sb, 'racecard', lambda *args, **kwargs: {})
+    class Failing:
+        def __init__(self, *args, max_requests=3, **kwargs): self.count, self.cap = 0, max_requests
+        def quote(self, *args):
+            if self.count >= self.cap:
+                return None, 'request_limit'
+            self.count += 1
+            posts.append(1)
+            return None, 'HTTPError: 500'
+    monkeypatch.setattr(sb, 'Quoter', Failing)
+    result = {'sealed_at': now.isoformat(), 'quote_captured_at': now.isoformat(),
+              'Q': [{'combo': ['1', '2'], 'price': None}, {'combo': ['1', '3'], 'price': None}]}
+    meeting = Path('2026-12-19 Venue Race 1-1')
+    for _ in range(3):
+        shadow._price_combinations(result, meeting, 1, start, lambda: now)
+    assert len(posts) == 3 and result['quote_attempts'] == 3
+    assert {c['price_reason'] for c in result['Q']} == {'request_limit'}
+
+    class Late:
+        def __init__(self, *args, **kwargs): self.count = 0
+        def quote(self, *args):
+            self.count += 1
+            return {'price': 9.0, 'quotation_id': 'x', 'price_captured_at': start.isoformat()}, None
+    monkeypatch.setattr(sb, 'Quoter', Late)
+    late = {'sealed_at': now.isoformat(), 'quote_captured_at': now.isoformat(), 'Q': [{'combo': ['1', '2'], 'price': None}]}
+    shadow._price_combinations(late, meeting, 1, start, lambda: now)
+    assert late['Q'][0]['price'] is None and late['Q'][0]['price_reason'] == 'after_jump'
+
+
+def test_quote_attempt_is_persisted_before_post(tmp_path, monkeypatch):
+    """Astra r3: a worker killed mid-POST must not lose the attempt count."""
+    import sb_exotic_price as sb
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    race = {'sealed_at': now.isoformat(), 'quote_captured_at': now.isoformat(),
+            'race_start': now.replace(hour=12).isoformat(), 'Q': [{'combo': ['1', '2'], 'price': None}]}
+    path = meeting / 'AU_Exotic_Shadow.json'
+    path.write_text(json.dumps({'races': {'1': race}}))
+    monkeypatch.setattr(sb, 'racecard', lambda *args, **kwargs: {})
+    seen = []
+    class Killed:
+        def __init__(self, *args, **kwargs): self.count = 0
+        def quote(self, *args):
+            seen.append(json.loads(path.read_text())['races']['1'].get('quote_attempts'))
+            self.count += 1
+            raise KeyboardInterrupt  # simulates the worker being killed mid-request
+    monkeypatch.setattr(sb, 'Quoter', Killed)
+    with pytest.raises(KeyboardInterrupt):
+        shadow.supplement_prices([meeting], clock=lambda: now)
+    assert seen == [1]
+    assert json.loads(path.read_text())['races']['1']['quote_attempts'] == 1

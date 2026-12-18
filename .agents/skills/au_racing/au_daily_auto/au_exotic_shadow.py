@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import tempfile
 import time
 from datetime import datetime
@@ -87,6 +88,77 @@ def _first_topn(evidence, race_no, now, start, result):
                 item['ev_reason'] = 'probability_unavailable'
             entries.setdefault(str(number), {})[label] = item
     return {'captured_at': price_at.isoformat(), 'snapshot_at': first.isoformat(), 'runners': entries} if entries else None
+
+
+def _price_combinations(result, meeting, race_no, start, clock, reserve=None):
+    """Quote selected combinations once, without changing their ranking."""
+    selected = [(label, combo) for i in range(5) for label in ('Q', 'Exacta', 'Trifecta')
+                for combo in (result.get(label) or [])[i:i + 1] if combo.get('price') is None]
+    if not selected:
+        return
+    try:
+        if clock() >= start:
+            for _, combo in selected:
+                combo['price_reason'] = 'after_jump'
+            return
+        probability_at = datetime.fromisoformat(result['sealed_at'])
+        scripts_root = str(Path(__file__).resolve().parent.parent)
+        if scripts_root not in sys.path:
+            sys.path.insert(0, scripts_root)
+        import sb_exotic_price as sb
+        # Kelvin's cap is 3 price quotes per race, across every supplement round (persisted);
+        # the 2 discovery GETs are budgeted separately. Check before any network call.
+        remaining = 3 - int(result.get('quote_attempts') or 0)
+        if remaining <= 0:
+            for _, combo in selected:
+                combo['price_reason'] = 'request_limit'
+            return
+        venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
+        requests = sb.RaceRequests(clock=clock, start=start)
+        card = sb.racecard(meeting.name[:10], venue, race_no, clock=clock, start=start, request=requests)
+        quoter = sb.Quoter(card, clock=clock, start=start, request=requests, max_requests=remaining)
+        for label, combo in selected:
+            before = quoter.count
+            # Reserve the attempt on disk before the POST, so a killed worker cannot under-count.
+            result['quote_attempts'] = int(result.get('quote_attempts') or 0) + 1
+            if reserve is not None:
+                reserve()
+            quote, reason = quoter.quote(label, combo['combo'])
+            if quoter.count == before:  # no POST was sent: refund the reservation
+                result['quote_attempts'] -= 1
+            if quote and not datetime.fromisoformat(quote['price_captured_at']) < start:
+                quote, reason = None, 'after_jump'  # a price is only valid if quoted before the jump
+            if not quote:
+                combo['price_reason'] = reason
+                combo['ev_reason'] = 'price_unavailable'
+                continue
+            combo.update(quote)
+            combo.pop('price_reason', None)
+            combo.pop('ev_reason', None)
+            combo['ev'] = None
+            try:
+                source_at = datetime.fromisoformat(result['quote_captured_at'])
+                price_at = datetime.fromisoformat(quote['price_captured_at'])
+                if source_at.tzinfo is None or source_at.utcoffset() is None:
+                    raise ValueError('naive time')
+                if probability_at.tzinfo is None or probability_at.utcoffset() is None:
+                    raise ValueError('naive time')
+                if max(source_at, probability_at) > price_at:
+                    combo['ev_reason'] = 'probability_after_price'
+                elif result.get('field_source') not in ('sb_status', 'quote_only'):
+                    combo['ev_reason'] = 'field_time_unavailable'
+                elif not isinstance(combo.get('p'), (int, float)) or not 0 <= combo['p'] <= 1:
+                    combo['ev_reason'] = 'probability_unavailable'
+                else:
+                    combo['ev'] = combo['p'] * combo['price'] - 1
+                    combo['bonus_conversion'] = combo['p'] * (combo['price'] - 1)
+            except (KeyError, ValueError, TypeError):
+                combo['ev_reason'] = 'probability_time_unavailable'
+    except Exception as exc:  # quotation is optional
+        for _, combo in selected:
+            if combo.get('price') is None:
+                combo['price_reason'] = 'after_jump' if clock() >= start else f'{type(exc).__name__}: {exc}'
+                combo['ev_reason'] = 'price_unavailable'
 
 
 def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=None):
@@ -184,8 +256,45 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
         return doc
 
 
+def supplement_prices(meetings, *, clock=None, budget=55):
+    """Update only quote fields on existing sealed races, under the seal lock."""
+    clock = clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney')))
+    deadline = time.monotonic() + budget
+    for meeting in meetings:
+        meeting = Path(meeting)
+        path = meeting / 'AU_Exotic_Shadow.json'
+        if not path.exists() or time.monotonic() >= deadline:
+            continue
+        with (meeting / '.au_exotic_shadow.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            doc = json.loads(path.read_text(encoding='utf-8'))
+            for no, result in doc.get('races', {}).items():
+                if time.monotonic() >= deadline:
+                    return
+                if not result.get('sealed_at') or not result.get('race_start'):
+                    continue
+                start = datetime.fromisoformat(result['race_start'])
+                def write(doc=doc, meeting=meeting, path=path):
+                    fd, name = tempfile.mkstemp(prefix='.au-exotic-', suffix='.tmp', dir=meeting)
+                    try:
+                        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+                            json.dump(doc, out, ensure_ascii=False, indent=2, allow_nan=False)
+                            out.flush()
+                            os.fsync(out.fileno())
+                        os.replace(name, path)
+                    finally:
+                        if os.path.exists(name):
+                            os.unlink(name)
+                _price_combinations(result, meeting, no, start, clock, reserve=write)
+                write()
+
+
 def worker(root=None, now=None, interval=120):
     """Run beside the Benter preview, at most once per interval across processes."""
+    worker_started = time.monotonic()
     now = now or datetime.now(ZoneInfo('Australia/Sydney'))
     if (now.hour, now.minute) < (10, 30):
         return 'skipped_before_cutoff'
@@ -212,6 +321,14 @@ def worker(root=None, now=None, interval=120):
                 except Exception as exc:  # noqa: BLE001
                     print(f'AU exotic shadow {meeting.name}: {type(exc).__name__}: {exc}', file=sys.stderr)
                     failed = True
+        meetings = sorted(root.glob(f'{now.date().isoformat()} * Race *-*'))
+        remaining = min(60, 110 - (time.monotonic() - worker_started))
+        if remaining > 0 and any((meeting / 'AU_Exotic_Shadow.json').exists() for meeting in meetings):
+            try:
+                subprocess.run([sys.executable, str(Path(__file__).resolve()), '--supplement',
+                                str(root), now.date().isoformat()], timeout=remaining, check=False)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f'AU exotic price supplementation: {exc}', file=sys.stderr)
         if failed or outcome['failed']:
             return 'failed'
         if not outcome['sealed']:
@@ -224,6 +341,9 @@ def worker(root=None, now=None, interval=120):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--supplement':
+        supplement_prices(sorted(Path(sys.argv[2]).glob(f'{sys.argv[3]} * Race *-*')))
+        sys.exit(0)
     status = worker()
     print(json.dumps({'status': status}))
     sys.exit(1 if status == 'failed' else 0)
