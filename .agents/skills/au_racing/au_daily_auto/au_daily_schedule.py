@@ -3989,6 +3989,24 @@ def market_odds_from_formguide(folder: Path, race_no: int) -> dict[int, str]:
     return out
 
 
+def _race_is_future(folder: Path, race: int) -> bool:
+    """Fail closed when the current timetable cannot prove this race is future."""
+    try:
+        starts = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))["races"]
+        value = starts[str(race)]
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, (int, float)):
+            jump = datetime.fromtimestamp(value, timezone.utc)
+        elif isinstance(value, str):
+            jump = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            return False
+        return jump.tzinfo is not None and jump.utcoffset() is not None and jump > datetime.now(timezone.utc)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return False
+
+
 def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
     """早更核實咗場地冇變 → 照樣喺 Logic 寫 `going_refresh` audit，唔重評分。
 
@@ -4007,7 +4025,7 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
         except (OSError, ValueError):
             continue
         race = data.get("race_analysis")
-        if not m or not isinstance(race, dict):
+        if not m or not isinstance(race, dict) or not _race_is_future(folder, int(m.group(1))):
             continue
         previous = str(race.get("going") or "").strip()
         # 只核實「一樣」嘅場次；唔同嘅一定要經重評分路徑，唔可以喺度靜靜改。
@@ -4020,6 +4038,9 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
         }
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not _race_is_future(folder, int(m.group(1))):
+            tmp.unlink(missing_ok=True)
+            continue
         os.replace(tmp, path)
         confirmed.append(int(m.group(1)))
     return confirmed

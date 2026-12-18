@@ -156,3 +156,26 @@ def test_partial_rebuild_does_not_process_protected_race(tmp_path):
     assert ra.call_args.kwargs['allowed_races'] == {2}
     assert command.call_count == 1
     assert (folder / '08-05 Race 1 Racecard.md').read_text() == 'protected'
+
+
+def test_unchanged_going_preserves_started_and_unknown_races(tmp_path):
+    (tmp_path / 'Race_Start_Times.json').write_text(json.dumps({'races': {
+        '1': '2000-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00'}}))
+    paths = [tmp_path / f'Race_{n}_Logic.json' for n in (1, 2, 3)]
+    for path in paths:
+        path.write_text(json.dumps({'race_analysis': {'going': 'Good 4'}}))
+    original = [path.read_bytes() for path in paths]
+    assert S.confirm_unchanged_going(tmp_path, 'Good 4') == [2]
+    assert paths[0].read_bytes() == original[0]
+    assert paths[2].read_bytes() == original[2]
+    assert paths[1].read_bytes() != original[1]
+
+
+def test_unchanged_going_rechecks_before_replace(tmp_path):
+    path = tmp_path / 'Race_1_Logic.json'
+    path.write_text(json.dumps({'race_analysis': {'going': 'Good 4'}}))
+    original = path.read_bytes()
+    with patch.object(S, '_race_is_future', side_effect=[True, False]):
+        assert S.confirm_unchanged_going(tmp_path, 'Good 4') == []
+    assert path.read_bytes() == original
+    assert not (tmp_path / 'Race_1_Logic.json.tmp').exists()
