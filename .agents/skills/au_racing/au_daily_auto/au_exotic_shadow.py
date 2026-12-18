@@ -19,6 +19,76 @@ if str(SCRIPTS) not in sys.path:
 import au_exotic_probability as exotic
 
 
+def _first_topn(evidence, race_no, now, start, result):
+    """Record only the first race snapshot, never a later substitute."""
+    from au_racing_engine.market_reference import places_paid
+    sydney = ZoneInfo('Australia/Sydney')
+    if any(t.tzinfo is None or t.utcoffset() is None for t in (now, start)):
+        return None
+    now, start = now.astimezone(sydney), start.astimezone(sydney)
+    candidates = []
+    for snap in evidence['document']['snapshots']:
+        try:
+            at = datetime.fromisoformat(snap['captured_at'])
+            if at.tzinfo is None or at.utcoffset() is None:
+                continue
+            at = at.astimezone(sydney)
+            if (at.date() == start.date() and at <= now and at < start
+                    and str(race_no) in (snap.get('races') or {})):
+                candidates.append((at, snap))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+    if not candidates:
+        return None
+    first = min(at for at, _ in candidates)
+    matches = [snap for at, snap in candidates if at == first]
+    if len(matches) != 1:
+        return None
+    prices = (matches[0].get('topn') or {}).get(str(race_no))
+    if not isinstance(prices, dict) or not prices:
+        return None
+    # The price time is when Sportsbet quoted it, not when the snapshot file was written.
+    try:
+        price_at = datetime.fromisoformat((matches[0].get('topn_captured_at') or {})[str(race_no)])
+        if price_at.tzinfo is None or price_at.utcoffset() is None or price_at.astimezone(sydney) >= start:
+            return None
+        price_at = price_at.astimezone(sydney)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    runners = {str(r.get('no')): r for r in result.get('runners', [])}
+    try:
+        probability_at = datetime.fromisoformat(result['quote_captured_at'])
+        if probability_at.tzinfo is None or probability_at.utcoffset() is None:
+            raise ValueError('naive probability timestamp')
+        probability_at = probability_at.astimezone(sydney)
+    except (KeyError, TypeError, ValueError):
+        probability_at = None
+    k = places_paid(len(runners)) if runners else None
+    entries = {}
+    for number, markets in prices.items():
+        if not isinstance(markets, dict):
+            continue
+        for label, price in markets.items():
+            if label not in ('top2', 'top3', 'top4') or not exotic._valid_price(price):
+                continue
+            item = {'odds': float(price), 'ev': None}
+            runner = runners.get(str(number), {})
+            p = runner.get('p_place') if label == f'top{k}' else None
+            if probability_at is None:
+                item['ev_reason'] = 'probability_time_unavailable'
+            elif probability_at > price_at:
+                item['ev_reason'] = 'probability_after_price'
+            elif result.get('field_source') not in ('sb_status', 'quote_only'):
+                # Racecard state may have been read after the quote; its timestamp is not sealed.
+                item['ev_reason'] = 'field_time_unavailable'
+            elif isinstance(p, (int, float)) and 0 <= p <= 1:
+                item.update(p=float(p), p_source=f"{result.get('source')}_projected_place", ev=float(p) * float(price) - 1)
+            else:
+                item['ev_reason'] = 'probability_unavailable'
+            entries.setdefault(str(number), {})[label] = item
+    return {'captured_at': price_at.isoformat(), 'snapshot_at': first.isoformat(), 'runners': entries} if entries else None
+
+
 def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=None):
     meeting = Path(meeting_dir)
     if now.tzinfo is None or now.utcoffset() is None:
@@ -47,6 +117,7 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
         match = re.search(r'Race\s+(\d+)-(\d+)', meeting.name, re.I)
         if match:
             race_numbers.update(range(int(match.group(1)), int(match.group(2)) + 1))
+        evidence = None
         if odds_path:
             evidence = exotic._odds_evidence(odds_path)
             for snap in evidence['document']['snapshots']:
@@ -72,6 +143,15 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
                     if now >= start:
                         result = {'status': 'unavailable', 'reason': 'after_jump'}
                     else:
+                        # Recording is optional and cannot affect sealing. Only use the
+                        # same immutable odds evidence used by the probability calculation.
+                        try:
+                            if evidence and evidence.get('sha256') == result['odds_sha256']:
+                                topn = _first_topn(evidence, no, now, start, result)
+                                if topn:
+                                    result['topn'] = topn
+                        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                            pass
                         result['sealed_at'] = now.isoformat()
                     result['code_sha256'] = code_sha
                 json.dumps(result, allow_nan=False)

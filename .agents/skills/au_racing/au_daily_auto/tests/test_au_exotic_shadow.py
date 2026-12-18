@@ -203,3 +203,45 @@ def test_after_jump_does_not_mark_batch_failed(tmp_path, monkeypatch):
                          'odds_sha256': 'abc', 'race_start': at.replace(hour=12).isoformat()})
     assert shadow.worker(tmp_path, now) == 'sealed'
     assert shadow.worker(tmp_path, now) == 'skipped_throttled'
+
+
+def test_seal_records_first_snapshot_topn_and_available_ev(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-19 Venue Race 1-1'
+    meeting.mkdir()
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    odds = tmp_path / 'Odds.json'
+    first = {'captured_at': now.replace(hour=9).isoformat(), 'races': {'1': {'1': {}}},
+             'topn': {'1': {'1': {'top2': 1.2, 'top3': 1.05, 'top4': 1.02}}},
+             'topn_captured_at': {'1': now.replace(hour=8, minute=58).isoformat()}}
+    later = {'captured_at': now.replace(hour=10).isoformat(), 'races': {'1': {'1': {}}},
+             'topn': {'1': {'1': {'top2': 9}}}, 'topn_captured_at': {'1': now.replace(hour=10).isoformat()}}
+    evidence = {'sha256': 'abc', 'document': {'snapshots': [later, first]}}
+    monkeypatch.setattr(shadow.exotic.early, 'odds_index', lambda *_: {meeting.name: odds})
+    monkeypatch.setattr(shadow.exotic, '_odds_evidence', lambda _: evidence)
+    monkeypatch.setattr(shadow.exotic, 'race_exotics', lambda *args: {
+        'status': 'ok', 'quote_captured_at': now.isoformat(), 'odds_sha256': 'abc',
+        'race_start': now.replace(hour=12).isoformat(), 'source': 'stage2', 'field_source': 'sb_status',
+        'runners': [{'no': str(i), 'p_place': .6} for i in range(1, 9)]})
+    result = shadow.run_for_meeting(meeting, now, clock=lambda: now)['races']['1']
+    topn = result['topn']
+    assert topn['captured_at'] == first['topn_captured_at']['1']  # quote time, not file time
+    assert topn['snapshot_at'] == first['captured_at']
+    for label in ('top2', 'top3', 'top4'):
+        assert topn['runners']['1'][label]['ev'] is None
+        assert topn['runners']['1'][label]['ev_reason'] == 'probability_after_price'
+    result['quote_captured_at'] = '2026-12-18T21:55:00+00:00'  # 08:55 Sydney, before the 08:58 quote
+    aligned = shadow._first_topn(evidence, 1, now, now.replace(hour=12), result)
+    assert aligned['runners']['1']['top3']['ev'] == pytest.approx(.6 * 1.05 - 1)
+    assert aligned['runners']['1']['top2']['ev_reason'] == 'probability_unavailable'
+    result['field_source'] = 'racecard'
+    assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result)['runners']['1']['top3']['ev_reason'] == 'field_time_unavailable'
+    result['field_source'] = 'sb_status'
+    result['quote_captured_at'] = '2026-12-19T09:00:00'
+    assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result)['runners']['1']['top3']['ev_reason'] == 'probability_time_unavailable'
+    # Probability newer than the quote but older than the file write must not pass (Astra r2).
+    result['quote_captured_at'] = '2026-12-18T21:59:00+00:00'  # 08:59 > 08:58 quote
+    assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result)['runners']['1']['top3']['ev_reason'] == 'probability_after_price'
+    del first['topn_captured_at']
+    assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result) is None
+    del first['topn']
+    assert shadow._first_topn(evidence, 1, now, now.replace(hour=12), result) is None

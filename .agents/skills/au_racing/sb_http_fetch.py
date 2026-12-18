@@ -64,6 +64,44 @@ def _norm(value) -> str:
     return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
 
 
+def _parse_topn(event, markets):
+    """Isolate optional exotic data from the primary Win/Place prices."""
+    result, errors, numbers = {}, [], {}
+    try:
+        for market in markets:
+            if not isinstance(market, dict):
+                continue
+            for sel in market.get('selections') or []:
+                try:
+                    if sel.get('name'):
+                        numbers.setdefault(_norm(sel['name']), set()).add(int(sel['runnerNumber']))
+                except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                    continue
+        for market in event.get('srmExoticsMarketList') or []:
+            try:
+                key = {'top2': 'top2', 'top3': 'top3', 'top4': 'top4'}.get(_norm(market.get('name')))
+                if not key:
+                    continue
+                for sel in market.get('selections') or []:
+                    try:
+                        num = sel.get('runnerNumber')
+                        if not num:
+                            match = numbers.get(_norm(sel.get('name')), set())
+                            num = next(iter(match)) if len(match) == 1 else None
+                        if not num or sel.get('isOut') or str(sel.get('statusCode') or '') == 'S':
+                            continue
+                        price = _latest_win_price(sel)
+                        if price is not None:
+                            result.setdefault(str(int(num)), {})[key] = price
+                    except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                        errors.append(f'selection: {type(exc).__name__}')
+            except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                errors.append(f'market: {type(exc).__name__}')
+    except Exception as exc:  # noqa: BLE001 - optional market must never break Win/Place
+        errors.append(f'parse: {type(exc).__name__}: {exc}')
+    return result, errors
+
+
 class HttpFetcher:
     """同 `BrowserFetcher` 一樣嘅介面（`get(url, force)`、`stop_reason`、`network_reason`、
     `launch_reason`、`last_page_error`、`timeout_streak`、`requests_made`、`reset_gate`、`close`）。"""
@@ -180,6 +218,8 @@ class HttpFetcher:
         """賽事頁 → API 賠率 → `<cache>.odds.json`。任何失敗都唔影響攞頁，只記低。"""
         try:
             self._api_status = None
+            self._api_topn = {}
+            self._api_topn_errors = []
             odds, event_id = self.api_odds(url, html)
         except Exception as exc:  # noqa: BLE001
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
@@ -193,6 +233,10 @@ class HttpFetcher:
         }
         if self._api_status is not None:
             sidecar.update(self._api_status)
+        if self._api_topn:
+            sidecar["topn"] = self._api_topn
+        if self._api_topn_errors:
+            sidecar["topn_status"] = {"errors": self._api_topn_errors}
         odds_sidecar_path(url).write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding="utf-8")
         self.odds_written += 1
 
@@ -270,7 +314,9 @@ class HttpFetcher:
         if resp.status_code != 200:
             return {}, f"API {resp.status_code}"
         out = {}
-        markets = (resp.json().get("racecardEvent") or {}).get("markets") or []
+        event = resp.json().get("racecardEvent") or {}
+        markets = event.get("markets") or []
+        self._api_topn, self._api_topn_errors = _parse_topn(event, markets)
         # ⚠️ 只讀「Win or Place」盤。2026-11-17 morning run：賽日 API 仲有「Head to Head」
         # 盤（同一個 runnerNumber、L 價只有獨贏），逐盤讀會覆蓋咗位置價 → PlcOdds 全部 `-`，
         # 當日快照判無效、dashboard 0/N 匹有賠率。
@@ -294,13 +340,26 @@ class HttpFetcher:
                 num = sel.get("runnerNumber")
                 if not num or sel.get("isOut") or str(sel.get("statusCode") or "") == "S":
                     continue
-                price = next((p for p in sel.get("prices") or [] if p.get("priceCode") == "L"), {})
+                price = _latest_price(sel)
                 win, place = price.get("winPrice"), price.get("placePrice")
                 if win:
-                    out[int(num)] = {"Sportsbet-FixedWin": float(win)}
+                    try:
+                        number = int(num)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    out[number] = {"Sportsbet-FixedWin": _latest_win_price(sel)}
                     if place:
-                        out[int(num)]["Sportsbet-FixedPlace"] = float(place)
+                        out[number]["Sportsbet-FixedPlace"] = float(place)
         return out, str(event_id)
+
+
+def _latest_price(selection):
+    return next((p for p in selection.get("prices") or [] if p.get("priceCode") == "L"), {})
+
+
+def _latest_win_price(selection):
+    value = _latest_price(selection).get("winPrice")
+    return float(value) if value else None
 
 
 class HybridFetcher:

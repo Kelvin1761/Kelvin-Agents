@@ -1445,10 +1445,15 @@ def _write_odds_snapshot(races, out, date_str, venue):
 
     snap = {}
     field = {}
+    topn = {}
+    topn_at = {}
     for race_no, p, _blocks in races:
         od = (p["meta"].get("odds") or {})
         if od:
             snap[str(race_no)] = {str(n): v for n, v in sorted(od.items())}
+        if p["meta"].get("topn") and p["meta"].get("topn_captured_at"):
+            topn[str(race_no)] = p["meta"]["topn"]
+            topn_at[str(race_no)] = p["meta"]["topn_captured_at"]
         status = p["meta"].get("sb_status")
         if status is not None:
             field[str(race_no)] = status
@@ -1467,6 +1472,9 @@ def _write_odds_snapshot(races, out, date_str, venue):
     }
     if field:
         snapshot["field"] = field
+    if topn:
+        snapshot["topn"] = topn
+        snapshot["topn_captured_at"] = topn_at
     doc["snapshots"].append(snapshot)
     path.write_text(_json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
     return sum(len(v) for v in snap.values())
@@ -1832,6 +1840,14 @@ def main():
                 pr["meta"]["odds"] = odds
                 if status is not None:
                     pr["meta"]["sb_status"] = status
+            try:
+                sidecar = json.loads(f._cache_path(base_url).with_suffix(".odds.json").read_text(encoding="utf-8"))
+                # Keep the API quote time with the prices; without it the prices are unsealable.
+                if sidecar.get("topn") and sidecar.get("captured_at"):
+                    pr["meta"]["topn"] = sidecar["topn"]
+                    pr["meta"]["topn_captured_at"] = sidecar["captured_at"]
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
             race_no = pr["meta"].get("race_number", i)
             out.append((race_no, pr, parse_runner_blocks(html)))
             # Expert Tips 存檔（2026-10-14）：賽前頁先有，賽後重抽就冇咗，以前

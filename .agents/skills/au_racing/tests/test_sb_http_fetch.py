@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import pytest
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -279,3 +280,80 @@ def test_non_numeric_runner_number_keeps_prices():
         assert set(sidecar['odds']) == {'2', '3'}
     finally:
         case.tearDown()
+
+
+def test_topn_racecard_sidecar_and_snapshot(tmp_path, monkeypatch):
+    import copy
+    card = copy.deepcopy(RACECARD)
+    card['racecardEvent']['srmExoticsMarketList'] = [
+        {'name': f'Top {n}', 'selections': [
+            {'runnerNumber': 2, 'prices': [{'priceCode': 'NTL', 'winPrice': 99},
+                                             {'priceCode': 'L', 'winPrice': price}]},
+            {'runnerNumber': 1, 'isOut': True, 'prices': [{'priceCode': 'L', 'winPrice': 4}]},
+        ]} for n, price in [(2, 1.20), (3, 1.05), (4, 1.02)]
+    ]
+    cache = tmp_path / 'cache'
+    monkeypatch.setattr(sb_browser_fetch, 'CACHE_DIR', cache)
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({'meeting': {'date': '2026-11-17', 'meetingId': '456227'}}))
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    fetcher = H.HttpFetcher(delay=0, session=FakeSession({RACE: (200, PAGE)}, api), mapping_path=mapping)
+    fetcher.get(RACE)
+    sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+    assert sidecar['topn'] == {'2': {'top2': 1.2, 'top3': 1.05, 'top4': 1.02}}
+    races = [(1, {'meta': {'odds': {2: sidecar['odds']['2']}, 'topn': sidecar['topn'],
+                           'topn_captured_at': sidecar['captured_at']}}, []),
+             (2, {'meta': {'odds': {2: sidecar['odds']['2']}, 'topn': sidecar['topn']}}, [])]  # no quote time: dropped
+    C._write_odds_snapshot(races, tmp_path, '2026-11-17', 'Scone')
+    snap = json.loads((tmp_path / 'Odds.json').read_text())['snapshots'][0]
+    assert snap['races']['1'] == {'2': sidecar['odds']['2']}
+    assert snap['topn'] == {'1': sidecar['topn']}
+    assert snap['topn_captured_at'] == {'1': sidecar['captured_at']}
+
+
+def test_topn_maps_by_runner_name_when_number_missing(tmp_path, monkeypatch):
+    """Live Top N selections (2026-12-18) have no runnerNumber: map by name, drop ambiguity."""
+    import copy
+    card = copy.deepcopy(RACECARD)
+    sels = card['racecardEvent']['markets'][0]['selections']
+    sels[1]['name'], sels[2]['name'] = 'Mountain Magic', 'Twin'
+    card['racecardEvent']['markets'].append({'name': 'Other', 'selections': [{'runnerNumber': 9, 'name': 'Twin'}]})
+    card['racecardEvent']['srmExoticsMarketList'] = [{'name': 'Top 2', 'selections': [
+        {'name': 'Mountain Magic', 'statusCode': 'A', 'prices': [{'priceCode': 'L', 'winPrice': 4.75}]},
+        {'name': 'Twin', 'statusCode': 'A', 'prices': [{'priceCode': 'L', 'winPrice': 8.0}]},
+        {'name': 'Unknown', 'statusCode': 'A', 'prices': [{'priceCode': 'L', 'winPrice': 3.0}]}]}]
+    monkeypatch.setattr(sb_browser_fetch, 'CACHE_DIR', tmp_path / 'cache')
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({'meeting': {'date': '2026-11-17', 'meetingId': '456227'}}))
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    fetcher = H.HttpFetcher(delay=0, session=FakeSession({RACE: (200, PAGE)}, api), mapping_path=mapping)
+    fetcher.get(RACE)
+    sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+    assert sidecar['topn'] == {'2': {'top2': 4.75}}
+
+
+@pytest.mark.parametrize('exotics,expected', [
+    (None, None),
+    ([None, {'name': 'Top 2', 'selections': None},
+      {'name': 'Top 3', 'selections': [None, {'runnerNumber': 2, 'prices': None},
+       {'runnerNumber': 2, 'prices': [None]},
+       {'runnerNumber': 2, 'prices': [{'priceCode': 'L', 'winPrice': None}]},
+       {'runnerNumber': 2, 'prices': [{'priceCode': 'L', 'winPrice': 1.5}]}]}],
+     {'2': {'top3': 1.5}}),
+])
+def test_broken_topn_never_blocks_win_place(tmp_path, monkeypatch, exotics, expected):
+    import copy
+    card = copy.deepcopy(RACECARD)
+    card['racecardEvent']['markets'][0]['selections'][0].update(runnerNumber='SCR', name='Scratch')
+    card['racecardEvent']['srmExoticsMarketList'] = exotics
+    monkeypatch.setattr(sb_browser_fetch, 'CACHE_DIR', tmp_path / 'cache')
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({'meeting': {'date': '2026-11-17', 'meetingId': '456227'}}))
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    fetcher = H.HttpFetcher(delay=0, session=FakeSession({RACE: (200, PAGE)}, api), mapping_path=mapping)
+    fetcher.get(RACE)
+    sidecar = json.loads(H.odds_sidecar_path(RACE).read_text())
+    assert set(sidecar['odds']) == {'2', '3'}
+    assert sidecar.get('topn') == expected
+    if exotics:
+        assert sidecar['topn_status']['errors']
