@@ -43,7 +43,7 @@ for _p in (str(HERE), str(SHARED), str(REPO), str(SHARED.parent / "shared_wong_c
 
 import model_probability as M  # noqa: E402
 from cohort_defs import days_bin, hkjc_days_from_logic  # noqa: E402
-from au_learning_atoms import ATOMS as AU_NEW_ATOMS  # noqa: E402
+from au_learning_atoms import ATOMS as AU_NEW_ATOMS, atom_value as au_atom_value  # noqa: E402
 from learning_snapshot_observer import WitnessChanged, WitnessOffline  # noqa: E402
 
 VERSION = "post-review-v1"
@@ -59,16 +59,19 @@ def _core():
     return M._core()
 
 
-def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
+def _logic_doc(analysis_dir: Path, race_num: int):
     p = Path(analysis_dir) / f"Race_{race_num}_Logic.json"
     if not p.exists():
         return {}
-    out = {}
     try:
-        doc = json.loads(p.read_text(encoding="utf-8"))
-        horses = doc.get("horses") if isinstance(doc, dict) else None
+        return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def _horses_from_doc(doc):
+    out = {}
+    horses = doc.get("horses") if isinstance(doc, dict) else None
     if not isinstance(horses, dict):
         return {}
     for key, h in horses.items():
@@ -82,16 +85,39 @@ def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
     return out
 
 
+def _logic_horses(analysis_dir: Path, race_num: int) -> dict[int, dict]:
+    return _horses_from_doc(_logic_doc(analysis_dir, race_num))
+
+
+def _au_candidates(doc, horse_no):
+    """Only discard definite negatives for the exact uniquely identified horse."""
+    try:
+        horses = doc["horses"]
+        race = doc["race_analysis"]
+        if not isinstance(horses, dict) or not isinstance(race, dict):
+            return AU_NEW_ATOMS
+        matches = [h for k, h in horses.items() if isinstance(h, dict)
+                   and str(h.get("horse_number") or k) == str(horse_no)]
+        if len(matches) != 1:
+            return AU_NEW_ATOMS
+        values = [au_atom_value(matches[0], race, atom) for atom in AU_NEW_ATOMS]
+        # Missing evidence for one atom still requires verification of that atom.
+        # Independent, explicitly false atoms cannot be members.
+        return tuple(atom for atom, value in zip(AU_NEW_ATOMS, values) if value is not False)
+    except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        return AU_NEW_ATOMS
+
+
 from contextvars import ContextVar  # noqa: E402
 _SKIP_NEW_ATOMS = ContextVar("post_review_skip_new_atoms", default=False)
 
 
-def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int) -> list[str]:
-    if _SKIP_NEW_ATOMS.get():
+def _au_sealed_atoms(snapshot, meeting: str, race_num: int, horse_no: int, candidates=AU_NEW_ATOMS) -> list[str]:
+    if _SKIP_NEW_ATOMS.get() or not candidates:
         return []
     from learning_sealed_extract import verified_au_atoms
     key = {"meeting": meeting, "race": race_num, "horse_no": horse_no}
-    return sorted(verified_au_atoms(snapshot, key, AU_NEW_ATOMS))
+    return sorted(verified_au_atoms(snapshot, key, candidates))
 
 
 def _tags(pa: dict) -> list[dict]:
@@ -197,7 +223,11 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
     for race_num in sorted(results):
         logic_path = Path(snapshot) / f"Race_{race_num}_Logic.json"
         race_info = (json.loads(logic_path.read_text(encoding="utf-8")).get("race_analysis") or {}) if platform == "hkjc" and logic_path.exists() else {}
-        logic = _logic_horses(Path(snapshot), int(race_num))
+        if platform == "au":
+            doc = _logic_doc(Path(snapshot), int(race_num))
+            logic = _horses_from_doc(doc)
+        else:
+            logic = _logic_horses(Path(snapshot), int(race_num))
         res = {r["horse_no"]: r for r in results[race_num].get("results") or [] if r.get("horse_no")}
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
         if not ranks:
@@ -210,7 +240,8 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
             cohorts = [_cohort_key(t) for t in _tags(pa)]
             if platform == "au":
                 try:
-                    cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n)))
+                    cohorts.extend(_au_sealed_atoms(snapshot, meeting_dir.name, int(race_num), int(n),
+                                                    _au_candidates(doc, int(n))))
                 except (WitnessOffline, WitnessChanged):
                     # 見證離線／變動：日報照出舊組別，新組別標待補（唔令成份覆盤中止）。
                     recon["atoms_pending"] = recon.get("atoms_pending", 0) + 1
