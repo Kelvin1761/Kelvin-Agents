@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date as Date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -902,10 +903,66 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     return out
 
 
+def tennis_output_checks(day: str, db: Path | None = None, now: float | None = None) -> list[dict]:
+    """Compare the latest scheduled settlement date with its seven preceding days."""
+    from statistics import median
+
+    local_now = datetime.fromtimestamp(time.time() if now is None else now, ZoneInfo("Australia/Sydney"))
+    target = Date.fromisoformat(day) - timedelta(days=1 if local_now.hour >= 18 else 2)
+    start = (target - timedelta(days=7)).isoformat()
+    end = target.isoformat()
+    checks = []
+    con = _ro(db)
+    try:
+        scheduled = con.execute("SELECT 1 FROM prop_tracker WHERE match_date = ? LIMIT 1", (end,)).fetchone() is not None
+        queries = {
+            "TennisExplorer 賽果有效行": """SELECT m.match_date, COUNT(*) FROM match_results r
+                JOIN matches m ON m.id=r.match_id WHERE r.source_provider='tennisexplorer'
+                AND r.winner_player_id IS NOT NULL AND m.match_date BETWEEN ? AND ? GROUP BY m.match_date""",
+            "TennisExplorer 歷史有效行": """SELECT match_date, COUNT(*) FROM player_match_history
+                WHERE source_provider='tennisexplorer' AND history_status='ACTIVE'
+                AND match_date BETWEEN ? AND ? GROUP BY match_date""",
+        }
+        for name, query in queries.items():
+            counts = dict(con.execute(query, (start, end)).fetchall())
+            bad = scheduled and not counts.get(end, 0) and any(v for d, v in counts.items() if d < end)
+            checks.append((name, "dead" if bad else ("ok" if counts.get(end, 0) else "dormant"),
+                           f"{end} 有效行 {counts.get(end, 0)}；之前七日 {sum(v for d, v in counts.items() if d < end)}"))
+        rows = con.execute("""SELECT match_date, COUNT(*),
+            SUM(CASE WHEN result_status IN ('WIN','LOSS','WON','LOST','VOID') THEN 1 ELSE 0 END)
+            FROM prop_tracker WHERE match_date BETWEEN ? AND ? GROUP BY match_date""", (start, end)).fetchall()
+        rates = {d: settled / total for d, total, settled in rows if total}
+        prior = [v for d, v in rates.items() if d < end]
+        current = rates.get(end)
+        current_total = next((total for d, total, _ in rows if d == end), 0)
+        baseline = median(prior) if prior else None
+        sufficient = current_total >= 20
+        bad = sufficient and current is not None and baseline is not None and current < .5 and baseline > .8
+        warn = sufficient and current is not None and baseline is not None and current < .8 and baseline - current > .15
+        detail = f"{end} 結算率 {current:.1%}" if current is not None else f"{end} 沒有 prop 記錄"
+        if not sufficient:
+            detail += f"，樣本不足（{current_total}/20）"
+        detail += f"，之前七日中位數 {baseline:.1%}" if baseline is not None else "，之前七日資料不足"
+        checks.append(("網球 prop 結算率", "dead" if bad else ("warn" if warn else ("ok" if sufficient and current is not None and baseline is not None else "dormant")), detail))
+    finally:
+        con.close()
+    return [{"domain": "tennis", "source": name, "status": status, "error": detail,
+             "model_input": False, "max_age_h": None, "age_h": None, "fresh": status == "ok",
+             "active": status != "dormant", "active_reason": "", "note": "", "measurement": True}
+            for name, status, detail in checks]
+
+
 def build(day: str | None = None, now: float | None = None) -> dict:
     day = day or Date.today().isoformat()
     now = now or time.time()
     src = check_sources(build_sources(now), now)
+    try:
+        src.extend(tennis_output_checks(day, now=now))
+    except Exception as exc:  # noqa: BLE001
+        src.append({"domain": "tennis", "source": "網球有效行及結算率檢查", "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}", "model_input": False,
+                    "max_age_h": None, "age_h": None, "fresh": False, "active": None,
+                    "active_reason": "", "note": ""})
     fa = field_alerts(day)
     cg = coverage_gaps(day)
     job_levels: dict = {}
@@ -945,7 +1002,10 @@ def render(rep: dict) -> str:
         age = "從未" if r["age_h"] is None else f"{r['age_h']:.0f} 鐘前"
         lim = "按賽程" if r["max_age_h"] is None else f"上限 {r['max_age_h']:g} 鐘"
         extra = f" 〔{r['error']}〕" if r["error"] else ""
-        L.append(f"  {icon} [{r['domain']}] {r['source']}：{age}（{lim}）"
+        display = r["error"] if r.get("measurement") else f"{age}（{lim}）"
+        if r.get("measurement"):
+            extra = ""
+        L.append(f"  {icon} [{r['domain']}] {r['source']}：{display}"
                  + ("" if r["model_input"] else "〔唔入模型〕") + extra
                  + (f" — {r['note']}" if r["note"] and r["status"] != "ok" else ""))
     for d, al in rep["field_alerts"].items():

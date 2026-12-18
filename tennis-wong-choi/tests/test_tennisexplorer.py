@@ -255,3 +255,44 @@ def test_props_settle_from_an_imported_lower_tier_scoreline(tmp_path, monkeypatc
     ).fetchone()
     assert row["result_status"] == "WON"  # 12 games won, line 9.5
     assert row["actual_value"] == 12
+
+
+def test_source_layout_guard_and_valid_scoreboard():
+    import pytest
+    from tennis_wc.sources.providers.tennisexplorer_provider import SourceLayoutChanged, validated_results_page
+
+    with pytest.raises(SourceLayoutChanged):
+        validated_results_page('<html><script>app()</script></html>')
+    assert validated_results_page(_page(_row('r1', 'A', '', []), _row('r1b', 'B', '', [])))[0] == []
+    assert validated_results_page('<html><table class="result"></table></html>') == ([], 0)
+    with pytest.raises(SourceLayoutChanged):
+        validated_results_page('<html><table class="flashscore"></table></html>')
+    results, _ = validated_results_page(_page(_row('r1', 'A', '2', ['6', '6']),
+                                               _row('r1b', 'B', '0', ['2', '3'])))
+    assert len(results) == 1
+
+
+def test_redirect_to_flashscore_rejected(monkeypatch):
+    import pytest
+    from curl_cffi import requests
+    from tennis_wc.sources.providers.tennisexplorer_provider import SourceLayoutChanged, TennisExplorerResultsProvider
+
+    class Response:
+        url = 'https://www.flashscore.com/'
+        status_code = 200
+        text = '<html></html>'
+    monkeypatch.setattr(requests, 'get', lambda *a, **kw: Response())
+    with pytest.raises(SourceLayoutChanged, match='flashscore'):
+        TennisExplorerResultsProvider().fetch_results_for_date('2026-12-17')
+
+
+def test_layout_alert_deduplicates_and_retries(tmp_path, monkeypatch):
+    from tennis_wc.publish import telegram
+    calls = []
+    monkeypatch.setattr(telegram, 'notify', lambda text, audience: calls.append(audience) or True)
+    errors = [{'source': 'tennisexplorer', 'error': 'SourceLayoutChanged: redirect'}]
+    assert telegram.tennis_source_alert(tmp_path, errors)
+    assert not telegram.tennis_source_alert(tmp_path, errors)
+    assert calls == ['primary']
+    telegram.tennis_source_alert(tmp_path, [])
+    assert telegram.tennis_source_alert(tmp_path, errors)

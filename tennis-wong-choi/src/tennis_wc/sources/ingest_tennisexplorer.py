@@ -49,7 +49,7 @@ def ingest_tennisexplorer_results(
         try:
             results, skipped = provider.fetch_results_for_date(match_date)
         except Exception as exc:  # noqa: BLE001 - one bad day must not stop the rest
-            summary["errors"].append({"date": match_date, "error": str(exc)})
+            summary["errors"].append({"date": match_date, "error": f"{type(exc).__name__}: {exc}"})
             continue
         summary["rows_parsed"] += len(results)
         summary["rows_skipped"] += skipped

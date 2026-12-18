@@ -558,3 +558,18 @@ def publish_forward_board(log_dir: Path) -> int:
                        note=_earliest_price_note(missing, len(eligible), state)))
     fb.publish("tennis", rows)
     return len(rows)
+
+
+def tennis_source_alert(log_dir: Path, source_errors: list[dict]) -> bool:
+    """Notify once per continuous layout incident; retry failed delivery."""
+    path = log_dir / "tennis-source-alert-state.json"
+    state = json.loads(path.read_text()) if path.exists() else {}
+    bad = any("SourceLayoutChanged" in str(e.get("error", "")) and
+              str(e.get("source", "")).startswith("tennisexplorer") for e in source_errors)
+    if bad and not state.get("open"):
+        if notify("⚠️ 網球 TennisExplorer 來源佈局改變，賽果及歷史資料可能缺失；請檢查。", audience="primary"):
+            _atomic_json(path, {"open": True})
+            return True
+    elif not source_errors and state.get("open"):
+        _atomic_json(path, {"open": False})
+    return False
