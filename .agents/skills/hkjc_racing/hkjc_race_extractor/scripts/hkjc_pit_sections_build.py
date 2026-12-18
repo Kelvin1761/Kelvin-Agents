@@ -261,6 +261,57 @@ def write_incident_history(table: dict) -> Path:
     return p
 
 
+def rating_history_table(parsed: Path | None = None) -> dict:
+    """Display-only complete horse profiles; reject ambiguous identities/dates."""
+    from datetime import datetime
+    sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    from hkjc_racing_engine.starts import is_valid_start
+    from hkjc_racing_engine.rating_manage import valid_profile_id
+    source = parsed or PARSED.with_name("horses.jsonl.gz")
+    horses, duplicate_ids = {}, set()
+    with gzip.open(source, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            profile = json.loads(line)
+            hid = str(profile.get("horse_id") or "").strip().upper()
+            if not valid_profile_id(hid):
+                continue
+            if hid in horses or hid in duplicate_ids:
+                horses.pop(hid, None)
+                duplicate_ids.add(hid)
+                continue
+            rows = []
+            for row in profile.get("runs") or []:
+                pos = str(row.get("pos") or "").strip().upper()
+                if not is_valid_start(pos):
+                    continue
+                try:
+                    day = datetime.strptime(str(row.get("date")), "%d/%m/%Y").date().isoformat()
+                except (ValueError, TypeError):
+                    continue
+                rows.append({"date": day, "rating": row.get("rating"), "trainer": row.get("trainer"),
+                             "pos": row.get("pos"), "lbw": row.get("lbw")})
+            horses[hid] = sorted(rows, key=lambda row: row["date"], reverse=True)
+    return {"version": 1, "horses": horses}
+
+
+def write_rating_history(table: dict) -> Path:
+    p = out_path().with_name("rating_history.json")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=p.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(table, stream, ensure_ascii=False)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return p
+
+
 def win_ratings_table() -> dict:
     """贏馬評分表（EXP-20261115-15 降班＋評分跌返贏馬分）：HKJC 馬匹頁每次贏馬嘅 [日期, 評分]。
     live 近 6 仗以外嘅贏馬靠呢個表；近 6 仗由 Logic rating_trend 補。"""
@@ -449,6 +500,10 @@ def update() -> int:
     write_debut(debut_events())
     mh = market_history_table()
     write_market_history(mh)
+    try:
+        write_rating_history(rating_history_table())
+    except Exception as exc:
+        print(f"評分歷史表更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
     write_win_ratings(win_ratings_table())
     write_run_style(run_style_table())
     write_battlefield(battlefield_table())
@@ -475,6 +530,10 @@ def main() -> int:
         print(f"末段 200 米資料 → {write_last200()}")
     except Exception as exc:
         print(f"末段 200 米資料更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
+    try:
+        print(f"評分歷史表 → {write_rating_history(rating_history_table())}")
+    except Exception as exc:
+        print(f"評分歷史表更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
     mh = market_history_table()
     print(f"上仗賠率表 {len(mh['horses'])} 匹、到 {mh['last_date']} → {write_market_history(mh)}")
     rs = run_style_table()

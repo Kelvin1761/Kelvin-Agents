@@ -3809,3 +3809,15 @@ test('rating management shows one unscored chip with only matching definitions',
   assert.match(html, /研究中（EXP-20261218-04）/);
   assert.doesNotMatch(html, /首次跌六分/);
 });
+
+test('rating management renders trainer rate in the same unscored chip', () => {
+  const { renderRatingManage } = loadTemplateFunctions();
+  assert.equal(renderRatingManage({rating_manage: {trainer_drop_rate: null, trainer_drop_n: 19}}), '');
+  const html = renderRatingManage({rating_manage: {first_drop: true, trainer_drop_rate: 0.05, trainer_drop_n: 20}});
+  assert.equal((html.match(/verdict__chip verdict__chip--info/g) || []).length, 1);
+  assert.match(html, /5\.0%/);
+  assert.match(html, /n=20/);
+  assert.match(html, /練馬師減分馬勝率/);
+  assert.doesNotMatch(html, /📉/);
+  assert.match(html, /未入分/);
+});

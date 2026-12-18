@@ -7535,9 +7535,15 @@ function renderRatingManage(horse) {
     rest_low_rating: '休後低分：休息至少六十日，今仗評分比近六仗最高低至少六分',
   };
   const hits = Object.entries(definitions).filter(([key]) => signals[key] === true).map(([, value]) => value);
-  if (!hits.length) return '';
+  const rate = signals.trainer_drop_rate;
+  const n = signals.trainer_drop_n;
+  const lastDate = signals.trainer_drop_last_date;
+  const hasRate = Number.isFinite(rate) && rate >= 0 && rate <= 1 && Number.isInteger(n) && n > 0;
+  if (!hits.length && !hasRate) return '';
+  if (hasRate) hits.push(`練馬師減分馬勝率 ${(rate * 100).toFixed(1)}%（n=${n}，最後 ${lastDate || "未知"}）`);
   const tip = hits.join('；') + '；研究中（EXP-20261218-04）';
-  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">📉 評分管理・未入分</span>`;
+  const detail = hasRate ? `・練馬師減分馬勝率 ${(rate * 100).toFixed(1)}% (n=${n}，最後 ${lastDate || "未知"})` : '';
+  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">評分管理・未入分${esc(detail)}</span>`;
 }
 
 function renderL200c(horse) {
