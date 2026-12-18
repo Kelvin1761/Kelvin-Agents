@@ -987,6 +987,8 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         streak = c.get("lock_streak") or 0
         if streak >= LOCK_STARVATION_STREAK:
             return "bad", f"{label} 連續 {streak} 輪撞鎖跳過（{age}；主排程長期揸住鎖，餓死緊）"
+        if label == "hkjc-wong-choi.postrace":
+            return "warn", f"{label} 最新 run 撞鎖跳過（{age}；每日一轉，賽後工作可能要等下一日）"
         return "warn", f"{label} 最新 run 撞鎖跳過（{age}；另一個 run 揸住鎖，下一轉會做返）"
     if (c.get("state") or "").lower() in FAILED_STATES:
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）

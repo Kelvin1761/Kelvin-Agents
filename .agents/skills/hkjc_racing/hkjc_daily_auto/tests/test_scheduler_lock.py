@@ -257,6 +257,51 @@ def _main(mode, state_file, **env):
         return sched.main(argv)
 
 
+def test_postrace_retries_lock_once_then_runs(tmp_path, monkeypatch):
+    state_file = tmp_path / "state.json"
+    lock = state_file.with_suffix(".lock")
+    held = _hold(lock)
+    acquire = sched._acquire_lock
+    calls = []
+    def retry(handle, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            return None
+        held.close()
+        return acquire(handle, 0)
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 900)
+    monkeypatch.setattr(sched, "_acquire_lock", retry)
+    monkeypatch.setattr(sched, "run_postrace", lambda state, path: sched.EXIT_OK)
+    monkeypatch.setattr(sched, "run_l200c_forward", lambda path: None)
+    monkeypatch.setattr(sched, "run_weekly_forward", lambda path: sched.EXIT_OK)
+    monkeypatch.setattr(sched, "emit_control_outcome", lambda args, code: code)
+    assert _main("postrace", state_file) == sched.EXIT_OK
+    assert calls == [sched.LOCK_WAIT_SECONDS, sched.POSTRACE_RETRY_WAIT_SECONDS]
+    assert not sched._load_skips(lock).get("postrace")
+
+
+def test_postrace_retry_exhausted_records_one_skip(tmp_path, monkeypatch):
+    state_file = tmp_path / "state.json"
+    calls = []
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 900)
+    monkeypatch.setattr(sched, "_acquire_lock", lambda lock, timeout: calls.append(timeout))
+    monkeypatch.setattr(sched, "emit_control_outcome", lambda args, code: code)
+    assert _main("postrace", state_file) == sched.EXIT_OK
+    assert calls == [sched.LOCK_WAIT_SECONDS, sched.POSTRACE_RETRY_WAIT_SECONDS]
+    assert sched._load_skips(state_file.with_suffix(".lock"))["postrace"]["count"] == 1
+
+
+def test_postrace_no_retry_when_lock_wait_zero(tmp_path, monkeypatch):
+    """WC_HKJC_LOCK_WAIT=0 = 即退：postrace 都唔准再等（Astra r1）。"""
+    state_file = tmp_path / "state.json"
+    calls = []
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(sched, "_acquire_lock", lambda lock, timeout: calls.append(timeout))
+    monkeypatch.setattr(sched, "emit_control_outcome", lambda args, code: code)
+    assert _main("postrace", state_file) == sched.EXIT_OK
+    assert calls == [0]
+
+
 def test_main_alerts_once_the_starvation_threshold_is_reached(tmp_path):
     state_file = tmp_path / "hkjc_daily_state.json"
     lock = state_file.with_suffix(".lock")

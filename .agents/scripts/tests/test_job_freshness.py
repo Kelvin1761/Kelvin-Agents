@@ -312,6 +312,15 @@ class JobFreshnessTests(unittest.TestCase):
             self._hkjc_locked(bad)
             self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
 
+    def test_postrace_lock_warning_does_not_claim_an_immediate_next_slot(self):
+        self._hkjc_locked(1)
+        label = "hkjc-wong-choi.postrace"
+        jf.REGISTRY[label] = jf.REGISTRY["x.manifest"]
+        level, msg = jf.classify(label, 0)
+        self.assertEqual(level, "warn")
+        self.assertIn("每日一轉", msg)
+        self.assertNotIn("下一轉會做返", msg)
+
     def test_other_blocked_or_failed_stay_bad(self):
         self._manifest("blocked", "blocked", "firewall_blocked")
         self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
