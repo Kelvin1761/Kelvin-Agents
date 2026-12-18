@@ -69,6 +69,7 @@ AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
 if str(AU_AUTO_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(AU_AUTO_SCRIPTS))
 from au_venue_state import venue_state_exact  # noqa: E402
+from au_horse_meetings import _au_horse_meetings, race_page_plan  # noqa: E402
 
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
 if str(SHARED_WC) not in sys.path:
@@ -812,19 +813,6 @@ def meeting_is_abandoned(meeting: dict) -> bool:
     """AllRacing meeting 入面每一場都係 'B'（取消）。冇 event 唔算。"""
     codes = [str(e.get("statusCode") or "") for e in meeting.get("events") or []]
     return bool(codes) and all(c == ABANDONED_STATUS for c in codes)
-
-
-def _au_horse_meetings(payload: dict):
-    """AllRacing payload → 澳洲純種馬 meeting dict（未剔取消）。"""
-    for day in (payload or {}).get("dates") or []:
-        for section in day.get("sections") or []:
-            if str(section.get("raceType") or "").lower() != "horse":
-                continue
-            for meeting in section.get("meetings") or []:
-                if (meeting.get("regionName") == "Australia"
-                        and not meeting.get("isInternational")
-                        and str(meeting.get("name") or "").strip()):
-                    yield meeting
 
 
 def au_abandoned_meetings(payload: dict) -> list[str]:
@@ -3058,8 +3046,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
     else:
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
-        ready = warm_race_pages(runlog, plan["meetingId"], races,
-                                f"{day} {venue}")
+        with race_page_plan(day, plan):
+            ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}")
         if not ready:
             raise TemporaryFailure(outbound_gate_message(
                 runlog,
