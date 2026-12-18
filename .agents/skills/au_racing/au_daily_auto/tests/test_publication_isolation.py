@@ -56,7 +56,7 @@ def snapshot_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(S, 'check_data_contract', lambda _l, fs: ['dead'] if any('Dead' in f.name for f in fs) else [])
     monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok':True})
     monkeypatch.setattr(S, 'verify_live', lambda *a, **k: {'ok':True})
-    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda: True)
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda receipt: True)
     return log, work
 
 
@@ -367,7 +367,10 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
         target.write_text(json.dumps(old))
         return target
 
-    monkeypatch.setattr(S, 'DASHBOARD_DIR', dist.parent)
+    receipt = S.dashboard_digest(dist / 'dashboard-data.json')
+    import shutil
+    shutil.rmtree(dist)
+    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok': True, 'shadow_payload_sha256': receipt})
     monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
     monkeypatch.setattr(S, 'verify_live', VERIFY_LIVE)
     original_download = S.download_live_snapshot
@@ -379,7 +382,7 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
     assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
     advance.assert_not_called()
     assert log.data['cloudflare_deployment']['verified']['ok'] is True
-    assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])
+    assert any('missing generated_at' in w['message'] for w in log.data['warnings'])
 
 
 def test_timetable_only_update_does_not_seal_meeting(tmp_path, monkeypatch):
@@ -475,3 +478,63 @@ def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch)
     record.assert_not_called()
     assert not list((folder / '_prediction_snapshots').glob('*/manifest.json'))
     assert any('封印完成時' in str(item) for item in log.data.get('warnings', []))
+
+
+@pytest.mark.parametrize("live, matches", [
+    ({"meta": {"generated_at": "now"}, "data": [1, 2]}, True),
+    ({"meta": {"generated_at": "now"}, "data": [1, 3]}, False),
+])
+def test_shadow_compares_full_live_payload_after_dist_removed(tmp_path, monkeypatch, live, matches):
+    import shutil
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    deployed = dist / "dashboard-data.json"
+    deployed.write_text('{"data":[1,2],"meta":{"generated_at":"now"}}')
+    receipt = S.dashboard_digest(deployed)
+    shutil.rmtree(dist)
+    (tmp_path / "verify-live.json").write_text(json.dumps(live, indent=2))
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    assert S._shadow_live_matches_deployment(receipt) is matches
+    assert not S._shadow_live_matches_deployment(None)
+
+
+def test_shadow_rejects_missing_generated_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    (tmp_path / "verify-live.json").write_text('{"meta": {}}')
+    with pytest.raises(ValueError):
+        S._shadow_live_matches_deployment("a" * 64)
+
+
+@pytest.mark.parametrize("output, expected", [
+    ("WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64, "a" * 64),
+    ("", None),
+    ("WC_DASHBOARD_JSON_SHA256_V1: broken", None),
+    ("WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64 + "\nWC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64, None),
+])
+def test_deploy_receipt_must_be_unique_and_valid(tmp_path, monkeypatch, output, expected):
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: (0, output))
+    result = S.deploy_dashboard(None, tmp_path / "snapshot.json")
+    assert result["ok"] and result["shadow_payload_sha256"] == expected
+
+
+def test_failed_attempt_receipt_is_not_reused(tmp_path, monkeypatch):
+    outputs = iter([(1, "WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64), (0, "success")])
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: next(outputs))
+    monkeypatch.setattr(S.time, "sleep", lambda *_: None)
+    result = S.deploy_dashboard(Mock(), tmp_path / "snapshot.json")
+    assert result["ok"] and result["shadow_payload_sha256"] is None
+
+
+def test_verified_matching_receipt_advances_shadow(snapshot_fixture, tmp_path, monkeypatch):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    payload = {'meta': {'generated_at': '2026-10-24T12:00:00+00:00'}, 'value': 42}
+    live = work / 'verify-live.json'
+    live.write_text(json.dumps(payload))
+    receipt = S.dashboard_digest(live)
+    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok': True, 'shadow_payload_sha256': receipt})
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
+    advance = Mock()
+    monkeypatch.setattr(S, '_shadow_publish', advance)
+    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    advance.assert_called_once()

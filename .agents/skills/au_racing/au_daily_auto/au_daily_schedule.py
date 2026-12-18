@@ -80,6 +80,7 @@ from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_payload_digest import dashboard_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -156,11 +157,9 @@ def _shadow_input_matches(folder, item):
                for name, sha in hashes.items())
 
 
-def _shadow_live_matches_deployment():
-    """Match the actual deployed artifact to the payload read by verify_live."""
-    deployed = json.loads((DASHBOARD_DIR / ".cloudflare_dist" / "dashboard-data.json").read_text(encoding="utf-8"))
-    live = json.loads((WORK_DIR / "verify-live.json").read_text(encoding="utf-8"))
-    return bool((deployed.get("meta") or {}).get("generated_at")) and deployed == live
+def _shadow_live_matches_deployment(receipt):
+    """Compare verify-live's full payload with this deployment's receipt."""
+    return bool(receipt) and dashboard_digest(WORK_DIR / "verify-live.json") == receipt
 
 
 def _shadow_publish(runlog, meeting_dirs, payload):
@@ -5404,7 +5403,12 @@ def deploy_dashboard(runlog: RunLog, snapshot: Path, archived: list[str] | None 
         url = re.search(r"(https://[0-9a-f]+\.wongchoi-dashboard\.pages\.dev)", out or "")
         commit = re.search(r"Commit Hash:\s*(\S+)", out or "")
         if rc == 0:
+            receipt_lines = [line for line in (out or "").splitlines()
+                             if line.startswith("WC_DASHBOARD_JSON_SHA256_V1:")]
+            receipt_match = (re.fullmatch(r"WC_DASHBOARD_JSON_SHA256_V1: ([0-9a-f]{64})", receipt_lines[0])
+                             if len(receipt_lines) == 1 else None)
             return {"ok": True, "attempts": attempt,
+                    "shadow_payload_sha256": receipt_match.group(1) if receipt_match else None,
                     "active_meetings": int(active.group(1)) if active else None,
                     "deployment_url": url.group(1) if url else None,
                     "production_url": "https://wongchoi-dashboard.pages.dev",
@@ -5543,7 +5547,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                            min_generated_at=runlog.data["started_at"])
     if SHADOW_ONLY and verified.get("ok"):
         try:
-            if _shadow_live_matches_deployment():
+            if _shadow_live_matches_deployment(result.get("shadow_payload_sha256")):
                 _shadow_publish(runlog, merged_meeting_dirs, payload)
             else:
                 _shadow_error(runlog, "publish: live payload does not match deployment")
