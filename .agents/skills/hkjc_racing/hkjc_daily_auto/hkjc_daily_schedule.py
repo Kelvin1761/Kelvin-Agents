@@ -1018,8 +1018,7 @@ def build_dashboard_snapshot(*meeting_dirs: Path) -> Path | None:
     every prerace run reported a successful deploy while no HKJC meeting
     analysed after 2026-07-12 ever reached the board.
 
-    Returns None on failure: the caller then deploys as before, which is no
-    worse than the old behaviour and never publishes a half-built snapshot.
+    Returns None on failure; the caller must skip deployment.
     """
     dirs = [Path(d) for d in meeting_dirs if d]
     if not dirs:
@@ -1033,7 +1032,7 @@ def build_dashboard_snapshot(*meeting_dirs: Path) -> Path | None:
         timeout=600,
     )
     if code != 0 or not live.exists():
-        log(f"dashboard: 攞唔到 live snapshot（rc={code}）；交返 deploy.sh 自己處理")
+        log(f"dashboard: 攞唔到 live snapshot（rc={code}）；跳過部署")
         return None
     # Chain the merges: each meeting is folded into the result of the previous
     # one. Re-fetching live per meeting would silently keep only the last.
@@ -1914,7 +1913,10 @@ def venue_from_meeting_dir(path: Path) -> str:
 @serialized_publication
 def publish_dashboard_meetings(*meeting_dirs: Path) -> tuple[int, str]:
     snapshot = build_dashboard_snapshot(*meeting_dirs)
-    env = {"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot)} if snapshot else None
+    if snapshot is None:
+        return 1, "dashboard: live fetch or snapshot merge failed; deploy skipped"
+    env = {"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
+           "WC_DASHBOARD_HKJC_REPLACEMENT": "1"}
     return run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
 
 

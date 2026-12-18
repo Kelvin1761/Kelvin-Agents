@@ -10,7 +10,7 @@ Every hour at :35 (launchd `com.antigravity.tennis-wong-choi.settle`):
   2. fetch results for those dates and run the normal settlement;
   3. redeploy the dashboard only if a 精選 was actually settled.
 
-It never prices, never changes a pick and never sends Telegram. It takes the
+It never prices or changes a pick; deploy failures alert the primary operator. It takes the
 daily scheduler lock without waiting and skips the tick when a scheduled run
 holds it; :35 is 25 minutes clear of every scheduled start (:00 and :30), so
 holding the lock for a tick cannot make a card run see "already running".
@@ -26,9 +26,9 @@ from datetime import datetime
 from pathlib import Path
 
 try:  # package import under pytest
-    from .tennis_daily_schedule import LOCK_NAME, LOG_DIR, _rotate, disk_headroom
+    from .tennis_daily_schedule import LOCK_NAME, LOG_DIR, _rotate, disk_headroom, notify
 except ImportError:  # direct script execution under launchd
-    from tennis_daily_schedule import LOCK_NAME, LOG_DIR, _rotate, disk_headroom  # type: ignore
+    from tennis_daily_schedule import LOCK_NAME, LOG_DIR, _rotate, disk_headroom, notify  # type: ignore
 
 LOG_PATH = LOG_DIR / "tennis_settle_tick.log"
 
@@ -78,6 +78,12 @@ def main(argv: list[str] | None = None) -> int:
             log(f"settle tick failed: {type(exc).__name__}: {exc}")
             return 1
         log("settle tick " + json.dumps(summary, ensure_ascii=False, sort_keys=True))
+        if (summary.get("dashboard") or {}).get("status") == "failed":
+            try:
+                notify("❌ Tennis 結算 dashboard 發佈失敗：" + str(summary["dashboard"]), audience="primary")
+            except Exception as exc:  # noqa: BLE001
+                log(f"settle tick alert failed: {exc}")
+            return 1
     return 0
 
 

@@ -380,22 +380,30 @@ def main(argv=None):
         written = run(Path(args.folder))
         if written and not args.no_deploy:
             signal.alarm(0)   # deploy 有自己嘅 lock 同限時；唔好喺中途被截
-            print(json.dumps({'dashboard': _deploy_dashboard(Path(args.folder))}))
+            status = _deploy_dashboard(Path(args.folder))
+            print(json.dumps({'dashboard': status}))
+            if status.startswith('failed'):
+                try:
+                    from nba_daily_schedule import send_message
+                    send_message(f'❌ NBA Ladbrokes dashboard 發佈失敗：{status}', audience='primary')
+                except Exception as exc:  # noqa: BLE001
+                    print(f'dashboard alert failed: {exc}', file=sys.stderr)
+                return 1
     return 0
 
 
 def _deploy_dashboard(folder):
     """寫咗新 Ladbrokes 注單就 deploy 一次 dashboard（背景子程序通常喺主 pregame deploy 之後先完成）。
 
-    同一個 cloudflare_deploy_hook／publish lock，所以唔會同主 deploy 撞；失敗只記 log。"""
+    同一個 cloudflare_deploy_hook／publish lock，所以唔會同主 deploy 撞；失敗由 caller 告警並回非零。"""
     if os.environ.get('WC_DISABLE_POST_SUCCESS_DEPLOY', '').strip().lower() in {'1', 'true', 'yes', 'on'}:
         return 'disabled'
     try:
         root = Path(__file__).resolve().parents[4]
         sys.path.insert(0, str(root / '.agents' / 'skills' / 'shared_racing' / 'post_success_hooks' / 'scripts'))
-        from cloudflare_deploy_hook import run_post_success_cloudflare_deploy
-        ok = run_post_success_cloudflare_deploy(source='NBA Ladbrokes SGM paper slips', target_dir=folder, allow_failure=True)
-        return 'ok' if ok else 'failed'
+        from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result
+        result = run_post_success_cloudflare_deploy_result(source='NBA Ladbrokes SGM paper slips', target_dir=folder, allow_failure=True)
+        return 'ok' if result.ok else result.detail if result.detail in {'queued', 'disabled'} else 'failed'
     except Exception as exc:  # noqa: BLE001 — dashboard 失敗唔影響已寫好嘅紀錄
         return f'failed: {type(exc).__name__}: {exc}'
 

@@ -345,3 +345,15 @@ def test_string_errors_in_stage_result_become_warnings():
     stages = Stages()
     stages.run("event_markets", lambda: {"date": "2026-12-04", "errors": ["provider_missing_fetch_event_odds"]})
     assert any(w["source"] == "event_markets" and w["warning"] == "provider_missing_fetch_event_odds" for w in stages.warnings)
+
+
+def test_settle_tick_failed_deploy_alerts(tmp_path, monkeypatch):
+    from scripts import tennis_settle_tick as tick
+    monkeypatch.setattr(tick, 'LOG_DIR', tmp_path)
+    monkeypatch.setattr(tick, 'disk_headroom', lambda: {'ok': True})
+    monkeypatch.setattr(tick, 'run_tick', lambda **kw: {'dashboard': {'status': 'failed'}})
+    monkeypatch.setattr(tick, 'log', lambda message: None)
+    calls = []
+    monkeypatch.setattr(tick, 'notify', lambda message, **kw: calls.append((message, kw)))
+    assert tick.main([]) == 1
+    assert calls and calls[0][1]['audience'] == 'primary'

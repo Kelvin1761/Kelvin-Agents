@@ -4220,27 +4220,17 @@ def download_live_snapshot(runlog: RunLog, dest: Path) -> Path | None:
     啱啱發佈嘅場次。加 cache-buster + no-cache header，兩者都要：query string 令
     edge 當佢係新 key，header 令中間任何 proxy 唔好回舊嘢。
     """
-    url = f"{LIVE_SNAPSHOT_URL}?cb={int(time.time() * 1000)}"
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "WongChoi-AUDaily/1.0",
-                      "Cache-Control": "no-cache, max-age=0",
-                      "Pragma": "no-cache"})
+    # The shared fetcher validates the projection and writes it atomically.
+    from Horse_Racing_Dashboard.scripts.fetch_live_snapshot import fetch_snapshot
     for attempt in range(1, 4):
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                payload = response.read()
-            json.loads(payload)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(payload)
+            url = f"{LIVE_SNAPSHOT_URL}?cb={int(time.time() * 1000)}"
+            fetch_snapshot(url, dest, timeout=60)
             return dest
         except Exception as exc:  # noqa: BLE001
             runlog.retry("live-snapshot", attempt, f"{type(exc).__name__}: {exc}")
             time.sleep(5 * attempt)
-            # ⚠️ 重試要換一條新 cb。同一條 URL 重試等於再問 edge 攞返同一個
-            # cache entry —— `verify_live` 嘅 poll 靠呢度先真係問到新嘢。
-            request = urllib.request.Request(
-                f"{LIVE_SNAPSHOT_URL}?cb={int(time.time() * 1000)}",
-                headers=dict(request.headers))
+
     # ⚠️ 呢句以前寫住「build 會由 deploy.sh 自己下載」—— **假嘅**。`build_snapshot`
     # 跟住就會用 `--au-meeting-dir` 而冇 `--base-snapshot` 去 call
     # `generate_static.py`，argparse 即刻拒絕（rc=2），根本行唔到 deploy.sh 嗰步。
@@ -4749,13 +4739,14 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
     return result
 
 
-def deploy_dashboard(runlog: RunLog, snapshot: Path) -> dict:
+def deploy_dashboard(runlog: RunLog, snapshot: Path, archived: list[str] | None = None) -> dict:
     """發佈。retry 3 次（build / wrangler 都會有暫時性失敗）。"""
     last = ""
     for attempt in range(1, 4):
         rc, out = run_cmd(["/bin/bash", str(DEPLOY_SH)], cwd=DASHBOARD_DIR,
                           timeout=3600,
-                          env={"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot)})
+                          env={"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
+                               "WC_DASHBOARD_ARCHIVED_AU": json.dumps(archived or [])})
         active = re.search(r"Active meetings only:\s*(\d+)", out or "")
         url = re.search(r"(https://[0-9a-f]+\.wongchoi-dashboard\.pages\.dev)", out or "")
         commit = re.search(r"Commit Hash:\s*(\S+)", out or "")
@@ -4887,7 +4878,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
             runlog.step("dashboard", "deploy-skipped-no-change")
             return True
 
-    result = deploy_dashboard(runlog, snapshot)
+    result = deploy_dashboard(runlog, snapshot, expect_absent)
     runlog.data["cloudflare_deployment"] = result
     if not result["ok"]:
         runlog.error("dashboard", f"發佈失敗：{result.get('detail')}")

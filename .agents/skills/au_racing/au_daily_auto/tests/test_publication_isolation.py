@@ -302,7 +302,7 @@ def test_shadow_faults_match_baseline_publication(snapshot_fixture, tmp_path, mo
                 assert len(publisher.queue['jobs']) == 1
                 published_folder = Path(publisher.queue['jobs'][0]['folder'])
             deployed = []
-            patch.setattr(S, 'deploy_dashboard', lambda log, path: deployed.append(json.loads(path.read_text())) or {'ok': True})
+            patch.setattr(S, 'deploy_dashboard', lambda log, path, expect_absent: deployed.append(json.loads(path.read_text())) or {'ok': True})
             ok = S.step_dashboard(log, [published_folder], [], recover_unpublished=False, isolate_failures=True)
             # The synthetic fixture has no runners or odds; remove that unrelated quality issue.
             log.data['dashboard_validation']['quality_issues'] = []

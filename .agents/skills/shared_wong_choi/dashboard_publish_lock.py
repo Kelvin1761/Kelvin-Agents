@@ -22,8 +22,13 @@ def publication_lock():
     if os.environ.get(HELD_ENV) == "1":
         yield
         return
-    root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT",
-                               Path.home() / "WongChoiData/WongChoiControl"))
+    # Resolve the same control root as all other runtime state. Keep the
+    # existing lock filename so already-running publishers still synchronize.
+    repo_root = str(Path(__file__).resolve().parents[3])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from wongchoi_paths import control_state_root
+    root = control_state_root()
     path = Path(os.environ.get("WC_DASHBOARD_PUBLICATION_LOCK_PATH",
                                root / "dashboard-publication.lock"))
     path.parent.mkdir(parents=True, exist_ok=True)

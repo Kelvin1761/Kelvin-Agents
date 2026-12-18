@@ -915,7 +915,7 @@ class TestLiveSnapshotCacheBusting(unittest.TestCase):
         class _Resp:
             def __enter__(self_inner): return self_inner
             def __exit__(self_inner, *a): return False
-            def read(self_inner): return b'{"meetings": []}'
+            def read(self_inner): return b'{"meetings": [], "races": {}}'
 
         def fake_urlopen(request, timeout=None):
             seen.append(request)

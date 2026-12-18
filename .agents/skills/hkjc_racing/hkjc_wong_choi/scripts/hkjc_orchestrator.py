@@ -434,6 +434,7 @@ def main() -> None:
             run_drift_advisory("hkjc", target_dir)
         run_post_success_cloudflare_deploy(
             source="HKJC Wong Choi",
+            allow_hkjc_replacement=True,
             target_dir=target_dir,
             skip=args.skip_cloudflare_deploy,
             batch=args.batch_cloudflare_deploy,

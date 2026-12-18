@@ -447,7 +447,13 @@ def test_dashboard_refresh_failure_is_persisted_and_retried(tmp_path: Path) -> N
         ) is False
     assert state["pending_dashboard_refresh"]["meeting_dirs"] == [str(meeting)]
 
-    with mock.patch.object(schedule, "run_cmd", return_value=(0, "deployed")):
+    with (
+        mock.patch.object(schedule, "run_cmd", return_value=(0, "deployed")),
+        # A missing live snapshot now skips deployment (deploy-race guard), so
+        # the retry needs a built snapshot to reach the deploy call.
+        mock.patch.object(schedule, "build_dashboard_snapshot",
+                          return_value=tmp_path / "snapshot.json"),
+    ):
         assert schedule.refresh_dashboard_after_results(
             state, state_path, meeting_dirs=[meeting]
         ) is True

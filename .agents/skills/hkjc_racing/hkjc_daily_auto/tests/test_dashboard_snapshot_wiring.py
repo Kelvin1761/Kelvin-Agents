@@ -100,3 +100,14 @@ def test_multiple_settled_meetings_chain_instead_of_overwriting(monkeypatch, tmp
 
 def test_no_meeting_dirs_is_a_no_op(tmp_path):
     assert sched.build_dashboard_snapshot() is None
+
+
+def test_failed_fetch_skips_deploy(monkeypatch, tmp_path):
+    calls = []
+    def fail_fetch(cmd, **kwargs):
+        calls.append(cmd)
+        return 1, "fetch failed"
+    monkeypatch.setattr(sched, "run_cmd", fail_fetch)
+    rc, _ = sched.publish_dashboard_meetings(tmp_path)
+    assert rc != 0
+    assert len(calls) == 1 and "fetch_live_snapshot.py" in str(calls[0])

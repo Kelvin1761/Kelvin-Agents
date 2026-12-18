@@ -232,6 +232,18 @@ else
 fi
 
 timing_end ok
+# Re-read under the publication lock: reject stale scheduler projections even
+# if they came from a caller that built its snapshot outside the transaction.
+if [ "$BUILD_ONLY" -eq 0 ]; then
+    GUARD_LIVE="$DIST_DIR/guard-live.json"
+    "$PYTHON_BIN" scripts/fetch_live_snapshot.py --url "${LIVE_SNAPSHOT_URL}?cb=$(date +%s)$$" --output "$GUARD_LIVE"
+    GUARD_ARGS=()
+    if [ "${WC_DASHBOARD_HKJC_REPLACEMENT:-0}" = "1" ]; then
+        GUARD_ARGS+=(--allow-hkjc-replacement)
+    fi
+    "$PYTHON_BIN" scripts/guard_live_meetings.py "$GUARD_LIVE" "$JSON_OUT" ${GUARD_ARGS[@]+"${GUARD_ARGS[@]}"}
+    rm -f "$GUARD_LIVE"
+fi
 if [ ! -f "$HTML_OUT" ]; then
     echo "❌ 錯誤：找不到 ${HTML_OUT}，請確認生成是否成功！"
     exit 1

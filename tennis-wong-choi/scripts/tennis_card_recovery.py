@@ -14,6 +14,7 @@ import argparse
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import time
 import urllib.request
@@ -147,16 +148,14 @@ def live_tennis_status(day: str) -> dict | None:
 
 def recover_dashboard(day: str) -> tuple[bool, str]:
     """Republish the current DB feed without rerunning Tennis analysis."""
-    snapshot = RUNTIME_DIR / f"dashboard-recovery-{day}.json"
-    if _live_payload(snapshot) is None:
-        return False, "讀唔到完整 live race snapshot；為免覆蓋賽馬資料，冇發佈"
     if not DASHBOARD_DEPLOY.is_file():
         return False, f"搵唔到 dashboard deploy script：{DASHBOARD_DEPLOY}"
 
     env = os.environ.copy()
-    env["WC_DASHBOARD_BASE_SNAPSHOT"] = str(snapshot)
+    env.pop("WC_DASHBOARD_BASE_SNAPSHOT", None)
+    env["WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT"] = "1200"
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             [str(DASHBOARD_DEPLOY)],
             cwd=PROJECT_DIR.parent,
             env=env,
@@ -164,14 +163,19 @@ def recover_dashboard(day: str) -> tuple[bool, str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=1800,
-            check=False,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return False, "Cloudflare deploy 30 分鐘逾時"
-    if completed.returncode != 0:
-        output = "\n".join((completed.stdout or "", completed.stderr or "")).strip()
-        return False, f"Cloudflare deploy exit {completed.returncode}：{output[-500:]}"
+        try:
+            stdout, stderr = process.communicate(timeout=1800)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
+            return False, "Cloudflare deploy 30 分鐘逾時"
+    except OSError as exc:
+        return False, f"Cloudflare deploy 啟動失敗：{exc}"
+    if process.returncode != 0:
+        output = "\n".join((stdout or "", stderr or "")).strip()
+        return False, f"Cloudflare deploy exit {process.returncode}：{output[-500:]}"
 
     for attempt in range(1, VERIFY_ATTEMPTS + 1):
         live = live_tennis_status(day)

@@ -262,9 +262,13 @@ def publish_dashboard(match_date: str, payload: dict | None) -> None:
         return
     try:
         out = run.publish_day(match_date, payload)
-        log(f"Dashboard deploy: {json.dumps(out.get('cloudflare_deploy'), ensure_ascii=False)}")
+        result = out.get("cloudflare_deploy") or {}
+        log(f"Dashboard deploy: {json.dumps(result, ensure_ascii=False)}")
+        if result.get("status") == "failed":
+            notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{result}", audience="primary")
     except Exception as exc:  # noqa: BLE001 - a dashboard failure never fails the run
         log(f"Dashboard deploy failed: {type(exc).__name__}: {exc}")
+        notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{type(exc).__name__}: {exc}", audience="primary")
 
 
 # --------------------------------------------------------------------------- the three jobs

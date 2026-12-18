@@ -229,3 +229,31 @@ def test_manual_recovery_bypasses_exhausted_schedule_budget(tmp_path, monkeypatc
     assert saved["analysis_attempts"] == 2
     assert saved["manual_analysis_attempts"] == 1
     assert "--force" in seen["cmd"]
+
+
+def test_dashboard_timeout_kills_process_group(tmp_path, monkeypatch):
+    import subprocess
+    from scripts import tennis_card_recovery as recovery
+
+    deploy = tmp_path / 'deploy'
+    deploy.touch()
+    monkeypatch.setattr(recovery, 'DASHBOARD_DEPLOY', deploy)
+    calls = []
+
+    class Process:
+        pid = 12345
+        def communicate(self, timeout=None):
+            calls.append(('communicate', timeout))
+            if timeout:
+                raise subprocess.TimeoutExpired('deploy', timeout)
+            return '', ''
+
+    def start(*args, **kwargs):
+        assert kwargs['start_new_session']
+        assert int(kwargs['env']['WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT']) < 1800
+        return Process()
+
+    monkeypatch.setattr(recovery.subprocess, 'Popen', start)
+    monkeypatch.setattr(recovery.os, 'killpg', lambda pid, sig: calls.append(('kill', pid, sig)))
+    assert recovery.recover_dashboard('2026-12-18')[0] is False
+    assert calls == [('communicate', 1800), ('kill', 12345, recovery.signal.SIGKILL), ('communicate', None)]

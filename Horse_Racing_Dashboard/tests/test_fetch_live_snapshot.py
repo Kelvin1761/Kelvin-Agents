@@ -45,10 +45,8 @@ def test_fetch_snapshot_validates_and_atomically_writes(monkeypatch, tmp_path: P
 
     assert result == payload
     assert json.loads(output.read_text(encoding="utf-8")) == payload
-    assert seen == {
-        "url": "https://example.test/dashboard-data.json",
-        "timeout": 7,
-    }
+    assert seen["url"].startswith("https://example.test/dashboard-data.json?wc_cb=")
+    assert seen["timeout"] == 7
     assert not list(tmp_path.glob("*.tmp"))
 
 

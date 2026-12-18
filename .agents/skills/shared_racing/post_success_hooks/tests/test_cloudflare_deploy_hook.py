@@ -197,3 +197,25 @@ def test_early_exit_does_not_remove_inherited_wrangler_output(tmp_path):
     result = subprocess.run(["bash", str(script), "--invalid"], env=env, capture_output=True)
     assert result.returncode == 1
     assert inherited.read_text() == "keep"
+
+
+def test_hkjc_replacement_flag_is_scoped_to_deploy(monkeypatch):
+    monkeypatch.delenv('WC_DASHBOARD_HKJC_REPLACEMENT', raising=False)
+    monkeypatch.delenv(hook.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(hook.BATCH_MODE_ENV, raising=False)
+    monkeypatch.setattr(hook, '_clear_queue', lambda: None)
+    with patch.object(hook.subprocess, 'run', return_value=_Result()) as run:
+        assert hook.run_post_success_cloudflare_deploy_result(source='HKJC', allow_hkjc_replacement=True).ok
+        assert run.call_args.kwargs['env']['WC_DASHBOARD_HKJC_REPLACEMENT'] == '1'
+        assert hook.run_post_success_cloudflare_deploy_result(source='NBA').ok
+        assert 'WC_DASHBOARD_HKJC_REPLACEMENT' not in run.call_args.kwargs['env']
+
+
+def test_hkjc_orchestrator_passes_replacement_flag():
+    import ast
+    path = hook.PROJECT_ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi/scripts/hkjc_orchestrator.py'
+    tree = ast.parse(path.read_text())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == 'run_post_success_cloudflare_deploy']
+    assert len(calls) == 1
+    assert any(k.arg == 'allow_hkjc_replacement' and isinstance(k.value, ast.Constant) and k.value.value is True for k in calls[0].keywords)

@@ -521,3 +521,28 @@ def test_discover_events_merges_responses_dedupes_and_raises_when_none_valid():
     assert [e['event_id'] for e in run([wrap([ev(1)]), wrap([ev(1), ev(2)])])] == ['1', '2']
     with pytest.raises(mod.LadbrokesUnavailable):
         run([wrap([bad]), wrap(None)])
+
+
+def test_deploy_failure_alerts_and_returns_nonzero(tmp_path, monkeypatch):
+    import nba_ladbrokes as module
+    import nba_daily_schedule as schedule
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    (snapshot / 'manifest.json').write_text('{"snapshot_role":"production"}')
+    monkeypatch.setattr(module, 'install_runtime_limit', lambda: None)
+    monkeypatch.setattr(module, 'capture', lambda *a, **k: {})
+    monkeypatch.setattr(module, 'paper_arm', lambda *a, **k: {'written': ['slip']})
+    monkeypatch.setattr(module, '_deploy_dashboard', lambda folder: 'failed')
+    calls = []
+    monkeypatch.setattr(schedule, 'send_message', lambda message, **kw: calls.append((message, kw)))
+    assert module.main(['--folder', str(tmp_path), '--date', '2026-12-18', '--snapshot', str(snapshot)]) == 1
+    assert calls and calls[0][1]['audience'] == 'primary'
+
+
+@pytest.mark.parametrize(('ok', 'detail', 'expected'), [(True, 'deployed', 'ok'), (False, 'queued', 'queued'), (False, 'disabled', 'disabled'), (False, 'auth error', 'failed')])
+def test_deploy_dashboard_result_states(monkeypatch, tmp_path, ok, detail, expected):
+    import nba_ladbrokes as mod
+    import cloudflare_deploy_hook as hook
+    monkeypatch.delenv('WC_DISABLE_POST_SUCCESS_DEPLOY', raising=False)
+    monkeypatch.setattr(hook, 'run_post_success_cloudflare_deploy_result', lambda **kw: hook.DeployResult(ok, detail))
+    assert mod._deploy_dashboard(tmp_path) == expected

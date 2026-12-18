@@ -7,6 +7,8 @@ import argparse
 import json
 import os
 import tempfile
+import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -28,12 +30,17 @@ def validate_snapshot(payload: Any) -> dict[str, Any]:
 
 
 def fetch_snapshot(url: str, output: Path, *, timeout: int = 30) -> dict[str, Any]:
+    parts = urllib.parse.urlsplit(url)
+    query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query.append(("wc_cb", str(time.time_ns())))
+    fresh_url = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
     request = urllib.request.Request(
-        url,
+        fresh_url,
         headers={
             "User-Agent": "WongChoi-Central-Activation/1.0",
             "Accept": "application/json",
             "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
         },
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:

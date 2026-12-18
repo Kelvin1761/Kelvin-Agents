@@ -43,7 +43,7 @@ def record_evidence(match_date: str, report_path: Path) -> dict:
 
 def deploy(match_date: str, payload: dict) -> dict:
     """Cloudflare deploy, only when readiness says the run is complete."""
-    from cloudflare_deploy_hook import run_post_success_cloudflare_deploy
+    from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result
 
     from tennis_wc.publish.report import drive_dir
 
@@ -51,11 +51,11 @@ def deploy(match_date: str, payload: dict) -> dict:
     if reasons:
         return {"attempted": False, "status": "blocked_by_completeness_gate", "reasons": reasons}
     try:
-        deployed = run_post_success_cloudflare_deploy(
+        result = run_post_success_cloudflare_deploy_result(
             source="Tennis Wong Choi", target_dir=drive_dir(match_date), skip=False, allow_failure=True)
     except Exception as exc:  # noqa: BLE001 - deploy is non-fatal
         return {"attempted": True, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-    return {"attempted": True, "status": "deployed" if deployed else "failed"}
+    return {"attempted": result.detail != "disabled", "status": "deployed" if result.ok else result.detail if result.detail in {"queued", "disabled"} else "failed"}
 
 
 def deploy_settled(match_date: str) -> dict:
@@ -64,13 +64,13 @@ def deploy_settled(match_date: str) -> dict:
     Not gated by analysis readiness, because nothing was analysed; the
     dashboard reads the same database either way.
     """
-    from cloudflare_deploy_hook import run_post_success_cloudflare_deploy
+    from cloudflare_deploy_hook import run_post_success_cloudflare_deploy_result
 
     from tennis_wc.publish.report import drive_dir
 
     try:
-        deployed = run_post_success_cloudflare_deploy(
+        result = run_post_success_cloudflare_deploy_result(
             source="Tennis Wong Choi 精選結算", target_dir=drive_dir(match_date), skip=False, allow_failure=True)
     except Exception as exc:  # noqa: BLE001 - deploy is non-fatal
         return {"attempted": True, "status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-    return {"attempted": True, "status": "deployed" if deployed else "failed"}
+    return {"attempted": result.detail != "disabled", "status": "deployed" if result.ok else result.detail if result.detail in {"queued", "disabled"} else "failed"}

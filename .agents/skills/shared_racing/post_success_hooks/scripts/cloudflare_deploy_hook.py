@@ -59,6 +59,7 @@ def run_post_success_cloudflare_deploy_result(
     batch: bool = False,
     flush_batch: bool = False,
     allow_failure: bool = True,
+    allow_hkjc_replacement: bool = False,
 ) -> DeployResult:
     if skip:
         print(f"⏭️ Cloudflare deploy skipped for {source} (--skip-cloudflare-deploy)")
@@ -80,6 +81,7 @@ def run_post_success_cloudflare_deploy_result(
         target_dir=target_dir,
         allow_failure=allow_failure,
         clear_queue_on_success=True,
+        allow_hkjc_replacement=allow_hkjc_replacement,
     )
 
 
@@ -155,6 +157,7 @@ def _run_deploy(
     target_dir: Path | None,
     allow_failure: bool,
     clear_queue_on_success: bool,
+    allow_hkjc_replacement: bool = False,
 ) -> DeployResult:
     if not DEPLOY_SCRIPT.exists():
         message = f"⚠️ Cloudflare deploy hook missing: {DEPLOY_SCRIPT}"
@@ -170,6 +173,8 @@ def _run_deploy(
     print("=" * 68)
 
     deploy_env = os.environ.copy()
+    if allow_hkjc_replacement:
+        deploy_env["WC_DASHBOARD_HKJC_REPLACEMENT"] = "1"
     with _timed_stage("snapshot_generation") as timing:
         scored_meeting = _is_scored_meeting(target_dir)
         snapshot = _build_target_snapshot(target_dir, scored=scored_meeting)
