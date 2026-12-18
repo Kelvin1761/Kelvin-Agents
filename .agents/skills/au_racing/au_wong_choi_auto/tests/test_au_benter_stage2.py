@@ -186,6 +186,15 @@ def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: '2026-12-01T00:00:00+11:00')
     monkeypatch.setattr(b, 'betfair_files', lambda *a, **kw: {'status': 'no_quote'})
     output = tmp_path / 'out'
+    catalogue = logs / '2026-12-18' / 'catalogue.jsonl'
+    saved_catalogue = catalogue.read_bytes()
+    catalogue.unlink()
+    pending = b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)
+    assert pending['status'] == 'pending_catalogue'
+    assert not (output / 'AU_Benter_Stage2_Results.jsonl').exists()
+    from datetime import date
+    assert date(2026, 12, 18) in b.retry_days(output, date(2026, 12, 19))
+    catalogue.write_bytes(saved_catalogue)
     assert b.run_day('2026-12-18', data_root=tmp_path, output_root=output, log_root=logs)['written'] == 1
     path = output / 'AU_Benter_Stage2.jsonl'
     before = path.read_bytes()
@@ -227,3 +236,13 @@ def test_same_model_warmup_filters_old_epoch(monkeypatch):
     assert b.model_probability.current_model_races(rows, 'au', 'x', None) == []
     monkeypatch.setattr(b.model_probability, 'eligible', lambda races, platform: races)
     assert b.model_probability.params_before(current, '2026-02-01', 'au', warmup=20)['status'] == 'insufficient'
+
+
+def test_shared_selector_uses_latest_snapshot_containing_race():
+    import au_benter_preview as preview
+    t = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    pool = {Path('/full'): (t, {1: ['r1'], 2: ['r2']}),
+            Path('/r2'): (t + timedelta(minutes=1), {2: ['new']})}
+    assert preview._select_race_snapshot is b._select_race_snapshot
+    assert b._select_race_snapshot(pool, 1, t + timedelta(minutes=2)) == (t, ['r1'])
+    assert b._select_race_snapshot(pool, 2, t + timedelta(minutes=2)) == (t + timedelta(minutes=1), ['new'])
