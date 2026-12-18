@@ -92,3 +92,29 @@ c：檢查 dev 排位表、賽績及 Facts 格式，所見只含班次，未有�
 已測各臂均 FAIL：Δ 點估計多為正，b 略負但區間跨零；全部 Δ 區間上界均大於零。f 練馬師減分後勝出率係數顯著為正，j 頂位撞牆係數顯著為負，與評分超出能力的馬較難贏的現象一致；g／h／i 係數區間跨零。這些結果顯示最終市場價已反映相關資訊，本測試未找到剩餘預測價值；不代表證明市場已完全定價或現象有因果關係。g–j 缺值處理在看過 50 次試跑後修訂，非盲態預登記，須審慎解讀。
 
 **判決：dev FAIL，不開 holdout；label 只作顯示，未入分。** 建議以賽前價（非最終獨贏價）重測 f／j，查市場會否臨場才反映；c 待取得實際評分帶資料。LORD++ 未評估，沒有聲稱 FDR 控制。結果來源：`out/{a,b,d,e,f}.json` 及 `out/{g,h,i,j}-imputed-2000.json`。
+
+## c 補測（2026-12-18）
+
+只用原 EXP-04 dev 配對語料（2020-09-01 至 2024-07-31；並非各季全部賽事）。`_research_old_season_results/<日期>.json` 的 `sectional_times`／`cumulative_times` 賽事條件有實際「上限-下限」；按日期、場地、場次核對，同場帶值不唯一或缺失不判。今仗評分來自原 dev 排位表；明確的特殊評分帶按實際數字計算，國際賽、新馬等沒有可靠數字時缺值，不用一般班次推斷。
+
+| dev 季 | 有評分帶／配對場次 | 比例 |
+|---|---:|---:|
+| 2020/21 | 586 / 622 | 94.21% |
+| 2021/22 | 748 / 786 | 95.17% |
+| 2022/23 | 749 / 788 | 95.05% |
+| 2023/24 | 741 / 783 | 94.64% |
+
+合共 2,824／2,979 場有帶；155 場缺帶或不唯一；35,863 匹次中 34,405 可判、3,412 陽性；2,824 場所有配對馬可判。2020/21 語料由 2020-11-14 開始，並非全季。原本地 HKJC results database 只見 2024/25 起季目錄；外置 `hkjc-history/replay_all` 有 dev 賽果副本；抽查 dev replay 排位表只見班次，未見實際帶；未完成全庫掃描。上述覆蓋只針對 EXP-04 配對場次，不能外推全部賽事或其他來源。無逐場對賽前原始快照核實。
+
+評分帶是賽事條件，並非賽果；HKJC [賽事報名頁](https://racing.hkjc.com/en-us/local/information/entries?ProvRaceNo=P62&Racecourse=HV&SectionNo=1&View=Section&racedate=2026%2F12%2F09)亦列出 Ratings。故可從賽後 JSON 只抽條件字串；並非用賽後名次推斷評分帶。無法確認每一個歷史來源在賽前是否曾改條件。
+
+**資料界線事故**：查核賽前公開條件時，網頁搜尋回傳 2026 年賽事往績片段，意外暴露 holdout 期表現；沒有用該片段配對、擇參或計算。請總指揮判斷對研究流程的影響；不聲稱完全沒有接觸 holdout 表現。
+
+
+沿用原腳本：條件 logit、去水最終 WIN 概率 offset、20 賽日暖身、每 7 日擴窗；以賽日配對 bootstrap 2,000 次，seed 20261217。實際前推 2,658 場／312 日：係數 0.10082，95% CI [-0.08164, 0.25651]；Δlog-loss 0.00200，95% CI [-0.00119, 0.00479]。兩個區間均不符合原 PASS 門檻，**c dev FAIL**；不能據此斷定沒有任何效果。此前記錄「c 未測」是當時狀態，以本節為補測結果。
+
+資料重建：`python3 docs/experiments/patches/hkjc_rating_manage/complete_c.py`；分析：`OPENBLAS_NUM_THREADS=1 python3 docs/experiments/patches/hkjc_rating_manage/analyze.py --arm c --boot 2000 --features '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-rating-manage-20261218-c-features.jsonl'`；原始結果 `patches/hkjc_rating_manage/out/c.json`。完整場次篩選可能選樣；對照市場 log 概率單變量擬合、候選使用固定 offset，兩者規格不同，沿用原方法而非純粹固定市場基準；LORD++ 未評估。研究結果未經獨立覆核，不改模型。
+
+驗證：相關 margin 測試 37 passed；`./檢查.sh --quick` 通過，AU 基準過時警告；未跑全套檢查。
+
+**Opus 收貨註（12-18）**：Terra 查公開賽事條件時，網上搜尋結果意外顯示咗 2026 年 holdout 期往績片段；冇用於任何計算，而 c 喺 dev 已 FAIL、唔會開 holdout，所以對判決冇影響。照實記錄。

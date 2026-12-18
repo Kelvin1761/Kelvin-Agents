@@ -11,10 +11,11 @@ S=Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch')
 parser=argparse.ArgumentParser()
 parser.add_argument('--arm', required=True, choices=list('abcdefghij'))
 parser.add_argument('--boot', type=int, default=2000)
+parser.add_argument('--features', type=Path, default=S/'hkjc-rating-manage-20261218-features.jsonl')
 args=parser.parse_args()
 if args.boot < 1: parser.error('--boot must be positive')
 features={}
-for line in (S/'hkjc-rating-manage-20261218-features.jsonl').open():
+for line in args.features.open():
  r=json.loads(line); assert '2020-09-01' <= r['date'] <= '2024-07-31'
  features[(r['date'],r['meeting'],r['race'],str(r['n']))]=r['arms'][args.arm]
 rows=collections.defaultdict(list)
