@@ -203,6 +203,13 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
                 continue
             if created.tzinfo is None or created >= post:
                 continue
+            scope_path = manifest.parent / "Race_Snapshot_Scope.json"
+            if scope_path.is_file():
+                try:
+                    if json.loads(scope_path.read_text(encoding="utf-8")).get("scope") == "per_race":
+                        continue
+                except (OSError, ValueError, TypeError):
+                    continue
             if not list(manifest.parent.glob(required_glob)):
                 continue
             if best is None or created > best[1]:

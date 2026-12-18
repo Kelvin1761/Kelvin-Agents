@@ -40,7 +40,7 @@ def _clock(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _source_map(folder: Path, cutoff: datetime) -> dict[int, list[dict]]:
+def _source_map(folder: Path, cutoff: datetime, *, allowed_races: set[int] | None = None) -> dict[int, list[dict]]:
     found: dict[int, dict[str, Path]] = {}
     for path in folder.iterdir():
         if not path.is_file() or path.stat().st_size <= 0:
@@ -48,6 +48,8 @@ def _source_map(folder: Path, cutoff: datetime) -> dict[int, list[dict]]:
         match = _INPUT.fullmatch(path.name)
         if match:
             race, kind = int(match.group(1)), match.group(2)
+            if allowed_races is not None and race not in allowed_races:
+                continue
             if kind in found.setdefault(race, {}):
                 raise ValueError(f"duplicate pre-race input for Race {race}: {kind}")
             found[race][kind] = path
@@ -115,19 +117,24 @@ def _odds_projection(folder: Path, cutoff: datetime, races: set[int]) -> dict:
     }
 
 
-def build_feature_projection(folder: Path, *, captured_at: datetime) -> bytes:
-    """Return immutable-snapshot bytes for one completed AU meeting."""
+def build_feature_projection(folder: Path, *, captured_at: datetime, races: set[int] | list[int] | None = None) -> bytes:
+    """Return immutable-snapshot bytes for one completed AU meeting or selected races."""
     folder = Path(folder).resolve()
     cutoff = _clock(captured_at)
-    sources = _source_map(folder, cutoff)
+    allowed = {int(r) for r in races} if races is not None else None
+    if allowed is not None and not allowed:
+        raise ValueError("no AU races selected")
+    sources = _source_map(folder, cutoff, allowed_races=allowed)
     logic_files = []
-    races = set()
+    seen_races = set()
     for path in sorted(folder.glob("Race_*_Logic.json")):
         match = _LOGIC.fullmatch(path.name)
         if match is None or not path.is_file() or path.stat().st_size <= 0:
             continue
         race = int(match.group(1))
-        races.add(race)
+        if allowed is not None and race not in allowed:
+            continue
+        seen_races.add(race)
         if race not in sources:
             raise ValueError(f"missing pre-race input for Race {race}")
         try:
@@ -168,7 +175,7 @@ def build_feature_projection(folder: Path, *, captured_at: datetime) -> bytes:
         })
     if not logic_files:
         raise ValueError("no AU Logic files")
-    if set(sources) != races:
+    if set(sources) != seen_races or (allowed is not None and seen_races != allowed):
         raise ValueError("pre-race input set differs from scored races")
     payload = {
         "schema_version": SCHEMA,
@@ -177,7 +184,7 @@ def build_feature_projection(folder: Path, *, captured_at: datetime) -> bytes:
         "captured_at": cutoff.isoformat(),
         "append_only": True,
         "logic_files": logic_files,
-        "market": _odds_projection(folder, cutoff, races),
+        "market": _odds_projection(folder, cutoff, seen_races),
         "model_promotion_allowed": False,
     }
     return (json.dumps(payload, ensure_ascii=False, sort_keys=True,

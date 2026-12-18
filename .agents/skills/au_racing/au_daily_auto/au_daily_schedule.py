@@ -27,15 +27,19 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import fcntl
 import hashlib
+import io
 import json
+import math
 import os
 import re
 import errno
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -164,13 +168,16 @@ def _shadow_publish(runlog, meeting_dirs, payload):
         return
     try:
         from au_race_versions import INDEX_PATH, RaceVersions
-        receipts = {r["meeting"]: r for r in runlog.data.get("au_shadow_receipts", [])}
+        receipts_by_meeting: dict[str, dict[str, dict]] = {}
+        for receipt in runlog.data.get("au_shadow_receipts", []):
+            bucket = receipts_by_meeting.setdefault(receipt["meeting"], {})
+            for item in receipt.get("races", []):
+                bucket[str(item["race"])] = item
         index = RaceVersions(INDEX_PATH, timeout=0)
         for folder in meeting_dirs:
             key = archive_dashboard_key(Path(folder).name)
             races = race_numbers_in_snapshot((payload.get("races") or {}).get(key))
-            receipt = receipts.get(Path(folder).name)
-            items = {str(item["race"]): item for item in receipt["races"]} if receipt else {}
+            items = receipts_by_meeting.get(Path(folder).name, {})
             for race in races:
                 item = items.get(str(race))
                 if not item or "start_at" not in item or "expected_id" not in item:
@@ -3238,6 +3245,106 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime, raw: bytes | N
     return (json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
+def _au_race_replay_patterns(race_no: int) -> tuple[str, ...]:
+    return (
+        f"* Race {race_no} Racecard.md",
+        f"* Race {race_no} Formguide.md",
+        f"* Race {race_no} Facts.md",
+    )
+
+
+def _au_race_evidence_patterns(race_no: int) -> tuple[str, ...]:
+    return (
+        *_au_race_replay_patterns(race_no),
+        f"Race_{race_no}_Logic.json",
+        f"Race_{race_no}_Auto_Analysis.md",
+        f"Race_{race_no}_Auto_Scoring.csv",
+        "odds_history.json",
+    )
+
+
+def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
+                            evidence_root: Path) -> dict | None:
+    """Seal a single refreshed race into its own immutable snapshot without touching prior snapshots."""
+    race_source = f"Race_{race_no}_Auto_Scoring.csv"
+    recommendations = [
+        item for item in scoring_recommendations(folder)
+        if item.get("source") == race_source
+    ]
+    captured_at = (
+        datetime.now(ZoneInfo(TIMEZONE))
+        if ZoneInfo is not None
+        else datetime.now().astimezone()
+    )
+    projection = build_feature_projection(folder, captured_at=captured_at, races={race_no})
+    try:
+        timetable_raw = bounded_regular_read(folder / RACE_START_TIMES_FILE)
+    except (OSError, ValueError):
+        timetable_raw = None
+    scope_bytes = (json.dumps({"scope": "per_race", "race": race_no}, sort_keys=True) + "\n").encode("utf-8")
+    replay_patterns = _au_race_replay_patterns(race_no)
+    if not _race_is_future(folder, race_no):
+        return None
+
+    class SealRejected(Exception):
+        pass
+
+    def validate_seal(completed_at: datetime) -> None:
+        try:
+            captured_start = _parse_start_timestamp(json.loads(timetable_raw or b"{}")["races"][str(race_no)])
+        except (ValueError, TypeError, KeyError):
+            captured_start = None
+        if (captured_start is None or captured_at >= captured_start or completed_at >= captured_start
+                or _race_start_status(folder, race_no, now=completed_at) != "future"):
+            raise SealRejected(f"{folder.name} R{race_no}: 封印完成時已開跑或開跑時間無法核實")
+
+    try:
+        snapshot = create_immutable_snapshot(
+            folder,
+            domain="au",
+            event_id=folder.name,
+            patterns=_au_race_evidence_patterns(race_no),
+            recommendations=recommendations,
+            additional_files={
+                PROJECTION_NAME: projection,
+                "Race_Snapshot_Scope.json": scope_bytes,
+                "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
+                **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {}),
+            },
+            seal_at_completion=True,
+            preserve_decision_time=True,
+            at=captured_at,
+            validate_seal=validate_seal,
+            capture_file_metadata=True,
+            metadata_source_names=sorted({
+                path.name for pattern in replay_patterns
+                for path in folder.glob(pattern) if path.is_file() and path.stat().st_size > 0
+            }),
+        )
+    except SealRejected as exc:
+        runlog.warn(str(exc))
+        return None
+    record = record_prediction_decision_if_configured(
+        domain=Domain.AU,
+        event_id=folder.name,
+        snapshot=snapshot,
+        evidence_root=evidence_root,
+        decision_state=DecisionState.RECOMMEND,
+        recommendations=recommendations,
+    )
+    try:
+        _shadow_receipt(runlog, folder, snapshot, recommendations, record)
+    except Exception as exc:  # noqa: BLE001
+        _shadow_error(runlog, f"{folder.name} R{race_no}: {type(exc).__name__}: {exc}")
+    return {
+        "meeting": folder.name,
+        "race": race_no,
+        "snapshot": str(snapshot),
+        "status": record.get("status"),
+        "prediction_id": record.get("prediction_id"),
+    }
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -3249,8 +3356,25 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
             Path.home() / "WongChoiData" / "WongChoiControl",
         )
     ) / "evidence"
+    per_race_map = runlog.data.get("per_race_refreshed") or {}
     written = []
     for folder in meeting_dirs:
+        per_race = per_race_map.get(folder.name)
+        if per_race:
+            for race_no in sorted({int(r) for r in per_race}):
+                if not _race_is_future(folder, race_no):
+                    continue
+                try:
+                    record = _seal_one_race_evidence(runlog, folder, race_no, evidence_root)
+                    if record is not None:
+                        written.append(record)
+                except Exception as exc:  # noqa: BLE001
+                    runlog.error(
+                        "prediction-evidence",
+                        f"{folder.name} R{race_no}: {type(exc).__name__}: {exc}",
+                    )
+                    return False
+            continue
         try:
             recommendations = scoring_recommendations(folder)
             captured_at = (
@@ -3272,6 +3396,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 additional_files={PROJECTION_NAME: projection,
                                   "Race_Start_Times.sealed.json": _sealed_race_start_times(folder, captured_at, timetable_raw or b""),
                                   **({RACE_START_TIMES_FILE: timetable_raw} if timetable_raw else {})},
+                seal_at_completion=True,
+                preserve_decision_time=True,
                 at=captured_at,
                 capture_file_metadata=True,
                 metadata_source_names=sorted({path.name for pattern in AU_REPLAY_SOURCE_PATTERNS
@@ -3611,9 +3737,254 @@ def diff_top_picks(before: dict, after: dict) -> list[dict]:
     return moved
 
 
+def _race_id_map(meta: dict) -> tuple[dict[int, str], bool]:
+    """Map race_number -> Sportsbet raceId from cached race pages; never guess order when cache exists."""
+    races = [str(r) for r in (meta.get("races") or []) if str(r).strip()]
+    mid = str(meta.get("meetingId") or "").strip()
+    if not races or not mid:
+        return {}, False
+    mapping: dict[int, str] = {}
+    any_cache = False
+    try:
+        from claw_sportsbet_form import BASE, SportsbetFormFetcher, cached_page_race_number
+        fetch = SportsbetFormFetcher(delay=0.0, verbose=False)
+        for rid in races:
+            cache = fetch._cache_path(f"{BASE}/{mid}/{rid}/")
+            if not cache.exists():
+                continue
+            any_cache = True
+            rno = cached_page_race_number(cache)
+            if rno:
+                mapping[int(rno)] = rid
+    except Exception:  # noqa: BLE001
+        pass
+    if any_cache:
+        return mapping, True
+    return {i: rid for i, rid in enumerate(races, 1)}, False
+
+
+def _race_input_files(folder: Path, race_no: int) -> dict[str, list[Path]]:
+    """Locate Racecard, Formguide, and Facts files for one race number."""
+    out: dict[str, list[Path]] = {"Racecard": [], "Formguide": [], "Facts": []}
+    for path in sorted(folder.iterdir()):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if re.search(rf"\bRace {race_no} Racecard\.md$", path.name):
+            out["Racecard"].append(path)
+        elif re.search(rf"\bRace {race_no} Formguide\.md$", path.name):
+            out["Formguide"].append(path)
+        elif (re.search(rf"\bRace {race_no} Facts\.md$", path.name)
+              or re.fullmatch(rf"(?:.* )?Race_{race_no}_Facts\.md", path.name)):
+            out["Facts"].append(path)
+    return out
+
+
+def _seed_staging_dir(folder: Path, stage: Path, race_no: int, *, include_logic: bool) -> None:
+    """Copy read-only context and target race inputs into an isolated staging directory."""
+    for shared_name in (RACE_START_TIMES_FILE, "ra_meeting.json", "odds_history.json", "Meeting_Summary.md"):
+        src = folder / shared_name
+        if src.is_file() and not src.is_symlink():
+            shutil.copy2(src, stage / shared_name)
+    inputs = _race_input_files(folder, race_no)
+    kinds = ("Racecard", "Formguide", "Facts") if include_logic else ("Racecard", "Formguide")
+    for kind in kinds:
+        for src in inputs[kind]:
+            shutil.copy2(src, stage / src.name)
+    if include_logic:
+        logic_src = folder / f"Race_{race_no}_Logic.json"
+        if logic_src.is_file() and not logic_src.is_symlink():
+            shutil.copy2(logic_src, stage / logic_src.name)
+
+
+def _collect_staged_race_files(stage: Path, race_no: int, *, require_inputs: bool = True) -> dict[str, Path] | None:
+    """Validate staged per-race outputs before atomic replacement into the live meeting dir."""
+    staged: dict[str, Path] = {}
+    if require_inputs:
+        inputs = _race_input_files(stage, race_no)
+        for kind in ("Racecard", "Formguide", "Facts"):
+            if len(inputs[kind]) != 1 or inputs[kind][0].stat().st_size <= 0:
+                return None
+            staged[inputs[kind][0].name] = inputs[kind][0]
+    for name in (f"Race_{race_no}_Logic.json",
+                 f"Race_{race_no}_Auto_Analysis.md",
+                 f"Race_{race_no}_Auto_Scoring.csv"):
+        path = stage / name
+        if not path.is_file() or path.is_symlink() or path.stat().st_size <= 0:
+            return None
+        staged[name] = path
+    try:
+        logic = json.loads((stage / f"Race_{race_no}_Logic.json").read_text(encoding="utf-8"))
+        if not isinstance(logic, dict) or not isinstance(logic.get("horses"), dict) or not logic["horses"]:
+            return None
+        meta_race = (logic.get("race_analysis") or {}).get("race_number")
+        if meta_race not in (None, "") and int(str(meta_race)) != race_no:
+            return None
+        with (stage / f"Race_{race_no}_Auto_Scoring.csv").open(encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        if not rows:
+            return None
+        for row in rows:
+            raw_rno = row.get("race_number")
+            if raw_rno not in (None, "") and int(float(raw_rno)) != race_no:
+                return None
+    except (OSError, ValueError, TypeError, csv.Error, UnicodeError):
+        return None
+    return staged
+
+
+def _recover_race_journal(journal: Path) -> None:
+    """Restore every pre-transaction file; keep journal and backups on any error."""
+    data = json.loads(journal.read_text(encoding="utf-8"))
+    folder = journal.parent
+    backup = folder / data["backup"]
+    for item in data["files"]:
+        dst = folder / item["name"]
+        if item["existed"]:
+            # Copy, don't consume the backup: recovery itself may be interrupted.
+            tmp = folder / (".restore-" + item["name"])
+            shutil.copy2(backup / item["name"], tmp)
+            os.replace(tmp, dst)
+        else:
+            dst.unlink(missing_ok=True)
+    journal.unlink()
+    shutil.rmtree(backup)
+
+
+def _recover_meeting_journals(folder: Path) -> None:
+    for journal in sorted(folder.glob(".race-transaction-*.json")):
+        _recover_race_journal(journal)
+
+
+def _commit_race_files(folder: Path, race_no: int, staged_files: dict[str, Path],
+                       backup_dir: Path) -> str:
+    """Journal backups before replacement, and recover after interruption."""
+    _recover_meeting_journals(folder)
+    if not _race_is_future(folder, race_no):
+        return "unknown_start" if _race_start_status(folder, race_no) == "unknown" else "crossed_start"
+    backup = Path(tempfile.mkdtemp(prefix=f".race-backup-{race_no}-", dir=folder))
+    journal = folder / f".race-transaction-{race_no}.json"
+    entries = []
+    try:
+        for name in sorted(staged_files):
+            dst = folder / name
+            existed = dst.exists()
+            if existed:
+                shutil.copy2(dst, backup / name)
+            entries.append({"name": name, "existed": existed})
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                         prefix=".race-journal-", delete=False) as handle:
+            json.dump({"backup": backup.name, "files": entries}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+            journal_tmp = Path(handle.name)
+        os.replace(journal_tmp, journal)
+    except BaseException:
+        if not journal.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        raise
+    try:
+        for name in sorted(staged_files):
+            if not _race_is_future(folder, race_no):
+                outcome = "unknown_start" if _race_start_status(folder, race_no) == "unknown" else "crossed_start"
+                _recover_race_journal(journal)
+                return outcome
+            os.replace(staged_files[name], folder / name)
+    except Exception:
+        _recover_race_journal(journal)
+        raise
+    journal.unlink()
+    try:
+        shutil.rmtree(backup)
+    except OSError as exc:
+        try:
+            log(f"⚠️  已更新但未能清理備份 {backup}: {exc}")
+        except OSError:
+            pass  # The replacement is already committed, even if logging also fails.
+    return "committed"
+
+
+def _merge_meeting_scoring_csv(folder: Path, *, updated_races: set[int] | None = None) -> Path | None:
+    """Re-merge Meeting_Auto_Scoring.csv from per-race CSVs (preserving old rows for untouched races)."""
+    updated_set = {int(r) for r in (updated_races or ())}
+    existing_rows_by_race: dict[int, list[dict]] = {}
+    meeting_csv = folder / "Meeting_Auto_Scoring.csv"
+    if meeting_csv.is_file() and not meeting_csv.is_symlink():
+        try:
+            with meeting_csv.open(encoding="utf-8-sig", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    try:
+                        rno = int(float(row.get("race_number") or 0))
+                    except (TypeError, ValueError):
+                        continue
+                    if rno > 0:
+                        existing_rows_by_race.setdefault(rno, []).append(dict(row))
+        except (OSError, csv.Error, UnicodeError):
+            existing_rows_by_race = {}
+
+    per_race_rows: dict[int, list[dict]] = {}
+    for path in sorted(folder.glob("Race_*_Auto_Scoring.csv")):
+        match = re.fullmatch(r"Race_(\d+)_Auto_Scoring\.csv", path.name)
+        if not match or not path.is_file() or path.is_symlink():
+            continue
+        rno = int(match.group(1))
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as handle:
+                rows = [dict(row) for row in csv.DictReader(handle)]
+        except (OSError, csv.Error, UnicodeError) as exc:
+            if rno in updated_set:
+                raise TemporaryFailure(f"R{rno} scoring CSV unreadable: {exc}") from exc
+            continue
+        if rows:
+            per_race_rows[rno] = rows
+        elif rno in updated_set:
+            raise TemporaryFailure(f"R{rno} scoring CSV empty")
+
+    missing_updated = updated_set - set(per_race_rows)
+    if missing_updated:
+        raise TemporaryFailure(f"Missing updated scoring CSV: {sorted(missing_updated)}")
+    all_races = sorted(set(per_race_rows) | (set(existing_rows_by_race) - updated_set))
+    merged: list[dict] = []
+    for rno in all_races:
+        if rno in updated_set:
+            merged.extend(per_race_rows.get(rno) or [])
+        elif rno in existing_rows_by_race:
+            merged.extend(existing_rows_by_race[rno])
+        else:
+            merged.extend(per_race_rows.get(rno) or [])
+
+    if not merged:
+        return None
+    fields = list(merged[0].keys())
+    for row in merged[1:]:
+        fields.extend(key for key in row if key not in fields)
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows(merged)
+    payload = output.getvalue()
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            dir=folder, prefix=".Meeting_Auto_Scoring.csv.", suffix=".tmp",
+            delete=False,
+        ) as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+            temp_path = Path(handle.name)
+        os.replace(temp_path, meeting_csv)
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+    return meeting_csv
+
+
 def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
-                               going: str) -> bool:
-    """由**已重抓嘅** cache 頁重寫 Racecard/Formguide，再重建 Facts/Logic/評分。
+                               going: str, *,
+                               target_races: list[int] | set[int] | None = None,
+                               report: dict | None = None) -> bool:
+    """由**已重抓嘅** cache 頁逐場喺隔離暫存目錄重建未開跑場次，驗證後原子替換。
 
     ⚠️ 點解唔可以只跑 `au_auto_orchestrator`（純重評分）：佢由現有
     `Race_N_Logic.json` 重算，而 Logic 係由通宵寫嘅 Racecard 砌出嚟 —— 一隻通宵
@@ -3622,11 +3993,21 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
     退出馬要靠 `write_meeting` 寫 `status:Scratched`，落一層 pipeline 才會剔走。
 
     全程 cache-only（`run_cmd` 強制 `WC_SB_CACHE_ONLY=1`），零網絡請求 ——
-    頁面係覆核嗰下已經 force-refresh 過嘅。
+    頁面係覆核嗰下已經 force-refresh 過嘅。已開跑或開跑時間不明嘅場次一個 byte
+    都唔會改；未開跑場次驗證失敗會回滾，原檔不動。
     """
+    summary = {"updated": [], "skipped_started": [], "crossed_start": [],
+               "unknown": [], "failed": []}
+    if report is not None:
+        report.clear()
+        report.update(summary)
     meta = load_mapping().get(key)
-    if not meta:
+    if not meta or not meta.get("races"):
         runlog.warn(f"{folder.name}: 對應表冇，重建唔到（只可以重評分）")
+        if target_races:
+            summary["failed"] = sorted({int(r) for r in target_races})
+            if report is not None:
+                report.update(summary)
         return False
     venue = venue_from_folder(folder.name)
     # 順手補少量個人頁。⚠️ 早更窗口窄（10:00 開工、最早一場約 11:44），所以呢度
@@ -3640,36 +4021,175 @@ def rebuild_meeting_from_cache(runlog: RunLog, folder: Path, key: str,
     if per_rebuild > 0:
         warm_people_pages(runlog, meta["races"], meta["meetingId"], folder.name,
                           limit=per_rebuild)
-    rc, out = run_cmd([sys.executable, CLAW,
-                       "--meeting-url", f"https://www.sportsbetform.com.au/"
-                                        f"{meta['meetingId']}/{meta['races'][0]}/",
-                       "--races", ",".join(meta["races"]),
-                       "--out-dir", str(folder),
-                       "--date", meta["date"], "--venue", venue,
-                       "--delay", str(fetch_delay())],
-                      cwd=AU_SKILL, timeout=3600)
-    if rc != 0:
-        runlog.warn(f"{folder.name}: 重寫 Racecard 失敗（rc={rc}）："
-                    f"{error_excerpt(out, rc)}")
+
+    if target_races is None:
+        races_to_check = sorted(set(race_numbers(folder)) | set(stored_race_state(folder)))
+        if not races_to_check:
+            races_to_check = list(range(1, len(meta["races"]) + 1))
+    else:
+        races_to_check = sorted({int(r) for r in target_races})
+    if not races_to_check:
         return False
-    updated = _claw_updated_races(out)
-    if updated is None:
-        runlog.warn(f"{folder.name}: 缺少已更新場次清單，停止後續寫檔")
-        return False
-    apply_ra_ratings(runlog, folder, meta["date"], venue, allowed_races=updated)
-    if _has_unupdated_races(folder, updated):
-        runlog.warn(f"{folder.name}: 部分場次受保護，停止全場後續重建")
-        return False
-    cmd = [sys.executable, AU_ORCH, str(folder), "--auto",
-           "--skip-cloudflare-deploy", "--race-workers", "1"]
-    if going:
-        cmd += ["--going", going]
-    rc, out = run_cmd(cmd, timeout=10800, env={"WC_AU_REFRESH_GUARD": "1"})
-    if rc != 0:
-        runlog.warn(f"{folder.name}: 重建分析 rc={rc}："
-                    f"{error_excerpt(out, rc)}")
-        return False
-    return True
+
+    future_races: list[int] = []
+    for rno in races_to_check:
+        status = _race_start_status(folder, rno)
+        if status in {"started", "abandoned"}:
+            summary["skipped_started"].append(rno)
+        elif status == "future" and _race_is_future(folder, rno):
+            future_races.append(rno)
+        elif status == "future":
+            summary["skipped_started"].append(rno)
+        else:
+            summary["unknown"].append(rno)
+
+    if summary["unknown"]:
+        runlog.warn(f"{folder.name}: R{summary['unknown']} 開跑時間不明，拒絕覆寫（保持原檔）")
+
+    id_map, _verified_cache = _race_id_map(meta)
+    for rno in future_races:
+        race_id = id_map.get(rno)
+        if not race_id:
+            runlog.warn(f"{folder.name} R{rno}: 搵唔到對應 raceId，保留原檔")
+            summary["failed"].append(rno)
+            continue
+        staging_parent = Path(tempfile.mkdtemp(prefix=f".{folder.name}.r{rno}-", dir=folder.parent))
+        stage = staging_parent / folder.name
+        stage.mkdir()
+        try:
+            _seed_staging_dir(folder, stage, rno, include_logic=False)
+            rc, out = run_cmd([sys.executable, CLAW,
+                               "--meeting-url", f"https://www.sportsbetform.com.au/"
+                                                f"{meta['meetingId']}/{race_id}/",
+                               "--races", race_id,
+                               "--out-dir", str(stage),
+                               "--date", meta["date"], "--venue", venue,
+                               "--delay", str(fetch_delay())],
+                              cwd=AU_SKILL, timeout=3600)
+            if rc != 0:
+                if not _race_is_future(folder, rno) and _race_start_status(folder, rno) in {"started", "abandoned"}:
+                    summary["crossed_start"].append(rno)
+                else:
+                    runlog.warn(f"{folder.name} R{rno}: 重寫 Racecard 失敗（rc={rc}）："
+                                f"{error_excerpt(out, rc)}")
+                    summary["failed"].append(rno)
+                continue
+            updated = _claw_updated_races(out)
+            if updated is None or rno not in updated:
+                if not _race_is_future(folder, rno) and _race_start_status(folder, rno) in {"started", "abandoned"}:
+                    summary["crossed_start"].append(rno)
+                else:
+                    runlog.warn(f"{folder.name} R{rno}: 抽取未更新 R{rno}（AU_UPDATED_RACES={updated}），停止替換")
+                    summary["failed"].append(rno)
+                continue
+            allowed = {rno}
+            apply_ra_ratings(runlog, stage, meta["date"], venue, allowed_races=allowed)
+            if rno not in allowed:
+                if not _race_is_future(folder, rno) and _race_start_status(folder, rno) in {"started", "abandoned"}:
+                    summary["crossed_start"].append(rno)
+                else:
+                    runlog.warn(f"{folder.name} R{rno}: RA 補分時場次受保護，停止替換")
+                    summary["failed"].append(rno)
+                continue
+            cmd = [sys.executable, AU_ORCH, str(stage), "--auto",
+                   "--skip-cloudflare-deploy", "--race-workers", "1"]
+            if going:
+                cmd += ["--going", going]
+            rc, out = run_cmd(cmd, timeout=10800, env={"WC_AU_REFRESH_GUARD": "1"})
+            if rc != 0:
+                if not _race_is_future(folder, rno) and _race_start_status(folder, rno) in {"started", "abandoned"}:
+                    summary["crossed_start"].append(rno)
+                else:
+                    runlog.warn(f"{folder.name} R{rno}: 重建分析 rc={rc}："
+                                f"{error_excerpt(out, rc)}")
+                    summary["failed"].append(rno)
+                continue
+            staged_files = _collect_staged_race_files(stage, rno, require_inputs=True)
+            if staged_files is None:
+                runlog.warn(f"{folder.name} R{rno}: 暫存重建輸出驗證唔通過，保留原檔")
+                summary["failed"].append(rno)
+                continue
+            outcome = _commit_race_files(folder, rno, staged_files, staging_parent / "backup")
+            if outcome == "committed":
+                summary["updated"].append(rno)
+            elif outcome == "crossed_start":
+                summary["crossed_start"].append(rno)
+            else:
+                summary["unknown"].append(rno)
+        except Exception as exc:  # noqa: BLE001
+            runlog.warn(f"{folder.name} R{rno}: 原子替換失敗（備份可能保留，請檢查）（{type(exc).__name__}: {exc}）")
+            summary["failed"].append(rno)
+        finally:
+            shutil.rmtree(staging_parent, ignore_errors=True)
+
+    if summary["updated"]:
+        _merge_meeting_scoring_csv(folder, updated_races=set(summary["updated"]))
+    if report is not None:
+        report.update(summary)
+    return not summary["failed"] and not summary["unknown"]
+
+
+def _rescore_races_isolated(runlog: RunLog, folder: Path, races: list[int],
+                            going: str, *, auto_orch: Path = AU_AUTO_ORCH) -> dict:
+    """Isolate going-only / Lpos-only rescoring per unstarted race with atomic replace + rollback."""
+    summary = {"updated": [], "skipped_started": [], "crossed_start": [],
+               "unknown": [], "failed": []}
+    future_races: list[int] = []
+    for rno in sorted({int(r) for r in races}):
+        status = _race_start_status(folder, rno)
+        if status in {"started", "abandoned"}:
+            summary["skipped_started"].append(rno)
+        elif status == "future" and _race_is_future(folder, rno):
+            future_races.append(rno)
+        elif status == "future":
+            summary["skipped_started"].append(rno)
+        else:
+            summary["unknown"].append(rno)
+
+    if summary["unknown"]:
+        runlog.warn(f"{folder.name}: R{summary['unknown']} 開跑時間不明，拒絕重評分（保持原檔）")
+
+    for rno in future_races:
+        staging_parent = Path(tempfile.mkdtemp(prefix=f".{folder.name}.rescore-r{rno}-", dir=folder.parent))
+        stage = staging_parent / folder.name
+        stage.mkdir()
+        try:
+            _seed_staging_dir(folder, stage, rno, include_logic=True)
+            logic_stage = stage / f"Race_{rno}_Logic.json"
+            if not logic_stage.is_file():
+                runlog.warn(f"{folder.name} R{rno}: 缺少 Logic.json，無法重評分")
+                summary["failed"].append(rno)
+                continue
+            cmd = [sys.executable, auto_orch, str(logic_stage)]
+            if going:
+                cmd += ["--going", going]
+            rc, out = run_cmd(cmd, timeout=7200, env={"WC_AU_REFRESH_GUARD": "1"})
+            if rc != 0:
+                if not _race_is_future(folder, rno) and _race_start_status(folder, rno) in {"started", "abandoned"}:
+                    summary["crossed_start"].append(rno)
+                else:
+                    runlog.warn(f"{folder.name} R{rno}: 重新評分失敗（rc={rc}）：{error_excerpt(out, rc)}")
+                    summary["failed"].append(rno)
+                continue
+            staged_files = _collect_staged_race_files(stage, rno, require_inputs=False)
+            if staged_files is None:
+                runlog.warn(f"{folder.name} R{rno}: 暫存重評分輸出驗證唔通過，保留原檔")
+                summary["failed"].append(rno)
+                continue
+            outcome = _commit_race_files(folder, rno, staged_files, staging_parent / "backup")
+            if outcome == "committed":
+                summary["updated"].append(rno)
+            elif outcome == "crossed_start":
+                summary["crossed_start"].append(rno)
+            else:
+                summary["unknown"].append(rno)
+        except Exception as exc:  # noqa: BLE001
+            runlog.warn(f"{folder.name} R{rno}: 重評分原子替換失敗（備份可能保留，請檢查）（{type(exc).__name__}: {exc}）")
+            summary["failed"].append(rno)
+        finally:
+            shutil.rmtree(staging_parent, ignore_errors=True)
+
+    return summary
 
 
 # 飛起幾多算警號。實測 430 匹頭兩選：基準入位率 54%，飛起 >25% 嗰 91 匹只有
@@ -3989,6 +4509,51 @@ def market_odds_from_formguide(folder: Path, race_no: int) -> dict[int, str]:
     return out
 
 
+def _parse_start_timestamp(value) -> datetime | None:
+    """Parse finite positive epoch seconds or tz-aware ISO string into UTC datetime."""
+    if isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            if not math.isfinite(value) or value <= 0:
+                return None
+            return datetime.fromtimestamp(value, timezone.utc)
+        if isinstance(value, str):
+            jump = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if jump.tzinfo is None or jump.utcoffset() is None:
+                return None
+            return jump.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    return None
+
+
+def _race_start_status(folder: Path, race: int, *, now: datetime | None = None) -> str:
+    """Classify a race as 'future', 'started', 'abandoned', or 'unknown' (fail closed)."""
+    try:
+        timetable = json.loads((folder / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
+        if not isinstance(timetable, dict):
+            return "unknown"
+        abandoned = timetable.get("abandoned") or []
+        if isinstance(abandoned, list) and any(str(x) == str(race) for x in abandoned):
+            return "abandoned"
+        starts = timetable.get("races")
+        if not isinstance(starts, dict) or str(race) not in starts:
+            return "unknown"
+        jump = _parse_start_timestamp(starts[str(race)])
+        if jump is None:
+            return "unknown"
+        clock = now if now is not None else datetime.now(timezone.utc)
+        return "future" if jump > clock else "started"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return "unknown"
+
+
+def _race_is_future(folder: Path, race: int) -> bool:
+    """Fail closed when the current timetable cannot prove this race is future."""
+    return _race_start_status(folder, race) == "future"
+
+
 def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
     """早更核實咗場地冇變 → 照樣喺 Logic 寫 `going_refresh` audit，唔重評分。
 
@@ -4007,7 +4572,7 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
         except (OSError, ValueError):
             continue
         race = data.get("race_analysis")
-        if not m or not isinstance(race, dict):
+        if not m or not isinstance(race, dict) or not _race_is_future(folder, int(m.group(1))):
             continue
         previous = str(race.get("going") or "").strip()
         # 只核實「一樣」嘅場次；唔同嘅一定要經重評分路徑，唔可以喺度靜靜改。
@@ -4020,6 +4585,9 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
         }
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        if not _race_is_future(folder, int(m.group(1))):
+            tmp.unlink(missing_ok=True)
+            continue
         os.replace(tmp, path)
         confirmed.append(int(m.group(1)))
     return confirmed
@@ -4049,51 +4617,43 @@ def meeting_safe_to_rescore(folder: Path) -> bool:
         return False
 
 
-def has_new_lpos_snapshot(folder: Path) -> bool:
-    """Only rescore an unstarted race when its matching page is newer than its Logic."""
-    from datetime import datetime, timezone
+def lpos_races_needing_rescore(folder: Path) -> list[int]:
+    """Return unstarted races whose matching pre-race Lpos page is newer than their Logic."""
     import au_mobile_sectionals as mobile
     from au_lpos_common import venue_key
 
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) (.+) Race 1-\d+", folder.name)
     if not match:
-        return False
+        return []
     day, venue = match.groups()
     now = datetime.now(timezone.utc)
+    races: set[int] = set()
     try:
-        timetable = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
-        if venue_key(timetable.get("venue", "")) != venue_key(venue):
-            return False
-        # The orchestrator rewrites the whole meeting.  Do not overwrite races
-        # that have already started while refreshing a later race.
-        for race_path in folder.glob("Race_*_Logic.json"):
-            race_match = re.fullmatch(r"Race_(\d+)_Logic\.json", race_path.name)
-            if not race_match:
-                continue
-            start = timetable["races"][race_match.group(1)]
-            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
-                return False
-            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
-                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
-            if jump.tzinfo is None or jump <= now:
-                return False
+        timetable = json.loads((folder / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
+        if not isinstance(timetable, dict) or venue_key(timetable.get("venue", "")) != venue_key(venue):
+            return []
+        starts = timetable.get("races")
+        if not isinstance(starts, dict):
+            return []
         for page in mobile.load_prerace(day, before=now, root=AU_RACING):
             race = str(page.get("race") or "")
             if not race.isdigit() or venue_key(page.get("venue", "")) != venue_key(venue):
                 continue
-            start = timetable["races"][race]
-            if not isinstance(start, (str, int, float)) or isinstance(start, bool):
+            jump = _parse_start_timestamp(starts.get(race))
+            if jump is None or jump <= now:
                 continue
-            jump = (datetime.fromtimestamp(start, timezone.utc) if isinstance(start, (int, float))
-                    else datetime.fromisoformat(start.replace("Z", "+00:00")))
             logic = folder / f"Race_{race}_Logic.json"
             captured = datetime.fromisoformat(page["fetched_at"])
-            if (jump.tzinfo is not None and now < jump and logic.exists()
-                    and captured.timestamp() > logic.stat().st_mtime):
-                return True
+            if logic.exists() and captured.timestamp() > logic.stat().st_mtime:
+                races.add(int(race))
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        return False
-    return False
+        return []
+    return sorted(races)
+
+
+def has_new_lpos_snapshot(folder: Path) -> bool:
+    """Only rescore an unstarted race when its matching page is newer than its Logic."""
+    return bool(lpos_races_needing_rescore(folder))
 
 
 def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
@@ -4148,56 +4708,109 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
             {"meeting": folder.name, "race": "meeting",
              "change": [sorted(stored_going), going]})
 
-    lpos_changed = has_new_lpos_snapshot(folder)
-    safe_to_rescore = meeting_safe_to_rescore(folder)
-    if not changes and not going_moved and not lpos_changed:
+    lpos_races = lpos_races_needing_rescore(folder)
+    if not changes and not going_moved and not lpos_races:
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed)
         return False
 
-    # 只限「淨係因為新 Lpos 快照」嘅重評先受開跑保護（Opus 2026-12-16 收窄）：
-    # 退出馬／場地變動照 main 原有行為重建，唔可以因為 Lpos 試上線而停咗後備馬更新。
-    if lpos_changed and not changes and not going_moved and not safe_to_rescore:
-        runlog.meeting(folder.name, "refresh_skipped", reason="Lpos 重評：場次已開跑或開跑時間未能確認")
-        return False
-
-    # ⚠️ 兩條唔同嘅路，睇變動係邊一層：
-    #   出賽名單／每匹馬資料變（退出馬、後備入替、換檔、換騎師）→ 一定要由 cache
-    #     頁**重寫 Racecard**再落 Facts/Logic，因為退出馬係喺 Racecard 寫
-    #     `status:Scratched` 嗰層剔走嘅。只重評分會令退出馬照樣入榜。
-    #   只係場地狀況變 → `au_auto_orchestrator` 純重評分就夠，快好多。
-    # 重評分之前影低而家published緊嘅頭三揀，之後再影一次 —— 兩者一比就答到
-    # 「排名有冇郁」。冇呢個，run log 講得出退出馬同場地變化，但講唔出最重要嗰句。
+    # ⚠️ 兩條唔同嘅路，逐場按變動層級喺隔離暫存目錄重建未開跑場次：
+    #   出賽名單／每匹馬資料變（退出馬、後備入替、換檔、換騎師）→ 由 cache 頁
+    #     重寫 Racecard 再落 Facts/Logic/評分（`rebuild_meeting_from_cache`）。
+    #   只係場地狀況／Lpos 變 → 逐場跑 `AU_AUTO_ORCH` 純重評分。
+    # 已開跑／時間不明場次一個 byte 都唔會改；純已開跑跳過 = 正常，未開跑失敗／時間不明 = partial。
     picks_before = top_picks_snapshot(folder)
 
     field_changed = sorted({field for delta in changes.values()
                             for field in delta if field in FIELD_LEVEL_CHANGES})
-    if field_changed:
+    field_races = sorted(
+        rno for rno, delta in changes.items()
+        if any(field in FIELD_LEVEL_CHANGES for field in delta)
+    )
+    going_races = sorted(
+        rno for rno, state in stored.items()
+        if (going_moved and state.get("going") != going)
+        or "going" in (changes.get(rno) or {})
+    )
+    rescore_races = sorted((set(going_races) | set(lpos_races)) - set(field_races))
+
+    updated_races: list[int] = []
+    skipped_started: list[int] = []
+    crossed_start: list[int] = []
+    unknown_races: list[int] = []
+    failed_races: list[int] = []
+    field_rebuilt = False
+
+    if field_races:
         runlog.step("rebuild", "field-level-change", meeting=folder.name,
-                    fields=field_changed,
-                    detail="重寫 Racecard → Facts → Logic → 評分（cache-only）")
-        if not rebuild_meeting_from_cache(runlog, folder, mapping_key_for(folder) or "",
-                                          going):
-            raise TemporaryFailure("重建出賽名單失敗")
+                    fields=field_changed, races=field_races,
+                    detail="逐場隔離重建 Racecard → Facts → Logic → 評分（cache-only）")
+        field_report: dict[str, list[int]] = {}
+        ok_field = rebuild_meeting_from_cache(
+            runlog, folder, mapping_key_for(folder) or "", going,
+            target_races=field_races, report=field_report,
+        )
+        if not field_report:
+            if ok_field:
+                updated_races.extend(field_races)
+                field_rebuilt = True
+            else:
+                failed_races.extend(field_races)
+        else:
+            updated_races.extend(field_report.get("updated", []))
+            field_rebuilt = bool(field_report.get("updated"))
+            skipped_started.extend(field_report.get("skipped_started", []))
+            crossed_start.extend(field_report.get("crossed_start", []))
+            unknown_races.extend(field_report.get("unknown", []))
+            failed_races.extend(field_report.get("failed", []))
+
+    if rescore_races:
+        rescore_report = _rescore_races_isolated(
+            runlog, folder, rescore_races, going, auto_orch=AU_AUTO_ORCH,
+        )
+        updated_races.extend(rescore_report["updated"])
+        skipped_started.extend(rescore_report["skipped_started"])
+        crossed_start.extend(rescore_report["crossed_start"])
+        unknown_races.extend(rescore_report["unknown"])
+        failed_races.extend(rescore_report["failed"])
+
+    updated_races = sorted(set(updated_races))
+    skipped_started = sorted(set(skipped_started))
+    crossed_start = sorted(set(crossed_start))
+    unknown_races = sorted(set(unknown_races))
+    failed_races = sorted(set(failed_races))
+
+    if not updated_races:
+        if failed_races or unknown_races:
+            if field_races:
+                raise TemporaryFailure("重建出賽名單失敗")
+            raise TemporaryFailure(
+                f"重新評分失敗（failed={failed_races}, unknown={unknown_races}）")
+        runlog.meeting(folder.name, "refresh_skipped_started",
+                       skipped_started=skipped_started or None,
+                       crossed_start=crossed_start or None)
+        return False
+
+    _merge_meeting_scoring_csv(folder, updated_races=set(updated_races))
+    runlog.data.setdefault("per_race_refreshed", {})[folder.name] = list(updated_races)
+
+    if field_rebuilt and rescore_races:
+        reason = f"field-level change: {', '.join(field_changed)} + rescore"
+    elif field_rebuilt:
         reason = f"field-level change: {', '.join(field_changed)}"
     else:
-        cmd = [sys.executable, AU_AUTO_ORCH, str(folder)]
-        if going:
-            cmd += ["--going", going]
-        rc, out = run_cmd(cmd, timeout=7200, env={"WC_AU_REFRESH_GUARD": "1"})
-        if rc != 0:
-            raise TemporaryFailure(
-                f"重新評分失敗（rc={rc}）：{error_excerpt(out, rc)}")
-        reason = "new Lpos snapshot" if lpos_changed and not going_moved else "going change only"
+        reason = "new Lpos snapshot" if lpos_races and not going_moved else "going change only"
 
     # 重建之後再影一次 —— 追加，唔覆寫，所以分析時嗰個價永遠留住。
     record_odds_snapshot(folder, "morning-rebuild")
-    runlog.meeting(folder.name, "rescored", races=sorted(changes),
-                   going=going or None, rebuilt=bool(field_changed))
+    runlog.meeting(folder.name, "rescored", races=updated_races,
+                   going=going or None, rebuilt=bool(field_rebuilt),
+                   skipped_started=skipped_started or None,
+                   crossed_start=crossed_start or None)
     runlog.data["races_updated"].append(
-        {"meeting": folder.name, "races": sorted(changes), "going": going or None,
-         "rebuilt_field": bool(field_changed)})
+        {"meeting": folder.name, "races": updated_races, "going": going or None,
+         "rebuilt_field": bool(field_rebuilt)})
     moved = diff_top_picks(picks_before, top_picks_snapshot(folder))
     if moved:
         runlog.step("rescore", "ranking-moved", meeting=folder.name,
@@ -4206,6 +4819,17 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         {"meeting": folder.name, "going_applied": going or None,
          "reason": reason, "ranking_moved": moved,
          "changes": {str(k): v for k, v in changes.items()}})
+    if failed_races or unknown_races:
+        parts = []
+        if failed_races:
+            parts.append(f"未開跑場次更新失敗 R{failed_races}")
+        if unknown_races:
+            parts.append(f"開跑時間不明受保護 R{unknown_races}")
+        runlog.meeting(folder.name, "refresh_deferred",
+                       detail="；".join(parts),
+                       failed_races=failed_races or None,
+                       unknown_races=unknown_races or None,
+                       updated_races=updated_races)
     return True
 
 
@@ -5463,6 +6087,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     temporary = False
     updated: list[Path] = []
     archived: list[str] = []
+    filled: list[Path] = []
 
     # ⚠️ 收拾尋日一定要行喺**計合併名單之前**。倒轉嘅話名單會喺覆盤歸檔之前
     # 影低，跟住合併一啲已經搬走嘅 folder，把空殼加返上 dashboard。
@@ -5527,6 +6152,15 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             runlog.error("fill-today", f"{type(exc).__name__}: {exc}")
             temporary = True
 
+    per_race = runlog.data.setdefault("per_race_refreshed", {})
+    for folder in filled:
+        per_race.setdefault(folder.name, race_numbers(folder))
+    evidence_meetings = []
+    for folder in updated:
+        races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]
+        if races:
+            per_race[folder.name] = races
+            evidence_meetings.append(folder)
     # A new or re-timed timetable only reaches the board when its meeting is
     # merged again, even if nothing in the analysis changed.
     for raw in runlog.data.get("timetables_changed") or []:
@@ -5534,7 +6168,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if folder.is_dir() and folder.parent != ARCHIVE_ROOT and folder not in updated:
             updated.append(folder)
     step_exotic_shadow(runlog, today)
-    evidence_ok = step_prediction_evidence(runlog, updated)
+    evidence_ok = step_prediction_evidence(runlog, evidence_meetings)
     if not evidence_ok:
         temporary = True
     ok = step_dashboard(
@@ -5785,6 +6419,13 @@ def main(argv: list[str] | None = None) -> int:
         runlog = RunLog(args.mode, today, log_path,
                         notify=not args.no_notify)
         check_timezone(runlog)
+        try:
+            for journal in AU_RACING.glob("*/.race-transaction-*.json"):
+                _recover_race_journal(journal)
+        except Exception as exc:  # noqa: BLE001
+            runlog.error("race-recovery", f"Recovery failed; backups retained: {exc}")
+            runlog.finish("partial")
+            return EXIT_TEMPORARY
         log(f"=== AU Wong Choi {args.mode} run · day={today} "
             f"· fetch delay={fetch_delay()}s ===")
         if not check_data_root(runlog):

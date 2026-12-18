@@ -380,3 +380,98 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
     advance.assert_not_called()
     assert log.data['cloudflare_deployment']['verified']['ok'] is True
     assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])
+
+
+def test_timetable_only_update_does_not_seal_meeting(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['timetables_changed'] = [str(folder)]
+    evidence = Mock(return_value=True)
+    board = Mock(return_value=True)
+    monkeypatch.setattr(S, 'dashboard_au_meetings', lambda *a: [])
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', board)
+    for name in ('step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=True, skip_analysis=True,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert evidence.call_args.args[1] == []
+    assert board.call_args.args[1] == [folder]
+
+
+def test_morning_seals_only_rebuilt_races_still_unstarted(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1, 2]}
+    monkeypatch.setattr(S, 'step_refresh_active', lambda *a, **k: [folder])
+    monkeypatch.setattr(S, '_race_is_future', lambda _folder, race: race == 2)
+    monkeypatch.setattr(S, 'step_race_start_times', lambda *a: None)
+    evidence = Mock(return_value=True)
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', lambda *a, **k: True)
+    for name in ('step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=True,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert evidence.call_args.args[1] == [folder]
+    assert log.data['per_race_refreshed'][folder.name] == [2]
+
+
+def test_each_race_rechecked_immediately_before_sealing(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1, 2]}
+    checks = iter([True, False])
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: next(checks))
+    seal = Mock(return_value={'race': 1})
+    monkeypatch.setattr(S, '_seal_one_race_evidence', seal)
+    assert S.step_prediction_evidence(log, [folder])
+    assert seal.call_count == 1
+    assert seal.call_args.args[2] == 1
+
+
+def test_race_start_during_projection_does_not_create_snapshot(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: False)
+    create = Mock()
+    monkeypatch.setattr(S, 'create_immutable_snapshot', create)
+    assert S._seal_one_race_evidence(log, folder, 1, tmp_path) is None
+    create.assert_not_called()
+
+
+def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import shared_wong_choi.immutable_snapshot as snapshots
+
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    start = datetime.now(timezone.utc) + timedelta(hours=1)
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': start.isoformat()}}))
+    (folder / 'Race_1_Auto_Scoring.csv').write_text('horse,score\nA,1\n')
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
+    original_copy = snapshots._copy_bound_source
+    class Clock(datetime):
+        current = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+    def copy_then_start(*args):
+        original_copy(*args)
+        Clock.current = start
+
+    monkeypatch.setattr(snapshots, 'datetime', Clock)
+    monkeypatch.setattr(snapshots, '_copy_bound_source', copy_then_start)
+    record = Mock()
+    monkeypatch.setattr(S, 'record_prediction_decision_if_configured', record)
+    assert S._seal_one_race_evidence(log, folder, 1, tmp_path) is None
+    record.assert_not_called()
+    assert not list((folder / '_prediction_snapshots').glob('*/manifest.json'))
+    assert any('封印完成時' in str(item) for item in log.data.get('warnings', []))

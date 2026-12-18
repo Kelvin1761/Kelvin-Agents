@@ -12,6 +12,35 @@ sys.path.insert(0, str(PACKAGE_ROOT.parent))
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot  # noqa: E402
 
 
+def test_completion_clock_is_taken_after_copy(tmp_path, monkeypatch):
+    import shared_wong_choi.immutable_snapshot as snapshots
+
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = datetime(2026, 1, 1, 1, tzinfo=timezone.utc)
+    class Clock(datetime):
+        current = start
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current.astimezone(tz)
+
+    (tmp_path / 'report.md').write_text('prediction')
+    copy = snapshots.shutil.copy2
+    def delayed_copy(*args):
+        result = copy(*args)
+        Clock.current = end
+        return result
+
+    monkeypatch.setattr(snapshots, 'datetime', Clock)
+    monkeypatch.setattr(snapshots.shutil, 'copy2', delayed_copy)
+    snapshot = create_immutable_snapshot(tmp_path, domain='au', event_id='test',
+                                         patterns=['report.md'], at=start,
+                                         seal_at_completion=True)
+    manifest = json.loads((snapshot / 'manifest.json').read_text())
+    assert datetime.fromisoformat(manifest['created_at']) == end
+    assert snapshot.name.startswith(end.strftime('%Y%m%dT%H%M%S'))
+
+
 def test_snapshot_is_create_only_and_identical_retry_is_reused(tmp_path: Path) -> None:
     (tmp_path / "report.md").write_text("prediction\n", encoding="utf-8")
     at = datetime(2026, 8, 26, 10, tzinfo=timezone.utc)
