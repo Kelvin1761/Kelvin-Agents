@@ -74,6 +74,10 @@ def flatten(d: dict, prefix: str = "", depth: int = 0, ids: dict | None = None) 
     return out
 
 
+# 佔位字串當缺值：網球 fixture.round 以前寫 "UNKNOWN"，被當有值 → 填充率假 100%（12-17 改空字串先「跌」到 47%）。
+MISSING_TOKENS = frozenset({"UNKNOWN", "N/A", "NA", "NONE", "NULL"})
+
+
 def profile(rows: list[dict]) -> list[dict]:
     """→ 每欄一行：n（有呢個 key 嘅行）、fill、distinct、mean、sd（數字先有）。"""
     seen, filled, vals, nums = defaultdict(int), defaultdict(int), defaultdict(set), defaultdict(list)
@@ -82,7 +86,7 @@ def profile(rows: list[dict]) -> list[dict]:
             if k.endswith(SKIP_SUFFIX):
                 continue
             seen[k] += 1
-            if v is None or v == "":
+            if v is None or v == "" or (isinstance(v, str) and v.strip().upper() in MISSING_TOKENS):
                 continue
             filled[k] += 1
             vals[k].add(str(v)[:40])

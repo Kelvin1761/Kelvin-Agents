@@ -244,3 +244,11 @@ def test_nba_empty_or_failed_ledger_preserves_saved_day(tmp_path, monkeypatch):
         monkeypatch.setattr(F, "nba_rows", read)
         F.run_day("nba", day)
         assert [r["field"] for r in F.load("nba") if r["date"] == day] == ["keep_me"]
+
+
+def test_placeholder_tokens_count_as_missing():
+    """網球 round 寫 "UNKNOWN" 以前被當有值，填充率假 100%（12-17 欄位健康）。"""
+    rows = [{"evidence.fixture.round": "UNKNOWN"}, {"evidence.fixture.round": "R32"},
+            {"evidence.fixture.round": ""}, {"evidence.fixture.round": "n/a"}]
+    (row,) = [r for r in F.profile(rows) if r["field"] == "evidence.fixture.round"]
+    assert row["fill_rate"] == 0.25
