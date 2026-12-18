@@ -16,9 +16,10 @@ import hkjc_history_replay_profile as rp  # noqa: E402
 def _install(monkeypatch, entries, index):
     monkeypatch.setattr(rp, "_archive", lambda: entries)
     monkeypatch.setattr(rp, "_name_index", lambda: index)
-    orig_enrich, orig_get = orch._enrich_profile_history, orch._get_profile_scraper
+    # Register the original values before install mutates the shared module.
+    monkeypatch.setattr(orch, "_enrich_profile_history", orch._enrich_profile_history)
+    monkeypatch.setattr(orch, "_get_profile_scraper", orch._get_profile_scraper)
     rp.install()
-    return orig_enrich, orig_get
 
 
 def test_replay_enrich_builds_history_as_of_and_restores(monkeypatch):
@@ -28,12 +29,8 @@ def test_replay_enrich_builds_history_as_of_and_restores(monkeypatch):
         {"date": "01/01/2023", "venue_track": "沙田全天候跑道", "distance": 1650, "class_grade": "4", "placing": 1, "jockey": "B", "weight_carried": 118, "rating": 48},
     ]}
     horses = {"1": {"horse_name": "跑得威", "jockey": "A", "trackwork": {"x": 1}}, "2": {"horse_name": "冇紀錄", "jockey": "C"}}
-    orig_enrich, orig_get = _install(monkeypatch, entries, {("2023-02-01", "跑得威"): "C127"})
-    try:
-        orch._enrich_profile_history(horses, as_of_date=date(2023, 2, 1))
-    finally:
-        monkeypatch.setattr(orch, "_enrich_profile_history", orig_enrich)
-        monkeypatch.setattr(orch, "_get_profile_scraper", orig_get)
+    _install(monkeypatch, entries, {("2023-02-01", "跑得威"): "C127"})
+    orch._enrich_profile_history(horses, as_of_date=date(2023, 2, 1))
     hist = horses["1"]["_data"]["hk_history"]
     assert [h["date"] for h in hist] == ["2023-01-15", "2023-01-01"]       # 02-05 係之後，唔准見到
     assert [h["surface"] for h in hist] == ["谷草", "泥地"]
