@@ -106,14 +106,17 @@ def apply(horses: dict, race_context: dict | None, table: dict | None = None) ->
     """加落 ability_score_raw（上仗賠率之後、grade／排名之前）。返回郁咗幾多匹；冇日期 → 唔郁。"""
     race_context = race_context or {}
     race_date = str(race_context.get("race_date") or "")[:10]
-    if not ENABLED or not race_date:
+    if not race_date:
         return 0
     table = table if table is not None else load_table()
     from .scoring import compute_grade, to_display_scale
     scored = {k: h for k, h in horses.items() if isinstance(h, dict) and isinstance(h.get("python_auto"), dict)
               and h["python_auto"].get("ability_score_raw") is not None}
+    # 預計跑法係顯示用（dashboard／即場形勢），唔入分 —— 組件關咗都要寫（12-17 退回組件時連跑法一齊冇咗，Kelvin 12-18 報）。
     for h in scored.values():
         h["python_auto"]["run_style"] = run_style.habitual(horse_code(h), race_date, table)
+    if not ENABLED:
+        return 0
     adds, info = adjustments(scored, race_context, race_date, table)
     n = 0
     for k, add in adds.items():

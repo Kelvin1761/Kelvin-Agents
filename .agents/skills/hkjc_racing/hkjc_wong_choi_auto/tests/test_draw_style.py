@@ -51,6 +51,11 @@ class DrawStyleTest(unittest.TestCase):
         try:
             hs2 = {"1": horse("L001", 1), "2": horse("L002", 12)}
             self.assertEqual(ds.apply(hs2, CTX, TABLE), 0)
+            # 組件關咗：分數唔郁，但預計跑法照寫（dashboard 顯示用；Kelvin 12-18 報跑法唔見）
+            a2 = hs2["2"]["python_auto"]
+            self.assertEqual(a2["ability_score_raw"], 60.0)
+            self.assertNotIn("draw_style_delta", a2)
+            self.assertIn("run_style", a2)
         finally:
             ds.ENABLED = True
 
