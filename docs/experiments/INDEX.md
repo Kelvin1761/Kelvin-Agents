@@ -752,3 +752,4 @@
 - [EXP-20261218-04 HKJC 評分管理市場殘差](EXP-20261218-04-hkjc-rating-management-market-residual.md) — **dev FAIL**：九臂未過市場殘差門檻；c 缺實際評分帶未測，不開 holdout，label 只顯示、未入分。
 
 - [EXP-20261218-05 HKJC 頂位撞牆及練馬師排名研究](EXP-20261218-05-hkjc-wall-rank.md) — 12-09 快取事後篩選，三臂排名必要條件未達；非正式 KEEP 證據。
+- [EXP-20261218-06 HKJC 頂位撞牆／練馬師減分賽前價 forward](EXP-20261218-06-hkjc-wall-trainerdrop-preprice-forward.md) — 不開：60 賽日功效 f 0%、j 0.5%（合約 §6 <50% 唔開）。
