@@ -753,3 +753,4 @@
 
 - [EXP-20261218-05 HKJC 頂位撞牆及練馬師排名研究](EXP-20261218-05-hkjc-wall-rank.md) — 12-09 快取事後篩選，三臂排名必要條件未達；非正式 KEEP 證據。
 - [EXP-20261218-06 HKJC 頂位撞牆／練馬師減分賽前價 forward](EXP-20261218-06-hkjc-wall-trainerdrop-preprice-forward.md) — 不開：60 賽日功效 f 0%、j 0.5%（合約 §6 <50% 唔開）。
+- [EXP-20261218-03](EXP-20261218-03-hkjc-sub200-pace-market-residual.md) — HKJC 上仗 sub200／近三仗／上仗步速交互對市場殘差：三臂 dev FAIL；覆蓋約 42%，c 相對市場變差。
