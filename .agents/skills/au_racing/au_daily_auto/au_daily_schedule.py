@@ -2691,7 +2691,8 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         progress = False
         for plan in remaining:
             try:
-                folder, complete, gained = analyse_one_meeting(runlog, target, plan)
+                folder, complete, gained = analyse_one_meeting(
+                    runlog, target, {**plan, "_race_starts": race_starts})
             except TemporaryFailure as exc:
                 runlog.meeting(f"{target} {plan['venue']}", "pending_extraction",
                                detail=str(exc), round_no=round_no)
@@ -3097,6 +3098,16 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
         updated = _claw_updated_races(out)
         if updated is None:
             raise TemporaryFailure("抽取結果缺少已更新場次清單，停止後續寫檔")
+        # The extractor creates new meeting folders. Persist this run's official
+        # timetable only after it succeeds, and before RA checks race start times.
+        # Never let an unavailable/currently unwritable timetable fall back to
+        # stale on-disk times for this extraction.
+        # This is only input for RA. Do not queue an unscored folder via
+        # timetables_changed if extraction or scoring subsequently fails.
+        if "_race_starts" in plan and not write_race_start_times(
+                folder, venue, find_venue(plan["_race_starts"], venue, key=_venue_key),
+                warn=runlog.warn):
+            raise TemporaryFailure("當次官方開跑時間未能寫入；暫停 RA 並等待重試")
         apply_ra_ratings(runlog, folder, day, venue, allowed_races=updated)
         if _has_unupdated_races(folder, updated):
             raise TemporaryFailure("部分場次受保護；停止全場後續重建，避免改寫受保護場次")
