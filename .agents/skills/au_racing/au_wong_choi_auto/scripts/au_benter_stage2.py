@@ -552,7 +552,7 @@ def _skipped(counts, arm, reason):
 def retry_days(root: Path, day: date) -> list[date]:
     latest = {r['day']: r['status'] for r in _read_rows(root / 'AU_Benter_Stage2_Status.jsonl')}
     return sorted([day] + [day - timedelta(days=i) for i in range(1, 8)
-                           if latest.get((day - timedelta(days=i)).isoformat()) == 'offline'])
+                           if latest.get((day - timedelta(days=i)).isoformat()) in ('offline', 'pending_catalogue')])
 
 
 def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None) -> dict:
@@ -842,6 +842,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
         catalogues = []
         start_evidence = None
     written = 0
+    pending_catalogue = False
     counts = _arm_counts()
     for meeting, pool, disk_pool, cutoff in snapshots:
         race_numbers = sorted({r for _created, race_map in pool.values() for r in race_map})
@@ -855,6 +856,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
             venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
             race_start = sb_race_start(catalogues, day_s, venue, race)
             if race_start is None:
+                pending_catalogue = True
                 continue
             effective_cutoff = race_start - timedelta(minutes=10)
             selected_race = _select_race_snapshot(pool, race, effective_cutoff)
@@ -947,6 +949,8 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                     continue
                 row = winners[0]
                 predicted = races.get(race, [])
+                if not predicted:
+                    continue
                 matches = [x for x in predicted if x['horse_no'] == row.get('horse_no')]
                 name = normalise_name(str(row.get('horse_name') or ''))
                 if len(matches) == 1 and name and name == normalise_name(matches[0]['horse_name']):
@@ -957,5 +961,6 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                                 'status': 'unmatched'})
             _settle_places(day_s, meeting, races, core.load_structured_results('au', result_file),
                            predictions, results_path)
-    _status(out, day_s, 'ok', counts)
-    return {'day': day_s, 'status': 'ok', 'written': written}
+    status = 'pending_catalogue' if pending_catalogue else 'ok'
+    _status(out, day_s, status, counts)
+    return {'day': day_s, 'status': status, 'written': written}

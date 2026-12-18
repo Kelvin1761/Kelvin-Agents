@@ -3264,7 +3264,7 @@ def _au_race_evidence_patterns(race_no: int) -> tuple[str, ...]:
 
 
 def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
-                            evidence_root: Path) -> dict:
+                            evidence_root: Path) -> dict | None:
     """Seal a single refreshed race into its own immutable snapshot without touching prior snapshots."""
     race_source = f"Race_{race_no}_Auto_Scoring.csv"
     recommendations = [
@@ -3283,6 +3283,8 @@ def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
         timetable_raw = None
     scope_bytes = (json.dumps({"scope": "per_race", "race": race_no}, sort_keys=True) + "\n").encode("utf-8")
     replay_patterns = _au_race_replay_patterns(race_no)
+    if not _race_is_future(folder, race_no):
+        return None
     snapshot = create_immutable_snapshot(
         folder,
         domain="au",
@@ -3340,8 +3342,12 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
         per_race = per_race_map.get(folder.name)
         if per_race:
             for race_no in sorted({int(r) for r in per_race}):
+                if not _race_is_future(folder, race_no):
+                    continue
                 try:
-                    written.append(_seal_one_race_evidence(runlog, folder, race_no, evidence_root))
+                    record = _seal_one_race_evidence(runlog, folder, race_no, evidence_root)
+                    if record is not None:
+                        written.append(record)
                 except Exception as exc:  # noqa: BLE001
                     runlog.error(
                         "prediction-evidence",
@@ -3865,7 +3871,10 @@ def _commit_race_files(folder: Path, race_no: int, staged_files: dict[str, Path]
         _recover_race_journal(journal)
         raise
     journal.unlink()
-    shutil.rmtree(backup)
+    try:
+        shutil.rmtree(backup)
+    except OSError as exc:
+        log(f"⚠️  已更新但未能清理備份 {backup}: {exc}")
     return "committed"
 
 

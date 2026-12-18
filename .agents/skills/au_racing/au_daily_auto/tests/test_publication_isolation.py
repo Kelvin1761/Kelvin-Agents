@@ -417,3 +417,28 @@ def test_morning_seals_only_rebuilt_races_still_unstarted(tmp_path, monkeypatch)
     S.run_morning(log, args, S.date(2026, 10, 24))
     assert evidence.call_args.args[1] == [folder]
     assert log.data['per_race_refreshed'][folder.name] == [2]
+
+
+def test_each_race_rechecked_immediately_before_sealing(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1, 2]}
+    checks = iter([True, False])
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: next(checks))
+    seal = Mock(return_value={'race': 1})
+    monkeypatch.setattr(S, '_seal_one_race_evidence', seal)
+    assert S.step_prediction_evidence(log, [folder])
+    assert seal.call_count == 1
+    assert seal.call_args.args[2] == 1
+
+
+def test_race_start_during_projection_does_not_create_snapshot(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: False)
+    create = Mock()
+    monkeypatch.setattr(S, 'create_immutable_snapshot', create)
+    assert S._seal_one_race_evidence(log, folder, 1, tmp_path) is None
+    create.assert_not_called()
