@@ -113,6 +113,7 @@ class _ResultsTableParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.rows: list[tuple[str, str, list[tuple[str, str]]]] = []
+        self.has_results_table = False
         self._row_id = ""
         self._row_class = ""
         self._cells: list[tuple[str, str]] = []
@@ -131,6 +132,8 @@ class _ResultsTableParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
         values = dict(attrs)
+        if tag == "table" and "result" in (values.get("class") or "").split():
+            self.has_results_table = True
         if tag == "tr":
             self._row_id = values.get("id") or ""
             self._row_class = values.get("class") or ""
@@ -426,13 +429,11 @@ class SourceLayoutChanged(RuntimeError):
 def validated_results_page(html: str) -> tuple[list[ParsedResult], int]:
     parser = _ResultsTableParser()
     parser.feed(html)
-    has_marker = any({"head", "flags"}.issubset(classes.split()) or
-                     row_id.startswith("r") for row_id, classes, _ in parser.rows)
+    has_marker = parser.has_results_table or any({"head", "flags"}.issubset(classes.split())
+                     for _, classes, _ in parser.rows)
     if "<table" not in html.lower() or not has_marker:
         raise SourceLayoutChanged("TennisExplorer scoreboard structure missing")
     results, skipped = parse_results_page(html)
-    if not results:
-        raise SourceLayoutChanged("TennisExplorer scoreboard has no parseable results")
     return results, skipped
 
 

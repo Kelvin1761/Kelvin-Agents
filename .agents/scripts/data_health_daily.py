@@ -914,6 +914,7 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
     checks = []
     con = _ro(db)
     try:
+        scheduled = con.execute("SELECT 1 FROM prop_tracker WHERE match_date = ? LIMIT 1", (end,)).fetchone() is not None
         queries = {
             "TennisExplorer 賽果有效行": """SELECT m.match_date, COUNT(*) FROM match_results r
                 JOIN matches m ON m.id=r.match_id WHERE r.source_provider='tennisexplorer'
@@ -924,7 +925,7 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
         }
         for name, query in queries.items():
             counts = dict(con.execute(query, (start, end)).fetchall())
-            bad = not counts.get(end, 0) and any(v for d, v in counts.items() if d < end)
+            bad = scheduled and not counts.get(end, 0) and any(v for d, v in counts.items() if d < end)
             checks.append((name, "dead" if bad else ("ok" if counts.get(end, 0) else "dormant"),
                            f"{end} 有效行 {counts.get(end, 0)}；之前七日 {sum(v for d, v in counts.items() if d < end)}"))
         rows = con.execute("""SELECT match_date, COUNT(*),
@@ -933,12 +934,16 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
         rates = {d: settled / total for d, total, settled in rows if total}
         prior = [v for d, v in rates.items() if d < end]
         current = rates.get(end)
+        current_total = next((total for d, total, _ in rows if d == end), 0)
         baseline = median(prior) if prior else None
-        bad = current is not None and baseline is not None and current < .5 and baseline > .8
-        warn = current is not None and baseline is not None and current < .8 and baseline - current > .15
+        sufficient = current_total >= 20
+        bad = sufficient and current is not None and baseline is not None and current < .5 and baseline > .8
+        warn = sufficient and current is not None and baseline is not None and current < .8 and baseline - current > .15
         detail = f"{end} 結算率 {current:.1%}" if current is not None else f"{end} 沒有 prop 記錄"
+        if not sufficient:
+            detail += f"，樣本不足（{current_total}/20）"
         detail += f"，之前七日中位數 {baseline:.1%}" if baseline is not None else "，之前七日資料不足"
-        checks.append(("網球 prop 結算率", "dead" if bad else ("warn" if warn else ("ok" if current is not None and baseline is not None else "dormant")), detail))
+        checks.append(("網球 prop 結算率", "dead" if bad else ("warn" if warn else ("ok" if sufficient and current is not None and baseline is not None else "dormant")), detail))
     finally:
         con.close()
     return [{"domain": "tennis", "source": name, "status": status, "error": detail,

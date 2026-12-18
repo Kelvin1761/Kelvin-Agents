@@ -263,8 +263,10 @@ def test_source_layout_guard_and_valid_scoreboard():
 
     with pytest.raises(SourceLayoutChanged):
         validated_results_page('<html><script>app()</script></html>')
+    assert validated_results_page(_page(_row('r1', 'A', '', []), _row('r1b', 'B', '', [])))[0] == []
+    assert validated_results_page('<html><table class="result"></table></html>') == ([], 0)
     with pytest.raises(SourceLayoutChanged):
-        validated_results_page(_page(_row('r1', 'A', '', []), _row('r1b', 'B', '', [])))
+        validated_results_page('<html><table class="flashscore"></table></html>')
     results, _ = validated_results_page(_page(_row('r1', 'A', '2', ['6', '6']),
                                                _row('r1b', 'B', '0', ['2', '3'])))
     assert len(results) == 1

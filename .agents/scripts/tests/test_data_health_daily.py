@@ -932,12 +932,28 @@ def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
         INSERT INTO player_match_history VALUES('2026-12-15','tennisexplorer','ACTIVE');
     ''')
     con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
-                    [('2026-12-15', 'WON')] * 9 + [('2026-12-15', 'PENDING')] +
-                    [('2026-12-16', 'WON')] * 2 + [('2026-12-16', 'PENDING')] * 8)
+                    [('2026-12-15', 'WON')] * 18 + [('2026-12-15', 'PENDING')] * 2 +
+                    [('2026-12-16', 'WON')] * 4 + [('2026-12-16', 'PENDING')] * 16)
     con.commit()
     con.close()
     checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
     assert [row['status'] for row in checks] == ['dead', 'dead', 'dead']
+
+    con = sqlite3.connect(db)
+    con.execute("DELETE FROM prop_tracker WHERE match_date='2026-12-16'")
+    con.commit()
+    con.close()
+    checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
+    assert [row['status'] for row in checks] == ['dormant', 'dormant', 'dormant']
+    assert '樣本不足' in checks[2]['error']
+
+    con = sqlite3.connect(db)
+    con.executemany('INSERT INTO prop_tracker VALUES (?, ?)', [('2026-12-16', 'PENDING')] * 19)
+    con.commit()
+    con.close()
+    checks = D.tennis_output_checks('2026-12-18', db, now=datetime.fromisoformat('2026-12-18T17:59:00+11:00').timestamp())
+    assert [row['status'] for row in checks] == ['dead', 'dead', 'dormant']
+    assert '樣本不足' in checks[2]['error']
 
 
 def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
