@@ -13,7 +13,7 @@ import re
 import sys
 import unicodedata
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from .formguide_dedupe import duplicate_alias_row
@@ -1625,6 +1625,15 @@ def _formguide_path_for_facts(facts_path: Path, race_number: int = 0) -> Path | 
     return matches[0] if matches else None
 
 
+def _strict_iso_date(value: object) -> date | None:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str, dict]:
     formguide_path = _formguide_path_for_facts(facts_path, race_number)
     if not formguide_path or not formguide_path.exists():
@@ -1632,9 +1641,9 @@ def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str,
     text = formguide_path.read_text(encoding="utf-8")
     date_match = re.search(r"(\d{4}-\d{2}-\d{2})", _meeting_dir(facts_path).name)
     meeting_date = date_match.group(1) if date_match else ""
-    if not meeting_date:
+    if _strict_iso_date(meeting_date) is None:
         logging.warning(
-            "Formguide %s (meeting folder %s): point-in-time filtering was not performed; "
+            "Formguide %s (meeting folder %s): point-in-time filtering cannot be validated; "
             "history later than the current race may be included",
             formguide_path.name, _meeting_dir(facts_path).name,
         )
@@ -1648,6 +1657,7 @@ def _load_formguide_digests(facts_path: Path, race_number: int = 0) -> dict[str,
             section,
             match.group(2).strip(),
             meeting_date=meeting_date,
+            _warn_invalid_date=False,
         )
         # Explicit career surface records; missing is distinct from zero.
         for label, key in (("Turf", "career_turf_starts"), ("Synth", "career_synthetic_starts")):
@@ -1718,6 +1728,7 @@ def _summarize_formguide_section(
     horse_name: str,
     *,
     meeting_date: str = "",
+    _warn_invalid_date: bool = True,
 ) -> dict:
     current_jockey = _capture(section, r"\|\s*J:\s*([^(\n|]+)")
     sire_line = _capture(section, r"Sire:\s*([^|]+)")
@@ -1737,11 +1748,18 @@ def _summarize_formguide_section(
     # Apply one point-in-time boundary to every digest consumer. Previously
     # only Performance Quality censored post-target rows, while jockey history,
     # recent shape and timing summaries could ingest a refreshed target result.
-    if meeting_date:
-        entries = [
-            entry for entry in entries
-            if str(entry.get("date") or "") < meeting_date
-        ]
+    cutoff = _strict_iso_date(meeting_date)
+    if cutoff is not None:
+        entries = [entry for entry in entries
+                   if (run_date := _strict_iso_date(entry.get("date"))) is not None
+                   and run_date < cutoff]
+    else:
+        if _warn_invalid_date:
+            logging.warning("Formguide %s: invalid or missing meeting date %r; "
+                            "point-in-time filtering cannot be validated", horse_name, meeting_date)
+        # Preserve the legacy behaviour for callers without a valid cutoff.
+        if meeting_date:
+            entries = [entry for entry in entries if str(entry.get("date") or "") < meeting_date]
     official_entries = [entry for entry in entries if not entry["is_trial"]]
     trial_entries = [entry for entry in entries if entry["is_trial"]]
     latest_official = official_entries[0] if official_entries else {}
