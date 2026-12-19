@@ -167,3 +167,68 @@ def test_simultaneous_races_retry_after_lock_release(tmp_path, monkeypatch):
     assert labels == []
     live.capture_live_odds(meeting, {1: start, 2: start}, start - timedelta(seconds=20))
     assert labels == ['live_t1_R1', 'live_t1_R2']
+
+
+def test_blocked_publication_still_dispatches_t10_and_joins(tmp_path, monkeypatch):
+    import threading
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    (meeting / '12-16 Race 5 排位表.md').write_text('時間: 20:40')
+    monkeypatch.setattr(live, 'HK_RACING', tmp_path)
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    start = datetime(2026, 12, 16, 20, 26, 49, tzinfo=live.HK)
+    now = [start]
+    observed = threading.Event()
+    labels = []
+
+    def launch(*args, label):
+        labels.append(label)
+        observed.set()
+
+    def slow_tick(t, *, queue_odds):
+        assert t == start and not queue_odds
+        now[0] = start.replace(minute=28, second=1)
+        assert observed.wait(3)
+        return {'deployed': True}
+
+    monkeypatch.setattr(live, '_launch_odds', launch)
+    monkeypatch.setattr(live, 'tick', slow_tick)
+    assert live._run_live_tick(start, clock=lambda: now[0], interval=.01) == {'deployed': True}
+    assert labels == ['live_t10_R5']
+    assert not any(t.name == 'hkjc-odds-windows' for t in threading.enumerate())
+
+
+def test_final_odds_window_check_on_deploy_failure(tmp_path, monkeypatch):
+    import pytest
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    (meeting / '12-20 Race 1 排位表.md').write_text('時間: 12:30')
+    monkeypatch.setattr(live, 'HK_RACING', tmp_path)
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    start = datetime(2026, 12, 20, 12, 28, 35, tzinfo=live.HK)
+    labels = []
+    monkeypatch.setattr(live, '_launch_odds', lambda *a, label: labels.append(label))
+
+    def broken_tick(*args, **kwargs):
+        raise RuntimeError('deploy failed')
+
+    monkeypatch.setattr(live, 'tick', broken_tick)
+    with pytest.raises(RuntimeError, match='deploy failed'):
+        live._run_live_tick(start, clock=lambda: start + timedelta(seconds=10), interval=600)
+    assert labels == ['live_t1_R1']
+
+
+def test_slow_tick_preserves_retry_cadence_and_distinct_targets(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    start = datetime(2026, 12, 20, 12, 30, tzinfo=live.HK)
+    calls = []
+    monkeypatch.setattr(live, '_launch_odds', lambda *a, label: calls.append(label))
+    queued = {}
+    for seconds in (150, 120, 91, 90, 80, 50, 20, 19, -1):
+        live.capture_live_odds(meeting, {1: start}, start - timedelta(seconds=seconds), queued=queued)
+    assert calls == ['live_t2_R1', 'live_t2_R1', 'live_t1_R1', 'live_t1_R1']
+    monkeypatch.setenv('WC_HKJC_ODDS_CAPTURE', '0')
+    live.capture_live_odds(meeting, {2: start}, start - timedelta(seconds=60), queued=queued)
+    assert len(calls) == 4

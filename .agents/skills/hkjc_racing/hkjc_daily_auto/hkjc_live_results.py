@@ -200,7 +200,7 @@ def _launch_odds(meeting_dir: Path, day: str, venue: str, *, label: str = "", mi
         log(f"HKJC odds worker 啟動失敗：{exc}")
 
 
-def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datetime) -> None:
+def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datetime, *, queued=None) -> None:
     """Queue due captures; the worker owns locking, state and alerts."""
     if now.tzinfo is None:
         raise ValueError("live odds requires an aware time")
@@ -209,19 +209,74 @@ def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datet
     if day != now.date().isoformat() or os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") == "0":
         return
     venue = next(v for v in VENUE_ZH if v in meeting_dir.name)
+    def dispatch(**target):
+        if queued is not None:
+            key = (meeting_dir, target.get("label"), target.get("missing_race"))
+            previous = queued.get(key)
+            if previous is not None and (now - previous).total_seconds() < 60:
+                return
+            queued[key] = now
+        _launch_odds(meeting_dir, day, venue, **target)
+
     for card in meeting_dir.glob("* Race * 排位表.md"):
         number = re.search(r"Race (\d+) 排位表", card.name)
         if number and int(number.group(1)) not in starts:
-            _launch_odds(meeting_dir, day, venue, missing_race=int(number.group(1)))
+            dispatch(missing_race=int(number.group(1)))
     for race, start in starts.items():
         remaining = (start - now).total_seconds()
         for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60),
                                    ("t5", 240, 360), ("t2", 90, 150), ("t1", 20, 80)):
             if lower <= remaining <= upper:
-                _launch_odds(meeting_dir, day, venue, label=f"live_{name}_R{race}")
+                dispatch(label=f"live_{name}_R{race}")
 
 
-def tick(now: datetime, *, fetch=None, deploy=None, provisional=None) -> dict:
+def _refresh_live_odds(now, queued):
+    """Re-read cards during slow result fetches and dashboard publication."""
+    folders = [folder for folder in meeting_dirs(now) if folder.name[:10] == now.date().isoformat()]
+    for folder in folders:
+        capture_live_odds(folder, race_starts(folder), now, queued=queued)
+    return bool(folders)
+
+
+def _run_live_tick(now, *, clock=None, interval=30):
+    """Keep checking odds windows while this process owns the live lock.
+
+    launchd cannot start another copy during publication. Only dispatch the
+    existing odds workers here. They still own network access and idempotency.
+    """
+    import threading
+
+    clock = clock or (lambda: datetime.now(HK))
+    queued = {}
+    if not _refresh_live_odds(now, queued):
+        return tick(now, queue_odds=False)
+    stop = threading.Event()
+
+    def poll():
+        while not stop.wait(interval):
+            try:
+                _refresh_live_odds(clock(), queued)
+            except Exception as exc:
+                log(f"HKJC odds window check failed: {exc}")
+
+    worker = threading.Thread(target=poll, name="hkjc-odds-windows")
+    worker.start()
+    try:
+        return tick(now, queue_odds=False)
+    finally:
+        stop.set()
+        worker.join()
+        # The next launch may be a minute away. Cover a window that opened
+        # between the final poll and the end of a blocking deploy.
+        end = clock()
+        if (end - now).total_seconds() >= 1:
+            try:
+                _refresh_live_odds(end, queued)
+            except Exception as exc:
+                log(f"HKJC final odds window check failed: {exc}")
+
+
+def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds=True) -> dict:
     """One pass over every live meeting; returns what happened (for logs and tests)."""
     if fetch is None:
         from fast_extract_results import extract_race_data as fetch
@@ -230,7 +285,8 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None) -> dict:
     for meeting_dir in meeting_dirs(now):
         day, venue = meeting_dir.name[:10], next(v for v in VENUE_ZH if v in meeting_dir.name)
         starts = race_starts(meeting_dir)
-        capture_live_odds(meeting_dir, starts, now)
+        if queue_odds:
+            capture_live_odds(meeting_dir, starts, now)
         if not starts:
             continue
         results_path, state_path = live_dir() / f"{day}.json", live_dir() / f"{day}.state.json"
@@ -300,7 +356,7 @@ def main(argv=None) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0  # the previous tick is still fetching or deploying
-        summary = tick(now)
+        summary = tick(now) if args.now else _run_live_tick(now)
     if any(summary[k] for k in ("captured", "gave_up")):
         log(json.dumps(summary, ensure_ascii=False))
     return 0
