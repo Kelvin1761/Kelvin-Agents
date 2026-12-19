@@ -83,24 +83,34 @@ def read_rows(paths):
 
 def compare(reference, current, html=None):
     """Evidently ignores nulls in drift; report null coverage separately."""
-    import pandas as pd
-    from evidently import Report
-    from evidently.metrics import ValueDrift
+    if not reference or not current:
+        raise ValueError("Drift comparison requires both samples")
+    # read_rows normalizes each feature to a finite float or None. A single
+    # staged race can never meet MIN_CURRENT. Count coverage before importing
+    # the reporting stack, still checking every input and its provenance.
+    def observed(rows, field):
+        return [v for row in rows if (v := row[field]) is not None and not math.isnan(v)]
 
-    ref, cur = pd.DataFrame(reference), pd.DataFrame(current)
-    metrics, fields = [], {}
+    eligible, fields = [], {}
     for field in FEATURES:
-        r, c = ref[field].dropna(), cur[field].dropna()
+        r, c = observed(reference, field), observed(current, field)
         fields[field] = {"reference_non_null": len(r), "current_non_null": len(c),
-                         "reference_missing_rate": float(ref[field].isna().mean()),
-                         "current_missing_rate": float(cur[field].isna().mean())}
+                         "reference_missing_rate": (len(reference) - len(r)) / len(reference),
+                         "current_missing_rate": (len(current) - len(c)) / len(current)}
         if len(r) < MIN_REF or len(c) < MIN_CURRENT:
             fields[field]["status"] = "insufficient_data"
-        elif r.nunique() < 2:
+        elif len(set(r)) < 2:
             fields[field]["status"] = "constant_reference"
         else:
-            metrics.append(ValueDrift(column=field, method="wasserstein", threshold=THRESHOLD))
-    if metrics:
+            eligible.append(field)
+    if eligible:
+        import pandas as pd
+        from evidently import Report
+        from evidently.metrics import ValueDrift
+
+        ref, cur = pd.DataFrame(reference), pd.DataFrame(current)
+        metrics = [ValueDrift(column=field, method="wasserstein", threshold=THRESHOLD)
+                   for field in eligible]
         result = Report(metrics).run(cur[list(FEATURES)], ref[list(FEATURES)])
         payload = result.dict()
         for metric in payload["metrics"]:
