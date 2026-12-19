@@ -205,3 +205,15 @@ def test_shared_pointer_cannot_override_scoped_pending_state(fake_run):
     assert pending in profile['generations']
     assert backend.data['manifests/LATEST.key'].decode().strip() == profile['generations'][-1]
     assert_manifest_resolvable(backend, backend.manifest())
+
+
+def test_resume_keeps_a_drill_that_completed_after_the_interruption(fake_run):
+    _, _, memory, backend, run = fake_run
+    pending = _interrupted_publication(fake_run)
+    profile = memory['state']['profiles'][memory['state']['profile_id']]
+    report = dict(at='2026-12-20T10:00:00+00:00', ok=True, generation=pending)
+    profile['last_drill'] = memory['state']['last_drill'] = report
+    backend.fail_shared_pointer = False
+    run()
+    current = memory['state']['profiles'][memory['state']['profile_id']]
+    assert current['last_drill'] == report and memory['state']['last_drill'] == report

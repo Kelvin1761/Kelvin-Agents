@@ -1083,3 +1083,89 @@ def test_source_notes_read_only_expected_day_and_never_raise_a_new_alert(tmp_pat
     assert notes['tennis_history'] == {'code': 'check_unavailable'}
     assert notes['fixed_q'] == observed['fixed_q']
     assert '/private/' not in json.dumps(notes)
+
+
+def _job_report(level):
+    key = "central-wong-choi.offsite-backup"
+    report = _rep([], levels={key: level} if level else {})
+    if level in ("warn", "bad"):
+        report["stale_jobs"] = [{"label": key, "level": level, "message": "incomplete" if level == "warn" else "failed"}]
+    return report
+
+
+def test_job_worsening_realerts_once_and_only_resolves_after_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    for level in ("warn", "warn", None, "bad", "bad", None, "warn", "bad", "ok", "ok"):
+        D.write_and_notify(_job_report(level), telegram=True)
+    assert len(sent) == 4 and all(a == 'primary' for _, a in sent)
+    assert "⚠️" in sent[0][0] and all("failed" in msg for msg, _ in sent[1:3])
+    assert "已恢復" in sent[-1][0]
+
+
+def test_failed_delivery_does_not_swallow_worsening_or_issue_fake_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    _tg(monkeypatch, OK_SENT)
+    D.write_and_notify(_job_report("warn"), telegram=True)
+    before = (tmp_path / "data_health/alert_state.json").read_bytes()
+    sent = _tg(monkeypatch, {"ok": False, "status": "disabled"})
+    D.write_and_notify(_job_report("bad"), telegram=True)
+    assert "failed" in sent[0][0] and before == (tmp_path / "data_health/alert_state.json").read_bytes()
+    new = _tg(monkeypatch, OK_SENT)
+    for level in ("bad", "bad", "removed", "ok"):
+        D.write_and_notify(_job_report(level), telegram=True)
+    assert len(new) == 1 and "failed" in new[0][0] and "已恢復" not in new[0][0]
+
+
+def test_check_errors_are_actionable_without_disclosing_exception_text(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    report = _rep([])
+    report['summary']['check_errors'] = ['synthetic-private']
+    report['field_alerts'] = {'nba': [{'kind': 'error', 'detail': 'synthetic-private', 'field': 'A'}]}
+    report['coverage_gaps'] = {'tennis': {'error': 'synthetic-private'}}
+    for _ in range(2):
+        D.write_and_notify(report, telegram=True)
+    assert len(sent) == 1 and 'NBA' in sent[0][0] and 'TENNIS' in sent[0][0]
+    assert 'synthetic-private' in (tmp_path / "data_health/latest.json").read_text()
+    D.write_and_notify(_rep([("A", "dead")]), telegram=True)
+    assert not any('synthetic-private' in msg or '已恢復' in msg for msg, _ in sent)
+    healthy = _rep([("A", "dead")])
+    healthy['field_alerts'] = {'nba': [{'kind': 'empty'}]}
+    healthy['coverage_gaps'] = {'tennis': {'date': None, 'gaps': []}}
+    D.write_and_notify(healthy, telegram=True)
+    assert len(sent) == 2
+    healthy['field_alerts']['nba'] = []
+    healthy['coverage_gaps']['tennis']['date'] = '2026-11-28'
+    D.write_and_notify(healthy, telegram=True)
+    assert len(sent) == 3 and '已恢復' in sent[-1][0] and 'NBA' in sent[-1][0] and 'TENNIS' in sent[-1][0]
+
+
+def test_read_error_is_reported_even_without_dead_source_or_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    for value in (True, True, False):
+        r = _rep([])
+        if value:
+            r['summary']['check_errors'] = ['private-message']
+        D.write_and_notify(r, telegram=True)
+    assert len(sent) == 2 and "已恢復" in sent[1][0]
+    assert all("private-message" not in msg for msg, _ in sent)
+
+
+def test_missing_configured_backup_job_is_not_an_intentional_pause(tmp_path, monkeypatch):
+    import offsite_backup
+    import job_freshness as J
+    name = 'central-wong-choi.offsite-backup'
+    config = tmp_path / "config"
+    monkeypatch.setattr(offsite_backup, "CONFIG", config)
+    monkeypatch.setattr(D, "HOME", tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(J, "REGISTRY", {name: ([], 30)})
+    levels = {}
+    assert not D.schedule_freshness(levels) and levels[name] == "removed"
+    config.touch()
+    assert D.schedule_freshness(levels)[0]['level'] == 'bad' and levels[name] == "bad"
+    (tmp_path / "paused-launchd").mkdir()
+    (tmp_path / "paused-launchd" / f"com.antigravity.{name}.plist").touch()
+    assert not D.schedule_freshness(levels) and levels[name] == "removed"

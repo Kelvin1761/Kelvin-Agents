@@ -694,16 +694,34 @@ fi
 # ── 異地加密備份（系統升級第 2 項）──────────────────────────────────────────
 hdr "異地加密備份"
 if OFF=$("$PY" .agents/scripts/offsite_backup.py status 2>/dev/null); then
-  "$PY" - "$OFF" <<'PYOFF'
+  if ! "$PY" - "$OFF" <<'PYOFF'
 import json, sys
 s = json.loads(sys.argv[1])
+if s.get("state_valid") is False:
+    print("  備份狀態檔、保留世代索引或成功時間無法核實，未當作首次備份。")
+    raise SystemExit(1)
 if not s["configured"]:
     print("  ⚠️  未設定（offsite_backup.py init）—— 而家 code 喺 GitHub，但資料冇屋企以外嘅副本"); raise SystemExit
 mark = "✅" if s["fresh"] else "❌"
 print(f"  {mark} {s['backend']}：上次成功 {s['last_success']}（{s.get('age_hours')} 鐘前），保留 {s['generations']} 代")
 d = s.get("last_drill_ok")
 print(f"  {'✅' if d else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+if s.get("publication_pending"):
+    print("  備份已開始發佈，仍要核實最新版本指標。")
+if s.get("last_attempt_state") == "failed":
+    print("  最近一次備份失敗，上面係上次成功嘅時間。")
+if s.get("last_attempt_state") == "running":
+    print("  最近一次備份仍未有完成紀錄。")
+if s.get("last_attempt_state") == "invalid":
+    print("  最近一次備份紀錄未能核實。")
+if not s["fresh"] or s.get("publication_pending") or s.get("last_attempt_state") in ("failed", "invalid"):
+    raise SystemExit(1)
 PYOFF
+  then
+    note_bad "異地備份過期、失敗或狀態無法核實，請先檢查上次完成紀錄"
+  fi
+else
+  note_bad "異地備份檢查未能執行"
 fi
 
 # ── 預先登記嘅重測條件 ────────────────────────────────────────────────────

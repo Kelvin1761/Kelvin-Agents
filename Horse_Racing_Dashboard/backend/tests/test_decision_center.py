@@ -151,32 +151,21 @@ def test_source_notes_ignore_wrong_run_day_and_stale_health(tmp_path):
         assert "observation" not in center._health(tmp_path, health, NOW)["domains"]["tennis"]
 
 
-def test_research_progress_distinguishes_drafts_and_real_evaluations(tmp_path):
-    from copy import deepcopy
-    import research_screen
-    from datetime import timedelta
-    queue = tmp_path / 'input.jsonl'
-    queue.write_text(json.dumps({'domain': 'nba', 'id': 'private-draft', 'field': 'internal',
-                                  'state': 'pending_pack', 'as_of': NOW.isoformat()}))
-    stage = research_screen.screen(tmp_path, queue, as_of=NOW)
-
-    def render(stage, at=NOW):
-        write(tmp_path / 'learning/research_loop.json', {
-            'research_only': True, 'approval_check': 'ok', 'as_of': NOW.isoformat(), 'dev_screen': stage})
-        return center._research(tmp_path, at)
-
-    report = render(stage)
-    assert report['intake']['drafts'] == 1
-    assert report['intake']['domains']['nba']['history'] == 1
-    assert report['intake']['evaluated'] == 0 and report['status'] == 'blocked'
-    assert 'private-draft' not in json.dumps(report) and 'internal' not in json.dumps(report)
-    assert 'intake' not in render(stage, NOW + timedelta(hours=37))
-    for field, bad in [('total', True), ('statuses', {'secret': 1}), ('duplicate_rows', 1),
-                       ('fingerprint_unavailable', -1), ('recorded_underpowered', 2)]:
-        mutated = deepcopy(stage)
-        mutated['worklist']['nba'][field] = bad
-        bad_report = render(mutated)
-        assert bad_report['status'] == 'error' and 'intake' not in bad_report
-    for incorrect in ({**stage, 'evaluated': False}, {**stage, 'status': 'empty'},
-                      {**stage, 'worklist': {}}, {**stage, 'counts': {'blocked_no_dev_adapter': True}}):
-        assert render(incorrect)['status'] == 'error'
+def test_research_board_counts_drafts_without_calling_them_evaluations(tmp_path):
+    rows = {domain: dict(total=0, statuses={}, duplicate_rows=0, recorded_underpowered=0,
+                         fingerprint_comparable=0, fingerprint_unavailable=0)
+            for domain in ("au", "hkjc", "nba", "tennis")}
+    counts = {"blocked_full_dev_unverified": 2}
+    rows["au"].update(total=2, statuses=counts, fingerprint_unavailable=2)
+    stage = dict(research_only=True, status="blocked_no_verified_full_dev", worklist=rows,
+                 counts=counts, evaluated=0, title="private-draft")
+    report = dict(research_only=True, approval_check="ok", as_of=NOW.isoformat(), dev_screen=stage)
+    target = tmp_path / "learning/research_loop.json"
+    write(target, report)
+    result = center._research(tmp_path, NOW)
+    assert result["status"] == "blocked" and result["intake"]["drafts"] == 2
+    assert result["intake"]["domains"]["au"]["evidence"] == 2
+    assert result["intake"]["evaluated"] == 0 and "private-draft" not in json.dumps(result)
+    rows["au"]["total"] = 3
+    write(target, report)
+    assert center._research(tmp_path, NOW)["status"] == "error"

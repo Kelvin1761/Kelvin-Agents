@@ -584,11 +584,88 @@ def _decrypt_json(path: Path, key_file: str) -> dict:
 
 # ---------------------------------------------------------------- 狀態
 
+def _object_once(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError('duplicate state member')
+    return obj
+
+
+def _check_index(index: dict, *, allow_intent: bool = True) -> None:
+    """A damaged reference list must never authorise object deletion."""
+    if not isinstance(index, dict) or not index:
+        raise ValueError('empty index')
+    gens = index.get('generations', [])
+    references = index.get('gen_objects', {})
+    objects = index.get('all_objects', [])
+    if (not isinstance(gens, list) or not all(isinstance(g, str) and g for g in gens)
+            or len(set(gens)) != len(gens) or not isinstance(references, dict)
+            or set(gens) != set(references) or not isinstance(objects, list)
+            or not all(isinstance(part, list) for part in references.values())
+            or not isinstance(index.get('pending', {}), dict)):
+        raise ValueError('incomplete index')
+    live = {key for group in references.values() for key in group}
+    if set(objects) != live or not all(isinstance(k, str) and k for k in live):
+        raise ValueError('generation references differ')
+    if gens:
+        current = {o['key'] for g in index['last_manifest_groups'] for o in g['objects']}
+        if current != set(references[gens[-1]]):
+            raise ValueError('manifest references differ')
+    elif index.get('last_manifest_groups') or index.get('last_success'):
+        raise ValueError('generation history missing')
+    if 'publication' in index:
+        if not allow_intent:
+            raise ValueError('recursive intent')
+        intent = index['publication']
+        _check_index(intent['index'], allow_intent=False)
+        if intent['index']['generations'] != (gens + [intent['generation']])[-KEEP_GENERATIONS:]:
+            raise ValueError('inconsistent publication')
+    if index.get('last_drill') is not None and not isinstance(index['last_drill'], dict):
+        raise ValueError('invalid drill')
+
+
+def _verified_state(doc):
+    if not isinstance(doc, dict) or not doc:
+        raise ValueError('invalid state')
+    if 'profiles' not in doc and 'profile_id' not in doc:
+        # Legacy state has no authenticated profile. The caller quarantines it.
+        if not (doc.get('generations') or doc.get('pending') or doc.get('last_drill')):
+            raise ValueError('unrecognised legacy index')
+        return doc
+    profiles = doc['profiles']
+    if not isinstance(profiles, dict) or not profiles:
+        raise ValueError('missing backup profiles')
+    if 'profile_id' in doc:
+        mirror = {k: v for k, v in doc.items() if k not in ('profile_id', 'profiles')}
+        if mirror != profiles[doc['profile_id']]:
+            raise ValueError('profile mismatch')
+    elif set(doc) != {'profiles'}:
+        raise ValueError('unidentified backup profile')
+    for key, profile in profiles.items():
+        if key != 'legacy_unverified':
+            _check_index(profile)
+    return doc
+
+
 def read_state() -> dict:
+    # A clean first run is distinct from a partial write, an unreadable disk,
+    # an invalid object, and a symlink pointing to a missing file.
     try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(STATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise BackupError('讀唔到備份狀態，保留現有世代') from exc
+    try:
+        with os.fdopen(fd, 'r', encoding='utf-8') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError('not a regular file')
+            def invalid_number(_):
+                raise ValueError('invalid state number')
+            doc = json.load(stream, object_pairs_hook=_object_once, parse_constant=invalid_number)
+        return _verified_state(doc)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, IndexError) as exc:
+        raise BackupError('備份狀態檔不完整或讀取失敗，保留現有世代') from exc
 
 
 def write_state(state: dict) -> None:
@@ -894,6 +971,10 @@ def _resume_publication(be, cfg, state, work, *, dry_run):
     latest.write_text(gen + "\n", encoding="utf-8")
     be.put(pointer, latest)
     be.put("manifests/LATEST", latest)
+    # A drill may finish under the same lock between preparation and recovery.
+    # Its receipt belongs to the profile even if it used the previous generation.
+    if "last_drill" in state:
+        index = {**index, "last_drill": state["last_drill"]}
     return index
 
 
@@ -1279,7 +1360,12 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
 def status(now: datetime | None = None) -> dict:
     """健康檢查用：configured／fresh／drill。"""
     now = now or datetime.now(timezone.utc)
-    state = read_state()
+    try:
+        state = read_state()
+    except BackupError:
+        return {"configured": CONFIG.exists(), "backend": None, "fresh": False,
+                "last_success": None, "generations": None, "last_drill_ok": None,
+                "last_drill_at": None, "state_valid": False}
     prof = None
     try:
         cfg = load_config()
@@ -1289,15 +1375,25 @@ def status(now: datetime | None = None) -> dict:
         pass
     # 只信目前配置（目的地＋鑰匙）對應嘅 profile；其他 profile／頂層舊狀態一律唔算
     prof = prof or {}
+    from offsite_receipt import latest
+    root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
+    recent = latest(root, now.timestamp())
     drill = prof.get("last_drill")
     out = {"configured": CONFIG.exists(), "backend": prof.get("backend"),
+           "last_attempt_state": recent["state"] if recent else None,
+           "publication_pending": "publication" in prof,
            "last_success": prof.get("last_success"), "generations": len(prof.get("generations") or []),
            "last_drill_ok": (drill or {}).get("ok"),
            "last_drill_at": (drill or {}).get("at")}
     if out["last_success"]:
-        age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
+        try:
+            age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
+        except (ValueError, TypeError, OverflowError):
+            return {**out, "last_success": None, "state_valid": False, "fresh": False}
         out["age_hours"] = round(age, 1)
-        out["fresh"] = age <= STALE_HOURS
+        out["fresh"] = 0 <= age <= STALE_HOURS
+        if age < 0:
+            out["state_valid"] = False
     else:
         out["fresh"] = False
     return out

@@ -188,3 +188,76 @@ def test_breakdown_failure_preserves_original_note_and_alert(tmp_path, monkeypat
     monkeypatch.setattr(diag, 'pending_data_breakdown', lambda *args: 1/0)
     failed = health.tennis_output_checks('2026-12-20', p, now=NOW.timestamp())
     assert failed == normal and '待結算 6' in failed[2]['note']
+
+
+def test_summary_score_cannot_hide_missing_first_set_or_games(tmp_path):
+    import json
+    p = tmp_path / 'details.db'; build_details(p)
+    c = sqlite3.connect(p)
+    c.executemany('INSERT INTO matches VALUES (?,?,?,?)', [
+        (7,71,72,'ACTIVE'), (8,81,82,'ACTIVE'), (9,91,92,'ACTIVE')])
+    c.executemany('INSERT INTO match_results VALUES (?,?,?,?)', [
+        (7,7,71,json.dumps({'player_a_sets':2, 'player_b_sets':0})),
+        (8,8,81,json.dumps({'player_a_games':12, 'player_b_games':6})),
+        (9,9,91,json.dumps({'other': 'synthetic'}))])
+    c.executemany('INSERT INTO prop_tracker VALUES (?,?,?,?,?)', [
+        (7,'2026-12-18','PENDING','player_first_set',71),
+        (7,'2026-12-18','PENDING','player_games',71),
+        (8,'2026-12-18','PENDING','player_first_set_match',81),
+        (9,'2026-12-18','PENDING','player_games',91)])
+    c.commit();c.close();before=p.read_bytes();c=snapshot(p)
+    result = diag.pending_data_breakdown(c, '2026-12-18', NOW);c.close()
+    gaps = result['resolver_summary_indicator']
+    # Existing match 1 has missing first-set with an A-game summary too.
+    assert gaps == {'missing_required_rows': 5, 'summary_indicator_rows': 4,
+        'first_set_missing': 3, 'games_missing': 2, 'sets_missing': 1,
+        'first_set_missing_with_summary': 3, 'games_missing_with_summary': 1,
+        'sets_missing_with_summary': 1}
+    note = diag.resolver_gap_note(result)
+    assert '4 筆已有比分摘要' in note and '欠首盤 3' in note and '可重疊' in note
+    assert 'synthetic' not in note and '71' not in note
+    assert p.read_bytes()==before
+
+
+def test_resolver_gap_note_rejects_invalid_or_unavailable_counts():
+    assert diag.resolver_gap_note({'status':'unavailable'}) == ''
+    assert diag.resolver_gap_note({'status':'observed', 'resolver_summary_indicator': {
+        'missing_required_rows': 1, 'summary_indicator_rows': 2,
+        'first_set_missing_with_summary': 0, 'games_missing_with_summary': 0,
+        'sets_missing_with_summary': 0}}) == ''
+    forged = {'status':'observed', 'pending_rows':1, 'resolver_summary_indicator': {
+        'missing_required_rows': 2, 'summary_indicator_rows': 1,
+        'first_set_missing': 1, 'games_missing': 1, 'sets_missing': 0,
+        'first_set_missing_with_summary': 1, 'games_missing_with_summary': 0,
+        'sets_missing_with_summary': 0}}
+    assert diag.resolver_gap_note(forged) == ''
+
+
+def test_fixture_diagnostic_preserves_row_multiplicity_and_dates(tmp_path):
+    p = tmp_path/'fixture.db'
+    build_details(p)
+    with sqlite3.connect(p) as c:
+        c.execute('ALTER TABLE matches ADD COLUMN match_date TEXT')
+        c.execute("UPDATE matches SET match_date='2026-12-18'")
+        c.execute("UPDATE matches SET match_date='2026-12-20',fixture_status='NOT_LISTED' WHERE id=1")
+        c.execute("UPDATE matches SET match_date='2026-12-42' WHERE id=2")
+    before = p.read_bytes()
+    c = snapshot(p)
+    d = diag.pending_data_breakdown(c, '2026-12-18', NOW)
+    c.close()
+    assert d['fixture_timing'] == {'different_day': 5, 'unverified_day': 2, 'same_day': 5, 'not_listed': 5}
+    msg = diag.breakdown_note(d, 12)
+    assert '5 筆現時賽期' in msg and '5 筆現時冇掛牌' in msg and '唔代表已取消' in msg
+    assert p.read_bytes() == before
+
+
+def test_unverified_timing_never_reports_relisting_or_cancelled(tmp_path):
+    p = tmp_path/'old.db'
+    build_details(p)
+    c = snapshot(p)
+    d = diag.pending_data_breakdown(c, '2026-12-18', NOW)
+    c.close()
+    assert d['fixture_timing'] is None and '掛牌' not in diag.breakdown_note(d, 12)
+    base = {'same_day': 3, 'different_day': 1, 'unverified_day': 0, 'not_listed': 1}
+    for changed in ({'same_day': 2}, {'different_day': True}, {'not_listed': 5}, {'not_listed': -1}):
+        assert not diag._fixture_timing_note({**base, **changed}, 4)

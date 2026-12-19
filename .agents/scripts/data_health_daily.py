@@ -890,6 +890,15 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     plist_dir = HOME / "Library" / "LaunchAgents"
     for label in J.REGISTRY:
         if label not in J.STEP_LABELS and not (plist_dir / f"com.antigravity.{label}.plist").exists():
+            if label == "central-wong-choi.offsite-backup":
+                from offsite_backup import CONFIG
+                paused = control_root() / "paused-launchd" / f"com.antigravity.{label}.plist"
+                if CONFIG.is_file() and not paused.exists():
+                    if levels is not None:
+                        levels[label] = "bad"
+                    out.append({"label": label, "level": "bad",
+                                "message": "異地備份已設定，但搵唔到排程，請核對上次成功時間"})
+                    continue
             if levels is not None:
                 levels[label] = "removed"              # 刻意暫停／未安裝（例如 research-review 11-25 暫停）
             continue
@@ -956,9 +965,14 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
             diagnostic_note = ""
         if diagnostic_note:
             try:
-                from tennis_settlement_diagnostic import pending_data_breakdown, breakdown_note
+                from tennis_settlement_diagnostic import pending_data_breakdown, breakdown_note, resolver_gap_note
                 detail_counts = pending_data_breakdown(con, end, local_now)
-                diagnostic_note += breakdown_note(detail_counts, diagnostics["pending"])
+                family_note = breakdown_note(detail_counts, diagnostics["pending"])
+                diagnostic_note += family_note
+                if family_note:
+                    missing_scores = resolver_gap_note(detail_counts)
+                    if missing_scores:
+                        diagnostic_note += "。" + missing_scores
             except Exception:  # this optional breakdown may never erase the base note
                 pass
     finally:
@@ -1339,7 +1353,8 @@ def render(rep: dict) -> str:
             for a in al:
                 L.append(f"  ❌ [{d}] 欄位 {a['field']}：{a.get('kind')} {a.get('detail', '')}")
     for j in rep["stale_jobs"]:
-        L.append(f"  ❌ 排程 {j.get('label')}：{j.get('message')}")
+        icon = "⚠️" if j.get('level') == "warn" else "❌"
+        L.append(f"  {icon} 排程 {j.get('label')}　{j.get('message')}")
     for d, g in rep["coverage_gaps"].items():
         if isinstance(g, dict) and g.get("gaps"):
             L.append(f"  📝 [{d}] 填唔滿嘅輸入欄 {len(g['gaps'])} 個（{g['date']}，<{g.get('threshold', 0):.0%}），最低：" +
@@ -1347,11 +1362,44 @@ def render(rep: dict) -> str:
     return "\n".join(L)
 
 
+def _inspection_levels(rep: dict) -> dict[str, str]:
+    """Only a completed observation clears its own inspection failure."""
+    levels = {}
+    for field, label in (("field_alerts", "欄位紀錄"), ("coverage_gaps", "覆蓋率")):
+        data = rep.get(field)
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("error"), str):
+            levels[f"check:{label}讀取"] = "bad"
+            continue  # No per-sport observation on a failed import.
+        if data:
+            levels[f"check:{label}讀取"] = "ok"
+        for domain in ("nba", "tennis"):
+            item = data.get(domain)
+            key = f"check:{domain.upper()} {label}"
+            if field == "field_alerts" and isinstance(item, list):
+                if any(a.get("kind") == "error" for a in item):
+                    levels[key] = "bad"
+                elif not any(a.get("kind") == "empty" for a in item):
+                    levels[key] = "ok"
+            elif field == "coverage_gaps" and isinstance(item, dict):
+                if "error" in item:
+                    levels[key] = "bad"
+                elif item.get("date") and isinstance(item.get("gaps"), list):
+                    levels[key] = "ok"
+    errors = rep.get("summary", {}).get("check_errors")
+    if errors and "bad" not in levels.values():
+        levels["check:健康檢查"] = "bad"
+    elif errors == []:
+        levels["check:健康檢查"] = "ok"
+    return levels
+
+
 def _alarm_state(rep: dict) -> dict[str, str]:
     """key → bad|ok|gone（Telegram 去重用）。欄位警報唔喺度：field_health_sports 自己推，呢度只報告。
     ok = 確實觀察到健康（來源新鮮、排程 job level ok）；dead→dormant／error 唔係恢復，所以唔記。
     gone = job 刻意暫停／未安裝：靜靜清走舊警報，唔當恢復。"""
-    m: dict[str, str] = {}
+    m = _inspection_levels(rep)
     for r in rep["sources"]:
         k = f"src:{r['domain']}:{r['source']}"
         if r["status"] in ("dead", "error", "warn"):
@@ -1456,7 +1504,19 @@ def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dic
             severe = {f"runtime:{r['domain']}:{r['source']}" for r in rep.get("runtime_checks", [])
                       if r.get("status") == "error"}
             escalated = [k for k in severe if k in opened and k not in state.get("severe", [])]
-            new.extend(escalated)
+            # Only escalate a previously delivered job warning. A skipped observation
+            # does not mean recovery, nor is a legacy alert evidence of a warning.
+            previous_warn = set(state.get("job_warnings", []))
+            observed_jobs = {f"job:{j['label']}": j.get("level") for j in rep["stale_jobs"] if j.get("label")}
+            next_warn = previous_warn.copy()
+            for key, level in observed_jobs.items():
+                if level == "warn":
+                    next_warn.add(key)
+                elif level == "bad":
+                    next_warn.discard(key)
+                    if key in opened and key in previous_warn:
+                        escalated.append(key)
+            new.extend(sorted(escalated))
             previous_signals = state.get("night_signals", {})
             observed = _night_signals(rep)
             for key, signals in observed.items():
@@ -1470,7 +1530,9 @@ def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dic
                        if r.get("status") == "warn"}
             prior_severe = set(state.get("severe", []))
             downgraded = prior_severe.intersection(warning)
-            if (gone or downgraded or previous_signals != next_signals) and not (new or healed):
+            if (gone or downgraded or previous_signals != next_signals
+                    or previous_warn != next_warn) and not (new or healed):
+                state["job_warnings"] = sorted((next_warn & set(opened)) - set(gone))
                 state["night_signals"] = {k: v for k, v in next_signals.items() if k not in gone}
                 state["severe"] = sorted(prior_severe - downgraded - set(gone))
                 state["open"] = {k: v for k, v in opened.items() if k not in gone}
@@ -1483,6 +1545,9 @@ def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dic
                                                if f"runtime:{r['domain']}:{r['source']}" in new],
                                stale_jobs=[j for j in rep["stale_jobs"] if f"job:{j.get('label')}" in new],
                                field_alerts={}, coverage_gaps={})
+                # Raw inspector exceptions belong in the local report only.
+                changed["summary"] = dict(rep["summary"], check_errors=[
+                    k.partition(":")[2] + "未能完成，詳情見本機每日報告" for k in new if k.startswith("check:")])
                 msg = render(changed)
                 if healed:
                     msg += "\n✅ 已恢復：" + "、".join(k.split(":", 2)[-1] for k in healed)
@@ -1492,6 +1557,7 @@ def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dic
                     keep = {k: v for k, v in opened.items() if cur.get(k) not in ("ok", "gone")}
                     keep.update({k: rep["date"] for k in new})
                     state["open"] = keep
+                    state["job_warnings"] = sorted(next_warn & set(keep))
                     state["night_signals"] = {k: v for k, v in next_signals.items() if k in keep}
                     state["severe"] = sorted(severe | ((prior_severe - downgraded) & set(keep)))
                     _write_state(state_p, state)

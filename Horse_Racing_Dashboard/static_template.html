@@ -4717,39 +4717,40 @@ function refreshFixedReceipts(root = document, now = Date.now()) {
   if (Number.isFinite(delay)) fixedReceiptTimer = setTimeout(() => refreshFixedReceipts(), Math.min(delay, 60001));
 }
 
+// Match the backend clock without rounding two different quotes into
+// the same millisecond. An equivalent UTC offset is still the same instant.
+function receiptMicros(value) {
+  if (typeof value !== 'string') return NaN;
+  const parsed = /^(\d{4}-\d\d-\d\d)[T ]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!parsed) return NaN;
+  const [,day,hh,mm,ss,fraction='',offset] = parsed;
+  const utcDay = Date.parse(day + 'T00:00:00Z');
+  if (!Number.isFinite(utcDay) || new Date(utcDay).toISOString().slice(0,10) !== day) return NaN;
+  const micros = Date.parse(day+'T'+hh+':'+mm+':'+ss+offset)*1000 + Number(fraction.padEnd(6,'0'));
+  return Number.isSafeInteger(micros) ? micros : NaN;
+}
+
 function renderTicketPreview(analysis, now = Date.now()) {
   const ticket = analysis?.ticket_preview;
   if (!ticket || analysis?.abandoned) return '';
   if (ticket.unavailable && ticket.notice === 'awaiting_fit')
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
-  const start = Date.parse(ticket.start_at);
+  const start = Math.floor(receiptMicros(ticket.start_at)/1000);
   const ended = !Number.isFinite(start) || !Number.isFinite(now) || now >= start;
   const evidence = ticket.fixed ? ticket.fixed_q_evidence : null;
-  // Match the backend clock without rounding two different quotes into
-  // the same millisecond. An equivalent UTC offset is still the same instant.
-  const quoteMicros = value => {
-    if (typeof value !== 'string') return NaN;
-    const parsed = /^(\d{4}-\d\d-\d\d)[T ]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-    if (!parsed) return NaN;
-    const [,day,hh,mm,ss,fraction='',offset] = parsed;
-    const utcDay = Date.parse(day + 'T00:00:00Z');
-    if (!Number.isFinite(utcDay) || new Date(utcDay).toISOString().slice(0,10) !== day) return NaN;
-    const micros = Date.parse(day+'T'+hh+':'+mm+':'+ss+offset)*1000 + Number(fraction.padEnd(6,'0'));
-    return Number.isSafeInteger(micros) ? micros : NaN;
-  };
-  const quoteTime = value => Math.floor(quoteMicros(value)/1000);
+  const quoteTime = value => Math.floor(receiptMicros(value)/1000);
   const receiptAttr = text => `data-receipt-expires="${Math.min(start,quoteTime(evidence?.captured_at)+60001)}" data-receipt-fallback="${esc(text)}"`;
   const beforeStart = value => {
-    const stamp = quoteMicros(value);
+    const stamp = receiptMicros(value);
     return Number.isFinite(stamp) && stamp <= now*1000 && stamp < start*1000;
   };
   // A v2 receipt covers one unordered Q only, never another quote or market.
   const matchesBook = (key,row) => {
     if (key !== 'Q' || ended || evidence?.status !== 'verified' || evidence.diagnostic_only !== true ||
-        !beforeStart(evidence.captured_at) || quoteMicros(row.at) !== quoteMicros(evidence.captured_at) ||
+        !beforeStart(evidence.captured_at) || receiptMicros(row.at) !== receiptMicros(evidence.captured_at) ||
         !Number.isFinite(evidence.price) || evidence.price <= 1 || evidence.price !== row.price ||
-        now*1000 - quoteMicros(row.at) > 60000000) return false;
+        now*1000 - receiptMicros(row.at) > 60000000) return false;
     const ids = evidence.numbers;
     return Array.isArray(ids) && ids.length === 2 && ids.every(n => Number.isInteger(n) && n > 0) &&
       ids[0] !== ids[1] && Array.isArray(row.numbers) && row.numbers.length === 2 && ids.every(n => row.numbers.includes(n));
@@ -5163,7 +5164,7 @@ function renderForwardBoard() {
 const wcOpenReports = Object.create(null);
 const wcDomainLabels = {au:'澳洲賽馬',hkjc:'香港賽馬',nba:'NBA',tennis:'網球'};
 
-// Dated summaries including EXP-20261220-04/45/71/78/89/96 and EXP-20261219-04/11/13.
+// Dated summaries including EXP-20261220-04/45/71/78/89/96/100 and EXP-20261219-04/11/13.
 // Keep these retrospective figures out of the live ROI ledger and action queue.
 function wcDevelopmentResults() {
   return `<section class="wc-findings" aria-label="歷史試算">
@@ -5172,10 +5173,11 @@ function wcDevelopmentResults() {
       <div><dt>首選勝率準唔準？</dt><dd>按賽日逐次用之前嘅資料預測。澳馬 3,425 場估 28.00%，實際 26.83%。港馬 2,980 場估 27.15%，實際 26.31%。兩地首選都略為高估，暫時分唔出係偏差定波動。</dd></div>
       <div><dt>首選入位率準唔準？</dt><dd>派三位嘅賽事，澳馬估 57.15%，實際 57.09%。港馬估 56.42%，實際 56.73%。派兩位另計，港馬只得 31 場，未夠作準。</dd></div>
     </dl></details>
-    <details class="wc-research-topic"><summary>澳馬分差同市場賠率<span>4 項</span></summary><dl>
+    <details class="wc-research-topic"><summary>澳馬分差同市場賠率<span>5 項</span></summary><dl>
       <div><dt>澳馬 · 首選領先 10 分值得追？</dt><dd>347 場贏咗 142 場。比較市場熱度相近、出馬數相若嘅賽事後，勝率係 40.4% 對 37.2%。差距仍有機會係波動，4 分同 15 分亦未見穩定優勢，未能證明有盈利。</dd></div>
       <div><dt>澳馬 · 模型同市場揀同一匹會穩啲？</dt><dd>首選入前二原本係 60.1% 對 32.1%。按兩邊勝率同出馬數配對後，1,379 場重算係 45.4% 對 47.3%。好多組樣本少，未證明揀同一匹有額外優勢。</dd></div>
       <div><dt>澳馬 · 用賠率會換咗幾多匹首選？</dt><dd>2,422 場用模型六成、市場四成，直接混合會有 621 場換首選。只保住模型第一名，呢 621 場會變成並列第一。估頭馬同連贏比固定全排序準，仍然落後純市場。戰力排名維持原樣。</dd></div>
+      <div><dt>澳馬 · 每日跟賽果修正勝率有冇用？</dt><dd>保留模型首選，用較早賽果逐日校準。1,613 場試算，頭馬預測誤差由 1.830 降到 1.816，仍高過市場嘅 1.759。連贏未見改善，暫時唔會共用呢套修正。</dd></div>
       <div><dt>澳馬 · 連贏點揀腳？</dt><dd>2,422 場固定用模型首選做膽，每場只配一腳。模型揀腳中 13.29%，加入四成市場資料後中 15.61%，單用市場揀腳中 16.43%。分前、中、後三段，混合揀腳比純模型多中 2.97、1.99、1.98 個百分點，三段都未追過市場揀腳。欠同期連贏價，未能計盈利。</dd></div>
     </dl></details>
     <details class="wc-research-topic"><summary>澳馬往績同分段速度<span>4 項</span></summary><dl>
@@ -6066,10 +6068,11 @@ function renderMeetingJackpots(meeting, now = dashboardNow()) {
       summary.estimated_not_guaranteed !== true || !Number.isFinite(now)) return '';
   const venue = ({'Sha Tin':'沙田','Happy Valley':'跑馬地','沙田':'沙田','跑馬地':'跑馬地'})[formatVenueDisplay(meeting.venue)];
   if (!venue || summary.venue !== venue) return '';
-  const first = Date.parse(summary.first_race_at), observed = Date.parse(summary.observed_at);
+  // Never guess the browser's timezone for a missing receipt offset.
+  const first = receiptMicros(summary.first_race_at)/1000, observed = receiptMicros(summary.observed_at)/1000;
   const hkDay = ms => new Date(ms + 28800000).toISOString().slice(0,10);
   if (!Number.isFinite(first) || !Number.isFinite(observed) || now < observed || first <= now
-      || first !== meeting.first_start * 1000 || hkDay(observed) !== meeting.date || hkDay(first) !== meeting.date) return '';
+      || !Number.isFinite(meeting.first_start) || first !== meeting.first_start * 1000 || hkDay(observed) !== meeting.date || hkDay(first) !== meeting.date) return '';
   const lines = [];
   for (const [key, width] of [['三T',3],['六環彩',6],['孖T',2]]) {
     const pools = summary.pools?.[key];

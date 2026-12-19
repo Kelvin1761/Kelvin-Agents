@@ -127,6 +127,38 @@ def pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: date
             pass
 
 
+def _fixture_timing(groups, fixtures, target_date):
+    """Count current schedule discrepancies, without inferring cancellation or finality."""
+    totals = Counter(same_day=0, different_day=0, unverified_day=0, not_listed=0)
+    for mid, _, _, n in groups:
+        day, unlisted = fixtures.get(mid, (None, False))
+        try:
+            parsed = datetime.strptime(day, "%Y-%m-%d").date().isoformat()
+            if parsed != day:
+                raise ValueError
+            key = "same_day" if parsed == target_date else "different_day"
+        except (TypeError, ValueError, OverflowError):
+            key = "unverified_day"
+        totals[key] += n
+        if unlisted:
+            totals["not_listed"] += n
+    return dict(totals)
+
+
+def _fixture_timing_note(values, pending):
+    keys = ("same_day", "different_day", "unverified_day", "not_listed")
+    if (not isinstance(values, dict) or type(pending) is not int or pending < 1
+            or any(type(values.get(k)) is not int or not 0 <= values[k] <= pending for k in keys)
+            or sum(values[k] for k in keys[:3]) != pending):
+        return ""
+    notes = []
+    if values["different_day"]:
+        notes.append(f"{values['different_day']} 筆現時賽期同記錄日唔同")
+    if values["not_listed"]:
+        notes.append(f"{values['not_listed']} 筆現時冇掛牌")
+    return ("。" + "、".join(notes) + "（可重疊，唔代表已取消）") if notes else ""
+
+
 def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: datetime) -> dict:
     if not conn.in_transaction or conn.execute('PRAGMA query_only').fetchone()[0] != 1:
         raise ValueError('read-only snapshot transaction required')
@@ -147,7 +179,7 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
     src = str(Path(__file__).resolve().parents[2] / 'tennis-wong-choi' / 'src')
     if src not in sys.path:
         sys.path.insert(0, src)
-    from tennis_wc.store.results import _dispute_having
+    from tennis_wc.store.results import _dispute_having, score_json_sql
     from tennis_wc.settle.props import _SCORE_ROWS_SQL, _sanitise_score, _scoreline_agrees
 
     groups = conn.execute('''SELECT match_id, prop_scope, subject_player_id, COUNT(*)
@@ -159,14 +191,21 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
     ids = sorted({row[0] for row in groups if type(row[0]) is int and row[0] > 0})
     if len(ids) > MAX_MATCHES:
         return {'status': 'unavailable', 'reason': 'pending_match_limit'}
-    fixtures, sizes, conflicts = {}, defaultdict(list), set()
+    fixtures, sizes, conflicts, summary_gate = {}, defaultdict(list), set(), set()
+    fixture_columns = {r[1] for r in conn.execute('PRAGMA table_info(matches)')}
+    observe_timing = {'match_date', 'fixture_status'} <= fixture_columns
+    extra = (", CASE WHEN typeof(match_date)='text' AND length(CAST(match_date AS BLOB))=10 THEN match_date END,"
+             " fixture_status='NOT_LISTED'" if observe_timing else ",NULL,0")
+    fixture_timing = {}
     result_rows = total_bytes = 0
     for offset in range(0, len(ids), BATCH):
         if time.monotonic() > deadline:
             return {'status': 'unavailable', 'reason': 'time_limit'}
         batch = ids[offset:offset + BATCH]
         placeholders = ','.join('?' for _ in batch)
-        for mid, a, b in conn.execute(f'SELECT id,player_a_id,player_b_id FROM matches WHERE id IN ({placeholders})', batch):
+        for mid, a, b, recorded_day, unlisted in conn.execute(
+                f'SELECT id,player_a_id,player_b_id{extra} FROM matches WHERE id IN ({placeholders})', batch):
+            fixture_timing[mid] = (recorded_day, unlisted)
             if mid in fixtures:
                 return {'status': 'unavailable', 'reason': 'duplicate_fixture'}
             fixtures[mid] = (a, b)
@@ -189,7 +228,16 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
             f'''SELECT r.match_id FROM match_results r JOIN matches m ON m.id=r.match_id
                 WHERE r.match_id IN ({placeholders}) GROUP BY r.match_id
                 HAVING {_dispute_having('r', 'm')}''', batch))
-        if 'fixture_status' in {r[1] for r in conn.execute('PRAGMA table_info(matches)')}:
+        # The resolver currently treats either player-A summary field as a
+        # score witness. Reuse its guarded JSON expression; this is an indicator
+        # only, not proof that the match was otherwise eligible for a retry.
+        source_score = score_json_sql('r')
+        summary_gate.update(row[0] for row in conn.execute(
+            f'''SELECT DISTINCT r.match_id FROM match_results r
+                WHERE r.match_id IN ({placeholders}) AND (
+                  json_extract({source_score}, '$.player_a_games') IS NOT NULL OR
+                  json_extract({source_score}, '$.player_a_sets') IS NOT NULL)''', batch))
+        if 'fixture_status' in fixture_columns:
             conflicts.update(row[0] for row in conn.execute(
                 f"SELECT id FROM matches WHERE id IN ({placeholders}) AND fixture_status='DISPUTED'", batch))
 
@@ -229,6 +277,10 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
         'player_double_faults': 'player_double_faults', 'player_exact_set_score': 'exact_set_score',
         'match': 'match_aces', 'player_aces': 'player_aces'}
     counts = defaultdict(lambda: defaultdict(int))
+    gaps = {'missing_required_rows': 0, 'summary_indicator_rows': 0,
+            'first_set_missing': 0, 'games_missing': 0, 'sets_missing': 0,
+            'first_set_missing_with_summary': 0, 'games_missing_with_summary': 0,
+            'sets_missing_with_summary': 0}
     for mid, scope, subject, n in groups:
         if time.monotonic() > deadline:
             return {'status': 'unavailable', 'reason': 'time_limit'}
@@ -263,21 +315,59 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
                 result = 'selection_unchecked'
             else:
                 present = all(score.get(key) is not None for key in fields)
+                first_missing = False
                 if family in ('first_set', 'first_set_match', 'first_set_margin'):
                     sets = score.get('sets')
                     first = sets[0] if isinstance(sets, list) and sets else None
-                    present = present and isinstance(first, dict) and all(first.get('player_' + s + '_games') is not None for s in ('a', 'b'))
+                    first_missing = not (isinstance(first, dict) and all(first.get('player_' + s + '_games') is not None for s in ('a', 'b')))
+                    present = present and not first_missing
                 if present:
                     result = 'fields_observed_unverified'
                 elif family in ('match_aces', 'player_aces', 'player_double_faults'):
                     result = 'history_fallback_unchecked'
                 else:
                     result = 'required_fields_missing'
+                    games_missing = family in ('match_games', 'player_games', 'player_game_margin')
+                    sets_missing = family in ('player_sets', 'player_set_margin', 'first_set_match') and any(score.get(key) is None for key in fields)
+                    gaps['missing_required_rows'] += n
+                    if mid in summary_gate:
+                        gaps['summary_indicator_rows'] += n
+                    for key, missing in (('first_set_missing', first_missing),
+                                         ('games_missing', games_missing), ('sets_missing', sets_missing)):
+                        if missing:
+                            gaps[key] += n
+                            if mid in summary_gate:
+                                gaps[key + '_with_summary'] += n
         counts[family][result] += n
     return {'status': 'observed', 'scope': 'pending_tracker_rows_current_snapshot',
             'pending_rows': sum(row[3] for row in groups),
             'families': {family: dict(sorted(values.items())) for family, values in sorted(counts.items())},
+            'resolver_summary_indicator': gaps,
+            'fixture_timing': _fixture_timing(groups, fixture_timing, target_date) if observe_timing else None,
             'note': 'field_presence_is_not_settlement_or_source_verification'}
+
+
+def resolver_gap_note(data):
+    """Optional count-only detail; it does not assert a resolver was attempted."""
+    if not isinstance(data, dict) or data.get('status') != 'observed':
+        return ''
+    gaps = data.get('resolver_summary_indicator')
+    keys = ('missing_required_rows', 'summary_indicator_rows', 'first_set_missing', 'games_missing',
+            'sets_missing', 'first_set_missing_with_summary', 'games_missing_with_summary',
+            'sets_missing_with_summary')
+    if (not isinstance(gaps, dict) or any(type(gaps.get(k)) is not int or gaps[k] < 0 for k in keys)
+            or type(data.get('pending_rows')) is not int or data['pending_rows'] < gaps['missing_required_rows']
+            or gaps['summary_indicator_rows'] > gaps['missing_required_rows']
+            or any(gaps[k] > gaps['missing_required_rows'] for k in keys[2:5])
+            or any(gaps[k] > gaps['summary_indicator_rows'] for k in keys[5:])
+            or any(gaps[k + '_with_summary'] > gaps[k] for k in keys[2:5])):
+        return ''
+    if not gaps['summary_indicator_rows']:
+        return ''
+    return (f"其中 {gaps['summary_indicator_rows']} 筆已有比分摘要但欠所需欄位"
+            f"（欠首盤 {gaps['first_set_missing_with_summary']}、欠局數 {gaps['games_missing_with_summary']}、"
+            f"欠盤數 {gaps['sets_missing_with_summary']}；可重疊）；"
+            "摘要可能影響補抓候選，未核實實際嘗試")
 
 
 def breakdown_note(data, pending):
@@ -307,4 +397,5 @@ def breakdown_note(data, pending):
              'player_aces': '個人發球直接得分', 'exact_set_score': '盤數比數'}
     main = sorted(((n, names[k]) for k, n in families.items() if k in names and n), reverse=True)
     families_text = '、'.join(f'{name} {n}' for n, name in main[:3])
-    return '。' + '、'.join(details) + (f'。主要待結算盤種有{families_text}' if families_text else '')
+    return ('。' + '、'.join(details) + (f'。主要待結算盤種有{families_text}' if families_text else '')
+            + _fixture_timing_note(data.get('fixture_timing'), pending))

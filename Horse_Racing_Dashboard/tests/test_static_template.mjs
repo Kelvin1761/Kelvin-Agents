@@ -1132,6 +1132,8 @@ test("retrospective results stay in research history and separate costs from hit
   assert.doesNotMatch(closed, /13\.29%|−15\.31%/);
   const body = wcFoldContent("history");
   assert.match(body, /2026 年 12 月 20 日整理.*未入分.*唔計入實際回報/);
+  assert.match(body, /1,613 場試算.*1\.830 降到 1\.816.*1\.759.*連贏未見改善/);
+  assert.doesNotMatch(closed, /1,613 場試算/);
   assert.match(body, /347 場贏咗 142 場.*40\.4% 對 37\.2%.*未能證明有盈利/);
   assert.match(body, /2,422 場.*13\.29%.*15\.61%.*16\.43%.*未能計盈利/);
   assert.match(body, /前、中、後三段.*2\.97、1\.99、1\.98 個百分點.*未追過市場揀腳/);

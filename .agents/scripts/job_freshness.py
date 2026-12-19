@@ -576,7 +576,29 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
     if quarterly:
         patterns = [p.replace("/*/manifest.json", f"/{expected_quarter}/manifest.json") for p in patterns]
-    hit = newest(patterns)
+    backup = None
+    if label == "central-wong-choi.offsite-backup":
+        # Journal updates and restore drills also rewrite the state file.
+        # They are never evidence of a successful scheduled backup.
+        from offsite_receipt import latest
+        backup = latest(control_root(), now)
+        if backup and backup["state"] == "invalid":
+            return {"label": label, "registered": True, "slot_error": "最近一次備份紀錄無法核實"}
+        hit = (backup["timestamp"], backup["path"]) if backup else None
+        if hit is None:
+            # Installations predating per-attempt receipts only have last_success.
+            old = newest([p for p in patterns if p.endswith("/offsite_backup_state.json")])
+            index = _read_json(old[1]) if old else None
+            if old:
+                try:
+                    ts = datetime.fromisoformat(index["last_success"])
+                    if ts.tzinfo is None or ts.timestamp() > now:
+                        raise ValueError("invalid backup time")
+                    hit = (ts.timestamp(), old[1])
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    return {"label": label, "registered": True, "slot_error": "舊版備份最後成功時間無法核實"}
+    else:
+        hit = newest(patterns)
     if hit and label == "central-wong-choi.problem-board":
         heartbeat = _read_json(hit[1])
         timestamp = _parse_iso_ts(heartbeat.get("completed_at")) if heartbeat else None
@@ -597,6 +619,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = _read_json(mhit[1]) if mhit else None
+    if backup and (not isinstance(data, dict) or data.get("state") != backup["state"]):
+        return {"label": label, "registered": True, "slot_error": "備份狀態更新中或無法核實"}
     invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
         or not isinstance(data.get("domains"), dict) or set(data["domains"]) != {"au", "hkjc", "nba", "tennis"}
         or any(not isinstance(v, dict) or v.get("status") not in ("ok", "insufficient") for v in data["domains"].values())
@@ -637,7 +661,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_hours": round(deducted, 2),
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None),
+            "state": (backup["state"] if backup else
+                      "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None)),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,
@@ -1005,6 +1030,10 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
                   if c['age_hours'] is not None else "從未寫過")
         return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+    if label == "central-wong-choi.offsite-backup" and c.get("state") == "running":
+        # A process may die after claiming a run. Exit 0 is not a completion receipt.
+        reason = "暫時未能確認成功" if exit_code in (None, 0) else "冇 run 狀態可以證明已自癒"
+        return "warn", f"{label} 未有完成紀錄（{age}，退出碼 {exit_code}），{reason}"
     if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):
